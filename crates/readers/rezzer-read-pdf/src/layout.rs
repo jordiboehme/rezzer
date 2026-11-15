@@ -4386,7 +4386,9 @@ impl Built {
             for add in std::mem::take(&mut plan.additions) {
                 self.pending = Pending::Added(t, add.row);
                 self.mark = Some(cx.links.mark());
-                let Some(inlines) = self.cell_inlines(&add.runs, cx) else {
+                let mut runs = add.runs;
+                markers_apart(&mut runs);
+                let Some(inlines) = self.cell_inlines(&runs, cx) else {
                     return;
                 };
                 self.mark = None;
@@ -4515,14 +4517,11 @@ impl Built {
         let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(plan.rows.len());
         // The boxes of the cells of the rows built, for a read that asks for page geometry.
         let mut cell_boxes: Vec<[f32; 4]> = Vec::new();
-        // The label cells: the first cell of each row of a table of labels and values, and
-        // the header cells of any table. A raised marker after a label is written apart from it.
-        let (pairs, heads) = (plan.is_pairs(), plan.header_rows);
         'rows: for (r, mut row) in plan.rows.into_iter().enumerate() {
-            for (k, c) in row.iter_mut().enumerate() {
-                if r < heads || (pairs && k == 0) {
-                    markers_apart(&mut c.runs);
-                }
+            // A raised marker in any cell (a label, a header, a value) is written apart from
+            // the word before it, so a number never reads as another number.
+            for c in &mut row {
+                markers_apart(&mut c.runs);
             }
             self.pending = Pending::Row(table, r + 1);
             if self.mark.is_none() {
@@ -4909,7 +4908,7 @@ fn column_ends(rows: &[Vec<PlannedCell>], edge: Option<f32>) -> Vec<f32> {
         .collect()
 }
 
-/// Writes each raised marker of the label `runs` apart from the word before it, with one space
+/// Writes each raised marker of the cell `runs` apart from the word before it, with one space
 /// at its start (see [`layoutregions::extract::pairs::set_apart`]), as a marker that no footnote
 /// of the page explains is set apart in a paragraph.
 fn markers_apart(runs: &mut [Run]) {

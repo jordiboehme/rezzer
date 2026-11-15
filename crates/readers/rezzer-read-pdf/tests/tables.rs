@@ -562,6 +562,138 @@ fn a_tagged_label_with_its_marker_in_its_own_span_reads_set_apart() {
     assert_eq!(rows[0], ["Tally 1", "Count"], "{}", markdown(&out));
 }
 
+/// A tagged table whose value cell (`TD`) holds a number and, in a marked content of its own,
+/// a raised footnote marker right after it: the number reads with its marker set apart
+/// (`100 1`), never as another number.
+#[test]
+fn a_tagged_value_with_its_marker_in_its_own_span_reads_set_apart() {
+    let size = 8.0f32;
+    let run = |x: f32, y: f32, size: f32, t: &str| (x, y, size, t.to_string());
+    let rows = vec![
+        vec![
+            run(40.0, 600.0, size, "Tally"),
+            run(100.0, 600.0, size, "Count"),
+        ],
+        vec![
+            run(40.0, 570.0, size, "Apples"),
+            run(100.0, 570.0, size, "100"),
+            run(100.0 + helvetica_width("100", size), 573.0, 5.0, "1"),
+        ],
+        vec![
+            run(40.0, 540.0, size, "Pears"),
+            run(100.0, 540.0, size, "12"),
+        ],
+    ];
+    let out = read(&two_cell_tagged_table(
+        &rows,
+        76.0,
+        &[590.0, 560.0, 530.0],
+        &[],
+    ));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    assert_eq!(found[0].1[1], ["Apples", "100 1"], "{}", markdown(&out));
+}
+
+/// A tagged row whose second cell stands on page 2 (a row an earlier page began): a raised
+/// marker after the number in that cell, in a marked content of its own, reads apart from it.
+#[test]
+fn a_marker_in_a_cell_an_earlier_page_began_reads_set_apart() {
+    let out = read(&wide_row_with_raised());
+    let found = tables(page(&out, 1));
+    assert_eq!(
+        found,
+        [(0, vec![vec!["w0".to_string(), "100 1".to_string()]])],
+        "{}",
+        markdown(&out)
+    );
+}
+
+/// [`common::wide_row`] of two cells, the second (on page 2) holding `100` and a raised `1`
+/// right after it, each in a marked content of its own.
+fn wide_row_with_raised() -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let root = b.reserve();
+    let doc = b.reserve();
+    let table = b.reserve();
+    let tr = b.reserve();
+    let mut kids = Vec::new();
+    let mut tds = Vec::new();
+    let mut nums = String::new();
+    for i in 0..2usize {
+        let kid = b.reserve();
+        let (content, k) = if i == 0 {
+            (
+                "/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (w0) Tj ET EMC".to_string(),
+                "0".to_string(),
+            )
+        } else {
+            let x = 72.0 + helvetica_width("100", 12.0);
+            (
+                format!(
+                    "/P <</MCID 0>> BDC BT /F1 12 Tf 72 700 Td (100) Tj ET EMC \
+                     /P <</MCID 1>> BDC BT /F1 7 Tf {x} 705 Td (1) Tj ET EMC"
+                ),
+                "[0 1]".to_string(),
+            )
+        };
+        let cs = b.stream("", content.as_bytes());
+        b.set(
+            kid,
+            format!(
+                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents {i} \
+                 /Resources << /Font << /F1 {font} 0 R >> >> /Contents {cs} 0 R >>"
+            ),
+        );
+        let td = b.add(format!(
+            "<< /Type /StructElem /S /TD /P {tr} 0 R /Pg {kid} 0 R /K {k} >>"
+        ));
+        let parents = if i == 0 {
+            format!("[{td} 0 R]")
+        } else {
+            format!("[{td} 0 R {td} 0 R]")
+        };
+        nums.push_str(&format!("{i} {parents} "));
+        kids.push(kid);
+        tds.push(td);
+    }
+    let refs = |ids: &[u32]| -> String { ids.iter().map(|r| format!("{r} 0 R ")).collect() };
+    b.set(
+        tr,
+        format!(
+            "<< /Type /StructElem /S /TR /P {table} 0 R /K [{}] >>",
+            refs(&tds)
+        ),
+    );
+    b.set(
+        table,
+        format!("<< /Type /StructElem /S /Table /P {doc} 0 R /K [{tr} 0 R] >>"),
+    );
+    b.set(
+        doc,
+        format!("<< /Type /StructElem /S /Document /P {root} 0 R /K [{table} 0 R] >>"),
+    );
+    b.set(
+        root,
+        format!("<< /Type /StructTreeRoot /K {doc} 0 R /ParentTree << /Nums [{nums}] >> >>"),
+    );
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{}] /Count 2 >>", refs(&kids)),
+    );
+    b.set(
+        catalog,
+        format!(
+            "<< /Type /Catalog /Pages {tree} 0 R /MarkInfo << /Marked true >> \
+             /StructTreeRoot {root} 0 R >>"
+        ),
+    );
+    b.finish(catalog)
+}
+
 /// The item table of [`a_tagged_item_table_glued_behind_its_first_cell_is_cut_into_its_columns`]
 /// with the tagged list item `legend` under it.
 fn glued_item_table(legend: &[TagRun]) -> Vec<u8> {
@@ -805,22 +937,25 @@ fn ruled_page(rows: &[[&str; 3]]) -> Vec<u8> {
 /// [`ruled_page`] with a raised run after the text of some cells: each `(row, cell, text)`
 /// is set in size 6, 3.5 above the cell's baseline, right after its text (as a form prints a
 /// footnote marker), on a page without a legend.
-fn ruled_page_with_raised(rows: &[[&str; 3]], raised: &[(usize, usize, &str)]) -> Vec<u8> {
+fn ruled_page_with_raised<const N: usize>(
+    rows: &[[&str; N]],
+    raised: &[(usize, usize, &str)],
+) -> Vec<u8> {
     let (left, top) = (72.0, 700.0);
     let mut c = show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
     c += "0.5 w ";
     let height = 30.0 * rows.len() as f32;
     for k in 0..=rows.len() {
         let y = top - 30.0 * k as f32;
-        c += &format!("{left} {y} m {} {y} l S ", left + 360.0);
+        c += &format!("{left} {y} m {} {y} l S ", left + 110.0 * N as f32);
     }
-    for k in 0..=3 {
-        let x = left + 120.0 * k as f32;
+    for k in 0..=N {
+        let x = left + 110.0 * k as f32;
         c += &format!("{x} {top} m {x} {} l S ", top - height);
     }
     for (r, row) in rows.iter().enumerate() {
         for (k, text) in row.iter().enumerate() {
-            let x = left + 6.0 + 120.0 * k as f32;
+            let x = left + 6.0 + 110.0 * k as f32;
             let y = top - 30.0 * r as f32 - 20.0;
             c += &show("F1", 10.0, x, y, text);
             for (_, _, mark) in raised.iter().filter(|m| (m.0, m.1) == (r, k)) {
@@ -834,17 +969,18 @@ fn ruled_page_with_raised(rows: &[[&str; 3]], raised: &[(usize, usize, &str)]) -
 
 /// A raised footnote marker after the title of a column of a ruled table, on a page without
 /// a legend, is written apart from the title (`Tally 1`, `Rate % *`), not glued to it as one
-/// word; a raised power after a unit stays with it (`Floor m2`).
+/// word, also after a digit (`Box 4 2`, never `Box 42`); a raised power after a unit stays with it
+/// (`Floor m2`).
 #[test]
 fn a_ruled_table_header_with_a_marker_reads_set_apart() {
     let out = read(&ruled_page_with_raised(
         &[
-            ["Tally", "Floor m", "Rate %"],
-            ["Apples", "3", "1.20"],
-            ["Pears", "12", "0.80"],
-            ["Plums", "7", "2.05"],
+            ["Tally", "Floor m", "Rate %", "Box 4"],
+            ["Apples", "3", "1.20", "5"],
+            ["Pears", "12", "0.80", "6"],
+            ["Plums", "7", "2.05", "8"],
         ],
-        &[(0, 0, "1"), (0, 1, "2"), (0, 2, "*")],
+        &[(0, 0, "1"), (0, 1, "2"), (0, 2, "*"), (0, 3, "2")],
     ));
     let found = tables(page(&out, 1));
     assert_eq!(found.len(), 1, "{}", markdown(&out));
@@ -852,14 +988,14 @@ fn a_ruled_table_header_with_a_marker_reads_set_apart() {
     assert_eq!(*header_rows, 1, "{}", markdown(&out));
     assert_eq!(
         rows[0],
-        ["Tally 1", "Floor m2", "Rate % *"],
+        ["Tally 1", "Floor m2", "Rate % *", "Box 4 2"],
         "{}",
         markdown(&out)
     );
 }
 
 /// A raised digit, star or letter in running text is not set apart: the rule for markers holds
-/// in label cells only. A paragraph line with a raised `1` after a word, a raised `st` after a
+/// in table cells and pair values only. A paragraph line with a raised `1` after a word, a raised `st` after a
 /// number and a raised `2` after a unit keeps each with its word, as before.
 #[test]
 fn a_raised_digit_in_running_text_is_unchanged() {
@@ -884,6 +1020,89 @@ fn a_raised_digit_in_running_text_is_unchanged() {
         "{}",
         markdown(&out)
     );
+}
+
+/// A raised marker in a value cell of a ruled table is set apart too, so a number never
+/// reads as another number (`100` with a raised `1` is `100 1`, never `1001`), and so is one
+/// in the first column of a table without a header row. A raised power after a unit stays
+/// (`25 m2`).
+#[test]
+fn a_marker_in_a_value_cell_reads_set_apart() {
+    let out = read(&ruled_page_with_raised(
+        &[
+            ["Tally", "Count", "Floor"],
+            ["Apples", "100", "25 m"],
+            ["Pears", "12", "30 m"],
+            ["Plums", "7", "45 m"],
+        ],
+        &[(1, 1, "1"), (1, 2, "2")],
+    ));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    assert_eq!(
+        found[0].1[1],
+        ["Apples", "100 1", "25 m2"],
+        "{}",
+        markdown(&out)
+    );
+}
+
+/// A table of numbers only, without a header row: a raised marker after the number in its
+/// first column reads apart from it.
+#[test]
+fn a_marker_in_the_first_column_without_a_header_reads_set_apart() {
+    let out = read(&ruled_page_with_raised(
+        &[
+            ["100", "3", "1.20"],
+            ["200", "12", "0.80"],
+            ["300", "7", "2.05"],
+        ],
+        &[(0, 0, "1")],
+    ));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    let (header_rows, rows) = &found[0];
+    assert_eq!(*header_rows, 0, "{}", markdown(&out));
+    assert_eq!(rows[0], ["100 1", "3", "1.20"], "{}", markdown(&out));
+}
+
+/// A row of fields between two rules (labels in a small face over bold values, a divider
+/// between each two fields), as a form prints it: a raised marker after a value reads apart
+/// from it, so the value stays its number; a raised power after a unit stays.
+#[test]
+fn a_marker_after_a_pair_value_reads_set_apart() {
+    let mut c =
+        String::from("0.5 w 42.4 759.88 m 270.5 759.88 l S 42.4 737.08 m 270.5 737.08 l S ");
+    for x in [88.06, 145.06] {
+        c += &format!("{x} 748.5 m {x} 760 l S ");
+    }
+    let fields = [
+        (43.7, "Tally", "00123"),
+        (89.3, "Count", "100"),
+        (146.3, "Floor", "25 m"),
+    ];
+    for (x, label, value) in fields {
+        c += &show("F1", 6.6, x, 751.8, label);
+        c += &show("F2", 9.5, x - 1.2, 738.8, value);
+    }
+    let after = |x: f32, v: &str| x - 1.2 + bold_width(v, 9.5);
+    c += &show("F2", 6.6, after(89.3, "100"), 741.5, "1");
+    c += &show("F2", 6.6, after(146.3, "25 m"), 741.5, "2");
+    c += &show("F1", 9.5, 42.5, 120.0, "Sample Works");
+    let out = read(&pdf(&[Page::text(c)], ""));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    assert_eq!(
+        found[0].1,
+        [["Tally", "00123"], ["Count", "100 1"], ["Floor", "25 m2"]],
+        "{}",
+        markdown(&out)
+    );
+}
+
+/// The width of `text` in Helvetica-Bold at `size`: a little wider than Helvetica.
+fn bold_width(text: &str, size: f32) -> f32 {
+    1.06 * helvetica_width(text, size)
 }
 
 /// A page of nine ruled tables, three across and three down, of two columns each: the tables

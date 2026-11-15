@@ -1803,6 +1803,23 @@ fn a_unit_power_in_a_label_stays() {
     // A unit in brackets is the same unit.
     let texts = label_texts(&[("Floor (m", 50.0)], &[("2", after("Floor (m", 50.0))]);
     assert_eq!(texts, ["Floor (m2"]);
+    // A compound unit keeps its power: its last part is the unit word.
+    let texts = label_texts(
+        &[
+            ("Density kg/m", 50.0),
+            ("Load N/mm", 200.0),
+            ("Flow l·m", 350.0),
+        ],
+        &[
+            ("3", after("Density kg/m", 50.0)),
+            ("2", after("Load N/mm", 200.0)),
+            ("2", after("Flow l·m", 350.0)),
+        ],
+    );
+    assert_eq!(texts, ["Density kg/m3", "Load N/mm2", "Flow l·m2"]);
+    // A last part that is no unit word is no unit: the marker stays apart.
+    let texts = label_texts(&[("Rate a/mx", 50.0)], &[("2", after("Rate a/mx", 50.0))]);
+    assert_eq!(texts, ["Rate a/mx 2"]);
 }
 
 #[test]

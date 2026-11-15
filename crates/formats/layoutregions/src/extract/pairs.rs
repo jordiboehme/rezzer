@@ -205,7 +205,8 @@ pub const UNIT_WORDS: &[&str] = &["m", "cm", "mm", "km", "dm", "ft", "yd"];
 /// page explains (a reference the legend explains is a note run and stays one). Digits and
 /// stars are set apart, also after a digit (a label `Box 4` with a raised `2` reads `Box 4 2`,
 /// never the other number `42`). Raised letters stay with their word (an ordinal, `21st`), and
-/// so does a raised `2` or `3` after a unit word (see [`UNIT_WORDS`]).
+/// so does a raised `2` or `3` after a unit word (see [`UNIT_WORDS`]), also as the last part of a
+/// compound unit (`kg/m3`, `N/mm2`).
 pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
     let t = r.text().trim();
     if r.note() || t.is_empty() || !raised(r, left) {
@@ -214,10 +215,13 @@ pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
     if !t.chars().all(|c| c.is_ascii_digit() || c == '*') {
         return false;
     }
+    // The unit word is the last part of the last word: a compound unit (`kg/m`, `N/mm`,
+    // `l·m`) keeps the power of its last unit.
     let word = left
         .text()
         .split_whitespace()
         .next_back()
+        .and_then(|w| w.rsplit(['/', '·']).next())
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
         .unwrap_or("");
     let power = matches!(t, "2" | "3");
