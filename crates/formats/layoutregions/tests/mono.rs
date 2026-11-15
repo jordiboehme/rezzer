@@ -937,3 +937,124 @@ fn a_face_that_names_a_run_the_page_does_not_have_stops_a_debug_build() {
     });
     let _ = engine(&page);
 }
+
+/// A run of more digits than letters is a figure (a number, an amount, a date), never code.
+#[test]
+fn a_run_of_more_digits_than_letters_is_no_code() {
+    use layoutregions::segment::mono::mostly_figures;
+    assert!(mostly_figures("5.003 90"));
+    assert!(mostly_figures("2026"));
+    assert!(mostly_figures("v1.2.3"));
+    assert!(!mostly_figures("port_8080"));
+    assert!(!mostly_figures("utf8"));
+    assert!(!mostly_figures("x2"));
+}
+
+/// The code spans of a page are the engine's answer (`code_spans`): a run of the face inside
+/// the text of its line (on its baseline, no larger, a word space from it) on a page whose
+/// face is code, and no figure. These are the span cases the PDF reader tested on its own.
+#[test]
+fn a_span_is_judged_by_the_engine() {
+    use layoutregions::segment::mono::{CODE_SIZE_TIE, Face, SPAN_GAP, code_spans};
+    // Text, then a run of the face `gap` sizes after it, `size` times as large and `rise`
+    // sizes off the baseline, then text again a word space after it.
+    let line = |key: &str, gap: f32, size: f32, rise: f32| {
+        let text = run("set the key", 50.0, 700.0, 0, FontKind::Unknown);
+        let mut code = run(
+            key,
+            text.x + text.w + gap * SIZE,
+            700.0 + rise * SIZE,
+            0,
+            FontKind::Monospace,
+        );
+        code.size = SIZE * size;
+        code.w *= size;
+        let after = run(
+            "to true",
+            code.x + code.w + 0.3 * SIZE,
+            700.0,
+            0,
+            FontKind::Unknown,
+        );
+        vec![text, code, after]
+    };
+    let spans = |t: &[TextRun], face: Face| code_spans(face, t);
+    let code = |gap: f32, size: f32, rise: f32| {
+        spans(&line("auto_ingest", gap, size, rise), Face::Code) == vec![false, true, false]
+    };
+    // Size and baseline: within CODE_SIZE_TIE is a span, past it is none.
+    for (size, rise) in [(1.04, 0.0), (0.8, 0.0), (1.0, 0.04), (1.0, -0.04)] {
+        assert!(code(0.3, size, rise), "{size} {rise}");
+    }
+    let past = 2.0 * CODE_SIZE_TIE;
+    for (size, rise) in [(1.0 + past, 0.0), (1.0, 0.11), (1.0, -0.11)] {
+        assert!(!code(0.3, size, rise), "{size} {rise}");
+    }
+    // Gap: a word space is a span, a cell gap on both sides is none.
+    assert!(code(SPAN_GAP * 0.8, 1.0, 0.0));
+    let mut far = line("auto_ingest", SPAN_GAP * 1.5, 1.0, 0.0);
+    far[2].x += SPAN_GAP * 1.5 * SIZE;
+    assert_eq!(spans(&far, Face::Code), vec![false; 3]);
+    // A figure a word space from the text is a value, not code.
+    assert_eq!(
+        spans(&line("2026", 0.3, 1.0, 0.0), Face::Code),
+        vec![false; 3]
+    );
+    // On a page whose face is data or unsure no run is a span.
+    let t = line("auto_ingest", 0.3, 1.0, 0.0);
+    assert_eq!(spans(&t, Face::Data), vec![false; 3]);
+    assert_eq!(spans(&t, Face::Unsure), vec![false; 3]);
+}
+
+/// The shape the PDF reader judged as data with a rule of its own (more lines alone in the
+/// face than lines that hold it): two lines of text with a word of the face in each, and a
+/// column of flat lines alone in the face (an address). The engine judges it alone: without
+/// running text the face is the face of the page's data and no span is read; with running
+/// text and the column flat it is unsure, and no span is read either. Only listings shaped as
+/// code make the face code, with its spans.
+#[test]
+fn a_data_column_in_the_face_is_data_by_the_engine() {
+    use layoutregions::segment::mono::{Face, RUNNING_WORDS, code_spans, page_face};
+    // `words` words of text before the word of the face on each of the two lines; a column of
+    // three lines alone in the face under them, each `indent` characters in.
+    let page = |words: usize, indent: [f32; 3]| {
+        let mut texts = Vec::new();
+        for k in 0..2u32 {
+            let lead = vec!["word"; words].join(" ");
+            let text = run(&lead, 50.0, 700.0 - k as f32 * 14.0, k, FontKind::Unknown);
+            let x = text.x + text.w + 0.3 * SIZE;
+            texts.push(text);
+            texts.push(run(
+                "fetch_all",
+                x,
+                700.0 - k as f32 * 14.0,
+                k,
+                FontKind::Monospace,
+            ));
+        }
+        for (k, i) in indent.iter().enumerate() {
+            texts.push(run(
+                "Quillon Row 4",
+                50.0 + i * ADV,
+                640.0 - k as f32 * PITCH,
+                2 + k as u32,
+                FontKind::Monospace,
+            ));
+        }
+        texts
+    };
+    let judge = |t: &[TextRun]| {
+        let face = page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+        let spans = face.map_or(0, |f| code_spans(f, t).iter().filter(|s| **s).count());
+        (face, spans)
+    };
+    let flat = [0.0; 3];
+    assert_eq!(judge(&page(RUNNING_WORDS - 1, flat)), (Some(Face::Data), 0));
+    assert_eq!(judge(&page(RUNNING_WORDS, flat)), (Some(Face::Unsure), 0));
+    // Indented on the grid of the face, the column is a listing: code, and the words are
+    // spans.
+    assert_eq!(
+        judge(&page(RUNNING_WORDS, [0.0, 2.0, 4.0])),
+        (Some(Face::Code), 2)
+    );
+}

@@ -903,6 +903,32 @@ pub fn spans_of(texts: &[TextRun]) -> Vec<Option<bool>> {
     out
 }
 
+/// Whether `text` is mostly figures: more digits than letters. Such a run in a monospaced face
+/// is a number, an amount or a date (a value a form prints), not code.
+pub fn mostly_figures(text: &str) -> bool {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    digits > letters
+}
+
+/// For each run of `texts`, by id, whether it is a code span in the text of its line, by the
+/// page's one judgement of its face (`face`, see [`judged`]): the face is code, the run stands
+/// inside the text of its line ([`spans_of`]: on its baseline, no larger, a word space from
+/// it) and it is no figure ([`mostly_figures`]). On a page whose face is data or unsure no run
+/// is a code span: a value of a print run, or code whose use is not proven, stays plain text
+/// of its paragraph. `texts` are runs of one page, whole lines or the lines of one block of a
+/// host; a host writes the inlines of a block from this answer and judges no span itself.
+pub fn code_spans(face: Face, texts: &[TextRun]) -> Vec<bool> {
+    if face != Face::Code {
+        return vec![false; texts.len()];
+    }
+    spans_of(texts)
+        .iter()
+        .zip(texts)
+        .map(|(near, r)| *near == Some(true) && !mostly_figures(&r.text))
+        .collect()
+}
+
 /// For each run of the page of `texts`, by id, whether it is code that no pair or table rule
 /// reads, by the page's one judgement of its face (`face`, see [`judged`]; its ids are the ids
 /// of `texts`, which may stand in any order):

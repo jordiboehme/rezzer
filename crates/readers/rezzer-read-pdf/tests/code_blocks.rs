@@ -1269,6 +1269,52 @@ fn a_listing_that_goes_on_from_a_code_page_is_code_on_any_page() {
     }
 }
 
+/// The engine's own path (the decisions the metamorphic tests compare) finds the listings that
+/// go on over a page break as the read does: the running footer at the foot of page 1 parts no
+/// listing, so the listing over it goes on at the head of page 2 and the lines there are code.
+/// With the footer not known as running, the last line of page 1 was the footer, no listing
+/// went on, and the head of page 2 was kept as laid out on an unsure page.
+#[test]
+fn the_engine_path_finds_the_listing_edges_with_the_running_lines() {
+    use rezzer_read_pdf::layoutregions::{FaceIn, Kind, PrimId};
+    let (_, pages) = read_engine_pages(&continued_pages());
+    let head = |texts: &[rezzer_read_pdf::layoutregions::TextRun]| {
+        texts
+            .iter()
+            .position(|t| t.text.contains("policy_list:"))
+            .expect("the head line") as u32
+    };
+    // The read: the head of page 2 is in a block of the face.
+    let read_head = match &pages[1].input.face {
+        FaceIn::Judged(f) => {
+            let at = head(&pages[1].input.texts);
+            f.blocks.iter().flatten().any(|&i| i == at)
+        }
+        _ => false,
+    };
+    assert!(read_head, "the read keeps the head of page 2 as code");
+    let inputs: Vec<_> = pages
+        .iter()
+        .map(|p| {
+            let mut input = p.input.clone();
+            input.given.clear();
+            input.face = FaceIn::Unjudged;
+            input
+        })
+        .collect();
+    let at = head(&inputs[1].texts);
+    let decided = rezzer_read_pdf::engine_decisions(&inputs, pages[0].tagged);
+    let kind = decided[1]
+        .iter()
+        .find(|(_, prims, _)| prims.contains(&PrimId::Text(at)))
+        .map(|(k, ..)| *k);
+    assert_eq!(
+        kind,
+        Some(Kind::Preformatted),
+        "the engine path reads the head of page 2"
+    );
+}
+
 /// A paragraph whose code spans each stand on a filled background box with a thin border drawn
 /// as four bars, as a browser draws them; the path is broken over a line end, so it has a box on each line. `box_code` says
 /// whether the boxes are drawn.
@@ -2388,4 +2434,10 @@ fn a_listing_goes_on_over_a_break_only_from_the_runs_the_read_keeps() {
     );
     // The tags give each line a paragraph of its own, so the lines read as the tags say.
     assert!(md.contains("mode: append"), "{md}");
+    // The face of page 2 is code, so its code span is one: the head lines that go on from the
+    // listing count for code, not for data, whatever class the tags give their runs.
+    assert!(
+        md.contains("set `paused` to true"),
+        "a code span on a page whose use of the face is code:\n{md}"
+    );
 }

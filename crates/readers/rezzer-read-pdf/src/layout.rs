@@ -372,14 +372,7 @@ impl Style {
                 let mut order: Vec<&Run> = runs.iter().collect();
                 order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
                 let texts = order.into_iter().map(crate::engine::text_run).collect();
-                let all = lines(p.runs);
-                let bands = self.furniture(&all, p.height, &[]);
-                let furniture = all
-                    .iter()
-                    .zip(bands)
-                    .filter(|(_, b)| b.is_some())
-                    .filter_map(|(l, _)| l.runs.first().map(|r| r.line))
-                    .collect();
+                let furniture = self.running.running_lines(p.runs, p.height);
                 (texts, furniture)
             })
             .collect();
@@ -824,17 +817,25 @@ pub(crate) fn engine_decisions_why(
     let no_signal = |_: usize| -> (layoutregions::Signal, bool) {
         unreachable!("no run is in a part of today's reading")
     };
-    // The listings over page breaks, from the pages in place order (no running lines known).
+    // The listings over page breaks, from the pages in place order, their running headers and
+    // footers named by the running lines the facts learned, as the read names them
+    // (`Style::listing_edges`).
     let ordered: Vec<layoutregions::PageIn> = pages
         .iter()
         .map(|p| layoutregions::RunOrder::of(p).map_or_else(|| p.clone(), |o| o.page))
         .collect();
+    let running = RunningIndex::new(&facts.running);
+    let furniture: Vec<Vec<u32>> = ordered
+        .iter()
+        .map(|p| running.running_lines(&p.texts, p.size[1]))
+        .collect();
     let edges = layoutregions::segment::mono::listing_edges(
         &ordered
             .iter()
-            .map(|p| layoutregions::segment::mono::EdgePage {
+            .zip(&furniture)
+            .map(|(p, furniture)| layoutregions::segment::mono::EdgePage {
                 texts: &p.texts,
-                furniture: &[],
+                furniture,
             })
             .collect::<Vec<_>>(),
     );
@@ -1426,15 +1427,12 @@ fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> 
     if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
         return runs;
     }
-    let furniture: HashSet<u32> = {
-        let all = lines(&runs);
-        let bands = cx.style.furniture(&all, height, &[]);
-        all.iter()
-            .zip(bands)
-            .filter(|(_, b)| b.is_some())
-            .filter_map(|(l, _)| l.runs.first().map(|r| r.line))
-            .collect()
-    };
+    let furniture: HashSet<u32> = cx
+        .style
+        .running
+        .running_lines(&runs, height)
+        .into_iter()
+        .collect();
     for r in runs.iter_mut().filter(|r| furniture.contains(&r.line)) {
         r.family &= !crate::text::MONOSPACED;
     }
@@ -1449,8 +1447,12 @@ fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> 
 /// again. On a page whose
 /// face is the face of its data no run is taken for monospaced any more, so no rule of code
 /// reads a print run's values, addresses or rows; a listing that goes on from or onto another
-/// page as code keeps its face. Whether the use is unsure.
-fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Context<'_>) -> bool {
+/// page as code keeps its face. The use of the face, `None` on a page without a run in it.
+fn judge_face(
+    engine_in: &mut layoutregions::PageIn,
+    flow: &mut Flow,
+    cx: &Context<'_>,
+) -> Option<layoutregions::segment::mono::Face> {
     use layoutregions::FaceIn;
     use layoutregions::segment::mono::Face;
     engine_in.face = FaceIn::Unjudged;
@@ -1460,7 +1462,7 @@ fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Conte
         .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
     {
         engine_in.face = FaceIn::NoFace;
-        return false;
+        return None;
     }
     let edges = cx
         .style
@@ -1471,7 +1473,7 @@ fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Conte
     let per_line = layoutregions::extract::table::texted_per_line(&engine_in.texts);
     let Some(face) = layoutregions::segment::mono::judged(engine_in, &per_line, edges) else {
         engine_in.face = FaceIn::NoFace;
-        return false;
+        return None;
     };
     if face.face == Face::Data {
         let kept: HashSet<u32> = face.blocks.iter().flatten().copied().collect();
@@ -1482,9 +1484,9 @@ fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Conte
             }
         }
     }
-    let unsure = face.face == Face::Unsure;
+    let use_of = face.face;
     engine_in.face = FaceIn::Judged(face);
-    unsure
+    Some(use_of)
 }
 
 /// A run taken out of a [`Flow`], with its slot, its place and its id.
@@ -1620,8 +1622,9 @@ fn page_blocks_until(
             p
         }
     };
-    // Where the use of the monospaced face is unsure, code in a line of text stays plain text.
-    built.no_spans = judge_face(&mut engine_in, &mut flow, cx);
+    // Code spans are read only where the face is code (see `mono::code_spans`).
+    built.code_face =
+        judge_face(&mut engine_in, &mut flow, cx) == Some(layoutregions::segment::mono::Face::Code);
     let slots = flow.slots.clone();
     let mut notes: Vec<(String, LossReason, Severity)> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
@@ -1948,7 +1951,6 @@ fn page_blocks_until(
         .iter()
         .map(|&id| decided.class_of_run(id, tagged_page))
         .collect();
-    built.no_spans |= face_of_data(&flow.runs, &classes);
     let [
         text_flow,
         header_flow,
@@ -4117,37 +4119,11 @@ struct Built {
     /// The inlines being built are a table cell's: no code span is read in them (a value set
     /// in a monospaced face is a value, not code).
     in_cell: bool,
-    /// The monospaced face of the page is the face of its data, not of code (see
-    /// [`face_of_data`]): no code span is read on the page.
-    no_spans: bool,
-}
-
-/// Whether the monospaced face of a page is the face of its data: more of the page's lines
-/// stand alone in it (all their text in the face, outside code blocks: an address, a value
-/// line) than hold it inside a line of other text. On a page of documentation the face is
-/// set apart for code: alone it stands in code blocks, and in lines of text it is code. On
-/// a print run it sets the data: values in lines of labels, and addresses and lines of
-/// values alone. `classes` is the class of each of `runs`.
-fn face_of_data(runs: &[Run], classes: &[Class]) -> bool {
-    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        return false;
-    }
-    // By line: whether it has ink in the face, and ink in another face.
-    let mut lines: HashMap<PageLine, (bool, bool)> = HashMap::new();
-    for (r, c) in runs.iter().zip(classes) {
-        if *c == Class::Code || r.text.trim().is_empty() {
-            continue;
-        }
-        let e = lines.entry((r.page, r.line)).or_default();
-        if crate::text::is_monospaced(r.family) {
-            e.0 = true;
-        } else {
-            e.1 = true;
-        }
-    }
-    let alone = lines.values().filter(|(m, o)| *m && !*o).count();
-    let mixed = lines.values().filter(|(m, o)| *m && *o).count();
-    alone > mixed
+    /// The page's one judgement of its monospaced face says code (see [`judge_face`]): code
+    /// spans are read on it, where the engine finds them (see
+    /// [`layoutregions::segment::mono::code_spans`]). On a page whose face is data or unsure
+    /// no code span is read.
+    code_face: bool,
 }
 
 /// What a page's layout is building.
@@ -4768,7 +4744,7 @@ impl Built {
             return None;
         }
         self.probe(runs);
-        let spans = !self.in_cell && !self.no_spans;
+        let spans = !self.in_cell && self.code_face;
         match inlines(runs, (breaks, glued), spans, cx.links, cx.budget) {
             Ok(mut built) => {
                 // Most blocks hold one or two inlines: the list keeps no spare room.
@@ -4971,12 +4947,43 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
 /// A line of a page: the page and the line's number on it.
 type PageLine = (u32, u32);
 
-/// Whether `text` is mostly digits and signs: more digits than letters. Such a run in a
-/// monospaced face is a number, an amount or a date (a value a form prints), not code.
-fn mostly_figures(text: &str) -> bool {
-    let digits = text.chars().filter(char::is_ascii_digit).count();
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
-    digits > letters
+/// For each of `runs`, whether the engine judges it a code span on a page whose face is code
+/// ([`layoutregions::segment::mono::code_spans`]), asked on the runs of each page apart (a
+/// line number is a line of its page). A run of white space only in the face (no ink, so no
+/// judgement of its own) is code where a run of its line is a span: the blank between two
+/// words of one statement. Empty when no run is in a monospaced face.
+fn code_spans_of(runs: &[&Run]) -> Vec<bool> {
+    use layoutregions::segment::mono::{Face, code_spans};
+    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return Vec::new();
+    }
+    let mut out = vec![false; runs.len()];
+    let mut pages: Vec<u32> = runs.iter().map(|r| r.page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    for page in pages {
+        let at: Vec<usize> = (0..runs.len()).filter(|&k| runs[k].page == page).collect();
+        let texts: Vec<layoutregions::TextRun> =
+            at.iter().map(|&k| engine::text_run(runs[k])).collect();
+        for (&k, s) in at.iter().zip(code_spans(Face::Code, &texts)) {
+            out[k] = s;
+        }
+    }
+    let lines: HashSet<PageLine> = runs
+        .iter()
+        .zip(&out)
+        .filter(|(_, s)| **s)
+        .map(|(r, _)| (r.page, r.line))
+        .collect();
+    for (r, s) in runs.iter().zip(&mut out) {
+        if r.text.trim().is_empty()
+            && crate::text::is_monospaced(r.family)
+            && lines.contains(&(r.page, r.line))
+        {
+            *s = true;
+        }
+    }
+    out
 }
 
 /// Inlines from runs in order. Runs on a new line are joined with a space, or without one
@@ -4986,11 +4993,11 @@ fn mostly_figures(text: &str) -> bool {
 /// Bold, italic and URI links are kept while `links` has room for their targets; past it a
 /// link's text stays without the link.
 ///
-/// With `spans`, a run in a monospaced face on a line that also holds text with ink in another
-/// face, on its baseline and not set larger than it (both within
-/// [`layoutregions::segment::mono::CODE_SIZE_TIE`] of its size, as the engine judges a span), is code in the text: one code span for each stretch of such runs, a
-/// stretch that goes on over a line end too. A line all in a monospaced face holds no span (a
-/// value or a line of a print run is no code in a text), and a run under a link is link text.
+/// With `spans` (the page's face is code), a run the engine judges a code span
+/// ([`layoutregions::segment::mono::code_spans`], on the runs of each page of `runs`) is code in
+/// the text: one code span for each stretch of such runs, a stretch that goes on over a line
+/// end too. A run of white space only in the face is code where its line holds a span. A run
+/// under a link is link text, and a footnote reference is a reference.
 fn inlines(
     runs: &[&Run],
     (breaks, glued): (&[PageLine], &[PageLine]),
@@ -5012,27 +5019,11 @@ fn inlines(
         note: bool,
     }
     let mut pieces: Vec<Piece> = Vec::new();
-    // The runs with ink in a face that is not monospaced, by line (their baseline and
-    // size), when a run is in one.
-    let mut mixed: HashMap<PageLine, Vec<(f32, f32)>> = HashMap::new();
-    if spans && runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        for r in runs {
-            if !crate::text::is_monospaced(r.family) && !r.text.trim().is_empty() {
-                mixed
-                    .entry((r.page, r.line))
-                    .or_default()
-                    .push((r.y, r.size));
-            }
-        }
-    }
-    // A run in a monospaced face set in the text of its line.
-    let in_text = |r: &Run| {
-        mixed.get(&(r.page, r.line)).is_some_and(|around| {
-            around.iter().any(|&(y, size)| {
-                r.size <= size * (1.0 + layoutregions::segment::mono::CODE_SIZE_TIE)
-                    && (r.y - y).abs() <= layoutregions::segment::mono::CODE_SIZE_TIE * size
-            })
-        })
+    // The engine's code spans, by the place of each run in `runs`.
+    let span = if spans {
+        code_spans_of(runs)
+    } else {
+        Vec::new()
     };
     let mut last: Option<(u32, u32)> = None;
     // Where the ink of the last run with text ends, on its line, and that run.
@@ -5106,11 +5097,7 @@ fn inlines(
             // A reference stands right after its word.
             text = r.text.trim().to_string();
         }
-        let code = r.uri.is_none()
-            && !r.note
-            && crate::text::is_monospaced(r.family)
-            && !mostly_figures(&r.text)
-            && in_text(r);
+        let code = r.uri.is_none() && !r.note && span.get(k).copied().unwrap_or(false);
         match pieces.last_mut() {
             // A code span keeps no style of its own: bold or italic words in it stay in it.
             Some(p)
@@ -6167,47 +6154,6 @@ mod tests {
             note: false,
             gaps: Gaps::default(),
         }
-    }
-
-    #[test]
-    fn a_run_of_more_digits_than_letters_is_no_code() {
-        assert!(mostly_figures("5.003 90"));
-        assert!(mostly_figures("2026"));
-        assert!(mostly_figures("v1.2.3"));
-        assert!(!mostly_figures("port_8080"));
-        assert!(!mostly_figures("utf8"));
-        assert!(!mostly_figures("x2"));
-    }
-
-    #[test]
-    fn the_monospaced_face_is_data_when_more_lines_stand_alone_in_it_than_hold_it() {
-        let mono = |text: &str, line: u32| Run {
-            family: crate::text::family_of("codeface") | crate::text::MONOSPACED,
-            ..run(text, line, 700.0 - line as f32 * 12.0, 10.0)
-        };
-        let plain = |text: &str, line: u32| run(text, line, 700.0 - line as f32 * 12.0, 10.0);
-        // Two lines of text with code in them, and lines alone in the face.
-        let page = |alone: u32, block: bool| {
-            let mut runs = vec![
-                plain("call", 0),
-                mono(" f()", 0),
-                plain("set", 1),
-                mono(" x", 1),
-            ];
-            let mut classes = vec![Class::Text; 4];
-            for k in 0..alone {
-                runs.push(mono("Musterweg 1", 2 + k));
-                classes.push(if block { Class::Code } else { Class::Text });
-            }
-            (runs, classes)
-        };
-        let (runs, classes) = page(2, false);
-        assert!(!face_of_data(&runs, &classes));
-        let (runs, classes) = page(3, false);
-        assert!(face_of_data(&runs, &classes));
-        // Lines of a code block stand alone in the face as code does.
-        let (runs, classes) = page(9, true);
-        assert!(!face_of_data(&runs, &classes));
     }
 
     /// A block of three columns at the starts 100, 200 and 300 in 10 points, the lines 12

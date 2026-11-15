@@ -285,6 +285,21 @@ impl RunningIndex {
             })
             .collect()
     }
+
+    /// The line numbers of the lines of `runs` (one page of `height`, the runs of each line
+    /// next to each other) that are a running header or footer on it (see
+    /// [`RunningIndex::bands`]): the lines that part no listing over a page break
+    /// ([`crate::segment::mono::EdgePage::furniture`]). Every host that finds the listing edges
+    /// of its pages names them so, the read and a path of the engine alone.
+    pub fn running_lines<R: LineRun>(&self, runs: &[R], height: f32) -> Vec<u32> {
+        let lines = crate::line::text_lines(runs);
+        self.bands(&lines, height, &[])
+            .iter()
+            .zip(&lines)
+            .filter(|(b, _)| b.is_some())
+            .filter_map(|(_, l)| l.runs.first().map(LineRun::line))
+            .collect()
+    }
 }
 
 /// Whether a line is large enough and short enough to be a heading against `body_size`: at
