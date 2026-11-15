@@ -726,3 +726,148 @@ fn a_listing_bounded_by_text_is_one_block_with_its_lines_at_the_edge() {
         }
     }
 }
+
+/// A listing whose sections stand a blank line apart (an empty text marks the blank line): a
+/// flat head of three lines at the left edge, an indented section, a flat section of three
+/// lines with a wrapped comment, an indented section at the foot of page 1, and a tail of one
+/// flat line at the head of page 2.
+pub const SECTIONS: [&[(usize, &str)]; 2] = [
+    &[
+        (0, "# Example spec for a pipeline"),
+        (0, "database: ALPHA_DB      # main database"),
+        (0, "schema: beta_schema     # where the tables live"),
+        (0, ""),
+        (0, "stage:                  # where files land"),
+        (2, "name: gamma_stage"),
+        (2, "url: s3://bucket/path/"),
+        (0, ""),
+        (0, "append_only: true # Since we only add new rows (no"),
+        (0, "updates to raw)"),
+        (0, "table: # Final table"),
+        (0, ""),
+        (0, "pipe:"),
+        (2, "auto_ingest: true"),
+        (2, "columns:"),
+        (4, "- id"),
+    ],
+    &[(0, "# ... other fields ...")],
+];
+
+/// The two pages of [`SECTIONS`]: a paragraph over the first part at the foot of page 1, the
+/// tail at the head of page 2 over a paragraph, and a running footer with the page number on
+/// both pages.
+pub fn section_pages() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut contents = Vec::new();
+    for (n, part) in SECTIONS.iter().enumerate() {
+        let mut c = String::new();
+        let mut y = if n == 0 { 420.0 } else { 780.0 };
+        if n == 0 {
+            for line in OVER {
+                c += &show("F1", BODY, LEFT, y, line);
+                y -= 14.0;
+            }
+            y -= 10.0;
+        }
+        for (indent, line) in part.iter() {
+            if !line.is_empty() {
+                c += &show("F3", CODE, LEFT + *indent as f32 * step, y, line);
+            }
+            y -= 12.0;
+        }
+        if n == 1 {
+            y -= 12.0;
+            c += &show(
+                "F1",
+                BODY,
+                LEFT,
+                y,
+                "The table keeps every row it was given, in the order of their time.",
+            );
+        }
+        c += &show("F1", 8.0, 290.0, 40.0, &format!("Page {}", n + 1));
+        contents.push(c);
+    }
+    two_pages(&contents)
+}
+
+/// A file of pages with the contents `contents`, with Helvetica as `/F1` and the monospaced
+/// face with its flag as `/F3`.
+fn two_pages(contents: &[String]) -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let (flags, widths) = Mono::Flag.font();
+    let desc = b.add(format!(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags {flags} \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>"
+    ));
+    let widths: Vec<String> = widths.iter().map(u32::to_string).collect();
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
+        widths.join(" ")
+    ));
+    let mut kids = Vec::new();
+    for c in contents {
+        let content = b.stream("", c.as_bytes());
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> \
+             /Contents {content} 0 R >>"
+        ));
+        kids.push(format!("{kid} 0 R"));
+    }
+    b.set(
+        tree,
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        ),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+/// A listing is judged as a whole, its blank lines between sections included: one fence on
+/// each page with an empty line for each blank line, its flat sections and its tail after the
+/// page break in it. None of its lines is a pair, a table, a list or a paragraph.
+#[test]
+fn a_listing_with_blank_lines_and_flat_sections_is_one_fence() {
+    let bytes = section_pages();
+    let md = markdown(&read(&bytes));
+    for part in SECTIONS {
+        let lines: Vec<String> = part
+            .iter()
+            .map(|(indent, line)| {
+                if line.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}{line}", " ".repeat(*indent))
+                }
+            })
+            .collect();
+        let fence = format!("```\n{}\n```", lines.join("\n"));
+        assert!(md.contains(&fence), "a part is not one fence:\n{fence}\n\n{md}");
+    }
+    let (_, pages) = read_engine_pages(&bytes);
+    for p in &pages {
+        for r in &p.regions.regions {
+            let texts = region_texts(p, r);
+            let code = texts.iter().any(|t| {
+                SECTIONS
+                    .iter()
+                    .flat_map(|part| part.iter())
+                    .any(|(_, line)| !line.is_empty() && t.trim() == *line)
+            });
+            assert!(
+                !code || r.kind.name() == "preformatted",
+                "a {} region of the listing: {texts:?}",
+                r.kind.name()
+            );
+        }
+    }
+}
