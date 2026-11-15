@@ -1262,3 +1262,108 @@ fn a_listing_that_goes_on_from_a_code_page_is_code_on_any_page() {
         );
     }
 }
+
+/// A paragraph whose code spans each stand on a filled background box with a thin border drawn
+/// as four bars, as a browser draws them; the path is broken over a line end, so it has a box on each line. `box_code` says
+/// whether the boxes are drawn.
+pub fn boxed_spans_page(box_code: bool) -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    // Flat one-line code between paragraphs: the page's use of the face is not proven.
+    for code in ["transform:", "mode: append"] {
+        for line in RUNNING {
+            c += &show("F1", BODY, LEFT, y, line);
+            y -= 14.0;
+        }
+        y -= 8.0;
+        c += &show("F3", CODE, LEFT, y, code);
+        y -= 22.0;
+    }
+    let lines: [&[(&str, bool)]; 4] = [
+        &[
+            (
+                "For a test of the pipe, an app could write a message into ",
+                false,
+            ),
+            ("s3://alpha-", true),
+        ],
+        &[
+            ("bucket/beta/{date}/", true),
+            (" with this structure: it includes fields like ", false),
+            ("event_kind", true),
+        ],
+        &[
+            ("and ", false),
+            ("event_time", true),
+            (
+                ", and the pipe reads each of them into its own column.",
+                false,
+            ),
+        ],
+        &[(
+            "The rest of the message is kept as it is, in a column of its own.",
+            false,
+        )],
+    ];
+    for parts in lines {
+        let mut x = LEFT;
+        for &(text, mono) in parts {
+            if mono {
+                let w = text.chars().count() as f32 * step;
+                if box_code {
+                    // The background, and its border as four thin filled bars, as a browser's
+                    // print engine draws them.
+                    let (bx, by, bw, bh) = (x - 1.5, y - 0.25 * CODE, w + 3.0, 1.2 * CODE);
+                    c += &format!("0.94 g {bx} {by} {bw} {bh} re f\n");
+                    c += &format!(
+                        "0.8 g {bx} {by} {bw} 0.5 re f {bx} {} {bw} 0.5 re f \
+                         {bx} {by} 0.5 {bh} re f {} {by} 0.5 {bh} re f 0 g\n",
+                        by + bh - 0.5,
+                        bx + bw - 0.5
+                    );
+                }
+                c += &show("F3", CODE, x, y, text);
+                x += w;
+            } else {
+                c += &show("F1", BODY, x, y, text);
+                x += helvetica_width(text, BODY);
+            }
+        }
+        y -= 14.0;
+    }
+    y -= 8.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    two_pages(&[c])
+}
+
+/// The background boxes of code spans are no cells or reading regions: the paragraph reads as
+/// one paragraph, with or without them, and no table holds its words. The page's use of the
+/// face is unsure, so the code stays plain text.
+#[test]
+fn code_backgrounds_are_no_table() {
+    for box_code in [false, true] {
+        let md = markdown(&read(&boxed_spans_page(box_code)));
+        if std::env::var_os("SHOW_MD").is_some() {
+            println!("{md}");
+        }
+        for line in md.lines().filter(|l| l.starts_with('|')) {
+            for word in ["bucket", "event_kind", "structure", "event_time"] {
+                assert!(
+                    !line.contains(word),
+                    "{box_code}: a table of the paragraph: {line}\n{md}"
+                );
+            }
+        }
+        assert!(
+            md.contains(
+                "write a message into s3://alpha-bucket/beta/{date}/ with this structure: it \
+                 includes fields like event_kind and event_time, and the pipe reads"
+            ),
+            "{box_code}: the paragraph is not one paragraph:\n{md}"
+        );
+    }
+}
