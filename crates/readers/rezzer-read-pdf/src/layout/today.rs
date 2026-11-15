@@ -129,6 +129,16 @@ pub(super) fn read(
             .map(|(t, _)| t.run)
             .collect()
     };
+    // The preformatted blocks: code is no table and holds no pairs, so no reader here sees
+    // its lines (the engine reads them as code).
+    let code = code_runs(
+        page_in,
+        cx.style.code_edges.get(&page).copied().unwrap_or_default(),
+    );
+    if !code.is_empty() {
+        let ids = copy.ids.clone();
+        let _ = copy.take(|i, _| code.contains(&ids[i]));
+    }
     // The footnote legend of an untagged page: a legend set in columns is no table.
     if cx.tree.is_none() {
         let _ = footnotes::take(page, &mut copy, cx.style.legends.get(&page));
@@ -242,4 +252,32 @@ pub(super) fn read(
     }
     out.left = copy;
     out
+}
+
+/// The ids of the runs of `page` that stand in its preformatted blocks (see
+/// [`layoutregions::segment::mono::page_blocks`]), found on the page in the order of its
+/// places as the engine finds them, with the listings it shares with the pages around it.
+pub(super) fn code_runs(
+    page: &PageIn,
+    edges: layoutregions::segment::mono::Edges,
+) -> std::collections::HashSet<u32> {
+    if !page
+        .texts
+        .iter()
+        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
+    {
+        return std::collections::HashSet::new();
+    }
+    let order = layoutregions::RunOrder::of(page);
+    let ordered = order.as_ref().map_or(page, |o| &o.page);
+    let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
+    let of = layoutregions::segment::mono::block_of_runs(&ordered.texts, &per_line, edges);
+    of.iter()
+        .enumerate()
+        .filter(|(_, b)| **b != u32::MAX)
+        .map(|(i, _)| match &order {
+            Some(o) => o.back.get(i).copied().unwrap_or(i as u32),
+            None => i as u32,
+        })
+        .collect()
 }

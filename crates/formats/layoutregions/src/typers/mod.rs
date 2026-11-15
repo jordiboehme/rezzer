@@ -1160,7 +1160,7 @@ impl<'a> PageView<'a> {
     pub(crate) fn block_of(&self) -> &[u32] {
         self.block_of.get_or_init(|| {
             crate::work::add(self.page.texts.len() as u64);
-            crate::segment::mono::block_of_runs(&self.page.texts, &self.per_line)
+            crate::segment::mono::block_of_runs(&self.page.texts, &self.per_line, self.segs.edges)
         })
     }
 

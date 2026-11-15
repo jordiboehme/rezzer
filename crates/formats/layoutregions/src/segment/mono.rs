@@ -70,10 +70,42 @@ pub const FLUSH_RIGHT_SHARE: f32 = 0.5;
 /// among them are data too. Half is where the face stops being mostly blocks.
 pub const BLOCKED_SHARE: f32 = 0.5;
 
-/// How far the baseline of the next line of a block may stand under the one before it, in
-/// text sizes: two lines at the pitch of code (about 1.2 sizes) with a blank line between
-/// them, and a little more. Further apart the lines are two blocks.
-pub const FOLLOW: f32 = 2.8;
+/// How far the next line of a listing may stand under the one before it, in text sizes: six.
+/// A listing keeps blank lines between its sections, and a browser sets a line of code at 1.2
+/// to 1.5 sizes, so one blank line is a step of 2.4 to 3 sizes and three are up to 6. Lines
+/// further apart with nothing between them are two things on the page (an address at the
+/// head and one at the foot of a form), not one listing.
+pub const MAX_STEP: f32 = 6.0;
+
+/// How much larger than the text in other faces on its page a block may be set, as a share of
+/// that text's size. Code is set at the size of the text around it or smaller (a browser
+/// sets it at 0.8 to 1 em); the share covers the rounding of sizes. The data a print run
+/// sets in the face over its template is larger than the template's labels (10 points over
+/// 6 to 9).
+pub const CODE_SIZE_TIE: f32 = 0.05;
+
+/// How many times the pitch of a block (the middle step from one of its lines to the next) a
+/// step must be to hold a blank line: one and a half. A blank line doubles the step; half a
+/// pitch is far over the jitter of baselines and far under a blank line.
+pub const BLANK_STEP: f32 = 1.5;
+
+/// A listing that goes on over a page break, judged as code with the part on the other page
+/// (see [`listing_edges`]): the line number of the first line of the run of monospaced lines
+/// a page starts in that goes on from the page before, and of the one it ends in that goes on
+/// onto the next page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Edges {
+    pub starts: Option<u32>,
+    pub ends: Option<u32>,
+}
+
+/// A page as [`listing_edges`] reads it: its runs in the order of their places, and the line
+/// numbers of its running headers and footers (they part no listing).
+#[derive(Debug, Clone, Copy)]
+pub struct EdgePage<'a> {
+    pub texts: &'a [TextRun],
+    pub furniture: &'a [u32],
+}
 
 /// One line of runs in a monospaced face.
 #[derive(Debug, Clone)]
@@ -247,7 +279,6 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                 let before = text[..at].chars().count() + lead;
                 Some(span?.0 + before as f32 * each)
             });
-            let size = runs.iter().map(|r| r.size).fold(0.0, f32::max);
             let texted = runs.iter().filter(|r| !r.text.trim().is_empty()).count();
             let whole = match (per_line, runs.first()) {
                 (Some(per), Some(r)) => per.get(&r.line).is_none_or(|n| *n as usize == texted),
@@ -256,7 +287,7 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
             Line {
                 whole,
                 y: runs.first().map_or(0.0, |r| r.y),
-                size,
+                size: runs.iter().map(|r| r.size).fold(0.0, f32::max),
                 start: spans.iter().map(|s| s.0).fold(f32::MAX, f32::min),
                 end: spans.iter().map(|s| s.1).fold(f32::MIN, f32::max),
                 advance,
@@ -335,14 +366,67 @@ fn is_block(block: &[&Line]) -> bool {
         && (columned as f32) <= COLUMNED_SHARE * n
 }
 
+/// The runs of monospaced lines among `lines`: each a maximal run of consecutive lines in a
+/// monospaced face (see [`MONO_LINE_SHARE`]) with no line of other text between them, each
+/// under the one before it by at most [`MAX_STEP`] sizes (a line that goes up is the top of
+/// the next column) and ending right of the run's left edge (a line left of it is a note in
+/// the margin). Blank lines between them part no run: a listing keeps the blank lines between
+/// its sections. Each run as its first and last line and its lines with ink.
+fn runs(lines: &[Line]) -> Vec<(usize, usize, Vec<usize>)> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < lines.len() {
+        if !lines[k].mono {
+            k += 1;
+            continue;
+        }
+        let mut members = vec![k];
+        let mut last = k;
+        let mut left = lines[k].start;
+        let mut j = k + 1;
+        while j < lines.len() {
+            let (a, b) = (&lines[last], &lines[j]);
+            if !b.inked {
+                j += 1;
+                continue;
+            }
+            let size = a.size.max(b.size).max(1.0);
+            let step = a.y - b.y;
+            if !(b.mono && step > 0.0 && step <= MAX_STEP * size && b.end > left) {
+                break;
+            }
+            left = left.min(b.start);
+            members.push(j);
+            last = j;
+            j += 1;
+        }
+        out.push((k, last, members));
+        k = last + 1;
+    }
+    out
+}
+
+/// The line number of a line.
+fn number(texts: &[TextRun], l: &Line) -> Option<u32> {
+    l.ids
+        .first()
+        .and_then(|&i| texts.get(i as usize))
+        .map(|r| r.line)
+}
+
 /// The preformatted blocks among the runs `ids` (in reading order), each as its run ids in
-/// that order. A block is a run of consecutive lines in a monospaced face (see
-/// [`MONO_LINE_SHARE`]), each under the one before it by at most [`FOLLOW`] text sizes and
-/// ending right of the block's left edge, that [`is_block`] says is one. Lines with no ink inside a block are
-/// part of it. Every other run is in no block. `per_line` counts the runs with text of each
-/// line of the page ([`crate::extract::table::texted_per_line`]): a line of `ids` that is
-/// part of a wider line of the page (a column of a print run) is no line of a block.
-pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>) -> Vec<Vec<u32>> {
+/// that order. A block is a run of monospaced lines (see [`runs`]) that [`is_block`] says is
+/// one as a whole, or that goes on over a page break as code (`edges`). A run that is no
+/// block has no block in it. Lines with no ink inside a block are part of it. Every other run
+/// is in no block. `per_line` counts the runs with text of each line of the page
+/// ([`crate::extract::table::texted_per_line`]): a line of `ids` that is part of a wider line
+/// of the page (a column of a print run) is no line of a block.
+pub fn mono_blocks(
+    texts: &[TextRun],
+    ids: &[u32],
+    per_line: &HashMap<u32, u32>,
+    edges: Edges,
+) -> Vec<Vec<u32>> {
     // A page without a run in a monospaced face has no block: the lines are not walked.
     if !ids.iter().any(|&i| {
         texts
@@ -353,50 +437,73 @@ pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>)
     }
     let lines = lines_of(texts, ids, Some(per_line));
     let mut out = Vec::new();
-    let mut k = 0;
-    while k < lines.len() {
-        if !(lines[k].mono) {
-            k += 1;
-            continue;
-        }
-        // The run of lines from k: mono lines that follow each other, blank lines between.
-        let mut members = vec![k];
-        let mut last = k;
-        let mut j = k + 1;
-        while j < lines.len() {
-            let (a, b) = (&lines[last], &lines[j]);
-            if !b.inked {
-                j += 1;
-                continue;
-            }
-            let size = a.size.max(b.size).max(1.0);
-            let step = a.y - b.y;
-            // A line that goes up (the top of the next column) or ends left of the block
-            // (a margin note) is no next line of it.
-            let left = members
-                .iter()
-                .map(|&m| lines[m].start)
-                .fold(f32::MAX, f32::min);
-            let follows = b.mono && step > 0.0 && step <= FOLLOW * size && b.end > left;
-            if !follows {
-                break;
-            }
-            members.push(j);
-            last = j;
-            j += 1;
-        }
+    for (k, last, members) in runs(&lines) {
         let inked: Vec<&Line> = members.iter().map(|&m| &lines[m]).collect();
-        if is_block(&inked) {
+        let goes_on = members.iter().any(|&m| {
+            let n = number(texts, &lines[m]);
+            n.is_some() && (n == edges.starts || n == edges.ends)
+        });
+        if goes_on || is_block(&inked) {
             // The blank lines between its first and its last line are the block's.
-            let ids: Vec<u32> = lines[k..=last]
-                .iter()
-                .flat_map(|l| l.ids.iter().copied())
-                .collect();
-            out.push(ids);
+            out.push(
+                lines[k..=last]
+                    .iter()
+                    .flat_map(|l| l.ids.iter().copied())
+                    .collect(),
+            );
         }
-        // A run that is no block has no block in it: a part of a listing is code only as
-        // part of the listing, and a part of a print run is data as all of it is.
-        k = last + 1;
+    }
+    out
+}
+
+/// Where the listings of `pages` (in page order) go on over a page break as code: a page
+/// whose last run of monospaced lines ends its text (its running footer aside) and a next
+/// page whose first run starts its text (its running header aside) hold one listing. It is
+/// code when the two parts are one block as a whole, or when either part is a block alone: a
+/// line of a listing next to code is never read as anything but code. The edges of each page.
+pub fn listing_edges(pages: &[EdgePage<'_>]) -> Vec<Edges> {
+    let mut out = vec![Edges::default(); pages.len()];
+    // For each page: its lines, the run its text starts in and the run it ends in.
+    type Part = (Vec<Line>, Option<Vec<usize>>, Option<Vec<usize>>);
+    let parts: Vec<Part> = pages
+        .iter()
+        .map(|p| {
+            if !p.texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
+                return (Vec::new(), None, None);
+            }
+            let per_line = crate::extract::table::texted_per_line(p.texts);
+            let ids: Vec<u32> = (0..p.texts.len() as u32)
+                .filter(|&i| !p.furniture.contains(&p.texts[i as usize].line))
+                .collect();
+            let lines = lines_of(p.texts, &ids, Some(&per_line));
+            let first = lines.iter().position(|l| l.inked);
+            let last = lines.iter().rposition(|l| l.inked);
+            let found = runs(&lines);
+            let top = found
+                .iter()
+                .find(|(k, ..)| Some(*k) == first)
+                .map(|(.., m)| m.clone());
+            let bottom = found
+                .iter()
+                .find(|(_, l, _)| Some(*l) == last)
+                .map(|(.., m)| m.clone());
+            (lines, top, bottom)
+        })
+        .collect();
+    for n in 1..pages.len() {
+        let (before, _, Some(end)) = &parts[n - 1] else {
+            continue;
+        };
+        let (after, Some(start), _) = &parts[n] else {
+            continue;
+        };
+        let a: Vec<&Line> = end.iter().map(|&m| &before[m]).collect();
+        let b: Vec<&Line> = start.iter().map(|&m| &after[m]).collect();
+        let both: Vec<&Line> = a.iter().chain(&b).copied().collect();
+        if is_block(&both) || is_block(&a) || is_block(&b) {
+            out[n - 1].ends = number(pages[n - 1].texts, a[0]);
+            out[n].starts = number(pages[n].texts, b[0]);
+        }
     }
     out
 }
@@ -404,23 +511,57 @@ pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>)
 /// The preformatted blocks of the page of `texts` (in the order of their places): the blocks
 /// [`mono_blocks`] finds over all of its text, when at least [`BLOCKED_SHARE`] of its lines in
 /// a monospaced face stand in them; none else. `per_line` as for [`mono_blocks`].
-pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> Vec<Vec<u32>> {
+pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<Vec<u32>> {
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
         return Vec::new();
     }
     let ids: Vec<u32> = (0..texts.len() as u32).collect();
-    let blocks = mono_blocks(texts, &ids, per_line);
+    let body = body_size(texts.iter().filter(|r| r.font_kind != FontKind::Monospace));
+    let goes_on = |b: &Vec<u32>| {
+        b.iter().any(|&i| {
+            let n = texts.get(i as usize).map(|r| r.line);
+            n.is_some() && (n == edges.starts || n == edges.ends)
+        })
+    };
+    // Code is set at the size of the text around it or smaller: a page's data set in the
+    // face (a print run over its template) is set larger than the labels of the template.
+    // A page without text in another face has no blocks of its own; a listing that goes on
+    // from the page before still is code.
+    let blocks: Vec<Vec<u32>> = mono_blocks(texts, &ids, per_line, edges)
+        .into_iter()
+        .filter(|b| {
+            goes_on(b)
+                || body.is_some_and(|body| {
+                    body_size(b.iter().filter_map(|&i| texts.get(i as usize)))
+                        .is_some_and(|size| size <= body * (1.0 + CODE_SIZE_TIE))
+                })
+        })
+        .collect();
     if blocks.is_empty() || !mostly_blocked(texts, &ids, &blocks, per_line) {
         return Vec::new();
     }
     blocks
 }
 
+/// The size most ink characters of `runs` are set in, to a tenth of a point, if any has ink.
+fn body_size<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
+    let mut by: HashMap<i64, usize> = HashMap::new();
+    for r in runs {
+        let n = ink(&r.text);
+        if n > 0 {
+            *by.entry((r.size * 10.0).round() as i64).or_default() += n;
+        }
+    }
+    by.into_iter()
+        .max_by_key(|&(size, n)| (n, -size))
+        .map(|(size, _)| size as f32 / 10.0)
+}
+
 /// The block of each run of the page of `texts` (see [`page_blocks`]), by its id: the index
 /// of its block, or `u32::MAX` for a run in no block.
-pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> Vec<u32> {
+pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<u32> {
     let mut of = vec![u32::MAX; texts.len()];
-    for (k, b) in page_blocks(texts, per_line).iter().enumerate() {
+    for (k, b) in page_blocks(texts, per_line, edges).iter().enumerate() {
         for &i in b {
             if let Some(slot) = of.get_mut(i as usize) {
                 *slot = k as u32;
@@ -432,7 +573,7 @@ pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> Vec<u32
 
 /// Whether the page of `texts` has preformatted blocks (see [`page_blocks`]).
 pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
-    !page_blocks(texts, per_line).is_empty()
+    !page_blocks(texts, per_line, Edges::default()).is_empty()
 }
 
 /// Whether at least [`BLOCKED_SHARE`] of the lines in a monospaced face among `ids` stand in
@@ -470,18 +611,21 @@ fn mostly_blocked(
 
 /// The lines of a preformatted block as written: each line's text with the white space at
 /// its start and between its runs in characters of the face, counted from the block's left
-/// edge. A run in another face in a line is put at its place in the same way. Lines with no
-/// ink are empty lines. `ids` are the block's runs in reading order.
+/// edge. A run in another face in a line is put at its place in the same way. Where a step
+/// between two lines is a blank line (see [`BLANK_STEP`]), one empty line stands. `ids` are
+/// the block's runs in reading order.
 pub fn block_text(texts: &[TextRun], ids: &[u32]) -> Vec<String> {
-    let lines = lines_of(texts, ids, None);
+    let lines: Vec<Line> = lines_of(texts, ids, None)
+        .into_iter()
+        .filter(|l| l.inked)
+        .collect();
     let mut advances: Vec<f32> = lines.iter().filter_map(|l| l.advance).collect();
     advances.sort_by(f32::total_cmp);
     let each = advances.get(advances.len() / 2).copied().unwrap_or(0.0);
-    let left = lines
-        .iter()
-        .filter(|l| l.inked)
-        .map(|l| l.start)
-        .fold(f32::MAX, f32::min);
+    let mut steps: Vec<f32> = lines.windows(2).map(|w| w[0].y - w[1].y).collect();
+    steps.sort_by(f32::total_cmp);
+    let pitch = steps.get(steps.len() / 2).copied().unwrap_or(0.0);
+    let left = lines.iter().map(|l| l.start).fold(f32::MAX, f32::min);
     let col = |x: f32| -> usize {
         if each > 0.0 {
             ((x - left) / each).round().max(0.0) as usize
@@ -489,37 +633,41 @@ pub fn block_text(texts: &[TextRun], ids: &[u32]) -> Vec<String> {
             0
         }
     };
-    lines
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (k, l) in lines.iter().enumerate() {
+        if k > 0 && pitch > 0.0 && lines[k - 1].y - l.y > BLANK_STEP * pitch {
+            out.push(String::new());
+        }
+        out.push(line_text(texts, l, each, &col));
+    }
+    out
+}
+
+/// The text of one line of a block: its runs at their columns (see [`block_text`]).
+fn line_text(texts: &[TextRun], l: &Line, each: f32, col: &dyn Fn(f32) -> usize) -> String {
+    let mut runs: Vec<&TextRun> = l
+        .ids
         .iter()
-        .map(|l| {
-            if !l.inked {
-                return String::new();
-            }
-            let mut runs: Vec<&TextRun> = l
-                .ids
-                .iter()
-                .filter_map(|&i| texts.get(i as usize))
-                .collect();
-            runs.sort_by(|a, b| a.x.total_cmp(&b.x));
-            let mut out = String::new();
-            let mut at = 0usize;
-            for r in runs {
-                let Some((start, _)) = ink_span(r, Some(each)) else {
-                    continue;
-                };
-                let text = r.text.trim();
-                let want = col(start);
-                if want > at {
-                    out.push_str(&" ".repeat(want - at));
-                    at = want;
-                } else if !out.is_empty() && !out.ends_with(' ') && r.text.starts_with(' ') {
-                    out.push(' ');
-                    at += 1;
-                }
-                out.push_str(text);
-                at += text.chars().count();
-            }
-            out
-        })
-        .collect()
+        .filter_map(|&i| texts.get(i as usize))
+        .collect();
+    runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut out = String::new();
+    let mut at = 0usize;
+    for r in runs {
+        let Some((start, _)) = ink_span(r, Some(each)) else {
+            continue;
+        };
+        let text = r.text.trim();
+        let want = col(start);
+        if want > at {
+            out.push_str(&" ".repeat(want - at));
+            at = want;
+        } else if !out.is_empty() && !out.ends_with(' ') && r.text.starts_with(' ') {
+            out.push(' ');
+            at += 1;
+        }
+        out.push_str(text);
+        at += text.chars().count();
+    }
+    out
 }

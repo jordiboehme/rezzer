@@ -838,7 +838,14 @@ fn two_pages(contents: &[String]) -> Vec<u8> {
 #[test]
 fn a_listing_with_blank_lines_and_flat_sections_is_one_fence() {
     let bytes = section_pages();
+    common::assert_every_run_in_one_region(&bytes);
     let md = markdown(&read(&bytes));
+    // Every line of the listing is written once.
+    for (_, line) in SECTIONS.iter().flat_map(|p| p.iter()) {
+        if !line.is_empty() {
+            assert_eq!(md.matches(line).count(), 1, "{line}:\n{md}");
+        }
+    }
     for part in SECTIONS {
         let lines: Vec<String> = part
             .iter()
@@ -851,7 +858,10 @@ fn a_listing_with_blank_lines_and_flat_sections_is_one_fence() {
             })
             .collect();
         let fence = format!("```\n{}\n```", lines.join("\n"));
-        assert!(md.contains(&fence), "a part is not one fence:\n{fence}\n\n{md}");
+        assert!(
+            md.contains(&fence),
+            "a part is not one fence:\n{fence}\n\n{md}"
+        );
     }
     let (_, pages) = read_engine_pages(&bytes);
     for p in &pages {

@@ -111,6 +111,8 @@ pub struct Segments {
     /// parted further (see the bounds of [`segment_page`]), ascending: their kind was not
     /// looked for in full.
     pub short: Vec<SegId>,
+    /// The listings the page shares with the pages around it (see [`mono::listing_edges`]).
+    pub edges: mono::Edges,
 }
 
 impl Segments {
@@ -210,6 +212,18 @@ pub fn segment_page_drawn(
     segment_with(page, Some(grids), None, limits, stop)
 }
 
+/// [`segment_page_drawn`] with the listings the page shares with the pages around it (see
+/// [`mono::listing_edges`]), which the file knows and the page alone does not.
+pub fn segment_page_drawn_edges(
+    page: &PageIn,
+    grids: &Result<drawn::Grids, drawn::Unsearched>,
+    edges: mono::Edges,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> (Segments, Option<drawn::DrawnStructure>) {
+    segment_edges(page, Some(grids), None, edges, limits, stop)
+}
+
 /// [`segment_page`] on the drawn structure a host found itself, in the frame of `page`: its
 /// grids and the boxes its own test found text in (a host that reads text into boxes keeps
 /// the boxes it read). The host says what its own search left out: a grid search that was not
@@ -231,6 +245,18 @@ fn segment_with(
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> (Segments, Option<drawn::DrawnStructure>) {
+    segment_edges(page, grids, found, mono::Edges::default(), limits, stop)
+}
+
+/// [`segment_with`] with the listings the page shares with the pages around it.
+fn segment_edges(
+    page: &PageIn,
+    grids: Option<&Result<drawn::Grids, drawn::Unsearched>>,
+    found: Option<&drawn::DrawnStructure>,
+    edges: mono::Edges,
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> (Segments, Option<drawn::DrawnStructure>) {
     let mut b = Builder {
         page,
         grids,
@@ -248,7 +274,7 @@ fn segment_with(
         per_line: crate::extract::table::texted_per_line(&page.texts),
         block_of: Vec::new(),
     };
-    b.block_of = mono::block_of_runs(&page.texts, &b.per_line);
+    b.block_of = mono::block_of_runs(&page.texts, &b.per_line, edges);
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -272,6 +298,7 @@ fn segment_with(
     short.sort_unstable();
     short.dedup();
     let out = Segments {
+        edges,
         all: b.all,
         root,
         issues: b.issues,

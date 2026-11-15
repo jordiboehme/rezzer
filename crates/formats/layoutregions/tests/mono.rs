@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use layoutregions::extract::table::texted_per_line;
 use layoutregions::segment::mono::{
-    FLUSH_RIGHT_SHARE, FOLLOW, GRID_TIE, MIN_BLOCK_LINES, MIN_INDENTED, MONO_LINE_SHARE,
-    block_text, mono_blocks,
+    FLUSH_RIGHT_SHARE, GRID_TIE, MIN_BLOCK_LINES, MIN_INDENTED, MONO_LINE_SHARE, block_text,
+    mono_blocks,
 };
 use layoutregions::{FontKind, Shift, TextRun};
 
@@ -64,7 +64,7 @@ fn lines_at(lines: &[(f32, &str)], step: f32) -> Vec<TextRun> {
 
 fn blocks(texts: &[TextRun]) -> Vec<Vec<u32>> {
     let ids: Vec<u32> = (0..texts.len() as u32).collect();
-    mono_blocks(texts, &ids, &texted_per_line(texts))
+    mono_blocks(texts, &ids, &texted_per_line(texts), Default::default())
 }
 
 /// Whether all of `texts` is one block.
@@ -131,9 +131,51 @@ fn indented_lines_stand_on_the_grid_of_the_face() {
 }
 
 #[test]
-fn lines_follow_each_other_within_the_reach() {
-    assert!(one_block(&lines_at(&CODE, FOLLOW * 0.95)));
-    assert!(blocks(&lines_at(&CODE, FOLLOW * 1.05)).is_empty());
+fn blank_space_between_lines_parts_no_listing_and_stands_as_a_blank_line() {
+    use layoutregions::segment::mono::BLANK_STEP;
+    // The lines of CODE with two blank lines over the third line: still one block.
+    let mut texts = lines_at(&CODE, 1.2);
+    for r in texts.iter_mut().skip(2) {
+        r.y -= 2.4 * SIZE;
+    }
+    assert!(one_block(&texts));
+    let ids: Vec<u32> = (0..texts.len() as u32).collect();
+    assert_eq!(block_text(&texts, &ids)[2], "");
+    // A step a little under BLANK_STEP pitches holds no blank line, a little over holds one.
+    for (factor, blank) in [(BLANK_STEP * 0.9, false), (BLANK_STEP * 1.1, true)] {
+        let mut texts = lines_at(&CODE, 1.2);
+        for r in texts.iter_mut().skip(2) {
+            r.y -= (factor - 1.0) * 1.2 * SIZE;
+        }
+        let lines = block_text(&texts, &ids);
+        assert_eq!(
+            lines.iter().any(String::is_empty),
+            blank,
+            "{factor}: {lines:?}"
+        );
+    }
+    // Further apart than MAX_STEP sizes they are two things on the page.
+    use layoutregions::segment::mono::MAX_STEP;
+    for (step, one) in [(MAX_STEP * 0.95, true), (MAX_STEP * 1.05, false)] {
+        let mut texts = lines_at(&CODE, 1.2);
+        for r in texts.iter_mut().skip(2) {
+            r.y -= (step - 1.2) * SIZE;
+        }
+        assert_eq!(one_block(&texts), one, "{step}");
+    }
+    // A line of other text between them parts them.
+    let mut texts = lines_at(&CODE, 1.2);
+    texts.insert(
+        2,
+        run(
+            "Some words of text here",
+            50.0,
+            texts[1].y - 0.5 * SIZE,
+            99,
+            FontKind::Unknown,
+        ),
+    );
+    assert!(blocks(&texts).iter().all(|b| b.len() < texts.len() - 1));
 }
 
 #[test]
@@ -245,7 +287,7 @@ fn a_line_that_is_a_column_of_a_wider_line_is_no_line_of_a_block() {
     texts.push(run("99,00", 400.0, texts[1].y, 1, FontKind::Monospace));
     let ids: Vec<u32> = (0..CODE.len() as u32).collect();
     let per: HashMap<u32, u32> = texted_per_line(&texts);
-    assert!(mono_blocks(&texts, &ids, &per).is_empty());
+    assert!(mono_blocks(&texts, &ids, &per, Default::default()).is_empty());
     // Looked at with it, the line has a column gap.
     assert!(blocks(&texts).is_empty() || blocks(&texts)[0].len() < texts.len());
 }
@@ -263,11 +305,19 @@ fn text_in_a_proportional_face_makes_no_block() {
 }
 
 /// A page with the block of [`CODE`] and `alone` lines in the monospaced face that stand
-/// alone (an address, far under the block).
+/// alone (an address under a line of text under the block).
 fn page_with_lines_alone(alone: usize) -> Vec<TextRun> {
     let mut texts = lines_at(&CODE, 1.2);
+    // A line of text parts the block from the lines alone.
+    texts.push(run(
+        "Some words of text",
+        50.0,
+        500.0,
+        CODE.len() as u32,
+        FontKind::Unknown,
+    ));
     for k in 0..alone {
-        let line = CODE.len() as u32 + k as u32;
+        let line = CODE.len() as u32 + 1 + k as u32;
         texts.push(run(
             "Musterweg 1",
             50.0,
@@ -365,4 +415,82 @@ fn rows_that_end_in_a_column_of_amounts_are_no_block() {
         1.2,
     );
     assert!(one_block(&code));
+}
+
+#[test]
+fn a_block_is_set_no_larger_than_the_text_around_it() {
+    use layoutregions::segment::mono::{CODE_SIZE_TIE, page_has_blocks};
+    let page = |factor: f32| {
+        let mut texts = lines_at(&CODE, 1.2);
+        for r in &mut texts {
+            r.size *= factor;
+        }
+        texts.push(run(
+            "Some words of text",
+            50.0,
+            500.0,
+            CODE.len() as u32,
+            FontKind::Unknown,
+        ));
+        texts
+    };
+    let near = page(1.0 + CODE_SIZE_TIE * 0.8);
+    assert!(page_has_blocks(&near, &texted_per_line(&near)));
+    let larger = page(1.0 + CODE_SIZE_TIE * 1.6);
+    assert!(!page_has_blocks(&larger, &texted_per_line(&larger)));
+}
+
+#[test]
+fn a_listing_goes_on_over_a_page_break_when_a_part_of_it_is_code() {
+    use layoutregions::segment::mono::{EdgePage, listing_edges};
+    // Page 1 ends in CODE, page 2 starts with one flat line: both are the listing's.
+    let first = lines_at(&CODE, 1.2);
+    let tail = vec![run("# end", 50.0, 780.0, 0, FontKind::Monospace)];
+    let pages = [
+        EdgePage {
+            texts: &first,
+            furniture: &[],
+        },
+        EdgePage {
+            texts: &tail,
+            furniture: &[],
+        },
+    ];
+    let edges = listing_edges(&pages);
+    assert_eq!(edges[0].ends, Some(0));
+    assert_eq!(edges[1].starts, Some(0));
+    // Two flat parts: no code, no edges.
+    let flat = lines_at(&[(0.0, "a: 1"), (0.0, "b: 2")], 1.2);
+    let pages = [
+        EdgePage {
+            texts: &flat,
+            furniture: &[],
+        },
+        EdgePage {
+            texts: &tail,
+            furniture: &[],
+        },
+    ];
+    let edges = listing_edges(&pages);
+    assert!(edges.iter().all(|e| e.starts.is_none() && e.ends.is_none()));
+    // A line of text after the listing ends the page's text: it goes on no further.
+    let mut ended = lines_at(&CODE, 1.2);
+    ended.push(run(
+        "Some words of text",
+        50.0,
+        500.0,
+        CODE.len() as u32,
+        FontKind::Unknown,
+    ));
+    let pages = [
+        EdgePage {
+            texts: &ended,
+            furniture: &[],
+        },
+        EdgePage {
+            texts: &tail,
+            furniture: &[],
+        },
+    ];
+    assert!(listing_edges(&pages)[1].starts.is_none());
 }

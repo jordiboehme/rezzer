@@ -236,6 +236,9 @@ pub(crate) struct Style {
     facts: layoutregions::file::FileFacts,
     /// The facts as the typers look them up.
     index: layoutregions::typers::FileIndex,
+    /// The listings in a monospaced face that go on over a page break as code, by page (see
+    /// [`layoutregions::segment::mono::listing_edges`]).
+    pub(crate) code_edges: BTreeMap<u32, layoutregions::segment::mono::Edges>,
 }
 
 /// One visual line.
@@ -308,7 +311,7 @@ impl Style {
     ) -> (Style, bool) {
         let (facts, stopped) = file::learn_until(pages, tagged, &ends_in_amount, stop);
         let index = layoutregions::typers::FileIndex::new(&facts);
-        let style = Style {
+        let mut style = Style {
             body_size: facts.body_size,
             heading_sizes: facts.heading_sizes.clone(),
             running: RunningIndex::new(&facts.running),
@@ -316,8 +319,56 @@ impl Style {
             legends: facts.legends.clone(),
             facts,
             index,
+            code_edges: BTreeMap::new(),
         };
+        if !stopped {
+            style.code_edges = style.listing_edges(pages);
+        }
         (style, stopped)
+    }
+
+    /// The listings in a monospaced face that go on over a page break as code (see
+    /// [`layoutregions::segment::mono::listing_edges`]): each page's runs in the order of
+    /// their places, its running headers and footers named. Only pages with a run in a
+    /// monospaced face are looked at, with the pages next to them.
+    fn listing_edges(
+        &self,
+        pages: &[PageText<'_>],
+    ) -> BTreeMap<u32, layoutregions::segment::mono::Edges> {
+        use layoutregions::segment::mono::{EdgePage, listing_edges};
+        if !pages
+            .iter()
+            .any(|p| p.runs.iter().any(|r| crate::text::is_monospaced(r.family)))
+        {
+            return BTreeMap::new();
+        }
+        let per_page: Vec<(Vec<layoutregions::TextRun>, Vec<u32>)> = pages
+            .iter()
+            .map(|p| {
+                let mut order: Vec<&Run> = p.runs.iter().collect();
+                order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
+                let texts = order.into_iter().map(crate::engine::text_run).collect();
+                let all = lines(p.runs);
+                let bands = self.furniture(&all, p.height, &[]);
+                let furniture = all
+                    .iter()
+                    .zip(bands)
+                    .filter(|(_, b)| b.is_some())
+                    .filter_map(|(l, _)| l.runs.first().map(|r| r.line))
+                    .collect();
+                (texts, furniture)
+            })
+            .collect();
+        let edge_pages: Vec<EdgePage<'_>> = per_page
+            .iter()
+            .map(|(texts, furniture)| EdgePage { texts, furniture })
+            .collect();
+        pages
+            .iter()
+            .zip(listing_edges(&edge_pages))
+            .filter(|(_, e)| e.starts.is_some() || e.ends.is_some())
+            .map(|(p, e)| (p.page, e))
+            .collect()
     }
 
     /// The band of each line that is a running header or footer on its page (see
@@ -746,14 +797,29 @@ pub(crate) fn engine_decisions_why(
     let no_signal = |_: usize| -> (layoutregions::Signal, bool) {
         unreachable!("no run is in a part of today's reading")
     };
+    // The listings over page breaks, from the pages in place order (no running lines known).
+    let ordered: Vec<layoutregions::PageIn> = pages
+        .iter()
+        .map(|p| layoutregions::RunOrder::of(p).map_or_else(|| p.clone(), |o| o.page))
+        .collect();
+    let edges = layoutregions::segment::mono::listing_edges(
+        &ordered
+            .iter()
+            .map(|p| layoutregions::segment::mono::EdgePage {
+                texts: &p.texts,
+                furniture: &[],
+            })
+            .collect::<Vec<_>>(),
+    );
     pages
         .iter()
-        .map(|page| {
+        .enumerate()
+        .map(|(n, page)| {
             let grids = layoutregions::segment::drawn::grids(&page.rules);
             let decided = decide::decide(
                 page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, edges.get(n).copied().unwrap_or_default()),
                 &ends_in_amount,
                 (&no_pre, &no_signal),
                 &limits,
@@ -1667,7 +1733,15 @@ fn page_blocks_until(
     let mut decided = decide::decide(
         &engine_in,
         &drawn.structure.grids,
-        (&cx.style.facts, &cx.style.index),
+        (
+            &cx.style.facts,
+            &cx.style.index,
+            cx.style
+                .code_edges
+                .get(&engine_in.page)
+                .copied()
+                .unwrap_or_default(),
+        ),
         &ends_in_amount,
         (&pre_of_run, &pre_signal),
         &limits,

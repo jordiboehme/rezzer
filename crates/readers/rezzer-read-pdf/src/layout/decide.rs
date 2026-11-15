@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use layoutregions::extract::text::Demotion;
 use layoutregions::file::FileFacts;
 use layoutregions::segment::drawn::{Grids, Unsearched};
+use layoutregions::segment::mono::Edges;
 use layoutregions::segment::{SegId, Segments, Source};
 use layoutregions::typers::{FileIndex, PageFacts, Typed};
 use layoutregions::{
@@ -220,15 +221,16 @@ pub(super) type Pre<'a> = (&'a HashMap<u32, usize>, &'a dyn Fn(usize) -> (Signal
 pub(super) fn decide(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
-    file: (&FileFacts, &FileIndex),
+    file: (&FileFacts, &FileIndex, Edges),
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> Decided {
+    let edges = file.2;
     let Some(order) = layoutregions::RunOrder::of(page) else {
         let facts = PageFacts::of(file.0, file.1, page.page);
-        return decide_in_order(page, grids, facts, ends_in_amount, pre, limits, stop);
+        return decide_in_order(page, grids, edges, facts, ends_in_amount, pre, limits, stop);
     };
     let pre_of: HashMap<u32, usize> = pre
         .0
@@ -242,6 +244,7 @@ pub(super) fn decide(
     let mut d = decide_in_order(
         &order.page,
         grids,
+        edges,
         PageFacts {
             file: file.0,
             index: file.1,
@@ -268,9 +271,11 @@ pub(super) fn decide(
 
 /// [`decide`] on a page whose runs stand in the order of their places, with the facts of its
 /// file and the page's own legend named by the ids of `page`.
+#[allow(clippy::too_many_arguments)]
 fn decide_in_order(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
+    edges: Edges,
     facts: PageFacts<'_>,
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
@@ -278,7 +283,8 @@ fn decide_in_order(
     stop: &dyn Fn() -> bool,
 ) -> Decided {
     let margins = Margins::of(limits);
-    let (segs, drawn) = layoutregions::segment::segment_page_drawn(page, grids, limits, stop);
+    let (segs, drawn) =
+        layoutregions::segment::segment_page_drawn_edges(page, grids, edges, limits, stop);
     let untyped = drawn.is_none();
     let (segs, typed) = match drawn {
         Some(drawn) => {
@@ -1854,7 +1860,7 @@ mod tests {
             let d = decide(
                 &page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),
@@ -1963,7 +1969,7 @@ mod tests {
             let d = decide(
                 page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),

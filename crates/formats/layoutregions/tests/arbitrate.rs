@@ -361,6 +361,7 @@ impl Build {
             root: SegId(0),
             issues: Vec::new(),
             short: Vec::new(),
+            edges: Default::default(),
         }
     }
 }
