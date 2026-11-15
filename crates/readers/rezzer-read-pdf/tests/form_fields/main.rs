@@ -20,8 +20,8 @@ mod ends;
 mod shapes;
 
 use check::{
-    Broken, Inv, Known, assert_fields, blocks, check_fields, check_page, check_title, pairs_of,
-    read, read_pages, unexpected,
+    Broken, GLUED_CLASS, GLUED_RATE, Inv, Known, assert_fields, blocks, check_fields, check_page,
+    check_title, pairs_of, read, read_pages, unexpected,
 };
 use common::{all_text, label};
 use draw::{Stroke, bar_h, bar_v, mark_b};
@@ -1906,11 +1906,15 @@ const KNOWN: &[Known] = &[
     ),
 ];
 
-/// Why a variant with the rate's raised marker is pinned (0.1.1 glued marker).
-const GLUED_RATE: &str = "the raised marker of the rate label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the rate does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
-
-/// Why a variant with the tax class's raised marker is pinned (0.1.1 glued marker).
-const GLUED_CLASS: &str = "the raised marker of the tax class label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the tax class does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
+/// A glued-marker pin holds only the break of its marked label: another label that does not
+/// pair in a pinned variant is reported.
+#[test]
+fn a_glued_marker_pin_holds_only_its_label() {
+    let known: &[Known] = &[("k", Inv::ClearPairs, GLUED_RATE)];
+    let read = |text: &str| vec![("k".to_string(), vec![Broken(Inv::ClearPairs, text.into())])];
+    assert!(unexpected(read("Satz % does not pair"), known).is_empty());
+    assert_eq!(unexpected(read("Ort does not pair"), known).len(), 1);
+}
 
 /// The check of known variants bites: a known variant that breaks another invariant than
 /// its own, or that holds them all, is reported; so is any other variant that breaks one.

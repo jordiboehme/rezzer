@@ -117,6 +117,31 @@ fn the_sample_covers_every_pair_of_axis_values() {
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
 
+/// A glued-marker pin holds only the break of a marked label: another label that does not
+/// pair in a pinned variant is reported.
+#[test]
+fn a_glued_marker_pin_holds_only_its_labels() {
+    let known = [Known {
+        shape: "s",
+        variants: &["k"],
+        broken: &[Inv::ClearPairs],
+        cause: Cause::Class("0.1.1 glued marker"),
+        why: "a reason",
+    }];
+    let b = |text: &str| Broken(Inv::ClearPairs, text.to_string());
+    let read = |broken: Vec<Broken>| vec![("k".to_string(), broken)];
+    let held = read(vec![
+        b("page 1: Stkl does not pair"),
+        b("page 2: Satz % does not pair"),
+    ]);
+    assert!(unexpected_in("s", &held, &known).is_empty());
+    let other = read(vec![
+        b("page 1: Stkl does not pair"),
+        b("page 1: Ort does not pair"),
+    ]);
+    assert_eq!(unexpected_in("s", &other, &known).len(), 1);
+}
+
 /// The check of pinned breaks bites: a pinned variant that breaks another invariant, or
 /// none, is reported; so is a variant that is not pinned and breaks one, and an entry whose
 /// variant is not in the sample.

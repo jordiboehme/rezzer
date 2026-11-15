@@ -277,6 +277,22 @@ pub(crate) fn check_title(out: &ReadOutcome) -> Vec<Broken> {
 /// A known break: the variant's name, the one invariant it breaks, and why.
 pub(crate) type Known = (&'static str, Inv, &'static str);
 
+/// Why a variant with the rate's raised marker is pinned (0.1.1 glued marker).
+pub(crate) const GLUED_RATE: &str = "the raised marker of the rate label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the rate does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
+
+/// Why a variant with the tax class's raised marker is pinned (0.1.1 glued marker).
+pub(crate) const GLUED_CLASS: &str = "the raised marker of the tax class label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the tax class does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
+
+/// Whether a break of a pinned variant is one its pin names: a glued-marker pin holds only
+/// the break of its marked label, any other pin every break of its invariant.
+fn pinned_text(reason: &str, text: &str) -> bool {
+    match reason {
+        GLUED_RATE => text == "Satz % does not pair",
+        GLUED_CLASS => text == "Stkl does not pair",
+        _ => true,
+    }
+}
+
 /// Holds each read to the invariants, with `known` the variants that break one: the names
 /// of the variants that break another one or break none though they are known.
 pub(crate) fn unexpected(reads: Vec<(String, Vec<Broken>)>, known: &[Known]) -> Vec<String> {
@@ -289,7 +305,9 @@ pub(crate) fn unexpected(reads: Vec<(String, Vec<Broken>)>, known: &[Known]) -> 
     let mut out = Vec::new();
     for (name, broken) in reads {
         let held = match known.iter().find(|k| k.0 == name) {
-            Some(k) => !broken.is_empty() && broken.iter().all(|b| b.0 == k.1),
+            Some(k) => {
+                !broken.is_empty() && broken.iter().all(|b| b.0 == k.1 && pinned_text(k.2, &b.1))
+            }
             None => broken.is_empty(),
         };
         if !held {
