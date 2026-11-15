@@ -1471,10 +1471,30 @@ pub(crate) fn value_shape(text: &str) -> bool {
     matches!(
         Shape::of(text),
         Some(Shape::Number | Shape::Percent | Shape::Date)
-    ) || (kind_of(text) == ValueKind::Code
-        && text
-            .split_whitespace()
-            .all(|w| w.chars().any(|c| c.is_ascii_digit())))
+    ) || dotted_date(text.trim())
+        || (kind_of(text) == ValueKind::Code
+            && text
+                .split_whitespace()
+                .all(|w| w.chars().any(|c| c.is_ascii_digit())))
+}
+
+/// Whether `text` is a day, a month and a year parted by dots, the day and the month of one
+/// or two digits, the year of two or four (`1.03.25`, `1.10.80`, `01.10.1980`), with a day
+/// of 1 to 31 and a month of 1 to 12: the date of a print run, which [`Shape::of`] leaves
+/// without a shape so that a column of versions (`1.2.24`, `1.10.24`) is not read as dates.
+/// As the value of a label a version and a date are both a value of a shape of its own, so
+/// the two need no telling apart here.
+fn dotted_date(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    let [d, m, y] = parts[..] else { return false };
+    let num =
+        |p: &str, lens: &[usize]| lens.contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    let value = |p: &str| p.parse::<u32>().unwrap_or(0);
+    num(d, &[1, 2])
+        && num(m, &[1, 2])
+        && num(y, &[2, 4])
+        && (1..=31).contains(&value(d))
+        && (1..=12).contains(&value(m))
 }
 
 /// How a box is read as one field, as the boxes of a page are (see
@@ -1663,12 +1683,62 @@ pub(crate) fn page_pair_lines(view: &PageView<'_>) -> Vec<u32> {
     out
 }
 
-/// Whether the page reads as a page of pairs to the line `line` (see [`PAGE_PAIRS`]).
+/// The lines (sorted, each once) of each table of the page over two lines or more, on its own
+/// evidence: each table or pair region the host gives, and each segment the table typer reads
+/// as a table ([`crate::typers::table::type_table`]).
+pub(crate) fn page_table_lines(view: &PageView<'_>) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    let lines_of = |prims: &[crate::PrimId]| {
+        let mut lines: Vec<u32> = prims
+            .iter()
+            .filter_map(|p| match p {
+                crate::PrimId::Text(i) => view.page.texts.get(*i as usize).map(|t| t.line),
+                _ => None,
+            })
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    };
+    // The tables and the pair regions the host gives (a reader's own pass over ruled or
+    // borderless tables), over two lines or more.
+    for g in &view.page.given {
+        crate::work::add(1 + g.prims.len() as u64);
+        if matches!(g.kind, Kind::Table | Kind::LabelValue) {
+            let lines = lines_of(&g.prims);
+            if lines.len() >= 2 {
+                out.push(lines);
+            }
+        }
+    }
+    for seg in &view.segs.all {
+        crate::work::add(1);
+        if crate::typers::table::type_table(view, seg).is_none() {
+            continue;
+        }
+        crate::work::add(seg.prims.len() as u64);
+        let lines = lines_of(&seg.prims);
+        if lines.len() >= 2 {
+            out.push(lines);
+        }
+    }
+    out
+}
+
+/// Whether the page reads as a page of pairs to the line `line` (see [`PAGE_PAIRS`]): the
+/// other lines that read as pairs on their own evidence, and each table of the page that does
+/// not hold the line counted as [`PAGE_PAIRS`] of them (a page that holds a table of data is
+/// a page of data, as a form is).
 fn page_of_pairs(view: &PageView<'_>, line: u32) -> bool {
     let lines = view.pair_lines();
     crate::work::add(1);
     let own = usize::from(lines.binary_search(&line).is_ok());
-    lines.len() - own >= PAGE_PAIRS
+    if lines.len() - own >= PAGE_PAIRS {
+        return true;
+    }
+    let tables = view.table_lines();
+    crate::work::add(1 + tables.len() as u64);
+    tables.iter().any(|t| t.binary_search(&line).is_err())
 }
 
 /// [`label_value`], with the support of the page (see [`page_of_pairs`]) for a lone line of
@@ -2900,6 +2970,28 @@ mod tests {
     /// or a sentence after a run-in label holds a colon too; backed (a line beside it that
     /// parts the same way, or a caller's own evidence) or among other lines it is a pair by
     /// its short value. Both ways: the same line in each stand.
+    /// A day, a month and a year parted by dots, with a day and a month of one or two digits
+    /// and a year of two or four, in range, is a value of a shape; a version of three parts
+    /// with a last part of one digit, a day or a month out of range, or other marks are not.
+    #[test]
+    fn a_dotted_date_with_short_parts_is_a_value_shape() {
+        for (text, want) in [
+            ("1.03.25", true),
+            ("1.10.80", true),
+            ("01.10.1980", true),
+            ("31.12.99", true),
+            ("3.3.6", false),
+            ("10.0.1", false),
+            ("32.1.25", false),
+            ("1.13.25", false),
+            ("0.1.25", false),
+            ("1.03.250", false),
+            ("1/03/25", false),
+        ] {
+            assert_eq!(value_shape(text), want, "{text}");
+        }
+    }
+
     #[test]
     fn a_lone_line_with_a_colon_is_a_pair_only_by_the_shape_of_its_value_or_its_backing() {
         let pairs = |line: &[TextRun], stand: Stand| {

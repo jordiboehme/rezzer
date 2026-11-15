@@ -2419,6 +2419,57 @@ fn a_lone_colon_line_is_a_pair_on_a_page_of_pairs() {
     ));
 }
 
+/// A lone colon line with a short value of words is a pair on a page that holds a table of
+/// rows on its own evidence (a ruled grid of numbers far from it), and not on the same page
+/// without the table.
+#[test]
+fn a_lone_colon_line_is_a_pair_on_a_page_with_a_table() {
+    let size = 9.2;
+    let typed = |table: bool| {
+        let mut texts = vec![run("Alpha Beta: Gamma Delta", 72.0, 600.0, size, 100)];
+        let mut rules = Vec::new();
+        if table {
+            let rows: [&[&str]; 4] = [
+                &["Item", "Count", "Price"],
+                &["Lorem", "12", "3,50"],
+                &["Ipsum", "7", "1,20"],
+                &["Dolor", "4", "9,00"],
+            ];
+            texts.extend(rows_at(&rows, &[303.0, 383.0, 463.0], 420.0, size, 200));
+            rules = grid_rules(
+                &[300.0, 380.0, 460.0, 540.0],
+                &[432.0, 418.0, 404.0, 390.0, 376.0],
+            );
+        }
+        let tree = Tree {
+            page: sheet(texts, rules),
+        };
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    assert!(!typed(false));
+    assert!(typed(true));
+}
+
 /// Items of a list that read `label: value`, each cut into a
 /// band of its own by the equal white space between them, are items of their list and no
 /// tables of one row: with a bullet set as a letter that every item opens with, or with an
