@@ -577,3 +577,54 @@ fn code_set_larger_than_text_right_around_it_is_data() {
     assert_eq!(face(&page(AROUND * 0.8)), Some(Face::Data));
     assert_eq!(face(&page(AROUND * 1.2)), Some(Face::Unsure));
 }
+
+#[test]
+fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_not() {
+    use layoutregions::Bounds;
+    use layoutregions::segment::mono::{SPAN_GAP, code_text};
+    // Line 0: text with a key in the face a word space after it. Line 1: a label and its value
+    // in the face a cell gap after it.
+    let text = run("set the key", 50.0, 700.0, 0, FontKind::Unknown);
+    let key = run(
+        "auto_ingest",
+        text.x + text.w + 0.3 * SIZE,
+        700.0,
+        0,
+        FontKind::Monospace,
+    );
+    let label = run("Total", 50.0, 680.0, 1, FontKind::Unknown);
+    let value = run(
+        "12,50",
+        label.x + label.w + SPAN_GAP * 1.5 * SIZE,
+        680.0,
+        1,
+        FontKind::Monospace,
+    );
+    let texts = vec![text, key, label, value];
+    let per_line = texted_per_line(&texts);
+    assert_eq!(
+        code_text(&texts, &per_line, Default::default(), &[]),
+        vec![true, true, false, false]
+    );
+    // The same line in a cell of a grid of drawn lines is the cell's text.
+    let grid = Bounds {
+        x0: 40.0,
+        y0: 690.0,
+        x1: 400.0,
+        y1: 720.0,
+    };
+    assert_eq!(
+        code_text(&texts, &per_line, Default::default(), &[grid]),
+        vec![false; 4]
+    );
+    // A grid elsewhere on the page changes nothing.
+    let away = Bounds {
+        y0: 100.0,
+        y1: 200.0,
+        ..grid
+    };
+    assert_eq!(
+        code_text(&texts, &per_line, Default::default(), &[away]),
+        vec![true, true, false, false]
+    );
+}

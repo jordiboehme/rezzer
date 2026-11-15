@@ -708,40 +708,170 @@ pub fn page_code(
 /// several.
 pub const SPAN_GAP: f32 = 1.0;
 
-/// Whether a run of `texts` in a monospaced face stands inside running text: on a line with
-/// text in another face, on its baseline (within [`CODE_SIZE_TIE`] of its size), no larger
-/// than it, and within [`SPAN_GAP`] of it on one side. And whether a run of the face stands
-/// on a line with text in another face but further than that from all of it: a value a cell
-/// gap from its label.
+/// Whether a run of `texts` in a monospaced face stands inside running text (see
+/// [`spans_of`]), and whether a run of the face stands on a line with text in another face but
+/// further than that from it: a value a cell gap from its label.
 fn in_text(texts: &[TextRun]) -> (bool, bool) {
-    let mut by_line: HashMap<u32, Vec<&TextRun>> = HashMap::new();
-    for r in texts.iter().filter(|r| !r.text.trim().is_empty()) {
-        by_line.entry(r.line).or_default().push(r);
+    let near = spans_of(texts);
+    (near.contains(&Some(true)), near.contains(&Some(false)))
+}
+
+/// For each run of `texts`, by id: for a run with ink in a monospaced face on a line with text
+/// in another face, whether it stands inside that text, a code span: on its baseline (within
+/// [`CODE_SIZE_TIE`] of its size), no larger than it, and within [`SPAN_GAP`] of it on one
+/// side. `None` for every other run. Only the nearest run in another face on each side is
+/// looked at (the runs of a line by their left edge): text further off is further than the
+/// nearest, so the work is the sort of each line.
+pub fn spans_of(texts: &[TextRun]) -> Vec<Option<bool>> {
+    let mut out = vec![None; texts.len()];
+    let mut by_line: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, r) in texts.iter().enumerate() {
+        if !r.text.trim().is_empty() {
+            by_line.entry(r.line).or_default().push(i as u32);
+        }
     }
     work::add(texts.len() as u64);
-    let (mut spans, mut apart) = (false, false);
-    for runs in by_line.values() {
-        for code in runs.iter().filter(|r| r.font_kind == FontKind::Monospace) {
-            let (c0, c1) = (code.x, code.x + code.w);
-            let mut text = runs
-                .iter()
-                .filter(|t| t.font_kind != FontKind::Monospace)
-                .peekable();
-            if text.peek().is_none() {
+    for ids in by_line.values_mut() {
+        if !ids
+            .iter()
+            .any(|&i| texts[i as usize].font_kind == FontKind::Monospace)
+        {
+            continue;
+        }
+        ids.sort_by(|&a, &b| texts[a as usize].x.total_cmp(&texts[b as usize].x));
+        work::add(ids.len() as u64);
+        // The nearest run in another face before each place of the line, and after it.
+        let other = |i: &u32| texts[*i as usize].font_kind != FontKind::Monospace;
+        let mut before: Vec<Option<u32>> = Vec::with_capacity(ids.len());
+        let mut last = None;
+        for i in ids.iter() {
+            before.push(last);
+            if other(i) {
+                last = Some(*i);
+            }
+        }
+        let mut after: Vec<Option<u32>> = vec![None; ids.len()];
+        let mut next = None;
+        for (k, i) in ids.iter().enumerate().rev() {
+            after[k] = next;
+            if other(i) {
+                next = Some(*i);
+            }
+        }
+        if last.is_none() {
+            continue;
+        }
+        for (k, &i) in ids.iter().enumerate() {
+            let code = &texts[i as usize];
+            if code.font_kind != FontKind::Monospace {
                 continue;
             }
-            let near = text.any(|t| {
+            let (c0, c1) = (code.x, code.x + code.w);
+            let near = [before[k], after[k]].into_iter().flatten().any(|t| {
+                let t = &texts[t as usize];
                 let size = t.size.max(1.0);
                 let gap = (t.x - c1).max(c0 - (t.x + t.w));
                 code.size <= t.size * (1.0 + CODE_SIZE_TIE)
                     && (code.y - t.y).abs() <= CODE_SIZE_TIE * size
                     && gap <= SPAN_GAP * size
             });
-            spans |= near;
-            apart |= !near;
+            out[i as usize] = Some(near);
         }
     }
-    (spans, apart)
+    out
+}
+
+/// For each run of the page of `texts` (in the order of its places), by id, whether it is code
+/// that no pair or table rule reads (see [`page_face`]):
+///
+/// - on a page of any use, the runs of a listing that goes on over a page break as code;
+/// - on a page whose face is code, the runs of its listings and of its lines all in the face
+///   that are not set as data; on an unsure page, the runs of its lines all in the face;
+/// - on a page whose face is code or unsure, every run of a line on which a run of the face
+///   stands inside running text (a code span, see [`spans_of`]): the line holds code, and a
+///   pair or a row read in it would part the code.
+///
+/// A run of the face a cell gap from the text of its line is no code here (a value of a form,
+/// a cell of a table), nor are lines set as data (rows of columns, amounts flush right). No
+/// run of a line that stands in a grid of drawn lines (`grids`, the frames of the page's grids
+/// of two cells or more) is code here: the grid is structure the page states, its text is the
+/// text of its cells, and a line of it taken away would leave a row empty.
+pub fn code_text(
+    texts: &[TextRun],
+    per_line: &HashMap<u32, u32>,
+    edges: Edges,
+    grids: &[crate::Bounds],
+) -> Vec<bool> {
+    let mut out = vec![false; texts.len()];
+    let Some(face) = page_face(texts, per_line, edges) else {
+        return out;
+    };
+    for &i in face.blocks.iter().chain(&face.plain).flatten() {
+        if let Some(slot) = out.get_mut(i as usize) {
+            *slot = true;
+        }
+    }
+    if face.face != Face::Data {
+        let lines: std::collections::HashSet<u32> = spans_of(texts)
+            .iter()
+            .zip(texts)
+            .filter(|(near, _)| **near == Some(true))
+            .map(|(_, r)| r.line)
+            .collect();
+        if !lines.is_empty() {
+            for (slot, r) in out.iter_mut().zip(texts) {
+                *slot |= lines.contains(&r.line);
+            }
+        }
+    }
+    let gridded = lines_in(texts, &out, grids);
+    if !gridded.is_empty() {
+        for (slot, r) in out.iter_mut().zip(texts) {
+            if gridded.contains(&r.line) {
+                *slot = false;
+            }
+        }
+    }
+    out
+}
+
+/// The line numbers of the runs of `texts` marked in `marked` whose middle stands in one of
+/// the frames `grids`. The marked runs are put in order of their middle's height once, and
+/// each frame looks up those in its height: the work is the frames and the marked runs that
+/// stand in them, not every run against every frame.
+fn lines_in(
+    texts: &[TextRun],
+    marked: &[bool],
+    grids: &[crate::Bounds],
+) -> std::collections::HashSet<u32> {
+    let mut found = std::collections::HashSet::new();
+    if grids.is_empty() {
+        return found;
+    }
+    let middle = |r: &TextRun| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let mut at: Vec<(f32, f32, u32)> = texts
+        .iter()
+        .zip(marked)
+        .filter(|(_, m)| **m)
+        .map(|(r, _)| {
+            let (x, y) = middle(r);
+            (y, x, r.line)
+        })
+        .filter(|(y, x, _)| y.is_finite() && x.is_finite())
+        .collect();
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    work::add(at.len() as u64 + grids.len() as u64);
+    for g in grids {
+        let lo = at.partition_point(|p| p.0 < g.y0.min(g.y1));
+        let hi = at.partition_point(|p| p.0 <= g.y0.max(g.y1));
+        work::add(hi.saturating_sub(lo) as u64);
+        for &(_, x, line) in at.get(lo..hi).unwrap_or(&[]) {
+            if x >= g.x0.min(g.x1) && x <= g.x0.max(g.x1) {
+                found.insert(line);
+            }
+        }
+    }
+    found
 }
 
 /// The preformatted blocks of the page of `texts` (see [`page_face`]): on a page whose face

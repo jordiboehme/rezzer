@@ -304,16 +304,13 @@ pub fn type_segments(view: &PageView<'_>) -> BTreeMap<SegId, Vec<Typed>> {
                 return (seg.id, Vec::new());
             }
             // Code in running text (a key and its value, a call) on a page whose monospaced face
-            // is code is no label, value or cell: no pair or table rule reads a segment that
-            // holds it.
-            let code = view.code_face()
-                && seg.prims.iter().any(|p| match *p {
-                    PrimId::Text(i) => view.page.texts.get(i as usize).is_some_and(|r| {
-                        r.font_kind == crate::input::FontKind::Monospace
-                            && !r.text.trim().is_empty()
-                    }),
-                    _ => false,
-                });
+            // is code or unsure is no label, value or cell: no pair or table rule reads a
+            // segment that holds it (see `mono::code_text`: a value a cell gap from its label
+            // and the text of a drawn grid are no such code).
+            let code = seg.prims.iter().any(|p| match *p {
+                PrimId::Text(i) => view.code_text().get(i as usize).copied().unwrap_or(false),
+                _ => false,
+            });
             let typed = TYPERS
                 .iter()
                 .filter(|(kind, _)| {
@@ -807,9 +804,9 @@ pub struct PageView<'a> {
     /// The lines of each segment the table typer reads as a table of two lines or more (see
     /// [`pairs::page_table_lines`]), each sorted, worked out once.
     table_lines: OnceCell<Vec<Vec<u32>>>,
-    /// Whether the page's monospaced face is code, not data (see
-    /// [`crate::segment::mono::page_code`]), worked out once.
-    code_face: OnceCell<bool>,
+    /// For each run, whether it is code no pair or table rule reads (see
+    /// [`crate::segment::mono::code_text`]), worked out once.
+    code_text: OnceCell<Vec<bool>>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -1003,7 +1000,7 @@ impl<'a> PageView<'a> {
             block_of: OnceCell::new(),
             pair_lines: OnceCell::new(),
             table_lines: OnceCell::new(),
-            code_face: OnceCell::new(),
+            code_text: OnceCell::new(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1219,13 +1216,25 @@ impl<'a> PageView<'a> {
         })
     }
 
-    /// Whether the page's monospaced face is code or unsure (see
-    /// [`crate::segment::mono::page_face`]): no pair or table rule reads code there.
-    pub(crate) fn code_face(&self) -> bool {
-        *self.code_face.get_or_init(|| {
-            crate::work::add(self.page.texts.len() as u64);
-            crate::segment::mono::page_face(&self.page.texts, &self.per_line, self.segs.edges)
-                .is_some_and(|f| f.face != crate::segment::mono::Face::Data)
+    /// For each run of the page, by its id, whether it is code no pair or table rule reads
+    /// (see [`crate::segment::mono::code_text`]), with the frames of the grid segments of the
+    /// view's tree as the page's grids.
+    pub(crate) fn code_text(&self) -> &[bool] {
+        self.code_text.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64 + self.segs.all.len() as u64);
+            let grids: Vec<crate::Bounds> = self
+                .segs
+                .all
+                .iter()
+                .filter(|s| matches!(s.source, crate::segment::Source::Grid { .. }))
+                .map(|s| s.bounds)
+                .collect();
+            crate::segment::mono::code_text(
+                &self.page.texts,
+                &self.per_line,
+                self.segs.edges,
+                &grids,
+            )
         })
     }
 
