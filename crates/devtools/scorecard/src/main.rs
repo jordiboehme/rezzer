@@ -16,6 +16,12 @@
 //! #n` when a read of a set was being checked, and nothing else.
 //!   `--tsv` and `--regions-tsv` add the lines of the set named by `--set` to the scorecard
 //!   and regions tables.
+//! - `scorecard bar [--allow <file>] <before-dir> <after-dir>`: compares two folders scored
+//!   with the same tool and truth (as `scorecard.sh` or `rescore.sh` writes them) fact by
+//!   fact. It prints every fact whose verdict changed and every break: a set, half and class
+//!   with more wrong or fewer passed facts, a fact that is wrong now, a held fact that is not
+//!   held now. `--allow` names facts that may go from held to missing. Exit code 1 on a
+//!   break, 2 on an error.
 //! - `scorecard trace <json> <anchor or text>`: the kind, certainty, evidence ids and bounds
 //!   of the region at the anchor, or of the regions that hold the text. No other text.
 //! - `scorecard gen tagged <json>`, `gen invoice <pdf> <json>`, `gen fields <json>` and
@@ -37,13 +43,14 @@ use rezzer_model::Document;
 use scorecard::facts::Fact;
 use scorecard::generate::{fields::fields, invoice, tagged::tagged, writable};
 use scorecard::report::CURRENT;
-use scorecard::report::{REGION_HEAD, SCORE_HEAD, score_set, summary};
+use scorecard::report::{REGION_HEAD, SCORE_HEAD, bar, score_set, summary};
 use scorecard::split::{half, key};
 use scorecard::strip::{Stripped, strip_tags};
 use scorecard::trace::trace;
 
 const USAGE: &str = "usage: scorecard check [--names] [--set <name>] [--tsv <file>] \
 [--regions-tsv <file>] <assertions-dir> <json-dir>
+       scorecard bar [--allow <file>] <before-dir> <after-dir>
        scorecard trace <json> <anchor or text>
        scorecard gen tagged <json>
        scorecard gen invoice <pdf> <json>
@@ -53,11 +60,14 @@ const USAGE: &str = "usage: scorecard check [--names] [--set <name>] [--tsv <fil
        scorecard half <name>
        scorecard summary <title> <scorecard.tsv> <regions.tsv>";
 
-/// What a command ends with besides success: a wrong call, a failure, or a PDF with no tags.
+/// What a command ends with besides success: a wrong call, a failure, a PDF with no tags, a
+/// broken bar, or an input the bar cannot read.
 enum Stop {
     Usage,
     Failed(String),
     NotTagged,
+    Broken,
+    Refused(String),
 }
 
 impl From<String> for Stop {
@@ -136,6 +146,42 @@ fn check(args: &[String]) -> Result<(), Stop> {
     Ok(())
 }
 
+/// Compares two scored folders fact by fact and prints the changes and the breaks.
+fn compare(args: &[String]) -> Result<(), Stop> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (allow, before, after) = match args.as_slice() {
+        ["--allow", allow, before, after] => (Some(*allow), before, after),
+        [before, after] if !before.starts_with("--") => (None, before, after),
+        _ => return Err(Stop::Usage),
+    };
+    let bar = bar(Path::new(before), Path::new(after), allow).map_err(Stop::Refused)?;
+    let mut out = String::new();
+    for c in &bar.changed {
+        out.push_str(&format!(
+            "{}\t{}\t{} -> {}\t{}\n",
+            c.set,
+            c.file,
+            c.before.name(),
+            c.after.name(),
+            c.fact
+        ));
+    }
+    for why in &bar.broken {
+        out.push_str(&format!("broken\t{why}\n"));
+    }
+    out.push_str(&format!(
+        "{} facts changed, {} breaks\n",
+        bar.changed.len(),
+        bar.broken.len()
+    ));
+    print!("{out}");
+    if bar.broken.is_empty() {
+        Ok(())
+    } else {
+        Err(Stop::Broken)
+    }
+}
+
 /// The facts of one generator that may be written (see [`writable`]) and that no generator
 /// before it wrote for this file (`seen`), with a comment line that names the generator;
 /// nothing for no facts.
@@ -198,6 +244,7 @@ fn run(args: &[String]) -> Result<(), Stop> {
     let texts: Vec<&str> = rest.iter().map(String::as_str).collect();
     match (command.as_str(), texts.as_slice()) {
         ("check", _) => check(rest),
+        ("bar", _) => compare(rest),
         ("gen", _) => generate(rest),
         ("trace", [json, what]) => {
             let lines = trace(&document(json)?, what);
@@ -245,5 +292,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Err(Stop::NotTagged) => ExitCode::from(3),
+        Err(Stop::Broken) => ExitCode::FAILURE,
+        Err(Stop::Refused(why)) => {
+            eprintln!("scorecard: {why}");
+            ExitCode::from(2)
+        }
     }
 }

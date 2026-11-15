@@ -27,7 +27,7 @@ fn passed(doc: &Document, facts: &[Fact]) -> usize {
     parse(&written)
         .unwrap()
         .iter()
-        .filter(|w| check(&view, &w.fact).pass)
+        .filter(|w| check(&view, &w.fact).pass())
         .count()
 }
 
@@ -135,7 +135,7 @@ fn a_worse_read_of_the_same_file_fails_facts_of_its_tags() {
     let view = View::of(&worse);
     let failing: Vec<String> = facts
         .iter()
-        .filter(|f| !check(&view, f).pass)
+        .filter(|f| !check(&view, f).pass())
         .map(Fact::to_string)
         .collect();
     assert_eq!(
@@ -336,7 +336,7 @@ fn an_item_read_over_two_rows_fails_its_fact() {
     let view = View::of(&worse);
     let failing: Vec<String> = facts
         .iter()
-        .filter(|f| !check(&view, f).pass)
+        .filter(|f| !check(&view, f).pass())
         .map(Fact::to_string)
         .collect();
     // The totals are still printed, so their text facts hold: invoice truth does not see

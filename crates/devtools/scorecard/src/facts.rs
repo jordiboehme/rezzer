@@ -285,6 +285,11 @@ impl Fact {
         }
     }
 
+    /// Whether the fact says that something is not so: a `not_` kind.
+    pub fn is_negative(&self) -> bool {
+        matches!(self.kind, Kind::NotRow(..))
+    }
+
     /// The texts of the fact, in the order it names them.
     pub fn terms(&self) -> Vec<&Term> {
         match &self.kind {

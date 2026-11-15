@@ -37,8 +37,30 @@ link: URL [link]
 | `text: TEXT` | one block or one table cell holds the text |
 | `link: URL` | a link has exactly this target |
 
-A fact never holds on a read that lost one of its texts. A fact that stands more than once in
-an assertion file counts once.
+A fact that stands more than once in an assertion file counts once.
+
+### Held, missing and wrong
+
+Each fact gets one of three verdicts. Only a fact that is held passes.
+
+- **held**: the read holds the fact.
+- **wrong**: the read says something else. This is the bar for a release: no fact may be
+  wrong.
+- **missing**: the read does not say it. The texts stand, but not in the structure the fact
+  names.
+
+A fact with a text that the read lost is always wrong. `*` names no text and is never lost.
+Otherwise:
+
+| Fact | Wrong when | Missing when |
+|---|---|---|
+| `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
+| `row`, `same_row`, `cell_under` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
+| `not_row` | a row holds both | never |
+| `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |
+| `order` | the second text stands first | never |
+| `text` | the text is lost | never |
+| `link` | never | the link is not there |
 
 ### A pair in a line of text
 
@@ -113,10 +135,14 @@ Every fact ends with its class in brackets: `[table]`, `[pair]`, `[order]`, `[he
 `[text]` or `[link]`. The scorecard counts per class. The class may differ from the kind: a
 `row` fact about a totals line can be `[pair]`.
 
+A class needs 50 facts in a half before its share counts for a bar. With fewer the summary
+writes "too few facts" with the counts. This holds for every set.
+
 ## Commands
 
 ```text
 scorecard check [--names] [--set <name>] [--tsv <file>] [--regions-tsv <file>] <assertions-dir> <json-dir>
+scorecard bar [--allow <file>] <before-dir> <after-dir>
 scorecard trace <json> <anchor or text>
 scorecard gen tagged <json>
 scorecard gen invoice <pdf> <json>
@@ -127,17 +153,37 @@ scorecard half <name>
 scorecard summary <title> <scorecard.tsv> <regions.tsv>
 ```
 
-`check` prints `passed / total` per file and class, then the totals per half. Without
+`check` prints `passed / total` per file and class with the wrong and missing facts, then the
+totals per half. Without
 `--names` a file is `#n` and no text of a fact or of a file is printed. Use this for private
 files. `#n` is the place of the file's read among all reads of the set, in the order of their
 paths. An error uses the same number.
 
 Without `--names` an internal error of any command prints only `internal error`, with
-`in file #n` when a read of a set was being checked. With `--names` each file is named and its failing facts are listed. Use
-this for public files only.
+`in file #n` when a read of a set was being checked. With `--names` each file is named and its
+failing facts are listed, each as `WRONG` or `MISSING`. Use this for public files only.
 
 An assertion file with no read is counted per half (`unread_files` in the table). Its facts
 are in no count, so a set with such a file is not whole.
+
+The scorecard table has the fields `set half class passed total unread_files wrong missing`.
+`summary` also reads a table of six fields, from before `wrong` and `missing`.
+
+`bar` compares two scored folders (`scorecard.sh` or `rescore.sh` writes them) that were
+scored with the same tool and truth. It reads the scorecard table and the `check-<set>.txt`
+files of each, which must be written with `--names`. A fact that a file with a read does not
+list as failing is held. `bar` prints every fact whose verdict changed (set, file, verdict
+before and after, fact), then every break:
+
+- a set, half and class has more wrong facts, or fewer passed facts;
+- a fact is wrong now and was not before;
+- a fact that was held is not held now.
+
+With `--allow <file>` the facts named there may go from held to missing, and the fewer
+passed facts this makes is no break. A move to wrong still breaks. The file has one fact per
+line: set, file, fact and reason, parted by tabs; a line that starts with `#` is a comment.
+`bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six
+fields, a failing fact with no verdict, a check without names, a set of one folder only.
 
 `trace` prints the kind, the certainty, the evidence ids and the bounds of the region at an
 anchor, or of the regions that hold a text. It prints no text of the file.

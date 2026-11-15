@@ -8,6 +8,7 @@
 //! marker, "Found by" lines, picture notes, status marks) are left out: a fact is about the
 //! file.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use rezzer_model::{Block, Cell, Document, Inline, RegionKind, RegionNote, Value};
@@ -86,6 +87,9 @@ pub struct View {
     pub links: Vec<(String, usize)>,
     /// The mark the amounts of the document part their decimals with.
     pub decimal: Decimal,
+    /// The label and value spans of the lines `LABEL: VALUE`, read once when a fact first
+    /// needs them (see `check::line_pairs_of`).
+    pub(crate) line_pairs: OnceCell<Vec<(String, String)>>,
     /// The region listed for each anchor: the first, and a figure or a code only when no
     /// other region is listed there.
     regions: HashMap<String, RegionNote>,

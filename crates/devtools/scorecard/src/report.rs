@@ -12,27 +12,40 @@ use std::path::{Path, PathBuf};
 
 use rezzer_model::{Document, RegionKind};
 
-use crate::check::{Place, RegionKindName, check, kind_name};
+use crate::check::{Place, RegionKindName, Verdict, check, kind_name};
 use crate::doc::View;
 use crate::facts::{Class, Written, parse};
 use crate::split::{Half, half, key};
 
-/// How many facts passed, of how many.
+/// How many facts passed, of how many; and of those that did not, how many the read
+/// contradicts (`wrong`) and how many it does not say (`missing`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     pub passed: u32,
     pub total: u32,
+    pub wrong: u32,
+    pub missing: u32,
 }
 
+/// The facts a class needs in a half before its share counts for a bar: below it one fact
+/// moves the share by more than two points, so the summary writes "too few facts" instead.
+pub const FLOOR: u32 = 50;
+
 impl Counts {
-    fn add(&mut self, pass: bool) {
+    fn add(&mut self, verdict: Verdict) {
         self.total += 1;
-        self.passed += u32::from(pass);
+        match verdict {
+            Verdict::Held => self.passed += 1,
+            Verdict::Wrong => self.wrong += 1,
+            Verdict::Missing => self.missing += 1,
+        }
     }
 
     fn sum(&mut self, other: Counts) {
         self.total += other.total;
         self.passed += other.passed;
+        self.wrong += other.wrong;
+        self.missing += other.missing;
     }
 }
 
@@ -48,8 +61,8 @@ pub struct FileScore {
     pub classes: BTreeMap<Class, Counts>,
     /// The facts by where their text stands in the read.
     pub places: BTreeMap<Place, Counts>,
-    /// The failing facts: the line number in the assertion file and the line.
-    pub failing: Vec<(usize, String)>,
+    /// The failing facts: the verdict, the line number in the assertion file and the line.
+    pub failing: Vec<(Verdict, usize, String)>,
 }
 
 /// The read that is checked now, as its `#n`; 0 when none is. For the message of an internal
@@ -89,14 +102,16 @@ pub fn score_file(
             .classes
             .entry(written.fact.class)
             .or_default()
-            .add(outcome.pass);
+            .add(outcome.verdict);
         score
             .places
             .entry(outcome.place)
             .or_default()
-            .add(outcome.pass);
-        if !outcome.pass {
-            score.failing.push((written.number, written.line.clone()));
+            .add(outcome.verdict);
+        if !outcome.pass() {
+            score
+                .failing
+                .push((outcome.verdict, written.number, written.line.clone()));
         }
     }
     score
@@ -282,27 +297,35 @@ impl SetScore {
             for (class, c) in &file.classes {
                 let _ = writeln!(
                     out,
-                    "{label}\t{}\t{}\t{} / {}",
+                    "{label}\t{}\t{}\t{} / {}\twrong {}\tmissing {}",
                     file.half.name(),
                     class.name(),
                     c.passed,
-                    c.total
+                    c.total,
+                    c.wrong,
+                    c.missing
                 );
             }
             if names {
-                for (number, line) in &file.failing {
-                    let _ = writeln!(out, "  FAIL line {number}: {line}");
+                for (verdict, number, line) in &file.failing {
+                    let word = match verdict {
+                        Verdict::Wrong => "WRONG",
+                        _ => "MISSING",
+                    };
+                    let _ = writeln!(out, "  {word} line {number}: {line}");
                 }
             }
         }
         for ((h, class), c) in self.totals() {
             let _ = writeln!(
                 out,
-                "total\t{}\t{}\t{} / {}",
+                "total\t{}\t{}\t{} / {}\twrong {}\tmissing {}",
                 h.name(),
                 class.name(),
                 c.passed,
-                c.total
+                c.total,
+                c.wrong,
+                c.missing
             );
         }
         for h in Half::ALL {
@@ -333,19 +356,22 @@ impl SetScore {
         out
     }
 
-    /// The lines of the scorecard TSV: `set  half  class  passed  total  unread_files`. The
-    /// last field is the same on every line of a half: its assertion files with no read.
+    /// The lines of the scorecard TSV: `set  half  class  passed  total  unread_files  wrong
+    /// missing`. `unread_files` is the same on every line of a half: its assertion files with
+    /// no read. It stays the sixth field, where `scorecard.sh` reads it.
     pub fn score_rows(&self, set: &str) -> String {
         let mut out = String::new();
         for ((h, class), c) in self.totals() {
             let _ = writeln!(
                 out,
-                "{set}\t{}\t{}\t{}\t{}\t{}",
+                "{set}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 h.name(),
                 class.name(),
                 c.passed,
                 c.total,
-                self.unread.get(&h).copied().unwrap_or(0)
+                self.unread.get(&h).copied().unwrap_or(0),
+                c.wrong,
+                c.missing
             );
         }
         out
@@ -381,7 +407,7 @@ impl SetScore {
 }
 
 /// The first line of the scorecard TSV.
-pub const SCORE_HEAD: &str = "set\thalf\tclass\tpassed\ttotal\tunread_files";
+pub const SCORE_HEAD: &str = "set\thalf\tclass\tpassed\ttotal\tunread_files\twrong\tmissing";
 
 /// The first line of the regions TSV.
 pub const REGION_HEAD: &str = "set\thalf\tkind\tregions\tfacts_passed\tfacts_total";
@@ -398,18 +424,28 @@ fn share(passed: u64, total: u64) -> String {
     }
 }
 
-/// The fields of the lines of a TSV after its first line; a line with too few fields or a
-/// count that is no number is an error.
-fn rows(tsv: &str, fields: usize) -> Result<Vec<Vec<&str>>, String> {
+/// The share of a class in a half, or "too few facts" when it has fewer than [`FLOOR`]: such
+/// a share counts for no bar.
+fn class_share(passed: u64, total: u64) -> String {
+    if total > 0 && total < u64::from(FLOOR) {
+        format!("too few facts ({passed} / {total})")
+    } else {
+        share(passed, total)
+    }
+}
+
+/// The fields of the lines of a TSV after its first line; a line with a number of fields
+/// not in `fields` or a count that is no number is an error.
+fn rows<'t>(tsv: &'t str, fields: &[usize]) -> Result<Vec<Vec<&'t str>>, String> {
     tsv.lines()
         .skip(1)
         .filter(|l| !l.trim().is_empty())
         .map(|l| {
             let row: Vec<&str> = l.split('\t').collect();
-            if row.len() == fields && row[3..].iter().all(|n| n.parse::<u64>().is_ok()) {
+            if fields.contains(&row.len()) && row[3..].iter().all(|n| n.parse::<u64>().is_ok()) {
                 Ok(row)
             } else {
-                Err(format!("not a line of {fields} fields with counts: {l}"))
+                Err(format!("not a line of {fields:?} fields with counts: {l}"))
             }
         })
         .collect()
@@ -428,11 +464,9 @@ fn worth(set: &str, sets: &[&str]) -> &'static str {
     }
 }
 
-/// The Markdown summary of a scorecard TSV and its regions TSV, for the commit `title` names.
-pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String, String> {
-    let n = |s: &str| s.parse::<u64>().unwrap_or(0);
-    let mut out = format!("# Scorecard of {title}\n\n");
-    out.push_str(
+/// The notes at the head of the summary, for a floor of `floor` facts per class and half.
+pub fn notes(floor: u32) -> String {
+    format!(
         "Facts that hold, of the facts checked, per set, half and class. `dev` files may be \
          named in a task; `held` files are held out.\n\n\
          How to read the sets:\n\n\
@@ -447,14 +481,24 @@ pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String
          - Facts from invoice XML check that the data is present and that an item line is one \
          row. They do not check which label an amount stands with.\n\
          - `all` leaves out the `link` class: links come from annotations, not from layout.\n\
+         - A class with fewer than {floor} facts in a half shows \"too few facts\": its share \
+         counts for no bar. `all but link` still counts its facts.\n\
          - A set with assertion files that have no read is not whole: their facts are in no \
-         count.\n\n",
-    );
+         count.\n\n"
+    )
+}
+
+/// The Markdown summary of a scorecard TSV and its regions TSV, for the commit `title` names.
+pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String, String> {
+    let n = |s: &str| s.parse::<u64>().unwrap_or(0);
+    let mut out = format!("# Scorecard of {title}\n\n");
+    out.push_str(&notes(FLOOR));
     // set -> class -> half -> (passed, total)
     let mut sets: Vec<&str> = Vec::new();
     let mut score: BTreeMap<(&str, &str, &str), (u64, u64)> = BTreeMap::new();
     let mut unread: BTreeMap<(&str, &str), u64> = BTreeMap::new();
-    for row in rows(score_tsv, 6)? {
+    // A table of before the verdicts has six fields; `wrong` and `missing` follow them.
+    for row in rows(score_tsv, &[6, 8])? {
         if !sets.contains(&row[0]) {
             sets.push(row[0]);
         }
@@ -483,8 +527,8 @@ pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String
                     out,
                     "| {set} | {what} | {} | {} | {} |",
                     class.name(),
-                    share(d.0, d.1),
-                    share(h.0, h.1)
+                    class_share(d.0, d.1),
+                    class_share(h.0, h.1)
                 );
             }
         }
@@ -510,7 +554,7 @@ pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String
          regions | facts with no region | facts whose text is not found |\n\
          |---|---|---:|---:|---:|---:|---:|---:|\n",
     );
-    let region_rows = rows(regions_tsv, 6)?;
+    let region_rows = rows(regions_tsv, &[6])?;
     let mut seen: Vec<(&str, &str)> = Vec::new();
     for row in &region_rows {
         if !seen.contains(&(row[0], row[1])) {
@@ -554,6 +598,249 @@ pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String
                 row[3],
                 share(n(row[4]), n(row[5]))
             );
+        }
+    }
+    Ok(out)
+}
+
+/// One fact whose verdict differs between two scored folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactChange {
+    pub set: String,
+    pub file: String,
+    /// The fact as its assertion file writes it.
+    pub fact: String,
+    pub before: Verdict,
+    pub after: Verdict,
+}
+
+/// Two scored folders compared fact by fact: every fact whose verdict changed, and every
+/// break of the bar. The bar holds when nothing broke.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Bar {
+    pub changed: Vec<FactChange>,
+    pub broken: Vec<String>,
+}
+
+/// What one scored folder says: the counts per set, half and class, and per set and file its
+/// half and the verdict of every failing fact.
+#[derive(Default)]
+struct Scored {
+    counts: BTreeMap<(String, String, String), Counts>,
+    files: BTreeMap<(String, String), (String, BTreeMap<String, Verdict>)>,
+}
+
+/// The one file in `dir` whose name starts with `start` and ends with `end`.
+fn the_file(dir: &Path, start: &str, end: &str) -> Result<PathBuf, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with(start) && name.ends_with(end) && path.is_file() {
+            found.push(path);
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("{}: no {start}*{end}", dir.display())),
+        _ => Err(format!("{}: more than one {start}*{end}", dir.display())),
+    }
+}
+
+/// The class of a fact line: the word in brackets at its end.
+fn class_of(fact: &str) -> String {
+    fact.rsplit_once('[')
+        .and_then(|(_, rest)| rest.strip_suffix(']'))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Reads the scorecard table and the `check-<set>.txt` files of a scored folder. What it
+/// cannot read for sure (a table of six fields, a failing fact with no verdict, a file
+/// without its name) is an error, never a held fact.
+fn read_scored(dir: &Path) -> Result<Scored, String> {
+    let mut scored = Scored::default();
+    let tsv = the_file(dir, "scorecard-", ".tsv")?;
+    let text = std::fs::read_to_string(&tsv).map_err(|e| format!("{}: {e}", tsv.display()))?;
+    for row in rows(&text, &[8]).map_err(|why| format!("{}: {why}", tsv.display()))? {
+        let n = |k: usize| row[k].parse::<u32>().unwrap_or(0);
+        let counts = Counts {
+            passed: n(3),
+            total: n(4),
+            wrong: n(6),
+            missing: n(7),
+        };
+        let key = (row[0].to_string(), row[1].to_string(), row[2].to_string());
+        scored.counts.entry(key).or_default().sum(counts);
+    }
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut checks: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        checks.push(entry.map_err(|e| format!("{}: {e}", dir.display()))?.path());
+    }
+    checks.sort();
+    for path in checks {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let Some(set) = name
+            .strip_prefix("check-")
+            .and_then(|n| n.strip_suffix(".txt"))
+        else {
+            continue;
+        };
+        let at = |line: usize| format!("{} line {}", path.display(), line + 1);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut current: Option<(String, String)> = None;
+        for (k, line) in text.lines().enumerate() {
+            if let Some(rest) = line.strip_prefix("  ") {
+                let (verdict, rest) = if let Some(rest) = rest.strip_prefix("WRONG line ") {
+                    (Verdict::Wrong, rest)
+                } else if let Some(rest) = rest.strip_prefix("MISSING line ") {
+                    (Verdict::Missing, rest)
+                } else {
+                    return Err(format!("{}: a failing fact with no verdict", at(k)));
+                };
+                let fact = rest
+                    .split_once(": ")
+                    .map(|(_, fact)| fact.to_string())
+                    .ok_or_else(|| format!("{}: no fact", at(k)))?;
+                let key = current
+                    .clone()
+                    .ok_or_else(|| format!("{}: a fact before its file", at(k)))?;
+                let file = scored.files.get_mut(&key).expect("the file was added");
+                file.1.insert(fact, verdict);
+                continue;
+            }
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields[0] {
+                "file" | "total" | "regions" | "reads" | "assertion files with no read" => {
+                    current = None;
+                }
+                file if file.ends_with(".facts") && fields.len() >= 3 => {
+                    let key = (set.to_string(), file.to_string());
+                    scored
+                        .files
+                        .entry(key.clone())
+                        .or_insert_with(|| (fields[1].to_string(), BTreeMap::new()));
+                    current = Some(key);
+                }
+                _ => return Err(format!("{}: not a line of a check with names", at(k))),
+            }
+        }
+        if !scored.files.keys().any(|(s, _)| s == set)
+            && !scored.counts.keys().any(|(s, _, _)| s == set)
+        {
+            return Err(format!("{}: no file and no count", path.display()));
+        }
+    }
+    Ok(scored)
+}
+
+/// The allowed facts of an allow file: lines `set  file  fact  reason`, tab-separated; a line
+/// that starts with `#` and an empty line are skipped. A line without a reason is an error.
+fn read_allow(path: &str) -> Result<BTreeSet<(String, String, String)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut allowed = BTreeSet::new();
+    for (k, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match line.split('\t').collect::<Vec<_>>().as_slice() {
+            [set, file, fact, reason] if !reason.trim().is_empty() => {
+                allowed.insert((set.to_string(), file.to_string(), fact.to_string()));
+            }
+            _ => {
+                return Err(format!(
+                    "{path} line {}: not set, file, fact and reason, tab-separated",
+                    k + 1
+                ));
+            }
+        }
+    }
+    Ok(allowed)
+}
+
+/// Compares the scored folder `after` with `before`, both scored with the same tool and
+/// truth, fact by fact. A fact absent from the `check-<set>.txt` of a file that has a read is
+/// held. The bar breaks when a set, half and class has more wrong facts or fewer passed
+/// facts, when a fact is wrong now and was not, and when a held fact is not held now. An
+/// allowed fact (`allow`, see [`read_allow`]) may go from held to missing, and the drop of
+/// passed facts it makes is no break; to wrong it still breaks. A set of one folder only is
+/// an error.
+pub fn bar(before: &Path, after: &Path, allow: Option<&str>) -> Result<Bar, String> {
+    let allowed = allow.map(read_allow).transpose()?.unwrap_or_default();
+    let (old, new) = (read_scored(before)?, read_scored(after)?);
+    let sets = |s: &Scored| -> BTreeSet<String> {
+        s.counts
+            .keys()
+            .map(|k| k.0.clone())
+            .chain(s.files.keys().map(|k| k.0.clone()))
+            .collect()
+    };
+    let (old_sets, new_sets) = (sets(&old), sets(&new));
+    if let Some(set) = old_sets.symmetric_difference(&new_sets).next() {
+        return Err(format!("the set {set} is scored on one side only"));
+    }
+    let mut out = Bar::default();
+    // set, half, class -> the passed facts an allowed change took.
+    let mut excused: BTreeMap<(String, String, String), u32> = BTreeMap::new();
+    let files: BTreeSet<&(String, String)> = old.files.keys().chain(new.files.keys()).collect();
+    for key in files {
+        let (set, file) = key;
+        let (Some((half, was)), Some((_, now))) = (old.files.get(key), new.files.get(key)) else {
+            out.broken
+                .push(format!("{set}\t{file}\thas a read on one side only"));
+            continue;
+        };
+        let facts: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+        for fact in facts {
+            let b = was.get(fact).copied().unwrap_or(Verdict::Held);
+            let a = now.get(fact).copied().unwrap_or(Verdict::Held);
+            if a == b {
+                continue;
+            }
+            let id = (set.clone(), file.clone(), fact.clone());
+            if a == Verdict::Wrong {
+                out.broken.push(format!("{set}\t{file}\tnew WRONG\t{fact}"));
+            }
+            if b == Verdict::Held {
+                if a == Verdict::Missing && allowed.contains(&id) {
+                    *excused
+                        .entry((set.clone(), half.clone(), class_of(fact)))
+                        .or_default() += 1;
+                } else {
+                    out.broken
+                        .push(format!("{set}\t{file}\theld fact now {}\t{fact}", a.name()));
+                }
+            }
+            out.changed.push(FactChange {
+                set: set.clone(),
+                file: file.clone(),
+                fact: fact.clone(),
+                before: b,
+                after: a,
+            });
+        }
+    }
+    let lines: BTreeSet<&(String, String, String)> =
+        old.counts.keys().chain(new.counts.keys()).collect();
+    for key in lines {
+        let (set, half, class) = key;
+        let b = old.counts.get(key).copied().unwrap_or_default();
+        let a = new.counts.get(key).copied().unwrap_or_default();
+        if a.wrong > b.wrong {
+            out.broken.push(format!(
+                "{set}\t{half}\t{class}\twrong count rose from {} to {}",
+                b.wrong, a.wrong
+            ));
+        }
+        let excuse = excused.get(key).copied().unwrap_or(0);
+        if a.passed + excuse < b.passed {
+            out.broken.push(format!(
+                "{set}\t{half}\t{class}\tpassed count dropped from {} to {}",
+                b.passed, a.passed
+            ));
         }
     }
     Ok(out)

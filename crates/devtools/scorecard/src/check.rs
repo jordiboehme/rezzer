@@ -25,6 +25,9 @@
 //!   before the first place of the second.
 //! - `text`: one block or cell holds the text.
 //! - `link`: a link has exactly this target.
+//!
+//! A fact that does not hold is wrong when a text is lost or the read says otherwise, and
+//! missing when the read does not say it; see [`Verdict`] and the README of the crate.
 
 use rezzer_model::RegionKind;
 
@@ -32,12 +35,41 @@ use crate::doc::{Placed, Table, Unit, View};
 use crate::facts::{Fact, Kind, Mode, Term};
 use crate::text::{Decimal, find_words, first_numbers, has_number, has_words, starts_with_words};
 
+/// What the read says about one fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Verdict {
+    /// The read holds the fact.
+    Held,
+    /// The read does not say it: the texts stand, but not in the structure the fact names.
+    Missing,
+    /// The read says something else: a text is lost, or it stands in a structure that
+    /// contradicts the fact.
+    Wrong,
+}
+
+impl Verdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            Verdict::Held => "held",
+            Verdict::Missing => "missing",
+            Verdict::Wrong => "wrong",
+        }
+    }
+}
+
 /// What the check of one fact found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcome {
-    pub pass: bool,
+    pub verdict: Verdict,
     /// Where the first text of the fact that the document holds stands.
     pub place: Place,
+}
+
+impl Outcome {
+    /// Whether the read holds the fact.
+    pub fn pass(&self) -> bool {
+        self.verdict == Verdict::Held
+    }
 }
 
 /// Where a fact's text stands in the document.
@@ -125,6 +157,24 @@ fn holds(view: &View, term: &Term, unit: &Unit) -> bool {
 /// Whether the document holds the text of `term` in some block or cell.
 fn stands(view: &View, term: &Term) -> bool {
     view.units.iter().any(|u| holds(view, term, u))
+}
+
+/// Whether the text of `term` stands nowhere in the document, with or without a colon at its
+/// end (a label is matched so). `*` names no text and is never lost.
+fn lost(view: &View, term: &Term) -> bool {
+    if term.mode == Mode::Any || stands(view, term) {
+        return false;
+    }
+    match term.text.strip_suffix(':') {
+        Some(bare) if !bare.trim_end().is_empty() => {
+            let bare = Term {
+                text: bare.trim_end().to_string(),
+                ..term.clone()
+            };
+            !stands(view, &bare)
+        }
+        _ => true,
+    }
 }
 
 /// `text` without a colon at its end.
@@ -250,24 +300,42 @@ fn value_and_label(segment: &str) -> (String, String) {
 /// colon the value part of the segment. An amount (`#`) is the first amount of that span and a
 /// contained text (`~`) stands at its start (see [`fits_line_value`]). So `Netto: 100,00
 /// Brutto: 119,00` pairs `Netto` with 100,00 and `Brutto` with 119,00, and never `Netto` with
-/// 119,00, with or without a colon after `Brutto`.
-fn line_pair(line: &str, label: &Term, value: &Term, decimal: Decimal) -> bool {
-    let at = colons(line);
-    (0..at.len()).any(|k| {
-        let before = if k == 0 {
-            line[..at[0]].trim().to_string()
-        } else {
-            value_and_label(&line[at[k - 1] + 1..at[k]]).1
-        };
-        let after = match at.get(k + 1) {
-            Some(&next) => value_and_label(&line[at[k] + 1..next]).0,
-            None => line[at[k] + 1..].trim().to_string(),
-        };
-        !before.is_empty()
-            && !after.is_empty()
-            && fits_label(label, &before, decimal)
-            && fits_line_value(value, &after, decimal)
+/// 119,00, with or without a colon after `Brutto`. The spans of every line are read once per
+/// view ([`line_pairs_of`]); this checks one label and value span of them.
+fn line_pair(before: &str, after: &str, label: &Term, value: &Term, decimal: Decimal) -> bool {
+    fits_label(label, before, decimal) && fits_line_value(value, after, decimal)
+}
+
+/// The label and value spans of every line of the document, in reading order (see
+/// [`line_pairs`]). They are read once per view: every pair fact asks for them.
+pub fn line_pairs_of(view: &View) -> &[(String, String)] {
+    view.line_pairs.get_or_init(|| {
+        view.units
+            .iter()
+            .flat_map(|u| &u.lines)
+            .flat_map(|line| line_pairs(line))
+            .collect()
     })
+}
+
+/// The label and value spans of one line, as [`line_pair`] reads them; both hold text.
+fn line_pairs(line: &str) -> Vec<(String, String)> {
+    let at = colons(line);
+    (0..at.len())
+        .map(|k| {
+            let before = if k == 0 {
+                line[..at[0]].trim().to_string()
+            } else {
+                value_and_label(&line[at[k - 1] + 1..at[k]]).1
+            };
+            let after = match at.get(k + 1) {
+                Some(&next) => value_and_label(&line[at[k] + 1..next]).0,
+                None => line[at[k] + 1..].trim().to_string(),
+            };
+            (before, after)
+        })
+        .filter(|(before, after)| !before.is_empty() && !after.is_empty())
+        .collect()
 }
 
 /// Whether the value span of a line (see [`line_pair`]) is what `term` asks for. A line does
@@ -308,11 +376,62 @@ fn pair(view: &View, label: &Term, value: &Term) -> bool {
         .iter()
         .any(|t| t.rows.iter().any(|row| in_row(t, row)));
     in_tables
-        || view
-            .units
+        || line_pairs_of(view)
             .iter()
-            .flat_map(|u| &u.lines)
-            .any(|line| line_pair(line, label, value, d))
+            .any(|(before, after)| line_pair(before, after, label, value, d))
+}
+
+/// One side of a pair the read holds: a unit, or a span of a line `LABEL: VALUE`.
+enum Part<'a> {
+    Unit(&'a Unit),
+    Span(&'a str),
+}
+
+/// Every pair the read holds, as [`pair`] finds them: two-cell rows, cells side by side in a
+/// table read as pairs or totals, and lines `LABEL: VALUE`.
+fn pairs<'a>(view: &'a View) -> Vec<(Part<'a>, Part<'a>)> {
+    let mut out = Vec::new();
+    for table in &view.tables {
+        let by_place = matches!(
+            table.region,
+            Some(RegionKind::LabelValue | RegionKind::Totals)
+        );
+        for row in &table.rows {
+            let cells = filled(view, row);
+            if cells.len() == 2 {
+                out.push((Part::Unit(cells[0]), Part::Unit(cells[1])));
+            } else if by_place {
+                for c in row.as_chunks::<2>().0 {
+                    let (l, v) = (&view.units[c[0].unit], &view.units[c[1].unit]);
+                    if !l.text.is_empty() && !v.text.is_empty() {
+                        out.push((Part::Unit(l), Part::Unit(v)));
+                    }
+                }
+            }
+        }
+    }
+    for (before, after) in line_pairs_of(view) {
+        out.push((Part::Span(before), Part::Span(after)));
+    }
+    out
+}
+
+/// Whether a pair the read holds has the label of the fact with another value, or its value
+/// with another label. `*` names no label, so only the second counts for it.
+fn paired_otherwise(view: &View, label: &Term, value: &Term) -> bool {
+    let d = view.decimal;
+    let label_fits = |part: &Part| match part {
+        Part::Unit(u) => target(label, u).is_some_and(|t| fits_label(label, t, d)),
+        Part::Span(text) => fits_label(label, text, d),
+    };
+    let value_fits = |part: &Part| match part {
+        Part::Unit(u) => matches(view, value, u),
+        Part::Span(text) => fits_line_value(value, text, d),
+    };
+    pairs(view).iter().any(|(l, v)| {
+        let (l_fits, v_fits) = (label_fits(l), value_fits(v));
+        (label.mode != Mode::Any && l_fits && !v_fits) || (v_fits && !l_fits)
+    })
 }
 
 fn heading(view: &View, text: &Term, level: Option<u8>) -> bool {
@@ -321,6 +440,13 @@ fn heading(view: &View, text: &Term, level: Option<u8>) -> bool {
             .is_some_and(|l| level.is_none_or(|want| want == l))
             && fits(text, &u.text, view.decimal)
     })
+}
+
+/// Whether the text is a heading of another level than `level`.
+fn heading_of_another_level(view: &View, text: &Term, level: u8) -> bool {
+    view.units
+        .iter()
+        .any(|u| u.heading.is_some_and(|l| l != level) && fits(text, &u.text, view.decimal))
 }
 
 /// Where the text of `term` stands first in the document's text.
@@ -359,9 +485,46 @@ fn unit_of(view: &View, fact: &Fact) -> Option<usize> {
         .find_map(|t| view.units.iter().position(|u| holds(view, t, u)))
 }
 
-/// Checks `fact` against the document.
-pub fn check(view: &View, fact: &Fact) -> Outcome {
-    let pass = match &fact.kind {
+/// Whether the cells of one table hold every text, each as [`matches`] reads a cell; a
+/// header (`header`) as a label, with a colon at its end or not.
+fn cells_of_one_table(view: &View, header: Option<&Term>, values: &[&Term]) -> bool {
+    view.tables.iter().any(|table| {
+        let cells = || table.rows.iter().flatten().map(|p| &view.units[p.unit]);
+        header.is_none_or(|h| cells().any(|c| fits_label(h, &c.text, view.decimal)))
+            && values.iter().all(|t| cells().any(|c| matches(view, t, c)))
+    })
+}
+
+/// The verdict on a fact the read does not hold, when none of its texts is lost.
+fn not_held(view: &View, fact: &Fact) -> Verdict {
+    let wrong_if = |wrong: bool| {
+        if wrong {
+            Verdict::Wrong
+        } else {
+            Verdict::Missing
+        }
+    };
+    match &fact.kind {
+        Kind::Row(terms) | Kind::SameRow(terms) => {
+            let terms: Vec<&Term> = terms.iter().collect();
+            wrong_if(cells_of_one_table(view, None, &terms))
+        }
+        Kind::CellUnder { header, value } => {
+            wrong_if(cells_of_one_table(view, Some(header), &[value]))
+        }
+        Kind::Pair { label, value } => wrong_if(paired_otherwise(view, label, value)),
+        Kind::Heading { text, level } => {
+            wrong_if(level.is_some_and(|l| heading_of_another_level(view, text, l)))
+        }
+        Kind::Link(_) => Verdict::Missing,
+        // A negative fact that does not hold, an order, a text: the read says otherwise.
+        Kind::NotRow(..) | Kind::Order(..) | Kind::Text(_) => Verdict::Wrong,
+    }
+}
+
+/// Whether the read holds `fact`.
+fn holds_fact(view: &View, fact: &Fact) -> bool {
+    match &fact.kind {
         Kind::Row(terms) => row(view, terms),
         Kind::SameRow(terms) => same_row(view, terms),
         Kind::NotRow(a, b) => stands(view, a) && stands(view, b) && !shares_a_row(view, a, b),
@@ -371,6 +534,24 @@ pub fn check(view: &View, fact: &Fact) -> Outcome {
         Kind::Order(a, b) => order(view, a, b),
         Kind::Text(text) => stands(view, text),
         Kind::Link(target) => view.links.iter().any(|(t, _)| t == target),
+    }
+}
+
+/// Checks `fact` against the document: held, or else wrong when one of its texts is lost
+/// (`*` names no text) or the read says otherwise, and missing when the read does not say it.
+pub fn check(view: &View, fact: &Fact) -> Outcome {
+    let held = holds_fact(view, fact);
+    // A fact that says something is so holds only where its texts stand, so it is held as
+    // before. A fact that says something is not so would hold on a read that lost a text:
+    // there the lost text decides.
+    let verdict = if held && !fact.is_negative() {
+        Verdict::Held
+    } else if fact.terms().into_iter().any(|t| lost(view, t)) {
+        Verdict::Wrong
+    } else if held {
+        Verdict::Held
+    } else {
+        not_held(view, fact)
     };
     let place = match unit_of(view, fact) {
         None => Place::NotFound,
@@ -379,5 +560,5 @@ pub fn check(view: &View, fact: &Fact) -> Outcome {
             None => Place::NoRegion,
         },
     };
-    Outcome { pass, place }
+    Outcome { verdict, place }
 }

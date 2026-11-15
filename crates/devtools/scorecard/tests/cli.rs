@@ -115,15 +115,15 @@ fn without_names_the_check_prints_counts_only() {
     let first = half_of("Privatbrief.pdf.json");
     let second = half_of("ordner");
     assert!(
-        stdout.contains(&format!("#2\t{first}\tpair\t1 / 2\n")),
+        stdout.contains(&format!("#2\t{first}\tpair\t1 / 2\twrong 1\tmissing 0\n")),
         "{stdout}"
     );
     assert!(
-        stdout.contains(&format!("#2\t{first}\ttext\t1 / 1\n")),
+        stdout.contains(&format!("#2\t{first}\ttext\t1 / 1\twrong 0\tmissing 0\n")),
         "{stdout}"
     );
     assert!(
-        stdout.contains(&format!("#3\t{second}\ttext\t0 / 1\n")),
+        stdout.contains(&format!("#3\t{second}\ttext\t0 / 1\twrong 1\tmissing 0\n")),
         "{stdout}"
     );
     assert!(stdout.contains("reads\t3\n"), "{stdout}");
@@ -134,7 +134,10 @@ fn without_names_the_check_prints_counts_only() {
         )),
         "{stdout}"
     );
-    assert!(!stdout.contains("FAIL"), "{stdout}");
+    assert!(
+        !stdout.contains("WRONG") && !stdout.contains("MISSING"),
+        "{stdout}"
+    );
 }
 
 #[test]
@@ -153,11 +156,11 @@ fn with_names_the_check_names_files_and_failing_facts() {
     let stdout = text(&out.stdout);
     assert!(stdout.contains("Privatbrief.pdf.facts\t"), "{stdout}");
     assert!(
-        stdout.contains("  FAIL line 3: pair: Geheimnummer == 0815 [pair]\n"),
+        stdout.contains("  WRONG line 3: pair: Geheimnummer == 0815 [pair]\n"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("  FAIL line 1: text: Fehlender Wortlaut [text]\n"),
+        stdout.contains("  WRONG line 1: text: Fehlender Wortlaut [text]\n"),
         "{stdout}"
     );
     // A fact that holds is not listed.
@@ -215,11 +218,14 @@ fn the_tables_hold_every_half_class_and_kind() {
     let score = std::fs::read_to_string(at("score.tsv")).unwrap();
     let lines: Vec<&str> = score.lines().collect();
     // One head, then two sets of two halves of six classes.
-    assert_eq!(lines[0], "set\thalf\tclass\tpassed\ttotal\tunread_files");
+    assert_eq!(
+        lines[0],
+        "set\thalf\tclass\tpassed\ttotal\tunread_files\twrong\tmissing"
+    );
     // The assertion file with no read is counted in its half, on each of its six lines.
     let unread: u32 = lines[1..13]
         .iter()
-        .map(|l| l.rsplit('\t').next().unwrap().parse::<u32>().unwrap())
+        .map(|l| l.split('\t').nth(5).unwrap().parse::<u32>().unwrap())
         .sum();
     assert_eq!(unread, 6);
     assert_eq!(lines.len(), 1 + 2 * 2 * 6);
@@ -298,14 +304,16 @@ fn the_summary_says_what_each_set_is_worth_and_leaves_links_out_of_all() {
     let out = run(&["summary", "abc1234", &at("score.tsv"), &at("regions.tsv")]);
     assert!(out.status.success(), "{}", printed(&out));
     let summary = text(&out.stdout);
+    // Fewer facts than the floor in a class and half: their share is not given.
     for line in [
-        "| briefe | drift check (truth from Rezzer's own tagged read) | text | 3 / 4 (75.0 %) |",
-        "| briefe-untagged | lower bound | text | 1 / 4 (25.0 %) |",
-        "| muster |  | text | 2 / 4 (50.0 %) |",
+        "| briefe | drift check (truth from Rezzer's own tagged read) | text | too few facts (3 / 4) |",
+        "| briefe-untagged | lower bound | text | too few facts (1 / 4) |",
+        "| muster |  | text | too few facts (2 / 4) |",
         // Five of five links hold and are in no `all`.
-        "| briefe-untagged | lower bound | link | 5 / 5 (100.0 %) |",
+        "| briefe-untagged | lower bound | link | too few facts (5 / 5) |",
         "| briefe-untagged | lower bound | **all but link** | 1 / 4 (25.0 %) |",
         "| briefe-untagged | 2 | 0 |",
+        "shows \"too few facts\"",
         "check that the data is present",
     ] {
         assert!(summary.contains(line), "{line} not in:\n{summary}");
@@ -418,4 +426,332 @@ fn a_wrong_call_prints_the_usage() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(text(&out.stderr).starts_with("usage: scorecard check"));
     }
+}
+
+/// The scorecard TSV of `facts` and `json` under `root` as the set `name`, as lines of fields.
+fn score_tsv(root: &Path, name: &str) -> Vec<Vec<String>> {
+    let tsv = root.join(format!("{name}.tsv"));
+    let out = run(&[
+        "check",
+        "--set",
+        name,
+        "--tsv",
+        tsv.to_str().unwrap(),
+        root.join("facts").to_str().unwrap(),
+        root.join("json").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", printed(&out));
+    std::fs::read_to_string(tsv)
+        .unwrap()
+        .lines()
+        .map(|l| l.split('\t').map(str::to_string).collect())
+        .collect()
+}
+
+#[test]
+fn pdf_sets_score_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    write_set(dir.path());
+    let rows = score_tsv(dir.path(), "erste");
+    let half_of = |name: &str| text(&run(&["half", name]).stdout).trim().to_string();
+    let (first, second, unread) = (
+        half_of("Privatbrief.pdf.json"),
+        half_of("ordner"),
+        half_of("Viertbrief.pdf.facts"),
+    );
+    // The six old fields as the tool wrote them before, and the two new ones after them:
+    // every class in every half.
+    let mut want = Vec::new();
+    for h in ["dev", "held"] {
+        for class in ["table", "pair", "order", "heading", "text", "link"] {
+            let (mut passed, mut total, mut wrong) = (0, 0, 0);
+            if class == "pair" && h == first {
+                (passed, total, wrong) = (1, 2, 1);
+            }
+            if class == "text" {
+                if h == first {
+                    (passed, total) = (passed + 1, total + 1);
+                }
+                if h == second {
+                    (total, wrong) = (total + 1, wrong + 1);
+                }
+            }
+            let unread = u32::from(h == unread);
+            want.push(format!(
+                "erste\t{h}\t{class}\t{passed}\t{total}\t{unread}\t{wrong}\t0"
+            ));
+        }
+    }
+    let got: Vec<String> = rows[1..].iter().map(|r| r.join("\t")).collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn old_tsv_still_summarises() {
+    let results = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/scorecard/results");
+    let score = results.join("scorecard-9efb92fb.tsv");
+    let regions = results.join("regions-9efb92fb.tsv");
+    let out = run(&[
+        "summary",
+        "9efb92fb",
+        score.to_str().unwrap(),
+        regions.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", printed(&out));
+    let summary = text(&out.stdout);
+    assert!(summary.contains("| corpus | drift check"), "{summary}");
+    assert!(summary.contains("**all but link**"), "{summary}");
+}
+
+#[test]
+fn floor_says_too_few_facts() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let score = "set\thalf\tclass\tpassed\ttotal\tunread_files\twrong\tmissing\n\
+                 muster\tdev\tpair\t40\t49\t0\t9\t0\n\
+                 muster\theld\tpair\t45\t50\t0\t0\t5\n";
+    std::fs::write(at("score.tsv"), score).unwrap();
+    std::fs::write(
+        at("regions.tsv"),
+        "set\thalf\tkind\tregions\tfacts_passed\tfacts_total\n",
+    )
+    .unwrap();
+    let out = run(&["summary", "abc1234", &at("score.tsv"), &at("regions.tsv")]);
+    assert!(out.status.success(), "{}", printed(&out));
+    let summary = text(&out.stdout);
+    assert!(
+        summary.contains("| muster |  | pair | too few facts (40 / 49) | 45 / 50 (90.0 %) |"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn the_floor_note_takes_its_number_from_the_floor() {
+    use scorecard::report::{FLOOR, notes};
+    assert!(notes(7).contains("fewer than 7 facts in a half"));
+    assert!(!notes(7).contains(&format!("fewer than {FLOOR} facts")));
+    assert!(notes(FLOOR).contains(&format!("fewer than {FLOOR} facts in a half")));
+}
+
+// The bar: two scored folders, compared fact by fact. All words are invented.
+
+/// The facts of the one file of the set `plinth` in the scored folders of the bar tests.
+const BAR_FACTS: &str = "row: Varrow | 7 [table]\nrow: Quell | 9 [table]\n\
+                         row: Dorn | 5 [table]\ntext: Zimble [text]\n";
+
+/// A read of the file with the given rows in one table and the given loose paragraphs.
+fn bar_read(rows: &[&[&str]], loose: &[&str]) -> rezzer_model::Document {
+    let mut body = vec![table("p1:t1", 0, rows)];
+    for (n, text) in loose.iter().enumerate() {
+        body.push(paragraph(&format!("p1:b{n}"), text));
+    }
+    doc(body)
+}
+
+/// A scored folder at `root/name` as `scorecard.sh` writes it: the read of the one file of
+/// the set `plinth` checked against [`BAR_FACTS`] with the tool itself.
+fn scored(root: &Path, name: &str, read: &rezzer_model::Document) -> String {
+    let at = root.join(name);
+    let (facts, json) = (at.join("truth/plinth"), at.join("dump/plinth"));
+    std::fs::create_dir_all(&facts).unwrap();
+    std::fs::create_dir_all(&json).unwrap();
+    std::fs::write(facts.join("wobble.pdf.facts"), BAR_FACTS).unwrap();
+    std::fs::write(
+        json.join("wobble.pdf.json"),
+        serde_json::to_string(read).unwrap(),
+    )
+    .unwrap();
+    let out = run(&[
+        "check",
+        "--names",
+        "--set",
+        "plinth",
+        "--tsv",
+        at.join(format!("scorecard-{name}.tsv")).to_str().unwrap(),
+        "--regions-tsv",
+        at.join(format!("regions-{name}.tsv")).to_str().unwrap(),
+        facts.to_str().unwrap(),
+        json.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", printed(&out));
+    std::fs::write(at.join("check-plinth.txt"), &out.stdout).unwrap();
+    at.to_str().unwrap().to_string()
+}
+
+/// Varrow and 7 in a row, Quell and 9 in other rows, Dorn and 5 in a row, Zimble loose.
+fn bar_before() -> rezzer_model::Document {
+    bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "8"],
+            &["Brask", "9"],
+            &["Dorn", "5"],
+        ],
+        &["Zimble"],
+    )
+}
+
+#[test]
+fn bar_lists_every_fact_whose_verdict_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // Varrow and 7 leave the table (held, then missing); Quell and 9 share a row (wrong,
+    // then held).
+    let after = bar_read(
+        &[&["Quell", "9"], &["Brask", "8"], &["Dorn", "5"]],
+        &["Zimble", "Varrow", "7"],
+    );
+    let after = scored(dir.path(), "after", &after);
+    let out = run(&["bar", &before, &after]);
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("plinth\twobble.pdf.facts\theld -> missing\trow: Varrow | 7 [table]\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("plinth\twobble.pdf.facts\twrong -> held\trow: Quell | 9 [table]\n"),
+        "{stdout}"
+    );
+    // The facts that kept their verdict are not listed.
+    assert!(
+        !stdout.contains("Dorn") && !stdout.contains("Zimble"),
+        "{stdout}"
+    );
+    // A held fact that is not held now breaks the bar.
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+}
+
+#[test]
+fn bar_breaks_on_a_new_wrong_fact_even_when_the_counts_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // Quell and 9 share a row now (wrong, then held), while Dorn and 5 part (held, then
+    // wrong): the counts of the class are the same.
+    let after = bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "9"],
+            &["Dorn", "8"],
+            &["Brask", "5"],
+        ],
+        &["Zimble"],
+    );
+    let after = scored(dir.path(), "after", &after);
+    let out = run(&["bar", &before, &after]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        stdout.contains("held -> wrong\trow: Dorn | 5 [table]"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("new WRONG"), "{stdout}");
+    assert!(!stdout.contains("count"), "{stdout}");
+}
+
+#[test]
+fn bar_breaks_on_a_rise_of_wrong_and_a_drop_of_passed() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // Zimble is lost: its text fact turns wrong.
+    let after = bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "8"],
+            &["Brask", "9"],
+            &["Dorn", "5"],
+        ],
+        &[],
+    );
+    let after = scored(dir.path(), "after", &after);
+    let out = run(&["bar", &before, &after]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    let half = text(&run(&["half", "wobble.pdf.facts"]).stdout)
+        .trim()
+        .to_string();
+    for line in [
+        format!("broken\tplinth\t{half}\ttext\twrong count rose from 0 to 1"),
+        format!("broken\tplinth\t{half}\ttext\tpassed count dropped from 1 to 0"),
+    ] {
+        assert!(stdout.contains(&line), "{line} not in:\n{stdout}");
+    }
+    // The same folder against itself: nothing changed, nothing broke.
+    let same = run(&["bar", &before, &before]);
+    assert_eq!(same.status.code(), Some(0), "{}", printed(&same));
+}
+
+#[test]
+fn bar_takes_an_allowed_fact_from_held_to_missing_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    let allow = dir.path().join("allow.tsv");
+    std::fs::write(
+        &allow,
+        "# set, file, fact, reason\n\
+         plinth\twobble.pdf.facts\trow: Varrow | 7 [table]\tan honest fallback\n",
+    )
+    .unwrap();
+    let allow = allow.to_str().unwrap();
+    // Varrow and 7 leave the table: held, then missing, which the list allows.
+    let missing = bar_read(
+        &[&["Quell", "8"], &["Brask", "9"], &["Dorn", "5"]],
+        &["Zimble", "Varrow", "7"],
+    );
+    let missing = scored(dir.path(), "missing", &missing);
+    let out = run(&["bar", "--allow", allow, &before, &missing]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains("held -> missing\trow: Varrow | 7 [table]"),
+        "{}",
+        printed(&out)
+    );
+    // Without the list the same change breaks.
+    let out = run(&["bar", &before, &missing]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    // The same fact turned wrong breaks, list or not.
+    let wrong = bar_read(
+        &[
+            &["Varrow", "8"],
+            &["Quell", "7"],
+            &["Brask", "9"],
+            &["Dorn", "5"],
+        ],
+        &["Zimble"],
+    );
+    let wrong = scored(dir.path(), "wrong", &wrong);
+    let out = run(&["bar", "--allow", allow, &before, &wrong]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains("held -> wrong\trow: Varrow | 7 [table]"),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_refuses_a_folder_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // No scorecard table.
+    let empty = dir.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let out = run(&["bar", &before, empty.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+    // A check file of the time before the verdicts: its failing facts have no verdict.
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    for entry in std::fs::read_dir(&before).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, old.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let check = std::fs::read_to_string(old.join("check-plinth.txt")).unwrap();
+    std::fs::write(
+        old.join("check-plinth.txt"),
+        check.replace("  WRONG line", "  FAIL line"),
+    )
+    .unwrap();
+    let out = run(&["bar", &before, old.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
 }

@@ -388,7 +388,7 @@ pub fn tagged(doc: &Document) -> Vec<Fact> {
     let mut out = Vec::new();
     for list in [rows, apart, under, headings, order, texts, links] {
         let mut list = distinct(list);
-        list.retain(|fact| check(&view, fact).pass);
+        list.retain(|fact| check(&view, fact).pass());
         out.extend(sample(list, CAP));
     }
     distinct(out)

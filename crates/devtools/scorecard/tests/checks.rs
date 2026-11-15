@@ -9,7 +9,7 @@ mod common;
 
 use common::*;
 use rezzer_model::Document;
-use scorecard::check::{Place, check};
+use scorecard::check::{Place, Verdict, check};
 use scorecard::doc::View;
 use scorecard::facts::parse;
 use serde_json::json;
@@ -23,8 +23,24 @@ fn outcome(doc: &Document, line: &str) -> (bool, Place) {
     let facts = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
     assert_eq!(facts.len(), 1, "{line}");
     let outcome = check(&View::of(doc), &facts[0].fact);
-    (outcome.pass, outcome.place)
+    (outcome.pass(), outcome.place)
 }
+
+/// What the read says about the one fact of `line`.
+fn verdict(doc: &Document, line: &str) -> Verdict {
+    let facts = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    assert_eq!(facts.len(), 1, "{line}");
+    check(&View::of(doc), &facts[0].fact).verdict
+}
+
+/// Each line with its verdict.
+fn judge(doc: &Document, lines: &[(&str, Verdict)]) {
+    for (line, want) in lines {
+        assert_eq!(verdict(doc, line), *want, "{line}");
+    }
+}
+
+use Verdict::{Held, Missing, Wrong};
 
 /// Each line with whether it holds.
 fn expect(doc: &Document, lines: &[(&str, bool)]) {
@@ -619,4 +635,249 @@ fn a_fact_written_twice_counts_once() {
     assert_eq!(score.classes[&Class::Pair].passed, 1);
     assert_eq!(score.classes[&Class::Text].total, 1);
     assert_eq!(score.failing.len(), 1);
+}
+
+// Held, missing and wrong for every kind. All words are invented.
+
+/// A two-cell table, a line pair and two loose paragraphs.
+fn pairs() -> Document {
+    doc(vec![
+        table("p1:t1", 0, &[&["Colour", "Teal"], &["Size", "Large"]]),
+        paragraph("p1:b1", "Shade: Amber"),
+        paragraph("p1:b2", "Weight"),
+        paragraph("p1:b3", "Heavy"),
+    ])
+}
+
+#[test]
+fn pair_held() {
+    judge(
+        &pairs(),
+        &[
+            ("pair: Colour == Teal [pair]", Held),
+            ("pair: Shade == Amber [pair]", Held),
+        ],
+    );
+}
+
+#[test]
+fn pair_wrong() {
+    judge(
+        &pairs(),
+        &[
+            // The label with another value.
+            ("pair: Colour == Large [pair]", Wrong),
+            ("pair: Shade == Heavy [pair]", Wrong),
+            // The value with another label.
+            ("pair: Weight == Teal [pair]", Wrong),
+            ("pair: Weight == Amber [pair]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn pair_missing() {
+    judge(&pairs(), &[("pair: Weight == Heavy [pair]", Missing)]);
+}
+
+#[test]
+fn pair_lost_is_wrong() {
+    judge(
+        &pairs(),
+        &[
+            ("pair: Weight == Feather [pair]", Wrong),
+            ("pair: * == Feather [pair]", Wrong),
+        ],
+    );
+}
+
+/// A table with a marked header row and two loose paragraphs.
+fn fruit() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            1,
+            &[&["Name", "Count"], &["Apple", "7"], &["Pear", "9"]],
+        ),
+        paragraph("p1:b1", "Plum"),
+        paragraph("p1:b2", "Fig"),
+    ])
+}
+
+#[test]
+fn row_held() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Apple | 7 [table]", Held),
+            ("same_row: 9 | Pear [table]", Held),
+        ],
+    );
+}
+
+#[test]
+fn row_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Apple | 9 [table]", Wrong),
+            ("row: 7 | Apple [table]", Wrong),
+            ("same_row: Apple | 9 [table]", Wrong),
+            ("row: Apple | Quince [table]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn row_missing() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Plum | Fig [table]", Missing),
+            ("row: Apple | Plum [table]", Missing),
+            ("row: Plum [table]", Missing),
+            ("same_row: Plum | Fig [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn cell_under_held() {
+    judge(&fruit(), &[("cell_under: Count => 7 [table]", Held)]);
+    // A table that marks no header row has its first row as one.
+    let unmarked = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Name", "Count"], &["Apple", "7"]],
+    )]);
+    judge(&unmarked, &[("cell_under: Count => 7 [table]", Held)]);
+}
+
+#[test]
+fn cell_under_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("cell_under: Count => Apple [table]", Wrong),
+            ("cell_under: Count => Quince [table]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn cell_under_missing() {
+    judge(
+        &fruit(),
+        &[
+            ("cell_under: Plum => Fig [table]", Missing),
+            ("cell_under: Count => Fig [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_held() {
+    judge(&fruit(), &[("not_row: Apple | 9 [table]", Held)]);
+}
+
+#[test]
+fn not_row_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("not_row: Apple | 7 [table]", Wrong),
+            // A lost text never holds a fact, not even one that says something is not so.
+            ("not_row: Apple | Quince [table]", Wrong),
+        ],
+    );
+}
+
+/// A heading and a paragraph.
+fn headed() -> Document {
+    doc(vec![
+        heading("p1:b1", 2, "Overview"),
+        paragraph("p1:b2", "Summary"),
+    ])
+}
+
+#[test]
+fn heading_held() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Overview [heading]", Held),
+            ("heading: Overview level 2 [heading]", Held),
+        ],
+    );
+}
+
+#[test]
+fn heading_wrong() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Overview level 3 [heading]", Wrong),
+            ("heading: Outline [heading]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn heading_missing() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Summary [heading]", Missing),
+            ("heading: Summary level 2 [heading]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn order_held_and_wrong() {
+    judge(
+        &headed(),
+        &[
+            ("order: Overview << Summary [order]", Held),
+            ("order: Summary << Overview [order]", Wrong),
+            ("order: Summary << Summary [order]", Wrong),
+            ("order: Outline << Summary [order]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn text_held() {
+    judge(&headed(), &[("text: Summary [text]", Held)]);
+}
+
+#[test]
+fn text_lost_is_wrong() {
+    judge(&headed(), &[("text: Outline [text]", Wrong)]);
+}
+
+#[test]
+fn link_held_and_missing() {
+    let linked = doc(vec![spatial(
+        "p1:b1",
+        &[&["Contact"]],
+        &["https://example.org/a"],
+    )]);
+    judge(
+        &linked,
+        &[
+            ("link: https://example.org/a [link]", Held),
+            ("link: https://example.org/b [link]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn the_line_pairs_are_read_once_per_view() {
+    use scorecard::check::line_pairs_of;
+    let view = View::of(&pairs());
+    let first = line_pairs_of(&view);
+    assert_eq!(first, &[("Shade".to_string(), "Amber".to_string())]);
+    // The second call gives the same list, not a new one.
+    assert!(std::ptr::eq(first, line_pairs_of(&view)));
 }

@@ -1073,7 +1073,7 @@ fn the_exported_wants_hold_on_a_right_read() {
     // Through the written form, as the scorecard reads them.
     let written: Vec<String> = facts.iter().map(|f| f.to_string()).collect();
     for w in scorecard::facts::parse(&written.join("\n")).unwrap() {
-        assert!(scorecard::check::check(&view, &w.fact).pass, "{}", w.line);
+        assert!(scorecard::check::check(&view, &w.fact).pass(), "{}", w.line);
     }
 }
 
