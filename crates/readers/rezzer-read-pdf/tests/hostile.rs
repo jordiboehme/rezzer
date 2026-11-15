@@ -5624,3 +5624,79 @@ fn a_table_with_wrong_offsets_is_rebuilt_with_a_note() {
         assert_eq!(rebuilt[0].severity, Severity::Warning);
     }
 }
+
+/// A page of `n` small filled rectangles in rows and as many glyphs in rows just over them,
+/// with one glyph in a monospaced face (`mono`) or in Helvetica: every rectangle may be the
+/// background of code, and none is.
+fn boxes_and_glyphs(n: usize, mono: bool) -> Vec<u8> {
+    let mut c = Vec::new();
+    let face = if mono { "F3" } else { "F1" };
+    c.extend(format!("BT /{face} 9 Tf 72 800 Td (x) Tj ET\n").as_bytes());
+    for k in 0..n {
+        let x = 20.0 + (k % 100) as f32 * 5.0;
+        let y = 20.0 + (k / 100) as f32 * 9.0;
+        c.extend(format!("{x} {y} 3 3 re f\n").as_bytes());
+    }
+    let row: String = (0..100).map(|k| (b'a' + (k % 26) as u8) as char).collect();
+    for r in 0..n / 100 {
+        let y = 24.0 + r as f32 * 9.0;
+        c.extend(format!("BT /F1 4 Tf 20 {y} Td ({row}) Tj ET\n").as_bytes());
+    }
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let desc = b.add(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>",
+    );
+    let widths = vec!["600"; 95].join(" ");
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{widths}] /FontDescriptor {desc} 0 R \
+         /Encoding /WinAnsiEncoding >>"
+    ));
+    let cs = b.stream("/Filter /FlateDecode", &deflate(&c));
+    let kid = b.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
+    ));
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn drawn_boxes_on_a_page_with_code_cost_about_as_much_as_without_it() {
+    // 8,000 small boxes under 8,000 glyphs: the look for the backgrounds of code (one glyph of
+    // the page is in a monospaced face) costs about as much as the page without it, and twice
+    // the boxes and glyphs about twice the steps (`DOUBLE`).
+    let (_, twin) = counted(|| read(&boxes_and_glyphs(8_000, false)));
+    let (_, half) = counted(|| read(&boxes_and_glyphs(4_000, true)));
+    let start = Cpu::now();
+    let (out, steps) = counted(|| read(&boxes_and_glyphs(8_000, true)));
+    assert_runaway(start);
+    assert_steps_within(
+        "8,000 boxes on a page with code",
+        steps,
+        twin,
+        2,
+        STEP_SLACK,
+    );
+    assert_steps_within(
+        "8,000 against 4,000 boxes on a page with code",
+        steps,
+        half,
+        DOUBLE,
+        STEP_SLACK,
+    );
+    assert!(text(page(&out, 1)).contains("abc"));
+}

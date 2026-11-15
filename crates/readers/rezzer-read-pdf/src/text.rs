@@ -2107,6 +2107,7 @@ fn code_backgrounds(glyphs: &[Gl], text: &Texts<'_>, rules: &[crate::tables::Rul
             r.x0.max(r.x1),
             r.y0.max(r.y1),
         );
+        crate::work::add(inked.len() as u64);
         let inside: Vec<&&Gl> = inked
             .iter()
             .filter(|g| {
@@ -2149,6 +2150,7 @@ fn code_backgrounds(glyphs: &[Gl], text: &Texts<'_>, rules: &[crate::tables::Rul
     }
     // The sides of a background drawn as rules of their own.
     if !found.is_empty() {
+        crate::work::add(rules.len() as u64 * found.len() as u64);
         for (k, r) in rules.iter().enumerate() {
             let (x0, y0, x1, y1) = (
                 r.x0.min(r.x1),
