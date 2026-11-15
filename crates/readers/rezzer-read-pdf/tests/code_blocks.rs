@@ -1812,7 +1812,7 @@ fn two_columns_with_code_read_the_code_once() {
 /// with the width the page draws it over.
 #[test]
 fn a_far_indent_is_written_as_at_most_max_pad_blanks() {
-    const MAX_PAD: usize = 256;
+    use rezzer_read_pdf::layoutregions::segment::mono::MAX_PAD;
     let mut c = String::new();
     let mut y = 760.0;
     for line in RUNNING {

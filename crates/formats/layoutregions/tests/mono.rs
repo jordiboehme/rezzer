@@ -674,3 +674,21 @@ fn a_line_of_many_runs_is_judged_in_work_about_its_runs() {
         );
     }
 }
+
+#[test]
+fn a_far_indent_is_written_as_at_most_max_pad_blanks_and_its_size_is_known_first() {
+    use layoutregions::segment::mono::{MAX_PAD, block_size};
+    // A listing whose last line stands `indent` characters right of the block's left edge.
+    let text_of = |indent: usize| {
+        let mut lines: Vec<(f32, &str)> = CODE.to_vec();
+        lines.push((indent as f32, "end"));
+        let texts = lines_at(&lines, 1.2);
+        let ids: Vec<u32> = (0..texts.len() as u32).collect();
+        let text = block_text(&texts, &ids);
+        assert_eq!(block_size(&texts, &ids), text.join("\n").len());
+        text
+    };
+    let last = |indent: usize| text_of(indent).last().cloned().unwrap_or_default();
+    assert_eq!(last(MAX_PAD - 1), format!("{}end", " ".repeat(MAX_PAD - 1)));
+    assert_eq!(last(MAX_PAD + 50), format!("{}end", " ".repeat(MAX_PAD)));
+}

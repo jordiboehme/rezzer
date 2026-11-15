@@ -992,12 +992,47 @@ pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool 
     !page_blocks(texts, per_line, Edges::default()).is_empty()
 }
 
+/// The most blanks one stretch of white space in a line of a block is written as, before its
+/// first piece or between two pieces: 256 characters. Code is indented a few levels of two to
+/// eight characters, and a line of code is rarely more than 120 characters wide; a piece that
+/// stands further right than that is a place the page draws, not an indent, and blanks for it
+/// would make the block grow with the width of the page instead of with its text.
+pub const MAX_PAD: usize = 256;
+
 /// The lines of a preformatted block as written: each line's text with the white space at
 /// its start and between its runs in characters of the face, counted from the block's left
-/// edge. A run in another face in a line is put at its place in the same way. Where a step
-/// between two lines is a blank line (see [`BLANK_STEP`]), one empty line stands. `ids` are
-/// the block's runs in reading order.
+/// edge, at most [`MAX_PAD`] blanks each. A run in another face in a line is put at its place
+/// in the same way. Where a step between two lines is a blank line (see [`BLANK_STEP`]), one
+/// empty line stands. `ids` are the block's runs in reading order.
 pub fn block_text(texts: &[TextRun], ids: &[u32]) -> Vec<String> {
+    block_lines(texts, ids)
+        .into_iter()
+        .map(|pieces| {
+            let mut out = String::new();
+            for (blanks, text) in pieces {
+                out.extend(std::iter::repeat_n(' ', blanks));
+                out.push_str(text);
+            }
+            out
+        })
+        .collect()
+}
+
+/// The bytes of the lines of [`block_text`] joined by line breaks, without building them: what
+/// the host charges against its bound of text before it builds the block.
+pub fn block_size(texts: &[TextRun], ids: &[u32]) -> usize {
+    let lines = block_lines(texts, ids);
+    let breaks = lines.len().saturating_sub(1);
+    lines
+        .iter()
+        .flatten()
+        .map(|(blanks, text)| blanks + text.len())
+        .sum::<usize>()
+        + breaks
+}
+
+/// The lines of [`block_text`], each as its pieces: the blanks before a piece and its text.
+fn block_lines<'t>(texts: &'t [TextRun], ids: &[u32]) -> Vec<Vec<(usize, &'t str)>> {
     let lines: Vec<Line> = lines_of(texts, ids, None)
         .into_iter()
         .filter(|l| l.inked)
@@ -1016,25 +1051,31 @@ pub fn block_text(texts: &[TextRun], ids: &[u32]) -> Vec<String> {
             0
         }
     };
-    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut out: Vec<Vec<(usize, &str)>> = Vec::with_capacity(lines.len());
     for (k, l) in lines.iter().enumerate() {
         if k > 0 && pitch > 0.0 && lines[k - 1].y - l.y > BLANK_STEP * pitch {
-            out.push(String::new());
+            out.push(Vec::new());
         }
-        out.push(line_text(texts, l, each, &col));
+        out.push(line_pieces(texts, l, each, &col));
     }
     out
 }
 
-/// The text of one line of a block: its runs at their columns (see [`block_text`]).
-fn line_text(texts: &[TextRun], l: &Line, each: f32, col: &dyn Fn(f32) -> usize) -> String {
+/// The pieces of one line of a block: its runs at their columns (see [`block_text`]), each
+/// with the blanks before it.
+fn line_pieces<'t>(
+    texts: &'t [TextRun],
+    l: &Line,
+    each: f32,
+    col: &dyn Fn(f32) -> usize,
+) -> Vec<(usize, &'t str)> {
     let mut runs: Vec<&TextRun> = l
         .ids
         .iter()
         .filter_map(|&i| texts.get(i as usize))
         .collect();
     runs.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let mut out = String::new();
+    let mut out = Vec::with_capacity(runs.len());
     let mut at = 0usize;
     for r in runs {
         let Some((start, _)) = ink_span(r, Some(each)) else {
@@ -1042,14 +1083,15 @@ fn line_text(texts: &[TextRun], l: &Line, each: f32, col: &dyn Fn(f32) -> usize)
         };
         let text = r.text.trim();
         let want = col(start);
+        let mut blanks = 0;
         if want > at {
-            out.push_str(&" ".repeat(want - at));
+            blanks = (want - at).min(MAX_PAD);
             at = want;
-        } else if !out.is_empty() && !out.ends_with(' ') && r.text.starts_with(' ') {
-            out.push(' ');
+        } else if !out.is_empty() && r.text.starts_with(' ') {
+            blanks = 1;
             at += 1;
         }
-        out.push_str(text);
+        out.push((blanks, text));
         at += text.chars().count();
     }
     out

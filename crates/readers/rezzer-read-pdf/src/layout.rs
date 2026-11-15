@@ -1989,12 +1989,10 @@ fn page_blocks_until(
             .collect()
     };
     for (_, area) in by_decision(code_flow, &block_key) {
-        let texts: Vec<layoutregions::TextRun> = area.runs.iter().map(engine::text_run).collect();
-        let order: Vec<u32> = (0..texts.len() as u32).collect();
         placed.push(Placed::Code(CodePart {
             at: area.at.first().copied().unwrap_or(0),
             top: area.runs.iter().map(|r| r.y).fold(f32::MIN, f32::max),
-            text: layoutregions::segment::mono::block_text(&texts, &order).join("\n"),
+            texts: area.runs.iter().map(engine::text_run).collect(),
             ids: area.ids,
         }));
     }
@@ -2582,7 +2580,7 @@ fn page_blocks_until(
                 }
             }
             Placed::Media { .. } => {}
-            Placed::Code(c) => built.code(c.text, cx),
+            Placed::Code(c) => built.code(&c.texts, cx),
             Placed::Unsure(u) => {
                 let what = u.text.unwrap_or_else(|| {
                     format!(
@@ -3986,7 +3984,9 @@ struct CodePart {
     at: usize,
     top: f32,
     ids: Vec<u32>,
-    text: String,
+    /// The runs of the block in reading order: its text is built when it is written, after
+    /// its size is charged.
+    texts: Vec<layoutregions::TextRun>,
 }
 
 impl Placed {
@@ -4327,17 +4327,23 @@ impl Built {
         self.blocks.len() > at
     }
 
-    /// A block of code: lines kept as written, its text charged. No language is said: the file
-    /// states none.
-    fn code(&mut self, text: String, cx: &Context<'_>) {
-        if self.stop.is_some() || text.trim().is_empty() {
+    /// A block of code of the runs `texts` (in reading order): lines kept as written (see
+    /// [`layoutregions::segment::mono::block_text`]), its size charged before the text is
+    /// built. No language is said: the file states none.
+    fn code(&mut self, texts: &[layoutregions::TextRun], cx: &Context<'_>) {
+        use layoutregions::segment::mono::{block_size, block_text};
+        if self.stop.is_some() || texts.iter().all(|t| t.text.trim().is_empty()) {
             return;
         }
         self.pending = Pending::Block;
-        if let Err(hit) = time_over(cx.budget).and_then(|()| cx.budget.charge_text(text.len())) {
+        let order: Vec<u32> = (0..texts.len() as u32).collect();
+        if let Err(hit) =
+            time_over(cx.budget).and_then(|()| cx.budget.charge_text(block_size(texts, &order)))
+        {
             self.stop_at(hit, cx);
             return;
         }
+        let text = block_text(texts, &order).join("\n");
         self.push(
             Block::Code {
                 lang: None,
