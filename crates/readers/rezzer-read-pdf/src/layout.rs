@@ -1397,25 +1397,45 @@ impl Places {
     }
 }
 
-/// The runs of `page` with their monospaced face as the page uses it: on a page whose face is
-/// the face of its data (see [`layoutregions::segment::mono::page_code`]), no run is taken
-/// for monospaced, so no rule of code reads a print run's values, addresses or rows. The page
-/// is judged once, before anything else reads it.
-fn face_of_page(page: u32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> {
+/// The runs of `page` with their monospaced face as the page uses it (see
+/// [`layoutregions::segment::mono::page_face`]), and whether that use is unsure. On a page
+/// whose face is the face of its data no run is taken for monospaced, so no rule of code
+/// reads a print run's values, addresses or rows; a listing that goes on from or onto
+/// another page as code keeps its face. The page is judged once, before anything else reads
+/// it.
+fn face_of_page(page: u32, mut runs: Vec<Run>, cx: &Context<'_>) -> (Vec<Run>, bool) {
+    use layoutregions::segment::mono::Face;
     if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        return runs;
+        return (runs, false);
     }
-    let mut order: Vec<&Run> = runs.iter().collect();
-    order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
-    let texts: Vec<layoutregions::TextRun> = order.into_iter().map(engine::text_run).collect();
+    let mut order: Vec<usize> = (0..runs.len()).collect();
+    order.sort_by(|&a, &b| {
+        runs[a]
+            .line
+            .cmp(&runs[b].line)
+            .then(runs[a].x.total_cmp(&runs[b].x))
+    });
+    let texts: Vec<layoutregions::TextRun> =
+        order.iter().map(|&i| engine::text_run(&runs[i])).collect();
     let per_line = layoutregions::extract::table::texted_per_line(&texts);
     let edges = cx.style.code_edges.get(&page).copied().unwrap_or_default();
-    if layoutregions::segment::mono::page_code(&texts, &per_line, edges).is_none() {
-        for r in &mut runs {
-            r.family &= !crate::text::MONOSPACED;
+    let Some(face) = layoutregions::segment::mono::page_face(&texts, &per_line, edges) else {
+        return (runs, false);
+    };
+    if face.face == Face::Data {
+        let kept: HashSet<usize> = face
+            .blocks
+            .iter()
+            .flatten()
+            .filter_map(|&k| order.get(k as usize).copied())
+            .collect();
+        for (i, r) in runs.iter_mut().enumerate() {
+            if !kept.contains(&i) {
+                r.family &= !crate::text::MONOSPACED;
+            }
         }
     }
-    runs
+    (runs, face.face == Face::Unsure)
 }
 
 /// A run taken out of a [`Flow`], with its slot, its place and its id.
@@ -1505,7 +1525,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
-    let runs = face_of_page(page, runs, cx);
+    let (runs, unsure_face) = face_of_page(page, runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()
@@ -1521,6 +1541,8 @@ fn page_blocks_until(
         probe_work: PROBE_WORK,
         ..Built::default()
     };
+    // Where the use of the monospaced face is unsure, code in a line of text stays plain text.
+    built.no_spans = unsure_face;
     if let Err(hit) = cx
         .budget
         .add_elements(u64::try_from(runs.len()).unwrap_or(u64::MAX))
@@ -1877,7 +1899,7 @@ fn page_blocks_until(
         .iter()
         .map(|&id| decided.class_of_run(id, tagged_page))
         .collect();
-    built.no_spans = face_of_data(&flow.runs, &classes);
+    built.no_spans |= face_of_data(&flow.runs, &classes);
     let [
         text_flow,
         header_flow,

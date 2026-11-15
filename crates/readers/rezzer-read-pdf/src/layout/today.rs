@@ -306,7 +306,7 @@ pub(super) fn code_blocks(
         .collect()
 }
 
-/// Whether the monospaced face of `page` is code, not data (see
+/// Whether the monospaced face of `page` is code or its use unsure, not data (see
 /// [`layoutregions::segment::mono::page_code`]), found on the page in the order of its places.
 pub(super) fn code_face(page: &PageIn, edges: layoutregions::segment::mono::Edges) -> bool {
     if !page
@@ -319,5 +319,6 @@ pub(super) fn code_face(page: &PageIn, edges: layoutregions::segment::mono::Edge
     let order = layoutregions::RunOrder::of(page);
     let ordered = order.as_ref().map_or(page, |o| &o.page);
     let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
-    layoutregions::segment::mono::page_code(&ordered.texts, &per_line, edges).is_some()
+    layoutregions::segment::mono::page_face(&ordered.texts, &per_line, edges)
+        .is_some_and(|f| f.face != layoutregions::segment::mono::Face::Data)
 }

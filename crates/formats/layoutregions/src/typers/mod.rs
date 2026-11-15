@@ -298,6 +298,11 @@ pub fn type_segments(view: &PageView<'_>) -> BTreeMap<SegId, Vec<Typed>> {
             if let Some(t) = type_preformatted(view, seg) {
                 return (seg.id, vec![t]);
             }
+            // Lines all in the monospaced face on a page where its use is unsure: no kind is
+            // clear, they are kept as laid out.
+            if seg.source == crate::segment::Source::Mono {
+                return (seg.id, Vec::new());
+            }
             // Code in running text (a key and its value, a call) on a page whose monospaced face
             // is code is no label, value or cell: no pair or table rule reads a segment that
             // holds it.
@@ -1193,12 +1198,13 @@ impl<'a> PageView<'a> {
         })
     }
 
-    /// Whether the page's monospaced face is code (see [`crate::segment::mono::page_code`]).
+    /// Whether the page's monospaced face is code or unsure (see
+    /// [`crate::segment::mono::page_face`]): no pair or table rule reads code there.
     pub(crate) fn code_face(&self) -> bool {
         *self.code_face.get_or_init(|| {
             crate::work::add(self.page.texts.len() as u64);
-            crate::segment::mono::page_code(&self.page.texts, &self.per_line, self.segs.edges)
-                .is_some()
+            crate::segment::mono::page_face(&self.page.texts, &self.per_line, self.segs.edges)
+                .is_some_and(|f| f.face != crate::segment::mono::Face::Data)
         })
     }
 

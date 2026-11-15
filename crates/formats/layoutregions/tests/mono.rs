@@ -509,3 +509,71 @@ fn a_page_without_code_lines_has_code_in_its_text_only_a_word_space_from_it() {
     let far = page(SPAN_GAP * 1.5);
     assert!(page_code(&far, &texted_per_line(&far), Default::default()).is_none());
 }
+
+#[test]
+fn a_page_of_running_text_and_unproven_code_is_unsure_and_without_it_data() {
+    use layoutregions::segment::mono::{Face, RUNNING_LINES, RUNNING_WORDS, page_face};
+    // `lines` lines of `words` words of text, then a flat line of code.
+    let page = |lines: usize, words: usize| {
+        let text: Vec<String> = (0..lines).map(|_| vec!["word"; words].join(" ")).collect();
+        let mut texts: Vec<TextRun> = text
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                run(
+                    t,
+                    50.0,
+                    700.0 - k as f32 * 14.0,
+                    k as u32,
+                    FontKind::Unknown,
+                )
+            })
+            .collect();
+        texts.push(run("id: 1", 50.0, 500.0, lines as u32, FontKind::Monospace));
+        texts
+    };
+    let face =
+        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+    assert_eq!(
+        face(&page(RUNNING_LINES, RUNNING_WORDS)),
+        Some(Face::Unsure)
+    );
+    assert_eq!(
+        face(&page(RUNNING_LINES - 1, RUNNING_WORDS)),
+        Some(Face::Data)
+    );
+    assert_eq!(
+        face(&page(RUNNING_LINES, RUNNING_WORDS - 1)),
+        Some(Face::Data)
+    );
+}
+
+#[test]
+fn code_set_larger_than_text_right_around_it_is_data() {
+    use layoutregions::segment::mono::{AROUND, Face, RUNNING_LINES, RUNNING_WORDS, page_face};
+    // Running text far over, a small label `dist` sizes over a line of the face.
+    let page = |dist: f32| {
+        let text = vec!["word"; RUNNING_WORDS].join(" ");
+        let mut texts: Vec<TextRun> = (0..RUNNING_LINES)
+            .map(|k| {
+                run(
+                    &text,
+                    50.0,
+                    750.0 - k as f32 * 14.0,
+                    k as u32,
+                    FontKind::Unknown,
+                )
+            })
+            .collect();
+        let n = RUNNING_LINES as u32;
+        let mut label = run("Amount", 50.0, 500.0 + dist * SIZE, n, FontKind::Unknown);
+        label.size = 6.0;
+        texts.push(label);
+        texts.push(run("12,50", 50.0, 500.0, n + 1, FontKind::Monospace));
+        texts
+    };
+    let face =
+        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+    assert_eq!(face(&page(AROUND * 0.8)), Some(Face::Data));
+    assert_eq!(face(&page(AROUND * 1.2)), Some(Face::Unsure));
+}

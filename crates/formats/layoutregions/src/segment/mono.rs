@@ -520,21 +520,56 @@ pub fn listing_edges(pages: &[EdgePage<'_>]) -> Vec<Edges> {
     out
 }
 
-/// How the page of `texts` (in the order of its places) uses its monospaced face: for code
-/// (`Some`, with its preformatted blocks), or for data (`None`).
+/// How a page uses its monospaced face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    /// For code: its lines all in the face are code blocks, its runs in lines of text are
+    /// code spans.
+    Code,
+    /// For data (a print run, a form): the face is read as any other.
+    Data,
+    /// Neither proven: its lines all in the face are kept as laid out, its runs in lines of
+    /// text stay plain text of their paragraph, and no pair or table is read in either.
+    Unsure,
+}
+
+/// The use of the monospaced face of a page (see [`page_face`]): how it is used, its
+/// preformatted blocks (on a page of any use, the listings that go on from or onto another
+/// page as code), and on an unsure page the runs of lines all in the face, each run as its
+/// ids, that are kept as laid out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageFace {
+    pub face: Face,
+    pub blocks: Vec<Vec<u32>>,
+    pub plain: Vec<Vec<u32>>,
+}
+
+/// The fewest words a line of text in another face holds to be a line of running text, and
+/// the fewest such lines a page holds to have running text: six words and two lines. A
+/// form's labels hold a few words each; a sentence that wraps holds more on two lines.
+pub const RUNNING_WORDS: usize = 6;
+pub const RUNNING_LINES: usize = 2;
+
+/// How the page of `texts` (in the order of its places) uses its monospaced face; `None`
+/// for a page without a run in the face.
 ///
-/// The face is code when the page has text in another face, its monospaced text is set no
-/// larger than that text ([`CODE_SIZE_TIE`]: a print run sets its data larger than the labels
-/// of its template), and at least [`BLOCKED_SHARE`] of its lines in the face stand in
-/// listings shaped as code. Then every listing that is not set as data (part of a wider
-/// line, off the grid of the face, rows of columns, flush right) is a block, of any length:
-/// a line all in the face between lines of text is code, as is a long listing. A listing that goes on from or
-/// onto another page as code (`edges`) is a block on a page of any kind.
-pub fn page_code(
+/// - Code, when the page has text in another face, its monospaced text is set no larger than
+///   that text ([`CODE_SIZE_TIE`]), and either at least [`BLOCKED_SHARE`] of its lines all in
+///   the face stand in listings shaped as code, or, with no such line, a run of the face
+///   stands inside running text (see [`in_text`]). Every listing not set as data is a block.
+/// - Data, on the evidence of a print run: no text in another face, the face set larger than
+///   it or than the text right around it ([`AROUND`]), a listing set as data (part of a wider
+///   line, off the grid, rows of columns, flush right), a run of the face a cell gap from the
+///   text of its line, or no running text ([`RUNNING_WORDS`], [`RUNNING_LINES`]).
+/// - Unsure otherwise: the page has running text and monospaced text, and neither proof.
+///
+/// A listing that goes on from or onto another page as code (`edges`) is a block on a page
+/// of any use.
+pub fn page_face(
     texts: &[TextRun],
     per_line: &HashMap<u32, u32>,
     edges: Edges,
-) -> Option<Vec<Vec<u32>>> {
+) -> Option<PageFace> {
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
         return None;
     }
@@ -558,36 +593,113 @@ pub fn page_code(
         .filter(|(.., m)| goes_on(m))
         .map(|&(k, last, _)| ids_of(k, last))
         .collect();
+    let data = |continued: Vec<Vec<u32>>| PageFace {
+        face: Face::Data,
+        blocks: continued,
+        plain: Vec::new(),
+    };
     let body = body_size(texts.iter().filter(|r| r.font_kind != FontKind::Monospace));
     let mono = body_size(texts.iter().filter(|r| r.font_kind == FontKind::Monospace));
     let (Some(body), Some(mono)) = (body, mono) else {
-        return (!continued.is_empty()).then_some(continued);
+        return Some(data(continued));
     };
     if mono > body * (1.0 + CODE_SIZE_TIE) {
-        return (!continued.is_empty()).then_some(continued);
+        return Some(data(continued));
     }
     // The listings shaped as code (indented on the grid of the face, see `is_block`) must
     // hold at least BLOCKED_SHARE of the page's lines in the face: on a print run the face
     // sets addresses, values and rows that stand alone, and few of them look indented.
-    let (mut shaped, mut all) = (0usize, 0usize);
-    let mut blocks = Vec::new();
+    let (mut shaped, mut all, mut set_as_data) = (0usize, 0usize, false);
+    let (mut blocks, mut plain) = (Vec::new(), Vec::new());
     for (k, last, members) in &found {
         let inked: Vec<&Line> = members.iter().map(|&m| &lines[m]).collect();
         all += inked.len();
-        if goes_on(members) || is_block(&inked) {
+        let on = goes_on(members);
+        if on || is_block(&inked) {
             shaped += inked.len();
         }
-        if goes_on(members) || !is_data(&inked) {
+        if on || !is_data(&inked) {
             blocks.push(ids_of(*k, *last));
+        } else {
+            set_as_data = true;
+        }
+        if !on {
+            plain.push(ids_of(*k, *last));
         }
     }
-    if all == 0 {
-        // No line all in the face: the face is code when it stands inside running text, a
-        // word space from the text beside it (see `in_text`); a form sets a value a cell gap
-        // from its label.
-        return in_text(texts).then_some(blocks);
+    let (spans, apart) = in_text(texts);
+    let code = if all == 0 {
+        spans
+    } else {
+        shaped as f32 >= BLOCKED_SHARE * all as f32
+    };
+    if code {
+        return Some(PageFace {
+            face: Face::Code,
+            blocks,
+            plain: Vec::new(),
+        });
     }
-    (shaped as f32 >= BLOCKED_SHARE * all as f32).then_some(blocks)
+    if set_as_data || (apart && !spans) || !running_text(texts) || larger_than_around(texts) {
+        return Some(data(continued));
+    }
+    Some(PageFace {
+        face: Face::Unsure,
+        blocks: continued,
+        plain,
+    })
+}
+
+/// How far over or under a run of the monospaced face text in another face stands to be the
+/// text around it, in sizes of the run: three, the lines next to it and the line after those.
+pub const AROUND: f32 = 3.0;
+
+/// Whether a run of `texts` in a monospaced face is set larger than text in another face
+/// right over or under it (within [`AROUND`] sizes, overlapping it across), or than another
+/// run of the face on the line next to it: a print run's values under or over its smaller
+/// labels. Code is set at the size of the text around it or smaller, in one size.
+fn larger_than_around(texts: &[TextRun]) -> bool {
+    let mono: Vec<&TextRun> = texts
+        .iter()
+        .filter(|r| r.font_kind == FontKind::Monospace && !r.text.trim().is_empty())
+        .collect();
+    let mut by_y: Vec<&TextRun> = texts.iter().filter(|r| !r.text.trim().is_empty()).collect();
+    by_y.sort_by(|a, b| a.y.total_cmp(&b.y));
+    work::add(texts.len() as u64);
+    mono.iter().any(|m| {
+        let reach = AROUND * m.size.max(1.0);
+        let lo = by_y.partition_point(|r| r.y < m.y - reach);
+        let hi = by_y.partition_point(|r| r.y <= m.y + reach);
+        work::add((hi - lo) as u64);
+        by_y[lo..hi].iter().any(|r| {
+            r.line != m.line
+                && r.x < m.x + m.w
+                && r.x + r.w > m.x
+                && r.size * (1.0 + CODE_SIZE_TIE) < m.size
+        })
+    })
+}
+
+/// Whether the page of `texts` holds running text: at least [`RUNNING_LINES`] lines with
+/// [`RUNNING_WORDS`] words or more in a face that is not monospaced.
+fn running_text(texts: &[TextRun]) -> bool {
+    let mut words: HashMap<u32, usize> = HashMap::new();
+    for r in texts.iter().filter(|r| r.font_kind != FontKind::Monospace) {
+        *words.entry(r.line).or_default() += r.text.split_whitespace().count();
+    }
+    words.values().filter(|n| **n >= RUNNING_WORDS).count() >= RUNNING_LINES
+}
+
+/// The preformatted blocks of the page of `texts` on a page whose face is code (see
+/// [`page_face`]); `None` on a page of another use.
+pub fn page_code(
+    texts: &[TextRun],
+    per_line: &HashMap<u32, u32>,
+    edges: Edges,
+) -> Option<Vec<Vec<u32>>> {
+    page_face(texts, per_line, edges)
+        .filter(|f| f.face == Face::Code)
+        .map(|f| f.blocks)
 }
 
 /// How far a run in a monospaced face may stand from the text in another face beside it on
@@ -598,35 +710,46 @@ pub const SPAN_GAP: f32 = 1.0;
 
 /// Whether a run of `texts` in a monospaced face stands inside running text: on a line with
 /// text in another face, on its baseline (within [`CODE_SIZE_TIE`] of its size), no larger
-/// than it, and within [`SPAN_GAP`] of it on one side.
-fn in_text(texts: &[TextRun]) -> bool {
+/// than it, and within [`SPAN_GAP`] of it on one side. And whether a run of the face stands
+/// on a line with text in another face but further than that from all of it: a value a cell
+/// gap from its label.
+fn in_text(texts: &[TextRun]) -> (bool, bool) {
     let mut by_line: HashMap<u32, Vec<&TextRun>> = HashMap::new();
     for r in texts.iter().filter(|r| !r.text.trim().is_empty()) {
         by_line.entry(r.line).or_default().push(r);
     }
     work::add(texts.len() as u64);
-    by_line.values().any(|runs| {
-        runs.iter()
-            .filter(|r| r.font_kind == FontKind::Monospace)
-            .any(|code| {
-                let (c0, c1) = (code.x, code.x + code.w);
-                runs.iter()
-                    .filter(|t| t.font_kind != FontKind::Monospace)
-                    .any(|t| {
-                        let size = t.size.max(1.0);
-                        let gap = (t.x - c1).max(c0 - (t.x + t.w));
-                        code.size <= t.size * (1.0 + CODE_SIZE_TIE)
-                            && (code.y - t.y).abs() <= CODE_SIZE_TIE * size
-                            && gap <= SPAN_GAP * size
-                    })
-            })
-    })
+    let (mut spans, mut apart) = (false, false);
+    for runs in by_line.values() {
+        for code in runs.iter().filter(|r| r.font_kind == FontKind::Monospace) {
+            let (c0, c1) = (code.x, code.x + code.w);
+            let mut text = runs
+                .iter()
+                .filter(|t| t.font_kind != FontKind::Monospace)
+                .peekable();
+            if text.peek().is_none() {
+                continue;
+            }
+            let near = text.any(|t| {
+                let size = t.size.max(1.0);
+                let gap = (t.x - c1).max(c0 - (t.x + t.w));
+                code.size <= t.size * (1.0 + CODE_SIZE_TIE)
+                    && (code.y - t.y).abs() <= CODE_SIZE_TIE * size
+                    && gap <= SPAN_GAP * size
+            });
+            spans |= near;
+            apart |= !near;
+        }
+    }
+    (spans, apart)
 }
 
-/// The preformatted blocks of the page of `texts` (see [`page_code`]); none on a page whose
-/// face is the face of its data.
+/// The preformatted blocks of the page of `texts` (see [`page_face`]): on a page whose face
+/// is code its blocks, on another page the listings that go on over a page break as code.
 pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<Vec<u32>> {
-    page_code(texts, per_line, edges).unwrap_or_default()
+    page_face(texts, per_line, edges)
+        .map(|f| f.blocks)
+        .unwrap_or_default()
 }
 
 /// The size most ink characters of `runs` are set in, to a tenth of a point, if any has ink.
@@ -643,14 +766,34 @@ fn body_size<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
         .map(|(size, _)| size as f32 / 10.0)
 }
 
-/// The block of each run of the page of `texts` (see [`page_blocks`]), by its id: the index
-/// of its block, or `u32::MAX` for a run in no block.
+/// The mark of a run kept as laid out on an unsure page (see [`block_of_runs`]): its run of
+/// lines' index plus this.
+pub const PLAIN: u32 = 1 << 30;
+
+/// The block of each run of the page of `texts` (see [`page_face`]), by its id: the index of
+/// its preformatted block; on an unsure page, for a run of a line all in the face kept as
+/// laid out, [`PLAIN`] plus the index of its run of lines; `u32::MAX` for a run in neither.
+/// Each block and each run of lines is kept whole: no cut parts it and no text rule reads it.
 pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<u32> {
     let mut of = vec![u32::MAX; texts.len()];
-    for (k, b) in page_blocks(texts, per_line, edges).iter().enumerate() {
+    let Some(face) = page_face(texts, per_line, edges) else {
+        return of;
+    };
+    let marked = face
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| (k as u32, b))
+        .chain(
+            face.plain
+                .iter()
+                .enumerate()
+                .map(|(k, b)| (PLAIN + k as u32, b)),
+        );
+    for (mark, b) in marked {
         for &i in b {
             if let Some(slot) = of.get_mut(i as usize) {
-                *slot = k as u32;
+                *slot = mark;
             }
         }
     }

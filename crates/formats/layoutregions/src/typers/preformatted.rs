@@ -8,21 +8,18 @@
 
 use crate::input::PrimId;
 use crate::region::Kind;
-use crate::segment::{Segment, Source};
+use crate::segment::Segment;
 use crate::typers::{PageView, Typed, signal};
 
 /// `preformatted.indented_lines`: the text of the segment is one block of lines in a
 /// monospaced face, indented on the grid of the face as a run.
 pub const PREFORMATTED_LINES: u16 = 700;
 
-/// Whether `seg` is one preformatted block: the cut parted it as one ([`Source::Mono`]), or
-/// it is a leaf whose text all stands in one block of the page (a block in a drawn box of its
-/// own, or the part of one a box holds). Its other primitives (a box or rules drawn around
-/// it) are no text.
+/// Whether `seg` is one preformatted block: a leaf whose text all stands in one block of the
+/// page (one the cut parted off as a `Mono` segment, a block in a drawn box of its own, or
+/// the part of one a box holds). Lines kept as laid out on an unsure page are no block. Its
+/// other primitives (a box or rules drawn around it) are no text.
 fn is_preformatted(view: &PageView<'_>, seg: &Segment) -> bool {
-    if seg.source == Source::Mono {
-        return true;
-    }
     if !seg.children.is_empty() {
         return false;
     }
@@ -32,7 +29,7 @@ fn is_preformatted(view: &PageView<'_>, seg: &Segment) -> bool {
     for p in &seg.prims {
         if let PrimId::Text(i) = *p {
             let b = of.get(i as usize).copied().unwrap_or(u32::MAX);
-            if b == u32::MAX || block.is_some_and(|k| k != b) {
+            if b >= crate::segment::mono::PLAIN || block.is_some_and(|k| k != b) {
                 return false;
             }
             block = Some(b);
