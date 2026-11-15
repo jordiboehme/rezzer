@@ -396,18 +396,15 @@ fn a_colon_line_that_stays_text_does_not_join_the_line_over_it() {
     );
 }
 
-/// A colon line that goes on the sentence of the line over it (that line ends with no full
-/// stop, it opens with a small letter) joins it; the same line with a capital does not.
+/// A colon line that goes on the sentence of the line over it (that line fills the measure of
+/// its block and ends with no full stop) joins it, whether it opens with a small letter or a
+/// capital. The same line under a line that ends its sentence, or under a short name with no
+/// end mark, keeps a line of its own.
 #[test]
 fn a_colon_line_joins_the_line_over_it_only_to_go_on_its_sentence() {
-    let page = |second: &'static str| {
+    let page = |first: &'static str, second: &'static str| {
         let lines = [
-            (
-                "F1",
-                LEFT,
-                780.0,
-                "The service writes the rows of each day to",
-            ),
+            ("F1", LEFT, 780.0, first),
             ("F1", LEFT, 780.0 - PITCH, second),
             (
                 "F1",
@@ -418,11 +415,23 @@ fn a_colon_line_joins_the_line_over_it_only_to_go_on_its_sentence() {
         ];
         markdown(&read(&lines_page(&lines)))
     };
-    let md = page("three tables: alpha beta");
+    let over = "The service writes the rows of each day to";
+    let md = page(over, "three tables: alpha beta");
     assert!(
         md.contains("each day to three tables: alpha beta"),
         "the sentence is cut:\n{md}"
     );
-    let md = page("Tables: Alpha Beta");
-    assert!(!md.contains("each day to Tables"), "the line joins:\n{md}");
+    let md = page(over, "Tables: Alpha Beta");
+    assert!(
+        md.contains("each day to Tables: Alpha Beta"),
+        "the sentence is cut:\n{md}"
+    );
+    let own_line = |md: &str, line: &str| md.lines().any(|l| l.trim_end_matches('\\') == line);
+    let md = page(
+        "The service writes the rows of each day to three tables.",
+        "Tables: Alpha Beta",
+    );
+    assert!(own_line(&md, "Tables: Alpha Beta"), "the line joins:\n{md}");
+    let md = page("Quill Works", "Phone: 0400/123-");
+    assert!(own_line(&md, "Phone: 0400/123-"), "the line joins:\n{md}");
 }

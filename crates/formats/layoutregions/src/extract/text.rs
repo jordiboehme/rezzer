@@ -618,7 +618,10 @@ fn line_breaks<R: LineRun>(
         let apart = !wraps[k] || !around[i - lo + k];
         let column = other_column(a, b, lines[k].y - next.y, lines[k].size.max(next.size));
         let own = own.get(i + k + 1).is_some_and(|&o| o);
-        let label = label_line(&lines[k], next);
+        // The line fills its measure: the next line's first word would not have fit after it
+        // within the widest line, with the room `wraps` leaves for a space and [`SPARE`].
+        let wrapped = a.1 + (0.25 + SPARE) * next.size + word > right;
+        let label = label_line(&lines[k], next, wrapped);
         if own
             || fits
             || aligned
@@ -638,11 +641,17 @@ fn line_breaks<R: LineRun>(
 /// Whether `next` is a line of a short label with a colon and its value (it parts so by the
 /// line pair rule, see [`crate::typers::pairs::line_pair_cut`]) that stays text, under `prev`:
 /// it is a line of its own, never joined to the line over it, unless it goes on the sentence
-/// of that line (`prev` ends with no full stop, colon or semicolon and `next` opens with a
-/// small letter). A label line whose pair the typers did not read keeps its place as a line.
-fn label_line<R: LineRun>(prev: &TextLine<'_, R>, next: &TextLine<'_, R>) -> bool {
+/// of that line. Only proof says it goes on: `prev` ends with no full stop, `!`, `?`, colon or
+/// semicolon, and `next` opens with a small letter (ragged prose whose next words did not fit,
+/// a code span among them) or `prev` is `wrapped`, it fills the measure of its block (see
+/// [`line_breaks`]), and `next` opens in the face `prev` ends with (see [`one_face`]: a bold
+/// name over a plain label line is no sentence that goes on). A short line with no end mark
+/// (a name, a town, a short title) over a colon line that opens with a capital or a digit
+/// keeps the break. A label line whose pair the typers did not read keeps its place
+/// as a line.
+fn label_line<R: LineRun>(prev: &TextLine<'_, R>, next: &TextLine<'_, R>, wrapped: bool) -> bool {
     let goes_on = !prev.text.ends_with(['.', '!', '?', ':', ';'])
-        && next.text.starts_with(char::is_lowercase);
+        && (next.text.starts_with(char::is_lowercase) || wrapped && one_face(prev, next));
     !goes_on && crate::typers::pairs::line_pair_cut(next.runs, false).is_some()
 }
 
@@ -797,14 +806,6 @@ fn wraps<R: LineRun>(
     let starred = lines.iter().all(|l| l.text.starts_with('*'));
     let right = edges.iter().map(|e| e.1).fold(f32::MIN, f32::max);
     // A title line in bold over plain text is no line of that text.
-    let one_face = |a: &TextLine<'_, R>, b: &TextLine<'_, R>| {
-        let last = a.runs.iter().rev().find(|r| !r.text().trim().is_empty());
-        let first = b.runs.iter().find(|r| !r.text().trim().is_empty());
-        match (last, first) {
-            (Some(x), Some(y)) => same_face(x, y),
-            (x, y) => x.is_none() && y.is_none(),
-        }
-    };
     let unfilled = !sentences(lines)
         && (0..n - 1).any(|k| {
             let l = &lines[k];
@@ -852,6 +853,17 @@ fn wraps<R: LineRun>(
                     && !set_full(&lines[k]))
             })
             .collect()
+    }
+}
+
+/// Whether the line `b` opens in the face the line `a` ends with (see [`same_face`]): a title
+/// line in bold over plain text is no line of that text.
+fn one_face<R: LineRun>(a: &TextLine<'_, R>, b: &TextLine<'_, R>) -> bool {
+    let last = a.runs.iter().rev().find(|r| !r.text().trim().is_empty());
+    let first = b.runs.iter().find(|r| !r.text().trim().is_empty());
+    match (last, first) {
+        (Some(x), Some(y)) => same_face(x, y),
+        (x, y) => x.is_none() && y.is_none(),
     }
 }
 

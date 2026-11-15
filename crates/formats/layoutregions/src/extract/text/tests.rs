@@ -610,3 +610,134 @@ fn a_line_of_its_own_is_never_joined_to_the_line_over_it() {
     assert_eq!(breaks(&[false, true, false]), [(0, 1)]);
     assert_eq!(breaks(&[true, true, true]), [(0, 1), (0, 2)]);
 }
+
+/// The breaks of the block of `lines` (text, width), one run each at the left edge of the
+/// body, a pitch of 12 points apart in a body of 10 points.
+fn breaks_of(lines: &[(&str, f32)]) -> Vec<(u32, u32)> {
+    let runs: Vec<TextRun> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, &(text, w))| TextRun {
+            w,
+            ..run(text, k as u32, 700.0 - 12.0 * k as f32, 10.0)
+        })
+        .collect();
+    let lines = text_lines(&runs);
+    line_breaks(&lines, 0, lines.len(), &[], &no_amount)
+}
+
+/// A colon line under a line of prose that fills the measure and ends with no end mark goes
+/// on the sentence of that line: no break before it, though it opens with a capital.
+#[test]
+fn a_colon_line_inside_a_wrapped_sentence_gets_no_break() {
+    let breaks = breaks_of(&[
+        (
+            "The mill makes tools of steel. We ship goods to many lands far and near, and",
+            300.0,
+        ),
+        ("Northland: 40 percent of all goods", 200.0),
+    ]);
+    assert_eq!(breaks, []);
+}
+
+/// A short line with no end mark (a name) over a colon line keeps the break: the colon line
+/// stays a label line of its own.
+#[test]
+fn a_short_line_without_an_end_mark_keeps_the_break() {
+    assert_eq!(
+        breaks_of(&[("Quill Works", 60.0), ("Phone: 12345", 70.0)]),
+        [(0, 1)]
+    );
+}
+
+/// The lines of a block that reads as sentences: a full line, then a line of `width` that ends
+/// with `end`, then a colon line. The colon line's first word is 200 / 34 * 10 = 58.8 points
+/// wide.
+fn over_colon_line(end: &str, width: f32) -> Vec<(u32, u32)> {
+    let middle = format!("far and near, and{end}");
+    breaks_of(&[
+        (
+            "The mill makes tools of steel. We ship goods to many lands",
+            300.0,
+        ),
+        (&middle, width),
+        ("Northland: 40 percent of all goods", 200.0),
+    ])
+}
+
+/// A wrapped line reaches the right edge of its block within the room `wraps` leaves for a
+/// space, [`SPARE`] and the next line's first word: 12.5 + 58.8 = 71.3 points. The line over
+/// the colon line moved both ways: 70 points short of the edge it is wrapped and the colon
+/// line goes on its sentence, 73 points short it is a short line and the break stays.
+#[test]
+fn a_colon_line_loses_its_break_only_under_a_wrapped_line() {
+    assert_eq!(over_colon_line("", 300.0), []);
+    assert_eq!(over_colon_line("", 300.0 - 70.0), []);
+    assert_eq!(over_colon_line("", 300.0 - 73.0), [(0, 2)]);
+}
+
+/// A colon line that opens with a small letter goes on the sentence of a line with no end
+/// mark however short that line is, as before: ragged prose whose next words (a code span)
+/// did not fit. Over a sentence end it keeps its break. The line ends 90 points short of the
+/// edge: more than the wrap room (71.3 points), less than the room of a short line (`fits`:
+/// 2.5 + 58.8 + 45 = 106.3 points).
+#[test]
+fn a_small_letter_goes_on_a_short_line() {
+    let breaks = |end: &str| {
+        let middle = format!("far and near{end}");
+        breaks_of(&[
+            (
+                "The mill makes tools of steel. We ship goods to many lands",
+                300.0,
+            ),
+            (&middle, 300.0 - 90.0),
+            ("northland: 40 percent of all goods", 200.0),
+        ])
+    };
+    assert_eq!(breaks(""), []);
+    assert_eq!(breaks("."), [(0, 2)]);
+}
+
+/// A semicolon ends the line over a colon line as today: the break stays, however full the
+/// line.
+#[test]
+fn a_semicolon_ends_like_today() {
+    assert_eq!(over_colon_line(";", 300.0), [(0, 2)]);
+}
+
+/// A full stop (or `!`, `?`, `:`) at the end of the line over a colon line ends its sentence:
+/// the break stays, however full the line.
+#[test]
+fn a_sentence_end_keeps_the_break() {
+    for end in [".", "!", "?", ":"] {
+        assert_eq!(over_colon_line(end, 300.0), [(0, 2)], "{end}");
+    }
+}
+
+/// A line in bold that fills its block (a name) over a plain colon line is no sentence that
+/// goes on: the break stays. The same line in the plain face loses it.
+#[test]
+fn a_colon_line_under_a_line_in_another_face_keeps_the_break() {
+    let breaks = |bold: bool| {
+        let runs = [
+            TextRun {
+                w: 300.0,
+                bold,
+                ..run(
+                    "Lorem Ipsum and Dolor Amet Works of the North and",
+                    0,
+                    700.0,
+                    10.0,
+                )
+            },
+            TextRun {
+                w: 200.0,
+                ..run("Northland: 40 percent of all goods", 1, 688.0, 10.0)
+            },
+        ];
+        let lines = text_lines(&runs);
+        line_breaks(&lines, 0, 2, &[], &no_amount)
+    };
+    assert_eq!(breaks(true), [(0, 1)]);
+    assert_eq!(breaks(false), []);
+}
