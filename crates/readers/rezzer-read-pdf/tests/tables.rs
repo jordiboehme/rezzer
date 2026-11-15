@@ -858,6 +858,34 @@ fn a_ruled_table_header_with_a_marker_reads_set_apart() {
     );
 }
 
+/// A raised digit, star or letter in running text is not set apart: the rule for markers holds
+/// in label cells only. A paragraph line with a raised `1` after a word, a raised `st` after a
+/// number and a raised `2` after a unit keeps each with its word, as before.
+#[test]
+fn a_raised_digit_in_running_text_is_unchanged() {
+    let mut c = String::new();
+    let mut x = 72.0;
+    for (text, raised) in [
+        ("The tally", "1"),
+        (" fell on the 21", "st"),
+        (" of the floor of 9 m", "2"),
+    ] {
+        c += &show("F1", 10.0, x, 700.0, text);
+        x += helvetica_width(text, 10.0);
+        c += &show("F1", 6.0, x, 703.5, raised);
+        x += helvetica_width(raised, 6.0);
+    }
+    c += &show("F1", 10.0, x, 700.0, " and more.");
+    let out = read(&pdf(&[Page::text(c)], ""));
+    assert!(tables(page(&out, 1)).is_empty(), "{}", markdown(&out));
+    assert_eq!(
+        paragraphs(page(&out, 1)),
+        ["The tally1 fell on the 21st of the floor of 9 m2 and more."],
+        "{}",
+        markdown(&out)
+    );
+}
+
 /// A page of nine ruled tables, three across and three down, of two columns each: the tables
 /// of a row start at one height and end at three.
 fn page_of_ruled_tables() -> Vec<u8> {
