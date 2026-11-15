@@ -1775,6 +1775,7 @@ fn page_blocks_until(
         .iter()
         .map(|&id| decided.class_of_run(id, tagged_page))
         .collect();
+    built.no_spans = face_of_data(&flow.runs, &classes);
     let [
         text_flow,
         header_flow,
@@ -3924,6 +3925,37 @@ struct Built {
     /// The inlines being built are a table cell's: no code span is read in them (a value set
     /// in a monospaced face is a value, not code).
     in_cell: bool,
+    /// The monospaced face of the page is the face of its data, not of code (see
+    /// [`face_of_data`]): no code span is read on the page.
+    no_spans: bool,
+}
+
+/// Whether the monospaced face of a page is the face of its data: more of the page's lines
+/// stand alone in it (all their text in the face, outside code blocks: an address, a value
+/// line) than hold it inside a line of other text. On a page of documentation the face is
+/// set apart for code: alone it stands in code blocks, and in lines of text it is code. On
+/// a print run it sets the data: values in lines of labels, and addresses and lines of
+/// values alone. `classes` is the class of each of `runs`.
+fn face_of_data(runs: &[Run], classes: &[Class]) -> bool {
+    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return false;
+    }
+    // By line: whether it has ink in the face, and ink in another face.
+    let mut lines: HashMap<PageLine, (bool, bool)> = HashMap::new();
+    for (r, c) in runs.iter().zip(classes) {
+        if *c == Class::Code || r.text.trim().is_empty() {
+            continue;
+        }
+        let e = lines.entry((r.page, r.line)).or_default();
+        if crate::text::is_monospaced(r.family) {
+            e.0 = true;
+        } else {
+            e.1 = true;
+        }
+    }
+    let alone = lines.values().filter(|(m, o)| *m && !*o).count();
+    let mixed = lines.values().filter(|(m, o)| *m && *o).count();
+    alone > mixed
 }
 
 /// What a page's layout is building.
@@ -4531,7 +4563,8 @@ impl Built {
             return None;
         }
         self.probe(runs);
-        match inlines(runs, (breaks, glued), !self.in_cell, cx.links, cx.budget) {
+        let spans = !self.in_cell && !self.no_spans;
+        match inlines(runs, (breaks, glued), spans, cx.links, cx.budget) {
             Ok(mut built) => {
                 // Most blocks hold one or two inlines: the list keeps no spare room.
                 built.shrink_to_fit();
@@ -4721,6 +4754,14 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
 /// A line of a page: the page and the line's number on it.
 type PageLine = (u32, u32);
 
+/// Whether `text` is mostly digits and signs: more digits than letters. Such a run in a
+/// monospaced face is a number, an amount or a date (a value a form prints), not code.
+fn mostly_figures(text: &str) -> bool {
+    let digits = text.chars().filter(char::is_ascii_digit).count();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    digits > letters
+}
+
 /// How much larger than the text around it a run in a monospaced face may be set and still be
 /// code in that text, as a share of that text's size. Code in running text is set at the
 /// size of the text or smaller (a browser sets it at 0.8 to 1 em); the share covers the
@@ -4861,7 +4902,11 @@ fn inlines(
             // A reference stands right after its word.
             text = r.text.trim().to_string();
         }
-        let code = r.uri.is_none() && !r.note && crate::text::is_monospaced(r.family) && in_text(r);
+        let code = r.uri.is_none()
+            && !r.note
+            && crate::text::is_monospaced(r.family)
+            && !mostly_figures(&r.text)
+            && in_text(r);
         match pieces.last_mut() {
             // A code span keeps no style of its own: bold or italic words in it stay in it.
             Some(p)
@@ -5901,6 +5946,47 @@ mod tests {
             note: false,
             gaps: Gaps::default(),
         }
+    }
+
+    #[test]
+    fn a_run_of_more_digits_than_letters_is_no_code() {
+        assert!(mostly_figures("5.003 90"));
+        assert!(mostly_figures("2026"));
+        assert!(mostly_figures("v1.2.3"));
+        assert!(!mostly_figures("port_8080"));
+        assert!(!mostly_figures("utf8"));
+        assert!(!mostly_figures("x2"));
+    }
+
+    #[test]
+    fn the_monospaced_face_is_data_when_more_lines_stand_alone_in_it_than_hold_it() {
+        let mono = |text: &str, line: u32| Run {
+            family: crate::text::family_of("codeface") | crate::text::MONOSPACED,
+            ..run(text, line, 700.0 - line as f32 * 12.0, 10.0)
+        };
+        let plain = |text: &str, line: u32| run(text, line, 700.0 - line as f32 * 12.0, 10.0);
+        // Two lines of text with code in them, and lines alone in the face.
+        let page = |alone: u32, block: bool| {
+            let mut runs = vec![
+                plain("call", 0),
+                mono(" f()", 0),
+                plain("set", 1),
+                mono(" x", 1),
+            ];
+            let mut classes = vec![Class::Text; 4];
+            for k in 0..alone {
+                runs.push(mono("Musterweg 1", 2 + k));
+                classes.push(if block { Class::Code } else { Class::Text });
+            }
+            (runs, classes)
+        };
+        let (runs, classes) = page(2, false);
+        assert!(!face_of_data(&runs, &classes));
+        let (runs, classes) = page(3, false);
+        assert!(face_of_data(&runs, &classes));
+        // Lines of a code block stand alone in the face as code does.
+        let (runs, classes) = page(9, true);
+        assert!(!face_of_data(&runs, &classes));
     }
 
     /// A block of three columns at the starts 100, 200 and 300 in 10 points, the lines 12
