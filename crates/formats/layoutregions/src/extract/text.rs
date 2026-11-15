@@ -618,12 +618,32 @@ fn line_breaks<R: LineRun>(
         let apart = !wraps[k] || !around[i - lo + k];
         let column = other_column(a, b, lines[k].y - next.y, lines[k].size.max(next.size));
         let own = own.get(i + k + 1).is_some_and(|&o| o);
-        if own || fits || aligned || short || apart || column || lines_apart(lines, k + 1, items) {
+        let label = label_line(&lines[k], next);
+        if own
+            || fits
+            || aligned
+            || short
+            || apart
+            || column
+            || label
+            || lines_apart(lines, k + 1, items)
+        {
             out.push((next.runs[0].page(), next.runs[0].line()));
         }
     }
     out.sort_unstable();
     out
+}
+
+/// Whether `next` is a line of a short label with a colon and its value (it parts so by the
+/// line pair rule, see [`crate::typers::pairs::line_pair_cut`]) that stays text, under `prev`:
+/// it is a line of its own, never joined to the line over it, unless it goes on the sentence
+/// of that line (`prev` ends with no full stop, colon or semicolon and `next` opens with a
+/// small letter). A label line whose pair the typers did not read keeps its place as a line.
+fn label_line<R: LineRun>(prev: &TextLine<'_, R>, next: &TextLine<'_, R>) -> bool {
+    let goes_on = !prev.text.ends_with(['.', '!', '?', ':', ';'])
+        && next.text.starts_with(char::is_lowercase);
+    !goes_on && crate::typers::pairs::line_pair_cut(next.runs, false).is_some()
 }
 
 /// Under this many sizes, baseline to baseline, a line that shares no stretch of the width

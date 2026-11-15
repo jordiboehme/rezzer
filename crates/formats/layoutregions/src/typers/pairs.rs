@@ -1233,6 +1233,11 @@ enum Stand {
     /// a line the typer read as a pair). Read as [`Stand::Lone`] but for one piece with a
     /// short value without a shape, which is a pair here.
     Backed,
+    /// The only line of its group on a page that reads as a page of pairs (see
+    /// [`page_of_pairs`]): read as [`Stand::Backed`], but a value that holds a label of its
+    /// own (a word that ends with a colon: `Program: AB12  Version: 3`) is no value of one
+    /// label, and a label that ends in a number (`Scenario 3:`) names a part, not a field.
+    Paged,
     /// One of several lines of its group.
     Among,
     /// A line whose two pieces are cells whatever they read as: it stands in a drawn grid
@@ -1287,7 +1292,7 @@ fn line_pair<R: LineRun>(
     stand: Stand,
     column: &dyn Fn(f32) -> bool,
 ) -> Option<LinePair> {
-    let lone = matches!(stand, Stand::Lone | Stand::Backed);
+    let lone = matches!(stand, Stand::Lone | Stand::Backed | Stand::Paged);
     let text =
         |p: &crate::extract::table::grid::Piece| words(runs, &(p.start..p.end).collect::<Vec<_>>());
     let short_label = |l: &str| {
@@ -1319,6 +1324,19 @@ fn line_pair<R: LineRun>(
             // a cue of its own; without it the line stays a line. Among other lines each line
             // must part so, and the lines that share the split are the support.
             if stand == Stand::Lone && !value_shape(value) {
+                return None;
+            }
+            // On the support of the page alone, a value of words that holds a label of its own is no
+            // value of one label, and a label that ends in a number names a part of the
+            // document (`Scenario 3: Lorem Ipsum`, as `Figure 1:` does), not a field.
+            if stand == Stand::Paged
+                && !value_shape(value)
+                && (value.split_whitespace().any(|w| w.ends_with(':'))
+                    || label_words
+                        .split_whitespace()
+                        .last()
+                        .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())))
+            {
                 return None;
             }
             if !(value_shape(value) || no_sentence(value)) {
@@ -1596,6 +1614,66 @@ pub fn type_label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 
 /// [`type_label_value`] worked out (the view keeps it per segment).
 pub(crate) fn label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
+    label_value_in(view, seg, true)
+}
+
+/// A page reads as a page of pairs when at least this many lines other than the one asked
+/// for read as pairs on their own evidence (see [`page_pair_lines`]): one other line may be
+/// a title of the same kind (two references with a colon in their titles), two make a
+/// count of the page's own, as a form or the head of an invoice holds.
+pub(crate) const PAGE_PAIRS: usize = 2;
+
+/// The lines of the page (their numbers, sorted, each once) that read as pairs by evidence
+/// of their own: the lines of a segment that [`label_value`] reads as pairs without the
+/// support of the page, and each line that the line pair rule reads as a pair alone
+/// ([`Stand::Lone`]: a value with a shape, or a label and a value a cell gap apart). A
+/// title with a colon and a value of words is none of these.
+pub(crate) fn page_pair_lines(view: &PageView<'_>) -> Vec<u32> {
+    let mut out = Vec::new();
+    for seg in &view.segs.all {
+        crate::work::add(1 + seg.prims.len() as u64);
+        if label_value_in(view, seg, false).is_some() {
+            out.extend(seg.prims.iter().filter_map(|p| match p {
+                crate::PrimId::Text(i) => view.page.texts.get(*i as usize).map(|t| t.line),
+                _ => None,
+            }));
+        }
+    }
+    // A line that reads as a pair alone by the line pair rule: a value shaped as a number, a
+    // date or a code, or two pieces apart (the rows of a form the cut put in a table).
+    let texts = &view.page.texts;
+    for l in view.lines() {
+        let line = &texts[l.start.min(texts.len())..l.end.min(texts.len())];
+        crate::work::add(1 + line.len() as u64);
+        let mut inked: Vec<&TextRun> = line
+            .iter()
+            .filter(|r| !r.off_axis && crate::line::ink(&r.text) > 0)
+            .collect();
+        if inked.is_empty() {
+            continue;
+        }
+        inked.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let pieces = crate::extract::table::grid::pieces_of(&inked, 0, inked.len());
+        if line_pair(&inked, &pieces, Stand::Lone, &|_| false).is_some() {
+            out.push(inked[0].line);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether the page reads as a page of pairs to the line `line` (see [`PAGE_PAIRS`]).
+fn page_of_pairs(view: &PageView<'_>, line: u32) -> bool {
+    let lines = view.pair_lines();
+    crate::work::add(1);
+    let own = usize::from(lines.binary_search(&line).is_ok());
+    lines.len() - own >= PAGE_PAIRS
+}
+
+/// [`label_value`], with the support of the page (see [`page_of_pairs`]) for a lone line of
+/// one piece when `page` says so.
+fn label_value_in(view: &PageView<'_>, seg: &Segment, page: bool) -> Option<Typed> {
     if view.totals_of(seg, |t| t.is_some()) {
         return None;
     }
@@ -1782,6 +1860,12 @@ pub(crate) fn label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
                             _ if cells(k) => Stand::Cells,
                             1 if p.len() == 1 && pair_beside(view, &runs, &ranges[k]) => {
                                 Stand::Backed
+                            }
+                            1 if page
+                                && p.len() == 1
+                                && page_of_pairs(view, runs[ranges[k].start].line) =>
+                            {
+                                Stand::Paged
                             }
                             1 => Stand::Lone,
                             _ => Stand::Among,

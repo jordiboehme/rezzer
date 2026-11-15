@@ -801,6 +801,9 @@ pub struct PageView<'a> {
     /// The preformatted block of each run of the page (see
     /// [`crate::segment::mono::block_of_runs`]), worked out once.
     block_of: OnceCell<Vec<u32>>,
+    /// The lines of the page that segments read as pairs without the support of the page
+    /// (see [`pairs::page_pair_lines`]), sorted, worked out once.
+    pair_lines: OnceCell<Vec<u32>>,
     /// Whether the page's monospaced face is code, not data (see
     /// [`crate::segment::mono::page_code`]), worked out once.
     code_face: OnceCell<bool>,
@@ -995,6 +998,7 @@ impl<'a> PageView<'a> {
             codes: (0..n).map(|_| OnceCell::new()).collect(),
             preformatted: (0..n).map(|_| OnceCell::new()).collect(),
             block_of: OnceCell::new(),
+            pair_lines: OnceCell::new(),
             code_face: OnceCell::new(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
@@ -1172,6 +1176,12 @@ impl<'a> PageView<'a> {
             || pairs::label_value(self, seg),
             Clone::clone,
         )
+    }
+
+    /// The lines of the page that segments read as pairs on their own evidence (see
+    /// [`pairs::page_pair_lines`]).
+    pub(crate) fn pair_lines(&self) -> &[u32] {
+        self.pair_lines.get_or_init(|| pairs::page_pair_lines(self))
     }
 
     /// The figure candidate of `seg` (see [`figure::type_figure`]).

@@ -2373,6 +2373,52 @@ fn a_lone_colon_line_is_a_pair_only_beside_a_line_that_parts_the_same_way() {
     assert!(pairs("Alpha Beta: 4711", None));
 }
 
+/// A lone colon line with a short value of words, far from any other line, is a pair on a
+/// page where at least two other lines read as pairs on their own evidence (`PAGE_PAIRS`):
+/// one other pair is not enough, two are. A value that holds a label of its own is no
+/// value of one label even there, and a label that ends in a number names a part.
+#[test]
+fn a_lone_colon_line_is_a_pair_on_a_page_of_pairs() {
+    let size = 9.2;
+    let typed = |first: &str, others: &[&str]| {
+        let mut texts = vec![run(first, 72.0, 600.0, size, 100)];
+        for (k, t) in others.iter().enumerate() {
+            texts.push(run(t, 300.0, 520.0 - 60.0 * k as f32, size, 101 + k as u32));
+        }
+        let tree = Tree {
+            page: sheet(texts, Vec::new()),
+        };
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    let title = "Alpha Beta: Gamma Delta";
+    assert!(!typed(title, &["Note no: 20481"]));
+    assert!(typed(title, &["Note no: 20481", "Parcels: 3"]));
+    assert!(!typed(
+        "Program: Ab12  Version: Cd",
+        &["Note no: 20481", "Parcels: 3"]
+    ));
+}
+
 /// Items of a list that read `label: value`, each cut into a
 /// band of its own by the equal white space between them, are items of their list and no
 /// tables of one row: with a bullet set as a letter that every item opens with, or with an

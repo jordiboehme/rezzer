@@ -395,3 +395,34 @@ fn a_colon_line_that_stays_text_does_not_join_the_line_over_it() {
         "the line is no line of its own:\n{md}"
     );
 }
+
+/// A colon line that goes on the sentence of the line over it (that line ends with no full
+/// stop, it opens with a small letter) joins it; the same line with a capital does not.
+#[test]
+fn a_colon_line_joins_the_line_over_it_only_to_go_on_its_sentence() {
+    let page = |second: &'static str| {
+        let lines = [
+            (
+                "F1",
+                LEFT,
+                780.0,
+                "The service writes the rows of each day to",
+            ),
+            ("F1", LEFT, 780.0 - PITCH, second),
+            (
+                "F1",
+                LEFT,
+                700.0,
+                "The worker keeps every row in the order of their time.",
+            ),
+        ];
+        markdown(&read(&lines_page(&lines)))
+    };
+    let md = page("three tables: alpha beta");
+    assert!(
+        md.contains("each day to three tables: alpha beta"),
+        "the sentence is cut:\n{md}"
+    );
+    let md = page("Tables: Alpha Beta");
+    assert!(!md.contains("each day to Tables"), "the line joins:\n{md}");
+}
