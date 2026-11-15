@@ -5676,23 +5676,25 @@ fn boxes_and_glyphs(n: usize, mono: bool) -> Vec<u8> {
     ignore = "work steps are counted in debug builds only"
 )]
 fn drawn_boxes_on_a_page_with_code_cost_about_as_much_as_without_it() {
-    // 8,000 small boxes under 8,000 glyphs: the look for the backgrounds of code (one glyph of
-    // the page is in a monospaced face) costs about as much as the page without it, and twice
-    // the boxes and glyphs about twice the steps (`DOUBLE`).
-    let (_, twin) = counted(|| read(&boxes_and_glyphs(8_000, false)));
-    let (_, half) = counted(|| read(&boxes_and_glyphs(4_000, true)));
+    // 4,000 small boxes under 4,000 glyphs (16,000 straight lines, under the bound of the grid
+    // search): the look for the backgrounds of code (one glyph of the page is in a monospaced
+    // face) costs about as much as the page without it, and twice the boxes and glyphs about
+    // twice the steps (`DOUBLE`). Measured when the bound was set (2026-11-15): 64,699,649
+    // steps against 691,487 for 8,000 boxes before the glyphs were looked up by place.
+    let (_, twin) = counted(|| read(&boxes_and_glyphs(4_000, false)));
+    let (_, half) = counted(|| read(&boxes_and_glyphs(2_000, true)));
     let start = Cpu::now();
-    let (out, steps) = counted(|| read(&boxes_and_glyphs(8_000, true)));
+    let (out, steps) = counted(|| read(&boxes_and_glyphs(4_000, true)));
     assert_runaway(start);
     assert_steps_within(
-        "8,000 boxes on a page with code",
+        "4,000 boxes on a page with code",
         steps,
         twin,
         2,
         STEP_SLACK,
     );
     assert_steps_within(
-        "8,000 against 4,000 boxes on a page with code",
+        "4,000 against 2,000 boxes on a page with code",
         steps,
         half,
         DOUBLE,
