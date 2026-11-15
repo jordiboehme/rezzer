@@ -953,3 +953,120 @@ fn a_nested_list_stays_in_its_listing_with_its_indent() {
     );
     assert_eq!(md.matches("```").count(), 2, "more than one fence:\n{md}");
 }
+
+/// One line of a paragraph in parts: each part's text and whether it is in the monospaced
+/// face.
+type Parts = &'static [(&'static str, bool)];
+
+/// Short code in running text: a path broken over a line end, a key and its value as the
+/// only code of a line, one-line code between lines of text, and a short listing after a
+/// paragraph. Each entry is a paragraph (its lines in parts) or code lines (all in the
+/// monospaced face, each with its indentation).
+pub enum Piece {
+    Text(&'static [Parts]),
+    Code(&'static [(usize, &'static str)]),
+}
+
+pub const SHORT: [Piece; 9] = [
+    Piece::Text(&[
+        &[
+            (
+                "For a test of the pipe, an app could write a message into ",
+                false,
+            ),
+            ("s3://alpha-", true),
+        ],
+        &[
+            ("bucket/beta/{date}/", true),
+            (" and the pipe reads it, with the field ", false),
+            ("event_kind", true),
+        ],
+        &[(" set to the name of the event that made it.", false)],
+    ]),
+    Piece::Text(&[
+        &[("The whole file might look like the example (with", false)],
+        &[("auto_ingest: true", true), (" ,", false)],
+        &[
+            ("stage: gamma_stage", true),
+            (" and ", false),
+            ("file_format: plain", true),
+            ("). The result is the same.", false),
+        ],
+    ]),
+    Piece::Text(&[&[("In the config example, we showed a", false)]]),
+    Piece::Code(&[(0, "transform:")]),
+    Piece::Text(&[&[("mapping where", false)]]),
+    Piece::Code(&[(0, "id: \"GET($1, 'id')\"")]),
+    Piece::Text(&[&[("means that the field is read from the message.", false)]]),
+    Piece::Text(&[&[("Access is set per column with a policy:", false)]]),
+    Piece::Code(&[
+        (0, "row_access_policies:"),
+        (2, "- name: gamma_policy"),
+        (4, "on_column: delta_id"),
+    ]),
+];
+
+/// One page of [`SHORT`], each piece under the one before it.
+pub fn short_page() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for piece in &SHORT {
+        match piece {
+            Piece::Text(lines) => {
+                for parts in lines.iter() {
+                    let mut x = LEFT;
+                    for &(text, mono) in parts.iter() {
+                        if mono {
+                            c += &show("F3", CODE, x, y, text);
+                            x += text.chars().count() as f32 * step;
+                        } else {
+                            c += &show("F1", BODY, x, y, text);
+                            x += helvetica_width(text, BODY);
+                        }
+                    }
+                    y -= 14.0;
+                }
+            }
+            Piece::Code(lines) => {
+                for (indent, line) in lines.iter() {
+                    c += &show("F3", CODE, LEFT + *indent as f32 * step, y, line);
+                    y -= 14.0;
+                }
+            }
+        }
+        y -= 8.0;
+    }
+    two_pages(&[c])
+}
+
+/// Monospaced text that is no long listing never reaches the pair and table rules: a line all
+/// in the face between lines of text is code, a run in a line of text is a code span, and a
+/// span broken over a line end is one span.
+#[test]
+fn short_code_in_running_text_is_code_and_never_a_table() {
+    let bytes = short_page();
+    let md = markdown(&read(&bytes));
+    for want in [
+        "into `s3://alpha-bucket/beta/{date}/` and the pipe",
+        "the field `event_kind` set to",
+        "(with `auto_ingest: true` , `stage: gamma_stage` and `file_format: plain`). The result",
+        "```\ntransform:\n```",
+        "```\nid: \"GET($1, 'id')\"\n```",
+        "```\nrow_access_policies:\n  - name: gamma_policy\n    on_column: delta_id\n```",
+    ] {
+        assert!(md.contains(want), "missing {want:?}:\n{md}");
+    }
+    assert!(!md.contains("| "), "a table of the code:\n{md}");
+    let (_, pages) = read_engine_pages(&bytes);
+    for p in &pages {
+        for r in &p.regions.regions {
+            assert!(
+                !matches!(r.kind.name(), "label_value" | "table" | "totals"),
+                "a {} region: {:?}",
+                r.kind.name(),
+                region_texts(p, r)
+            );
+        }
+    }
+}
