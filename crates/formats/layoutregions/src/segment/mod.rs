@@ -246,7 +246,9 @@ fn segment_with(
         joined: Vec::new(),
         joints: Vec::new(),
         per_line: crate::extract::table::texted_per_line(&page.texts),
+        blocks: false,
     };
+    b.blocks = mono::page_has_blocks(&page.texts, &b.per_line);
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -311,6 +313,8 @@ struct Builder<'a> {
     /// The runs with text of each line number of the page (see
     /// [`crate::extract::table::texted_per_line`]), for the preformatted blocks.
     per_line: HashMap<u32, u32>,
+    /// The page has preformatted blocks (see [`mono::page_has_blocks`]).
+    blocks: bool,
 }
 
 /// A grid or box of the page, or the page itself.
@@ -1073,7 +1077,11 @@ impl Builder<'_> {
         if ids.len() < 2 {
             return false;
         }
-        let blocks = mono::mono_blocks(&self.page.texts, ids, &self.per_line);
+        let blocks = if self.blocks {
+            mono::mono_blocks(&self.page.texts, ids, &self.per_line)
+        } else {
+            Vec::new()
+        };
         if let Some(b) = blocks.first() {
             return blocks.len() > 1 || b.len() < ids.len();
         }
@@ -1213,6 +1221,9 @@ impl Builder<'_> {
     /// [`Builder::text`] parts text. Whether it parted anything; a segment that is one block
     /// is left as it is, a leaf.
     fn mono(&mut self, s: SegId, ids: &[u32], d: usize, rules: &[Line]) -> bool {
+        if !self.blocks {
+            return false;
+        }
         let blocks = mono::mono_blocks(&self.page.texts, ids, &self.per_line);
         let Some(first) = blocks.first() else {
             return false;

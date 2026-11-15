@@ -137,12 +137,66 @@ impl Mono {
     }
 }
 
+/// How the page is drawn: its scale and shift, and how the code is set.
+#[derive(Debug, Clone, Copy)]
+pub struct Shape {
+    /// 1 is A4.
+    pub scale: f32,
+    pub shift: (f32, f32),
+    /// Each word of a line of code is a text object of its own, as a browser writes it.
+    pub tokens: bool,
+    /// The keywords of the SQL are set in the bold monospaced face (with `tokens`).
+    pub bold: bool,
+    /// The indentation is written as blanks at the start of the line, not by its place.
+    pub blanks: bool,
+    /// The code is set at the size of the body.
+    pub body_size: bool,
+    /// The code in the paragraph is set this many times the body size and this far off its
+    /// baseline, in body sizes (`None`: as the code block is set, on the baseline).
+    pub span: Option<(f32, f32)>,
+}
+
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape {
+            scale: 1.0,
+            shift: (0.0, 0.0),
+            tokens: false,
+            bold: false,
+            blanks: false,
+            body_size: false,
+            span: None,
+        }
+    }
+}
+
+/// The keywords the bold face sets.
+const KEYWORDS: [&str; 12] = [
+    "MERGE", "INTO", "AS", "USING", "SELECT", "FROM", "ON", "WHEN", "NOT", "MATCHED", "THEN",
+    "INSERT",
+];
+
 /// The page: a paragraph, the code block, a paragraph with code in its lines and a last
 /// paragraph, at `scale` (1 is A4) and moved by `(dx, dy)`.
-pub fn page(mono: Mono, scale: f32, (dx, dy): (f32, f32)) -> Vec<u8> {
+pub fn page(mono: Mono, scale: f32, shift: (f32, f32)) -> Vec<u8> {
+    page_with(
+        mono,
+        Shape {
+            scale,
+            shift,
+            ..Shape::default()
+        },
+    )
+}
+
+/// The page of [`page`], drawn as `shape` says.
+pub fn page_with(mono: Mono, shape: Shape) -> Vec<u8> {
+    let (scale, (dx, dy)) = (shape.scale, shape.shift);
     let at = |x: f32, y: f32| (x * scale + dx, y * scale + dy);
+    let code_size = if shape.body_size { BODY } else { CODE };
     let body = BODY * scale;
-    let code = CODE * scale;
+    let code = code_size * scale;
+    let step = ADVANCE * code_size;
     let mut c = String::new();
     let mut y = 760.0;
     for line in OVER {
@@ -152,8 +206,27 @@ pub fn page(mono: Mono, scale: f32, (dx, dy): (f32, f32)) -> Vec<u8> {
     }
     y -= 10.0;
     for (indent, line) in YAML {
-        let (x, yy) = at(LEFT + indent as f32 * ADVANCE * CODE, y);
-        c += &show("F3", code, x, yy, line);
+        if shape.tokens {
+            let mut col = indent;
+            for word in line.split(' ') {
+                let (x, yy) = at(LEFT + col as f32 * step, y);
+                let face = if shape.bold && KEYWORDS.contains(&word) {
+                    "F4"
+                } else {
+                    "F3"
+                };
+                if !word.is_empty() {
+                    c += &show(face, code, x, yy, word);
+                }
+                col += word.chars().count() + 1;
+            }
+        } else if shape.blanks {
+            let (x, yy) = at(LEFT, y);
+            c += &show("F3", code, x, yy, &format!("{}{line}", " ".repeat(indent)));
+        } else {
+            let (x, yy) = at(LEFT + indent as f32 * step, y);
+            c += &show("F3", code, x, yy, line);
+        }
         y -= 12.0;
     }
     y -= 12.0;
@@ -162,8 +235,9 @@ pub fn page(mono: Mono, scale: f32, (dx, dy): (f32, f32)) -> Vec<u8> {
         for &(text, mono) in parts {
             let (px, py) = at(x, y);
             if mono {
-                c += &show("F3", code, px, py, text);
-                x += text.chars().count() as f32 * ADVANCE * CODE;
+                let (size, rise) = shape.span.unwrap_or((code_size / BODY, 0.0));
+                c += &show("F3", size * body, px, py + rise * body, text);
+                x += text.chars().count() as f32 * ADVANCE * size * BODY;
             } else {
                 c += &show("F1", body, px, py, text);
                 x += helvetica_width(text, BODY);
@@ -198,11 +272,24 @@ pub fn page(mono: Mono, scale: f32, (dx, dy): (f32, f32)) -> Vec<u8> {
          /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
         widths.join(" ")
     ));
+    let bold_desc = b.add(format!(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFaceHeavy /Flags {} \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 140 /FontWeight 700 >>",
+        flags | (1 << 18)
+    ));
+    let bold_mono = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFaceHeavy /FirstChar 32 \
+         /LastChar 126 /Widths [{}] /FontDescriptor {bold_desc} 0 R \
+         /Encoding /WinAnsiEncoding >>",
+        widths.join(" ")
+    ));
     let content = b.stream("", c.as_bytes());
     let (w, h) = (595.0 * scale, 842.0 * scale);
     let kid = b.add(format!(
         "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {w} {h}] \
-         /Resources << /Font << /F1 {font} 0 R /F2 {bold} 0 R /F3 {mono_font} 0 R >> >> \
+         /Resources << /Font << /F1 {font} 0 R /F2 {bold} 0 R /F3 {mono_font} 0 R \
+         /F4 {bold_mono} 0 R >> >> \
          /Contents {content} 0 R >>"
     ));
     b.set(
@@ -296,6 +383,87 @@ fn short_statements_in_a_paragraph_read_as_code_spans() {
             md.contains("The key `append_only` says"),
             "{mono:?}: the key is not a code span:\n{md}"
         );
+    }
+}
+
+/// The read must not move when the page is scaled or shifted, when the code is written word
+/// by word or with its indentation as blanks, with bold keywords, or at the size of the body.
+#[test]
+fn the_code_reads_the_same_however_the_page_is_drawn() {
+    let base = Shape::default();
+    let shapes = [
+        Shape { scale: 0.5, ..base },
+        Shape { scale: 2.0, ..base },
+        Shape {
+            shift: (-30.0, 45.0),
+            ..base
+        },
+        Shape {
+            tokens: true,
+            ..base
+        },
+        Shape {
+            tokens: true,
+            bold: true,
+            ..base
+        },
+        Shape {
+            blanks: true,
+            ..base
+        },
+        Shape {
+            body_size: true,
+            ..base
+        },
+        Shape {
+            body_size: true,
+            tokens: true,
+            scale: 1.5,
+            ..base
+        },
+    ];
+    for shape in shapes {
+        let md = markdown(&read(&page_with(Mono::Flag, shape)));
+        assert!(
+            md.contains(&fenced()),
+            "{shape:?}: the code block is not one fence with its indentation:\n{md}"
+        );
+        assert!(
+            md.contains("call `CREATE PIPE load_events AS COPY INTO raw_events` and wait"),
+            "{shape:?}: the statement is not one code span:\n{md}"
+        );
+        assert!(
+            md.contains("The key `append_only` says"),
+            "{shape:?}: the key is not a code span:\n{md}"
+        );
+    }
+}
+
+/// A run in the monospaced face is code in its line when it is set at the size of the text or
+/// smaller, on its baseline. Larger than the text, or off its baseline, it is a value a form
+/// prints into its line.
+#[test]
+fn a_span_is_set_in_the_text_of_its_line() {
+    let read = |span: (f32, f32)| {
+        markdown(&read(&page_with(
+            Mono::Flag,
+            Shape {
+                span: Some(span),
+                ..Shape::default()
+            },
+        )))
+    };
+    let span = "The key `append_only` says";
+    for at in [(1.04, 0.0), (0.8, 0.0), (1.0, 0.04), (1.0, -0.04)] {
+        assert!(read(at).contains(span), "{at:?}: {}", read(at));
+    }
+    for at in [(1.1, 0.0), (1.0, 0.11), (1.0, -0.11)] {
+        let md = read(at);
+        assert!(
+            !md.contains("`append_only`") && !md.contains("`CREATE") && !md.contains("`COPY"),
+            "{at:?}: {md}"
+        );
+        assert!(md.contains("append_only"), "{at:?}: {md}");
     }
 }
 
@@ -396,9 +564,28 @@ fn census() {
                 f.display(),
                 p.input.page
             );
-            let mut lines: std::collections::BTreeMap<u32, Vec<&str>> = Default::default();
-            for t in p.input.texts.iter().filter(|t| t.font_kind == mono_kind) {
-                lines.entry(t.line).or_default().push(&t.text);
+            let mut lines: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+            let mono_lines: std::collections::BTreeSet<u32> = p
+                .input
+                .texts
+                .iter()
+                .filter(|t| t.font_kind == mono_kind)
+                .map(|t| t.line)
+                .collect();
+            for t in p
+                .input
+                .texts
+                .iter()
+                .filter(|t| mono_lines.contains(&t.line))
+            {
+                let face = if t.font_kind == mono_kind { "M" } else { "P" };
+                lines.entry(t.line).or_default().push(format!(
+                    "{face}{:.1}{}@{:.1}:{}",
+                    t.size,
+                    if t.bold { "b" } else { "" },
+                    t.y,
+                    t.text
+                ));
             }
             for (l, texts) in lines.iter().take(12) {
                 println!("    {l}: {texts:?}");

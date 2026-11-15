@@ -49,11 +49,19 @@ pub const WIDE_GAP: f32 = 2.5;
 /// table set in the face has one on every row.
 pub const GAPPED_SHARE: f32 = 0.25;
 
-/// The most lines of a block that end in the column most of its lines end in, as a share of
-/// its lines. Lines that start in other columns and end in one are set flush right (a
-/// column of amounts), not indented. Lines of code end where their text ends: the share of
-/// one end column is small, and half of them in one is no code.
+/// The most lines of a block that end in one column while they start in more than one, as a
+/// share of its lines. Lines that start in other columns and end in one are set flush right
+/// (a column of amounts), not indented. Lines of code end where their text ends: more than
+/// half of them in one column, from different starts, is no code.
 pub const FLUSH_RIGHT_SHARE: f32 = 0.5;
+
+/// The least share of a page's lines in a monospaced face (every line whose text is in the
+/// face, see [`MONO_LINE_SHARE`]) that stand in blocks, for the page to have blocks. On a page
+/// of documentation the face is set apart for code: its lines stand in blocks, and few stand
+/// alone (a command of one line). On a print run the face is the face of the data: an
+/// address, labels and values, a title stand alone in it, and lines that look indented
+/// among them are data too. Half is where the face stops being mostly blocks.
+pub const BLOCKED_SHARE: f32 = 0.5;
 
 /// How far the baseline of the next line of a block may stand under the one before it, in
 /// text sizes: two lines at the pitch of code (about 1.2 sizes) with a blank line between
@@ -85,28 +93,72 @@ struct Line {
 }
 
 /// The advance of one character of a run in a monospaced face: its width over its
-/// characters.
-pub fn advance(r: &TextRun) -> Option<f32> {
+/// characters, and whether that is exact. A run with white space at an end may have that
+/// white space in its width or not (a host may put a blank before a word that has no glyph):
+/// its width over its characters from the first ink to the last is a guess then.
+pub fn advance(r: &TextRun) -> Option<(f32, bool)> {
     let n = r.text.chars().count();
-    (r.font_kind == FontKind::Monospace && n > 0 && r.w > 0.0).then(|| r.w / n as f32)
-}
-
-/// Where the ink of a run starts and ends: its white space at either end counted in its own
-/// characters' advance.
-fn ink_span(r: &TextRun) -> Option<(f32, f32)> {
-    let n = r.text.chars().count();
-    if n == 0 || r.text.trim().is_empty() {
+    let inner = r.text.trim().chars().count();
+    if r.font_kind != FontKind::Monospace || inner == 0 || r.w <= 0.0 {
         return None;
     }
-    let each = r.w / n as f32;
+    Some(if inner == n {
+        (r.w / n as f32, true)
+    } else {
+        (r.w / inner as f32, false)
+    })
+}
+
+/// The advance of the face in `runs`: the middle of the exact advances (see [`advance`]),
+/// else of the guesses.
+fn advance_of<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
+    let mut exact: Vec<f32> = Vec::new();
+    let mut guess: Vec<f32> = Vec::new();
+    for r in runs {
+        match advance(r) {
+            Some((a, true)) => exact.push(a),
+            Some((a, false)) => guess.push(a),
+            None => {}
+        }
+    }
+    let list = if exact.is_empty() {
+        &mut guess
+    } else {
+        &mut exact
+    };
+    list.sort_by(f32::total_cmp);
+    list.get(list.len() / 2).copied()
+}
+
+/// Where the ink of a run starts and ends. A run in the monospaced face of advance `each`
+/// holds its characters from the first ink to the last in that advance; the room its width
+/// has beyond them is white space at its start, as far as its blanks there reach (a run's
+/// width ends with its ink). A run in another face counts white space in its own characters'
+/// advance.
+fn ink_span(r: &TextRun, each: Option<f32>) -> Option<(f32, f32)> {
+    let n = r.text.chars().count();
+    let inner = r.text.trim().chars().count();
+    if inner == 0 {
+        return None;
+    }
     let lead = r.text.chars().take_while(|c| c.is_whitespace()).count();
-    let tail = r
-        .text
-        .chars()
-        .rev()
-        .take_while(|c| c.is_whitespace())
-        .count();
-    Some((r.x + lead as f32 * each, r.x + r.w - tail as f32 * each))
+    match each.filter(|e| *e > 0.0 && r.font_kind == FontKind::Monospace) {
+        Some(each) => {
+            let ink = inner as f32 * each;
+            let room = (r.w - ink).max(0.0).min(lead as f32 * each);
+            Some((r.x + room, r.x + room + ink))
+        }
+        None => {
+            let each = r.w / n as f32;
+            let tail = r
+                .text
+                .chars()
+                .rev()
+                .take_while(|c| c.is_whitespace())
+                .count();
+            Some((r.x + lead as f32 * each, r.x + r.w - tail as f32 * each))
+        }
+    }
 }
 
 fn ink(text: &str) -> usize {
@@ -142,10 +194,8 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                 .filter(|r| r.font_kind == FontKind::Monospace)
                 .map(|r| ink(&r.text))
                 .sum();
-            let mut advances: Vec<f32> = runs.iter().filter_map(|r| advance(r)).collect();
-            advances.sort_by(f32::total_cmp);
-            let advance = advances.get(advances.len() / 2).copied();
-            let spans: Vec<(f32, f32)> = runs.iter().filter_map(|r| ink_span(r)).collect();
+            let advance = advance_of(runs.iter().copied());
+            let spans: Vec<(f32, f32)> = runs.iter().filter_map(|r| ink_span(r, advance)).collect();
             let each = advance.unwrap_or(0.0);
             // A gap between two runs, or blanks inside one run, of WIDE_GAP characters.
             let between = spans
@@ -206,15 +256,16 @@ fn is_block(block: &[&Line]) -> bool {
         }
     }
     let gapped = block.iter().filter(|l| l.gapped).count();
-    // The end column most lines end in, and how many end there.
-    let mut ends: Vec<i64> = block
-        .iter()
-        .map(|l| ((l.end - left) / each).round() as i64)
-        .collect();
+    // The lines set flush right: of the lines that end in one column, the most there are,
+    // when they start in more than one column (lines of one length that start together are
+    // no edge on the right).
+    let col = |x: f32| ((x - left) / each).round() as i64;
+    let mut ends: Vec<(i64, i64)> = block.iter().map(|l| (col(l.end), col(l.start))).collect();
     ends.sort_unstable();
     let flush = ends
-        .chunk_by(|a, b| a == b)
-        .map(<[i64]>::len)
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|g| g.iter().any(|e| e.1 != g[0].1))
+        .map(<[(i64, i64)]>::len)
         .max()
         .unwrap_or(0);
     let n = block.len() as f32;
@@ -226,7 +277,7 @@ fn is_block(block: &[&Line]) -> bool {
 /// The preformatted blocks among the runs `ids` (in reading order), each as its run ids in
 /// that order. A block is a run of consecutive lines in a monospaced face (see
 /// [`MONO_LINE_SHARE`]), each under the one before it by at most [`FOLLOW`] text sizes and
-/// overlapping it across, that [`is_block`] says is one. Lines with no ink inside a block are
+/// ending right of the block's left edge, that [`is_block`] says is one. Lines with no ink inside a block are
 /// part of it. Every other run is in no block. `per_line` counts the runs with text of each
 /// line of the page ([`crate::extract::table::texted_per_line`]): a line of `ids` that is
 /// part of a wider line of the page (a column of a print run) is no line of a block.
@@ -259,11 +310,13 @@ pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>)
             }
             let size = a.size.max(b.size).max(1.0);
             let step = a.y - b.y;
-            let follows = b.mono
-                && step > 0.0
-                && step <= FOLLOW * size
-                && b.start < a.end.max(lines[k].end)
-                && b.end > lines[k].start.min(a.start);
+            // A line that goes up (the top of the next column) or ends left of the block
+            // (a margin note) is no next line of it.
+            let left = members
+                .iter()
+                .map(|&m| lines[m].start)
+                .fold(f32::MAX, f32::min);
+            let follows = b.mono && step > 0.0 && step <= FOLLOW * size && b.end > left;
             if !follows {
                 break;
             }
@@ -285,6 +338,43 @@ pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>)
         }
     }
     out
+}
+
+/// Whether the page of `texts` (in the order of their places) has preformatted blocks: at
+/// least [`BLOCKED_SHARE`] of its lines in a monospaced face stand in the blocks
+/// [`mono_blocks`] finds over all of its text. `per_line` as for [`mono_blocks`].
+pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
+    if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
+        return false;
+    }
+    let ids: Vec<u32> = (0..texts.len() as u32).collect();
+    let blocks = mono_blocks(texts, &ids, per_line);
+    if blocks.is_empty() {
+        return false;
+    }
+    let mut in_blocks: Vec<u32> = blocks
+        .iter()
+        .flatten()
+        .filter_map(|&i| texts.get(i as usize).map(|r| r.line))
+        .collect();
+    in_blocks.sort_unstable();
+    in_blocks.dedup();
+    let lines = lines_of(texts, &ids, Some(per_line));
+    let mono: Vec<u32> = lines
+        .iter()
+        .filter(|l| l.mono)
+        .filter_map(|l| {
+            l.ids
+                .first()
+                .and_then(|&i| texts.get(i as usize))
+                .map(|r| r.line)
+        })
+        .collect();
+    let inside = mono
+        .iter()
+        .filter(|l| in_blocks.binary_search(l).is_ok())
+        .count();
+    inside as f32 >= BLOCKED_SHARE * mono.len() as f32
 }
 
 /// The lines of a preformatted block as written: each line's text with the white space at
@@ -323,7 +413,7 @@ pub fn block_text(texts: &[TextRun], ids: &[u32]) -> Vec<String> {
             let mut out = String::new();
             let mut at = 0usize;
             for r in runs {
-                let Some((start, _)) = ink_span(r) else {
+                let Some((start, _)) = ink_span(r, Some(each)) else {
                     continue;
                 };
                 let text = r.text.trim();

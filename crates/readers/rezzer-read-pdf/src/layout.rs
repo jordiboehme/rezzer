@@ -4721,6 +4721,19 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
 /// A line of a page: the page and the line's number on it.
 type PageLine = (u32, u32);
 
+/// How much larger than the text around it a run in a monospaced face may be set and still be
+/// code in that text, as a share of that text's size. Code in running text is set at the
+/// size of the text or smaller (a browser sets it at 0.8 to 1 em); the share covers the
+/// rounding of sizes. A value a form prints into a line of labels is set in a size of its own,
+/// larger than the labels (10 points over 9).
+const SPAN_SIZE_TIE: f32 = 0.05;
+
+/// How far off the baseline of the text around it a run in a monospaced face may stand and
+/// still be code in that text, as a share of that text's size. Code in a line stands on its
+/// baseline; the data of a form is printed on its own and lands off the baseline of the
+/// labels (1.1 points at 10).
+const SPAN_BASELINE_TIE: f32 = 0.05;
+
 /// Inlines from runs in order. Runs on a new line are joined with a space, or without one
 /// after a hyphen that ends a word (not after a dash with white space before it); a line
 /// `breaks` names (page, line; sorted) starts after a line break, and a line `glued` names goes
@@ -4729,9 +4742,10 @@ type PageLine = (u32, u32);
 /// link's text stays without the link.
 ///
 /// With `spans`, a run in a monospaced face on a line that also holds text with ink in another
-/// face is code in the text: one code span for each stretch of such runs, a stretch that goes
-/// on over a line end too. A line all in a monospaced face holds no span (a value or a line
-/// of a print run is no code in a text), and a run under a link is link text.
+/// face, on its baseline and not set larger than it (see [`SPAN_SIZE_TIE`] and
+/// [`SPAN_BASELINE_TIE`]), is code in the text: one code span for each stretch of such runs, a
+/// stretch that goes on over a line end too. A line all in a monospaced face holds no span (a
+/// value or a line of a print run is no code in a text), and a run under a link is link text.
 fn inlines(
     runs: &[&Run],
     (breaks, glued): (&[PageLine], &[PageLine]),
@@ -4753,16 +4767,28 @@ fn inlines(
         note: bool,
     }
     let mut pieces: Vec<Piece> = Vec::new();
-    // The lines with ink in a face that is not monospaced, when a run is in one.
-    let mixed: HashSet<(u32, u32)> =
-        if spans && runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-            runs.iter()
-                .filter(|r| !crate::text::is_monospaced(r.family) && !r.text.trim().is_empty())
-                .map(|r| (r.page, r.line))
-                .collect()
-        } else {
-            HashSet::new()
-        };
+    // The runs with ink in a face that is not monospaced, by line (their baseline and
+    // size), when a run is in one.
+    let mut mixed: HashMap<PageLine, Vec<(f32, f32)>> = HashMap::new();
+    if spans && runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        for r in runs {
+            if !crate::text::is_monospaced(r.family) && !r.text.trim().is_empty() {
+                mixed
+                    .entry((r.page, r.line))
+                    .or_default()
+                    .push((r.y, r.size));
+            }
+        }
+    }
+    // A run in a monospaced face set in the text of its line.
+    let in_text = |r: &Run| {
+        mixed.get(&(r.page, r.line)).is_some_and(|around| {
+            around.iter().any(|&(y, size)| {
+                r.size <= size * (1.0 + SPAN_SIZE_TIE)
+                    && (r.y - y).abs() <= SPAN_BASELINE_TIE * size
+            })
+        })
+    };
     let mut last: Option<(u32, u32)> = None;
     // Where the ink of the last run with text ends, on its line, and that run.
     let mut ink_end = f32::MIN;
@@ -4835,10 +4861,7 @@ fn inlines(
             // A reference stands right after its word.
             text = r.text.trim().to_string();
         }
-        let code = r.uri.is_none()
-            && !r.note
-            && crate::text::is_monospaced(r.family)
-            && mixed.contains(&(r.page, r.line));
+        let code = r.uri.is_none() && !r.note && crate::text::is_monospaced(r.family) && in_text(r);
         match pieces.last_mut() {
             // A code span keeps no style of its own: bold or italic words in it stay in it.
             Some(p)

@@ -768,6 +768,9 @@ pub struct PageView<'a> {
     codes: Vec<OnceCell<Option<Typed>>>,
     /// The preformatted candidate of each segment, worked out once.
     preformatted: Vec<OnceCell<Option<Typed>>>,
+    /// Whether the page has preformatted blocks (see
+    /// [`crate::segment::mono::page_has_blocks`]), worked out once.
+    has_blocks: OnceCell<bool>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -958,6 +961,7 @@ impl<'a> PageView<'a> {
             figures: (0..n).map(|_| OnceCell::new()).collect(),
             codes: (0..n).map(|_| OnceCell::new()).collect(),
             preformatted: (0..n).map(|_| OnceCell::new()).collect(),
+            has_blocks: OnceCell::new(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1149,6 +1153,15 @@ impl<'a> PageView<'a> {
     /// The code candidate of `seg` (see [`code::type_code`]).
     pub(crate) fn code_of(&self, seg: &Segment) -> Option<Typed> {
         self.cached(&self.codes, seg, || code::code(self, seg), Clone::clone)
+    }
+
+    /// Whether the page has preformatted blocks (see
+    /// [`crate::segment::mono::page_has_blocks`]).
+    pub(crate) fn has_blocks(&self) -> bool {
+        *self.has_blocks.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64);
+            crate::segment::mono::page_has_blocks(&self.page.texts, &self.per_line)
+        })
     }
 
     /// The preformatted candidate of `seg` (see [`preformatted::type_preformatted`]).

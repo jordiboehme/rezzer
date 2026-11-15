@@ -29,7 +29,15 @@ worse than an honest fallback, so a region without clear evidence is not typed.
 - Every piece of the page is in exactly one region.
 
 The kinds are header band, footer band, title block, heading, paragraph, list, table, label
-and value pairs, totals, figure, code, footnote legend and spatial.
+and value pairs, totals, figure, code (a barcode), preformatted, footnote legend and spatial.
+
+## Preformatted blocks
+
+`segment::mono` finds code: lines in a monospaced face that follow each other, are whole
+lines of the page, are indented on the grid of the face and have no columns, on a page where
+most lines in that face stand in such blocks. The cut parts such a block off before the
+whitespace cut, and the typers read no other kind in it. `segment::mono::block_text` gives
+its lines with their indentation.
 
 ## Label and value pairs
 

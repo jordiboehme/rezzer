@@ -23,7 +23,7 @@ fn is_preformatted(view: &PageView<'_>, seg: &Segment) -> bool {
     if seg.source == Source::Mono {
         return true;
     }
-    if !seg.children.is_empty() {
+    if !seg.children.is_empty() || !view.has_blocks() {
         return false;
     }
     let ids: Vec<u32> = seg
