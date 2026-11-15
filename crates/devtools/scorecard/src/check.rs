@@ -69,6 +69,7 @@ pub fn kind_name(kind: RegionKind) -> &'static str {
         RegionKind::Totals => "totals",
         RegionKind::Figure => "figure",
         RegionKind::Code => "code",
+        RegionKind::Preformatted => "preformatted",
         RegionKind::FootnoteLegend => "footnote_legend",
         RegionKind::Spatial => "spatial",
     }

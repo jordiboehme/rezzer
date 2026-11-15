@@ -50,11 +50,13 @@ pub(super) enum Class {
     Spatial,
     /// A table the tag tree states, read with its rows across pages.
     Tagged,
+    /// Lines kept as written, with the white space at their start: code.
+    Code,
 }
 
 impl Class {
     /// Every class, in the order of their index.
-    pub(super) const ALL: [Class; 7] = [
+    pub(super) const ALL: [Class; 8] = [
         Class::Text,
         Class::Header,
         Class::Footer,
@@ -62,6 +64,7 @@ impl Class {
         Class::Table,
         Class::Spatial,
         Class::Tagged,
+        Class::Code,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -148,6 +151,7 @@ impl Decided {
                 Kind::FootnoteLegend if !tagged => Class::Legend,
                 Kind::Table | Kind::LabelValue | Kind::Totals => Class::Table,
                 Kind::Spatial => Class::Spatial,
+                Kind::Preformatted => Class::Code,
                 _ => Class::Text,
             },
         }

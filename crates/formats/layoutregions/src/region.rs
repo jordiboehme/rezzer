@@ -25,13 +25,16 @@ pub enum Kind {
     Totals,
     Figure,
     Code,
+    /// Lines kept as they are written, with the white space at their start: code, a
+    /// configuration file or a terminal session set in a monospaced face.
+    Preformatted,
     FootnoteLegend,
     Spatial,
 }
 
 impl Kind {
     /// Every kind, in `Kind` order.
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::HeaderBand,
         Kind::FooterBand,
         Kind::TitleBlock,
@@ -43,6 +46,7 @@ impl Kind {
         Kind::Totals,
         Kind::Figure,
         Kind::Code,
+        Kind::Preformatted,
         Kind::FootnoteLegend,
         Kind::Spatial,
     ];
@@ -61,6 +65,7 @@ impl Kind {
             Kind::Totals => "totals",
             Kind::Figure => "figure",
             Kind::Code => "code",
+            Kind::Preformatted => "preformatted",
             Kind::FootnoteLegend => "footnote_legend",
             Kind::Spatial => "spatial",
         }

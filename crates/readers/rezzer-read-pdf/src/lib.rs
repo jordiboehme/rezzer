@@ -137,6 +137,7 @@ pub fn block_word(block: &Block) -> &'static str {
         Block::List { .. } => "list",
         Block::Table { .. } => "table",
         Block::Spatial { .. } => "spatial",
+        Block::Code { .. } => "code",
         Block::Section { .. } => "section",
         Block::Media { .. } => "media",
         Block::Paragraph { role, .. } => match role.as_deref() {

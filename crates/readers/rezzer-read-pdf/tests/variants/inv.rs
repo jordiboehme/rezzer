@@ -151,6 +151,7 @@ fn agrees(kind: layoutregions::Kind, word: &str) -> Option<bool> {
         K::List => &["list"],
         K::Table | K::LabelValue | K::Totals => &["table"],
         K::Spatial => &["spatial"],
+        K::Preformatted => &["code"],
         K::HeaderBand => &["page-header"],
         K::FooterBand => &["page-footer"],
         K::FootnoteLegend => &["section", "footnote"],

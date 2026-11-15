@@ -241,8 +241,8 @@ fn the_tables_hold_every_half_class_and_kind() {
         rows[0].join("\t"),
         "set\thalf\tkind\tregions\tfacts_passed\tfacts_total"
     );
-    // Thirteen kinds and the two places with no region, per half and set.
-    assert_eq!(rows.len(), 1 + 2 * 2 * 15);
+    // Fourteen kinds and the two places with no region, per half and set.
+    assert_eq!(rows.len(), 1 + 2 * 2 * 16);
     let of = |kind: &str, field: usize| -> u32 {
         rows.iter()
             .filter(|r| r[0] == "erste" && r[2] == kind)

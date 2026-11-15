@@ -31,12 +31,14 @@ use crate::segment::{SegId, Segment, Segments};
 pub mod code;
 pub mod figure;
 pub mod pairs;
+pub mod preformatted;
 pub mod table;
 pub mod text;
 
 pub use code::type_code;
 pub use figure::type_figure;
 pub use pairs::type_label_value;
+pub use preformatted::type_preformatted;
 pub use table::{TOTALS_LINE_PAIR, type_spatial, type_table, type_totals};
 pub use text::{
     type_footer_band, type_footnote_legend, type_header_band, type_heading, type_list,
@@ -276,6 +278,7 @@ pub const TYPERS: &[(Kind, Typer)] = &[
     (Kind::Totals, type_totals),
     (Kind::Figure, type_figure),
     (Kind::Code, type_code),
+    (Kind::Preformatted, type_preformatted),
     (Kind::FootnoteLegend, type_footnote_legend),
     (Kind::Spatial, type_spatial),
 ];
@@ -290,6 +293,11 @@ pub fn type_segments(view: &PageView<'_>) -> BTreeMap<SegId, Vec<Typed>> {
         .iter()
         .map(|seg| {
             crate::work::add(1);
+            // A preformatted block is typed as one alone: no pair, table or list is read in
+            // its lines, and no other kind of text (a heading, a paragraph) takes them.
+            if let Some(t) = type_preformatted(view, seg) {
+                return (seg.id, vec![t]);
+            }
             let typed = TYPERS
                 .iter()
                 .filter_map(|(_, typer)| typer(view, seg))
@@ -758,6 +766,8 @@ pub struct PageView<'a> {
     figures: Vec<OnceCell<Option<Typed>>>,
     /// The code candidate of each segment, worked out once.
     codes: Vec<OnceCell<Option<Typed>>>,
+    /// The preformatted candidate of each segment, worked out once.
+    preformatted: Vec<OnceCell<Option<Typed>>>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -947,6 +957,7 @@ impl<'a> PageView<'a> {
             pairs: (0..n).map(|_| OnceCell::new()).collect(),
             figures: (0..n).map(|_| OnceCell::new()).collect(),
             codes: (0..n).map(|_| OnceCell::new()).collect(),
+            preformatted: (0..n).map(|_| OnceCell::new()).collect(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1138,6 +1149,16 @@ impl<'a> PageView<'a> {
     /// The code candidate of `seg` (see [`code::type_code`]).
     pub(crate) fn code_of(&self, seg: &Segment) -> Option<Typed> {
         self.cached(&self.codes, seg, || code::code(self, seg), Clone::clone)
+    }
+
+    /// The preformatted candidate of `seg` (see [`preformatted::type_preformatted`]).
+    pub(crate) fn preformatted_of(&self, seg: &Segment) -> Option<Typed> {
+        self.cached(
+            &self.preformatted,
+            seg,
+            || preformatted::preformatted(self, seg),
+            Clone::clone,
+        )
     }
 
     /// Whether the lines of `seg` read as sentences across a ruled table (see

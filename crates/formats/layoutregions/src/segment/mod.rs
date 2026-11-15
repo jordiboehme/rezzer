@@ -12,6 +12,7 @@
 
 pub mod cut;
 pub mod drawn;
+pub mod mono;
 pub mod style;
 
 use crate::input::{GivenRegion, PageIn, PrimId, RuleIn, TextRun};
@@ -72,6 +73,10 @@ pub enum Source {
     /// what stands before the label. One line of text, kept as it is laid out. No typer
     /// reads it as a label and its value. It is one leaf.
     Line,
+    /// Lines in a monospaced face indented on the grid of the face: a preformatted block (see
+    /// [`mono::mono_blocks`]), parted from the rest of its text before the strips, the
+    /// whitespace cut and the style steps. It is one leaf.
+    Mono,
 }
 
 /// A candidate region: the primitives it holds and what parted it from the rest.
@@ -240,6 +245,7 @@ fn segment_with(
         short: Vec::new(),
         joined: Vec::new(),
         joints: Vec::new(),
+        per_line: crate::extract::table::texted_per_line(&page.texts),
     };
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
@@ -302,6 +308,9 @@ struct Builder<'a> {
     /// once for the page, for every cut of its text. The rules are sorted by height.
     joined: Vec<Line>,
     joints: Vec<(f32, f32)>,
+    /// The runs with text of each line number of the page (see
+    /// [`crate::extract::table::texted_per_line`]), for the preformatted blocks.
+    per_line: HashMap<u32, u32>,
 }
 
 /// A grid or box of the page, or the page itself.
@@ -1064,6 +1073,10 @@ impl Builder<'_> {
         if ids.len() < 2 {
             return false;
         }
+        let blocks = mono::mono_blocks(&self.page.texts, ids, &self.per_line);
+        if let Some(b) = blocks.first() {
+            return blocks.len() > 1 || b.len() < ids.len();
+        }
         if let Some((groups, rest)) = strips(self.page, ids, rules) {
             return match (groups.as_slice(), rest.is_empty()) {
                 ([one], true) => style_steps(&self.page.texts, one).len() > 1,
@@ -1103,6 +1116,9 @@ impl Builder<'_> {
             return;
         }
         work::add(ids.len() as u64);
+        if self.mono(s, ids, d, rules) {
+            return;
+        }
         if let Some((groups, rest)) = strips(self.page, ids, rules) {
             // The segment is one strip: it is parted by style steps only.
             if groups.len() == 1 && rest.is_empty() {
@@ -1190,6 +1206,48 @@ impl Builder<'_> {
         for (id, order) in made {
             self.style(id, &order, d + 1);
         }
+    }
+
+    /// Parts the preformatted blocks of the text runs `ids` of segment `s` (at depth `d`) off
+    /// the rest (see [`mono::mono_blocks`]): each block is a leaf, and the rest is parted as
+    /// [`Builder::text`] parts text. Whether it parted anything; a segment that is one block
+    /// is left as it is, a leaf.
+    fn mono(&mut self, s: SegId, ids: &[u32], d: usize, rules: &[Line]) -> bool {
+        let blocks = mono::mono_blocks(&self.page.texts, ids, &self.per_line);
+        let Some(first) = blocks.first() else {
+            return false;
+        };
+        if blocks.len() == 1 && first.len() == ids.len() {
+            return true;
+        }
+        if d >= self.max {
+            self.note(Note::Depth);
+            self.short.push(s);
+            return true;
+        }
+        let mut taken: Vec<u32> = blocks.concat();
+        taken.sort_unstable();
+        let rest: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|i| taken.binary_search(i).is_err())
+            .collect();
+        if !self.room(blocks.len() + usize::from(!rest.is_empty())) {
+            self.short.push(s);
+            return true;
+        }
+        for b in &blocks {
+            let mut prims: Vec<PrimId> = b.iter().map(|&t| PrimId::Text(t)).collect();
+            prims.sort_unstable();
+            self.push(Source::Mono, prims, None, Some(s), true);
+        }
+        if !rest.is_empty() {
+            let mut prims: Vec<PrimId> = rest.iter().map(|&t| PrimId::Text(t)).collect();
+            prims.sort_unstable();
+            let id = self.push(Source::Rest, prims, None, Some(s), true);
+            self.text(id, &rest, d + 1, rules);
+        }
+        true
     }
 
     /// Turns a cut that stopped early into its issue.

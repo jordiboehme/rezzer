@@ -60,7 +60,10 @@ const OVER: [&str; 3] = [
 /// face marked `true`.
 const INLINE: [&[(&str, bool)]; 3] = [
     &[
-        ("To load the old files once, run ", false),
+        (
+            "To load the old files once before the first run, call ",
+            false,
+        ),
         ("CREATE PIPE load_events AS", true),
     ],
     &[
@@ -286,7 +289,7 @@ fn short_statements_in_a_paragraph_read_as_code_spans() {
     for mono in [Mono::Flag, Mono::Widths] {
         let md = markdown(&read(&page(mono, 1.0, (0.0, 0.0))));
         assert!(
-            md.contains("run `CREATE PIPE load_events AS COPY INTO raw_events` and wait"),
+            md.contains("call `CREATE PIPE load_events AS COPY INTO raw_events` and wait"),
             "{mono:?}: the statement over the line end is not one code span:\n{md}"
         );
         assert!(
@@ -345,4 +348,61 @@ fn trace() {
         println!("runs {kinds:?}");
     }
     println!("{}", markdown(&out));
+}
+
+/// For each PDF under `$CENSUS_DIR`: each page with text in a monospaced face, its share of
+/// the ink characters, and its monospaced lines. A tool to look for monospaced pages in a set:
+/// `CENSUS_DIR=<dir> cargo test --test code_blocks -- --ignored --nocapture census`.
+#[test]
+#[ignore]
+fn census() {
+    let Ok(dir) = std::env::var("CENSUS_DIR") else {
+        return;
+    };
+    let mut files = Vec::new();
+    let mut todo = vec![std::path::PathBuf::from(dir)];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pdf")) {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mono_kind = rezzer_read_pdf::layoutregions::FontKind::Monospace;
+    for f in files {
+        let Ok(bytes) = std::fs::read(&f) else {
+            continue;
+        };
+        let (_, pages) = read_engine_pages(&bytes);
+        for p in &pages {
+            let ink = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count();
+            let all: usize = p.input.texts.iter().map(|t| ink(&t.text)).sum();
+            let mono: usize = p
+                .input
+                .texts
+                .iter()
+                .filter(|t| t.font_kind == mono_kind)
+                .map(|t| ink(&t.text))
+                .sum();
+            if mono == 0 {
+                continue;
+            }
+            println!(
+                "{} page {}: {mono} of {all} ink characters monospaced",
+                f.display(),
+                p.input.page
+            );
+            let mut lines: std::collections::BTreeMap<u32, Vec<&str>> = Default::default();
+            for t in p.input.texts.iter().filter(|t| t.font_kind == mono_kind) {
+                lines.entry(t.line).or_default().push(&t.text);
+            }
+            for (l, texts) in lines.iter().take(12) {
+                println!("    {l}: {texts:?}");
+            }
+        }
+    }
 }

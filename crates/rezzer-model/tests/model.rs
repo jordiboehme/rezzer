@@ -1415,6 +1415,7 @@ fn region_kinds_are_snake_case() {
         (RegionKind::HeaderBand, "header_band"),
         (RegionKind::FootnoteLegend, "footnote_legend"),
         (RegionKind::LabelValue, "label_value"),
+        (RegionKind::Preformatted, "preformatted"),
         (RegionKind::Spatial, "spatial"),
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap(), name);

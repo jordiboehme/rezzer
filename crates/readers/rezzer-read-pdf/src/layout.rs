@@ -923,8 +923,8 @@ impl Flow {
 
     /// The flow parted by the class of each run (`class`, by index): one flow for each of
     /// [`Class::ALL`], each in the flow's order. The runs move, nothing is copied.
-    fn parted(self, class: &[Class]) -> [Flow; 7] {
-        let mut out: [Flow; 7] = Default::default();
+    fn parted(self, class: &[Class]) -> [Flow; 8] {
+        let mut out: [Flow; 8] = Default::default();
         let places = self.at.into_iter().zip(self.ids);
         for (i, ((r, s), (a, id))) in self
             .runs
@@ -1783,6 +1783,7 @@ fn page_blocks_until(
         mut table_flow,
         spatial_flow,
         _,
+        code_flow,
     ] = flow.parted(&classes);
     // The running headers, one paragraph a line, each placed by its first run in the page's
     // flow like every other part: a band the engine finds may hold body text
@@ -1821,6 +1822,18 @@ fn page_blocks_until(
     // out.
     let mut doubts: tables::Doubts = pre_doubts;
     placed.extend(pre_unsure.into_iter().map(Placed::Unsure));
+    // The preformatted blocks: each decision's lines as written, with their indentation in
+    // characters of the face, placed where its first run stands.
+    for (_, area) in by_decision(code_flow, &decided.of_run) {
+        let texts: Vec<layoutregions::TextRun> = area.runs.iter().map(engine::text_run).collect();
+        let order: Vec<u32> = (0..texts.len() as u32).collect();
+        placed.push(Placed::Code(CodePart {
+            at: area.at.first().copied().unwrap_or(0),
+            top: area.runs.iter().map(|r| r.y).fold(f32::MIN, f32::max),
+            text: layoutregions::segment::mono::block_text(&texts, &order).join("\n"),
+            ids: area.ids,
+        }));
+    }
     notes.extend(pre_notes);
     // What a bound cut short in the segments the pre-pass readers read by is the page's too.
     let mut segment_issues = decided.segs.issues.clone();
@@ -2355,6 +2368,7 @@ fn page_blocks_until(
                     .collect()
             }
             Placed::Spatial(s) => s.ids.clone(),
+            Placed::Code(c) => c.ids.clone(),
             Placed::Unsure(_) | Placed::Header { .. } | Placed::Media { .. } => Vec::new(),
         };
         match p {
@@ -2404,6 +2418,7 @@ fn page_blocks_until(
                 }
             }
             Placed::Media { .. } => {}
+            Placed::Code(c) => built.code(c.text, cx),
             Placed::Unsure(u) => {
                 let what = u.text.unwrap_or_else(|| {
                     format!(
@@ -3671,6 +3686,8 @@ enum Placed {
     Title(tables::BoxTitle),
     /// Runs of one decision kept as laid out.
     Spatial(SpatialPart),
+    /// The lines of a preformatted block, as written.
+    Code(CodePart),
     /// A line of the running header (its index in the page's header lines), where its first
     /// run stands in the page's order, and its baseline.
     Header {
@@ -3799,6 +3816,15 @@ struct SpatialPart {
     limit: bool,
 }
 
+/// A preformatted block (see [`layoutregions::segment::mono`]): where its first run stands,
+/// its top, its runs and its lines as written.
+struct CodePart {
+    at: usize,
+    top: f32,
+    ids: Vec<u32>,
+    text: String,
+}
+
 impl Placed {
     /// The place in reading order it stands at, and its top.
     fn at(&self) -> (usize, f32) {
@@ -3807,6 +3833,7 @@ impl Placed {
             Placed::Unsure(u) => (u.at, u.top),
             Placed::Title(t) => (t.at, t.top),
             Placed::Spatial(s) => (s.at, s.top),
+            Placed::Code(c) => (c.at, c.top),
             Placed::Header { at, top, .. } => (*at, *top),
             Placed::Media { at, .. } => (*at, f32::MAX),
         }
@@ -3894,6 +3921,9 @@ struct Built {
     in_cells: Vec<(layoutregions::PrimId, usize, usize, usize)>,
     /// The boxes of the cells of each table (see [`Laid::cells`]).
     cells: Vec<(usize, Vec<[f32; 4]>)>,
+    /// The inlines being built are a table cell's: no code span is read in them (a value set
+    /// in a monospaced face is a value, not code).
+    in_cell: bool,
 }
 
 /// What a page's layout is building.
@@ -4100,6 +4130,27 @@ impl Built {
             cx,
         );
         self.blocks.len() > at
+    }
+
+    /// A block of code: lines kept as written, its text charged. No language is said: the file
+    /// states none.
+    fn code(&mut self, text: String, cx: &Context<'_>) {
+        if self.stop.is_some() || text.trim().is_empty() {
+            return;
+        }
+        self.pending = Pending::Block;
+        if let Err(hit) = time_over(cx.budget).and_then(|()| cx.budget.charge_text(text.len())) {
+            self.stop_at(hit, cx);
+            return;
+        }
+        self.push(
+            Block::Code {
+                lang: None,
+                text,
+                anchor: None,
+            },
+            cx,
+        );
     }
 
     /// A paragraph that says something about the page, not its text.
@@ -4398,7 +4449,10 @@ impl Built {
             return Some(Vec::new());
         }
         let refs: Vec<&Run> = runs.iter().collect();
-        self.inlines(&refs, cx)
+        self.in_cell = true;
+        let out = self.inlines(&refs, cx);
+        self.in_cell = false;
+        out
     }
 
     /// The inlines of the runs of a cell, with a line break before each run `lines` names and
@@ -4431,7 +4485,10 @@ impl Built {
         let (breaks, glued) = (lines_at(&lines.broken), lines_at(&lines.glued));
         let refs: Vec<&Run> = runs.iter().collect();
         let mut out: Vec<Inline> = std::iter::repeat_n(Inline::LineBreak, lines.lead).collect();
-        out.extend(self.joined_inlines(&refs, &breaks, &glued, cx)?);
+        self.in_cell = true;
+        let joined = self.joined_inlines(&refs, &breaks, &glued, cx);
+        self.in_cell = false;
+        out.extend(joined?);
         Some(out)
     }
 
@@ -4474,7 +4531,7 @@ impl Built {
             return None;
         }
         self.probe(runs);
-        match inlines(runs, breaks, glued, cx.links, cx.budget) {
+        match inlines(runs, (breaks, glued), !self.in_cell, cx.links, cx.budget) {
             Ok(mut built) => {
                 // Most blocks hold one or two inlines: the list keeps no spare room.
                 built.shrink_to_fit();
@@ -4661,16 +4718,24 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
     }
 }
 
+/// A line of a page: the page and the line's number on it.
+type PageLine = (u32, u32);
+
 /// Inlines from runs in order. Runs on a new line are joined with a space, or without one
 /// after a hyphen that ends a word (not after a dash with white space before it); a line
 /// `breaks` names (page, line; sorted) starts after a line break, and a line `glued` names goes
 /// on right after the line before it (an address that runs on).
 /// Bold, italic and URI links are kept while `links` has room for their targets; past it a
 /// link's text stays without the link.
+///
+/// With `spans`, a run in a monospaced face on a line that also holds text with ink in another
+/// face is code in the text: one code span for each stretch of such runs, a stretch that goes
+/// on over a line end too. A line all in a monospaced face holds no span (a value or a line
+/// of a print run is no code in a text), and a run under a link is link text.
 fn inlines(
     runs: &[&Run],
-    breaks: &[(u32, u32)],
-    glued: &[(u32, u32)],
+    (breaks, glued): (&[PageLine], &[PageLine]),
+    spans: bool,
     links: &LinkRoom,
     budget: &Budget,
 ) -> Result<Vec<Inline>, LimitHit> {
@@ -4678,6 +4743,8 @@ fn inlines(
         text: String,
         bold: bool,
         italic: bool,
+        /// Code in the text: a code span.
+        code: bool,
         uri: Option<Rc<UriTarget>>,
         page: u32,
         /// A line break stands before it.
@@ -4686,6 +4753,16 @@ fn inlines(
         note: bool,
     }
     let mut pieces: Vec<Piece> = Vec::new();
+    // The lines with ink in a face that is not monospaced, when a run is in one.
+    let mixed: HashSet<(u32, u32)> =
+        if spans && runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+            runs.iter()
+                .filter(|r| !crate::text::is_monospaced(r.family) && !r.text.trim().is_empty())
+                .map(|r| (r.page, r.line))
+                .collect()
+        } else {
+            HashSet::new()
+        };
     let mut last: Option<(u32, u32)> = None;
     // Where the ink of the last run with text ends, on its line, and that run.
     let mut ink_end = f32::MIN;
@@ -4758,13 +4835,18 @@ fn inlines(
             // A reference stands right after its word.
             text = r.text.trim().to_string();
         }
+        let code = r.uri.is_none()
+            && !r.note
+            && crate::text::is_monospaced(r.family)
+            && mixed.contains(&(r.page, r.line));
         match pieces.last_mut() {
+            // A code span keeps no style of its own: bold or italic words in it stay in it.
             Some(p)
                 if !broken
                     && !r.note
                     && !p.note
-                    && p.bold == r.bold
-                    && p.italic == r.italic
+                    && p.code == code
+                    && (code || (p.bold == r.bold && p.italic == r.italic))
                     && p.uri == r.uri =>
             {
                 p.text.push_str(&text)
@@ -4773,6 +4855,7 @@ fn inlines(
                 text,
                 bold: r.bold,
                 italic: r.italic,
+                code,
                 uri: r.uri.clone(),
                 page: r.page,
                 broken,
@@ -4816,6 +4899,21 @@ fn inlines(
             }
             refused = None;
             out.push(Inline::FootnoteRef { id: p.text });
+            continue;
+        }
+        if p.code {
+            // White space at the edge of a code span belongs outside it.
+            let body = p.text.trim_end();
+            let lead = body.len() - body.trim_start().len();
+            let before = std::mem::take(&mut trail) + &p.text[..lead];
+            if !before.is_empty() {
+                out.push(Inline::plain(before));
+            }
+            refused = None;
+            out.push(Inline::Code {
+                text: body[lead..].to_string(),
+            });
+            trail = p.text[body.len()..].to_string();
             continue;
         }
         // White space at the edge of a link belongs outside it.
@@ -6060,8 +6158,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            true,
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6090,8 +6188,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            true,
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6112,8 +6210,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            true,
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6159,8 +6257,8 @@ mod tests {
             let refs: Vec<&Run> = runs.iter().collect();
             inlines(
                 &refs,
-                &at(&lines[0].broken),
-                &at(&lines[0].glued),
+                (&at(&lines[0].broken), &at(&lines[0].glued)),
+                false,
                 &LinkRoom::new(u64::MAX),
                 &Budget::new(rezzer_limits::Limits::default()),
             )
@@ -6215,8 +6313,8 @@ mod tests {
         let room = LinkRoom::new(2 * (a.written + LINK_COST));
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            true,
             &room,
             &Budget::new(rezzer_limits::Limits::default()),
         )

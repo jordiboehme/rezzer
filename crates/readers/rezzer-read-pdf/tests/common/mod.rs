@@ -386,6 +386,13 @@ pub fn block_text(block: &Block, out: &mut String) {
                 out.push('\n');
             }
         }
+        // Code: its lines as written.
+        Block::Code { text, .. } => {
+            for line in text.lines() {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
         // Text kept as laid out: each line its pieces left to right, a space between them.
         Block::Spatial { lines, .. } => {
             for line in lines {

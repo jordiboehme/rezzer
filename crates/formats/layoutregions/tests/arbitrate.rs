@@ -218,7 +218,8 @@ fn next(k: Kind) -> Option<Kind> {
         Kind::LabelValue => Some(Kind::Totals),
         Kind::Totals => Some(Kind::Figure),
         Kind::Figure => Some(Kind::Code),
-        Kind::Code => Some(Kind::FootnoteLegend),
+        Kind::Code => Some(Kind::Preformatted),
+        Kind::Preformatted => Some(Kind::FootnoteLegend),
         Kind::FootnoteLegend => Some(Kind::Spatial),
         Kind::Spatial => None,
     }

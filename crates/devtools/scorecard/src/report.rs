@@ -103,7 +103,7 @@ pub fn score_file(
 }
 
 /// Every region kind, in the order of the model.
-const KINDS: [RegionKind; 13] = [
+const KINDS: [RegionKind; 14] = [
     RegionKind::HeaderBand,
     RegionKind::FooterBand,
     RegionKind::TitleBlock,
@@ -115,6 +115,7 @@ const KINDS: [RegionKind; 13] = [
     RegionKind::Totals,
     RegionKind::Figure,
     RegionKind::Code,
+    RegionKind::Preformatted,
     RegionKind::FootnoteLegend,
     RegionKind::Spatial,
 ];
