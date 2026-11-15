@@ -1736,3 +1736,163 @@ fn rows_of_a_table_with_a_wrapped_cell_are_no_columns() {
     assert!(with(&|r| r[5].text = "Morgan 12".into()));
     assert!(!with(&|r| r[5].text = "1.250,00".into()));
 }
+
+/// The texts of the labels of one line: the word runs of `words` (text, x) in size 6.6, each
+/// with a raised run of `raised` (text, x) in size 4.7, 1.9 above the baseline (as a form sets
+/// a footnote marker), grouped by [`strips::labels_in_line`]. A label's text is its runs as
+/// the reader joins them: one after the other, a run that [`markers_apart`] names after one
+/// space.
+fn label_texts(words: &[(&str, f32)], raised: &[(&str, f32)]) -> Vec<String> {
+    let mut runs: Vec<TextRun> = words.iter().map(|&(t, x)| run(t, x, 700.0, 6.6)).collect();
+    runs.extend(raised.iter().map(|&(t, x)| run(t, x, 701.9, 4.7)));
+    let line: Vec<usize> = (0..runs.len()).collect();
+    strips::labels_in_line(&runs, &line)
+        .into_iter()
+        .map(|label| {
+            let parts: Vec<TextRun> = label.iter().map(|&i| runs[i].clone()).collect();
+            let apart = markers_apart(&parts);
+            let mut text = String::new();
+            for (k, r) in parts.iter().enumerate() {
+                if apart.contains(&k) {
+                    text.push(' ');
+                }
+                text.push_str(&r.text);
+            }
+            text
+        })
+        .collect()
+}
+
+/// The x right after the word run `t` at `x` in size 6.6 (see [`run`]): where a raised marker
+/// set right after it starts.
+fn after(t: &str, x: f32) -> f32 {
+    x + 0.6 * 6.6 * t.chars().count() as f32
+}
+
+#[test]
+fn a_raised_marker_is_set_apart_from_its_label() {
+    let texts = label_texts(
+        &[("Tally", 50.0), ("Rate %", 200.0)],
+        &[("1", after("Tally", 50.0)), ("8", after("Rate %", 200.0))],
+    );
+    assert_eq!(texts, ["Tally 1", "Rate % 8"]);
+}
+
+#[test]
+fn a_raised_star_is_set_apart_from_its_label() {
+    let texts = label_texts(&[("Tally", 50.0)], &[("*", after("Tally", 50.0))]);
+    assert_eq!(texts, ["Tally *"]);
+}
+
+#[test]
+fn an_ordinal_suffix_in_a_label_stays() {
+    let texts = label_texts(&[("21", 50.0)], &[("st", after("21", 50.0))]);
+    assert_eq!(texts, ["21st"]);
+}
+
+#[test]
+fn a_unit_power_in_a_label_stays() {
+    let texts = label_texts(
+        &[("Floor m", 50.0), ("Tank cm", 200.0)],
+        &[
+            ("2", after("Floor m", 50.0)),
+            ("3", after("Tank cm", 200.0)),
+        ],
+    );
+    assert_eq!(texts, ["Floor m2", "Tank cm3"]);
+    // A unit in brackets is the same unit.
+    let texts = label_texts(&[("Floor (m", 50.0)], &[("2", after("Floor (m", 50.0))]);
+    assert_eq!(texts, ["Floor (m2"]);
+}
+
+#[test]
+fn a_raised_digit_after_a_digit_is_set_apart() {
+    let texts = label_texts(&[("Box 4", 50.0)], &[("2", after("Box 4", 50.0))]);
+    assert_eq!(texts, ["Box 4 2"]);
+}
+
+#[test]
+fn a_raised_digit_after_in_is_set_apart() {
+    let texts = label_texts(&[("Paid in", 50.0)], &[("3", after("Paid in", 50.0))]);
+    assert_eq!(texts, ["Paid in 3"]);
+}
+
+/// [`UNIT_WORDS`] both ways: a raised `2` after a word of the list is a power and stays, after
+/// a word that is not on it a marker; after a unit word only a `2` or a `3` is a power.
+#[test]
+fn the_unit_words_move_both_ways() {
+    for unit in UNIT_WORDS {
+        let texts = label_texts(&[(unit, 50.0)], &[("2", after(unit, 50.0))]);
+        assert_eq!(texts, [format!("{unit}2")]);
+    }
+    let texts = label_texts(&[("mx", 50.0)], &[("2", after("mx", 50.0))]);
+    assert_eq!(texts, ["mx 2"]);
+    let texts = label_texts(&[("in", 50.0)], &[("2", after("in", 50.0))]);
+    assert_eq!(texts, ["in 2"]);
+    let texts = label_texts(&[("m", 50.0)], &[("5", after("m", 50.0))]);
+    assert_eq!(texts, ["m 5"]);
+}
+
+/// A marker that the page's legend explains is a note run: it stays a footnote reference.
+#[test]
+fn a_raised_marker_the_legend_explains_is_no_marker_set_apart() {
+    struct Noted(TextRun);
+    impl LineRun for Noted {
+        fn text(&self) -> &str {
+            self.0.text()
+        }
+        fn x(&self) -> f32 {
+            self.0.x
+        }
+        fn y(&self) -> f32 {
+            self.0.y
+        }
+        fn w(&self) -> f32 {
+            self.0.w
+        }
+        fn h(&self) -> f32 {
+            self.0.h
+        }
+        fn size(&self) -> f32 {
+            self.0.size
+        }
+        fn bold(&self) -> bool {
+            false
+        }
+        fn italic(&self) -> bool {
+            false
+        }
+        fn font(&self) -> u32 {
+            0
+        }
+        fn line(&self) -> u32 {
+            0
+        }
+        fn off_axis(&self) -> bool {
+            false
+        }
+        fn note(&self) -> bool {
+            self.0.text == "1"
+        }
+        fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
+            std::iter::empty()
+        }
+    }
+    let runs = [
+        Noted(run("Tally", 50.0, 700.0, 6.6)),
+        Noted(run("1", after("Tally", 50.0), 701.9, 4.7)),
+    ];
+    assert!(markers_apart(&runs).is_empty());
+}
+
+/// Outside labels the rule does not hold: a line of running text keeps its raised digit with
+/// its word, as before.
+#[test]
+fn a_raised_digit_in_running_text_is_unchanged() {
+    let runs = [
+        run("Tally", 50.0, 700.0, 6.6),
+        run("1", after("Tally", 50.0), 701.9, 4.7),
+        run(" goes on", after("Tally", 50.0) + 2.8, 700.0, 6.6),
+    ];
+    assert_eq!(crate::line::text_line(&runs).text, "Tally1 goes on");
+}

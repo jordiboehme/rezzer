@@ -4515,7 +4515,15 @@ impl Built {
         let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(plan.rows.len());
         // The boxes of the cells of the rows built, for a read that asks for page geometry.
         let mut cell_boxes: Vec<[f32; 4]> = Vec::new();
-        'rows: for (r, row) in plan.rows.into_iter().enumerate() {
+        // The label cells: the first cell of each row of a table of labels and values, and
+        // the header cells of any table. A raised marker after a label is written apart from it.
+        let (pairs, heads) = (plan.is_pairs(), plan.header_rows);
+        'rows: for (r, mut row) in plan.rows.into_iter().enumerate() {
+            for (k, c) in row.iter_mut().enumerate() {
+                if r < heads || (pairs && k == 0) {
+                    markers_apart(&mut c.runs);
+                }
+            }
             self.pending = Pending::Row(table, r + 1);
             if self.mark.is_none() {
                 self.mark = Some(cx.links.mark());
@@ -4899,6 +4907,18 @@ fn column_ends(rows: &[Vec<PlannedCell>], edge: Option<f32>) -> Vec<f32> {
                 .unwrap_or(right)
         })
         .collect()
+}
+
+/// Writes each raised marker of the label `runs` apart from the word before it, with one space
+/// at its start (see [`layoutregions::extract::pairs::set_apart`]), as a marker that no footnote
+/// of the page explains is set apart in a paragraph.
+fn markers_apart(runs: &mut [Run]) {
+    for k in layoutregions::extract::pairs::markers_apart(runs) {
+        let run = &mut runs[k];
+        if !run.text.starts_with(char::is_whitespace) {
+            run.text.insert(0, ' ');
+        }
+    }
 }
 
 /// How a link goes on from the last run `a` of a line of a cell to the first run `b` of the

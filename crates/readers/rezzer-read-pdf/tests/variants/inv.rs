@@ -12,7 +12,7 @@ use rezzer_model::{Block, ReadOutcome, plain_text};
 use crate::axes::{Page, Shape, Sheet, Variant, page_of, variants};
 use crate::check::{self, page_blocks};
 use crate::common::{needing, print_form, text};
-use crate::known::{Cause, KNOWN, Known};
+use crate::known::{KNOWN, Known};
 
 /// An invariant of a variant's read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1343,15 +1343,7 @@ pub(crate) fn unexpected_in(
         let set: BTreeSet<Inv> = broken.iter().map(|b| b.0).collect();
         let entry = mine.iter().find(|k| k.variants.contains(&name.as_str()));
         let held = match entry {
-            Some(k) => {
-                set == k.broken.iter().copied().collect::<BTreeSet<Inv>>()
-                    // A glued-marker pin holds only the break of a marked label.
-                    && (k.cause != Cause::Class("0.1.1 glued marker")
-                        || broken.iter().all(|b| {
-                            b.1.ends_with(" Stkl does not pair")
-                                || b.1.ends_with(" Satz % does not pair")
-                        }))
-            }
+            Some(k) => set == k.broken.iter().copied().collect::<BTreeSet<Inv>>(),
             None => set.is_empty(),
         };
         if !held {

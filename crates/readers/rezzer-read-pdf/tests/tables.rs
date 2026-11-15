@@ -527,6 +527,41 @@ fn a_raised_mark_in_a_tagged_cell_refers_to_the_tagged_legend() {
     assert!(!md.contains("- 1 Muster"), "{md}");
 }
 
+/// A tagged table whose header cell holds a title and, in a marked content of its own, a
+/// raised footnote marker right after it, on a page without a legend: the title reads with
+/// its marker set apart (`Tally 1`), not glued to it as one word.
+#[test]
+fn a_tagged_label_with_its_marker_in_its_own_span_reads_set_apart() {
+    let size = 8.0f32;
+    let run = |x: f32, y: f32, size: f32, t: &str| (x, y, size, t.to_string());
+    let rows = vec![
+        vec![
+            run(40.0, 600.0, size, "Tally"),
+            run(40.0 + helvetica_width("Tally", size), 603.0, 5.0, "1"),
+            run(100.0, 600.0, size, "Count"),
+        ],
+        vec![
+            run(40.0, 570.0, size, "Apples"),
+            run(100.0, 570.0, size, "3"),
+        ],
+        vec![
+            run(40.0, 540.0, size, "Pears"),
+            run(100.0, 540.0, size, "12"),
+        ],
+    ];
+    let out = read(&two_cell_tagged_table(
+        &rows,
+        76.0,
+        &[590.0, 560.0, 530.0],
+        &[],
+    ));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    let (header_rows, rows) = &found[0];
+    assert_eq!(*header_rows, 1, "{}", markdown(&out));
+    assert_eq!(rows[0], ["Tally 1", "Count"], "{}", markdown(&out));
+}
+
 /// The item table of [`a_tagged_item_table_glued_behind_its_first_cell_is_cut_into_its_columns`]
 /// with the tagged list item `legend` under it.
 fn glued_item_table(legend: &[TagRun]) -> Vec<u8> {
@@ -765,6 +800,62 @@ fn ruled_page(rows: &[[&str; 3]]) -> Vec<u8> {
     }
     c += &show("F1", 10.0, 72.0, 520.0, "A paragraph after the table.");
     pdf(&[Page::text(c)], "")
+}
+
+/// [`ruled_page`] with a raised run after the text of some cells: each `(row, cell, text)`
+/// is set in size 6, 3.5 above the cell's baseline, right after its text (as a form prints a
+/// footnote marker), on a page without a legend.
+fn ruled_page_with_raised(rows: &[[&str; 3]], raised: &[(usize, usize, &str)]) -> Vec<u8> {
+    let (left, top) = (72.0, 700.0);
+    let mut c = show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
+    c += "0.5 w ";
+    let height = 30.0 * rows.len() as f32;
+    for k in 0..=rows.len() {
+        let y = top - 30.0 * k as f32;
+        c += &format!("{left} {y} m {} {y} l S ", left + 360.0);
+    }
+    for k in 0..=3 {
+        let x = left + 120.0 * k as f32;
+        c += &format!("{x} {top} m {x} {} l S ", top - height);
+    }
+    for (r, row) in rows.iter().enumerate() {
+        for (k, text) in row.iter().enumerate() {
+            let x = left + 6.0 + 120.0 * k as f32;
+            let y = top - 30.0 * r as f32 - 20.0;
+            c += &show("F1", 10.0, x, y, text);
+            for (_, _, mark) in raised.iter().filter(|m| (m.0, m.1) == (r, k)) {
+                c += &show("F1", 6.0, x + helvetica_width(text, 10.0), y + 3.5, mark);
+            }
+        }
+    }
+    c += &show("F1", 10.0, 72.0, 520.0, "A paragraph after the table.");
+    pdf(&[Page::text(c)], "")
+}
+
+/// A raised footnote marker after the title of a column of a ruled table, on a page without
+/// a legend, is written apart from the title (`Tally 1`, `Rate % *`), not glued to it as one
+/// word; a raised power after a unit stays with it (`Floor m2`).
+#[test]
+fn a_ruled_table_header_with_a_marker_reads_set_apart() {
+    let out = read(&ruled_page_with_raised(
+        &[
+            ["Tally", "Floor m", "Rate %"],
+            ["Apples", "3", "1.20"],
+            ["Pears", "12", "0.80"],
+            ["Plums", "7", "2.05"],
+        ],
+        &[(0, 0, "1"), (0, 1, "2"), (0, 2, "*")],
+    ));
+    let found = tables(page(&out, 1));
+    assert_eq!(found.len(), 1, "{}", markdown(&out));
+    let (header_rows, rows) = &found[0];
+    assert_eq!(*header_rows, 1, "{}", markdown(&out));
+    assert_eq!(
+        rows[0],
+        ["Tally 1", "Floor m2", "Rate % *"],
+        "{}",
+        markdown(&out)
+    );
 }
 
 /// A page of nine ruled tables, three across and three down, of two columns each: the tables

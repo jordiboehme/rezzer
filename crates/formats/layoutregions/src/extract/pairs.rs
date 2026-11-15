@@ -193,6 +193,58 @@ pub(crate) fn raised<R: LineRun>(r: &R, left: &R) -> bool {
             && r.y() - left.y() >= 0.2 * left.size())
 }
 
+/// The length units after which a raised `2` or `3` is a power (an area or a volume: `m2`,
+/// `cm3`), not a footnote marker. A raised power after a length unit is an exponent on any
+/// form. The list is closed, so that the rule for powers does not grow into a guess: a raised
+/// digit after any other word is a marker. `in` is left out on purpose: it is a common last
+/// word of a label in English and German, and a raised digit after it is a marker.
+pub const UNIT_WORDS: &[&str] = &["m", "cm", "mm", "km", "dm", "ft", "yd"];
+
+/// Whether the raised run `r` after `left` (see [`raised`]) is a marker that is written apart
+/// from the label it follows, after one space: a footnote number or star that no legend of the
+/// page explains (a reference the legend explains is a note run and stays one). Digits and
+/// stars are set apart, also after a digit (a label `Box 4` with a raised `2` reads `Box 4 2`,
+/// never the other number `42`). Raised letters stay with their word (an ordinal, `21st`), and
+/// so does a raised `2` or `3` after a unit word (see [`UNIT_WORDS`]).
+pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
+    let t = r.text().trim();
+    if r.note() || t.is_empty() || !raised(r, left) {
+        return false;
+    }
+    if !t.chars().all(|c| c.is_ascii_digit() || c == '*') {
+        return false;
+    }
+    let word = left
+        .text()
+        .split_whitespace()
+        .next_back()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .unwrap_or("");
+    let power = matches!(t, "2" | "3");
+    !(power && UNIT_WORDS.contains(&word))
+}
+
+/// The runs of `runs` (one label or cell, in any order) that are set apart from the run
+/// before them on their line (see [`set_apart`]): each line by page and line number, left to
+/// right, the run before being the last one with ink.
+pub fn markers_apart<R: LineRun>(runs: &[R]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..runs.len()).filter(|&i| inked(&runs[i])).collect();
+    order.sort_by(|&a, &b| {
+        let (ra, rb) = (&runs[a], &runs[b]);
+        (ra.page(), ra.line())
+            .cmp(&(rb.page(), rb.line()))
+            .then(ra.x().total_cmp(&rb.x()))
+    });
+    order
+        .windows(2)
+        .filter(|w| {
+            let (left, r) = (&runs[w[0]], &runs[w[1]]);
+            (left.page(), left.line()) == (r.page(), r.line()) && set_apart(r, left)
+        })
+        .map(|w| w[1])
+        .collect()
+}
+
 /// The raised markers of `lines` (see `raised`): each goes with the run before it.
 pub fn markers<R: LineRun>(runs: &[R], lines: &[Vec<usize>]) -> HashSet<usize> {
     let mut marker: HashSet<usize> = HashSet::new();
