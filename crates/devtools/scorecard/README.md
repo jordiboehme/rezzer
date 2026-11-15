@@ -155,7 +155,7 @@ writes "too few facts" with the counts. This holds for every set.
 
 ```text
 scorecard check [--names] [--set <name>] [--tsv <file>] [--regions-tsv <file>] <assertions-dir> <json-dir>
-scorecard bar [--allow <file>] [--truth-change <file>] <before-dir> <after-dir>
+scorecard bar [--allow <file>] [--truth-change <file>] [--watch <file>] <before-dir> <after-dir>
 scorecard trace <json> <anchor or text>
 scorecard gen tagged <json>
 scorecard gen invoice <pdf> <json>
@@ -205,6 +205,14 @@ holds is refused: a fact of the truth that was never scored would count as held.
 one held fact for another in one file and class keeps the number and is not seen.) Both files have one fact per line:
 set, file, fact and reason, parted by tabs; a line that starts with `#` is a comment. A line
 of either file that names no change is listed (`unused allow`, `unused truth change`).
+With `--watch <file>` it also prints, for each fact the file names, its baseline verdict,
+its verdict before and after and whether the read of its file is the same in both folders. A
+watched fact whose verdict after is not its baseline breaks the bar when the read is the same:
+only a change of the read may move it, never a change of the check or of the truth. The file
+has one fact per line: set, file, fact and baseline verdict (`held`, `missing` or `wrong`),
+parted by tabs. The reads are the folder's `dump/`, or for a rescored folder the reads its
+`rescore.txt` names; without them `bar` refuses. Reads are compared byte for byte, so reads of
+two releases (whose version fields differ) always count as changed.
 `bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six
 fields, a failing fact with no verdict or not in the truth, one fact twice for one file, a
 check without names, no truth, a set of one folder only.

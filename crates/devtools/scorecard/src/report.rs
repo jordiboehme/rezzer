@@ -629,6 +629,9 @@ pub struct Bar {
     /// is wrong after, a removed fact that was wrong before).
     pub truth_changes: usize,
     pub truth_wrong: usize,
+    /// One line per watched fact (see [`bar`]): its baseline, its verdict before and after,
+    /// and whether the read of its file changed.
+    pub watched: Vec<String>,
 }
 
 /// set, half, class.
@@ -877,6 +880,7 @@ pub fn bar(
     after: &Path,
     allow: Option<&str>,
     truth_change: Option<&str>,
+    watch: Option<&str>,
 ) -> Result<Bar, String> {
     let allowed = allow.map(read_named).transpose()?.unwrap_or_default();
     let changes = truth_change
@@ -884,6 +888,10 @@ pub fn bar(
         .transpose()?
         .unwrap_or_default();
     let (old, new) = (read_scored(before)?, read_scored(after)?);
+    let mut out = Bar::default();
+    if let Some(watch) = watch {
+        watch_facts(&mut out, watch, (before, &old), (after, &new))?;
+    }
     let sets = |s: &Scored| -> BTreeSet<String> {
         s.counts
             .keys()
@@ -896,7 +904,6 @@ pub fn bar(
     if let Some(set) = old_sets.symmetric_difference(&new_sets).next() {
         return Err(format!("the set {set} is scored on one side only"));
     }
-    let mut out = Bar::default();
     let (mut used_allow, mut used_change) = (BTreeSet::new(), BTreeSet::new());
     // set, half, class -> the passed facts an allowed change took.
     let mut excused: BTreeMap<Line, u32> = BTreeMap::new();
@@ -1049,4 +1056,105 @@ pub fn bar(
         }
     }
     Ok(out)
+}
+
+/// The folder of the reads a scored folder was checked on: its `dump/`, or for a rescored
+/// folder the reads its `rescore.txt` names (`reads <path>` at the end of its line).
+fn reads_of(dir: &Path) -> Result<PathBuf, String> {
+    let dump = dir.join("dump");
+    if dump.is_dir() {
+        return Ok(dump);
+    }
+    let note = dir.join("rescore.txt");
+    let text = std::fs::read_to_string(&note).map_err(|_| {
+        format!(
+            "{}: no dump/ and no rescore.txt; a watch needs the reads",
+            dir.display()
+        )
+    })?;
+    text.lines()
+        .find_map(|l| {
+            l.rsplit_once(", reads ")
+                .map(|(_, r)| PathBuf::from(r.trim()))
+        })
+        .filter(|r| r.is_dir())
+        .ok_or_else(|| format!("{}: rescore.txt names no folder of reads", note.display()))
+}
+
+/// The watched facts of a watch file: lines `set  file  fact  baseline`, tab-separated, the
+/// baseline a verdict name; `#` lines and empty lines are skipped.
+fn read_watch(path: &str) -> Result<Vec<(Named, Verdict)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut out = Vec::new();
+    for (k, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let verdict = |name: &str| {
+            [Verdict::Held, Verdict::Missing, Verdict::Wrong]
+                .into_iter()
+                .find(|v| v.name() == name)
+        };
+        match line.split('\t').collect::<Vec<_>>().as_slice() {
+            [set, file, fact, base] if verdict(base).is_some() => out.push((
+                (set.to_string(), file.to_string(), fact.to_string()),
+                verdict(base).expect("checked"),
+            )),
+            _ => {
+                return Err(format!(
+                    "{path} line {}: not set, file, fact and a baseline verdict, tab-separated",
+                    k + 1
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The verdict of a fact in a scored folder: none when its truth does not hold it or its file
+/// has no read; else what the check file lists, held when it lists nothing.
+fn verdict_in(scored: &Scored, (set, file, fact): &Named) -> Option<Verdict> {
+    let key = (set.clone(), file.clone());
+    scored.truth.get(&key)?.get(fact)?;
+    let (_, failing) = scored.files.get(&key)?;
+    Some(failing.get(fact).copied().unwrap_or(Verdict::Held))
+}
+
+/// The watch of [`bar`]: each watched fact with its baseline, its verdict in both folders and
+/// whether the read of its file is the same in both. A watched fact whose verdict after is not
+/// its baseline breaks the bar when the read of its file did not change: only a change of the
+/// read may move it, never a change of the check or of the truth.
+fn watch_facts(
+    out: &mut Bar,
+    path: &str,
+    (before, old): (&Path, &Scored),
+    (after, new): (&Path, &Scored),
+) -> Result<(), String> {
+    let watched = read_watch(path)?;
+    let (was_reads, now_reads) = (reads_of(before)?, reads_of(after)?);
+    for (named, base) in watched {
+        let (set, file, fact) = &named;
+        let read = Path::new(set).join(with_ending(Path::new(file), ".facts", ".json"));
+        let bytes = |dir: &Path| {
+            std::fs::read(dir.join(&read))
+                .map_err(|e| format!("{}: {e}", dir.join(&read).display()))
+        };
+        let same = bytes(&was_reads)? == bytes(&now_reads)?;
+        let name = |v: Option<Verdict>| v.map_or("none", Verdict::name);
+        let (b, a) = (verdict_in(old, &named), verdict_in(new, &named));
+        out.watched.push(format!(
+            "watch\t{set}\t{file}\t{}\t{} -> {}\t{}\t{fact}",
+            base.name(),
+            name(b),
+            name(a),
+            if same { "same read" } else { "reader change" }
+        ));
+        if same && a != Some(base) {
+            out.broken.push(format!(
+                "{set}\t{file}\twatched fact left {} with the same read\t{fact}",
+                base.name()
+            ));
+        }
+    }
+    Ok(())
 }

@@ -944,3 +944,116 @@ fn bar_refuses_a_truth_its_check_did_not_score() {
         printed(&out)
     );
 }
+
+// The watch: facts whose verdict only a change of the read may move.
+
+/// A watch file that names the wrong fact of [`bar_before`] as wrong at its baseline.
+fn watch_file(root: &Path) -> String {
+    let at = root.join("watch.tsv");
+    std::fs::write(
+        &at,
+        "# set, file, fact, baseline\nplinth\twobble.pdf.facts\trow: Quell | 9 [table]\twrong\n",
+    )
+    .unwrap();
+    at.to_str().unwrap().to_string()
+}
+
+#[test]
+fn bar_watch_prints_a_watched_fact_that_stays_wrong() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    let after = scored(dir.path(), "after", &bar_before());
+    let watch = watch_file(dir.path());
+    let out = run(&["bar", "--watch", &watch, &before, &after]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "watch\tplinth\twobble.pdf.facts\twrong\twrong -> wrong\tsame read\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_watch_breaks_when_a_check_or_truth_change_moves_a_watched_fact() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // The same read; the after truth leaves the watched fact out, and the truth-change file
+    // names it, so only the watch breaks.
+    let fewer = BAR_FACTS.replace("row: Quell | 9 [table]\n", "");
+    let after = scored_on(dir.path(), "after", &bar_before(), &fewer);
+    let change = dir.path().join("truth-change.tsv");
+    std::fs::write(
+        &change,
+        "plinth\twobble.pdf.facts\trow: Quell | 9 [table]\ta rule of the truth\n",
+    )
+    .unwrap();
+    let change = change.to_str().unwrap();
+    let out = run(&["bar", "--truth-change", change, &before, &after]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    let watch = watch_file(dir.path());
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change,
+        "--watch",
+        &watch,
+        &before,
+        &after,
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "broken\tplinth\twobble.pdf.facts\twatched fact left wrong with the same read\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_watch_lets_a_changed_read_move_a_watched_fact() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // Quell and 9 share a row now: the read moved the fact, which the watch shows.
+    let read = bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "9"],
+            &["Brask", "8"],
+            &["Dorn", "5"],
+        ],
+        &["Zimble"],
+    );
+    let after = scored(dir.path(), "after", &read);
+    let watch = watch_file(dir.path());
+    let out = run(&["bar", "--watch", &watch, &before, &after]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "watch\tplinth\twobble.pdf.facts\twrong\twrong -> held\treader change\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_watch_refuses_a_folder_without_its_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    let after = scored(dir.path(), "after", &bar_before());
+    std::fs::remove_dir_all(Path::new(&after).join("dump")).unwrap();
+    let watch = watch_file(dir.path());
+    let out = run(&["bar", "--watch", &watch, &before, &after]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+    // A rescored folder names the reads it checked.
+    std::fs::write(
+        Path::new(&after).join("rescore.txt"),
+        format!("rescore: tool abc, truth x, reads {before}/dump\n"),
+    )
+    .unwrap();
+    let out = run(&["bar", "--watch", &watch, &before, &after]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+}
