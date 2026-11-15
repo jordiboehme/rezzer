@@ -298,8 +298,22 @@ pub fn type_segments(view: &PageView<'_>) -> BTreeMap<SegId, Vec<Typed>> {
             if let Some(t) = type_preformatted(view, seg) {
                 return (seg.id, vec![t]);
             }
+            // Code in running text (a key and its value, a call) on a page whose monospaced face
+            // is code is no label, value or cell: no pair or table rule reads a segment that
+            // holds it.
+            let code = view.code_face()
+                && seg.prims.iter().any(|p| match *p {
+                    PrimId::Text(i) => view.page.texts.get(i as usize).is_some_and(|r| {
+                        r.font_kind == crate::input::FontKind::Monospace
+                            && !r.text.trim().is_empty()
+                    }),
+                    _ => false,
+                });
             let typed = TYPERS
                 .iter()
+                .filter(|(kind, _)| {
+                    !(code && matches!(kind, Kind::LabelValue | Kind::Table | Kind::Totals))
+                })
                 .filter_map(|(_, typer)| typer(view, seg))
                 .collect();
             (seg.id, typed)
@@ -782,6 +796,9 @@ pub struct PageView<'a> {
     /// The preformatted block of each run of the page (see
     /// [`crate::segment::mono::block_of_runs`]), worked out once.
     block_of: OnceCell<Vec<u32>>,
+    /// Whether the page's monospaced face is code, not data (see
+    /// [`crate::segment::mono::page_code`]), worked out once.
+    code_face: OnceCell<bool>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -973,6 +990,7 @@ impl<'a> PageView<'a> {
             codes: (0..n).map(|_| OnceCell::new()).collect(),
             preformatted: (0..n).map(|_| OnceCell::new()).collect(),
             block_of: OnceCell::new(),
+            code_face: OnceCell::new(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1172,6 +1190,15 @@ impl<'a> PageView<'a> {
         self.block_of.get_or_init(|| {
             crate::work::add(self.page.texts.len() as u64);
             crate::segment::mono::block_of_runs(&self.page.texts, &self.per_line, self.segs.edges)
+        })
+    }
+
+    /// Whether the page's monospaced face is code (see [`crate::segment::mono::page_code`]).
+    pub(crate) fn code_face(&self) -> bool {
+        *self.code_face.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64);
+            crate::segment::mono::page_code(&self.page.texts, &self.per_line, self.segs.edges)
+                .is_some()
         })
     }
 

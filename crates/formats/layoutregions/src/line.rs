@@ -74,6 +74,10 @@ pub trait LineRun {
     fn page(&self) -> u32 {
         0
     }
+    /// The run is set in a monospaced face. False when the reader does not know.
+    fn mono(&self) -> bool {
+        false
+    }
     /// The white space between its words, from the glyphs, in order (see [`GapIn`]).
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_;
 }
@@ -111,6 +115,9 @@ impl LineRun for TextRun {
     }
     fn off_axis(&self) -> bool {
         self.off_axis
+    }
+    fn mono(&self) -> bool {
+        self.font_kind == crate::input::FontKind::Monospace
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.gaps.iter().copied()
@@ -157,6 +164,9 @@ impl<R: LineRun> LineRun for &R {
     }
     fn page(&self) -> u32 {
         (**self).page()
+    }
+    fn mono(&self) -> bool {
+        (**self).mono()
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         (**self).gaps()
@@ -257,9 +267,15 @@ pub fn text_line<R: LineRun>(runs: &[R]) -> TextLine<'_, R> {
             before = Some(r);
         }
     }
-    // The run with the most characters sets the size and the baseline.
+    // The run with the most characters sets the size and the baseline. Code in a line of text
+    // (a run in a monospaced face beside text in another one, set smaller as code is) does
+    // not: the text around it does.
+    let text_runs = runs
+        .iter()
+        .any(|r| !r.mono() && !r.text().trim().is_empty());
     let main = runs
         .iter()
+        .filter(|r| !text_runs || !r.mono())
         .max_by_key(|r| r.text().chars().count())
         .unwrap_or(&runs[0]);
     TextLine {
@@ -323,15 +339,23 @@ pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
 /// The run that sets the style of a line of `runs`: the one with the most ink characters, the
 /// first of those on a tie; `None` for a line without ink. The style steps of the segmenter
 /// and the table typer's checks of line styles share it.
+///
+/// Code in a line of text (a run in a monospaced face beside text with ink in another face)
+/// sets no style of the line: the text around it does, so a paragraph with code in its lines
+/// keeps one style.
 pub fn line_style<'r>(runs: impl IntoIterator<Item = &'r TextRun>) -> Option<&'r TextRun> {
     let mut best: Option<(&TextRun, usize)> = None;
+    let mut text: Option<(&TextRun, usize)> = None;
     for r in runs {
         let n = ink(&r.text);
         if n > 0 && best.is_none_or(|(_, m)| n > m) {
             best = Some((r, n));
         }
+        if n > 0 && !r.mono() && text.is_none_or(|(_, m)| n > m) {
+            text = Some((r, n));
+        }
     }
-    best.map(|(r, _)| r)
+    text.or(best).map(|(r, _)| r)
 }
 
 /// The ink characters of `text`: white space is not counted.

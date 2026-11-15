@@ -494,3 +494,18 @@ fn a_listing_goes_on_over_a_page_break_when_a_part_of_it_is_code() {
     ];
     assert!(listing_edges(&pages)[1].starts.is_none());
 }
+
+#[test]
+fn a_page_without_code_lines_has_code_in_its_text_only_a_word_space_from_it() {
+    use layoutregions::segment::mono::{SPAN_GAP, page_code};
+    // Text, then code a gap of `gap` sizes after it on one line.
+    let page = |gap: f32| {
+        let text = run("set the key", 50.0, 700.0, 0, FontKind::Unknown);
+        let x = text.x + text.w + gap * SIZE;
+        vec![text, run("auto_ingest", x, 700.0, 0, FontKind::Monospace)]
+    };
+    let near = page(SPAN_GAP * 0.8);
+    assert!(page_code(&near, &texted_per_line(&near), Default::default()).is_some());
+    let far = page(SPAN_GAP * 1.5);
+    assert!(page_code(&far, &texted_per_line(&far), Default::default()).is_none());
+}

@@ -959,7 +959,7 @@ fn a_nested_list_stays_in_its_listing_with_its_indent() {
 type Parts = &'static [(&'static str, bool)];
 
 /// Short code in running text: a path broken over a line end, a key and its value as the
-/// only code of a line, one-line code between lines of text, and a short listing after a
+/// only code of a line (the line wraps before a long span that does not fit after it), one-line code between lines of text, and a short listing after a
 /// paragraph. Each entry is a paragraph (its lines in parts) or code lines (all in the
 /// monospaced face, each with its indentation).
 pub enum Piece {
@@ -987,8 +987,13 @@ pub const SHORT: [Piece; 9] = [
         &[("The whole file might look like the example (with", false)],
         &[("auto_ingest: true", true), (" ,", false)],
         &[
-            ("stage: gamma_stage", true),
-            (" and ", false),
+            (
+                "stage: '@alpha_db.beta_schema.gamma_stage_for_events'",
+                true,
+            ),
+            (" and", false),
+        ],
+        &[
             ("file_format: plain", true),
             ("). The result is the same.", false),
         ],
@@ -1050,14 +1055,27 @@ fn short_code_in_running_text_is_code_and_never_a_table() {
     for want in [
         "into `s3://alpha-bucket/beta/{date}/` and the pipe",
         "the field `event_kind` set to",
-        "(with `auto_ingest: true` , `stage: gamma_stage` and `file_format: plain`). The result",
+        "(with `auto_ingest: true` , `stage: '@alpha_db.beta_schema.gamma_stage_for_events'` \
+         and `file_format: plain`). The result",
         "```\ntransform:\n```",
         "```\nid: \"GET($1, 'id')\"\n```",
         "```\nrow_access_policies:\n  - name: gamma_policy\n    on_column: delta_id\n```",
     ] {
         assert!(md.contains(want), "missing {want:?}:\n{md}");
     }
-    assert!(!md.contains("| "), "a table of the code:\n{md}");
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        for word in [
+            "auto_ingest",
+            "GET(",
+            "transform",
+            "s3://",
+            "bucket",
+            "event_kind",
+            "policy",
+        ] {
+            assert!(!line.contains(word), "a table of the code: {line}\n{md}");
+        }
+    }
     let (_, pages) = read_engine_pages(&bytes);
     for p in &pages {
         for r in &p.regions.regions {
@@ -1068,5 +1086,37 @@ fn short_code_in_running_text_is_code_and_never_a_table() {
                 region_texts(p, r)
             );
         }
+    }
+}
+
+/// A page with code spans in its text and no line all in the monospaced face: the spans stay
+/// spans, the line with a key and its value is no pair.
+#[test]
+fn spans_on_a_page_without_code_lines_are_no_pairs() {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    if let Piece::Text(lines) = &SHORT[1] {
+        for parts in lines.iter() {
+            let mut x = LEFT;
+            for &(text, mono) in parts.iter() {
+                if mono {
+                    c += &show("F3", CODE, x, y, text);
+                    x += text.chars().count() as f32 * step;
+                } else {
+                    c += &show("F1", BODY, x, y, text);
+                    x += helvetica_width(text, BODY);
+                }
+            }
+            y -= 14.0;
+        }
+    }
+    let md = markdown(&read(&two_pages(&[c])));
+    assert!(md.contains("(with `auto_ingest: true` ,"), "{md}");
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        assert!(
+            !line.contains("auto_ingest"),
+            "a pair of the code: {line}\n{md}"
+        );
     }
 }

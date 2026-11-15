@@ -24,10 +24,10 @@ use crate::input::{FontKind, TextRun};
 use crate::work;
 
 /// The least share of a line's ink characters set in a monospaced face for the line to be a
-/// line of a block. A line of code may hold a character the face lacks, set in another face;
-/// a line of text with a long call in it still has its words around the call, more than a
-/// tenth of its characters.
-pub const MONO_LINE_SHARE: f32 = 0.9;
+/// line of code: all of them. A line with any text in another face is a line of text, its
+/// code a code span in it, however much of the line the code fills (a key and its value
+/// before a comma of the text).
+pub const MONO_LINE_SHARE: f32 = 1.0;
 
 /// The fewest lines of a block. One line in a monospaced face is a statement in its text
 /// (inline code), not a block; two lines with one indented are an address over its next line
@@ -62,12 +62,12 @@ pub const COLUMNED_SHARE: f32 = 0.25;
 /// half of them in one column, from different starts, is no code.
 pub const FLUSH_RIGHT_SHARE: f32 = 0.5;
 
-/// The least share of a page's lines in a monospaced face (every line whose text is in the
-/// face, see [`MONO_LINE_SHARE`]) that stand in blocks, for the page to have blocks. On a page
-/// of documentation the face is set apart for code: its lines stand in blocks, and few stand
-/// alone (a command of one line). On a print run the face is the face of the data: an
-/// address, labels and values, a title stand alone in it, and lines that look indented
-/// among them are data too. Half is where the face stops being mostly blocks.
+/// The least share of a page's lines in a monospaced face (every line whose text is all in the
+/// face) that stand in listings shaped as code (see [`page_code`]) for the face to be code on
+/// the page. On a page of documentation the face is set apart for code: its lines stand in
+/// listings, and few stand alone (a command of one line). On a print run the face is the
+/// face of the data: an address, labels and values, a title stand alone in it. Half is where
+/// the face stops being mostly listings.
 pub const BLOCKED_SHARE: f32 = 0.5;
 
 /// How far the next line of a listing may stand under the one before it, in text sizes: six.
@@ -309,23 +309,36 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
 /// wide gap that ends in a column with another such line). One wide gap on a line is no
 /// evidence against code: comments aligned after their values are set so.
 fn is_block(block: &[&Line]) -> bool {
-    if block.len() < MIN_BLOCK_LINES || block.iter().any(|l| !l.whole) {
-        return false;
+    block.len() >= MIN_BLOCK_LINES && shape(block).is_some_and(|indented| indented >= MIN_INDENTED)
+}
+
+/// Whether the lines `block` are set as data, not as code: a line is part of a wider line of
+/// the page, a line stands off the grid of the face, or the lines are rows of columns or end
+/// flush right (see [`is_block`]).
+fn is_data(block: &[&Line]) -> bool {
+    shape(block).is_none()
+}
+
+/// The lines of `block` indented on the grid of the face, when the lines are set as code may
+/// be: each whole on its line of the page, every one on the grid of the face from the block's
+/// left edge, at most [`FLUSH_RIGHT_SHARE`] of them ending in one column from different
+/// starts and at most [`COLUMNED_SHARE`] of them rows of columns. `None` for lines set as data.
+fn shape(block: &[&Line]) -> Option<usize> {
+    if block.is_empty() || block.iter().any(|l| !l.whole) {
+        return None;
     }
     let mut advances: Vec<f32> = block.iter().filter_map(|l| l.advance).collect();
     advances.sort_by(f32::total_cmp);
-    let Some(&each) = advances.get(advances.len() / 2) else {
-        return false;
-    };
+    let &each = advances.get(advances.len() / 2)?;
     if each <= 0.0 {
-        return false;
+        return None;
     }
     let left = block.iter().map(|l| l.start).fold(f32::MAX, f32::min);
     let mut indented = 0;
     for l in block {
         let cells = (l.start - left) / each;
         if (cells - cells.round()).abs() > GRID_TIE {
-            return false;
+            return None;
         }
         if cells.round() >= 1.0 {
             indented += 1;
@@ -361,9 +374,8 @@ fn is_block(block: &[&Line]) -> bool {
         .max()
         .unwrap_or(0);
     let columned = block.iter().filter(|l| l.columned).count() + right;
-    indented >= MIN_INDENTED
-        && (flush as f32) <= FLUSH_RIGHT_SHARE * n
-        && (columned as f32) <= COLUMNED_SHARE * n
+    ((flush as f32) <= FLUSH_RIGHT_SHARE * n && (columned as f32) <= COLUMNED_SHARE * n)
+        .then_some(indented)
 }
 
 /// The runs of monospaced lines among `lines`: each a maximal run of consecutive lines in a
@@ -508,39 +520,113 @@ pub fn listing_edges(pages: &[EdgePage<'_>]) -> Vec<Edges> {
     out
 }
 
-/// The preformatted blocks of the page of `texts` (in the order of their places): the blocks
-/// [`mono_blocks`] finds over all of its text, when at least [`BLOCKED_SHARE`] of its lines in
-/// a monospaced face stand in them; none else. `per_line` as for [`mono_blocks`].
-pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<Vec<u32>> {
+/// How the page of `texts` (in the order of its places) uses its monospaced face: for code
+/// (`Some`, with its preformatted blocks), or for data (`None`).
+///
+/// The face is code when the page has text in another face, its monospaced text is set no
+/// larger than that text ([`CODE_SIZE_TIE`]: a print run sets its data larger than the labels
+/// of its template), and at least [`BLOCKED_SHARE`] of its lines in the face stand in
+/// listings shaped as code. Then every listing that is not set as data (part of a wider
+/// line, off the grid of the face, rows of columns, flush right) is a block, of any length:
+/// a line all in the face between lines of text is code, as is a long listing. A listing that goes on from or
+/// onto another page as code (`edges`) is a block on a page of any kind.
+pub fn page_code(
+    texts: &[TextRun],
+    per_line: &HashMap<u32, u32>,
+    edges: Edges,
+) -> Option<Vec<Vec<u32>>> {
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
-        return Vec::new();
+        return None;
     }
     let ids: Vec<u32> = (0..texts.len() as u32).collect();
-    let body = body_size(texts.iter().filter(|r| r.font_kind != FontKind::Monospace));
-    let goes_on = |b: &Vec<u32>| {
-        b.iter().any(|&i| {
-            let n = texts.get(i as usize).map(|r| r.line);
+    let lines = lines_of(texts, &ids, Some(per_line));
+    let found = runs(&lines);
+    let ids_of = |k: usize, last: usize| -> Vec<u32> {
+        lines[k..=last]
+            .iter()
+            .flat_map(|l| l.ids.iter().copied())
+            .collect()
+    };
+    let goes_on = |members: &[usize]| {
+        members.iter().any(|&m| {
+            let n = number(texts, &lines[m]);
             n.is_some() && (n == edges.starts || n == edges.ends)
         })
     };
-    // Code is set at the size of the text around it or smaller: a page's data set in the
-    // face (a print run over its template) is set larger than the labels of the template.
-    // A page without text in another face has no blocks of its own; a listing that goes on
-    // from the page before still is code.
-    let blocks: Vec<Vec<u32>> = mono_blocks(texts, &ids, per_line, edges)
-        .into_iter()
-        .filter(|b| {
-            goes_on(b)
-                || body.is_some_and(|body| {
-                    body_size(b.iter().filter_map(|&i| texts.get(i as usize)))
-                        .is_some_and(|size| size <= body * (1.0 + CODE_SIZE_TIE))
-                })
-        })
+    let continued: Vec<Vec<u32>> = found
+        .iter()
+        .filter(|(.., m)| goes_on(m))
+        .map(|&(k, last, _)| ids_of(k, last))
         .collect();
-    if blocks.is_empty() || !mostly_blocked(texts, &ids, &blocks, per_line) {
-        return Vec::new();
+    let body = body_size(texts.iter().filter(|r| r.font_kind != FontKind::Monospace));
+    let mono = body_size(texts.iter().filter(|r| r.font_kind == FontKind::Monospace));
+    let (Some(body), Some(mono)) = (body, mono) else {
+        return (!continued.is_empty()).then_some(continued);
+    };
+    if mono > body * (1.0 + CODE_SIZE_TIE) {
+        return (!continued.is_empty()).then_some(continued);
     }
-    blocks
+    // The listings shaped as code (indented on the grid of the face, see `is_block`) must
+    // hold at least BLOCKED_SHARE of the page's lines in the face: on a print run the face
+    // sets addresses, values and rows that stand alone, and few of them look indented.
+    let (mut shaped, mut all) = (0usize, 0usize);
+    let mut blocks = Vec::new();
+    for (k, last, members) in &found {
+        let inked: Vec<&Line> = members.iter().map(|&m| &lines[m]).collect();
+        all += inked.len();
+        if goes_on(members) || is_block(&inked) {
+            shaped += inked.len();
+        }
+        if goes_on(members) || !is_data(&inked) {
+            blocks.push(ids_of(*k, *last));
+        }
+    }
+    if all == 0 {
+        // No line all in the face: the face is code when it stands inside running text, a
+        // word space from the text beside it (see `in_text`); a form sets a value a cell gap
+        // from its label.
+        return in_text(texts).then_some(blocks);
+    }
+    (shaped as f32 >= BLOCKED_SHARE * all as f32).then_some(blocks)
+}
+
+/// How far a run in a monospaced face may stand from the text in another face beside it on
+/// its line to be code in that text, in sizes of the text: one. A word space is about a third
+/// of a size; the gap between the cells of a form, or a label and the value it prints, is
+/// several.
+pub const SPAN_GAP: f32 = 1.0;
+
+/// Whether a run of `texts` in a monospaced face stands inside running text: on a line with
+/// text in another face, on its baseline (within [`CODE_SIZE_TIE`] of its size), no larger
+/// than it, and within [`SPAN_GAP`] of it on one side.
+fn in_text(texts: &[TextRun]) -> bool {
+    let mut by_line: HashMap<u32, Vec<&TextRun>> = HashMap::new();
+    for r in texts.iter().filter(|r| !r.text.trim().is_empty()) {
+        by_line.entry(r.line).or_default().push(r);
+    }
+    work::add(texts.len() as u64);
+    by_line.values().any(|runs| {
+        runs.iter()
+            .filter(|r| r.font_kind == FontKind::Monospace)
+            .any(|code| {
+                let (c0, c1) = (code.x, code.x + code.w);
+                runs.iter()
+                    .filter(|t| t.font_kind != FontKind::Monospace)
+                    .any(|t| {
+                        let size = t.size.max(1.0);
+                        let gap = (t.x - c1).max(c0 - (t.x + t.w));
+                        code.size <= t.size * (1.0 + CODE_SIZE_TIE)
+                            && (code.y - t.y).abs() <= CODE_SIZE_TIE * size
+                            && gap <= SPAN_GAP * size
+                    })
+            })
+    })
+}
+
+/// The preformatted blocks of the page of `texts` (see [`page_code`]); none on a page whose
+/// face is the face of its data.
+pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<Vec<u32>> {
+    page_code(texts, per_line, edges).unwrap_or_default()
 }
 
 /// The size most ink characters of `runs` are set in, to a tenth of a point, if any has ink.
@@ -574,39 +660,6 @@ pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edg
 /// Whether the page of `texts` has preformatted blocks (see [`page_blocks`]).
 pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
     !page_blocks(texts, per_line, Edges::default()).is_empty()
-}
-
-/// Whether at least [`BLOCKED_SHARE`] of the lines in a monospaced face among `ids` stand in
-/// `blocks`.
-fn mostly_blocked(
-    texts: &[TextRun],
-    ids: &[u32],
-    blocks: &[Vec<u32>],
-    per_line: &HashMap<u32, u32>,
-) -> bool {
-    let mut in_blocks: Vec<u32> = blocks
-        .iter()
-        .flatten()
-        .filter_map(|&i| texts.get(i as usize).map(|r| r.line))
-        .collect();
-    in_blocks.sort_unstable();
-    in_blocks.dedup();
-    let lines = lines_of(texts, ids, Some(per_line));
-    let mono: Vec<u32> = lines
-        .iter()
-        .filter(|l| l.mono)
-        .filter_map(|l| {
-            l.ids
-                .first()
-                .and_then(|&i| texts.get(i as usize))
-                .map(|r| r.line)
-        })
-        .collect();
-    let inside = mono
-        .iter()
-        .filter(|l| in_blocks.binary_search(l).is_ok())
-        .count();
-    inside as f32 >= BLOCKED_SHARE * mono.len() as f32
 }
 
 /// The lines of a preformatted block as written: each line's text with the white space at

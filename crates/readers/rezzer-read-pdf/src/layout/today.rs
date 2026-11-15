@@ -129,15 +129,27 @@ pub(super) fn read(
             .map(|(t, _)| t.run)
             .collect()
     };
-    // The preformatted blocks: code is no table and holds no pairs, so no reader here sees
-    // its lines (the engine reads them as code).
-    let code = code_runs(
-        page_in,
-        cx.style.code_edges.get(&page).copied().unwrap_or_default(),
-    );
-    if !code.is_empty() {
+    // Code is no table and holds no pairs, so no reader here sees it: not the lines of a
+    // preformatted block, and on a page whose monospaced face is code, no line with code in
+    // it (the engine reads them as code and as text with code spans).
+    let edges = cx.style.code_edges.get(&page).copied().unwrap_or_default();
+    let code = code_runs(page_in, edges);
+    let code_lines: std::collections::HashSet<u32> = if code_face(page_in, edges) {
+        page_in
+            .texts
+            .iter()
+            .filter(|r| {
+                r.font_kind == layoutregions::FontKind::Monospace && !r.text.trim().is_empty()
+            })
+            .map(|r| r.line)
+            .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    if !code.is_empty() || !code_lines.is_empty() {
         let ids = copy.ids.clone();
-        let _ = copy.take(|i, _| code.contains(&ids[i]));
+        let lines: Vec<u32> = copy.runs.iter().map(|r| r.line).collect();
+        let _ = copy.take(|i, _| code.contains(&ids[i]) || code_lines.contains(&lines[i]));
     }
     // The footnote legend of an untagged page: a legend set in columns is no table.
     if cx.tree.is_none() {
@@ -292,4 +304,20 @@ pub(super) fn code_blocks(
             (id, b)
         })
         .collect()
+}
+
+/// Whether the monospaced face of `page` is code, not data (see
+/// [`layoutregions::segment::mono::page_code`]), found on the page in the order of its places.
+pub(super) fn code_face(page: &PageIn, edges: layoutregions::segment::mono::Edges) -> bool {
+    if !page
+        .texts
+        .iter()
+        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
+    {
+        return false;
+    }
+    let order = layoutregions::RunOrder::of(page);
+    let ordered = order.as_ref().map_or(page, |o| &o.page);
+    let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
+    layoutregions::segment::mono::page_code(&ordered.texts, &per_line, edges).is_some()
 }

@@ -284,6 +284,9 @@ impl LineRun for Run {
     fn note(&self) -> bool {
         self.note
     }
+    fn mono(&self) -> bool {
+        crate::text::is_monospaced(self.family)
+    }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.gaps.iter().map(|g| GapIn {
             words: g.words,
@@ -662,6 +665,9 @@ impl LineRun for NoteRun<'_> {
     }
     fn note(&self) -> bool {
         self.0.shift == layoutregions::Shift::Raised
+    }
+    fn mono(&self) -> bool {
+        self.0.font_kind == layoutregions::FontKind::Monospace
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.0.gaps.iter().copied()
@@ -1391,6 +1397,27 @@ impl Places {
     }
 }
 
+/// The runs of `page` with their monospaced face as the page uses it: on a page whose face is
+/// the face of its data (see [`layoutregions::segment::mono::page_code`]), no run is taken
+/// for monospaced, so no rule of code reads a print run's values, addresses or rows. The page
+/// is judged once, before anything else reads it.
+fn face_of_page(page: u32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> {
+    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return runs;
+    }
+    let mut order: Vec<&Run> = runs.iter().collect();
+    order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
+    let texts: Vec<layoutregions::TextRun> = order.into_iter().map(engine::text_run).collect();
+    let per_line = layoutregions::extract::table::texted_per_line(&texts);
+    let edges = cx.style.code_edges.get(&page).copied().unwrap_or_default();
+    if layoutregions::segment::mono::page_code(&texts, &per_line, edges).is_none() {
+        for r in &mut runs {
+            r.family &= !crate::text::MONOSPACED;
+        }
+    }
+    runs
+}
+
 /// A run taken out of a [`Flow`], with its slot, its place and its id.
 pub(crate) struct Taken {
     pub run: Run,
@@ -1478,6 +1505,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
+    let runs = face_of_page(page, runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()

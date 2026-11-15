@@ -721,7 +721,13 @@ fn first_word<R: LineRun>(line: &TextLine<'_, R>) -> f32 {
         .map_or(f32::MAX, |r| {
             let text = r.text().trim_start();
             let chars = text.chars().count().max(1) as f32;
-            let first = text.split_whitespace().next().unwrap_or("");
+            // Code in a line of text is not broken inside: a line wraps before the whole of
+            // it, so the whole run is the first word.
+            let first = if r.mono() {
+                text.trim_end()
+            } else {
+                text.split_whitespace().next().unwrap_or("")
+            };
             r.w() * first.chars().count() as f32 / chars
         })
 }
@@ -876,10 +882,29 @@ const SPARE: f32 = 1.0;
 /// face it ends in (a plain label, then a bold value), each as weight, slant, family and size.
 /// Two lines one under the other that are each a label and its value in the same two faces are
 /// two fields, never one line of text going on (see [`line_breaks`]).
+///
+/// Code in a line of text is no label or value: a line whose two faces are a monospaced one
+/// set on the text's baseline no larger than the text (see
+/// [`crate::segment::mono::CODE_SIZE_TIE`]) and the text's is a line of text with a code span.
+/// A print run sets its values in the monospaced face larger than its labels and off their
+/// baseline.
 fn field_line<'a, R: LineRun>(l: &TextLine<'a, R>) -> Option<[&'a R; 2]> {
     let mut inked = l.runs.iter().filter(|r| !r.text().trim().is_empty());
     let first = inked.next()?;
     let last = inked.next_back()?;
+    if first.mono() != last.mono() {
+        let (code, text) = if first.mono() {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        let tie = crate::segment::mono::CODE_SIZE_TIE;
+        if code.size() <= text.size() * (1.0 + tie)
+            && (code.y() - text.y()).abs() <= tie * text.size()
+        {
+            return None;
+        }
+    }
     (!same_face(first, last)).then_some([first, last])
 }
 
