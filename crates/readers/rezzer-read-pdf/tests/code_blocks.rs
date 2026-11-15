@@ -947,6 +947,9 @@ fn a_nested_list_stays_in_its_listing_with_its_indent() {
         .map(|(indent, line)| format!("{}{line}", " ".repeat(*indent)))
         .collect();
     let fence = format!("```\n{}\n```", lines.join("\n"));
-    assert!(md.contains(&fence), "the listing is not one fence:\n{fence}\n\n{md}");
+    assert!(
+        md.contains(&fence),
+        "the listing is not one fence:\n{fence}\n\n{md}"
+    );
     assert_eq!(md.matches("```").count(), 2, "more than one fence:\n{md}");
 }

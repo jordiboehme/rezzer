@@ -1417,6 +1417,23 @@ impl Builder<'_> {
         if found.groups.len() < 2 {
             return;
         }
+        // A cut that parts a preformatted block is no reading of the page: a listing is one
+        // block, its lines indented from its own left edge (see `mono`).
+        let mut block_group: HashMap<u32, usize> = HashMap::new();
+        for (g, group) in found.groups.iter().enumerate() {
+            for &k in group {
+                let Some(&b) = self
+                    .block_of
+                    .get(ids[k] as usize)
+                    .filter(|b| **b != u32::MAX)
+                else {
+                    continue;
+                };
+                if *block_group.entry(b).or_insert(g) != g {
+                    return;
+                }
+            }
+        }
         let extent = |g: usize| extents[g];
         let bounded = found.splits.iter().enumerate().any(|(j, split)| {
             if !matches!(split, Split::Gutter | Split::Boxed) {

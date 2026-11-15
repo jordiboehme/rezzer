@@ -326,6 +326,17 @@ pub(crate) fn walk_cut(view: &PageView<'_>, max_regions: usize) -> Option<Segmen
         if !seg.children.is_empty() || !seg.alternatives.is_empty() || !text_alone(view, seg) {
             continue;
         }
+        // A preformatted block is one region: the walk does not part its lines into the
+        // kinds of text they would read as.
+        if seg.prims.iter().any(|p| match *p {
+            PrimId::Text(i) => view
+                .block_of()
+                .get(i as usize)
+                .is_some_and(|b| *b != u32::MAX),
+            _ => false,
+        }) {
+            continue;
+        }
         let Some(spans) = view.with_text(seg, |t| {
             let kinds: Vec<Kind> = t.blocks.iter().map(text::Read::kind).collect();
             let mixed = kinds.windows(2).any(|w| w[0] != w[1]);

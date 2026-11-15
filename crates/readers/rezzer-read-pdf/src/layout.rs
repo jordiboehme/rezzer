@@ -1897,9 +1897,31 @@ fn page_blocks_until(
     // out.
     let mut doubts: tables::Doubts = pre_doubts;
     placed.extend(pre_unsure.into_iter().map(Placed::Unsure));
-    // The preformatted blocks: each decision's lines as written, with their indentation in
-    // characters of the face, placed where its first run stands.
-    for (_, area) in by_decision(code_flow, &decided.of_run) {
+    // The preformatted blocks: each block's lines as written, with their indentation in
+    // characters of the face from the block's own left edge, placed where its first run
+    // stands. A block is one listing of the page, whatever segments the page was cut into:
+    // the runs are grouped by the block they stand in, not by the decision that holds them.
+    let block_key: Vec<u32> = {
+        let edges = cx
+            .style
+            .code_edges
+            .get(&engine_in.page)
+            .copied()
+            .unwrap_or_default();
+        let blocks = today::code_blocks(&engine_in, edges);
+        // Keys past every decision's number: a block, else the run's decision.
+        let base = u32::try_from(decided.decisions.len()).unwrap_or(u32::MAX / 2);
+        decided
+            .of_run
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| match blocks.get(&(i as u32)) {
+                Some(&b) => base.saturating_add(b),
+                None => d,
+            })
+            .collect()
+    };
+    for (_, area) in by_decision(code_flow, &block_key) {
         let texts: Vec<layoutregions::TextRun> = area.runs.iter().map(engine::text_run).collect();
         let order: Vec<u32> = (0..texts.len() as u32).collect();
         placed.push(Placed::Code(CodePart {

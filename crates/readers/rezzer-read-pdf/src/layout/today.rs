@@ -261,12 +261,21 @@ pub(super) fn code_runs(
     page: &PageIn,
     edges: layoutregions::segment::mono::Edges,
 ) -> std::collections::HashSet<u32> {
+    code_blocks(page, edges).into_keys().collect()
+}
+
+/// The block of each run of `page` that stands in a preformatted block (see [`code_runs`]),
+/// by the run's id: the index of its block on the page.
+pub(super) fn code_blocks(
+    page: &PageIn,
+    edges: layoutregions::segment::mono::Edges,
+) -> std::collections::HashMap<u32, u32> {
     if !page
         .texts
         .iter()
         .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
     {
-        return std::collections::HashSet::new();
+        return std::collections::HashMap::new();
     }
     let order = layoutregions::RunOrder::of(page);
     let ordered = order.as_ref().map_or(page, |o| &o.page);
@@ -275,9 +284,12 @@ pub(super) fn code_runs(
     of.iter()
         .enumerate()
         .filter(|(_, b)| **b != u32::MAX)
-        .map(|(i, _)| match &order {
-            Some(o) => o.back.get(i).copied().unwrap_or(i as u32),
-            None => i as u32,
+        .map(|(i, &b)| {
+            let id = match &order {
+                Some(o) => o.back.get(i).copied().unwrap_or(i as u32),
+                None => i as u32,
+            };
+            (id, b)
         })
         .collect()
 }
