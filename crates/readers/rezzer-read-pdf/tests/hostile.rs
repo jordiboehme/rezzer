@@ -5702,3 +5702,71 @@ fn drawn_boxes_on_a_page_with_code_cost_about_as_much_as_without_it() {
     );
     assert!(text(page(&out, 1)).contains("abc"));
 }
+
+/// A file of `pages` pages of 100 lines of 40 words each shown on its own, with one word in a
+/// monospaced face on page 1 (`mono`) or none.
+fn word_pages(pages: usize, mono: bool) -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let desc = b.add(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>",
+    );
+    let widths = vec!["600"; 95].join(" ");
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{widths}] /FontDescriptor {desc} 0 R \
+         /Encoding /WinAnsiEncoding >>"
+    ));
+    let mut kids = Vec::new();
+    for p in 0..pages {
+        let mut c = Vec::new();
+        for line in 0..100 {
+            let y = 800 - line * 7;
+            for w in 0..40 {
+                let face = if mono && p == 0 && line == 0 && w == 0 {
+                    "F3"
+                } else {
+                    "F1"
+                };
+                c.extend(
+                    format!("BT /{face} 5 Tf {} {y} Td (abc) Tj ET\n", 20 + w * 14).as_bytes(),
+                );
+            }
+        }
+        let cs = b.stream("/Filter /FlateDecode", &deflate(&c));
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
+        ));
+        kids.push(format!("{kid} 0 R"));
+    }
+    b.set(
+        tree,
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        ),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+#[test]
+fn one_monospaced_word_copies_no_page_but_its_own() {
+    // 60 pages of 4,000 runs each, with one word in a monospaced face on page 1: the look for
+    // listings that go on over a page break copies the runs of the pages with a run in the
+    // face only, so the read takes about the heap of the same file without that word.
+    let ((), twin) = peak_of(|| drop(read(&word_pages(60, false))));
+    let (out, peak) = peak_of(|| read(&word_pages(60, true)));
+    eprintln!("peak {peak} against a twin of {twin}");
+    assert!(
+        peak <= twin + 4 * 1024 * 1024,
+        "{peak} bytes of heap at the peak against {twin} of the twin"
+    );
+    assert!(text(page(&out, 2)).contains("abc"));
+}
