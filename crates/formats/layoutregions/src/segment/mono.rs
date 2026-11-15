@@ -520,6 +520,26 @@ pub fn listing_edges(pages: &[EdgePage<'_>]) -> Vec<Edges> {
     out
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static FACE_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`page_face`] judged a page on this thread so far; `None` in a release
+/// build, which does not count. The use of the face of a page is judged once (see
+/// [`crate::PageIn::face`]): a test reads this before and after a read. It counts the
+/// judgements alone, where [`crate::work_steps`] counts all the work of the engine.
+pub fn page_face_calls() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(FACE_CALLS.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
 /// How a page uses its monospaced face.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Face {
@@ -570,6 +590,8 @@ pub fn page_face(
     per_line: &HashMap<u32, u32>,
     edges: Edges,
 ) -> Option<PageFace> {
+    #[cfg(debug_assertions)]
+    FACE_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
         return None;
     }
@@ -648,6 +670,27 @@ pub fn page_face(
         blocks: continued,
         plain,
     })
+}
+
+/// The use of the monospaced face of `page`, judged once: the host's judgement
+/// ([`crate::PageIn::face`]) where it gave one, else [`page_face`] of its runs, which must
+/// stand in the order of their places (see [`crate::RunOrder`]). A page without a run in the
+/// face has no use of it and is not judged. The segmentation asks this once per page and
+/// keeps the answer for every other part of the engine ([`crate::segment::Segments::face`]).
+pub fn judged(
+    page: &crate::PageIn,
+    per_line: &HashMap<u32, u32>,
+    edges: Edges,
+) -> Option<PageFace> {
+    if page.face.is_some()
+        || !page
+            .texts
+            .iter()
+            .any(|r| r.font_kind == FontKind::Monospace)
+    {
+        return page.face.clone();
+    }
+    page_face(&page.texts, per_line, edges)
 }
 
 /// How far over or under a run of the monospaced face text in another face stands to be the
@@ -852,15 +895,26 @@ pub fn spans_of(texts: &[TextRun]) -> Vec<Option<bool>> {
 /// a cell of a table), nor are lines set as data (rows of columns, amounts flush right). No
 /// run of a line that stands in a grid of drawn lines (`grids`, the frames of the page's grids
 /// of two cells or more) is code here: the grid is structure the page states, its text is the
-/// text of its cells, and a line of it taken away would leave a row empty.
+/// text of its cells, and a line of it taken away would leave a row empty. This judges the
+/// page itself; the engine reads the one judgement of the page instead ([`code_text_of`]).
 pub fn code_text(
     texts: &[TextRun],
     per_line: &HashMap<u32, u32>,
     edges: Edges,
     grids: &[crate::Bounds],
 ) -> Vec<bool> {
+    code_text_of(page_face(texts, per_line, edges).as_ref(), texts, grids)
+}
+
+/// [`code_text`] of the page of `texts` whose use of the face is `face` (judged once, see
+/// [`judged`]); its ids are the ids of `texts`, which may stand in any order.
+pub fn code_text_of(
+    face: Option<&PageFace>,
+    texts: &[TextRun],
+    grids: &[crate::Bounds],
+) -> Vec<bool> {
     let mut out = vec![false; texts.len()];
-    let Some(face) = page_face(texts, per_line, edges) else {
+    let Some(face) = face else {
         return out;
     };
     for &i in face.blocks.iter().chain(&face.plain).flatten() {
@@ -961,9 +1015,17 @@ pub const PLAIN: u32 = 1 << 30;
 /// its preformatted block; on an unsure page, for a run of a line all in the face kept as
 /// laid out, [`PLAIN`] plus the index of its run of lines; `u32::MAX` for a run in neither.
 /// Each block and each run of lines is kept whole: no cut parts it and no text rule reads it.
+/// This judges the page itself; the engine reads the one judgement of the page instead (see
+/// [`block_of_face`] and [`judged`]).
 pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<u32> {
-    let mut of = vec![u32::MAX; texts.len()];
-    let Some(face) = page_face(texts, per_line, edges) else {
+    block_of_face(page_face(texts, per_line, edges).as_ref(), texts.len())
+}
+
+/// [`block_of_runs`] of a page of `runs` runs whose use of the face is `face` (judged once,
+/// see [`judged`]).
+pub fn block_of_face(face: Option<&PageFace>, runs: usize) -> Vec<u32> {
+    let mut of = vec![u32::MAX; runs];
+    let Some(face) = face else {
         return of;
     };
     let marked = face

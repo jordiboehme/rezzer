@@ -1489,6 +1489,7 @@ mod tests {
                 issues: Vec::new(),
                 short: Vec::new(),
                 edges: Default::default(),
+                face: None,
             };
             let grids = GridsAcross::of(&segs);
             for _ in 0..100 {

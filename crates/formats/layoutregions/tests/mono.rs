@@ -694,3 +694,152 @@ fn a_far_indent_is_written_as_at_most_max_pad_blanks_and_its_size_is_known_first
     assert_eq!(last(MAX_PAD - 1), format!("{}end", " ".repeat(MAX_PAD - 1)));
     assert_eq!(last(MAX_PAD + 50), format!("{}end", " ".repeat(MAX_PAD)));
 }
+
+/// A page of two lines of running text over a listing shaped as code, in the order of its
+/// places.
+fn code_page() -> layoutregions::PageIn {
+    let mut texts: Vec<TextRun> = (0..2)
+        .map(|k| {
+            run(
+                "the pipe reads each new file once and keeps a note",
+                50.0,
+                740.0 - k as f32 * 14.0,
+                k,
+                FontKind::Unknown,
+            )
+        })
+        .collect();
+    for (k, (indent, line)) in [
+        (0.0, "pipe:"),
+        (2.0, "name: load_events"),
+        (2.0, "source:"),
+        (4.0, "stage: gamma_stage"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        texts.push(run(
+            line,
+            50.0 + indent * ADV,
+            700.0 - k as f32 * PITCH,
+            2 + k as u32,
+            FontKind::Monospace,
+        ));
+    }
+    layoutregions::PageIn {
+        page: 0,
+        size: [600.0, 800.0],
+        turn: 0,
+        texts,
+        rules: Vec::new(),
+        boxes: Vec::new(),
+        pictures: Vec::new(),
+        codes: Vec::new(),
+        given: Vec::new(),
+        face: None,
+    }
+}
+
+/// The segments of `page` and the kinds the typers and the arbitration decide, with how many
+/// times the use of the face was judged meanwhile.
+fn engine(
+    page: &layoutregions::PageIn,
+) -> (
+    layoutregions::segment::Segments,
+    Vec<layoutregions::Kind>,
+    u64,
+) {
+    use layoutregions::file::{FilePage, learn};
+    use layoutregions::segment::mono::page_face_calls;
+    let none = |_: &str| false;
+    let before = page_face_calls().unwrap_or(0);
+    let file = [FilePage::of(page)];
+    let facts = learn(&file, false, &none);
+    let index = layoutregions::typers::FileIndex::new(&facts);
+    let structure = layoutregions::segment::drawn::drawn(page, &|_| true);
+    let limits = layoutregions::Limits::default();
+    let segs = layoutregions::segment::segment_page(page, &limits, &|| false);
+    let (segs, typed) =
+        layoutregions::typers::type_page(page, &structure, segs, &facts, &index, &none, &limits);
+    let kinds = layoutregions::arbitrate(&segs, &typed, &layoutregions::Margins::default())
+        .iter()
+        .map(|d| d.kind)
+        .collect();
+    let calls = page_face_calls().unwrap_or(0) - before;
+    (segs, kinds, calls)
+}
+
+/// The engine reads the use of the face the host judged (`PageIn::face`) and judges no more;
+/// a host that gives none has it judged once, by the segmentation, and the typers read that.
+#[test]
+fn the_engine_judges_the_face_once_and_reads_the_judgement_it_is_given() {
+    use layoutregions::Kind;
+    use layoutregions::segment::mono::{Face, PageFace};
+    let page = code_page();
+    let (segs, kinds, calls) = engine(&page);
+    assert_eq!(segs.face.as_ref().map(|f| f.face), Some(Face::Code));
+    assert!(kinds.contains(&Kind::Preformatted), "{kinds:?}");
+    if cfg!(debug_assertions) {
+        assert_eq!(calls, 1, "judgements without a face given");
+    }
+    // The host says the face is the face of the page's data: no block, and no judgement.
+    let mut given = page.clone();
+    let data = PageFace {
+        face: Face::Data,
+        blocks: Vec::new(),
+        plain: Vec::new(),
+    };
+    given.face = Some(data.clone());
+    let (segs, kinds, calls) = engine(&given);
+    assert_eq!(segs.face, Some(data));
+    assert!(!kinds.contains(&Kind::Preformatted), "{kinds:?}");
+    if cfg!(debug_assertions) {
+        assert_eq!(calls, 0, "judgements with a face given");
+    }
+    // The judgement the host gives is the engine's own: the same kinds.
+    let mut same = page.clone();
+    same.face = layoutregions::segment::mono::judged(
+        &page,
+        &texted_per_line(&page.texts),
+        Default::default(),
+    );
+    assert_eq!(engine(&same).1, engine(&page).1);
+}
+
+/// The runs of a page handed in another order are put in the order of their places, and the
+/// face the host gave names the same runs there.
+#[test]
+fn the_order_of_the_runs_renames_the_face_with_them() {
+    use layoutregions::segment::mono::{Face, PageFace};
+    let mut page = code_page();
+    page.texts.reverse();
+    let n = page.texts.len() as u32;
+    // The listing is the first four runs of the reversed page, its last line first.
+    page.face = Some(PageFace {
+        face: Face::Code,
+        blocks: vec![(0..4).collect()],
+        plain: Vec::new(),
+    });
+    let texts = |p: &layoutregions::PageIn, ids: &[u32]| -> Vec<String> {
+        let mut t: Vec<String> = ids
+            .iter()
+            .map(|&i| p.texts[i as usize].text.clone())
+            .collect();
+        t.sort();
+        t
+    };
+    let want = texts(&page, &(0..4).collect::<Vec<_>>());
+    let order = layoutregions::RunOrder::of(&page).expect("out of place order");
+    let face = order
+        .page
+        .face
+        .as_ref()
+        .expect("the face goes with the page");
+    assert_eq!(texts(&order.page, &face.blocks[0]), want);
+    assert!(face.blocks[0].iter().all(|&i| i < n));
+    // And back: the segments of the ordered page name the runs of the page handed in.
+    let limits = layoutregions::Limits::default();
+    let mut segs = layoutregions::segment::segment_page(&order.page, &limits, &|| false);
+    order.segments_back(&mut segs);
+    assert_eq!(segs.face, page.face);
+}

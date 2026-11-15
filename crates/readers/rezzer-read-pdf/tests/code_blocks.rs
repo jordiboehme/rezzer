@@ -1744,10 +1744,8 @@ fn a_listing_in_a_drawn_frame_is_code() {
 }
 
 /// A page of two columns of running text, with a listing and a line with a code span in the
-/// right column, on the baselines of the left one. The page is judged once: the listing is one
-/// fence, the span is inline code, and every run is in exactly one region.
-#[test]
-fn two_columns_with_code_read_the_code_once() {
+/// right column, on the baselines of the left one.
+pub fn two_column_page() -> Vec<u8> {
     let step = ADVANCE * CODE;
     let words = [
         "The pipe reads each new file once",
@@ -1791,7 +1789,14 @@ fn two_columns_with_code_read_the_code_once() {
         }
         y -= 14.0;
     }
-    let bytes = two_pages(&[c]);
+    two_pages(&[c])
+}
+
+/// The page of [`two_column_page`] is judged once: the listing is one fence, the span is
+/// inline code, and every run is in exactly one region.
+#[test]
+fn two_columns_with_code_read_the_code_once() {
+    let bytes = two_column_page();
     let md = markdown(&read(&bytes));
     if std::env::var_os("SHOW_MD").is_some() {
         println!("{md}");
@@ -1912,4 +1917,166 @@ fn a_listing_in_a_box_with_a_bar_or_a_gutter_is_code() {
             );
         }
     }
+}
+
+/// A page of running text with a listing in the left half and a grid of drawn lines in the
+/// right half, beside it: the grid's cells are text in a proportional face, one of them a
+/// word in the monospaced face.
+pub fn code_beside_grid_page() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 14.0;
+    let top = y + 14.0;
+    for (indent, line) in [
+        (0, "pipe:"),
+        (2, "name: load_events"),
+        (2, "source:"),
+        (4, "stage: gamma_stage"),
+        (4, "format: plain"),
+        (2, "mode: append"),
+    ] {
+        c += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    // The grid beside the listing: three rows of two cells, ruled all round.
+    let cols = [330.0, 420.0, 520.0];
+    let mut row_y = top - 12.0;
+    for (k, (a, b)) in [("Name", "Value"), ("Batch", "500"), ("Retry", "three")]
+        .iter()
+        .enumerate()
+    {
+        if k == 2 {
+            c += &show("F3", CODE, cols[0] + 4.0, row_y, a);
+        } else {
+            c += &show("F1", BODY, cols[0] + 4.0, row_y, a);
+        }
+        c += &show("F1", BODY, cols[1] + 4.0, row_y, b);
+        row_y -= 20.0;
+    }
+    let bottom = row_y + 20.0 - 6.0;
+    for k in 0..=3 {
+        let ry = top - k as f32 * 20.0;
+        c += &format!("{} {ry} m {} {ry} l S\n", cols[0], cols[2]);
+    }
+    for x in cols {
+        c += &format!("{x} {top} m {x} {bottom} l S\n");
+    }
+    y -= 14.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    two_pages(&[c])
+}
+
+/// Three pages, each with running text, a listing and a line with a code span.
+fn three_code_pages() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut contents = Vec::new();
+    for _ in 0..3 {
+        let mut c = String::new();
+        let mut y = 760.0;
+        for line in RUNNING {
+            c += &show("F1", BODY, LEFT, y, line);
+            y -= 14.0;
+        }
+        y -= 8.0;
+        for (indent, line) in [
+            (0, "pipe:"),
+            (2, "name: load_events"),
+            (2, "source:"),
+            (4, "stage: gamma_stage"),
+            (2, "mode: append"),
+        ] {
+            c += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+            y -= 12.0;
+        }
+        y -= 10.0;
+        let before = "To stop it, set ";
+        c += &show("F1", BODY, LEFT, y, before);
+        let x = LEFT + helvetica_width(before, BODY);
+        c += &show("F3", CODE, x, y, "paused");
+        c += &show("F1", BODY, x + 6.0 * step, y, " to true.");
+        y -= 14.0;
+        for line in RUNNING {
+            c += &show("F1", BODY, LEFT, y, line);
+            y -= 14.0;
+        }
+        contents.push(c);
+    }
+    two_pages(&contents)
+}
+
+/// The use of the monospaced face of a page is judged once per page, and every part of the
+/// read (the reader's pre-pass, the segmentation, the typers, the blocks) reads that one
+/// judgement.
+#[cfg(debug_assertions)]
+#[test]
+fn the_page_face_is_judged_once_per_page() {
+    use rezzer_read_pdf::layoutregions::segment::mono::page_face_calls;
+    let bytes = three_code_pages();
+    let before = page_face_calls().expect("a debug build counts");
+    let md = markdown(&read(&bytes));
+    let calls = page_face_calls().expect("a debug build counts") - before;
+    assert_eq!(
+        md.matches("```\npipe:\n  name: load_events").count(),
+        3,
+        "a listing on each page:\n{md}"
+    );
+    assert_eq!(calls, 3, "judgements of the face for three pages");
+}
+
+/// Every run of a page with monospaced text is in exactly one region: pages of a listing over
+/// a page break, two columns with code in one, code beside a drawn table, a monospaced data
+/// column, code spans in prose, and every file of the corpus with a run in the face.
+#[test]
+fn every_run_is_in_one_region_on_every_code_page() {
+    for (name, bytes) in [
+        ("listing pages", listing_pages()),
+        ("two columns", two_column_page()),
+        ("code beside a grid", code_beside_grid_page()),
+        (
+            "code over a ruled table",
+            table_page(Head::Listing, Grid::RuledSome, 1.0, (0.0, 0.0)),
+        ),
+        (
+            "a monospaced data column",
+            table_page(Head::Plain, Grid::BorderlessNames, 1.0, (0.0, 0.0)),
+        ),
+        (
+            "monospaced amounts",
+            table_page(Head::Plain, Grid::AllMono, 1.0, (0.0, 0.0)),
+        ),
+        ("spans in prose", short_page()),
+        ("spans on an unsure page", unsure_page()),
+        ("spans and a block", page(Mono::Flag, 1.0, (0.0, 0.0))),
+    ] {
+        eprintln!("{name}");
+        common::assert_every_run_in_one_region(&bytes);
+    }
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/corpus/pdf");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("the corpus")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "pdf"))
+        .collect();
+    files.sort();
+    let mut seen = 0;
+    for path in files {
+        let bytes = std::fs::read(&path).expect("a corpus file");
+        let (_, pages) = read_engine_pages(&bytes);
+        // A page with a run in the face, its running header and footer aside, is judged.
+        if pages.iter().any(|p| p.input.face.is_some()) {
+            eprintln!("{}", path.display());
+            common::assert_every_run_in_one_region(&bytes);
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "no corpus file with a monospaced run");
 }

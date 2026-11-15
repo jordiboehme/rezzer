@@ -15,6 +15,7 @@ fn page() -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     }
 }
 
@@ -362,6 +363,7 @@ impl Build {
             issues: Vec::new(),
             short: Vec::new(),
             edges: Default::default(),
+            face: None,
         }
     }
 }
@@ -847,6 +849,7 @@ fn figure_with_caption() {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     };
     page.pictures.push(PictureIn {
         bounds: Bounds {
@@ -922,6 +925,7 @@ fn a_caption_line_makes_no_figure_of_the_text_around_it() {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     };
     page.pictures.push(PictureIn {
         bounds: Bounds {

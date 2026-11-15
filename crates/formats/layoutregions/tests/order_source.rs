@@ -80,6 +80,7 @@ fn the_source_order_is_the_order_of_the_walk_of_every_sourced_region() {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: None,
         };
         let mut regions: Vec<Region> = Vec::new();
         let mut source: Vec<RegionId> = Vec::new();

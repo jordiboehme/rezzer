@@ -66,6 +66,13 @@ impl RunOrder {
             .iter()
             .map(|&i| page.texts[i as usize].clone())
             .collect();
+        if let Some(face) = &mut out.face {
+            for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
+                if let Some(&t) = to.get(*i as usize) {
+                    *i = t;
+                }
+            }
+        }
         for g in &mut out.given {
             for p in &mut g.prims {
                 if let PrimId::Text(i) = p
@@ -125,6 +132,13 @@ impl RunOrder {
         for s in &mut segs.all {
             self.back(&mut s.prims);
         }
+        if let Some(face) = &mut segs.face {
+            for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
+                if let Some(&b) = self.back.get(*i as usize) {
+                    *i = b;
+                }
+            }
+        }
     }
 }
 
@@ -165,6 +179,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given,
+            face: None,
         }
     }
 

@@ -113,6 +113,9 @@ pub struct Segments {
     pub short: Vec<SegId>,
     /// The listings the page shares with the pages around it (see [`mono::listing_edges`]).
     pub edges: mono::Edges,
+    /// How the page uses its monospaced face, judged once (see [`mono::judged`]): every part
+    /// of the engine that reads the page after its segmentation reads this.
+    pub face: Option<mono::PageFace>,
 }
 
 impl Segments {
@@ -189,6 +192,7 @@ impl Segments {
 ///     pictures: Vec::new(),
 ///     codes: Vec::new(),
 ///     given: Vec::new(),
+///     face: None,
 /// };
 /// let s = segment_page(&page, &Limits::default(), &|| false);
 /// assert_eq!(s.all[s.root.0 as usize].source, Source::Page);
@@ -274,7 +278,8 @@ fn segment_edges(
         per_line: crate::extract::table::texted_per_line(&page.texts),
         block_of: Vec::new(),
     };
-    b.block_of = mono::block_of_runs(&page.texts, &b.per_line, edges);
+    let face = mono::judged(page, &b.per_line, edges);
+    b.block_of = mono::block_of_face(face.as_ref(), page.texts.len());
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -299,6 +304,7 @@ fn segment_edges(
     short.dedup();
     let out = Segments {
         edges,
+        face,
         all: b.all,
         root,
         issues: b.issues,

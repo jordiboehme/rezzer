@@ -1401,19 +1401,14 @@ impl Places {
     }
 }
 
-/// The runs of `page` with their monospaced face as the page uses it (see
-/// [`layoutregions::segment::mono::page_face`]), and whether that use is unsure. On a page
-/// whose face is the face of its data no run is taken for monospaced, so no rule of code
-/// reads a print run's values, addresses or rows; a listing that goes on from or onto
-/// another page as code keeps its face. A running header or footer never keeps it. The page
-/// is judged once, before anything else reads it.
-fn face_of_page(page: u32, height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> (Vec<Run>, bool) {
-    use layoutregions::segment::mono::Face;
+/// The runs of `page` with a running header or footer set in the monospaced face taken out of
+/// the face: a form's number at the foot of each page is no code and says nothing of the
+/// page's use of the face. The use itself is judged once on the page as the engine takes it
+/// (see [`judge_face`]).
+fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> {
     if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        return (runs, false);
+        return runs;
     }
-    // A running header or footer set in the face (a form's number at the foot of each page)
-    // is no code and says nothing of the page's use of the face.
     let furniture: HashSet<u32> = {
         let all = lines(&runs);
         let bands = cx.style.furniture(&all, height, &[]);
@@ -1426,37 +1421,59 @@ fn face_of_page(page: u32, height: f32, mut runs: Vec<Run>, cx: &Context<'_>) ->
     for r in runs.iter_mut().filter(|r| furniture.contains(&r.line)) {
         r.family &= !crate::text::MONOSPACED;
     }
-    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        return (runs, false);
+    runs
+}
+
+/// Judges once how the page uses its monospaced face (see
+/// [`layoutregions::segment::mono::page_face`]), on the page as the region engine takes it
+/// (`engine_in`, whose run i is run i of `flow`), in the order of its places
+/// ([`layoutregions::RunOrder`]), and hands the judgement to the engine in
+/// [`layoutregions::PageIn::face`] by the ids of `engine_in`: the segmentation, the typers,
+/// the pre-pass readers and the blocks all read it, and none judges again. On a page whose
+/// face is the face of its data no run is taken for monospaced any more, so no rule of code
+/// reads a print run's values, addresses or rows; a listing that goes on from or onto another
+/// page as code keeps its face. Whether the use is unsure.
+fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Context<'_>) -> bool {
+    use layoutregions::segment::mono::Face;
+    if !engine_in
+        .texts
+        .iter()
+        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
+    {
+        return false;
     }
-    let mut order: Vec<usize> = (0..runs.len()).collect();
-    order.sort_by(|&a, &b| {
-        runs[a]
-            .line
-            .cmp(&runs[b].line)
-            .then(runs[a].x.total_cmp(&runs[b].x))
-    });
-    let texts: Vec<layoutregions::TextRun> =
-        order.iter().map(|&i| engine::text_run(&runs[i])).collect();
-    let per_line = layoutregions::extract::table::texted_per_line(&texts);
-    let edges = cx.style.code_edges.get(&page).copied().unwrap_or_default();
-    let Some(face) = layoutregions::segment::mono::page_face(&texts, &per_line, edges) else {
-        return (runs, false);
+    let edges = cx
+        .style
+        .code_edges
+        .get(&engine_in.page)
+        .copied()
+        .unwrap_or_default();
+    let order = layoutregions::RunOrder::of(engine_in);
+    let face = {
+        let ordered = order.as_ref().map_or(&*engine_in, |o| &o.page);
+        let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
+        layoutregions::segment::mono::page_face(&ordered.texts, &per_line, edges)
     };
+    let Some(mut face) = face else {
+        return false;
+    };
+    if let Some(o) = &order {
+        for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
+            *i = o.back.get(*i as usize).copied().unwrap_or(*i);
+        }
+    }
     if face.face == Face::Data {
-        let kept: HashSet<usize> = face
-            .blocks
-            .iter()
-            .flatten()
-            .filter_map(|&k| order.get(k as usize).copied())
-            .collect();
-        for (i, r) in runs.iter_mut().enumerate() {
-            if !kept.contains(&i) {
+        let kept: HashSet<u32> = face.blocks.iter().flatten().copied().collect();
+        for (i, (r, t)) in flow.runs.iter_mut().zip(&mut engine_in.texts).enumerate() {
+            if !kept.contains(&(i as u32)) {
                 r.family &= !crate::text::MONOSPACED;
+                t.font_kind = engine::text_run(r).font_kind;
             }
         }
     }
-    (runs, face.face == Face::Unsure)
+    let unsure = face.face == Face::Unsure;
+    engine_in.face = Some(face);
+    unsure
 }
 
 /// A run taken out of a [`Flow`], with its slot, its place and its id.
@@ -1546,7 +1563,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
-    let (runs, unsure_face) = face_of_page(page, height, runs, cx);
+    let runs = furniture_out(height, runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()
@@ -1562,8 +1579,6 @@ fn page_blocks_until(
         probe_work: PROBE_WORK,
         ..Built::default()
     };
-    // Where the use of the monospaced face is unsure, code in a line of text stays plain text.
-    built.no_spans = unsure_face;
     if let Err(hit) = cx
         .budget
         .add_elements(u64::try_from(runs.len()).unwrap_or(u64::MAX))
@@ -1594,6 +1609,8 @@ fn page_blocks_until(
             p
         }
     };
+    // Where the use of the monospaced face is unsure, code in a line of text stays plain text.
+    built.no_spans = judge_face(&mut engine_in, &mut flow, cx);
     let slots = flow.slots.clone();
     let mut notes: Vec<(String, LossReason, Severity)> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
@@ -1973,13 +1990,7 @@ fn page_blocks_until(
     // stands. A block is one listing of the page, whatever segments the page was cut into:
     // the runs are grouped by the block they stand in, not by the decision that holds them.
     let block_key: Vec<u32> = {
-        let edges = cx
-            .style
-            .code_edges
-            .get(&engine_in.page)
-            .copied()
-            .unwrap_or_default();
-        let blocks = today::code_blocks(&engine_in, edges);
+        let blocks = today::code_blocks(&engine_in);
         // Keys past every decision's number: a block, else the run's decision.
         let base = u32::try_from(decided.decisions.len()).unwrap_or(u32::MAX / 2);
         decided
@@ -2659,6 +2670,7 @@ fn page_blocks_until(
                         boxes: Vec::new(),
                         pictures: Vec::new(),
                         codes: Vec::new(),
+                        face: None,
                     };
                     let prims: Vec<layoutregions::PrimId> = (0..s.pieces.len())
                         .map(|i| layoutregions::PrimId::Text(i as u32))

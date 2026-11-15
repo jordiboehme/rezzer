@@ -45,6 +45,7 @@ pub(crate) fn structure(
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     };
     drawn::drawn(&page, &|b: Bounds| inked.may_hold([b.x0, b.y0, b.x1, b.y1]))
 }

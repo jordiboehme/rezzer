@@ -1603,6 +1603,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: None,
             };
             for _ in 0..12 {
                 let (x0, y0, x1, y1) = place(seed);

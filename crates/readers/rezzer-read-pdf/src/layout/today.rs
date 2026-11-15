@@ -134,8 +134,7 @@ pub(super) fn read(
     // code in its text (the engine reads them as code and as text with code spans). Text in a
     // grid of drawn lines is the text of its cells, and a value in the face a cell gap from its
     // label is data: both stay (see `layoutregions::segment::mono::code_text`).
-    let edges = cx.style.code_edges.get(&page).copied().unwrap_or_default();
-    let code = code_text(page_in, edges, &grid_frames(drawn));
+    let code = code_text(page_in, &grid_frames(drawn));
     if !code.is_empty() {
         let ids = copy.ids.clone();
         let _ = copy.take(|i, _| code.contains(&ids[i]));
@@ -256,63 +255,29 @@ pub(super) fn read(
 }
 
 /// The block of each run of `page` that stands in a preformatted block (see
-/// [`layoutregions::segment::mono::page_blocks`]), by the run's id: the index of its block on
-/// the page, found on the page in the order of its places as the engine finds them, with the
-/// listings it shares with the pages around it.
-pub(super) fn code_blocks(
-    page: &PageIn,
-    edges: layoutregions::segment::mono::Edges,
-) -> std::collections::HashMap<u32, u32> {
-    if !page
-        .texts
-        .iter()
-        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
-    {
-        return std::collections::HashMap::new();
-    }
-    let order = layoutregions::RunOrder::of(page);
-    let ordered = order.as_ref().map_or(page, |o| &o.page);
-    let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
-    let of = layoutregions::segment::mono::block_of_runs(&ordered.texts, &per_line, edges);
-    of.iter()
+/// [`layoutregions::segment::mono::block_of_face`]), by the run's id: the index of its block on
+/// the page, as the page's one judgement of its face ([`PageIn::face`]) names them.
+pub(super) fn code_blocks(page: &PageIn) -> std::collections::HashMap<u32, u32> {
+    layoutregions::segment::mono::block_of_face(page.face.as_ref(), page.texts.len())
+        .into_iter()
         .enumerate()
-        .filter(|(_, b)| **b != u32::MAX)
-        .map(|(i, &b)| {
-            let id = match &order {
-                Some(o) => o.back.get(i).copied().unwrap_or(i as u32),
-                None => i as u32,
-            };
-            (id, b)
-        })
+        .filter(|(_, b)| *b != u32::MAX)
+        .map(|(i, b)| (i as u32, b))
         .collect()
 }
 
 /// The ids of the runs of `page` that are code no reader of tables or pairs reads (see
-/// [`layoutregions::segment::mono::code_text`]), found on the page in the order of its places
-/// as the engine finds them. `grids` are the frames of the page's grids of drawn lines.
+/// [`layoutregions::segment::mono::code_text_of`]), by the page's one judgement of its face
+/// ([`PageIn::face`]). `grids` are the frames of the page's grids of drawn lines.
 pub(super) fn code_text(
     page: &PageIn,
-    edges: layoutregions::segment::mono::Edges,
     grids: &[layoutregions::Bounds],
 ) -> std::collections::HashSet<u32> {
-    if !page
-        .texts
-        .iter()
-        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
-    {
-        return std::collections::HashSet::new();
-    }
-    let order = layoutregions::RunOrder::of(page);
-    let ordered = order.as_ref().map_or(page, |o| &o.page);
-    let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
-    layoutregions::segment::mono::code_text(&ordered.texts, &per_line, edges, grids)
+    layoutregions::segment::mono::code_text_of(page.face.as_ref(), &page.texts, grids)
         .iter()
         .enumerate()
         .filter(|(_, c)| **c)
-        .map(|(i, _)| match &order {
-            Some(o) => o.back.get(i).copied().unwrap_or(i as u32),
-            None => i as u32,
-        })
+        .map(|(i, _)| i as u32)
         .collect()
 }
 

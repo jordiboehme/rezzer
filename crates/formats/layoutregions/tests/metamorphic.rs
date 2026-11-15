@@ -73,6 +73,7 @@ fn page(texts: Vec<TextRun>, rules: Vec<RuleIn>) -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     }
 }
 

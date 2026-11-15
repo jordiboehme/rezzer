@@ -36,6 +36,7 @@
 //!     pictures: Vec::new(),
 //!     codes: Vec::new(),
 //!     given: Vec::new(),
+//!     face: None,
 //! };
 //! let mut arb = InOrder::new(&page, &Limits::default());
 //! let c = Candidate {

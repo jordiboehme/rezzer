@@ -346,6 +346,7 @@ fn page_with_notes(n: u32, pad: bool) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     }
 }
 
@@ -422,6 +423,7 @@ fn page_with_ink_out_of_place(n: u32) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: None,
     }
 }
 
