@@ -983,13 +983,22 @@ fn lay_out(
     // time of the text). Facts learned from a part of the file only are not used: the time
     // is over then. Either way every page is written as plain lines.
     let late = layout::time_over(budget).is_err();
-    let (style, unlearned) = if late {
+    let (mut style, unlearned) = if late {
         (Style::learn(&[], tree.is_some(), &|| false).0, true)
     } else {
         Style::learn(&texts, tree.is_some(), &|| {
             layout::time_over(budget).is_err()
         })
     };
+    // On a tagged page the layout reads the runs its tags keep (an ActualText drops the runs
+    // it stands for): the listings that go on over a page break are found on those runs, the
+    // runs the face of each page is judged on.
+    if let (false, Some(tree)) = (unlearned, tree) {
+        style.listing_edges_kept(&texts, &|p| {
+            let roles = |mcid: u32| pdf.and_then(|pdf| pdf.role_of(p.page, mcid));
+            layout::flow_runs(p.runs, tree, &roles)
+        });
+    }
     drop(texts);
     // Set once the time the layout may take is over: the pages from there on are written as
     // plain lines (`plain_lines`), the first and the last of them kept for their one loss.

@@ -10,6 +10,7 @@
 //! reading order; a paragraph ends at a vertical gap over 1.5 times the line height, at a
 //! change of font size and where the text moves up (the next column).
 
+use std::borrow::Cow;
 use std::cell::Cell as Counter;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -325,9 +326,21 @@ impl Style {
             code_edges: BTreeMap::new(),
         };
         if !stopped {
-            style.code_edges = style.listing_edges(pages);
+            style.code_edges = style.listing_edges(pages, &|p| Cow::Borrowed(p.runs));
         }
         (style, stopped)
+    }
+
+    /// Finds the listings that go on over a page break again on the runs each page's flow
+    /// keeps (`kept`, see [`flow_runs`]), so that the listing edges and the one judgement of a
+    /// page's face (see [`judge_face`]) read the same runs: on a tagged page an ActualText
+    /// drops the runs it stands for.
+    pub(crate) fn listing_edges_kept<'a>(
+        &mut self,
+        pages: &[PageText<'a>],
+        kept: &dyn Fn(&PageText<'a>) -> Vec<Run>,
+    ) {
+        self.code_edges = self.listing_edges(pages, &|p| Cow::Owned(kept(p)));
     }
 
     /// The listings in a monospaced face that go on over a page break as code (see
@@ -335,9 +348,10 @@ impl Style {
     /// their places, its running headers and footers named. Only pages with a run in a
     /// monospaced face are copied and looked at: a listing goes on over a break only between
     /// two of them, and every other page stands as a page without runs.
-    fn listing_edges(
+    fn listing_edges<'a>(
         &self,
-        pages: &[PageText<'_>],
+        pages: &[PageText<'a>],
+        flow: &dyn Fn(&PageText<'a>) -> Cow<'a, [Run]>,
     ) -> BTreeMap<u32, layoutregions::segment::mono::Edges> {
         use layoutregions::segment::mono::{EdgePage, listing_edges};
         if !pages
@@ -352,7 +366,10 @@ impl Style {
                 if !p.runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
                     return (Vec::new(), Vec::new());
                 }
-                let mut order: Vec<&Run> = p.runs.iter().collect();
+                // The runs of the page's flow, and its running lines found on all its runs, as
+                // the layout finds them (`furniture_out` before `classified`).
+                let runs = flow(p);
+                let mut order: Vec<&Run> = runs.iter().collect();
                 order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
                 let texts = order.into_iter().map(crate::engine::text_run).collect();
                 let all = lines(p.runs);
@@ -1426,9 +1443,10 @@ fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> 
 
 /// Judges once how the page uses its monospaced face (see
 /// [`layoutregions::segment::mono::judged`]), on the page as the region engine takes it
-/// (`engine_in`, whose run i is run i of `flow`), in the order of its places, and hands the judgement to the engine in
-/// [`layoutregions::PageIn::face`] by the ids of `engine_in`: the segmentation, the typers,
-/// the pre-pass readers and the blocks all read it, and none judges again. On a page whose
+/// (`engine_in`, whose run i is run i of `flow`), in the order of its places, and hands the
+/// judgement to the engine in [`layoutregions::PageIn::face`] by the ids of `engine_in`: the
+/// segmentation, the typers, the pre-pass readers and the blocks all read it, and none judges
+/// again. On a page whose
 /// face is the face of its data no run is taken for monospaced any more, so no rule of code
 /// reads a print run's values, addresses or rows; a listing that goes on from or onto another
 /// page as code keeps its face. Whether the use is unsure.
@@ -1581,7 +1599,7 @@ fn page_blocks_until(
     }
     let mut flow = match cx.tree {
         Some(tree) => {
-            let (mut runs, mut slots) = classified(runs, tree, cx);
+            let (mut runs, mut slots) = classified(runs, tree, cx.roles);
             tagged_columns(&mut runs, &mut slots);
             Flow::new(runs, slots)
         }
@@ -5796,13 +5814,17 @@ fn classify(tree: &StructTree, start: usize) -> (Slot, Option<usize>) {
 
 /// The slot of every run of a tagged page, with the ActualText of an element written into the
 /// first of its runs (the others are dropped). The runs are moved, not copied.
-fn classified(runs: Vec<Run>, tree: &StructTree, cx: &Context<'_>) -> (Vec<Run>, Vec<Slot>) {
+fn classified(
+    runs: Vec<Run>,
+    tree: &StructTree,
+    roles: &dyn Fn(u32) -> Option<usize>,
+) -> (Vec<Run>, Vec<Slot>) {
     let mut slots = Vec::with_capacity(runs.len());
     let mut kept = Vec::with_capacity(runs.len());
     // ActualText of an element replaces the text of all its runs: the first run carries it.
     let mut replaced: HashSet<usize> = HashSet::new();
     for mut r in runs {
-        let (slot, actual) = match r.mcid().and_then(|m| (cx.roles)(m)) {
+        let (slot, actual) = match r.mcid().and_then(roles) {
             Some(e) if e < tree.elems.len() => classify(tree, e),
             _ => (Slot::Free, None),
         };
@@ -5821,6 +5843,19 @@ fn classified(runs: Vec<Run>, tree: &StructTree, cx: &Context<'_>) -> (Vec<Run>,
         kept.push(r);
     }
     (kept, slots)
+}
+
+/// The runs of a tagged page's flow, as the layout makes it (see [`classified`] and
+/// [`tagged_columns`]): the runs an ActualText stands for dropped, its first run with that
+/// text, the paragraphs in columns in column order.
+pub(crate) fn flow_runs(
+    runs: &[Run],
+    tree: &StructTree,
+    roles: &dyn Fn(u32) -> Option<usize>,
+) -> Vec<Run> {
+    let (mut runs, mut slots) = classified(runs.to_vec(), tree, roles);
+    tagged_columns(&mut runs, &mut slots);
+    runs
 }
 
 /// Places the paragraph elements of a tagged page that stand in columns the page shows in
@@ -8294,7 +8329,7 @@ mod tests {
             links: &LinkRoom::new(u64::MAX),
             geometry: false,
         };
-        let (kept, slots) = classified(runs, &tree, &cx);
+        let (kept, slots) = classified(runs, &tree, cx.roles);
         let flow = Flow::new(kept, slots);
         let page = engine::page_in(
             &crate::text::PageItems::default(),

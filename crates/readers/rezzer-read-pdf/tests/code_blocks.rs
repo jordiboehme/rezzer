@@ -2148,6 +2148,13 @@ pub fn tagged_actual_text_page(actual: bool) -> Vec<u8> {
         y -= 14.0;
     }
 
+    tagged_file(&[elems])
+}
+
+/// A tagged file of the pages `pages`: each page its elements, each element a paragraph
+/// (`P`) with whether it has the ActualText `Sample command`, and its pieces, each in its own
+/// marked content.
+fn tagged_file(pages: &[Vec<(bool, Vec<TaggedPiece>)>]) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
@@ -2166,57 +2173,67 @@ pub fn tagged_actual_text_page(actual: bool) -> Vec<u8> {
     ));
     let root = b.reserve();
     let doc = b.reserve();
-    let kid = b.reserve();
-    let mut c = String::new();
-    let mut own = Vec::new();
-    let mut mcid = 0;
-    for (actual, pieces) in &elems {
-        let mut ids = Vec::new();
-        for (f, size, x, y, text) in pieces {
-            c += &format!(
-                "/P <</MCID {mcid}>> BDC BT /{f} {size} Tf {x} {y} Td ({}) Tj ET EMC\n",
-                lit(text)
-            );
-            ids.push(mcid.to_string());
-            mcid += 1;
+    let mut all = Vec::new();
+    let mut kids = Vec::new();
+    let mut nums = String::new();
+    for (n, elems) in pages.iter().enumerate() {
+        let kid = b.reserve();
+        let mut c = String::new();
+        let mut parents = String::new();
+        let mut mcid = 0;
+        for (actual, pieces) in elems {
+            let mut ids = Vec::new();
+            for (f, size, x, y, text) in pieces {
+                c += &format!(
+                    "/P <</MCID {mcid}>> BDC BT /{f} {size} Tf {x} {y} Td ({}) Tj ET EMC\n",
+                    lit(text)
+                );
+                ids.push(mcid.to_string());
+                mcid += 1;
+            }
+            let alt = if *actual {
+                " /ActualText (Sample command)"
+            } else {
+                ""
+            };
+            let e = b.add(format!(
+                "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {kid} 0 R /K [{}]{alt} >>",
+                ids.join(" ")
+            ));
+            // The parent tree names the element of each marked content by its MCID.
+            for _ in pieces {
+                parents += &format!("{e} 0 R ");
+            }
+            all.push(e);
         }
-        let alt = if *actual {
-            " /ActualText (Sample command)"
-        } else {
-            ""
-        };
-        own.push(b.add(format!(
-            "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {kid} 0 R /K [{}]{alt} >>",
-            ids.join(" ")
-        )));
+        let cs = b.stream("", c.as_bytes());
+        b.set(
+            kid,
+            format!(
+                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents {n} \
+                 /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> \
+                 /Contents {cs} 0 R >>"
+            ),
+        );
+        nums += &format!("{n} [{parents}] ");
+        kids.push(format!("{kid} 0 R"));
     }
-    let cs = b.stream("", c.as_bytes());
-    b.set(
-        kid,
-        format!(
-            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents 0 \
-             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
-        ),
-    );
-    let refs: String = own.iter().map(|r| format!("{r} 0 R ")).collect();
+    let refs: String = all.iter().map(|r| format!("{r} 0 R ")).collect();
     b.set(
         doc,
         format!("<< /Type /StructElem /S /Document /P {root} 0 R /K [{refs}] >>"),
     );
-    // The parent tree names the element of each marked content by its MCID.
-    let mut parents = String::new();
-    for ((_, pieces), r) in elems.iter().zip(&own) {
-        for _ in pieces {
-            parents += &format!("{r} 0 R ");
-        }
-    }
     b.set(
         root,
-        format!("<< /Type /StructTreeRoot /K {doc} 0 R /ParentTree << /Nums [0 [{parents}]] >> >>"),
+        format!("<< /Type /StructTreeRoot /K {doc} 0 R /ParentTree << /Nums [{nums}] >> >>"),
     );
     b.set(
         tree,
-        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        ),
     );
     b.set(
         catalog,
@@ -2262,4 +2279,113 @@ fn the_face_is_judged_on_the_runs_the_read_keeps() {
         !md.contains("`paused`"),
         "a code span on an unsure page:\n{md}"
     );
+}
+
+/// Two tagged pages. Page 1 ends with three lines in the face, indented on the grid of the
+/// face: with `actual` in one element with the ActualText `Sample command` (the read keeps
+/// its first line with that text and drops the other two), else each line in its own element. Page 2 starts with two flat lines in
+/// the face, then running text and a line with a code span.
+fn tagged_break_pages(actual: bool) -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut first: Vec<(bool, Vec<TaggedPiece>)> = Vec::new();
+    let mut y = 300.0;
+    for line in RUNNING {
+        first.push((false, vec![("F1", BODY, LEFT, y, line.to_string())]));
+        y -= 14.0;
+    }
+    y -= 10.0;
+    let mut foot = Vec::new();
+    for (indent, line) in [
+        (0.0, "pipe:"),
+        (2.0, "name: load_events"),
+        (4.0, "stage: gamma"),
+    ] {
+        foot.push(("F3", CODE, LEFT + indent * step, y, line.to_string()));
+        y -= 12.0;
+    }
+    // With the ActualText the three lines are one element; without it each line is one.
+    if actual {
+        first.push((true, foot));
+    } else {
+        first.extend(foot.into_iter().map(|p| (false, vec![p])));
+    }
+    let mut second: Vec<(bool, Vec<TaggedPiece>)> = Vec::new();
+    let mut y = 780.0;
+    for (indent, line) in [(2.0, "mode: append"), (0.0, "done: true")] {
+        second.push((
+            false,
+            vec![("F3", CODE, LEFT + indent * step, y, line.to_string())],
+        ));
+        y -= 12.0;
+    }
+    y -= 12.0;
+    for line in RUNNING {
+        second.push((false, vec![("F1", BODY, LEFT, y, line.to_string())]));
+        y -= 14.0;
+    }
+    let before = "To stop the pipe for a while, set ";
+    let x = LEFT + helvetica_width(before, BODY);
+    second.push((
+        false,
+        vec![
+            ("F1", BODY, LEFT, y, before.to_string()),
+            ("F3", CODE, x, y, "paused".to_string()),
+            (
+                "F1",
+                BODY,
+                x + 6.0 * step,
+                y,
+                " to true and keep the rest of the file.".to_string(),
+            ),
+        ],
+    ));
+    tagged_file(&[first, second])
+}
+
+/// The listing edges are found on the runs the read keeps. Lines in the face at the foot of a
+/// page that an ActualText stands for are no part of a listing: the flat lines at the head of
+/// the next page do not go on from them, the use of the face there is unsure, and the code
+/// span in its text stays plain text. Without the ActualText the foot is a listing, the lines
+/// at the head go on from it as code and the page's face is code.
+#[test]
+fn a_listing_goes_on_over_a_break_only_from_the_runs_the_read_keeps() {
+    use rezzer_read_pdf::layoutregions::FaceIn;
+    use rezzer_read_pdf::layoutregions::segment::mono::Face;
+    // The use of the face of page 2, and whether its head lines are in a block.
+    let page_two = |bytes: &[u8]| {
+        let (_, pages) = read_engine_pages(bytes);
+        let p = &pages[1];
+        match &p.input.face {
+            FaceIn::Judged(f) => {
+                let head = f
+                    .blocks
+                    .iter()
+                    .flatten()
+                    .any(|&i| p.input.texts[i as usize].text.contains("mode: append"));
+                (Some(f.face), head)
+            }
+            _ => (None, false),
+        }
+    };
+    let bytes = tagged_break_pages(true);
+    let md = markdown(&read(&bytes));
+    assert!(md.contains("Sample command"), "the ActualText:\n{md}");
+    assert_eq!(
+        page_two(&bytes),
+        (Some(Face::Unsure), false),
+        "the head of page 2 goes on from lines the ActualText stands for"
+    );
+    assert!(
+        md.contains("set paused to true"),
+        "a code span on a page whose use of the face is unsure:\n{md}"
+    );
+    let bytes = tagged_break_pages(false);
+    let md = markdown(&read(&bytes));
+    assert_eq!(
+        page_two(&bytes),
+        (Some(Face::Code), true),
+        "the listing that goes on over the break"
+    );
+    // The tags give each line a paragraph of its own, so the lines read as the tags say.
+    assert!(md.contains("mode: append"), "{md}");
 }
