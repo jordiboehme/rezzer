@@ -551,11 +551,16 @@ fn bar_read(rows: &[&[&str]], loose: &[&str]) -> rezzer_model::Document {
 /// A scored folder at `root/name` as `scorecard.sh` writes it: the read of the one file of
 /// the set `plinth` checked against [`BAR_FACTS`] with the tool itself.
 fn scored(root: &Path, name: &str, read: &rezzer_model::Document) -> String {
+    scored_on(root, name, read, BAR_FACTS)
+}
+
+/// [`scored`] with the facts `truth` in place of [`BAR_FACTS`].
+fn scored_on(root: &Path, name: &str, read: &rezzer_model::Document, truth: &str) -> String {
     let at = root.join(name);
     let (facts, json) = (at.join("truth/plinth"), at.join("dump/plinth"));
     std::fs::create_dir_all(&facts).unwrap();
     std::fs::create_dir_all(&json).unwrap();
-    std::fs::write(facts.join("wobble.pdf.facts"), BAR_FACTS).unwrap();
+    std::fs::write(facts.join("wobble.pdf.facts"), truth).unwrap();
     std::fs::write(
         json.join("wobble.pdf.json"),
         serde_json::to_string(read).unwrap(),
@@ -700,8 +705,30 @@ fn bar_takes_an_allowed_fact_from_held_to_missing_only() {
     let missing = scored(dir.path(), "missing", &missing);
     let out = run(&["bar", "--allow", allow, &before, &missing]);
     assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    // The allowed change is marked as allowed.
     assert!(
-        text(&out.stdout).contains("held -> missing\trow: Varrow | 7 [table]"),
+        text(&out.stdout).contains("held -> missing (allowed)\trow: Varrow | 7 [table]"),
+        "{}",
+        printed(&out)
+    );
+    // An allow line that matches no change is reported, and breaks nothing.
+    std::fs::write(
+        dir.path().join("allow2.tsv"),
+        "plinth\twobble.pdf.facts\trow: Varrow | 7 [table]\tan honest fallback\n\
+         plinth\twobble.pdf.facts\ttext: Zimble [text]\tnot used\n",
+    )
+    .unwrap();
+    let allow2 = dir.path().join("allow2.tsv");
+    let out = run(&[
+        "bar",
+        "--allow",
+        allow2.to_str().unwrap(),
+        &before,
+        &missing,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains("unused allow\tplinth\twobble.pdf.facts\ttext: Zimble [text]\n"),
         "{}",
         printed(&out)
     );
@@ -754,4 +781,121 @@ fn bar_refuses_a_folder_it_cannot_read() {
     .unwrap();
     let out = run(&["bar", &before, old.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+    // One fact line twice for one file: the two cannot be told apart.
+    let twice = dir.path().join("twice");
+    std::fs::create_dir_all(&twice).unwrap();
+    for entry in std::fs::read_dir(&before).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, twice.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let line = check
+        .lines()
+        .find(|l| l.starts_with("  WRONG"))
+        .unwrap()
+        .to_string();
+    std::fs::write(
+        twice.join("check-plinth.txt"),
+        check.replace(&line, &format!("{line}\n{line}")),
+    )
+    .unwrap();
+    let out = run(&["bar", &before, twice.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+    // A folder that does not hold its truth.
+    let bare = dir.path().join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    for entry in std::fs::read_dir(&before).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::copy(&path, bare.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let out = run(&["bar", &before, bare.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+}
+
+#[test]
+fn bar_breaks_when_a_wrong_fact_is_gone_from_the_after_truth() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // The same read, but the after truth lost the fact that was wrong.
+    let fewer = BAR_FACTS.replace("row: Quell | 9 [table]\n", "");
+    let after = scored_on(dir.path(), "after", &bar_before(), &fewer);
+    let out = run(&["bar", &before, &after]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    // Gone from the truth is never held.
+    assert!(!stdout.contains("-> held"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "broken\tplinth\twobble.pdf.facts\tremoved from the truth, not named\trow: Quell | 9 [table]\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn bar_takes_a_truth_change_that_names_every_fact() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // One fact out of the truth (held before), one new in it (wrong after).
+    let changed = BAR_FACTS.replace("row: Dorn | 5 [table]\n", "row: Brask | 7 [table]\n");
+    let after = scored_on(dir.path(), "after", &bar_before(), &changed);
+    let change = dir.path().join("truth-change.tsv");
+    std::fs::write(
+        &change,
+        "# set, file, fact, reason\n\
+         plinth\twobble.pdf.facts\trow: Dorn | 5 [table]\ta rule of the truth\n\
+         plinth\twobble.pdf.facts\trow: Brask | 7 [table]\ta rule of the truth\n",
+    )
+    .unwrap();
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change.to_str().unwrap(),
+        &before,
+        &after,
+    ]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        stdout.contains("plinth\twobble.pdf.facts\tremoved, was held\trow: Dorn | 5 [table]\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("plinth\twobble.pdf.facts\tadded, is wrong\trow: Brask | 7 [table]\n"),
+        "{stdout}"
+    );
+    // Without the file both differences break.
+    let out = run(&["bar", &before, &after]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        stdout.contains("removed from the truth, not named\trow: Dorn"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("added to the truth, not named\trow: Brask"),
+        "{stdout}"
+    );
+    // A file that names only one of them breaks on the other.
+    std::fs::write(
+        &change,
+        "plinth\twobble.pdf.facts\trow: Dorn | 5 [table]\ta rule of the truth\n",
+    )
+    .unwrap();
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change.to_str().unwrap(),
+        &before,
+        &after,
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains("added to the truth, not named\trow: Brask"),
+        "{}",
+        printed(&out)
+    );
 }

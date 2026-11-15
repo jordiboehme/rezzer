@@ -602,7 +602,6 @@ pub fn summary(title: &str, score_tsv: &str, regions_tsv: &str) -> Result<String
     }
     Ok(out)
 }
-
 /// One fact whose verdict differs between two scored folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactChange {
@@ -612,22 +611,37 @@ pub struct FactChange {
     pub fact: String,
     pub before: Verdict,
     pub after: Verdict,
+    /// Whether the allow file names it (a held fact that is missing now).
+    pub allowed: bool,
 }
 
-/// Two scored folders compared fact by fact: every fact whose verdict changed, and every
+/// Two scored folders compared fact by fact: every fact whose verdict changed, every fact of
+/// one truth only, the lines of the allow and truth-change files that named nothing, and every
 /// break of the bar. The bar holds when nothing broke.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bar {
     pub changed: Vec<FactChange>,
+    /// Facts of one truth only that the truth-change file names, and lines of the allow and
+    /// truth-change files that matched nothing: printed, no break.
+    pub notes: Vec<String>,
     pub broken: Vec<String>,
 }
 
-/// What one scored folder says: the counts per set, half and class, and per set and file its
-/// half and the verdict of every failing fact.
+/// set, half, class.
+type Line = (String, String, String);
+/// set, file, fact.
+type Named = (String, String, String);
+/// Per set and file: each fact line of its truth with its class.
+type Truth = BTreeMap<(String, String), BTreeMap<String, String>>;
+
+/// What one scored folder says: the counts per set, half and class; per set and file its half
+/// and the verdict of every failing fact; and per set and file the facts of its truth with
+/// their class.
 #[derive(Default)]
 struct Scored {
-    counts: BTreeMap<(String, String, String), Counts>,
+    counts: BTreeMap<Line, Counts>,
     files: BTreeMap<(String, String), (String, BTreeMap<String, Verdict>)>,
+    truth: Truth,
 }
 
 /// The one file in `dir` whose name starts with `start` and ends with `end`.
@@ -648,17 +662,44 @@ fn the_file(dir: &Path, start: &str, end: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// The class of a fact line: the word in brackets at its end.
-fn class_of(fact: &str) -> String {
-    fact.rsplit_once('[')
-        .and_then(|(_, rest)| rest.strip_suffix(']'))
-        .unwrap_or("")
-        .to_string()
+/// The facts of the truth of `set` in a scored folder (`truth/<set>/`), per assertion file:
+/// each distinct fact once, by the line that writes it first (as the check counts and names
+/// it), with its class.
+fn read_truth(dir: &Path, set: &str) -> Result<Truth, String> {
+    let root = dir.join("truth").join(set);
+    if !root.is_dir() {
+        return Err(format!(
+            "{}: no truth of the set {set}; the folder must hold its truth",
+            dir.display()
+        ));
+    }
+    let mut out = BTreeMap::new();
+    for file in files_under(&root, ".facts")? {
+        let path = root.join(&file);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let written = parse(&text).map_err(|why| format!("{}: {why}", path.display()))?;
+        let mut seen: Vec<&crate::facts::Fact> = Vec::new();
+        let mut facts = BTreeMap::new();
+        for w in &written {
+            if seen.contains(&&w.fact) {
+                continue;
+            }
+            seen.push(&w.fact);
+            facts.insert(w.line.clone(), w.fact.class.name().to_string());
+        }
+        out.insert(
+            (set.to_string(), file.to_string_lossy().into_owned()),
+            facts,
+        );
+    }
+    Ok(out)
 }
 
-/// Reads the scorecard table and the `check-<set>.txt` files of a scored folder. What it
-/// cannot read for sure (a table of six fields, a failing fact with no verdict, a file
-/// without its name) is an error, never a held fact.
+/// Reads the scorecard table, the `check-<set>.txt` files and the truth of a scored folder.
+/// What it cannot read for sure (a table of six fields, a failing fact with no verdict or not
+/// in the truth, one fact line twice for one file, a file without its name, no truth) is an
+/// error, never a held fact.
 fn read_scored(dir: &Path) -> Result<Scored, String> {
     let mut scored = Scored::default();
     let tsv = the_file(dir, "scorecard-", ".tsv")?;
@@ -688,6 +729,7 @@ fn read_scored(dir: &Path) -> Result<Scored, String> {
         else {
             continue;
         };
+        let truth = read_truth(dir, set)?;
         let at = |line: usize| format!("{} line {}", path.display(), line + 1);
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -708,8 +750,16 @@ fn read_scored(dir: &Path) -> Result<Scored, String> {
                 let key = current
                     .clone()
                     .ok_or_else(|| format!("{}: a fact before its file", at(k)))?;
+                if !truth.get(&key).is_some_and(|t| t.contains_key(&fact)) {
+                    return Err(format!(
+                        "{}: a failing fact that is not in the truth",
+                        at(k)
+                    ));
+                }
                 let file = scored.files.get_mut(&key).expect("the file was added");
-                file.1.insert(fact, verdict);
+                if file.1.insert(fact, verdict).is_some() {
+                    return Err(format!("{}: the same fact twice for one file", at(k)));
+                }
                 continue;
             }
             let fields: Vec<&str> = line.split('\t').collect();
@@ -728,27 +778,23 @@ fn read_scored(dir: &Path) -> Result<Scored, String> {
                 _ => return Err(format!("{}: not a line of a check with names", at(k))),
             }
         }
-        if !scored.files.keys().any(|(s, _)| s == set)
-            && !scored.counts.keys().any(|(s, _, _)| s == set)
-        {
-            return Err(format!("{}: no file and no count", path.display()));
-        }
+        scored.truth.extend(truth);
     }
     Ok(scored)
 }
 
-/// The allowed facts of an allow file: lines `set  file  fact  reason`, tab-separated; a line
-/// that starts with `#` and an empty line are skipped. A line without a reason is an error.
-fn read_allow(path: &str) -> Result<BTreeSet<(String, String, String)>, String> {
+/// The facts a list file names: lines `set  file  fact  reason`, tab-separated; a line that
+/// starts with `#` and an empty line are skipped. A line without a reason is an error.
+fn read_named(path: &str) -> Result<BTreeSet<Named>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let mut allowed = BTreeSet::new();
+    let mut named = BTreeSet::new();
     for (k, line) in text.lines().enumerate() {
         if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
         match line.split('\t').collect::<Vec<_>>().as_slice() {
             [set, file, fact, reason] if !reason.trim().is_empty() => {
-                allowed.insert((set.to_string(), file.to_string(), fact.to_string()));
+                named.insert((set.to_string(), file.to_string(), fact.to_string()));
             }
             _ => {
                 return Err(format!(
@@ -758,24 +804,40 @@ fn read_allow(path: &str) -> Result<BTreeSet<(String, String, String)>, String> 
             }
         }
     }
-    Ok(allowed)
+    Ok(named)
 }
 
-/// Compares the scored folder `after` with `before`, both scored with the same tool and
-/// truth, fact by fact. A fact absent from the `check-<set>.txt` of a file that has a read is
-/// held. The bar breaks when a set, half and class has more wrong facts or fewer passed
-/// facts, when a fact is wrong now and was not, and when a held fact is not held now. An
-/// allowed fact (`allow`, see [`read_allow`]) may go from held to missing, and the drop of
-/// passed facts it makes is no break; to wrong it still breaks. A set of one folder only is
-/// an error.
-pub fn bar(before: &Path, after: &Path, allow: Option<&str>) -> Result<Bar, String> {
-    let allowed = allow.map(read_allow).transpose()?.unwrap_or_default();
+/// Compares the scored folder `after` with `before`, both scored with the same tool, fact by
+/// fact. Each folder holds its truth (`truth/<set>/`); a fact of the truth that the
+/// `check-<set>.txt` of a file with a read does not list is held, and a fact that is not in a
+/// folder's truth is never held there.
+///
+/// The bar breaks when a set, half and class has more wrong facts, fewer passed facts or
+/// another total, when a fact is wrong now and was not, when a held fact is not held now, when
+/// a file has a read on one side only, and when the truths differ in a fact that the
+/// truth-change file (`truth_change`) does not name. A named fact of one truth only is left
+/// out of the counts it stands in and listed. An allowed fact (`allow`) may go from held to
+/// missing, and the drop of passed facts it makes is no break; to wrong it still breaks. Both
+/// files have lines `set  file  fact  reason` (see [`read_named`]); their lines that match
+/// nothing are listed. A set of one folder only is an error.
+pub fn bar(
+    before: &Path,
+    after: &Path,
+    allow: Option<&str>,
+    truth_change: Option<&str>,
+) -> Result<Bar, String> {
+    let allowed = allow.map(read_named).transpose()?.unwrap_or_default();
+    let changes = truth_change
+        .map(read_named)
+        .transpose()?
+        .unwrap_or_default();
     let (old, new) = (read_scored(before)?, read_scored(after)?);
     let sets = |s: &Scored| -> BTreeSet<String> {
         s.counts
             .keys()
             .map(|k| k.0.clone())
             .chain(s.files.keys().map(|k| k.0.clone()))
+            .chain(s.truth.keys().map(|k| k.0.clone()))
             .collect()
     };
     let (old_sets, new_sets) = (sets(&old), sets(&new));
@@ -783,52 +845,141 @@ pub fn bar(before: &Path, after: &Path, allow: Option<&str>) -> Result<Bar, Stri
         return Err(format!("the set {set} is scored on one side only"));
     }
     let mut out = Bar::default();
+    let (mut used_allow, mut used_change) = (BTreeSet::new(), BTreeSet::new());
     // set, half, class -> the passed facts an allowed change took.
-    let mut excused: BTreeMap<(String, String, String), u32> = BTreeMap::new();
-    let files: BTreeSet<&(String, String)> = old.files.keys().chain(new.files.keys()).collect();
+    let mut excused: BTreeMap<Line, u32> = BTreeMap::new();
+    // The counts of the facts of one truth only, per side: they are taken out of the counts.
+    let (mut gone, mut come): (BTreeMap<Line, Counts>, BTreeMap<Line, Counts>) = Default::default();
+    let empty = BTreeMap::new();
+    let files: BTreeSet<&(String, String)> = old
+        .files
+        .keys()
+        .chain(new.files.keys())
+        .chain(old.truth.keys())
+        .chain(new.truth.keys())
+        .collect();
     for key in files {
         let (set, file) = key;
-        let (Some((half, was)), Some((_, now))) = (old.files.get(key), new.files.get(key)) else {
+        let (was_truth, now_truth) = (
+            old.truth.get(key).unwrap_or(&empty),
+            new.truth.get(key).unwrap_or(&empty),
+        );
+        let (was_read, now_read) = (old.files.get(key), new.files.get(key));
+        if was_read.is_some() != now_read.is_some() {
             out.broken
                 .push(format!("{set}\t{file}\thas a read on one side only"));
-            continue;
+        }
+        let verdict = |read: Option<&(String, BTreeMap<String, Verdict>)>, fact: &String| {
+            read.map(|(_, failing)| failing.get(fact).copied().unwrap_or(Verdict::Held))
         };
-        let facts: BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+        let facts: BTreeSet<&String> = was_truth.keys().chain(now_truth.keys()).collect();
         for fact in facts {
-            let b = was.get(fact).copied().unwrap_or(Verdict::Held);
-            let a = now.get(fact).copied().unwrap_or(Verdict::Held);
-            if a == b {
-                continue;
-            }
             let id = (set.clone(), file.clone(), fact.clone());
-            if a == Verdict::Wrong {
-                out.broken.push(format!("{set}\t{file}\tnew WRONG\t{fact}"));
-            }
-            if b == Verdict::Held {
-                if a == Verdict::Missing && allowed.contains(&id) {
-                    *excused
-                        .entry((set.clone(), half.clone(), class_of(fact)))
-                        .or_default() += 1;
-                } else {
-                    out.broken
-                        .push(format!("{set}\t{file}\theld fact now {}\t{fact}", a.name()));
+            let (b, a) = (verdict(was_read, fact), verdict(now_read, fact));
+            let (in_old, in_new) = (was_truth.get(fact), now_truth.get(fact));
+            match (in_old, in_new) {
+                (Some(class), None) | (None, Some(class)) => {
+                    let removed = in_new.is_none();
+                    let (word, read, v) = if removed {
+                        ("removed", was_read, b)
+                    } else {
+                        ("added", now_read, a)
+                    };
+                    if !changes.contains(&id) {
+                        let side = if removed { "removed from" } else { "added to" };
+                        out.broken.push(format!(
+                            "{set}\t{file}\t{side} the truth, not named\t{fact}"
+                        ));
+                        continue;
+                    }
+                    used_change.insert(id);
+                    let state = match v {
+                        Some(v) => format!(
+                            "{}, {} {}",
+                            word,
+                            if removed { "was" } else { "is" },
+                            v.name()
+                        ),
+                        None => format!("{word}, no read"),
+                    };
+                    out.notes.push(format!("{set}\t{file}\t{state}\t{fact}"));
+                    if let (Some((half, _)), Some(v)) = (read, v) {
+                        let line = (set.clone(), half.clone(), class.clone());
+                        let side = if removed { &mut gone } else { &mut come };
+                        side.entry(line).or_default().add(v);
+                    }
                 }
+                (Some(_), Some(class)) => {
+                    let (Some(b), Some(a)) = (b, a) else {
+                        continue;
+                    };
+                    if a == b {
+                        continue;
+                    }
+                    if a == Verdict::Wrong {
+                        out.broken.push(format!("{set}\t{file}\tnew WRONG\t{fact}"));
+                    }
+                    let mut ok = false;
+                    if b == Verdict::Held {
+                        if a == Verdict::Missing && allowed.contains(&id) {
+                            ok = true;
+                            used_allow.insert(id.clone());
+                            let half = was_read.map(|r| r.0.clone()).unwrap_or_default();
+                            *excused
+                                .entry((set.clone(), half, class.clone()))
+                                .or_default() += 1;
+                        } else {
+                            out.broken
+                                .push(format!("{set}\t{file}\theld fact now {}\t{fact}", a.name()));
+                        }
+                    }
+                    out.changed.push(FactChange {
+                        set: set.clone(),
+                        file: file.clone(),
+                        fact: fact.clone(),
+                        before: b,
+                        after: a,
+                        allowed: ok,
+                    });
+                }
+                (None, None) => {}
             }
-            out.changed.push(FactChange {
-                set: set.clone(),
-                file: file.clone(),
-                fact: fact.clone(),
-                before: b,
-                after: a,
-            });
         }
     }
-    let lines: BTreeSet<&(String, String, String)> =
-        old.counts.keys().chain(new.counts.keys()).collect();
+    for (what, list, used) in [
+        ("unused allow", &allowed, &used_allow),
+        ("unused truth change", &changes, &used_change),
+    ] {
+        for (set, file, fact) in list.difference(used) {
+            out.notes.push(format!("{what}\t{set}\t{file}\t{fact}"));
+        }
+    }
+    let lines: BTreeSet<&Line> = old.counts.keys().chain(new.counts.keys()).collect();
     for key in lines {
         let (set, half, class) = key;
-        let b = old.counts.get(key).copied().unwrap_or_default();
-        let a = new.counts.get(key).copied().unwrap_or_default();
+        let less = |c: Counts, by: Option<&Counts>| {
+            let by = by.copied().unwrap_or_default();
+            Counts {
+                passed: c.passed.saturating_sub(by.passed),
+                total: c.total.saturating_sub(by.total),
+                wrong: c.wrong.saturating_sub(by.wrong),
+                missing: c.missing.saturating_sub(by.missing),
+            }
+        };
+        let b = less(
+            old.counts.get(key).copied().unwrap_or_default(),
+            gone.get(key),
+        );
+        let a = less(
+            new.counts.get(key).copied().unwrap_or_default(),
+            come.get(key),
+        );
+        if a.total != b.total {
+            out.broken.push(format!(
+                "{set}\t{half}\t{class}\ttotal changed from {} to {}",
+                b.total, a.total
+            ));
+        }
         if a.wrong > b.wrong {
             out.broken.push(format!(
                 "{set}\t{half}\t{class}\twrong count rose from {} to {}",

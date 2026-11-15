@@ -142,7 +142,7 @@ writes "too few facts" with the counts. This holds for every set.
 
 ```text
 scorecard check [--names] [--set <name>] [--tsv <file>] [--regions-tsv <file>] <assertions-dir> <json-dir>
-scorecard bar [--allow <file>] <before-dir> <after-dir>
+scorecard bar [--allow <file>] [--truth-change <file>] <before-dir> <after-dir>
 scorecard trace <json> <anchor or text>
 scorecard gen tagged <json>
 scorecard gen invoice <pdf> <json>
@@ -170,20 +170,27 @@ The scorecard table has the fields `set half class passed total unread_files wro
 `summary` also reads a table of six fields, from before `wrong` and `missing`.
 
 `bar` compares two scored folders (`scorecard.sh` or `rescore.sh` writes them) that were
-scored with the same tool and truth. It reads the scorecard table and the `check-<set>.txt`
-files of each, which must be written with `--names`. A fact that a file with a read does not
-list as failing is held. `bar` prints every fact whose verdict changed (set, file, verdict
-before and after, fact), then every break:
+scored with the same tool. It reads the scorecard table, the `check-<set>.txt` files, which
+must be written with `--names`, and the truth each folder holds in `truth/<set>/`. A fact of
+a folder's truth that a file with a read does not list as failing is held there; a fact that
+is not in a folder's truth is never held there. `bar` prints every fact whose verdict changed
+(set, file, verdict before and after, fact), then every break:
 
-- a set, half and class has more wrong facts, or fewer passed facts;
+- a set, half and class has more wrong facts, fewer passed facts or another total;
 - a fact is wrong now and was not before;
-- a fact that was held is not held now.
+- a fact that was held is not held now;
+- a file has a read on one side only;
+- a fact stands in one truth only, and the truth-change file does not name it.
 
 With `--allow <file>` the facts named there may go from held to missing, and the fewer
-passed facts this makes is no break. A move to wrong still breaks. The file has one fact per
-line: set, file, fact and reason, parted by tabs; a line that starts with `#` is a comment.
+passed facts this makes is no break. Such a change is marked `(allowed)`. A move to wrong
+still breaks. With `--truth-change <file>` the facts named there may stand in one truth only:
+each is listed with its verdict and left out of the counts. Both files have one fact per line:
+set, file, fact and reason, parted by tabs; a line that starts with `#` is a comment. A line
+of either file that names no change is listed (`unused allow`, `unused truth change`).
 `bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six
-fields, a failing fact with no verdict, a check without names, a set of one folder only.
+fields, a failing fact with no verdict or not in the truth, one fact twice for one file, a
+check without names, no truth, a set of one folder only.
 
 `trace` prints the kind, the certainty, the evidence ids and the bounds of the region at an
 anchor, or of the regions that hold a text. It prints no text of the file.
