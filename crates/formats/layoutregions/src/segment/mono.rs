@@ -16,7 +16,7 @@
 //! A print run sets its columns apart as runs of their own on one line and sets amounts flush
 //! right; code ends its lines where they end. Where the face is the face of a page's data (an
 //! address, labels, values standing alone in it), the page has no blocks
-//! ([`page_has_blocks`]).
+//! ([`page_face`]).
 
 use std::collections::HashMap;
 
@@ -63,7 +63,7 @@ pub const COLUMNED_SHARE: f32 = 0.25;
 pub const FLUSH_RIGHT_SHARE: f32 = 0.5;
 
 /// The least share of a page's lines in a monospaced face (every line whose text is all in the
-/// face) that stand in listings shaped as code (see [`page_code`]) for the face to be code on
+/// face) that stand in listings shaped as code (see [`page_face`]) for the face to be code on
 /// the page. On a page of documentation the face is set apart for code: its lines stand in
 /// listings, and few stand alone (a command of one line). On a print run the face is the
 /// face of the data: an address, labels and values, a title stand alone in it. Half is where
@@ -673,24 +673,58 @@ pub fn page_face(
 }
 
 /// The use of the monospaced face of `page`, judged once: the host's judgement
-/// ([`crate::PageIn::face`]) where it gave one, else [`page_face`] of its runs, which must
-/// stand in the order of their places (see [`crate::RunOrder`]). A page without a run in the
-/// face has no use of it and is not judged. The segmentation asks this once per page and
-/// keeps the answer for every other part of the engine ([`crate::segment::Segments::face`]).
+/// ([`crate::PageIn::face`]) where it gave one, else [`page_face`] of its runs in the order of
+/// their places (see [`crate::RunOrder`]), named by the ids of `page`. `per_line` is
+/// [`crate::extract::table::texted_per_line`] of its runs. This is the one place that
+/// judges a page: the segmentation asks it once per page and keeps the answer for every other
+/// part of the engine ([`crate::segment::Segments::face`]), and a host that judges the page
+/// itself asks it on a page it has not judged yet.
+///
+/// A judgement that names a run the page does not have, or a page said to have no run in the
+/// face that has one, was made on other runs than these: a bug of the host, not a page to read
+/// around (debug builds stop on it).
 pub fn judged(
     page: &crate::PageIn,
     per_line: &HashMap<u32, u32>,
     edges: Edges,
 ) -> Option<PageFace> {
-    if page.face.is_some()
-        || !page
-            .texts
-            .iter()
-            .any(|r| r.font_kind == FontKind::Monospace)
-    {
-        return page.face.clone();
+    match &page.face {
+        crate::FaceIn::Unjudged => {
+            // Judged on the runs in the order of their places, whatever order they come in,
+            // and named by the ids of `page`.
+            let Some(order) = crate::RunOrder::of(page) else {
+                return page_face(&page.texts, per_line, edges);
+            };
+            let mut face = page_face(&order.page.texts, per_line, edges)?;
+            for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
+                let b = order.back.get(*i as usize).copied();
+                debug_assert!(b.is_some(), "the face names a run the page does not have");
+                *i = b.unwrap_or(*i);
+            }
+            Some(face)
+        }
+        crate::FaceIn::NoFace => {
+            debug_assert!(
+                !page
+                    .texts
+                    .iter()
+                    .any(|r| r.font_kind == FontKind::Monospace),
+                "a page said to have no run in the face has one"
+            );
+            None
+        }
+        crate::FaceIn::Judged(face) => {
+            debug_assert!(
+                face.blocks
+                    .iter()
+                    .chain(&face.plain)
+                    .flatten()
+                    .all(|&i| (i as usize) < page.texts.len()),
+                "the face of the page names a run it does not have"
+            );
+            Some(face.clone())
+        }
     }
-    page_face(&page.texts, per_line, edges)
 }
 
 /// How far over or under a run of the monospaced face text in another face stands to be the
@@ -790,18 +824,6 @@ fn running_text(texts: &[TextRun]) -> bool {
     words.values().filter(|n| **n >= RUNNING_WORDS).count() >= RUNNING_LINES
 }
 
-/// The preformatted blocks of the page of `texts` on a page whose face is code (see
-/// [`page_face`]); `None` on a page of another use.
-pub fn page_code(
-    texts: &[TextRun],
-    per_line: &HashMap<u32, u32>,
-    edges: Edges,
-) -> Option<Vec<Vec<u32>>> {
-    page_face(texts, per_line, edges)
-        .filter(|f| f.face == Face::Code)
-        .map(|f| f.blocks)
-}
-
 /// How far a run in a monospaced face may stand from the text in another face beside it on
 /// its line to be code in that text, in sizes of the text: one. A word space is about a third
 /// of a size; the gap between the cells of a form, or a label and the value it prints, is
@@ -881,8 +903,9 @@ pub fn spans_of(texts: &[TextRun]) -> Vec<Option<bool>> {
     out
 }
 
-/// For each run of the page of `texts` (in the order of its places), by id, whether it is code
-/// that no pair or table rule reads (see [`page_face`]):
+/// For each run of the page of `texts`, by id, whether it is code that no pair or table rule
+/// reads, by the page's one judgement of its face (`face`, see [`judged`]; its ids are the ids
+/// of `texts`, which may stand in any order):
 ///
 /// - on a page of any use, the runs of a listing that goes on over a page break as code;
 /// - on a page whose face is code, the runs of its listings and of its lines all in the face
@@ -895,24 +918,8 @@ pub fn spans_of(texts: &[TextRun]) -> Vec<Option<bool>> {
 /// a cell of a table), nor are lines set as data (rows of columns, amounts flush right). No
 /// run of a line that stands in a grid of drawn lines (`grids`, the frames of the page's grids
 /// of two cells or more) is code here: the grid is structure the page states, its text is the
-/// text of its cells, and a line of it taken away would leave a row empty. This judges the
-/// page itself; the engine reads the one judgement of the page instead ([`code_text_of`]).
-pub fn code_text(
-    texts: &[TextRun],
-    per_line: &HashMap<u32, u32>,
-    edges: Edges,
-    grids: &[crate::Bounds],
-) -> Vec<bool> {
-    code_text_of(page_face(texts, per_line, edges).as_ref(), texts, grids)
-}
-
-/// [`code_text`] of the page of `texts` whose use of the face is `face` (judged once, see
-/// [`judged`]); its ids are the ids of `texts`, which may stand in any order.
-pub fn code_text_of(
-    face: Option<&PageFace>,
-    texts: &[TextRun],
-    grids: &[crate::Bounds],
-) -> Vec<bool> {
+/// text of its cells, and a line of it taken away would leave a row empty.
+pub fn code_text(face: Option<&PageFace>, texts: &[TextRun], grids: &[crate::Bounds]) -> Vec<bool> {
     let mut out = vec![false; texts.len()];
     let Some(face) = face else {
         return out;
@@ -985,14 +992,6 @@ fn lines_in(
     found
 }
 
-/// The preformatted blocks of the page of `texts` (see [`page_face`]): on a page whose face
-/// is code its blocks, on another page the listings that go on over a page break as code.
-pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<Vec<u32>> {
-    page_face(texts, per_line, edges)
-        .map(|f| f.blocks)
-        .unwrap_or_default()
-}
-
 /// The size most ink characters of `runs` are set in, to a tenth of a point, if any has ink.
 fn body_size<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
     let mut by: HashMap<i64, usize> = HashMap::new();
@@ -1011,19 +1010,12 @@ fn body_size<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
 /// lines' index plus this.
 pub const PLAIN: u32 = 1 << 30;
 
-/// The block of each run of the page of `texts` (see [`page_face`]), by its id: the index of
-/// its preformatted block; on an unsure page, for a run of a line all in the face kept as
-/// laid out, [`PLAIN`] plus the index of its run of lines; `u32::MAX` for a run in neither.
-/// Each block and each run of lines is kept whole: no cut parts it and no text rule reads it.
-/// This judges the page itself; the engine reads the one judgement of the page instead (see
-/// [`block_of_face`] and [`judged`]).
-pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>, edges: Edges) -> Vec<u32> {
-    block_of_face(page_face(texts, per_line, edges).as_ref(), texts.len())
-}
-
-/// [`block_of_runs`] of a page of `runs` runs whose use of the face is `face` (judged once,
-/// see [`judged`]).
-pub fn block_of_face(face: Option<&PageFace>, runs: usize) -> Vec<u32> {
+/// The block of each run of a page of `runs` runs, by its id, by the page's one judgement of
+/// its face (`face`, see [`judged`]): the index of its preformatted block; on an unsure page,
+/// for a run of a line all in the face kept as laid out, [`PLAIN`] plus the index of its run
+/// of lines; `u32::MAX` for a run in neither. Each block and each run of lines is kept whole:
+/// no cut parts it and no text rule reads it.
+pub fn block_of_runs(face: Option<&PageFace>, runs: usize) -> Vec<u32> {
     let mut of = vec![u32::MAX; runs];
     let Some(face) = face else {
         return of;
@@ -1047,11 +1039,6 @@ pub fn block_of_face(face: Option<&PageFace>, runs: usize) -> Vec<u32> {
         }
     }
     of
-}
-
-/// Whether the page of `texts` has preformatted blocks (see [`page_blocks`]).
-pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
-    !page_blocks(texts, per_line, Edges::default()).is_empty()
 }
 
 /// The most blanks one stretch of white space in a line of a block is written as, before its

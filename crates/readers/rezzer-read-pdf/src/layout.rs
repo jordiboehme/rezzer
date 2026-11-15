@@ -1425,21 +1425,23 @@ fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> 
 }
 
 /// Judges once how the page uses its monospaced face (see
-/// [`layoutregions::segment::mono::page_face`]), on the page as the region engine takes it
-/// (`engine_in`, whose run i is run i of `flow`), in the order of its places
-/// ([`layoutregions::RunOrder`]), and hands the judgement to the engine in
+/// [`layoutregions::segment::mono::judged`]), on the page as the region engine takes it
+/// (`engine_in`, whose run i is run i of `flow`), in the order of its places, and hands the judgement to the engine in
 /// [`layoutregions::PageIn::face`] by the ids of `engine_in`: the segmentation, the typers,
 /// the pre-pass readers and the blocks all read it, and none judges again. On a page whose
 /// face is the face of its data no run is taken for monospaced any more, so no rule of code
 /// reads a print run's values, addresses or rows; a listing that goes on from or onto another
 /// page as code keeps its face. Whether the use is unsure.
 fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Context<'_>) -> bool {
+    use layoutregions::FaceIn;
     use layoutregions::segment::mono::Face;
+    engine_in.face = FaceIn::Unjudged;
     if !engine_in
         .texts
         .iter()
         .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
     {
+        engine_in.face = FaceIn::NoFace;
         return false;
     }
     let edges = cx
@@ -1448,20 +1450,11 @@ fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Conte
         .get(&engine_in.page)
         .copied()
         .unwrap_or_default();
-    let order = layoutregions::RunOrder::of(engine_in);
-    let face = {
-        let ordered = order.as_ref().map_or(&*engine_in, |o| &o.page);
-        let per_line = layoutregions::extract::table::texted_per_line(&ordered.texts);
-        layoutregions::segment::mono::page_face(&ordered.texts, &per_line, edges)
-    };
-    let Some(mut face) = face else {
+    let per_line = layoutregions::extract::table::texted_per_line(&engine_in.texts);
+    let Some(face) = layoutregions::segment::mono::judged(engine_in, &per_line, edges) else {
+        engine_in.face = FaceIn::NoFace;
         return false;
     };
-    if let Some(o) = &order {
-        for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
-            *i = o.back.get(*i as usize).copied().unwrap_or(*i);
-        }
-    }
     if face.face == Face::Data {
         let kept: HashSet<u32> = face.blocks.iter().flatten().copied().collect();
         for (i, (r, t)) in flow.runs.iter_mut().zip(&mut engine_in.texts).enumerate() {
@@ -1472,7 +1465,7 @@ fn judge_face(engine_in: &mut layoutregions::PageIn, flow: &mut Flow, cx: &Conte
         }
     }
     let unsure = face.face == Face::Unsure;
-    engine_in.face = Some(face);
+    engine_in.face = FaceIn::Judged(face);
     unsure
 }
 
@@ -2670,7 +2663,9 @@ fn page_blocks_until(
                         boxes: Vec::new(),
                         pictures: Vec::new(),
                         codes: Vec::new(),
-                        face: None,
+                        // Its lines are read as laid out, never segmented: no part of
+                        // it asks the face.
+                        face: layoutregions::FaceIn::Unjudged,
                     };
                     let prims: Vec<layoutregions::PrimId> = (0..s.pieces.len())
                         .map(|i| layoutregions::PrimId::Text(i as u32))

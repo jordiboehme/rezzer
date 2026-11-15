@@ -33,6 +33,8 @@ fn pages_of(name: &str) -> (Vec<layoutregions::PageIn>, bool) {
         .map(|p| {
             let mut input = p.input;
             input.given.clear();
+            // The face names the reader's runs; a change of the runs is judged anew.
+            input.face = layoutregions::FaceIn::Unjudged;
             input
         })
         .collect();
@@ -346,7 +348,7 @@ fn page_with_notes(n: u32, pad: bool) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
-        face: None,
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -423,7 +425,7 @@ fn page_with_ink_out_of_place(n: u32) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
-        face: None,
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 

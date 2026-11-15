@@ -66,11 +66,12 @@ impl RunOrder {
             .iter()
             .map(|&i| page.texts[i as usize].clone())
             .collect();
-        if let Some(face) = &mut out.face {
+        if let crate::FaceIn::Judged(face) = &mut out.face {
+            // `to` names every run of the page handed in: an id without a name is a bug.
             for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
-                if let Some(&t) = to.get(*i as usize) {
-                    *i = t;
-                }
+                let t = to.get(*i as usize).copied();
+                debug_assert!(t.is_some(), "the face names a run the page does not have");
+                *i = t.unwrap_or(*i);
             }
         }
         for g in &mut out.given {
@@ -133,10 +134,11 @@ impl RunOrder {
             self.back(&mut s.prims);
         }
         if let Some(face) = &mut segs.face {
+            // `back` names every run of the ordered page: an id without a name is a bug.
             for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
-                if let Some(&b) = self.back.get(*i as usize) {
-                    *i = b;
-                }
+                let b = self.back.get(*i as usize).copied();
+                debug_assert!(b.is_some(), "the face names a run the page does not have");
+                *i = b.unwrap_or(*i);
             }
         }
     }
@@ -179,7 +181,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given,
-            face: None,
+            face: crate::FaceIn::Unjudged,
         }
     }
 

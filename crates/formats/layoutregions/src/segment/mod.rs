@@ -192,7 +192,7 @@ impl Segments {
 ///     pictures: Vec::new(),
 ///     codes: Vec::new(),
 ///     given: Vec::new(),
-///     face: None,
+///     face: crate::FaceIn::Unjudged,
 /// };
 /// let s = segment_page(&page, &Limits::default(), &|| false);
 /// assert_eq!(s.all[s.root.0 as usize].source, Source::Page);
@@ -279,7 +279,7 @@ fn segment_edges(
         block_of: Vec::new(),
     };
     let face = mono::judged(page, &b.per_line, edges);
-    b.block_of = mono::block_of_face(face.as_ref(), page.texts.len());
+    b.block_of = mono::block_of_runs(face.as_ref(), page.texts.len());
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -1246,7 +1246,7 @@ impl Builder<'_> {
     }
 
     /// The runs of `ids` (in their order) that stand in the page's preformatted blocks (see
-    /// [`mono::page_blocks`]), by block in the order of their first runs. The blocks are found
+    /// [`mono::page_face`]), by block in the order of their first runs. The blocks are found
     /// on the page as a whole, so a part of one that a drawn box or a cut gives a segment is
     /// code as all of it is.
     fn blocks_in(&self, ids: &[u32]) -> Vec<Vec<u32>> {
@@ -1269,7 +1269,7 @@ impl Builder<'_> {
     }
 
     /// Parts the preformatted blocks of the text runs `ids` of segment `s` (at depth `d`) off
-    /// the rest (see [`mono::page_blocks`]): each block is a leaf, and the rest is parted as
+    /// the rest (see [`mono::page_face`]): each block is a leaf, and the rest is parted as
     /// [`Builder::text`] parts text. Whether it parted anything; a segment that is one block
     /// is left as it is, a leaf.
     fn mono(&mut self, s: SegId, ids: &[u32], d: usize, rules: &[Line]) -> bool {

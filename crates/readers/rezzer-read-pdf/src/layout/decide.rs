@@ -1680,7 +1680,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
-                face: None,
+                face: layoutregions::FaceIn::Unjudged,
             };
             let unsure: Vec<bool> = (0..regions.len()).map(|_| roll(3) != 0).collect();
             let ink: Vec<Option<Ink>> = regions.iter().map(|p| Ink::of(&page, p)).collect();
@@ -1834,7 +1834,7 @@ mod tests {
                     role: None,
                     group: None,
                 }],
-                face: None,
+                face: layoutregions::FaceIn::Unjudged,
             }
         };
         let signal = |_: usize| {
@@ -1947,7 +1947,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
-            face: None,
+            face: layoutregions::FaceIn::Unjudged,
         }
     }
 

@@ -55,7 +55,7 @@ fn page(number: u32, texts: Vec<TextRun>) -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
-        face: None,
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 

@@ -62,6 +62,19 @@ fn lines_at(lines: &[(f32, &str)], step: f32) -> Vec<TextRun> {
         .collect()
 }
 
+/// Whether the page of `texts` has preformatted blocks: on a page whose face is code its
+/// blocks, on another page the listings that go on over a page break as code.
+fn has_blocks(texts: &[TextRun]) -> bool {
+    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default())
+        .is_some_and(|f| !f.blocks.is_empty())
+}
+
+/// How the page of `texts` uses its monospaced face.
+fn face_of(texts: &[TextRun]) -> Option<layoutregions::segment::mono::Face> {
+    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default())
+        .map(|f| f.face)
+}
+
 fn blocks(texts: &[TextRun]) -> Vec<Vec<u32>> {
     let ids: Vec<u32> = (0..texts.len() as u32).collect();
     mono_blocks(texts, &ids, &texted_per_line(texts), Default::default())
@@ -333,16 +346,16 @@ fn page_with_lines_alone(alone: usize) -> Vec<TextRun> {
 
 #[test]
 fn a_page_has_blocks_when_most_of_its_monospaced_lines_stand_in_them() {
-    use layoutregions::segment::mono::{BLOCKED_SHARE, page_has_blocks};
+    use layoutregions::segment::mono::BLOCKED_SHARE;
     let lines = CODE.len();
     // As many lines alone as in the block: half of them in the block.
     let even = page_with_lines_alone(lines);
     assert!(lines as f32 >= BLOCKED_SHARE * (2 * lines) as f32);
-    assert!(page_has_blocks(&even, &texted_per_line(&even)));
+    assert!(has_blocks(&even));
     // One more alone: the face is the face of the page's data.
     let more = page_with_lines_alone(lines + 1);
     assert!((lines as f32) < BLOCKED_SHARE * (2 * lines + 1) as f32);
-    assert!(!page_has_blocks(&more, &texted_per_line(&more)));
+    assert!(!has_blocks(&more));
 }
 
 #[test]
@@ -421,7 +434,7 @@ fn rows_that_end_in_a_column_of_amounts_are_no_block() {
 
 #[test]
 fn a_block_is_set_no_larger_than_the_text_around_it() {
-    use layoutregions::segment::mono::{CODE_SIZE_TIE, page_has_blocks};
+    use layoutregions::segment::mono::CODE_SIZE_TIE;
     let page = |factor: f32| {
         let mut texts = lines_at(&CODE, 1.2);
         for r in &mut texts {
@@ -437,9 +450,9 @@ fn a_block_is_set_no_larger_than_the_text_around_it() {
         texts
     };
     let near = page(1.0 + CODE_SIZE_TIE * 0.8);
-    assert!(page_has_blocks(&near, &texted_per_line(&near)));
+    assert!(has_blocks(&near));
     let larger = page(1.0 + CODE_SIZE_TIE * 1.6);
-    assert!(!page_has_blocks(&larger, &texted_per_line(&larger)));
+    assert!(!has_blocks(&larger));
 }
 
 #[test]
@@ -499,7 +512,7 @@ fn a_listing_goes_on_over_a_page_break_when_a_part_of_it_is_code() {
 
 #[test]
 fn a_page_without_code_lines_has_code_in_its_text_only_a_word_space_from_it() {
-    use layoutregions::segment::mono::{SPAN_GAP, page_code};
+    use layoutregions::segment::mono::{Face, SPAN_GAP};
     // Text, then code a gap of `gap` sizes after it on one line.
     let page = |gap: f32| {
         let text = run("set the key", 50.0, 700.0, 0, FontKind::Unknown);
@@ -507,9 +520,9 @@ fn a_page_without_code_lines_has_code_in_its_text_only_a_word_space_from_it() {
         vec![text, run("auto_ingest", x, 700.0, 0, FontKind::Monospace)]
     };
     let near = page(SPAN_GAP * 0.8);
-    assert!(page_code(&near, &texted_per_line(&near), Default::default()).is_some());
+    assert!(face_of(&near) == Some(Face::Code));
     let far = page(SPAN_GAP * 1.5);
-    assert!(page_code(&far, &texted_per_line(&far), Default::default()).is_none());
+    assert!(face_of(&far) != Some(Face::Code));
 }
 
 #[test]
@@ -605,7 +618,11 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
     let texts = vec![text, key, label, value];
     let per_line = texted_per_line(&texts);
     assert_eq!(
-        code_text(&texts, &per_line, Default::default(), &[]),
+        code_text(
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            &texts,
+            &[]
+        ),
         vec![true, true, false, false]
     );
     // The same line in a cell of a grid of drawn lines is the cell's text.
@@ -616,7 +633,11 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
         y1: 720.0,
     };
     assert_eq!(
-        code_text(&texts, &per_line, Default::default(), &[grid]),
+        code_text(
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            &texts,
+            &[grid]
+        ),
         vec![false; 4]
     );
     // A grid elsewhere on the page changes nothing.
@@ -626,7 +647,11 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
         ..grid
     };
     assert_eq!(
-        code_text(&texts, &per_line, Default::default(), &[away]),
+        code_text(
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            &texts,
+            &[away]
+        ),
         vec![true, true, false, false]
     );
 }
@@ -736,7 +761,7 @@ fn code_page() -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
-        face: None,
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -789,7 +814,7 @@ fn the_engine_judges_the_face_once_and_reads_the_judgement_it_is_given() {
         blocks: Vec::new(),
         plain: Vec::new(),
     };
-    given.face = Some(data.clone());
+    given.face = layoutregions::FaceIn::Judged(data.clone());
     let (segs, kinds, calls) = engine(&given);
     assert_eq!(segs.face, Some(data));
     assert!(!kinds.contains(&Kind::Preformatted), "{kinds:?}");
@@ -798,12 +823,27 @@ fn the_engine_judges_the_face_once_and_reads_the_judgement_it_is_given() {
     }
     // The judgement the host gives is the engine's own: the same kinds.
     let mut same = page.clone();
-    same.face = layoutregions::segment::mono::judged(
-        &page,
-        &texted_per_line(&page.texts),
-        Default::default(),
+    same.face = layoutregions::FaceIn::Judged(
+        layoutregions::segment::mono::judged(
+            &page,
+            &texted_per_line(&page.texts),
+            Default::default(),
+        )
+        .expect("a page with a run in the face"),
     );
     assert_eq!(engine(&same).1, engine(&page).1);
+    // A page the host judged to have no run in the face: no judgement either.
+    let mut plain = page.clone();
+    for r in &mut plain.texts {
+        r.font_kind = FontKind::Unknown;
+    }
+    plain.face = layoutregions::FaceIn::NoFace;
+    let (segs, kinds, calls) = engine(&plain);
+    assert_eq!(segs.face, None);
+    assert!(!kinds.contains(&Kind::Preformatted), "{kinds:?}");
+    if cfg!(debug_assertions) {
+        assert_eq!(calls, 0, "judgements of a page without the face");
+    }
 }
 
 /// The runs of a page handed in another order are put in the order of their places, and the
@@ -815,7 +855,7 @@ fn the_order_of_the_runs_renames_the_face_with_them() {
     page.texts.reverse();
     let n = page.texts.len() as u32;
     // The listing is the first four runs of the reversed page, its last line first.
-    page.face = Some(PageFace {
+    page.face = layoutregions::FaceIn::Judged(PageFace {
         face: Face::Code,
         blocks: vec![(0..4).collect()],
         plain: Vec::new(),
@@ -830,16 +870,70 @@ fn the_order_of_the_runs_renames_the_face_with_them() {
     };
     let want = texts(&page, &(0..4).collect::<Vec<_>>());
     let order = layoutregions::RunOrder::of(&page).expect("out of place order");
-    let face = order
-        .page
-        .face
-        .as_ref()
-        .expect("the face goes with the page");
+    let layoutregions::FaceIn::Judged(face) = &order.page.face else {
+        panic!("the face goes with the page");
+    };
     assert_eq!(texts(&order.page, &face.blocks[0]), want);
     assert!(face.blocks[0].iter().all(|&i| i < n));
     // And back: the segments of the ordered page name the runs of the page handed in.
     let limits = layoutregions::Limits::default();
     let mut segs = layoutregions::segment::segment_page(&order.page, &limits, &|| false);
     order.segments_back(&mut segs);
-    assert_eq!(segs.face, page.face);
+    let layoutregions::FaceIn::Judged(given) = &page.face else {
+        unreachable!()
+    };
+    assert_eq!(segs.face.as_ref(), Some(given));
+}
+
+/// A page the engine judges itself is judged on its runs in the order of their places,
+/// whatever order they are handed in: the same judgement, named by the ids handed in.
+#[test]
+fn the_engine_judges_a_page_in_the_order_of_its_places() {
+    let page = code_page();
+    let want = layoutregions::segment::mono::judged(
+        &page,
+        &texted_per_line(&page.texts),
+        Default::default(),
+    )
+    .expect("a page with a run in the face");
+    let mut reversed = page.clone();
+    reversed.texts.reverse();
+    let n = reversed.texts.len() as u32;
+    let got = layoutregions::segment::mono::judged(
+        &reversed,
+        &texted_per_line(&reversed.texts),
+        Default::default(),
+    )
+    .expect("a page with a run in the face");
+    assert_eq!(got.face, want.face);
+    let back = |ids: &[u32]| -> Vec<u32> {
+        let mut v: Vec<u32> = ids.iter().map(|&i| n - 1 - i).collect();
+        v.sort_unstable();
+        v
+    };
+    let sorted = |ids: &[u32]| -> Vec<u32> {
+        let mut v = ids.to_vec();
+        v.sort_unstable();
+        v
+    };
+    assert_eq!(got.blocks.len(), want.blocks.len());
+    for (g, w) in got.blocks.iter().zip(&want.blocks) {
+        assert_eq!(back(g), sorted(w));
+    }
+}
+
+/// A face that names a run the page does not have was judged on other runs: a bug of the
+/// host, which a debug build stops on instead of reading around it.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "names a run it does not have")]
+fn a_face_that_names_a_run_the_page_does_not_have_stops_a_debug_build() {
+    use layoutregions::segment::mono::{Face, PageFace};
+    let mut page = code_page();
+    page.face = layoutregions::FaceIn::Judged(PageFace {
+        face: Face::Code,
+        blocks: vec![vec![0, 1, 99]],
+        plain: Vec::new(),
+    });
+    let _ = engine(&page);
 }

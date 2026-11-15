@@ -255,10 +255,10 @@ pub(super) fn read(
 }
 
 /// The block of each run of `page` that stands in a preformatted block (see
-/// [`layoutregions::segment::mono::block_of_face`]), by the run's id: the index of its block on
+/// [`layoutregions::segment::mono::block_of_runs`]), by the run's id: the index of its block on
 /// the page, as the page's one judgement of its face ([`PageIn::face`]) names them.
 pub(super) fn code_blocks(page: &PageIn) -> std::collections::HashMap<u32, u32> {
-    layoutregions::segment::mono::block_of_face(page.face.as_ref(), page.texts.len())
+    layoutregions::segment::mono::block_of_runs(judged_face(page), page.texts.len())
         .into_iter()
         .enumerate()
         .filter(|(_, b)| *b != u32::MAX)
@@ -267,13 +267,13 @@ pub(super) fn code_blocks(page: &PageIn) -> std::collections::HashMap<u32, u32> 
 }
 
 /// The ids of the runs of `page` that are code no reader of tables or pairs reads (see
-/// [`layoutregions::segment::mono::code_text_of`]), by the page's one judgement of its face
+/// [`layoutregions::segment::mono::code_text`]), by the page's one judgement of its face
 /// ([`PageIn::face`]). `grids` are the frames of the page's grids of drawn lines.
 pub(super) fn code_text(
     page: &PageIn,
     grids: &[layoutregions::Bounds],
 ) -> std::collections::HashSet<u32> {
-    layoutregions::segment::mono::code_text_of(page.face.as_ref(), &page.texts, grids)
+    layoutregions::segment::mono::code_text(judged_face(page), &page.texts, grids)
         .iter()
         .enumerate()
         .filter(|(_, c)| **c)
@@ -292,4 +292,17 @@ pub(super) fn grid_frames(drawn: &Drawn<'_>) -> Vec<layoutregions::Bounds> {
         .filter_map(|group| layoutregions::segment::drawn::grid_frame(g, group))
         .map(|(b, _, _)| b)
         .collect()
+}
+
+/// The page's one judgement of its face ([`PageIn::face`]), which the reader always gives (see
+/// `judge_face`).
+fn judged_face(page: &PageIn) -> Option<&layoutregions::segment::mono::PageFace> {
+    match &page.face {
+        layoutregions::FaceIn::Judged(face) => Some(face),
+        layoutregions::FaceIn::NoFace => None,
+        layoutregions::FaceIn::Unjudged => {
+            debug_assert!(false, "the reader judges the face of every page it reads");
+            None
+        }
+    }
 }

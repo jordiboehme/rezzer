@@ -796,7 +796,7 @@ pub struct PageView<'a> {
     /// The preformatted candidate of each segment, worked out once.
     preformatted: Vec<OnceCell<Option<Typed>>>,
     /// The preformatted block of each run of the page (see
-    /// [`crate::segment::mono::block_of_face`]), worked out once from the page's one
+    /// [`crate::segment::mono::block_of_runs`]), worked out once from the page's one
     /// judgement of its face ([`crate::segment::Segments::face`]).
     block_of: OnceCell<Vec<u32>>,
     /// The lines of the page that segments read as pairs without the support of the page
@@ -1209,16 +1209,16 @@ impl<'a> PageView<'a> {
     }
 
     /// The preformatted block of each run of the page, by its id (see
-    /// [`crate::segment::mono::block_of_face`]), by the face the segmentation judged once.
+    /// [`crate::segment::mono::block_of_runs`]), by the face the segmentation judged once.
     pub(crate) fn block_of(&self) -> &[u32] {
         self.block_of.get_or_init(|| {
             crate::work::add(self.page.texts.len() as u64);
-            crate::segment::mono::block_of_face(self.segs.face.as_ref(), self.page.texts.len())
+            crate::segment::mono::block_of_runs(self.segs.face.as_ref(), self.page.texts.len())
         })
     }
 
     /// For each run of the page, by its id, whether it is code no pair or table rule reads
-    /// (see [`crate::segment::mono::code_text_of`]), by the face the segmentation judged
+    /// (see [`crate::segment::mono::code_text`]), by the face the segmentation judged
     /// once, with the frames of the grid segments of the
     /// view's tree as the page's grids.
     pub(crate) fn code_text(&self) -> &[bool] {
@@ -1231,7 +1231,7 @@ impl<'a> PageView<'a> {
                 .filter(|s| matches!(s.source, crate::segment::Source::Grid { .. }))
                 .map(|s| s.bounds)
                 .collect();
-            crate::segment::mono::code_text_of(self.segs.face.as_ref(), &self.page.texts, &grids)
+            crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &grids)
         })
     }
 

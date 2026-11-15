@@ -36,7 +36,7 @@
 //!     pictures: Vec::new(),
 //!     codes: Vec::new(),
 //!     given: Vec::new(),
-//!     face: None,
+//!     face: FaceIn::Unjudged,
 //! };
 //! let mut arb = InOrder::new(&page, &Limits::default());
 //! let c = Candidate {
@@ -69,7 +69,8 @@ mod work;
 pub use arbitrate::{Decision, Finder, InOrder, Margins, Offer, arbitrate, find_in_order};
 pub use canon::RunOrder;
 pub use input::{
-    BoxIn, CodeIn, FontKind, GapIn, GivenRegion, PageIn, PictureIn, PrimId, RuleIn, Shift, TextRun,
+    BoxIn, CodeIn, FaceIn, FontKind, GapIn, GivenRegion, PageIn, PictureIn, PrimId, RuleIn, Shift,
+    TextRun,
 };
 pub use limits::Limits;
 #[doc(hidden)]

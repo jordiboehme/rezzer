@@ -249,7 +249,7 @@ pub struct DrawnStructure {
 ///     pictures: Vec::new(),
 ///     codes: Vec::new(),
 ///     given: Vec::new(),
-///     face: None,
+///     face: crate::FaceIn::Unjudged,
 /// };
 /// let found = drawn(&page, &|_: Bounds| true);
 /// assert_eq!(found.boxes.len(), 1);
@@ -811,7 +811,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
-            face: None,
+            face: crate::FaceIn::Unjudged,
         }
     }
 

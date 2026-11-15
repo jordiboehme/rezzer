@@ -2455,7 +2455,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
-                face: None,
+                face: crate::FaceIn::Unjudged,
             };
             let facts = FileFacts::default();
             let index = FileIndex::new(&facts);
@@ -2505,7 +2505,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
-            face: None,
+            face: crate::FaceIn::Unjudged,
         };
         let mut segs = segment_page(&page, &Limits::default(), &|| false);
         crate::typers::say_unparted(&mut segs, false);
@@ -2570,7 +2570,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
-            face: None,
+            face: crate::FaceIn::Unjudged,
         };
         let facts = FileFacts::default();
         let index = FileIndex::new(&facts);
@@ -2621,7 +2621,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
-                face: None,
+                face: crate::FaceIn::Unjudged,
             };
             let facts = FileFacts::default();
             let index = FileIndex::new(&facts);

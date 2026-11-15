@@ -39,6 +39,8 @@ fn pages_of(shape: &axes::Shape) -> (Vec<layoutregions::PageIn>, bool) {
         .map(|p| {
             let mut input = p.input;
             input.given.clear();
+            // The face names the reader's runs; a change of the runs is judged anew.
+            input.face = layoutregions::FaceIn::Unjudged;
             input
         })
         .collect();
@@ -249,6 +251,8 @@ fn trace_change() {
             .map(|p| {
                 let mut input = p.input;
                 input.given.clear();
+                // The face names the reader's runs; a change of the runs is judged anew.
+                input.face = layoutregions::FaceIn::Unjudged;
                 input
             })
             .collect();

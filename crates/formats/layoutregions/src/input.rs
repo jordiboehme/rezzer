@@ -18,12 +18,22 @@ pub struct PageIn {
     pub pictures: Vec<PictureIn>,
     pub codes: Vec<CodeIn>,
     pub given: Vec<GivenRegion>,
-    /// How the page uses its monospaced face, judged once by the host (see
-    /// [`crate::segment::mono::page_face`]) on these runs, its ids the ids of `texts`. Every
-    /// part of the engine reads this one judgement. `None` on a page without a run in the
-    /// face, or where the host leaves the judgement to the engine: then the segmentation
-    /// judges it once (see [`crate::segment::mono::judged`]).
-    pub face: Option<crate::segment::mono::PageFace>,
+    /// How the page uses its monospaced face, as the host hands it over (see [`FaceIn`]).
+    pub face: FaceIn,
+}
+
+/// How the page uses its monospaced face (see [`crate::segment::mono::page_face`]), judged
+/// once: every part of the engine reads that one judgement, and none judges again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum FaceIn {
+    /// The host has not judged the page: the segmentation judges it once, on the runs in the
+    /// order of their places (see [`crate::segment::mono::judged`]).
+    #[default]
+    Unjudged,
+    /// The host judged the page: it has no run in the face.
+    NoFace,
+    /// The host judged the page once: its ids are the ids of [`PageIn::texts`].
+    Judged(crate::segment::mono::PageFace),
 }
 
 /// One run of text.

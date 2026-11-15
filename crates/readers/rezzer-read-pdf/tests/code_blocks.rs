@@ -1974,11 +1974,11 @@ pub fn code_beside_grid_page() -> Vec<u8> {
     two_pages(&[c])
 }
 
-/// Three pages, each with running text, a listing and a line with a code span.
-fn three_code_pages() -> Vec<u8> {
+/// `n` pages, each with running text, a listing and a line with a code span.
+fn code_pages(n: usize) -> Vec<u8> {
     let step = ADVANCE * CODE;
     let mut contents = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..n {
         let mut c = String::new();
         let mut y = 760.0;
         for line in RUNNING {
@@ -2019,16 +2019,25 @@ fn three_code_pages() -> Vec<u8> {
 #[test]
 fn the_page_face_is_judged_once_per_page() {
     use rezzer_read_pdf::layoutregions::segment::mono::page_face_calls;
-    let bytes = three_code_pages();
-    let before = page_face_calls().expect("a debug build counts");
-    let md = markdown(&read(&bytes));
-    let calls = page_face_calls().expect("a debug build counts") - before;
+    let calls = |bytes: &[u8]| {
+        let before = page_face_calls().expect("a debug build counts");
+        let md = markdown(&read(bytes));
+        (
+            page_face_calls().expect("a debug build counts") - before,
+            md,
+        )
+    };
+    // One page alone is judged once, so three pages judged three times are judged once each.
+    let (one, md) = calls(&code_pages(1));
+    assert!(md.contains("```\npipe:\n  name: load_events"), "{md}");
+    assert_eq!(one, 1, "judgements of the face of one page");
+    let (three, md) = calls(&code_pages(3));
     assert_eq!(
         md.matches("```\npipe:\n  name: load_events").count(),
         3,
         "a listing on each page:\n{md}"
     );
-    assert_eq!(calls, 3, "judgements of the face for three pages");
+    assert_eq!(three, 3, "judgements of the face for three pages");
 }
 
 /// Every run of a page with monospaced text is in exactly one region: pages of a listing over
@@ -2067,16 +2076,190 @@ fn every_run_is_in_one_region_on_every_code_page() {
         .filter(|p| p.extension().is_some_and(|x| x == "pdf"))
         .collect();
     files.sort();
-    let mut seen = 0;
+    let mut seen = Vec::new();
     for path in files {
         let bytes = std::fs::read(&path).expect("a corpus file");
         let (_, pages) = read_engine_pages(&bytes);
-        // A page with a run in the face, its running header and footer aside, is judged.
-        if pages.iter().any(|p| p.input.face.is_some()) {
-            eprintln!("{}", path.display());
+        // A page with a run in the face, its running header and footer aside, has a face.
+        if pages.iter().any(|p| {
+            matches!(
+                p.input.face,
+                rezzer_read_pdf::layoutregions::FaceIn::Judged(_)
+            )
+        }) {
             common::assert_every_run_in_one_region(&bytes);
-            seen += 1;
+            seen.push(path.file_name().map(|n| n.to_string_lossy().to_string()));
         }
     }
-    assert!(seen > 0, "no corpus file with a monospaced run");
+    // The one file of the corpus with a monospaced face: a corpus change that drops it is
+    // seen here.
+    assert!(
+        seen.contains(&Some("mustang-gnuaccounting-invoice-508.pdf".to_string())),
+        "{seen:?}"
+    );
+}
+
+/// A piece of a tagged element: its font, size, place and text.
+type TaggedPiece = (&'static str, f32, f32, f32, String);
+
+/// A tagged page of running text with a line that holds a code span, and an element with
+/// ActualText over a word in Helvetica and two lines in the monospaced face under it: the
+/// ActualText stands for all three, so the flow keeps the word with the ActualText as its text
+/// and drops the two lines. `actual` says whether the element has the ActualText; without it
+/// the two lines are flat lines in the face that leave the page's use of the face unsure.
+pub fn tagged_actual_text_page(actual: bool) -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    // Each element: whether it has the ActualText, and its pieces.
+    let mut elems: Vec<(bool, Vec<TaggedPiece>)> = Vec::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        elems.push((false, vec![("F1", BODY, LEFT, y, line.to_string())]));
+        y -= 14.0;
+    }
+    y -= 8.0;
+    elems.push((
+        actual,
+        vec![
+            ("F1", BODY, LEFT, y, "Sample".to_string()),
+            ("F3", CODE, LEFT, y - 14.0, "run --quiet".to_string()),
+            ("F3", CODE, LEFT, y - 36.0, "run --loud".to_string()),
+        ],
+    ));
+    y -= 58.0;
+    let before = "To stop the pipe for a while, set ";
+    let x = LEFT + helvetica_width(before, BODY);
+    elems.push((
+        false,
+        vec![
+            ("F1", BODY, LEFT, y, before.to_string()),
+            ("F3", CODE, x, y, "paused".to_string()),
+            (
+                "F1",
+                BODY,
+                x + 6.0 * step,
+                y,
+                " to true and keep the rest of the file.".to_string(),
+            ),
+        ],
+    ));
+    y -= 22.0;
+    for line in RUNNING {
+        elems.push((false, vec![("F1", BODY, LEFT, y, line.to_string())]));
+        y -= 14.0;
+    }
+
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let (flags, widths) = Mono::Flag.font();
+    let desc = b.add(format!(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags {flags} \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>"
+    ));
+    let widths: Vec<String> = widths.iter().map(u32::to_string).collect();
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
+        widths.join(" ")
+    ));
+    let root = b.reserve();
+    let doc = b.reserve();
+    let kid = b.reserve();
+    let mut c = String::new();
+    let mut own = Vec::new();
+    let mut mcid = 0;
+    for (actual, pieces) in &elems {
+        let mut ids = Vec::new();
+        for (f, size, x, y, text) in pieces {
+            c += &format!(
+                "/P <</MCID {mcid}>> BDC BT /{f} {size} Tf {x} {y} Td ({}) Tj ET EMC\n",
+                lit(text)
+            );
+            ids.push(mcid.to_string());
+            mcid += 1;
+        }
+        let alt = if *actual {
+            " /ActualText (Sample command)"
+        } else {
+            ""
+        };
+        own.push(b.add(format!(
+            "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {kid} 0 R /K [{}]{alt} >>",
+            ids.join(" ")
+        )));
+    }
+    let cs = b.stream("", c.as_bytes());
+    b.set(
+        kid,
+        format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] /StructParents 0 \
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
+        ),
+    );
+    let refs: String = own.iter().map(|r| format!("{r} 0 R ")).collect();
+    b.set(
+        doc,
+        format!("<< /Type /StructElem /S /Document /P {root} 0 R /K [{refs}] >>"),
+    );
+    // The parent tree names the element of each marked content by its MCID.
+    let mut parents = String::new();
+    for ((_, pieces), r) in elems.iter().zip(&own) {
+        for _ in pieces {
+            parents += &format!("{r} 0 R ");
+        }
+    }
+    b.set(
+        root,
+        format!("<< /Type /StructTreeRoot /K {doc} 0 R /ParentTree << /Nums [0 [{parents}]] >> >>"),
+    );
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(
+        catalog,
+        format!(
+            "<< /Type /Catalog /Pages {tree} 0 R /MarkInfo << /Marked true >> \
+             /StructTreeRoot {root} 0 R >>"
+        ),
+    );
+    b.finish(catalog)
+}
+
+/// The use of the face is judged on the runs the read keeps. On a tagged page whose ActualText
+/// stands for two flat lines in the face, those lines are not in the flow: the page's code is
+/// the span in its text, so the span is code, as on the page without those lines. Before, the
+/// reader judged the lines it then dropped (unsure, no spans) while the engine judged the flow
+/// (code), and the two disagreed on the span. Without the ActualText the lines stay, the use
+/// is unsure and the span is plain text.
+#[test]
+fn the_face_is_judged_on_the_runs_the_read_keeps() {
+    let md = markdown(&read(&tagged_actual_text_page(true)));
+    assert!(md.contains("Sample command"), "the ActualText:\n{md}");
+    assert!(
+        !md.contains("run --quiet"),
+        "a line the ActualText stands for:\n{md}"
+    );
+    assert!(md.contains("set `paused` to true"), "no code span:\n{md}");
+    let (_, pages) = read_engine_pages(&tagged_actual_text_page(true));
+    let face = pages[0].input.face.clone();
+    assert!(
+        matches!(
+            &face,
+            rezzer_read_pdf::layoutregions::FaceIn::Judged(f)
+                if f.face == rezzer_read_pdf::layoutregions::segment::mono::Face::Code
+        ),
+        "{face:?}"
+    );
+    let md = markdown(&read(&tagged_actual_text_page(false)));
+    assert!(
+        md.contains("run --quiet"),
+        "the lines without ActualText:\n{md}"
+    );
+    assert!(
+        !md.contains("`paused`"),
+        "a code span on an unsure page:\n{md}"
+    );
 }

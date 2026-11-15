@@ -73,7 +73,8 @@ pub(crate) fn page_in(
         pictures,
         codes,
         given: Vec::new(),
-        face: None,
+        // The layout judges the face once on this page (`judge_face`).
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -447,7 +448,7 @@ mod given_tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
-            face: None,
+            face: layoutregions::FaceIn::Unjudged,
         };
         // A field box over the footnote's run (a tag holds it) and a free run.
         page.boxes.push(box_in(&[45.0, 575.0, 200.0, 612.0], true));
