@@ -1841,3 +1841,75 @@ fn a_far_indent_is_written_as_at_most_max_pad_blanks() {
         bytes.len()
     );
 }
+
+/// A listing on a drawn background with a bar over it (`gutter` false: a file name in the bar)
+/// or a gutter of line numbers beside it (`gutter` true): two drawn boxes that touch, a grid of
+/// two cells.
+fn boxed_listing(gutter: bool) -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let lines: [(usize, &str); 6] = [
+        (0, "pipe:"),
+        (2, "name: load_events"),
+        (2, "source:"),
+        (4, "stage: gamma_stage"),
+        (4, "format: plain"),
+        (2, "mode: append"),
+    ];
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 20.0;
+    let top = y + 12.0;
+    let bottom = top - 12.0 * lines.len() as f32 - 4.0;
+    let code_x = if gutter { LEFT + 30.0 } else { LEFT + 6.0 };
+    if gutter {
+        c += &format!("0.9 g {LEFT} {bottom} 24 {} re f 0 g\n", top - bottom);
+        c += &format!(
+            "0.95 g {} {bottom} 300 {} re f 0 g\n",
+            LEFT + 24.0,
+            top - bottom
+        );
+    } else {
+        c += &format!("0.9 g {LEFT} {top} 324 16 re f 0 g\n");
+        c += &show("F1", BODY, LEFT + 6.0, top + 4.0, "pipe.yaml");
+        c += &format!("0.95 g {LEFT} {bottom} 324 {} re f 0 g\n", top - bottom);
+    }
+    for (k, (indent, line)) in lines.iter().enumerate() {
+        if gutter {
+            c += &show("F3", CODE, LEFT + 6.0, y, &format!("{}", k + 1));
+        }
+        c += &show("F3", CODE, code_x + *indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    y -= 20.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    two_pages(&[c])
+}
+
+/// A listing under a bar with its file name, or beside a gutter of line numbers, is still code
+/// and no table: the two drawn boxes make a grid of two cells, and the listing fills one.
+#[test]
+fn a_listing_in_a_box_with_a_bar_or_a_gutter_is_code() {
+    for gutter in [false, true] {
+        let md = markdown(&read(&boxed_listing(gutter)));
+        if std::env::var_os("SHOW_MD").is_some() {
+            println!("{md}");
+        }
+        assert!(
+            md.contains("  name: load_events\n  source:\n    stage: gamma_stage\n    format: plain\n  mode: append\n```"),
+            "{gutter}: the listing is no code:\n{md}"
+        );
+        for line in md.lines().filter(|l| l.starts_with('|')) {
+            assert!(
+                !line.contains("load_events"),
+                "{gutter}: a table of the code: {line}\n{md}"
+            );
+        }
+    }
+}

@@ -4861,6 +4861,31 @@ mod tests {
     }
 
     #[test]
+    fn the_look_for_backgrounds_stops_past_background_work_steps() {
+        // `n` glyphs of the face, each on a baseline of its own within a tenth of a point, under
+        // `n` boxes over all of them: each box walks every baseline in its three looks (in it,
+        // beside it, before it), about 3 n * n steps against a bound of BACKGROUND_WORK * 2n, so
+        // the look stops short from about n = 2 * BACKGROUND_WORK / 3 on.
+        let short = |n: usize| {
+            let word = "k".repeat(n);
+            let (mut glyphs, text) = line_glyphs(&[(word.as_str(), 100.0, true)]);
+            for (k, g) in glyphs.iter_mut().enumerate() {
+                g.x = 100.0;
+                g.y = 700.0 + 0.1 * k as f32 / n as f32;
+            }
+            let texts = Texts {
+                text: &text,
+                actuals: &[],
+            };
+            let boxes = vec![rect(98.0, 699.0, 108.0, 711.0); n];
+            code_backgrounds(&glyphs, &texts, &boxes, &|| false).1
+        };
+        let even = 2 * BACKGROUND_WORK as usize / 3;
+        assert!(!short(even / 3));
+        assert!(short(even * 3));
+    }
+
+    #[test]
     fn the_look_for_backgrounds_stops_at_its_bound_and_says_so() {
         let (glyphs, text) = line_glyphs(&[("see", 76.0, false), ("key_name", 100.0, true)]);
         let texts = Texts {
