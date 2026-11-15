@@ -794,17 +794,23 @@ pub fn section_pages() -> Vec<u8> {
 /// A file of pages with the contents `contents`, with Helvetica as `/F1` and the monospaced
 /// face with its flag as `/F3`.
 fn two_pages(contents: &[String]) -> Vec<u8> {
+    pages_of(contents, 600, "0 0 595 842")
+}
+
+/// [`two_pages`] with each glyph of the monospaced face `width` thousandths of its size wide,
+/// on pages of the media box `media`.
+fn pages_of(contents: &[String], width: u32, media: &str) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
     let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-    let (flags, widths) = Mono::Flag.font();
+    let flags = Mono::Flag.font().0;
     let desc = b.add(format!(
         "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags {flags} \
          /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
          /CapHeight 700 /StemV 80 >>"
     ));
-    let widths: Vec<String> = widths.iter().map(u32::to_string).collect();
+    let widths: Vec<String> = (0..95).map(|_| width.to_string()).collect();
     let mono_font = b.add(format!(
         "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
          /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
@@ -814,7 +820,7 @@ fn two_pages(contents: &[String]) -> Vec<u8> {
     for c in contents {
         let content = b.stream("", c.as_bytes());
         let kid = b.add(format!(
-            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [{media}] \
              /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> \
              /Contents {content} 0 R >>"
         ));
@@ -1799,4 +1805,39 @@ fn two_columns_with_code_read_the_code_once() {
     );
     assert!(md.contains("set `paused` to true."), "no code span:\n{md}");
     common::assert_every_run_in_one_region(&bytes);
+}
+
+/// A listing in a face of a narrow advance whose lines stand far to the right of each other: a
+/// line keeps at most `MAX_PAD` blanks before a piece, so the block grows with its text, not
+/// with the width the page draws it over.
+#[test]
+fn a_far_indent_is_written_as_at_most_max_pad_blanks() {
+    const MAX_PAD: usize = 256;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 8.0;
+    for k in 0..12 {
+        c += &show(
+            "F3",
+            CODE,
+            LEFT + 900.0 * k as f32,
+            y,
+            &format!("name{k}: x"),
+        );
+        y -= 12.0;
+    }
+    let bytes = pages_of(&[c], 100, "0 0 14000 842");
+    let md = markdown(&read(&bytes));
+    assert!(md.contains("```\nname0: x\n"), "no block:\n{md}");
+    let longest = md.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    assert!(
+        longest <= MAX_PAD + "name11: x".len(),
+        "a line of {longest} characters, {} bytes from a file of {}",
+        md.len(),
+        bytes.len()
+    );
 }
