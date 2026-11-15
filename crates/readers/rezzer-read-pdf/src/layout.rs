@@ -4863,6 +4863,7 @@ impl Built {
         self.push(
             Block::List {
                 ordered,
+                start: None,
                 items: vec![vec![para]],
                 anchor: None,
             },

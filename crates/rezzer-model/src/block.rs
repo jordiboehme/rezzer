@@ -148,6 +148,11 @@ pub enum Block {
     List {
         #[serde(default)]
         ordered: bool,
+        /// The number of the first item of an ordered list when it is not 1: `None` for 1 and
+        /// for a bullet list. Left out of the JSON when `None`, so a list without it is written
+        /// as before and an older consumer reads past it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
         /// One entry per list item, each a sequence of blocks.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         items: Vec<Vec<Block>>,

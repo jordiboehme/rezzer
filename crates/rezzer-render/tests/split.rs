@@ -733,6 +733,7 @@ fn trailing_sections_are_units() {
         anchor: None,
         blocks: vec![Block::List {
             ordered: false,
+            start: None,
             items: vec![vec![para("Intro, page 1")], vec![para("End, page 2")]],
             anchor: None,
         }],
@@ -2609,6 +2610,7 @@ fn list_items_doc() -> Document {
         2,
         Block::List {
             ordered: false,
+            start: None,
             items: vec![
                 item(vec![Inline::plain("See "), link("Three", "#chapter-3")]),
                 item(vec![
@@ -2633,6 +2635,7 @@ fn list_items_crystalline_would_read_get_a_star_in_one_file_too() {
     let mut d = doc(FormatId::Markdown);
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             vec![Block::Paragraph {
                 inlines: vec![
@@ -2969,6 +2972,7 @@ fn a_list_with_one_item_crystalline_would_read_stays_one_list() {
     };
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             item(vec![Inline::plain("first item")]),
             item(vec![

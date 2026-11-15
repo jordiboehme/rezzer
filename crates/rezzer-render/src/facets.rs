@@ -289,6 +289,7 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
         } else {
             item.push(Block::List {
                 ordered: false,
+                start: None,
                 items: a
                     .replies
                     .iter()
@@ -341,6 +342,7 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
     if !a.replies.is_empty() {
         item.push(Block::List {
             ordered: false,
+            start: None,
             items: a.replies.iter().map(|r| annotation_item(r, 1)).collect(),
             anchor: None,
         });
@@ -379,6 +381,7 @@ pub(crate) fn annotations(
     }
     let list = Block::List {
         ordered: false,
+        start: None,
         items,
         anchor: None,
     };

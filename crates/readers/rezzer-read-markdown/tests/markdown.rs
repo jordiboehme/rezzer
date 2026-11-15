@@ -1298,3 +1298,29 @@ fn flow_mapping_in_a_pair_keeps_its_keys() {
     );
     assert_eq!(out.completeness, Completeness::Complete);
 }
+
+#[test]
+fn an_ordered_list_keeps_its_start() {
+    let start_of = |text: &str| {
+        let out = read(text);
+        let Block::List { ordered, start, .. } = &out.document.body[0] else {
+            panic!("{:?}", out.document.body);
+        };
+        assert!(*ordered);
+        *start
+    };
+    assert_eq!(start_of("16. Alpha\n17. Beta\n"), Some(16));
+    assert_eq!(start_of("1. Alpha\n"), None);
+    assert_eq!(start_of("0. Alpha\n"), Some(0));
+    assert_eq!(start_of("999999999) Alpha\n"), Some(999_999_999));
+    // A bullet list has no start.
+    let out = read("- Alpha\n");
+    assert!(matches!(
+        &out.document.body[0],
+        Block::List {
+            ordered: false,
+            start: None,
+            ..
+        }
+    ));
+}

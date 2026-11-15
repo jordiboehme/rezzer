@@ -300,6 +300,7 @@ impl Nest {
         if let Some(last) = outer.1.last_mut() {
             last.push(Block::List {
                 ordered: false,
+                start: None,
                 items,
                 anchor: None,
             });
@@ -390,6 +391,7 @@ fn outline(pdf: &Pdf, pages: &[PageInfo], kept: &Kept<'_>, out: &mut Out) {
     } else {
         vec![Block::List {
             ordered: false,
+            start: None,
             items: list,
             anchor: None,
         }]
