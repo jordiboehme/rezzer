@@ -179,7 +179,7 @@ fn blank_space_between_lines_parts_no_listing_and_stands_as_a_blank_line() {
 }
 
 #[test]
-fn a_line_with_another_face_in_it_is_a_line_of_the_block_up_to_a_share() {
+fn a_line_with_any_other_face_in_it_is_a_line_of_text() {
     // A line of 20 ink characters with `k` of them in another face.
     let with_other = |k: usize| {
         let mut texts = lines_at(&CODE, 1.2);
@@ -198,10 +198,12 @@ fn a_line_with_another_face_in_it_is_a_line_of_the_block_up_to_a_share() {
         texts.insert(2, other);
         texts
     };
-    let few = ((1.0 - MONO_LINE_SHARE) * 20.0).floor() as usize;
-    assert!(one_block(&with_other(few)));
-    // More than the share: the line is a line of text, and the block stops over it.
-    let b = blocks(&with_other(few + 2));
+    // MONO_LINE_SHARE is all of a line's ink: with none in another face the line is a line of
+    // the block; with one character in another face it is a line of text, and the block stops
+    // over it.
+    assert_eq!(MONO_LINE_SHARE, 1.0);
+    assert!(one_block(&lines_at(&CODE, 1.2)));
+    let b = blocks(&with_other(1));
     assert!(b.iter().all(|b| !b.contains(&1)), "{b:?}");
 }
 
