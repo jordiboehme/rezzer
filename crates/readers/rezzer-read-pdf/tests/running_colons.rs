@@ -316,3 +316,82 @@ fn the_lines_read_the_same_however_the_page_is_drawn() {
         }
     }
 }
+
+/// A page of lines: each its face (`F1` Helvetica, `F2` Helvetica Bold), its place and its
+/// text.
+fn lines_page(lines: &[(&str, f32, f32, &str)]) -> Vec<u8> {
+    let mut c = String::new();
+    for &(font, x, y, text) in lines {
+        c += &show(font, BODY, x, y, text);
+    }
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let bold = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
+    let content = b.stream("", c.as_bytes());
+    let kid = b.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 {font} 0 R /F2 {bold} 0 R >> >> \
+         /Contents {content} 0 R >>"
+    ));
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+/// The head of a delivery note: a block of labels with numbers and dates, the address of
+/// the receiver, and far under them one line of a label and a short value of words. The
+/// page reads as a form by its other pairs, so that line is a pair too.
+fn form_page() -> Vec<u8> {
+    lines_page(&[
+        ("F2", LEFT, 780.0, "Delivery Note"),
+        ("F1", LEFT, 740.0, "Note no: 20481"),
+        ("F1", LEFT, 726.0, "Issued on: 03.04.2026"),
+        ("F1", LEFT, 712.0, "Parcels: 3"),
+        ("F1", LEFT, 650.0, "Lorem Ipsum Trading"),
+        ("F1", LEFT, 636.0, "Dolor Street 12"),
+        ("F1", LEFT, 622.0, "Amet City"),
+        ("F1", LEFT, 560.0, "Carrier: Northwind Freight"),
+        ("F1", LEFT, 420.0, "Thank you for your order."),
+    ])
+}
+
+#[test]
+fn a_lone_colon_line_on_a_page_of_pairs_is_a_pair() {
+    let found = regions_of(&form_page(), &["Carrier:"]);
+    assert!(
+        found.iter().any(|(kind, _)| *kind == "label_value"),
+        "the line is no pair: {found:?}"
+    );
+}
+
+/// A line of a label and a value of words a little under and left of the bold name of a
+/// bank (the name stands in a column of its own to the right), on a page of running text:
+/// it stays text, and it stays a line of its own, never joined to the name over it.
+#[test]
+fn a_colon_line_that_stays_text_does_not_join_the_line_over_it() {
+    let mut lines: Vec<(&str, f32, f32, &str)> = OVER
+        .iter()
+        .enumerate()
+        .map(|(k, t)| ("F1", LEFT, 780.0 - PITCH * k as f32, *t))
+        .collect();
+    lines.push(("F2", 430.0, 700.0, "Lorem Bank"));
+    lines.push(("F1", 286.0, 688.4, "Account: Dolor Ipsum"));
+    for (k, t) in UNDER.iter().enumerate() {
+        lines.push(("F1", LEFT, 620.0 - PITCH * k as f32, t));
+    }
+    let md = markdown(&read(&lines_page(&lines)));
+    assert!(
+        !md.contains("Lorem Bank** Account") && !md.contains("Lorem Bank Account"),
+        "the line joins the line over it:\n{md}"
+    );
+    assert!(
+        md.lines()
+            .any(|l| l.trim_end_matches('\\') == "Account: Dolor Ipsum"),
+        "the line is no line of its own:\n{md}"
+    );
+}
