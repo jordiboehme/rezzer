@@ -628,3 +628,49 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
         vec![true, true, false, false]
     );
 }
+
+/// A page of running text with one line of `n` pairs of a word and a key in the face a word
+/// space after it, and one flat line all in the face: the page is judged with work that grows
+/// as its runs do, not with their square.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn a_line_of_many_runs_is_judged_in_work_about_its_runs() {
+    use layoutregions::segment::mono::page_face;
+    use layoutregions::work_steps;
+    let page = |n: usize| {
+        let text = ["word"; 8].join(" ");
+        let mut texts: Vec<TextRun> = (0..2)
+            .map(|k| run(&text, 50.0, 750.0 - k as f32 * 14.0, k, FontKind::Unknown))
+            .collect();
+        let mut x = 50.0;
+        for _ in 0..n {
+            let word = run("see", x, 600.0, 2, FontKind::Unknown);
+            x += word.w + 0.3 * SIZE;
+            let key = run("key", x, 600.0, 2, FontKind::Monospace);
+            x += key.w + 0.3 * SIZE;
+            texts.push(word);
+            texts.push(key);
+        }
+        texts.push(run("id: 1", 50.0, 500.0, 3, FontKind::Monospace));
+        texts
+    };
+    let steps = |n: usize| {
+        let texts = page(n);
+        let per_line = texted_per_line(&texts);
+        let before = work_steps();
+        let face = page_face(&texts, &per_line, Default::default());
+        assert!(face.is_some());
+        before.zip(work_steps()).map(|(b, a)| a - b)
+    };
+    if let (Some(half), Some(full)) = (steps(2_000), steps(4_000)) {
+        // A linear judgement doubles the steps; a walk of the line for each run of it makes
+        // them four times as many. Three is between, with room for the sorts.
+        assert!(
+            full <= 3 * half,
+            "{full} steps against {half} for half the runs"
+        );
+    }
+}
