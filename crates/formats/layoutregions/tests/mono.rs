@@ -298,7 +298,6 @@ fn rows_of_columns_are_no_block() {
     use layoutregions::segment::mono::{COLUMNED_SHARE, WIDE_GAP};
     let cell = " ".repeat(WIDE_GAP.ceil() as usize);
     let row = format!("a{cell}1,00{cell}10 %");
-    let two = format!("a{cell}1,00");
     let mut lines: Vec<(f32, &str)> = vec![
         (0.0, "x:"),
         (2.0, "y"),
@@ -318,7 +317,52 @@ fn rows_of_columns_are_no_block() {
     lines[5] = (2.0, row.as_str());
     const { assert!(3.0 > COLUMNED_SHARE * 8.0) };
     assert!(blocks(&lines_at(&lines, 1.2)).is_empty());
-    // One gap a line (an aligned comment) on every line is no row of columns.
-    let aligned: Vec<(f32, &str)> = lines.iter().map(|(i, _)| (*i, two.as_str())).collect();
+    // One gap a line on every line, a comment aligned in one column after its value, is no
+    // row of columns, also where two comments end in one column.
+    let comments: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, (i, _))| {
+            let value = format!("v{}", "x".repeat(k % 3));
+            let pad = 12 - *i as usize - value.len();
+            format!("{value}{} # {}", " ".repeat(pad), "c".repeat(1 + k % 2))
+        })
+        .collect();
+    let aligned: Vec<(f32, &str)> = lines
+        .iter()
+        .zip(&comments)
+        .map(|((i, _), c)| (*i, c.as_str()))
+        .collect();
     assert!(one_block(&lines_at(&aligned, 1.2)));
+}
+
+#[test]
+fn rows_that_end_in_a_column_of_amounts_are_no_block() {
+    // Rows of a list with an amount set flush right after a gap, each over an indented line:
+    // the amounts are a column.
+    let rows = lines_at(
+        &[
+            (0.0, "1  Muster Kasse        324,88"),
+            (3.0, "Beitrag 08"),
+            (0.0, "2  Muster Gilde         69,02"),
+            (3.0, "Umlage 08"),
+            (0.0, "3  Muster Bund       1.737,33"),
+            (3.0, "Beitrag 08"),
+        ],
+        1.2,
+    );
+    assert!(blocks(&rows).is_empty());
+    // Comments after a gap that end where they end: code.
+    let code = lines_at(
+        &[
+            (0.0, "db: alpha        # main"),
+            (2.0, "x: 1"),
+            (0.0, "schema: beta     # where tables live"),
+            (2.0, "y: 2"),
+            (0.0, "stage: gamma     # files"),
+            (2.0, "z: 3"),
+        ],
+        1.2,
+    );
+    assert!(one_block(&code));
 }

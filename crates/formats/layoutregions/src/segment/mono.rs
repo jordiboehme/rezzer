@@ -93,6 +93,9 @@ struct Line {
     mono: bool,
     /// The line is a row of columns: two gaps of [`WIDE_GAP`] or more.
     columned: bool,
+    /// Where the last piece of the line starts, when it stands after a gap of [`WIDE_GAP`] or
+    /// more.
+    tail: Option<f32>,
     inked: bool,
     /// Every run with text of its line on the page is among the runs looked at: the line is
     /// whole, not a column of a wider line.
@@ -223,6 +226,27 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                     .sum();
                 between + inside
             });
+            // The last piece of the line stands after a wide gap: a value at the end of a row.
+            // Where the last piece of the line starts when it stands after a wide gap: a value
+            // at the end of a row, or a comment after its value.
+            let tail = advance.and_then(|each| {
+                let blanks = " ".repeat(WIDE_GAP.ceil() as usize);
+                if let Some(w) = spans.windows(2).last()
+                    && w[1].0 - w[0].1 >= WIDE_GAP * each
+                {
+                    return Some(w[1].0);
+                }
+                let (r, span) = runs
+                    .iter()
+                    .zip(runs.iter().map(|r| ink_span(r, advance)))
+                    .rev()
+                    .find(|(r, _)| !r.text.trim().is_empty())?;
+                let text = r.text.trim();
+                let at = text.rfind(blanks.as_str())?;
+                let lead = text[at..].chars().take_while(|c| c.is_whitespace()).count();
+                let before = text[..at].chars().count() + lead;
+                Some(span?.0 + before as f32 * each)
+            });
             let size = runs.iter().map(|r| r.size).fold(0.0, f32::max);
             let texted = runs.iter().filter(|r| !r.text.trim().is_empty()).count();
             let whole = match (per_line, runs.first()) {
@@ -237,6 +261,7 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                 end: spans.iter().map(|s| s.1).fold(f32::MIN, f32::max),
                 advance,
                 columned: gaps >= 2,
+                tail,
                 mono: all > 0 && mono as f32 >= MONO_LINE_SHARE * all as f32,
                 inked: all > 0,
                 ids,
@@ -249,8 +274,9 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
 /// [`MIN_BLOCK_LINES`] lines, each whole on its line of the page, every one on the grid of
 /// the face from the block's left edge, at least [`MIN_INDENTED`] of them right of it, at
 /// most [`FLUSH_RIGHT_SHARE`] of them ending in one column from different starts, and at
-/// most [`COLUMNED_SHARE`] of them rows of columns. One wide gap on a line is no evidence
-/// against code: comments aligned after their values are set so.
+/// most [`COLUMNED_SHARE`] of them rows of columns (two wide gaps, or a last piece after a
+/// wide gap that ends in a column with another such line). One wide gap on a line is no
+/// evidence against code: comments aligned after their values are set so.
 fn is_block(block: &[&Line]) -> bool {
     if block.len() < MIN_BLOCK_LINES || block.iter().any(|l| !l.whole) {
         return false;
@@ -287,7 +313,23 @@ fn is_block(block: &[&Line]) -> bool {
         .max()
         .unwrap_or(0);
     let n = block.len() as f32;
-    let columned = block.iter().filter(|l| l.columned).count();
+    // A column set flush right after a gap (amounts at the end of rows): the most lines whose
+    // last piece follows a wide gap and that end in one column while that piece starts in
+    // more than one. Comments aligned after their values start in one column: when two end
+    // in one column too they are as long, and that is no column of amounts.
+    let mut tails: Vec<(i64, i64)> = block
+        .iter()
+        .filter(|l| !l.columned)
+        .filter_map(|l| l.tail.map(|t| (col(l.end), col(t))))
+        .collect();
+    tails.sort_unstable();
+    let right = tails
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|g| g.len() >= 2 && g.iter().any(|e| e.1 != g[0].1))
+        .map(<[(i64, i64)]>::len)
+        .max()
+        .unwrap_or(0);
+    let columned = block.iter().filter(|l| l.columned).count() + right;
     indented >= MIN_INDENTED
         && (flush as f32) <= FLUSH_RIGHT_SHARE * n
         && (columned as f32) <= COLUMNED_SHARE * n
