@@ -99,7 +99,11 @@ pub(crate) fn text_run(r: &Run) -> TextRun {
         h: r.h,
         size: r.size,
         font: r.family,
-        font_kind: FontKind::Unknown,
+        font_kind: if crate::text::is_monospaced(r.family) {
+            FontKind::Monospace
+        } else {
+            FontKind::Unknown
+        },
         bold: r.bold,
         italic: r.italic,
         color: None,

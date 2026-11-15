@@ -16,7 +16,7 @@ use layoutregions::{Bounds, Limits};
 
 use crate::layout::{Gap, Gaps, Run};
 use crate::tables::{Rule, RuleKind};
-use crate::text::{Gl, Link, Texts};
+use crate::text::{Gl, Link, Texts, is_monospaced};
 
 /// A gap wider than this many font sizes between two glyphs of a line separates two words.
 const WORD_GAP: f32 = 0.15;
@@ -96,6 +96,7 @@ fn covered_blanks(glyphs: &[Gl], text: &Texts<'_>, turn: Turn) -> Vec<bool> {
             // part of its own, and the page prints them as one line all the same.
             p.bold == g.bold
                 && p.italic == g.italic
+                && is_monospaced(p.family) == is_monospaced(g.family)
                 && p.link == g.link
                 && (p.size - size).abs() <= 0.05 * p.size.max(size)
                 && (y - py).abs() <= 0.25 * p.size.max(size)
@@ -317,8 +318,10 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
         let size = g.size.max(0.1);
         let adv = g.adv.unwrap_or(size * 0.5);
         if let Some(f) = out.last_mut() {
+            // A monospaced face starts a run of its own: code set in a line of text.
             let same_style = f.bold == g.bold
                 && f.italic == g.italic
+                && is_monospaced(f.family) == is_monospaced(g.family)
                 && f.mcid == g.mcid
                 && f.link == g.link
                 && (f.size - size).abs() <= 0.05 * f.size.max(size);

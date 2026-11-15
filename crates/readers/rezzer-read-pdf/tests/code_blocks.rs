@@ -28,7 +28,10 @@ pub const YAML: [(usize, &str); 18] = [
     (2, "schedule: \"5 MINUTE\""),
     (2, "target:"),
     (4, "table: signups_final"),
-    (4, "append_only: true # Since we only add new event rows (no"),
+    (
+        4,
+        "append_only: true # Since we only add new event rows (no",
+    ),
     (0, "updates)"),
     (2, "columns:"),
     (4, "- name: user_id"),
@@ -40,7 +43,10 @@ pub const YAML: [(usize, &str); 18] = [
     (4, "USING (SELECT user_id, created_at FROM raw_events) AS s"),
     (4, "ON t.user_id = s.user_id"),
     (4, "WHEN NOT MATCHED THEN"),
-    (6, "INSERT (user_id, created_at) VALUES (s.user_id, s.created_at);"),
+    (
+        6,
+        "INSERT (user_id, created_at) VALUES (s.user_id, s.created_at);",
+    ),
 ];
 
 /// The paragraphs over and under the code, in lines.
@@ -63,7 +69,10 @@ const INLINE: [&[(&str, bool)]; 3] = [
         ("append_only", true),
         (" says", false),
     ],
-    &[("that rows are only added, never changed or taken out of the table.", false)],
+    &[(
+        "that rows are only added, never changed or taken out of the table.",
+        false,
+    )],
 ];
 
 /// A literal string of PDF with `(`, `)` and `\` escaped.
@@ -88,6 +97,41 @@ pub enum Mono {
     /// Neither: the widths differ as a proportional face's do. The face is then not known as
     /// monospaced and nothing is code.
     Proportional,
+    /// Widths of one size for the space, the signs and the digits only (no letter), as the
+    /// digits of a proportional face share one width: not known as monospaced.
+    Digits,
+    /// Widths of one size for five letters only: too few glyphs to tell.
+    FewLetters,
+}
+
+impl Mono {
+    /// The FixedPitch flag of the descriptor and the widths of codes 32 to 126.
+    fn font(self) -> (u32, Vec<u32>) {
+        let code = |k: u32| char::from_u32(32 + k).unwrap_or(' ');
+        match self {
+            Mono::Flag => (33, vec![600; 95]),
+            Mono::Widths => (32, vec![600; 95]),
+            Mono::Proportional => (32, (0..95).map(|k| 400 + (k * 37) % 300).collect()),
+            Mono::Digits => (
+                32,
+                (0..95)
+                    .map(|k| if code(k) <= '9' { 600 } else { 0 })
+                    .collect(),
+            ),
+            Mono::FewLetters => (
+                32,
+                (0..95)
+                    .map(|k| {
+                        if ('a'..='e').contains(&code(k)) {
+                            600
+                        } else {
+                            0
+                        }
+                    })
+                    .collect(),
+            ),
+        }
+    }
 }
 
 /// The page: a paragraph, the code block, a paragraph with code in its lines and a last
@@ -139,11 +183,7 @@ pub fn page(mono: Mono, scale: f32, (dx, dy): (f32, f32)) -> Vec<u8> {
     let tree = b.reserve();
     let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     let bold = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
-    let (flags, widths) = match mono {
-        Mono::Flag => (33, vec![600; 95]),
-        Mono::Widths => (32, vec![600; 95]),
-        Mono::Proportional => (32, (0..95).map(|k| 400 + (k * 37) % 300).collect()),
-    };
+    let (flags, widths) = mono.font();
     let desc = b.add(format!(
         "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags {flags} \
          /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
@@ -180,6 +220,33 @@ fn fenced() -> String {
 }
 
 #[test]
+fn the_face_is_monospaced_by_its_flag_or_by_enough_widths_of_letters() {
+    for (mono, want) in [
+        (Mono::Flag, true),
+        (Mono::Widths, true),
+        (Mono::Proportional, false),
+        (Mono::Digits, false),
+        (Mono::FewLetters, false),
+    ] {
+        let (_, pages) = read_engine_pages(&page(mono, 1.0, (0.0, 0.0)));
+        let mono_kind = rezzer_read_pdf::layoutregions::FontKind::Monospace;
+        let texts = &pages[0].input.texts;
+        let code: Vec<_> = texts
+            .iter()
+            .filter(|t| t.text.contains("signups_final"))
+            .collect();
+        if want {
+            assert!(!code.is_empty(), "{mono:?}");
+            assert!(code.iter().all(|t| t.font_kind == mono_kind), "{mono:?}");
+        } else {
+            // A face with widths of a few glyphs only may read in pieces: no run is
+            // monospaced.
+            assert!(texts.iter().all(|t| t.font_kind != mono_kind), "{mono:?}");
+        }
+    }
+}
+
+#[test]
 fn a_block_in_a_monospaced_face_reads_as_code_with_its_indentation() {
     for mono in [Mono::Flag, Mono::Widths] {
         let out = read(&page(mono, 1.0, (0.0, 0.0)));
@@ -189,7 +256,10 @@ fn a_block_in_a_monospaced_face_reads_as_code_with_its_indentation() {
             "{mono:?}: the code block is not one fence with its indentation:\n{md}"
         );
         // No line of the code is a cell of a table or a pair.
-        assert!(!md.contains("| name"), "{mono:?}: a table of the code:\n{md}");
+        assert!(
+            !md.contains("| name"),
+            "{mono:?}: a table of the code:\n{md}"
+        );
     }
 }
 
@@ -229,8 +299,14 @@ fn short_statements_in_a_paragraph_read_as_code_spans() {
 #[test]
 fn a_face_with_widths_of_a_proportional_one_makes_no_code() {
     let md = markdown(&read(&page(Mono::Proportional, 1.0, (0.0, 0.0))));
-    assert!(!md.contains("```"), "a fence without a monospaced face:\n{md}");
-    assert!(!md.contains('`'), "a code span without a monospaced face:\n{md}");
+    assert!(
+        !md.contains("```"),
+        "a fence without a monospaced face:\n{md}"
+    );
+    assert!(
+        !md.contains('`'),
+        "a code span without a monospaced face:\n{md}"
+    );
 }
 
 /// The read of the page with the regions and their texts, for a path trace:

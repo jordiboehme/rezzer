@@ -2077,11 +2077,137 @@ pub(crate) fn family_of(name: &str) -> u32 {
     if base.is_empty() {
         return 0;
     }
-    // FNV-1a: no family hashes to 0.
+    // FNV-1a: no family hashes to 0, and none has the bit of a monospaced face.
     let h = base.bytes().fold(0x811c_9dc5u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    h.max(1)
+    (h & !MONOSPACED).max(1)
+}
+
+/// The bit of a family key that says the face is monospaced (see [`fixed_pitch`]). It is in
+/// the key so that a run keeps it without growing: a run stays 80 bytes. A monospaced face
+/// and a proportional face of one name are two families, as they are two faces.
+pub(crate) const MONOSPACED: u32 = 1 << 31;
+
+/// Whether the family key `family` is that of a monospaced face.
+pub(crate) fn is_monospaced(family: u32) -> bool {
+    family & MONOSPACED != 0
+}
+
+/// The fewest glyphs of one width a simple font's `/Widths` must give, and of them the fewest
+/// letters, for the font to be monospaced by its widths. Most proportional faces set the ten
+/// digits in one width (so tables align), so a subset of digits and a few signs says nothing:
+/// letters must share that width too. Three letters of one width are rare in a proportional
+/// face (`i`, `m` and `o` differ in every one) unless the face is monospaced.
+const SAME_WIDTHS: usize = 8;
+const SAME_LETTERS: usize = 3;
+
+/// The fewest glyphs of one width a CID font's `/W` must give for the font to be monospaced
+/// by its widths. Its glyphs are not known as characters, so a subset of digits and the
+/// signs of numbers (ten digits and at most five signs) must not reach it.
+const SAME_CID_WIDTHS: usize = 16;
+
+/// The most items of a `/W` array, and of a list in it, that are looked at: more than a font
+/// has glyphs.
+const MAX_W_ITEMS: usize = 65_536;
+
+/// An item of a CID font's `/W` array.
+#[derive(Debug, Clone, PartialEq)]
+enum WItem {
+    Number(f32),
+    List(Vec<f32>),
+    Other,
+}
+
+/// Whether the widths of a CID font's `/W` array (`first [w1 w2 ...]` and `first last w`) are
+/// all one width, for at least [`SAME_CID_WIDTHS`] glyphs. An array that is not well formed
+/// gives the widths before the fault.
+fn same_cid_widths(items: &[WItem]) -> bool {
+    let (mut width, mut same) = (None, 0usize);
+    let mut add = |w: f32, n: usize| {
+        if w <= 0.0 || n == 0 {
+            return true;
+        }
+        if width.is_some_and(|v| v != w) {
+            return false;
+        }
+        width = Some(w);
+        same = same.saturating_add(n);
+        true
+    };
+    let mut k = 0;
+    while k < items.len() {
+        match (&items[k], items.get(k + 1), items.get(k + 2)) {
+            (WItem::Number(_), Some(WItem::List(list)), _) => {
+                if !list.iter().all(|w| add(*w, 1)) {
+                    return false;
+                }
+                k += 2;
+            }
+            (WItem::Number(first), Some(WItem::Number(last)), Some(WItem::Number(w))) => {
+                let n = (last - first + 1.0).clamp(0.0, MAX_W_ITEMS as f32) as usize;
+                if !add(*w, n) {
+                    return false;
+                }
+                k += 3;
+            }
+            _ => break,
+        }
+    }
+    same >= SAME_CID_WIDTHS
+}
+
+/// Whether a font is monospaced: the descriptor's FixedPitch flag says so, or every glyph its
+/// widths give has the same width with enough glyphs to tell (see [`SAME_WIDTHS`] and
+/// [`SAME_CID_WIDTHS`]). A font of the standard 14 without widths of its own is Courier by
+/// its widths, which the standard fixes for those 14 faces: it is monospaced when its name is
+/// one of the four Courier faces. The name of any other font says nothing.
+fn fixed_pitch(font: &Dict<'_>, flags: i64, descendant: Option<&Dict<'_>>, name: &str) -> bool {
+    if flags & 1 != 0 {
+        return true;
+    }
+    if let Some(d) = descendant {
+        let items: Vec<WItem> = d
+            .get::<Array<'_>>(b"W")
+            .map(|w| {
+                w.iter::<Object<'_>>()
+                    .take(MAX_W_ITEMS)
+                    .map(|o| match o {
+                        Object::Number(n) => WItem::Number(n.as_f32()),
+                        Object::Array(list) => {
+                            WItem::List(list.iter::<f32>().take(MAX_W_ITEMS).collect())
+                        }
+                        _ => WItem::Other,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return same_cid_widths(&items);
+    }
+    if let Some(w) = font.get::<Array<'_>>(b"Widths") {
+        let first = font.get::<i64>(b"FirstChar").unwrap_or(0);
+        let mut width = None;
+        let (mut same, mut letters) = (0usize, 0usize);
+        for (k, w) in w.iter::<f32>().take(256).enumerate() {
+            if w <= 0.0 {
+                continue;
+            }
+            if width.is_some_and(|v| v != w) {
+                return false;
+            }
+            width = Some(w);
+            same += 1;
+            let code = first + k as i64;
+            if (65..=90).contains(&code) || (97..=122).contains(&code) {
+                letters += 1;
+            }
+        }
+        return same >= SAME_WIDTHS && letters >= SAME_LETTERS;
+    }
+    matches!(
+        name,
+        "courier" | "courier-bold" | "courier-oblique" | "courier-boldoblique"
+    )
 }
 
 /// Whether a font name (in small letters, without a subset prefix) is a bold font of the TeX
@@ -2172,10 +2298,11 @@ fn font_info(font: &Dict<'_>) -> FontInfo {
             _ => None,
         }
     });
+    let mono = fixed_pitch(font, flags, descendant.as_ref(), &name);
     FontInfo {
         bold,
         italic,
-        family: family_of(&name),
+        family: family_of(&name) | if mono { MONOSPACED } else { 0 },
         vertical,
         embedded,
         program: None,
@@ -4347,6 +4474,42 @@ pub(crate) fn ocr_reasons(items: &PageItems, width: f32, height: f32) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cid_font_is_monospaced_by_its_widths_with_enough_glyphs() {
+        use WItem::{List, Number};
+        let n = SAME_CID_WIDTHS as f32;
+        // `first last w` and `first [w ...]` of one width, enough glyphs: monospaced.
+        assert!(same_cid_widths(&[
+            Number(3.0),
+            Number(3.0 + n - 3.0),
+            Number(600.0),
+            Number(40.0),
+            List(vec![600.0, 600.0, 0.0]),
+        ]));
+        // One glyph fewer: a subset of digits and signs may share one width.
+        assert!(!same_cid_widths(&[
+            Number(3.0),
+            Number(3.0 + n - 4.0),
+            Number(600.0),
+            Number(40.0),
+            List(vec![600.0, 600.0]),
+        ]));
+        // One other width among many: proportional.
+        let mut list = vec![600.0; 2 * SAME_CID_WIDTHS];
+        list.push(500.0);
+        assert!(!same_cid_widths(&[Number(1.0), List(list)]));
+        // A fault in the array ends it.
+        assert!(!same_cid_widths(&[Number(1.0), WItem::Other]));
+    }
+
+    #[test]
+    fn the_family_of_a_name_never_has_the_bit_of_a_monospaced_face() {
+        for name in ["helvetica", "courier", "notosans", "x", "zz-top"] {
+            assert!(!is_monospaced(family_of(name)), "{name}");
+            assert_ne!(family_of(name), 0, "{name}");
+        }
+    }
 
     #[test]
     fn a_link_on_glyphs_but_on_no_run_is_named() {
