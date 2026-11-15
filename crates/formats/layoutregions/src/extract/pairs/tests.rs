@@ -1822,6 +1822,25 @@ fn a_unit_power_in_a_label_stays() {
     assert_eq!(texts, ["Rate a/mx 2"]);
 }
 
+/// [`COMPOUND_UNIT_WORDS`] both ways: `s` after a `/` takes its power (`m/s2`); a lone `s`
+/// word, or one that ends a longer word, does not, and its raised digit is a marker.
+#[test]
+fn seconds_take_a_power_only_in_a_compound_unit() {
+    let texts = label_texts(
+        &[("Pull m/s", 50.0), ("Spin rad·s", 200.0)],
+        &[
+            ("2", after("Pull m/s", 50.0)),
+            ("2", after("Spin rad·s", 200.0)),
+        ],
+    );
+    assert_eq!(texts, ["Pull m/s2", "Spin rad·s2"]);
+    let texts = label_texts(
+        &[("Item s", 50.0), ("Tallys", 200.0)],
+        &[("2", after("Item s", 50.0)), ("2", after("Tallys", 200.0))],
+    );
+    assert_eq!(texts, ["Item s 2", "Tallys 2"]);
+}
+
 #[test]
 fn a_raised_digit_after_a_digit_is_set_apart() {
     let texts = label_texts(&[("Box 4", 50.0)], &[("2", after("Box 4", 50.0))]);

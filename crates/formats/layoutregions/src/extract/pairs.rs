@@ -200,6 +200,12 @@ pub(crate) fn raised<R: LineRun>(r: &R, left: &R) -> bool {
 /// word of a label in English and German, and a raised digit after it is a marker.
 pub const UNIT_WORDS: &[&str] = &["m", "cm", "mm", "km", "dm", "ft", "yd"];
 
+/// The units that take a power only as the last part of a compound unit: `s` (seconds), as in
+/// an acceleration `m/s2`. A lone `s` is a common word end or letter in a text (a list item, a
+/// plural cut off), and a raised digit after it is a marker; only after a `/` or `·` is it a
+/// unit for sure.
+pub const COMPOUND_UNIT_WORDS: &[&str] = &["s"];
+
 /// Whether the raised run `r` after `left` (see [`raised`]) is a marker that is written apart
 /// from the label it follows, after one space: a footnote number or star that no legend of the
 /// page explains (a reference the legend explains is a note run and stays one). Digits and
@@ -217,15 +223,14 @@ pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
     }
     // The unit word is the last part of the last word: a compound unit (`kg/m`, `N/mm`,
     // `l·m`) keeps the power of its last unit.
-    let word = left
-        .text()
-        .split_whitespace()
-        .next_back()
-        .and_then(|w| w.rsplit(['/', '·']).next())
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
-        .unwrap_or("");
-    let power = matches!(t, "2" | "3");
-    !(power && UNIT_WORDS.contains(&word))
+    let last = left.text().split_whitespace().next_back().unwrap_or("");
+    let compound = last.contains(['/', '·']);
+    let word = last
+        .rsplit(['/', '·'])
+        .next()
+        .map_or("", |w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+    let unit = UNIT_WORDS.contains(&word) || (compound && COMPOUND_UNIT_WORDS.contains(&word));
+    !(matches!(t, "2" | "3") && unit)
 }
 
 /// The runs of `runs` (one label or cell, in any order) that are set apart from the run
