@@ -553,7 +553,7 @@ fn code_set_larger_than_text_right_around_it_is_data() {
     use layoutregions::segment::mono::{AROUND, Face, RUNNING_LINES, RUNNING_WORDS, page_face};
     // Running text far over, a small label `dist` sizes over a line of the face.
     let page = |dist: f32| {
-        let text = vec!["word"; RUNNING_WORDS].join(" ");
+        let text = ["word"; RUNNING_WORDS].join(" ");
         let mut texts: Vec<TextRun> = (0..RUNNING_LINES)
             .map(|k| {
                 run(

@@ -1401,10 +1401,27 @@ impl Places {
 /// [`layoutregions::segment::mono::page_face`]), and whether that use is unsure. On a page
 /// whose face is the face of its data no run is taken for monospaced, so no rule of code
 /// reads a print run's values, addresses or rows; a listing that goes on from or onto
-/// another page as code keeps its face. The page is judged once, before anything else reads
-/// it.
-fn face_of_page(page: u32, mut runs: Vec<Run>, cx: &Context<'_>) -> (Vec<Run>, bool) {
+/// another page as code keeps its face. A running header or footer never keeps it. The page
+/// is judged once, before anything else reads it.
+fn face_of_page(page: u32, height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> (Vec<Run>, bool) {
     use layoutregions::segment::mono::Face;
+    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return (runs, false);
+    }
+    // A running header or footer set in the face (a form's number at the foot of each page)
+    // is no code and says nothing of the page's use of the face.
+    let furniture: HashSet<u32> = {
+        let all = lines(&runs);
+        let bands = cx.style.furniture(&all, height, &[]);
+        all.iter()
+            .zip(bands)
+            .filter(|(_, b)| b.is_some())
+            .filter_map(|(l, _)| l.runs.first().map(|r| r.line))
+            .collect()
+    };
+    for r in runs.iter_mut().filter(|r| furniture.contains(&r.line)) {
+        r.family &= !crate::text::MONOSPACED;
+    }
     if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
         return (runs, false);
     }
@@ -1525,7 +1542,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
-    let (runs, unsure_face) = face_of_page(page, runs, cx);
+    let (runs, unsure_face) = face_of_page(page, height, runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()
