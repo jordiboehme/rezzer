@@ -2317,6 +2317,62 @@ fn a_lone_line_of_a_label_and_a_shaped_value_is_a_pair() {
     assert!(find(&typed, Kind::LabelValue).is_none(), "{typed:#?}");
 }
 
+/// A lone line of a short label with a colon and a short value without a shape (a title, a
+/// sentence after a run-in label) is a pair only when a line beside it parts the same way:
+/// within the pitch of the lines of one block (`BLOCK_PITCH`, 4 sizes) and at the same left edge
+/// (`EDGE_SIZES`, a tenth of the size), each moved both ways, or that opens with a short label
+/// and a colon there, whatever its value. A value shaped as a number needs no line beside it.
+#[test]
+fn a_lone_colon_line_is_a_pair_only_beside_a_line_that_parts_the_same_way() {
+    let size = 9.2;
+    // The typers' answer for the first line, with `second` (its text, its shift to the right
+    // and its distance under the first, in sizes) beside it.
+    let pairs = |first: &str, second: Option<(&str, f32, f32)>| {
+        let mut texts = vec![run(first, 72.0, 600.0, size, 100)];
+        if let Some((text, dx, pitch)) = second {
+            texts.push(run(text, 72.0 + dx * size, 600.0 - pitch * size, size, 101));
+        }
+        let tree = Tree {
+            page: sheet(texts, Vec::new()),
+        };
+        // The first line as a group of its own, whatever segments the cut made.
+        let typed = tree.with(|view| {
+            let seg = Segment {
+                id: SegId(u32::MAX),
+                bounds: Bounds {
+                    x0: 70.0,
+                    y0: 598.0,
+                    x1: 300.0,
+                    y1: 612.0,
+                },
+                prims: (0..view.page.texts.len())
+                    .filter(|&i| view.page.texts[i].line == 100)
+                    .map(|i| PrimId::Text(i as u32))
+                    .collect(),
+                source: Source::Rest,
+                parent: None,
+                children: Vec::new(),
+                alternatives: Vec::new(),
+            };
+            all_typed(view, &seg)
+        });
+        find(&typed, Kind::LabelValue).is_some()
+    };
+    let title = "Alpha Beta: Gamma Delta";
+    let beside = "Epsilon: Zeta Eta";
+    assert!(!pairs(title, None));
+    assert!(pairs(title, Some((beside, 0.0, 3.9))));
+    assert!(!pairs(title, Some((beside, 0.0, 4.1))));
+    assert!(pairs(title, Some((beside, 0.05, 2.2))));
+    assert!(!pairs(title, Some((beside, 0.2, 2.2))));
+    assert!(!pairs(title, Some(("Epsilon Zeta Eta Theta", 0.0, 2.2))));
+    // A line of the column of labels backs it, whatever its value says.
+    let sentence = "Epsilon: zeta eta theta iota kappa lambda mu nu.";
+    assert!(pairs(title, Some((sentence, 0.0, 2.2))));
+    assert!(!pairs(title, Some((sentence, 0.2, 2.2))));
+    assert!(pairs("Alpha Beta: 4711", None));
+}
+
 /// Items of a list that read `label: value`, each cut into a
 /// band of its own by the equal white space between them, are items of their list and no
 /// tables of one row: with a bullet set as a letter that every item opens with, or with an

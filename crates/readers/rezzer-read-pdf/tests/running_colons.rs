@@ -214,6 +214,12 @@ fn regions_of(bytes: &[u8], lines: &[&str]) -> Vec<(&'static str, String)> {
     found
 }
 
+/// The Markdown of the page, after the table of the document's properties.
+fn page_part(md: &str) -> &str {
+    md.split_once(":status[Page 1]")
+        .map_or(md, |(_, page)| page)
+}
+
 /// The lines of the page with a colon inside them.
 fn colon_lines() -> Vec<String> {
     let mut lines: Vec<String> = REFERENCES
@@ -235,7 +241,10 @@ fn a_title_with_a_colon_in_a_list_of_references_reads_as_a_line() {
             "the title is not a line of its own:\n{line}\n{md}"
         );
     }
-    assert!(!md.contains("| --- |"), "a table on the page:\n{md}");
+    assert!(
+        !page_part(&md).contains("| --- |"),
+        "a table on the page:\n{md}"
+    );
 }
 
 #[test]
@@ -291,7 +300,10 @@ fn the_lines_read_the_same_however_the_page_is_drawn() {
     for shape in shapes {
         let bytes = page_with(shape);
         let md = markdown(&read(&bytes));
-        assert!(!md.contains("| --- |"), "{shape:?}: a table:\n{md}");
+        assert!(
+            !page_part(&md).contains("| --- |"),
+            "{shape:?}: a table:\n{md}"
+        );
         assert!(
             md.contains("**Diagram:** The architecture can be shown as:"),
             "{shape:?}: the label is not in its paragraph:\n{md}"
