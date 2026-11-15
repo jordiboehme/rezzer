@@ -8,38 +8,37 @@
 
 use crate::input::PrimId;
 use crate::region::Kind;
-use crate::segment::mono::mono_blocks;
 use crate::segment::{Segment, Source};
 use crate::typers::{PageView, Typed, signal};
 
 /// `preformatted.indented_lines`: the text of the segment is one block of lines in a
-/// monospaced face, indented on the grid of the face, without columns.
+/// monospaced face, indented on the grid of the face as a run.
 pub const PREFORMATTED_LINES: u16 = 700;
 
 /// Whether `seg` is one preformatted block: the cut parted it as one ([`Source::Mono`]), or
-/// it is a leaf whose text is one block as it stands (a block in a drawn box of its own). Its
-/// other primitives (a box or rules drawn around it) are no text.
+/// it is a leaf whose text all stands in one block of the page (a block in a drawn box of its
+/// own, or the part of one a box holds). Its other primitives (a box or rules drawn around
+/// it) are no text.
 fn is_preformatted(view: &PageView<'_>, seg: &Segment) -> bool {
     if seg.source == Source::Mono {
         return true;
     }
-    if !seg.children.is_empty() || !view.has_blocks() {
+    if !seg.children.is_empty() {
         return false;
     }
-    let ids: Vec<u32> = seg
-        .prims
-        .iter()
-        .filter_map(|p| match *p {
-            PrimId::Text(i) => Some(i),
-            _ => None,
-        })
-        .collect();
-    crate::work::add(ids.len() as u64);
-    if ids.len() < crate::segment::mono::MIN_BLOCK_LINES {
-        return false;
+    let of = view.block_of();
+    let mut block = None;
+    crate::work::add(seg.prims.len() as u64);
+    for p in &seg.prims {
+        if let PrimId::Text(i) = *p {
+            let b = of.get(i as usize).copied().unwrap_or(u32::MAX);
+            if b == u32::MAX || block.is_some_and(|k| k != b) {
+                return false;
+            }
+            block = Some(b);
+        }
     }
-    let blocks = mono_blocks(&view.page.texts, &ids, &view.per_line);
-    blocks.len() == 1 && blocks[0].len() == ids.len()
+    block.is_some()
 }
 
 /// Preformatted: the segment is one block of lines in a monospaced face, indented on the grid

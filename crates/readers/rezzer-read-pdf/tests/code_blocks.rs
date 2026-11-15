@@ -703,7 +703,10 @@ fn a_listing_bounded_by_text_is_one_block_with_its_lines_at_the_edge() {
             .map(|(indent, line)| format!("{}{line}", " ".repeat(*indent)))
             .collect();
         let fence = format!("```\n{}\n```", lines.join("\n"));
-        assert!(md.contains(&fence), "a part is not one fence:\n{fence}\n\n{md}");
+        assert!(
+            md.contains(&fence),
+            "a part is not one fence:\n{fence}\n\n{md}"
+        );
     }
     let (_, pages) = read_engine_pages(&bytes);
     for p in &pages {

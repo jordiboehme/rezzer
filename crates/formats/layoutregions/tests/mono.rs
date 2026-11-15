@@ -8,8 +8,8 @@ use std::collections::HashMap;
 
 use layoutregions::extract::table::texted_per_line;
 use layoutregions::segment::mono::{
-    FLUSH_RIGHT_SHARE, FOLLOW, GAPPED_SHARE, GRID_TIE, MIN_BLOCK_LINES, MIN_INDENTED,
-    MONO_LINE_SHARE, WIDE_GAP, block_text, mono_blocks,
+    FLUSH_RIGHT_SHARE, FOLLOW, GRID_TIE, MIN_BLOCK_LINES, MIN_INDENTED, MONO_LINE_SHARE,
+    block_text, mono_blocks,
 };
 use layoutregions::{FontKind, Shift, TextRun};
 
@@ -164,25 +164,49 @@ fn a_line_with_another_face_in_it_is_a_line_of_the_block_up_to_a_share() {
 }
 
 #[test]
-fn a_block_has_column_gaps_on_few_lines() {
-    let gap = |w: f32| format!("x{}y", " ".repeat(w.ceil() as usize));
-    let wide = gap(WIDE_GAP);
-    let narrow = gap(WIDE_GAP - 1.0);
-    // Two of eight lines with a wide gap: an aligned comment.
-    let mut lines: Vec<(f32, &str)> = vec![(0.0, "a:"), (2.0, &wide), (2.0, &wide)];
-    lines.extend([(2.0, "b"), (4.0, "c"), (4.0, "d"), (0.0, "e:"), (2.0, "f")]);
-    const { assert!(2.0 <= GAPPED_SHARE * 8.0) };
-    assert!(one_block(&lines_at(&lines, 1.2)));
-    // Three of eight: columns.
-    lines[3] = (2.0, &wide);
-    const { assert!(3.0 > GAPPED_SHARE * 8.0) };
-    assert!(blocks(&lines_at(&lines, 1.2)).is_empty());
-    // Narrow gaps are no column gaps.
-    let narrow_lines: Vec<(f32, &str)> = lines
-        .iter()
-        .map(|(i, t)| (*i, if *t == wide { narrow.as_str() } else { *t }))
-        .collect();
-    assert!(one_block(&lines_at(&narrow_lines, 1.2)));
+fn comments_aligned_after_their_values_keep_a_block() {
+    // Most lines with wide white space before an aligned comment.
+    let lines = lines_at(
+        &[
+            (0.0, "db: alpha      # main"),
+            (0.0, "schema: beta   # tables"),
+            (0.0, "stage:         # files"),
+            (2.0, "name: gamma"),
+            (2.0, "url: s3://x/"),
+        ],
+        1.2,
+    );
+    assert!(one_block(&lines));
+}
+
+#[test]
+fn a_run_is_a_block_as_a_whole_or_not_at_all() {
+    // A run of lines in the face whose first line stands off the grid: the run is no block,
+    // and its part from the second line on, which would be one alone, is none either.
+    let off = lines_at(
+        &[
+            (0.5, "x"),
+            (0.0, "a:"),
+            (2.0, "b: 1"),
+            (2.0, "c: 2"),
+            (0.0, "d:"),
+        ],
+        1.2,
+    );
+    assert!(blocks(&off).is_empty());
+    assert!(one_block(&off[1..]));
+    // A run with its lines at the left edge first: one block, those lines included.
+    let edge = lines_at(
+        &[
+            (0.0, "# spec"),
+            (0.0, "db: alpha"),
+            (0.0, "stage:"),
+            (2.0, "name: g"),
+            (2.0, "url: u"),
+        ],
+        1.2,
+    );
+    assert!(one_block(&edge));
 }
 
 #[test]
@@ -267,4 +291,34 @@ fn a_page_has_blocks_when_most_of_its_monospaced_lines_stand_in_them() {
     let more = page_with_lines_alone(lines + 1);
     assert!((lines as f32) < BLOCKED_SHARE * (2 * lines + 1) as f32);
     assert!(!page_has_blocks(&more, &texted_per_line(&more)));
+}
+
+#[test]
+fn rows_of_columns_are_no_block() {
+    use layoutregions::segment::mono::{COLUMNED_SHARE, WIDE_GAP};
+    let cell = " ".repeat(WIDE_GAP.ceil() as usize);
+    let row = format!("a{cell}1,00{cell}10 %");
+    let two = format!("a{cell}1,00");
+    let mut lines: Vec<(f32, &str)> = vec![
+        (0.0, "x:"),
+        (2.0, "y"),
+        (2.0, "z"),
+        (4.0, "w"),
+        (0.0, "v:"),
+        (2.0, "u"),
+        (2.0, "t"),
+        (0.0, "s"),
+    ];
+    // Two of eight lines rows of three cells: a quarter.
+    lines[1] = (2.0, row.as_str());
+    lines[2] = (2.0, row.as_str());
+    const { assert!(2.0 <= COLUMNED_SHARE * 8.0) };
+    assert!(one_block(&lines_at(&lines, 1.2)));
+    // Three: a table set in the face.
+    lines[5] = (2.0, row.as_str());
+    const { assert!(3.0 > COLUMNED_SHARE * 8.0) };
+    assert!(blocks(&lines_at(&lines, 1.2)).is_empty());
+    // One gap a line (an aligned comment) on every line is no row of columns.
+    let aligned: Vec<(f32, &str)> = lines.iter().map(|(i, _)| (*i, two.as_str())).collect();
+    assert!(one_block(&lines_at(&aligned, 1.2)));
 }

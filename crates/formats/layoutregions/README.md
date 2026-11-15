@@ -34,7 +34,7 @@ and value pairs, totals, figure, code (a barcode), preformatted, footnote legend
 ## Preformatted blocks
 
 `segment::mono` finds code: lines in a monospaced face that follow each other, are whole
-lines of the page, are indented on the grid of the face and have no columns, on a page where
+lines of the page and are indented on the grid of the face as a run, on a page where
 most lines in that face stand in such blocks. The cut parts such a block off before the
 whitespace cut, and the typers read no other kind in it. `segment::mono::block_text` gives
 its lines with their indentation.

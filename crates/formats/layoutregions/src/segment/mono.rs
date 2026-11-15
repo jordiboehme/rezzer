@@ -8,11 +8,15 @@
 //! before the whitespace cut and the style steps, and no pair, table or list is read in it.
 //!
 //! Lines in a monospaced face alone are no block: a print run sets labels and values, an
-//! address and the rows of a table in one too. The evidence is the indentation: lines that
-//! start one or more characters right of the block's left edge, on the grid of the face, and
-//! no columns. A print run aligns columns with wide white space inside its lines, or sets
-//! them apart as runs of their own on one line, and sets amounts flush right; code indents
-//! its lines, puts one blank between its words and ends its lines where they end.
+//! address and the rows of a table in one too. The evidence is the indentation of the run of
+//! lines as a whole (the lines in the face between text in another face or the edge of the
+//! page): lines that start one or more characters right of its left edge, on the grid of the
+//! face. A run is a block as a whole or not at all, its lines at the left edge included: a
+//! part of a listing is no listing of its own, and the pair and table rules never see one.
+//! A print run sets its columns apart as runs of their own on one line and sets amounts flush
+//! right; code ends its lines where they end. Where the face is the face of a page's data (an
+//! address, labels, values standing alone in it), the page has no blocks
+//! ([`page_has_blocks`]).
 
 use std::collections::HashMap;
 
@@ -40,14 +44,17 @@ pub const MIN_INDENTED: usize = 2;
 /// and a quarter of a character is far under the step of one character.
 pub const GRID_TIE: f32 = 0.25;
 
-/// The widest white space inside a line of a block, in characters, before it is a column
-/// gap: two blanks. Code puts one blank between its words; a print run pads its columns.
+/// The widest white space inside a line, in characters, before it is a gap between columns:
+/// two blanks and a half. Code puts one blank between its words.
 pub const WIDE_GAP: f32 = 2.5;
 
-/// The most lines of a block with a column gap ([`WIDE_GAP`]), as a share of its lines. A
-/// comment aligned after a statement is a column gap in code too, on some of its lines; a
-/// table set in the face has one on every row.
-pub const GAPPED_SHARE: f32 = 0.25;
+/// The most lines of a block that are rows of columns (two gaps of [`WIDE_GAP`] or more), as
+/// a share of its lines. A comment aligned after its value makes one wide gap on its line,
+/// so one gap is no evidence; a row of a table set in the face has a gap between each two
+/// of its cells, two or more on a row of three cells or more, and nearly every row has
+/// them. Code with two aligned columns on a line is rare: a quarter of the lines is far over
+/// it and far under a table.
+pub const COLUMNED_SHARE: f32 = 0.25;
 
 /// The most lines of a block that end in one column while they start in more than one, as a
 /// share of its lines. Lines that start in other columns and end in one are set flush right
@@ -81,11 +88,11 @@ struct Line {
     end: f32,
     /// The advance of one character of its monospaced runs, if any has ink.
     advance: Option<f32>,
-    /// The line has a column gap ([`WIDE_GAP`]).
-    gapped: bool,
     /// The line is set in a monospaced face (see [`MONO_LINE_SHARE`]); a line with no ink
     /// has no face and goes with the block around it.
     mono: bool,
+    /// The line is a row of columns: two gaps of [`WIDE_GAP`] or more.
+    columned: bool,
     inked: bool,
     /// Every run with text of its line on the page is among the runs looked at: the line is
     /// whole, not a column of a wider line.
@@ -196,14 +203,25 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                 .sum();
             let advance = advance_of(runs.iter().copied());
             let spans: Vec<(f32, f32)> = runs.iter().filter_map(|r| ink_span(r, advance)).collect();
-            let each = advance.unwrap_or(0.0);
-            // A gap between two runs, or blanks inside one run, of WIDE_GAP characters.
-            let between = spans
-                .windows(2)
-                .any(|w| each > 0.0 && w[1].0 - w[0].1 >= WIDE_GAP * each);
-            let inside = runs.iter().any(|r| {
-                let blanks = WIDE_GAP.ceil() as usize;
-                r.text.trim().contains(&" ".repeat(blanks))
+            // The wide gaps: between two runs, and blanks inside a run.
+            let gaps = advance.map_or(0, |each| {
+                let between = spans
+                    .windows(2)
+                    .filter(|w| w[1].0 - w[0].1 >= WIDE_GAP * each)
+                    .count();
+                let blanks = " ".repeat(WIDE_GAP.ceil() as usize);
+                let inside: usize = runs
+                    .iter()
+                    .map(|r| {
+                        r.text
+                            .trim()
+                            .split(blanks.as_str())
+                            .filter(|p| !p.trim().is_empty())
+                            .count()
+                            .saturating_sub(1)
+                    })
+                    .sum();
+                between + inside
             });
             let size = runs.iter().map(|r| r.size).fold(0.0, f32::max);
             let texted = runs.iter().filter(|r| !r.text.trim().is_empty()).count();
@@ -218,7 +236,7 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
                 start: spans.iter().map(|s| s.0).fold(f32::MAX, f32::min),
                 end: spans.iter().map(|s| s.1).fold(f32::MIN, f32::max),
                 advance,
-                gapped: between || inside,
+                columned: gaps >= 2,
                 mono: all > 0 && mono as f32 >= MONO_LINE_SHARE * all as f32,
                 inked: all > 0,
                 ids,
@@ -230,8 +248,9 @@ fn lines_of(texts: &[TextRun], ids: &[u32], per_line: Option<&HashMap<u32, u32>>
 /// Whether the lines `block` (inked lines only) are a preformatted block: at least
 /// [`MIN_BLOCK_LINES`] lines, each whole on its line of the page, every one on the grid of
 /// the face from the block's left edge, at least [`MIN_INDENTED`] of them right of it, at
-/// most [`GAPPED_SHARE`] of them with a column gap and at most [`FLUSH_RIGHT_SHARE`] of them
-/// ending in one column.
+/// most [`FLUSH_RIGHT_SHARE`] of them ending in one column from different starts, and at
+/// most [`COLUMNED_SHARE`] of them rows of columns. One wide gap on a line is no evidence
+/// against code: comments aligned after their values are set so.
 fn is_block(block: &[&Line]) -> bool {
     if block.len() < MIN_BLOCK_LINES || block.iter().any(|l| !l.whole) {
         return false;
@@ -255,7 +274,6 @@ fn is_block(block: &[&Line]) -> bool {
             indented += 1;
         }
     }
-    let gapped = block.iter().filter(|l| l.gapped).count();
     // The lines set flush right: of the lines that end in one column, the most there are,
     // when they start in more than one column (lines of one length that start together are
     // no edge on the right).
@@ -269,9 +287,10 @@ fn is_block(block: &[&Line]) -> bool {
         .max()
         .unwrap_or(0);
     let n = block.len() as f32;
+    let columned = block.iter().filter(|l| l.columned).count();
     indented >= MIN_INDENTED
-        && gapped as f32 <= GAPPED_SHARE * n
         && (flush as f32) <= FLUSH_RIGHT_SHARE * n
+        && (columned as f32) <= COLUMNED_SHARE * n
 }
 
 /// The preformatted blocks among the runs `ids` (in reading order), each as its run ids in
@@ -332,26 +351,56 @@ pub fn mono_blocks(texts: &[TextRun], ids: &[u32], per_line: &HashMap<u32, u32>)
                 .flat_map(|l| l.ids.iter().copied())
                 .collect();
             out.push(ids);
-            k = last + 1;
-        } else {
-            k += 1;
         }
+        // A run that is no block has no block in it: a part of a listing is code only as
+        // part of the listing, and a part of a print run is data as all of it is.
+        k = last + 1;
     }
     out
 }
 
-/// Whether the page of `texts` (in the order of their places) has preformatted blocks: at
-/// least [`BLOCKED_SHARE`] of its lines in a monospaced face stand in the blocks
-/// [`mono_blocks`] finds over all of its text. `per_line` as for [`mono_blocks`].
-pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
+/// The preformatted blocks of the page of `texts` (in the order of their places): the blocks
+/// [`mono_blocks`] finds over all of its text, when at least [`BLOCKED_SHARE`] of its lines in
+/// a monospaced face stand in them; none else. `per_line` as for [`mono_blocks`].
+pub fn page_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> Vec<Vec<u32>> {
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
-        return false;
+        return Vec::new();
     }
     let ids: Vec<u32> = (0..texts.len() as u32).collect();
     let blocks = mono_blocks(texts, &ids, per_line);
-    if blocks.is_empty() {
-        return false;
+    if blocks.is_empty() || !mostly_blocked(texts, &ids, &blocks, per_line) {
+        return Vec::new();
     }
+    blocks
+}
+
+/// The block of each run of the page of `texts` (see [`page_blocks`]), by its id: the index
+/// of its block, or `u32::MAX` for a run in no block.
+pub fn block_of_runs(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> Vec<u32> {
+    let mut of = vec![u32::MAX; texts.len()];
+    for (k, b) in page_blocks(texts, per_line).iter().enumerate() {
+        for &i in b {
+            if let Some(slot) = of.get_mut(i as usize) {
+                *slot = k as u32;
+            }
+        }
+    }
+    of
+}
+
+/// Whether the page of `texts` has preformatted blocks (see [`page_blocks`]).
+pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool {
+    !page_blocks(texts, per_line).is_empty()
+}
+
+/// Whether at least [`BLOCKED_SHARE`] of the lines in a monospaced face among `ids` stand in
+/// `blocks`.
+fn mostly_blocked(
+    texts: &[TextRun],
+    ids: &[u32],
+    blocks: &[Vec<u32>],
+    per_line: &HashMap<u32, u32>,
+) -> bool {
     let mut in_blocks: Vec<u32> = blocks
         .iter()
         .flatten()
@@ -359,7 +408,7 @@ pub fn page_has_blocks(texts: &[TextRun], per_line: &HashMap<u32, u32>) -> bool 
         .collect();
     in_blocks.sort_unstable();
     in_blocks.dedup();
-    let lines = lines_of(texts, &ids, Some(per_line));
+    let lines = lines_of(texts, ids, Some(per_line));
     let mono: Vec<u32> = lines
         .iter()
         .filter(|l| l.mono)

@@ -246,9 +246,9 @@ fn segment_with(
         joined: Vec::new(),
         joints: Vec::new(),
         per_line: crate::extract::table::texted_per_line(&page.texts),
-        blocks: false,
+        block_of: Vec::new(),
     };
-    b.blocks = mono::page_has_blocks(&page.texts, &b.per_line);
+    b.block_of = mono::block_of_runs(&page.texts, &b.per_line);
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -313,8 +313,8 @@ struct Builder<'a> {
     /// The runs with text of each line number of the page (see
     /// [`crate::extract::table::texted_per_line`]), for the preformatted blocks.
     per_line: HashMap<u32, u32>,
-    /// The page has preformatted blocks (see [`mono::page_has_blocks`]).
-    blocks: bool,
+    /// The preformatted block of each run of the page (see [`mono::block_of_runs`]).
+    block_of: Vec<u32>,
 }
 
 /// A grid or box of the page, or the page itself.
@@ -1077,11 +1077,7 @@ impl Builder<'_> {
         if ids.len() < 2 {
             return false;
         }
-        let blocks = if self.blocks {
-            mono::mono_blocks(&self.page.texts, ids, &self.per_line)
-        } else {
-            Vec::new()
-        };
+        let blocks = self.blocks_in(ids);
         if let Some(b) = blocks.first() {
             return blocks.len() > 1 || b.len() < ids.len();
         }
@@ -1216,15 +1212,31 @@ impl Builder<'_> {
         }
     }
 
+    /// The runs of `ids` (in their order) that stand in the page's preformatted blocks (see
+    /// [`mono::page_blocks`]), by block in the order of their first runs. The blocks are found
+    /// on the page as a whole, so a part of one that a drawn box or a cut gives a segment is
+    /// code as all of it is.
+    fn blocks_in(&self, ids: &[u32]) -> Vec<Vec<u32>> {
+        let mut out: Vec<(u32, Vec<u32>)> = Vec::new();
+        work::add(ids.len() as u64);
+        for &i in ids {
+            let Some(&b) = self.block_of.get(i as usize).filter(|b| **b != u32::MAX) else {
+                continue;
+            };
+            match out.iter_mut().find(|(k, _)| *k == b) {
+                Some((_, list)) => list.push(i),
+                None => out.push((b, vec![i])),
+            }
+        }
+        out.into_iter().map(|(_, list)| list).collect()
+    }
+
     /// Parts the preformatted blocks of the text runs `ids` of segment `s` (at depth `d`) off
-    /// the rest (see [`mono::mono_blocks`]): each block is a leaf, and the rest is parted as
+    /// the rest (see [`mono::page_blocks`]): each block is a leaf, and the rest is parted as
     /// [`Builder::text`] parts text. Whether it parted anything; a segment that is one block
     /// is left as it is, a leaf.
     fn mono(&mut self, s: SegId, ids: &[u32], d: usize, rules: &[Line]) -> bool {
-        if !self.blocks {
-            return false;
-        }
-        let blocks = mono::mono_blocks(&self.page.texts, ids, &self.per_line);
+        let blocks = self.blocks_in(ids);
         let Some(first) = blocks.first() else {
             return false;
         };
