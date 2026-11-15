@@ -40,6 +40,15 @@ OUT=$(cd "$OUT" && pwd)
 FORMS=${MEASURE_FORMS:-}
 [ -n "$FORMS" ] && [ ! -d "$FORMS" ] && { echo "no folder $FORMS: the forms set is left out" >&2; FORMS=; }
 
+# The truth of the forms is copied into $OUT/truth, which is made new below: a truth inside
+# $OUT would be gone before it is read.
+FORMS_TRUTH=${MEASURE_TRUTH_FORMS:-$MEASURE_HOME/truth/forms}
+if [ -n "$FORMS" ] && [ -d "$FORMS_TRUTH" ]; then
+  case $(cd "$FORMS_TRUTH" && pwd)/ in
+    "$OUT"/*) echo "the forms truth $FORMS_TRUTH is inside $OUT" >&2; exit 2 ;;
+  esac
+fi
+
 SC=$(scorecard_tool)
 [ -x "$SC" ] || { echo "the scorecard tool is not built" >&2; exit 1; }
 worktree "$1"
@@ -86,7 +95,7 @@ dump corpus-untagged "$OUT/stripped/corpus"
 SETS="corpus corpus-untagged"
 if [ -n "$FORMS" ]; then
   FORMS=$(cd "$FORMS" && pwd)
-  TRUTH_forms=${MEASURE_TRUTH_FORMS:-$MEASURE_HOME/truth/forms}
+  TRUTH_forms=$FORMS_TRUTH
   [ -d "$TRUTH_forms" ] || "$SCRIPTS/truth.sh" "$FORMS" "$TRUTH_forms" || exit 1
   mkdir -p "$OUT/truth/forms"
   cp -R "$TRUTH_forms/." "$OUT/truth/forms" || exit 1

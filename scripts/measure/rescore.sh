@@ -10,7 +10,9 @@
 # It writes in <out-dir>:
 #   scorecard-<tool-commit>.tsv, regions-<tool-commit>.tsv, scorecard-<tool-commit>.md
 #   check-<set>.txt     per file and class, with the failing facts
+#   truth/<set>/        a copy of the truth used, so that scorecard bar can read it
 #   rescore.txt         the tool commit and the truth folder used
+# The tables of an earlier rescore in <out-dir> are removed first: it holds one table.
 # No PDF is read: the reads stay as they are. So two folders rescored with one tool and one
 # truth differ only by their reads (scorecard bar compares them).
 # See common.sh for the environment.
@@ -27,6 +29,9 @@ TRUTH=$(cd "${4:-$SCORED/truth}" && pwd) || exit 2
 mkdir -p "$3" || exit 2
 OUT=$(cd "$3" && pwd)
 [ "$OUT" = "$SCORED" ] && { echo "the out-dir is the scored folder" >&2; exit 2; }
+case $TRUTH/ in
+  "$OUT"/*) echo "the truth $TRUTH is inside the out-dir" >&2; exit 2 ;;
+esac
 
 LINE="rescore: tool $C, truth $TRUTH, reads $SCORED/dump"
 echo "$LINE"
@@ -42,7 +47,9 @@ SC=$MEASURE_HOME/tool-target/release/scorecard
 
 TSV=$OUT/scorecard-$C.tsv
 REGIONS=$OUT/regions-$C.tsv
-rm -f "$TSV" "$REGIONS" "$OUT"/check-*.txt
+rm -f "$OUT"/scorecard-*.tsv "$OUT"/regions-*.tsv "$OUT"/scorecard-*.md "$OUT"/check-*.txt
+rm -rf "$OUT/truth"
+mkdir -p "$OUT/truth"
 SETS=$(cd "$SCORED/dump" && find . -mindepth 1 -maxdepth 1 -type d | sed 's|^\./||' | LC_ALL=C sort)
 [ -n "$SETS" ] || { echo "no set in $SCORED/dump" >&2; exit 2; }
 for set in $SETS; do
@@ -50,6 +57,8 @@ for set in $SETS; do
   "$SC" check --names --set "$set" --tsv "$TSV" --regions-tsv "$REGIONS" \
     "$TRUTH/$set" "$SCORED/dump/$set" > "$OUT/check-$set.txt" \
     || { echo "the check of $set failed" >&2; exit 1; }
+  mkdir -p "$OUT/truth/$set"
+  cp -R "$TRUTH/$set/." "$OUT/truth/$set" || exit 1
 done
 "$SC" summary "$C" "$TSV" "$REGIONS" > "$OUT/scorecard-$C.md" || exit 1
 echo "written: $TSV, $REGIONS, $OUT/scorecard-$C.md"
