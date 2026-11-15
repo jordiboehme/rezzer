@@ -50,16 +50,23 @@ Each fact gets one of three verdicts. Only a fact that is held passes.
   names.
 
 A fact with a text that the read lost is always wrong. `*` names no text and is never lost.
+A text is not lost when it stands split over adjacent blocks or cells: over consecutive
+blocks and cells with text, in reading order, the text starts at a word of the first one and
+runs to its end, every one after it is a whole part of the text, and the last one starts with
+the rest of it. A text that is a whole block (an exact text, or a `~` text of fewer than 10
+words) must end where the last one ends. Cells of one table row must be all the filled cells
+of that row. A `text` fact on such a split text is missing.
 Otherwise:
 
 | Fact | Wrong when | Missing when |
 |---|---|---|
 | `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
-| `row`, `same_row`, `cell_under` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
+| `row`, `same_row` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
+| `cell_under` | the header and the value are cells of one table, the value in one cell only, not under the header | the texts stand, but not as cells of one table, or the value stands in several cells of it |
 | `not_row` | a row holds both | never |
 | `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |
 | `order` | the second text stands first | never |
-| `text` | the text is lost | never |
+| `text` | the text is lost | the text is split over adjacent blocks or cells |
 | `link` | never | the link is not there |
 
 ### A pair in a line of text
@@ -107,6 +114,12 @@ A cell text that holds a literal `|` is written as `\|`.
 - White space is normalised: every run of white space is one space, and there is none at the
   ends.
 - `<br>` is a line break. For the whole text of a cell a line break is white space.
+- A word broken at a line end reads as one word: a soft hyphen before white space is a hyphen
+  and the white space goes, any other soft hyphen goes, and a hyphen after a letter loses one
+  space before the next letter (`quill- work` is `quill-work`; `a - b` stays). This holds for
+  the lines of a block or cell joined into its whole text too.
+- A bullet (`•`) with white space at the start of a text goes: it marks the text, it is no
+  word of it.
 - `A@2` means the text is the 2nd line of its cell. Lines are counted from 1.
 - `~TEXT` means the place holds the text among other text. It is found only at word bounds.
 - `#1234.5` means the place holds this amount, however it is printed. It is found in

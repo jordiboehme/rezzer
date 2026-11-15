@@ -159,10 +159,87 @@ fn stands(view: &View, term: &Term) -> bool {
     view.units.iter().any(|u| holds(view, term, u))
 }
 
+/// The words of a `~` text below which it is taken as a whole block: the generators write a
+/// lead of 10 words, so a shorter one is a whole block of the file.
+const LEAD_WORDS: usize = 10;
+
+/// Whether the text of `term` stands split over adjacent units: over consecutive units with
+/// text, in view order, the term starts at a word of the first unit and that unit's text from
+/// there is a start of the term, every unit after it is a whole part of the term, and the last
+/// unit starts with the rest of it. A term that is a whole block (an exact text, or a `~` text
+/// of fewer than [`LEAD_WORDS`] words) ends where the last unit ends. Units that are cells of
+/// one table row must be all the filled cells of that row: a third cell of another column
+/// makes the read say something else.
+pub fn split(view: &View, term: &Term) -> bool {
+    let whole = match term.mode {
+        Mode::Exact => true,
+        Mode::Contains => term.text.split(' ').count() < LEAD_WORDS,
+        Mode::Number(_) | Mode::Any => return false,
+    };
+    let want = term.text.as_str();
+    let filled: Vec<usize> = (0..view.units.len())
+        .filter(|&u| !view.units[u].text.is_empty())
+        .collect();
+    let starts_at_word = |text: &str, rest: &str| {
+        text.starts_with(rest)
+            && text[rest.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !c.is_alphanumeric())
+    };
+    for (k, &first) in filled.iter().enumerate() {
+        let text = view.units[first].text.as_str();
+        // Every word start of the first unit where its text runs into the term.
+        let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(at, _)| at + 1));
+        for at in starts {
+            let head = &text[at..];
+            let Some(rest) = want.strip_prefix(head).and_then(|r| r.strip_prefix(' ')) else {
+                continue;
+            };
+            let mut rest = rest;
+            let mut taken = vec![first];
+            for &next in &filled[k + 1..] {
+                let unit = view.units[next].text.as_str();
+                taken.push(next);
+                if starts_at_word(unit, rest) {
+                    if (!whole || unit.len() == rest.len()) && one_row(view, &taken) {
+                        return true;
+                    }
+                    break;
+                }
+                match rest.strip_prefix(unit).and_then(|r| r.strip_prefix(' ')) {
+                    Some(r) => rest = r,
+                    None => break,
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether the units, when they are all cells of one table row, are all the filled cells of
+/// that row; units that are not so are always fine.
+fn one_row(view: &View, units: &[usize]) -> bool {
+    for table in &view.tables {
+        for row in &table.rows {
+            let cells: Vec<usize> = row.iter().map(|p| p.unit).collect();
+            if units.iter().all(|u| cells.contains(u)) {
+                let others = row
+                    .iter()
+                    .filter(|p| !units.contains(&p.unit) && !view.units[p.unit].text.is_empty())
+                    .count();
+                return others == 0;
+            }
+        }
+    }
+    true
+}
+
 /// Whether the text of `term` stands nowhere in the document, with or without a colon at its
-/// end (a label is matched so). `*` names no text and is never lost.
+/// end (a label is matched so), and not split over adjacent units ([`split`]). `*` names no
+/// text and is never lost.
 fn lost(view: &View, term: &Term) -> bool {
-    if term.mode == Mode::Any || stands(view, term) {
+    if term.mode == Mode::Any || stands(view, term) || split(view, term) {
         return false;
     }
     match term.text.strip_suffix(':') {
@@ -509,16 +586,22 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
             let terms: Vec<&Term> = terms.iter().collect();
             wrong_if(cells_of_one_table(view, None, &terms))
         }
-        Kind::CellUnder { header, value } => {
-            wrong_if(cells_of_one_table(view, Some(header), &[value]))
-        }
+        // A value that stands in several cells of the table may stand under the header in a
+        // cell the read does not show: only a value of one cell is a contradiction.
+        Kind::CellUnder { header, value } => wrong_if(view.tables.iter().any(|table| {
+            let cells = || table.rows.iter().flatten().map(|p| &view.units[p.unit]);
+            cells().any(|c| fits_label(header, &c.text, view.decimal))
+                && cells().filter(|c| matches(view, value, c)).count() == 1
+        })),
         Kind::Pair { label, value } => wrong_if(paired_otherwise(view, label, value)),
         Kind::Heading { text, level } => {
             wrong_if(level.is_some_and(|l| heading_of_another_level(view, text, l)))
         }
         Kind::Link(_) => Verdict::Missing,
-        // A negative fact that does not hold, an order, a text: the read says otherwise.
-        Kind::NotRow(..) | Kind::Order(..) | Kind::Text(_) => Verdict::Wrong,
+        // A text split over adjacent units stands, but not in one: the read does not say it.
+        Kind::Text(text) => wrong_if(!split(view, text)),
+        // A negative fact that does not hold, an order: the read says otherwise.
+        Kind::NotRow(..) | Kind::Order(..) => Verdict::Wrong,
     }
 }
 

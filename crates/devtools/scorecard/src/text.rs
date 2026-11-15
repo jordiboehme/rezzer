@@ -9,16 +9,53 @@
 /// The line break a table cell is written with in Markdown.
 const BREAK: &str = "<br>";
 
+/// The soft hyphen: a place where a word may be broken.
+const SOFT_HYPHEN: char = '\u{AD}';
+
+/// The bullet a list item or a tagged heading may start with.
+const BULLET: char = '\u{2022}';
+
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
-/// ends.
+/// ends. A word broken at a line end reads as one: a soft hyphen before white space is a
+/// hyphen and the white space goes, a soft hyphen elsewhere goes, and a hyphen after a letter
+/// loses one space before the next letter (`quill- work` is `quill-work`, `a - b` stays). A
+/// bullet with white space at the start goes: it marks the text, it is no word of it.
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
-    let mut out = String::with_capacity(text.len());
+    let mut spaced = String::with_capacity(text.len());
     for word in text.split_whitespace() {
-        if !out.is_empty() {
-            out.push(' ');
+        if !spaced.is_empty() {
+            spaced.push(' ');
         }
-        out.push_str(word);
+        spaced.push_str(word);
+    }
+    let chars: Vec<char> = spaced.chars().collect();
+    let mut out = String::with_capacity(spaced.len());
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        let next = chars.get(k + 1).copied();
+        if c == SOFT_HYPHEN {
+            if next == Some(' ') {
+                out.push('-');
+                k += 2;
+            } else {
+                k += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        let letter_before = k > 0 && chars[k - 1].is_alphabetic();
+        let letter_after = chars.get(k + 2).is_some_and(|c| c.is_alphabetic());
+        if c == '-' && letter_before && next == Some(' ') && letter_after {
+            k += 2;
+            continue;
+        }
+        k += 1;
+    }
+    let mut start = out.chars();
+    if start.next() == Some(BULLET) && start.next() == Some(' ') {
+        out = out[BULLET.len_utf8() + 1..].to_string();
     }
     out
 }

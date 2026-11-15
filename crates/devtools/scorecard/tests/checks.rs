@@ -881,3 +881,113 @@ fn the_line_pairs_are_read_once_per_view() {
     // The second call gives the same list, not a new one.
     assert!(std::ptr::eq(first, line_pairs_of(&view)));
 }
+
+// A text over adjacent units, hyphens, bullets and a short value in several columns. All
+// words are invented.
+
+#[test]
+fn a_text_over_two_adjacent_units_is_split_and_missing() {
+    let d = doc(vec![table("p1:t1", 0, &[&["Amount due:", "12.34"]])]);
+    judge(&d, &[("text: Amount due: 12.34 [text]", Missing)]);
+}
+
+#[test]
+fn a_split_over_a_row_with_a_third_cell_is_lost() {
+    let d = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Amount due:", "12.34", "Brim"]],
+    )]);
+    judge(&d, &[("text: Amount due: 12.34 [text]", Wrong)]);
+}
+
+#[test]
+fn a_text_glued_to_other_text_is_still_lost() {
+    let d = doc(vec![
+        paragraph("p1:b1", "Filed as"),
+        paragraph("p1:b2", "alone, b Further sums"),
+    ]);
+    judge(&d, &[("text: ~Filed as alone, [text]", Wrong)]);
+}
+
+#[test]
+fn a_whole_block_must_end_where_the_term_ends() {
+    let ends = doc(vec![
+        paragraph("p1:b1", "Swirl"),
+        paragraph("p1:b2", "Lorem ipsum dolor sit amet"),
+    ]);
+    judge(
+        &ends,
+        &[("text: Swirl Lorem ipsum dolor sit amet [text]", Missing)],
+    );
+    let runs_on = doc(vec![
+        paragraph("p1:b1", "Swirl"),
+        paragraph("p1:b2", "Lorem ipsum dolor sit amet more"),
+    ]);
+    judge(
+        &runs_on,
+        &[("text: Swirl Lorem ipsum dolor sit amet [text]", Wrong)],
+    );
+}
+
+#[test]
+fn a_long_lead_may_end_inside_its_last_unit() {
+    let d = doc(vec![
+        paragraph("p1:b1", "Wimble trent sorrow quell"),
+        paragraph(
+            "p1:b2",
+            "dorn brask varrow plinth zimble fenwick and so it goes",
+        ),
+    ]);
+    judge(
+        &d,
+        &[(
+            "text: ~Wimble trent sorrow quell dorn brask varrow plinth zimble fenwick [text]",
+            Missing,
+        )],
+    );
+}
+
+#[test]
+fn a_soft_hyphen_and_a_line_end_hyphen_read_alike() {
+    use scorecard::text::norm;
+    let cell = doc(vec![table("p1:t1", 0, &[&["QUILL-\nWORK"]])]);
+    judge(&cell, &[("row: QUILL-WORK [table]", Held)]);
+    let lines = doc(vec![paragraph("p1:b1", "the quill-\nwork goes on")]);
+    judge(
+        &lines,
+        &[
+            ("text: the quill\u{AD} work goes on [text]", Held),
+            ("text: the quill-work goes on [text]", Held),
+        ],
+    );
+    assert_eq!(norm("a - b"), "a - b");
+    assert_eq!(norm("mid\u{AD}way"), "midway");
+}
+
+#[test]
+fn a_leading_bullet_is_no_text() {
+    use scorecard::text::norm;
+    let d = doc(vec![
+        json!({ "type": "list", "ordered": false, "anchor": "p1:b1",
+        "items": [[paragraph("p1:b2", "Guide 17")]] }),
+    ]);
+    judge(&d, &[("text: \u{2022} Guide 17 [text]", Held)]);
+    assert_eq!(norm("a \u{2022} b"), "a \u{2022} b");
+}
+
+#[test]
+fn cell_under_a_value_in_two_columns_is_missing() {
+    let twice = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Test A", "Test B", "Test C"], &["", "7.", "7."]],
+    )]);
+    judge(&twice, &[("cell_under: Test A => 7. [table]", Missing)]);
+    let once = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Test A", "Test B"], &["", "7."]],
+    )]);
+    judge(&once, &[("cell_under: Test A => 7. [table]", Wrong)]);
+}

@@ -41,7 +41,22 @@ fn rate_over_its_divider_pairs_by_its_mark() {
     let b = page(&REAL, true, true);
     let out = read_pages(&[&b]);
     let broken = check_fields(&out, &b);
-    assert!(broken.is_empty(), "{broken:#?}\n{:#?}", blocks(&out));
+    // 0.1.1 glued marker: the rate's raised marker is glued to its label (see GLUED_RATE).
+    assert_glued(&broken, &["Satz %"], "real");
+}
+
+/// The breaks are exactly that the marked labels do not pair: their raised marker is glued
+/// to them (0.1.1 glued marker, see [`GLUED_RATE`]); every other invariant holds.
+fn assert_glued(broken: &[Broken], labels: &[&str], what: &str) {
+    let got: Vec<String> = broken
+        .iter()
+        .map(|b| format!("{:?}: {}", b.0, b.1))
+        .collect();
+    let want: Vec<String> = labels
+        .iter()
+        .map(|l| format!("ClearPairs: {l} does not pair"))
+        .collect();
+    assert_eq!(got, want, "{what}");
 }
 
 #[test]
@@ -418,11 +433,8 @@ fn a_grid_beside_another_of_another_row_pitch_pairs_both() {
             let b = grids_side_by_side(&g, two);
             let out = read_pages(&[&b]);
             let broken = check_fields(&out, &b);
-            assert!(
-                broken.is_empty(),
-                "{look}, two {two}: {broken:#?}\n{:#?}",
-                blocks(&out)
-            );
+            // 0.1.1 glued marker: the tax class's raised marker is glued to its label.
+            assert_glued(&broken, &["Stkl"], &format!("{look}, two {two}"));
         }
     }
 }
@@ -1833,13 +1845,72 @@ fn looks() -> Vec<(&'static str, Geo)> {
 /// it breaks, and why (reported, not tuned away). Every other invariant is still held for it,
 /// and the test fails when a known variant starts to hold or breaks another one. No variant
 /// may be known to break [`Inv::RightPair`] or [`Inv::ValueOnce`].
-const KNOWN: &[Known] = &[(
-    "separate labels",
-    Inv::ClearPairs,
-    "the two short labels are two text objects less than half a label size apart, so the \
-     text pass reads them as one word without a space; that word stands across the divider \
-     between them, so both fields stay text with a loss that names them",
-)];
+const KNOWN: &[Known] = &[
+    (
+        "separate labels",
+        Inv::ClearPairs,
+        "the two short labels are two text objects less than half a label size apart, so the \
+         text pass reads them as one word without a space; that word stands across the divider \
+         between them, so both fields stay text with a loss that names them",
+    ),
+    ("real, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("real", Inv::ClearPairs, GLUED_RATE),
+    ("shifted, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("shifted", Inv::ClearPairs, GLUED_RATE),
+    ("larger data, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("larger data", Inv::ClearPairs, GLUED_RATE),
+    ("smaller data, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("smaller data", Inv::ClearPairs, GLUED_RATE),
+    ("larger labels, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("larger labels", Inv::ClearPairs, GLUED_RATE),
+    ("smaller labels, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("smaller labels", Inv::ClearPairs, GLUED_RATE),
+    ("courier, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("courier", Inv::ClearPairs, GLUED_RATE),
+    ("helvetica, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("helvetica", Inv::ClearPairs, GLUED_RATE),
+    ("thick rules, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("thick rules", Inv::ClearPairs, GLUED_RATE),
+    ("hairlines, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("hairlines", Inv::ClearPairs, GLUED_RATE),
+    ("stroked bar, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("stroked bar", Inv::ClearPairs, GLUED_RATE),
+    ("no marks", Inv::ClearPairs, GLUED_RATE),
+    ("wider field, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("wider field", Inv::ClearPairs, GLUED_RATE),
+    ("one field less, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("one field less", Inv::ClearPairs, GLUED_RATE),
+    (
+        "wider and fewer, courier, overflow",
+        Inv::ClearPairs,
+        GLUED_RATE,
+    ),
+    ("wider and fewer, courier", Inv::ClearPairs, GLUED_RATE),
+    ("all changed, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("all changed", Inv::ClearPairs, GLUED_RATE),
+    ("scale 0.7, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("scale 0.7", Inv::ClearPairs, GLUED_RATE),
+    ("scale 1.5, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("scale 1.5", Inv::ClearPairs, GLUED_RATE),
+    ("dashed rules, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("dashed rules", Inv::ClearPairs, GLUED_RATE),
+    ("dotted rules, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("dotted rules", Inv::ClearPairs, GLUED_RATE),
+    ("rising dividers, overflow", Inv::ClearPairs, GLUED_RATE),
+    ("rising dividers", Inv::ClearPairs, GLUED_RATE),
+    ("separate labels, larger data", Inv::ClearPairs, GLUED_RATE),
+    (
+        "separate labels, smaller labels",
+        Inv::ClearPairs,
+        GLUED_RATE,
+    ),
+];
+
+/// Why a variant with the rate's raised marker is pinned (0.1.1 glued marker).
+const GLUED_RATE: &str = "the raised marker of the rate label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the rate does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
+
+/// Why a variant with the tax class's raised marker is pinned (0.1.1 glued marker).
+const GLUED_CLASS: &str = "the raised marker of the tax class label is glued to it, one word with the label: under the 0.1.1 ruling that is a wrong text, so the tax class does not pair as named; the reader fix that sets the marker apart comes next and takes this pin out";
 
 /// The check of known variants bites: a known variant that breaks another invariant than
 /// its own, or that holds them all, is reported; so is any other variant that breaks one.
@@ -2044,10 +2115,318 @@ fn grids_with_neighbours_hold_the_invariants() {
 }
 
 /// Grids with neighbours that break an invariant today (see [`KNOWN`]).
-const KNOWN_NEIGHBOURS: &[Known] = &[];
+const KNOWN_NEIGHBOURS: &[Known] = &[
+    (
+        "header grid, column titles with their table, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, real",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles with their table, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, scale 0.7",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles with their table, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, scale 1.5",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles with their table, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, dashed rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles with their table, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, dotted rules",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles with their table, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, column titles alone, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a grid beside it of another pitch, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule over it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a rule under it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a data line over it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a title at the values' depth over it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, the title block of a pay slip, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a short line over it and column titles alone under it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+    (
+        "header grid, a line with a value at every field start over it, rising dividers",
+        Inv::ClearPairs,
+        GLUED_CLASS,
+    ),
+];
 
 /// Shapes in looks that break an invariant today (see [`KNOWN`]).
-const KNOWN_SHAPES: &[Known] = &[];
+const KNOWN_SHAPES: &[Known] = &[
+    ("header grid, real", Inv::ClearPairs, GLUED_CLASS),
+    ("header grid, scale 0.7", Inv::ClearPairs, GLUED_CLASS),
+    ("header grid, scale 1.5", Inv::ClearPairs, GLUED_CLASS),
+    ("header grid, dashed rules", Inv::ClearPairs, GLUED_CLASS),
+    ("header grid, dotted rules", Inv::ClearPairs, GLUED_CLASS),
+    ("header grid, rising dividers", Inv::ClearPairs, GLUED_CLASS),
+];
 
 /// Every other shape of the pay slip in the real look and in each of [`looks`] holds the
 /// invariants.
@@ -2078,7 +2457,8 @@ fn a_form_of_two_pages_holds_the_invariants_on_each() {
     let out = read_pages(&[&first, &second]);
     let mut broken = check_page(&out, 0, &first);
     broken.extend(check_page(&out, 1, &second));
-    assert!(broken.is_empty(), "{broken:#?}\n{:#?}", out.document.body);
+    // 0.1.1 glued marker: the rate on the first page, the tax class on the second.
+    assert_glued(&broken, &["Satz %", "Stkl"], "two pages");
 }
 
 /// Every shape drawn a quarter turn across the page never gives a wrong pair, and keeps

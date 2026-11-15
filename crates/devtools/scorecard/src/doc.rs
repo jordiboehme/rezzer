@@ -259,7 +259,8 @@ impl View {
             .map(String::as_str)
             .filter(|l| !l.is_empty())
             .collect();
-        let text = held.join(" ");
+        // A word broken at the end of a line joins over the lines (see `norm`).
+        let text = norm(&held.join(" "));
         self.units.push(Unit {
             lines,
             text,

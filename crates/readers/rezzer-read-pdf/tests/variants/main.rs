@@ -1015,7 +1015,12 @@ fn want_facts(page: &axes::Page) -> Vec<scorecard::facts::Fact> {
                 && !label.trim().is_empty()
                 && !value.trim().is_empty()
             {
-                facts.push(Fact::pair(Term::exact(label), Term::exact(value)));
+                // A label with a raised marker is wanted with the marker set apart.
+                let label = match sheet.built.markers.iter().find(|(l, _)| l == label) {
+                    Some((l, m)) => format!("{l} {m}"),
+                    None => label.to_string(),
+                };
+                facts.push(Fact::pair(Term::exact(&label), Term::exact(value)));
             }
         }
     }
@@ -1055,6 +1060,23 @@ fn dump_generated_wants() {
             .unwrap();
         }
     }
+}
+
+/// A raised marker the page prints right after a label is wanted set apart from it: the
+/// pair of a marked label names the label and its marker as two words.
+#[test]
+fn a_raised_marker_is_wanted_set_apart() {
+    let shape = shape("header grid");
+    let page = axes::page_of(&shape, axes::BASE);
+    let lines: Vec<String> = want_facts(&page).iter().map(|f| f.to_string()).collect();
+    assert!(
+        lines.iter().any(|l| l == "pair: Stkl 1 == 3 [pair]"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l == "pair: Stkl == 3 [pair]"),
+        "{lines:#?}"
+    );
 }
 
 /// The exported facts say what the variant's own checks say: on a shape that reads right
