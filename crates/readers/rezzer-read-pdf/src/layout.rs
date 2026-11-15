@@ -333,7 +333,8 @@ impl Style {
     /// The listings in a monospaced face that go on over a page break as code (see
     /// [`layoutregions::segment::mono::listing_edges`]): each page's runs in the order of
     /// their places, its running headers and footers named. Only pages with a run in a
-    /// monospaced face are looked at, with the pages next to them.
+    /// monospaced face are copied and looked at: a listing goes on over a break only between
+    /// two of them, and every other page stands as a page without runs.
     fn listing_edges(
         &self,
         pages: &[PageText<'_>],
@@ -348,6 +349,9 @@ impl Style {
         let per_page: Vec<(Vec<layoutregions::TextRun>, Vec<u32>)> = pages
             .iter()
             .map(|p| {
+                if !p.runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+                    return (Vec::new(), Vec::new());
+                }
                 let mut order: Vec<&Run> = p.runs.iter().collect();
                 order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
                 let texts = order.into_iter().map(crate::engine::text_run).collect();
