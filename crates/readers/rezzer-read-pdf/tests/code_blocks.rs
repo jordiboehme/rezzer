@@ -199,7 +199,9 @@ fn no_label_and_value_pairs_are_made_of_the_code() {
     for p in &pages {
         for r in &p.regions.regions {
             let texts = region_texts(p, r);
-            let code = texts.iter().any(|t| t.contains("signups_final"));
+            let code = texts
+                .iter()
+                .any(|t| YAML.iter().any(|(_, line)| t.trim() == *line));
             assert!(
                 !(code && matches!(r.kind.name(), "label_value" | "table" | "list")),
                 "a {} region of the code: {texts:?}",
