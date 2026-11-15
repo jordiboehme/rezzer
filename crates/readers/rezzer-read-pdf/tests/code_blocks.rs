@@ -1120,3 +1120,145 @@ fn spans_on_a_page_without_code_lines_are_no_pairs() {
         );
     }
 }
+
+/// Lines of running text, each a line of the paragraph they stand in.
+const RUNNING: [&str; 2] = [
+    "The pipe reads each new file once and keeps a note of the files it has read so far,",
+    "so a file that is written again under the same name is not read a second time.",
+];
+
+/// A page with running text, short flat code lines between its paragraphs (no listing shaped
+/// as code: the use of the face is not proven) and a paragraph with a path broken over a line
+/// end and a key in its text.
+pub fn unsure_page() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    let para = |c: &mut String, y: &mut f32| {
+        for line in RUNNING {
+            *c += &show("F1", BODY, LEFT, *y, line);
+            *y -= 14.0;
+        }
+        *y -= 8.0;
+    };
+    for code in ["transform:", "id: \"GET($1, 'id')\"", "mode: append"] {
+        para(&mut c, &mut y);
+        c += &show("F3", CODE, LEFT, y, code);
+        y -= 22.0;
+    }
+    if let Piece::Text(lines) = &SHORT[0] {
+        for parts in lines.iter() {
+            let mut x = LEFT;
+            for &(text, mono) in parts.iter() {
+                if mono {
+                    c += &show("F3", CODE, x, y, text);
+                    x += text.chars().count() as f32 * step;
+                } else {
+                    c += &show("F1", BODY, x, y, text);
+                    x += helvetica_width(text, BODY);
+                }
+            }
+            y -= 14.0;
+        }
+    }
+    two_pages(&[c])
+}
+
+/// Where the use of the monospaced face is not proven, its lines are kept as laid out and its
+/// runs in lines of text stay plain text: no pair, no table, no code span, no line joined.
+#[test]
+fn an_unsure_face_is_kept_as_laid_out_and_never_a_table() {
+    let bytes = unsure_page();
+    let md = markdown(&read(&bytes));
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        for word in ["GET(", "transform", "mode", "s3://", "bucket", "event_kind"] {
+            assert!(!line.contains(word), "a table of the code: {line}\n{md}");
+        }
+    }
+    assert!(
+        md.contains("into s3://alpha-bucket/beta/{date}/ and the pipe"),
+        "the path is not plain text of its paragraph:\n{md}"
+    );
+    assert!(
+        !md.contains("`event_kind`"),
+        "a code span on an unsure page:\n{md}"
+    );
+    let (_, pages) = read_engine_pages(&bytes);
+    for p in &pages {
+        for r in &p.regions.regions {
+            let texts = region_texts(p, r);
+            let code = texts
+                .iter()
+                .any(|t| ["transform:", "mode: append"].contains(&t.trim()) || t.contains("GET("));
+            assert!(
+                !code || r.kind.name() == "spatial",
+                "a {} region of a code line: {texts:?}",
+                r.kind.name()
+            );
+        }
+    }
+}
+
+/// A listing that ends page 1 as code and goes on at the head of page 2, a page whose own use
+/// of the face is not proven: the lines that go on are code too.
+pub fn continued_pages() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut first = String::new();
+    let mut y = 300.0;
+    for line in RUNNING {
+        first += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 8.0;
+    for (indent, line) in [
+        (0, "table:"),
+        (2, "name: epsilon"),
+        (2, "columns: [id, at]"),
+    ] {
+        first += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    first += &show("F1", 8.0, 290.0, 40.0, "Page 1");
+    let mut second = String::new();
+    let mut y = 780.0;
+    for (indent, line) in [
+        (0, "policy_list:"),
+        (2, "- name: gamma_policy"),
+        (4, "on_column: delta_id"),
+    ] {
+        second += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    y -= 10.0;
+    for code in [
+        "owner: data_team",
+        "notes: none",
+        "mode: append",
+        "level: low",
+    ] {
+        for line in RUNNING {
+            second += &show("F1", BODY, LEFT, y, line);
+            y -= 14.0;
+        }
+        y -= 8.0;
+        second += &show("F3", CODE, LEFT, y, code);
+        y -= 22.0;
+    }
+    second += &show("F1", 8.0, 290.0, 40.0, "Page 2");
+    two_pages(&[first, second])
+}
+
+#[test]
+fn a_listing_that_goes_on_from_a_code_page_is_code_on_any_page() {
+    let md = markdown(&read(&continued_pages()));
+    assert!(
+        md.contains("```\npolicy_list:\n  - name: gamma_policy\n    on_column: delta_id\n```"),
+        "the lines that go on are not code:\n{md}"
+    );
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        assert!(
+            !line.contains("gamma_policy"),
+            "a table of the code: {line}\n{md}"
+        );
+    }
+}
