@@ -1622,9 +1622,8 @@ fn page_blocks_until(
             p
         }
     };
-    // Code spans are read only where the face is code (see `mono::code_spans`).
-    built.code_face =
-        judge_face(&mut engine_in, &mut flow, cx) == Some(layoutregions::segment::mono::Face::Code);
+    // The one judgement of the face, which the code spans are read by (see `mono::code_spans`).
+    built.face = judge_face(&mut engine_in, &mut flow, cx);
     let slots = flow.slots.clone();
     let mut notes: Vec<(String, LossReason, Severity)> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
@@ -4119,11 +4118,10 @@ struct Built {
     /// The inlines being built are a table cell's: no code span is read in them (a value set
     /// in a monospaced face is a value, not code).
     in_cell: bool,
-    /// The page's one judgement of its monospaced face says code (see [`judge_face`]): code
-    /// spans are read on it, where the engine finds them (see
-    /// [`layoutregions::segment::mono::code_spans`]). On a page whose face is data or unsure
-    /// no code span is read.
-    code_face: bool,
+    /// The page's one judgement of its monospaced face (see [`judge_face`]), `None` on a page
+    /// without a run in it: the engine reads the code spans by it (see
+    /// [`layoutregions::segment::mono::code_spans`]).
+    face: Option<layoutregions::segment::mono::Face>,
 }
 
 /// What a page's layout is building.
@@ -4744,8 +4742,8 @@ impl Built {
             return None;
         }
         self.probe(runs);
-        let spans = !self.in_cell && self.code_face;
-        match inlines(runs, (breaks, glued), spans, cx.links, cx.budget) {
+        let face = if self.in_cell { None } else { self.face };
+        match inlines(runs, (breaks, glued), face, cx.links, cx.budget) {
             Ok(mut built) => {
                 // Most blocks hold one or two inlines: the list keeps no spare room.
                 built.shrink_to_fit();
@@ -4947,14 +4945,12 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
 /// A line of a page: the page and the line's number on it.
 type PageLine = (u32, u32);
 
-/// For each of `runs`, whether the engine judges it a code span on a page whose face is code
-/// ([`layoutregions::segment::mono::code_spans`]), asked on the runs of each page apart (a
-/// line number is a line of its page). A run of white space only in the face (no ink, so no
-/// judgement of its own) is code where a run of its line is a span: the blank between two
-/// words of one statement. Empty when no run is in a monospaced face.
-fn code_spans_of(runs: &[&Run]) -> Vec<bool> {
-    use layoutregions::segment::mono::{Face, code_spans};
-    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+/// For each of `runs`, whether the engine judges it a code span by the page's one judgement of
+/// its face (`face`, see [`layoutregions::segment::mono::code_spans`]), asked on the runs of
+/// each page apart (a line number is a line of its page). Empty when no run is in a monospaced
+/// face.
+fn code_spans_of(runs: &[&Run], face: Option<layoutregions::segment::mono::Face>) -> Vec<bool> {
+    if face.is_none() || !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
         return Vec::new();
     }
     let mut out = vec![false; runs.len()];
@@ -4965,22 +4961,9 @@ fn code_spans_of(runs: &[&Run]) -> Vec<bool> {
         let at: Vec<usize> = (0..runs.len()).filter(|&k| runs[k].page == page).collect();
         let texts: Vec<layoutregions::TextRun> =
             at.iter().map(|&k| engine::text_run(runs[k])).collect();
-        for (&k, s) in at.iter().zip(code_spans(Face::Code, &texts)) {
+        let spans = layoutregions::segment::mono::code_spans(face, &texts);
+        for (&k, s) in at.iter().zip(spans) {
             out[k] = s;
-        }
-    }
-    let lines: HashSet<PageLine> = runs
-        .iter()
-        .zip(&out)
-        .filter(|(_, s)| **s)
-        .map(|(r, _)| (r.page, r.line))
-        .collect();
-    for (r, s) in runs.iter().zip(&mut out) {
-        if r.text.trim().is_empty()
-            && crate::text::is_monospaced(r.family)
-            && lines.contains(&(r.page, r.line))
-        {
-            *s = true;
         }
     }
     out
@@ -4993,15 +4976,15 @@ fn code_spans_of(runs: &[&Run]) -> Vec<bool> {
 /// Bold, italic and URI links are kept while `links` has room for their targets; past it a
 /// link's text stays without the link.
 ///
-/// With `spans` (the page's face is code), a run the engine judges a code span
-/// ([`layoutregions::segment::mono::code_spans`], on the runs of each page of `runs`) is code in
-/// the text: one code span for each stretch of such runs, a stretch that goes on over a line
-/// end too. A run of white space only in the face is code where its line holds a span. A run
-/// under a link is link text, and a footnote reference is a reference.
+/// A run the engine judges a code span by the page's face (`face`, `None` where no span is
+/// read: a table cell, a page without a run in the face; see
+/// [`layoutregions::segment::mono::code_spans`]) is code in the text: one code span for each
+/// stretch of such runs, a stretch that goes on over a line end too. A run under a link is link
+/// text, and a footnote reference is a reference.
 fn inlines(
     runs: &[&Run],
     (breaks, glued): (&[PageLine], &[PageLine]),
-    spans: bool,
+    face: Option<layoutregions::segment::mono::Face>,
     links: &LinkRoom,
     budget: &Budget,
 ) -> Result<Vec<Inline>, LimitHit> {
@@ -5020,11 +5003,7 @@ fn inlines(
     }
     let mut pieces: Vec<Piece> = Vec::new();
     // The engine's code spans, by the place of each run in `runs`.
-    let span = if spans {
-        code_spans_of(runs)
-    } else {
-        Vec::new()
-    };
+    let span = code_spans_of(runs, face);
     let mut last: Option<(u32, u32)> = None;
     // Where the ink of the last run with text ends, on its line, and that run.
     let mut ink_end = f32::MIN;
@@ -6435,7 +6414,7 @@ mod tests {
         let built = inlines(
             &refs,
             (&[], &[]),
-            true,
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6465,7 +6444,7 @@ mod tests {
         let built = inlines(
             &refs,
             (&[], &[]),
-            true,
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6487,7 +6466,7 @@ mod tests {
         let built = inlines(
             &refs,
             (&[], &[]),
-            true,
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6534,7 +6513,7 @@ mod tests {
             inlines(
                 &refs,
                 (&at(&lines[0].broken), &at(&lines[0].glued)),
-                false,
+                None,
                 &LinkRoom::new(u64::MAX),
                 &Budget::new(rezzer_limits::Limits::default()),
             )
@@ -6590,7 +6569,7 @@ mod tests {
         let built = inlines(
             &refs,
             (&[], &[]),
-            true,
+            Some(layoutregions::segment::mono::Face::Code),
             &room,
             &Budget::new(rezzer_limits::Limits::default()),
         )

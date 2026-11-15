@@ -912,21 +912,89 @@ pub fn mostly_figures(text: &str) -> bool {
 }
 
 /// For each run of `texts`, by id, whether it is a code span in the text of its line, by the
-/// page's one judgement of its face (`face`, see [`judged`]): the face is code, the run stands
-/// inside the text of its line ([`spans_of`]: on its baseline, no larger, a word space from
-/// it) and it is no figure ([`mostly_figures`]). On a page whose face is data or unsure no run
-/// is a code span: a value of a print run, or code whose use is not proven, stays plain text
-/// of its paragraph. `texts` are runs of one page, whole lines or the lines of one block of a
-/// host; a host writes the inlines of a block from this answer and judges no span itself.
-pub fn code_spans(face: Face, texts: &[TextRun]) -> Vec<bool> {
-    if face != Face::Code {
-        return vec![false; texts.len()];
+/// page's one judgement of its face (`face`, see [`judged`]; `None` where no span is read).
+/// A span is judged as a whole: a stretch is the runs of the monospaced face that follow each
+/// other on a line (by their left edge) with no run of another face with ink between them, a
+/// run of white space in the face included. It is a code span when the face is code, its first
+/// and last ink stand inside the text of the line (the nearest run of another face before it or
+/// after it on its baseline, no larger, within [`SPAN_GAP`] of that ink, as [`spans_of`] judges
+/// one run) and its text is no figure ([`mostly_figures`]). Every run of the stretch takes its
+/// answer, so a span drawn in one run or cut into more (a bold word in it, a kerning cut, a link
+/// edge) reads the same. On a page whose face is data or unsure no run is a code span: a value
+/// of a print run, or code whose use is not proven, stays plain text of its paragraph. `texts`
+/// are runs of one page, whole lines or the lines of one block of a host; a host writes the
+/// inlines of a block from this answer and judges no span itself.
+pub fn code_spans(face: Option<Face>, texts: &[TextRun]) -> Vec<bool> {
+    let mut out = vec![false; texts.len()];
+    if face != Some(Face::Code) {
+        return out;
     }
-    spans_of(texts)
-        .iter()
-        .zip(texts)
-        .map(|(near, r)| *near == Some(true) && !mostly_figures(&r.text))
-        .collect()
+    let mono = |i: u32| texts[i as usize].font_kind == FontKind::Monospace;
+    let inked = |i: u32| !texts[i as usize].text.trim().is_empty();
+    let mut by_line: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, r) in texts.iter().enumerate() {
+        if r.font_kind == FontKind::Monospace || !r.text.trim().is_empty() {
+            by_line.entry(r.line).or_default().push(i as u32);
+        }
+    }
+    work::add(texts.len() as u64);
+    for ids in by_line.values_mut() {
+        if !ids.iter().any(|&i| mono(i)) || ids.iter().all(|&i| mono(i)) {
+            continue;
+        }
+        // In place order; runs at one place keep their ids' order.
+        ids.sort_by(|&a, &b| {
+            texts[a as usize]
+                .x
+                .total_cmp(&texts[b as usize].x)
+                .then(a.cmp(&b))
+        });
+        work::add(ids.len() as u64);
+        let mut k = 0;
+        while k < ids.len() {
+            if !mono(ids[k]) {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            while k < ids.len() && mono(ids[k]) {
+                k += 1;
+            }
+            let stretch = &ids[start..k];
+            let ink: Vec<&TextRun> = stretch
+                .iter()
+                .filter(|&&i| inked(i))
+                .map(|&i| &texts[i as usize])
+                .collect();
+            let (Some(first), Some(last)) = (ink.first(), ink.last()) else {
+                continue;
+            };
+            let text: String = stretch
+                .iter()
+                .map(|&i| texts[i as usize].text.as_str())
+                .collect();
+            let (c0, c1) = (
+                first.x,
+                ink.iter().map(|r| r.x + r.w).fold(f32::MIN, f32::max),
+            );
+            // The nearest text of another face before and after the stretch.
+            let before = ids[..start].last().map(|&i| (&texts[i as usize], *first));
+            let after = ids.get(k).map(|&i| (&texts[i as usize], *last));
+            let near = [before, after].into_iter().flatten().any(|(t, code)| {
+                let size = t.size.max(1.0);
+                let gap = (t.x - c1).max(c0 - (t.x + t.w));
+                code.size <= t.size * (1.0 + CODE_SIZE_TIE)
+                    && (code.y - t.y).abs() <= CODE_SIZE_TIE * size
+                    && gap <= SPAN_GAP * size
+            });
+            if near && !mostly_figures(&text) {
+                for &i in stretch {
+                    out[i as usize] = true;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// For each run of the page of `texts`, by id, whether it is code that no pair or table rule

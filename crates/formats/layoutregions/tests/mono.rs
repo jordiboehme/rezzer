@@ -978,7 +978,7 @@ fn a_span_is_judged_by_the_engine() {
         );
         vec![text, code, after]
     };
-    let spans = |t: &[TextRun], face: Face| code_spans(face, t);
+    let spans = |t: &[TextRun], face: Face| code_spans(Some(face), t);
     let code = |gap: f32, size: f32, rise: f32| {
         spans(&line("auto_ingest", gap, size, rise), Face::Code) == vec![false, true, false]
     };
@@ -1045,7 +1045,7 @@ fn a_data_column_in_the_face_is_data_by_the_engine() {
     };
     let judge = |t: &[TextRun]| {
         let face = page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
-        let spans = face.map_or(0, |f| code_spans(f, t).iter().filter(|s| **s).count());
+        let spans = code_spans(face, t).iter().filter(|s| **s).count();
         (face, spans)
     };
     let flat = [0.0; 3];
@@ -1057,4 +1057,46 @@ fn a_data_column_in_the_face_is_data_by_the_engine() {
         judge(&page(RUNNING_WORDS, [0.0, 2.0, 4.0])),
         (Some(Face::Code), 2)
     );
+}
+
+/// A code span is judged as a whole: the runs of the face next to each other on a line, with no
+/// text of another face between them (a blank of the face included), are one stretch, judged
+/// by its first and last ink and by its text. A span drawn in one run or cut in three (a bold
+/// word in its middle, a kerning cut) gets the same answer for every run.
+#[test]
+fn a_span_drawn_in_several_runs_is_judged_as_one() {
+    use layoutregions::segment::mono::{Face, code_spans};
+    // "call", then the span in `parts` a word space after it, then " now" a word space after.
+    let line = |parts: &[&str]| {
+        let text = run("call", 50.0, 700.0, 0, FontKind::Unknown);
+        let mut x = text.x + text.w + 0.3 * SIZE;
+        let mut out = vec![text];
+        for p in parts {
+            let r = run(p, x, 700.0, 0, FontKind::Monospace);
+            x += r.w;
+            out.push(r);
+        }
+        out.push(run("now", x + 0.3 * SIZE, 700.0, 0, FontKind::Unknown));
+        out
+    };
+    let spans = |t: &[TextRun]| code_spans(Some(Face::Code), t);
+    assert_eq!(
+        spans(&line(&["fetch_rows(limit, offset)"])),
+        vec![false, true, false]
+    );
+    let mut three = line(&["fetch_rows(", "limit", ", offset)"]);
+    three[2].bold = true;
+    assert_eq!(spans(&three), vec![false, true, true, true, false]);
+    // A blank of the face between two words of the span is part of it.
+    assert_eq!(
+        spans(&line(&["fetch_rows(limit,", " ", "offset)"])),
+        vec![false, true, true, true, false]
+    );
+    // A figure is judged on the text of the whole stretch: no span, however it is cut.
+    assert_eq!(spans(&line(&["2026-11"])), vec![false; 3]);
+    assert_eq!(spans(&line(&["2026", "-11"])), vec![false; 4]);
+    // The order the runs come in changes nothing.
+    let mut shuffled = three.clone();
+    shuffled.reverse();
+    assert_eq!(spans(&shuffled), vec![false, true, true, true, false]);
 }

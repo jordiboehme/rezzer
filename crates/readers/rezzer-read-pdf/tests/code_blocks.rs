@@ -154,6 +154,9 @@ pub struct Shape {
     /// The code in the paragraph is set this many times the body size and this far off its
     /// baseline, in body sizes (`None`: as the code block is set, on the baseline).
     pub span: Option<(f32, f32)>,
+    /// Each code span of the paragraph is drawn in two runs, cut after its first word; with
+    /// `bold` its second word is set in the bold monospaced face.
+    pub split_spans: bool,
 }
 
 impl Default for Shape {
@@ -166,6 +169,7 @@ impl Default for Shape {
             blanks: false,
             body_size: false,
             span: None,
+            split_spans: false,
         }
     }
 }
@@ -236,7 +240,18 @@ pub fn page_with(mono: Mono, shape: Shape) -> Vec<u8> {
             let (px, py) = at(x, y);
             if mono {
                 let (size, rise) = shape.span.unwrap_or((code_size / BODY, 0.0));
-                c += &show("F3", size * body, px, py + rise * body, text);
+                let cut = if shape.split_spans {
+                    text.find(' ').unwrap_or(text.len() / 2).max(1)
+                } else {
+                    text.len()
+                };
+                let (head, tail) = text.split_at(cut);
+                c += &show("F3", size * body, px, py + rise * body, head);
+                if !tail.is_empty() {
+                    let face = if shape.bold { "F4" } else { "F3" };
+                    let tx = px + head.chars().count() as f32 * ADVANCE * size * body;
+                    c += &show(face, size * body, tx, py + rise * body, tail);
+                }
                 x += text.chars().count() as f32 * ADVANCE * size * BODY;
             } else {
                 c += &show("F1", body, px, py, text);
@@ -464,6 +479,35 @@ fn a_span_is_set_in_the_text_of_its_line() {
             "{at:?}: {md}"
         );
         assert!(md.contains("append_only"), "{at:?}: {md}");
+    }
+}
+
+/// A code span drawn in more runs reads as one span: each span of the paragraph cut after its
+/// first word, the rest in the same face or in the bold monospaced face, reads as the page
+/// drawn with each span in one run (runs split keep the read).
+#[test]
+fn a_span_cut_in_runs_reads_as_one_span() {
+    // The body of the read: the front matter names the size of the file, which the cuts change.
+    let body = |md: String| {
+        md.split_once("\n# ")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or(md)
+    };
+    let base = body(markdown(&read(&page(Mono::Flag, 1.0, (0.0, 0.0)))));
+    assert!(
+        base.contains("`CREATE PIPE load_events AS COPY INTO raw_events`"),
+        "{base}"
+    );
+    for bold in [false, true] {
+        let md = body(markdown(&read(&page_with(
+            Mono::Flag,
+            Shape {
+                split_spans: true,
+                bold,
+                ..Shape::default()
+            },
+        ))));
+        assert_eq!(md, base, "the spans cut in two runs, bold {bold}");
     }
 }
 
