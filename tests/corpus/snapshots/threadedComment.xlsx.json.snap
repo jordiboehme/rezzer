@@ -134,7 +134,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/threadedComment.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "47f1813c00f19e88e202f5915b419a0c2e5e2768f95524af0cb11634612d5158",
     "size": 9175

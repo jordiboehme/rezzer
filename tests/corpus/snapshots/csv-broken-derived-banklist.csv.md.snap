@@ -7,7 +7,7 @@ title: "csv-broken-derived-banklist.csv"
 description: "CSV, 9 rows x 9 columns. 1 table, 4 parts not read."
 resource: "<corpus>/web-text/csv-broken-derived-banklist.csv"
 tags: ["rezzer", "csv"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: csv
 detected_by: "delimited text (UTF-8), delimiter ',', 70% of rows with the same field count"
 encoding: "UTF-8"
-reader: "csv/0.1.0"
+reader: "csv/0.1.1"
 completeness: partial
 losses: 4
 language: "en"

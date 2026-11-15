@@ -508,7 +508,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/mustang-gnuaccounting-invoice-508.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "6fd91b9e3b47193c4a7d6ea4bc30b80d1fd3f9e2cf74f3300f66f16303157dc1",
     "size": 90271

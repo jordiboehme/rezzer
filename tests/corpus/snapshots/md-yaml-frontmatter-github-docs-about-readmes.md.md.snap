@@ -7,7 +7,7 @@ title: "About the repository README file"
 description: "Markdown, 3532 bytes, \"About the repository README file\"."
 resource: "<corpus>/web-text/md-yaml-frontmatter-github-docs-about-readmes.md"
 tags: ["rezzer", "markdown"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: markdown
 detected_by: "yaml frontmatter"
 encoding: "UTF-8"
-reader: "markdown/0.1.0"
+reader: "markdown/0.1.1"
 completeness: complete
 losses: 0
 language: "en"

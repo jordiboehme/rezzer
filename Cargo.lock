@@ -183,7 +183,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "barcodes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "rezzer-limits",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "csvsniff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "csv",
 ]
@@ -912,7 +912,7 @@ checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
 
 [[package]]
 name = "fileattrs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fileattrs",
  "libc",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "formulakit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "formualizer-parse",
 ]
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "layoutregions"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "libc"
@@ -1792,7 +1792,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "pagevision"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "llama-cpp-2",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "pagevision-eval"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "pagevision",
@@ -1878,7 +1878,7 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pdfparts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "adler2",
  "brotli-decompressor 6.3.1",
@@ -2277,7 +2277,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rezzer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assert_cmd",
  "barcodes",
@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "rezzer-derez",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-derez"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "ratatui",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-detect"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cfb",
  "csv",
@@ -2352,7 +2352,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-enrich"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rezzer-limits",
  "rezzer-model",
@@ -2362,7 +2362,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "layoutregions",
  "rezzer-limits",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-limits"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde",
@@ -2382,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memmap2",
  "rezzer-limits",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-pipeline"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fileattrs",
  "libc",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-csv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "csv",
  "csvsniff",
@@ -2460,7 +2460,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-markdown"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pulldown-cmark",
  "rezzer-limits",
@@ -2473,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-pdf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "barcodes",
  "base64",
@@ -2500,7 +2500,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-sheet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "calamine",
  "cfb",
@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rezzer-limits",
  "rezzer-model",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "insta",
  "pulldown-cmark",
@@ -2696,7 +2696,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scorecard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "lopdf",
  "pdfparts",
@@ -2788,14 +2788,14 @@ dependencies = [
 
 [[package]]
 name = "sheetlayout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "sheetparts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "quick-xml",
  "zip",
@@ -3028,7 +3028,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "textenc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -3608,7 +3608,7 @@ dependencies = [
 
 [[package]]
 name = "zipguard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "zip",
 ]

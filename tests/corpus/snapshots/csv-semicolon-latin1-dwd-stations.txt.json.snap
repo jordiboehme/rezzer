@@ -1354,7 +1354,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-semicolon-latin1-dwd-stations.txt",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "6d2b0ee5d3c33f27cb36e773b0fa35bfc3468cbac4306d89010f7b3f5bd8387b",
     "size": 148456

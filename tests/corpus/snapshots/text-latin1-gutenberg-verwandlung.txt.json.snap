@@ -174,7 +174,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/text-latin1-gutenberg-verwandlung.txt",
     "reader": {
       "id": "text",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "fe91c871104780ce5a8fe3e12e79b757f6fb5ffa28ed83d6186e618fb3bf344a",
     "size": 143353

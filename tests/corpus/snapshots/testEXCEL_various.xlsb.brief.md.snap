@@ -7,7 +7,7 @@ title: "testEXCEL_various.xlsb"
 description: "XLSB, 1 sheet, 2017-03-10. 1 table, 3 formulas, 2 parts not read."
 resource: "<corpus>/office/testEXCEL_various.xlsb"
 tags: ["rezzer", "xlsb"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,7 +16,7 @@ source_size: 22715
 file_modified: <modified>
 format: xlsb
 detected_by: "zip with [Content_Types].xml main part binary spreadsheet"
-reader: "sheet/0.1.0"
+reader: "sheet/0.1.1"
 completeness: complete
 losses: 3
 authors: ["Allison, Timothy B."]

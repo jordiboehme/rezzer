@@ -1743,7 +1743,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-broken-derived-banklist.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "aa22bb95031ea5ff6165378d0e74c4387b5746722c63571dcb6d3d95816ec2a6",
     "size": 996
