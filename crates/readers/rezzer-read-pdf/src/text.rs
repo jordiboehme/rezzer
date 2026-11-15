@@ -1047,6 +1047,16 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 )
             }),
         );
+        // The backgrounds of code in lines of text are no boxes or rules of the page: they
+        // part no text and make no cell.
+        let backgrounds = code_backgrounds(&dev.glyphs, &texts, &dev.rules);
+        if backgrounds.iter().any(|b| *b) {
+            let mut k = 0;
+            dev.rules.retain(|_| {
+                k += 1;
+                !backgrounds[k - 1]
+            });
+        }
         let found = regions::structure(n, &dev.rules, (width, height), &fields, &inked);
         drop(inked);
         drop(fields);
@@ -2058,6 +2068,105 @@ fn tag_hash(tag: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     tag.hash(&mut h);
     h.finish()
+}
+
+/// How much taller than the size of the code it holds a drawn box may be to be the background
+/// of one line of code: twice. A browser draws the background of a code span a little taller
+/// than its line of text; a box of two lines or more is no background of a span.
+const SPAN_BOX_LINES: f32 = 2.0;
+
+/// How far from a drawn box a rule may stand to be a side of it, in points: one, the width of
+/// a border.
+const BOX_SIDE: f32 = 1.0;
+
+/// Which of `rules` are the backgrounds of code in a line of text, or a side of one: a drawn
+/// rectangle at most [`SPAN_BOX_LINES`] times as tall as the code it holds, whose glyphs with
+/// ink are all in a monospaced face, with a glyph of text in another face on their baseline
+/// beside the box, within [`layoutregions::segment::mono::SPAN_GAP`] of its size and no
+/// smaller than the code ([`layoutregions::segment::mono::CODE_SIZE_TIE`]), the text before
+/// the box ending in no colon. A form's value in a box is set larger than its label, or a cell
+/// gap from it, or after a label that ends in a colon: that box stays a cell.
+fn code_backgrounds(glyphs: &[Gl], text: &Texts<'_>, rules: &[crate::tables::Rule]) -> Vec<bool> {
+    use layoutregions::segment::mono::{CODE_SIZE_TIE, SPAN_GAP};
+    let mut out = vec![false; rules.len()];
+    if !glyphs.iter().any(|g| is_monospaced(g.family)) {
+        return out;
+    }
+    let inked: Vec<&Gl> = glyphs
+        .iter()
+        .filter(|g| !g.invisible && !text.of(g).trim().is_empty())
+        .collect();
+    let mut found: Vec<[f32; 4]> = Vec::new();
+    for (k, r) in rules.iter().enumerate() {
+        if r.kind != crate::tables::RuleKind::Rect {
+            continue;
+        }
+        let (x0, y0, x1, y1) = (
+            r.x0.min(r.x1),
+            r.y0.min(r.y1),
+            r.x0.max(r.x1),
+            r.y0.max(r.y1),
+        );
+        let inside: Vec<&&Gl> = inked
+            .iter()
+            .filter(|g| {
+                // A glyph is in the box when its whole advance is: a comma set right after
+                // the box starts in its padding.
+                let end = g.x + g.adv.unwrap_or(0.5 * g.size);
+                g.x >= x0 - 0.5 && end <= x1 + 0.5 && g.y >= y0 && g.y <= y1
+            })
+            .collect();
+        let Some(first) = inside.first() else {
+            continue;
+        };
+        let size = first.size.max(0.1);
+        if !inside
+            .iter()
+            .all(|g| is_monospaced(g.family) && (g.y - first.y).abs() <= 0.1 * size)
+            || y1 - y0 > SPAN_BOX_LINES * size
+        {
+            continue;
+        }
+        let beside = inked.iter().any(|g| {
+            if is_monospaced(g.family) || (g.y - first.y).abs() > CODE_SIZE_TIE * g.size.max(0.1) {
+                return false;
+            }
+            let end = g.x + g.adv.unwrap_or(0.5 * g.size);
+            let gap = (g.x - x1).max(x0 - end);
+            gap >= -0.5 && gap <= SPAN_GAP * g.size && size <= g.size * (1.0 + CODE_SIZE_TIE)
+        });
+        // The text right before the box: a label that ends in a colon names a form field.
+        let label = inked
+            .iter()
+            .filter(|g| !is_monospaced(g.family) && (g.y - first.y).abs() <= 0.1 * size)
+            .filter(|g| g.x < x0)
+            .max_by(|a, b| a.x.total_cmp(&b.x))
+            .is_some_and(|g| text.of(g).trim_end().ends_with(':'));
+        if beside && !label {
+            out[k] = true;
+            found.push([x0, y0, x1, y1]);
+        }
+    }
+    // The sides of a background drawn as rules of their own.
+    if !found.is_empty() {
+        for (k, r) in rules.iter().enumerate() {
+            let (x0, y0, x1, y1) = (
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            );
+            if found.iter().any(|b| {
+                x0 >= b[0] - BOX_SIDE
+                    && x1 <= b[2] + BOX_SIDE
+                    && y0 >= b[1] - BOX_SIDE
+                    && y1 <= b[3] + BOX_SIDE
+            }) {
+                out[k] = true;
+            }
+        }
+    }
+    out
 }
 
 /// The family of a font by its name (in small letters, without a subset prefix): the name up
@@ -4474,6 +4583,88 @@ pub(crate) fn ocr_reasons(items: &PageItems, width: f32, height: f32) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Glyphs of `words` (text, x, monospaced) on one baseline at 10 points, 6 points each,
+    /// and their text.
+    fn line_glyphs(words: &[(&str, f32, bool)]) -> (Vec<Gl>, String) {
+        let mut text = String::new();
+        let mut out = Vec::new();
+        for &(word, x, mono) in words {
+            for (k, c) in word.chars().enumerate() {
+                let start = text.len() as u32;
+                text.push(c);
+                out.push(Gl {
+                    start,
+                    len: c.len_utf8() as u32,
+                    x: x + 6.0 * k as f32,
+                    y: 700.0,
+                    dx: 1.0,
+                    dy: 0.0,
+                    size: 10.0,
+                    adv: Some(6.0),
+                    bold: false,
+                    italic: false,
+                    family: if mono { MONOSPACED | 1 } else { 2 },
+                    mcid: None,
+                    invisible: false,
+                    layer: None,
+                    vertical: false,
+                    joined: false,
+                    head: false,
+                    actual: None,
+                    link: None,
+                });
+            }
+        }
+        (out, text)
+    }
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> crate::tables::Rule {
+        crate::tables::Rule {
+            x0,
+            y0,
+            x1,
+            y1,
+            kind: crate::tables::RuleKind::Rect,
+        }
+    }
+
+    #[test]
+    fn the_background_of_code_in_a_line_of_text_is_no_box() {
+        // `see` then the code `key_name` from 100 on a box that pads it by 1.5 points.
+        let (glyphs, text) = line_glyphs(&[("see", 76.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        let boxed = |h: f32| rect(98.5, 697.5, 149.5, 697.5 + h);
+        // A box a line tall: a background, with its side drawn as a bar of its own.
+        let side = crate::tables::Rule {
+            kind: crate::tables::RuleKind::Line,
+            ..rect(98.5, 697.5, 149.5, 698.0)
+        };
+        let found = code_backgrounds(&glyphs, &texts, &[boxed(12.0), side]);
+        assert_eq!(found, [true, true]);
+        // Taller than SPAN_BOX_LINES sizes: a box of its own.
+        let tall = 10.0 * SPAN_BOX_LINES * 1.1;
+        assert_eq!(code_backgrounds(&glyphs, &texts, &[boxed(tall)]), [false]);
+        let near = 10.0 * SPAN_BOX_LINES * 0.9;
+        assert_eq!(code_backgrounds(&glyphs, &texts, &[boxed(near)]), [true]);
+        // After a label that ends in a colon: a form's field.
+        let (glyphs, text) = line_glyphs(&[("Name:", 64.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        assert_eq!(code_backgrounds(&glyphs, &texts, &[boxed(12.0)]), [false]);
+        // A cell gap from the text: a form's value in its box.
+        let (glyphs, text) = line_glyphs(&[("see", 40.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        assert_eq!(code_backgrounds(&glyphs, &texts, &[boxed(12.0)]), [false]);
+    }
 
     #[test]
     fn a_cid_font_is_monospaced_by_its_widths_with_enough_glyphs() {
