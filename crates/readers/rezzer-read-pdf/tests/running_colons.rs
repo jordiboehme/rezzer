@@ -396,42 +396,53 @@ fn a_colon_line_that_stays_text_does_not_join_the_line_over_it() {
     );
 }
 
-/// A colon line that goes on the sentence of the line over it (that line fills the measure of
-/// its block and ends with no full stop) joins it, whether it opens with a small letter or a
-/// capital. The same line under a line that ends its sentence, or under a short name with no
-/// end mark, keeps a line of its own.
+/// A colon line that goes on the sentence of the line over it joins it: that line ends with no
+/// full stop at the measure of its paragraph, which the first line shows too (it ends 9.5
+/// points short of the second, within a space and one size), and the colon line opens with a
+/// small letter or a capital. The same two lines without the first show no measure and keep
+/// the break (no text is lost by it). Under a line that ends its sentence, or under a short
+/// name with no end mark, the colon line keeps a line of its own.
 #[test]
 fn a_colon_line_joins_the_line_over_it_only_to_go_on_its_sentence() {
-    let page = |first: &'static str, second: &'static str| {
-        let lines = [
-            ("F1", LEFT, 780.0, first),
-            ("F1", LEFT, 780.0 - PITCH, second),
-            (
-                "F1",
-                LEFT,
-                700.0,
-                "The worker keeps every row in the order of their time.",
-            ),
-        ];
+    let page = |over: &[&'static str], colon: &'static str| {
+        let mut lines: Vec<(&str, f32, f32, &str)> = over
+            .iter()
+            .enumerate()
+            .map(|(k, t)| ("F1", LEFT, 780.0 - PITCH * k as f32, *t))
+            .collect();
+        lines.push(("F1", LEFT, 780.0 - PITCH * over.len() as f32, colon));
+        lines.push((
+            "F1",
+            LEFT,
+            680.0,
+            "The worker keeps every row in the order of their time.",
+        ));
         markdown(&read(&lines_page(&lines)))
     };
-    let over = "The service writes the rows of each day to";
-    let md = page(over, "three tables: alpha beta");
+    let first = "The worker keeps every row in the order of their time, and it writes";
+    let over = "the rows of each day to the store of the gateway and then it writes to";
+    assert!((helvetica_width(over, BODY) - helvetica_width(first, BODY)).abs() < 12.5);
+    let md = page(&[first, over], "three tables: alpha beta");
     assert!(
-        md.contains("each day to three tables: alpha beta"),
+        md.contains("then it writes to three tables: alpha beta"),
         "the sentence is cut:\n{md}"
     );
-    let md = page(over, "Tables: Alpha Beta");
+    let md = page(&[first, over], "Tables: Alpha Beta");
     assert!(
-        md.contains("each day to Tables: Alpha Beta"),
+        md.contains("then it writes to Tables: Alpha Beta"),
         "the sentence is cut:\n{md}"
     );
     let own_line = |md: &str, line: &str| md.lines().any(|l| l.trim_end_matches('\\') == line);
+    let md = page(&[over], "Tables: Alpha Beta");
+    assert!(own_line(&md, "Tables: Alpha Beta"), "the line joins:\n{md}");
     let md = page(
-        "The service writes the rows of each day to three tables.",
+        &[
+            first,
+            "the rows of each day to the store of the gateway and the tables.",
+        ],
         "Tables: Alpha Beta",
     );
     assert!(own_line(&md, "Tables: Alpha Beta"), "the line joins:\n{md}");
-    let md = page("Quill Works", "Phone: 0400/123-");
+    let md = page(&["Quill Works"], "Phone: 0400/123-");
     assert!(own_line(&md, "Phone: 0400/123-"), "the line joins:\n{md}");
 }

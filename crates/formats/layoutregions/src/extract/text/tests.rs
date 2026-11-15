@@ -612,42 +612,118 @@ fn a_line_of_its_own_is_never_joined_to_the_line_over_it() {
 }
 
 /// The breaks of the block of `lines` (text, width), one run each at the left edge of the
-/// body, a pitch of 12 points apart in a body of 10 points.
-fn breaks_of(lines: &[(&str, f32)]) -> Vec<(u32, u32)> {
+/// body, a pitch of 12 points apart in a body of 10 points; `face` sets the face of a line by
+/// its index.
+fn breaks_with(lines: &[(&str, f32)], face: &dyn Fn(usize, &mut TextRun)) -> Vec<(u32, u32)> {
     let runs: Vec<TextRun> = lines
         .iter()
         .enumerate()
-        .map(|(k, &(text, w))| TextRun {
-            w,
-            ..run(text, k as u32, 700.0 - 12.0 * k as f32, 10.0)
+        .map(|(k, &(text, w))| {
+            let mut r = TextRun {
+                w,
+                ..run(text, k as u32, 700.0 - 12.0 * k as f32, 10.0)
+            };
+            face(k, &mut r);
+            r
         })
         .collect();
     let lines = text_lines(&runs);
     line_breaks(&lines, 0, lines.len(), &[], &no_amount)
 }
 
-/// A colon line under a line of prose that fills the measure and ends with no end mark goes
-/// on the sentence of that line: no break before it, though it opens with a capital.
-#[test]
-fn a_colon_line_inside_a_wrapped_sentence_gets_no_break() {
-    let breaks = breaks_of(&[
-        (
-            "The mill makes tools of steel. We ship goods to many lands far and near, and",
-            300.0,
-        ),
-        ("Northland: 40 percent of all goods", 200.0),
-    ]);
-    assert_eq!(breaks, []);
+/// The breaks of the block of `lines` (text, width), all in one plain face.
+fn breaks_of(lines: &[(&str, f32)]) -> Vec<(u32, u32)> {
+    breaks_with(lines, &|_, _| {})
 }
 
-/// A short line with no end mark (a name) over a colon line keeps the break: the colon line
-/// stays a label line of its own.
+/// A colon line under a line of prose that ends with no end mark at the edge another line of
+/// the block also ends at (the measure) goes on the sentence of that line: no break before
+/// it, though it opens with a capital. Without the line that shows the measure the same two
+/// lines prove nothing and keep the break (no text is lost by it).
 #[test]
-fn a_short_line_without_an_end_mark_keeps_the_break() {
+fn a_colon_line_inside_a_wrapped_sentence_gets_no_break() {
+    let full = (
+        "The mill makes tools of steel. We ship goods to many lands",
+        300.0,
+    );
+    let over = ("far and near, and the largest share goes north, and", 298.0);
+    let colon = ("Northland: 40 percent of all goods", 200.0);
+    assert_eq!(breaks_of(&[full, over, colon]), []);
+    assert_eq!(breaks_of(&[over, colon]), [(0, 1)]);
+}
+
+/// The line over a label line is the widest line of its block, but no other line ends at its
+/// edge: it shows no measure, so it is no wrapped line and the label line keeps its break.
+/// Each shape goes through `label_line` alone: its lines are too long for an address
+/// (`short`), the line over the label line is too wide to be short (`fits`), and the block
+/// reads as no row of fields (`lines_apart`).
+#[test]
+fn a_widest_line_with_no_second_line_at_its_edge_keeps_the_break() {
+    let phone = ("Phone: 12345", 70.0);
+    // A long company name.
     assert_eq!(
-        breaks_of(&[("Quill Works", 60.0), ("Phone: 12345", 70.0)]),
+        breaks_of(&[
+            ("Lorem Ipsum and Dolor Amet Works of the North", 250.0),
+            phone
+        ]),
         [(0, 1)]
     );
+    // A signature line over a date label line.
+    assert_eq!(
+        breaks_of(&[
+            ("Signature of the person in charge of the works", 230.0),
+            ("Date: 12.03.2024", 80.0),
+        ]),
+        [(0, 1)]
+    );
+    // A street and town line.
+    assert_eq!(
+        breaks_of(&[("Long Mill Road 12 Amet", 150.0), phone]),
+        [(0, 1)]
+    );
+    // A long label and value line whose value does not part by the pair rule.
+    assert_eq!(
+        breaks_of(&[
+            (
+                "Terms: free delivery to the door of the buyer in all lands",
+                280.0
+            ),
+            phone,
+        ]),
+        [(0, 1)]
+    );
+    // A name, then the street (the widest line), then the label line. The name ends 30 points
+    // short of the street: under the wrap room (12.5 + 35 = 47.5 points with the first word of
+    // the label line), so it is no short line for `wraps`, but over a space and `SPARE` (12.5
+    // points), so it does not end at the street's edge and shows no measure.
+    assert_eq!(
+        breaks_of(&[
+            ("Quill Works of the North", 170.0),
+            ("Long Mill Road 12 in the Old Amet Town", 200.0),
+            phone,
+        ]),
+        [(0, 2)]
+    );
+}
+
+/// The second line at the measure moved both ways: a line that ends 12 points short of the
+/// widest line (within a space and `SPARE`, 12.5 points) shows the measure and the label line
+/// under the widest line goes on its sentence; 13 points short it shows none and the break
+/// stays.
+#[test]
+fn a_second_line_at_the_edge_shows_the_measure() {
+    let breaks = |short: f32| {
+        breaks_of(&[
+            (
+                "The mill makes tools of steel. We ship goods to",
+                300.0 - short,
+            ),
+            ("many lands far and near, and the largest share", 300.0),
+            ("Northland: 40 percent of all goods", 200.0),
+        ])
+    };
+    assert_eq!(breaks(12.0), []);
+    assert_eq!(breaks(13.0), [(0, 2)]);
 }
 
 /// The lines of a block that reads as sentences: a full line, then a line of `width` that ends
@@ -666,9 +742,10 @@ fn over_colon_line(end: &str, width: f32) -> Vec<(u32, u32)> {
 }
 
 /// A wrapped line reaches the right edge of its block within the room `wraps` leaves for a
-/// space, [`SPARE`] and the next line's first word: 12.5 + 58.8 = 71.3 points. The line over
-/// the colon line moved both ways: 70 points short of the edge it is wrapped and the colon
-/// line goes on its sentence, 73 points short it is a short line and the break stays.
+/// space, [`SPARE`] and the next line's first word: 12.5 + 58.8 = 71.3 points, and the first
+/// line ends at that edge too. The line over the colon line moved both ways: 70 points short
+/// of the edge it is wrapped and the colon line goes on its sentence, 73 points short it is a
+/// short line and the break stays.
 #[test]
 fn a_colon_line_loses_its_break_only_under_a_wrapped_line() {
     assert_eq!(over_colon_line("", 300.0), []);
@@ -676,26 +753,50 @@ fn a_colon_line_loses_its_break_only_under_a_wrapped_line() {
     assert_eq!(over_colon_line("", 300.0 - 73.0), [(0, 2)]);
 }
 
-/// A colon line that opens with a small letter goes on the sentence of a line with no end
-/// mark however short that line is, as before: ragged prose whose next words (a code span)
-/// did not fit. Over a sentence end it keeps its break. The line ends 90 points short of the
-/// edge: more than the wrap room (71.3 points), less than the room of a short line (`fits`:
-/// 2.5 + 58.8 + 45 = 106.3 points).
-#[test]
-fn a_small_letter_goes_on_a_short_line() {
-    let breaks = |end: &str| {
-        let middle = format!("far and near{end}");
-        breaks_of(&[
+/// The lines over a lowercase colon line: a full line, then a line 90 points short of the
+/// edge (over the wrap room, 71.3 points, under the room of a short line for `fits`: 2.5 +
+/// 58.8 + 45 = 106.3 points) that ends with `end`, then the colon line, in the monospaced face
+/// when `code`.
+fn over_small_letter(end: &str, code: bool) -> Vec<(u32, u32)> {
+    let middle = format!("far and near{end}");
+    breaks_with(
+        &[
             (
                 "The mill makes tools of steel. We ship goods to many lands",
                 300.0,
             ),
             (&middle, 300.0 - 90.0),
             ("northland: 40 percent of all goods", 200.0),
-        ])
-    };
-    assert_eq!(breaks(""), []);
-    assert_eq!(breaks("."), [(0, 2)]);
+        ],
+        &|k, r| {
+            if k == 2 && code {
+                r.font_kind = FontKind::Monospace;
+            }
+        },
+    )
+}
+
+/// A colon line that opens with a small letter in the monospaced face (a code span) goes on the
+/// sentence of a line with no end mark however short that line is: ragged prose whose next
+/// words, the span, did not fit. In a proportional face the small letter proves nothing (a
+/// short line over `web:` or `tel:`) and the break stays; over a sentence end it stays too.
+#[test]
+fn a_small_letter_goes_on_a_short_line_only_in_code() {
+    assert_eq!(over_small_letter("", true), []);
+    assert_eq!(over_small_letter("", false), [(0, 2)]);
+    assert_eq!(over_small_letter(".", true), [(0, 2)]);
+}
+
+/// A town line over a label line that opens with a small letter keeps its break.
+#[test]
+fn a_town_line_over_a_small_label_keeps_the_break() {
+    assert_eq!(
+        breaks_of(&[
+            ("40123 Dolor Town", 90.0),
+            ("web: www.ipsum.example", 120.0)
+        ]),
+        [(0, 1)]
+    );
 }
 
 /// A semicolon ends the line over a colon line as today: the break stays, however full the
@@ -714,30 +815,23 @@ fn a_sentence_end_keeps_the_break() {
     }
 }
 
-/// A line in bold that fills its block (a name) over a plain colon line is no sentence that
-/// goes on: the break stays. The same line in the plain face loses it.
+/// A line in bold at the measure of its block (a name) over a plain colon line is no sentence
+/// that goes on: the break stays. The same line in the plain face loses it.
 #[test]
 fn a_colon_line_under_a_line_in_another_face_keeps_the_break() {
     let breaks = |bold: bool| {
-        let runs = [
-            TextRun {
-                w: 300.0,
-                bold,
-                ..run(
-                    "Lorem Ipsum and Dolor Amet Works of the North and",
-                    0,
-                    700.0,
-                    10.0,
-                )
-            },
-            TextRun {
-                w: 200.0,
-                ..run("Northland: 40 percent of all goods", 1, 688.0, 10.0)
-            },
-        ];
-        let lines = text_lines(&runs);
-        line_breaks(&lines, 0, 2, &[], &no_amount)
+        breaks_with(
+            &[
+                (
+                    "The mill makes tools of steel. We ship goods to many lands",
+                    300.0,
+                ),
+                ("Lorem Ipsum and Dolor Amet Works of the North and", 300.0),
+                ("Northland: 40 percent of all goods", 200.0),
+            ],
+            &|k, r| r.bold = bold && k == 1,
+        )
     };
-    assert_eq!(breaks(true), [(0, 1)]);
-    assert_eq!(breaks(false), []);
+    assert!(breaks(true).contains(&(0, 2)));
+    assert!(!breaks(false).contains(&(0, 2)));
 }

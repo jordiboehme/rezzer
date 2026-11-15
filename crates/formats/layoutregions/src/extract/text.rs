@@ -563,7 +563,8 @@ fn line_breaks<R: LineRun>(
         hi += 1;
     }
     let column = &all[lo..hi];
-    let around = wraps(column, &ink_edges(column), ends_in_amount);
+    let column_edges = ink_edges(column);
+    let around = wraps(column, &column_edges, ends_in_amount);
     let edges = ink_edges(lines);
     // One edge of the block's lines, in the largest text size among them (see [`EDGE_SIZES`]).
     let edge = EDGE_SIZES * lines.iter().map(|l| l.size).fold(0.0, f32::max);
@@ -618,9 +619,7 @@ fn line_breaks<R: LineRun>(
         let apart = !wraps[k] || !around[i - lo + k];
         let column = other_column(a, b, lines[k].y - next.y, lines[k].size.max(next.size));
         let own = own.get(i + k + 1).is_some_and(|&o| o);
-        // The line fills its measure: the next line's first word would not have fit after it
-        // within the widest line, with the room `wraps` leaves for a space and [`SPARE`].
-        let wrapped = a.1 + (0.25 + SPARE) * next.size + word > right;
+        let wrapped = filled(&column_edges, i - lo + k, next.size, word);
         let label = label_line(&lines[k], next, wrapped);
         if own
             || fits
@@ -638,20 +637,50 @@ fn line_breaks<R: LineRun>(
     out
 }
 
+/// Whether the line `at` of a column (with the ink edges `edges`) fills its measure, as a line
+/// wrapped in prose does: the measure is the right edge of the column's lines but the next line
+/// (`at + 1`, of text `size`, its first word `word` wide); the line ends within the room
+/// [`wraps`] leaves for a space, [`SPARE`] and that word before it; and a line other than the
+/// two ends at the measure, within a space and [`SPARE`] (the error of a word's width), so the
+/// measure is shown by a line of its own. One line alone shows no measure: the widest line of a
+/// block (a long name over a label line) always reaches its own edge.
+fn filled(edges: &[(f32, f32)], at: usize, size: f32, word: f32) -> bool {
+    let others = || {
+        edges
+            .iter()
+            .enumerate()
+            .filter(move |&(m, _)| m != at && m != at + 1)
+            .map(|(_, e)| e.1)
+    };
+    let Some(&(_, end)) = edges.get(at) else {
+        return false;
+    };
+    let measure = others().fold(end, f32::max);
+    end + (0.25 + SPARE) * size + word > measure
+        && others().any(|e| e + (0.25 + SPARE) * size > measure)
+}
+
 /// Whether `next` is a line of a short label with a colon and its value (it parts so by the
 /// line pair rule, see [`crate::typers::pairs::line_pair_cut`]) that stays text, under `prev`:
 /// it is a line of its own, never joined to the line over it, unless it goes on the sentence
 /// of that line. Only proof says it goes on: `prev` ends with no full stop, `!`, `?`, colon or
-/// semicolon, and `next` opens with a small letter (ragged prose whose next words did not fit,
-/// a code span among them) or `prev` is `wrapped`, it fills the measure of its block (see
-/// [`line_breaks`]), and `next` opens in the face `prev` ends with (see [`one_face`]: a bold
-/// name over a plain label line is no sentence that goes on). A short line with no end mark
-/// (a name, a town, a short title) over a colon line that opens with a capital or a digit
-/// keeps the break. A label line whose pair the typers did not read keeps its place
-/// as a line.
+/// semicolon, and
+/// - `prev` is `wrapped`: it fills the measure another line of its block or column ends at
+///   (see [`filled`]), and `next` opens in the face `prev` ends with
+///   (see [`one_face`]: a bold name over a plain label line is no sentence that goes on), or
+/// - `next` opens with a small letter in the monospaced face: a code span that did not fit at
+///   the end of a ragged line of prose.
+///
+/// A short line with no end mark (a name, a town, a short title), or the widest line of a
+/// block with no second line at its edge, keeps the break, whatever the colon line opens with.
 fn label_line<R: LineRun>(prev: &TextLine<'_, R>, next: &TextLine<'_, R>, wrapped: bool) -> bool {
+    let code = next
+        .runs
+        .iter()
+        .find(|r| !r.text().trim().is_empty())
+        .is_some_and(LineRun::mono);
     let goes_on = !prev.text.ends_with(['.', '!', '?', ':', ';'])
-        && (next.text.starts_with(char::is_lowercase) || wrapped && one_face(prev, next));
+        && (wrapped && one_face(prev, next) || code && next.text.starts_with(char::is_lowercase));
     !goes_on && crate::typers::pairs::line_pair_cut(next.runs, false).is_some()
 }
 
