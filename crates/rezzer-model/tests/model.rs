@@ -1528,7 +1528,9 @@ fn a_list_start_is_left_out_of_the_json_when_it_is_one() {
 
 #[test]
 fn a_list_starting_at_one_serializes_as_in_0_1_0() {
-    // An ordered list object as the v0.1.0 JSON snapshot of a Markdown corpus file holds it.
+    // An ordered list object as v0.1.0 wrote it: lines 45 to 142 of
+    // `v0.1.0:tests/corpus/snapshots/md-wikilinks-foam-docs.md.json.snap`. The text is from the
+    // Foam docs (MIT), listed in `tests/corpus/MANIFEST.md`.
     let fixture = include_str!("fixtures/list-0.1.0.json");
     let block: Block = serde_json::from_str(fixture).expect("a 0.1.0 list reads");
     let Block::List { ordered, start, .. } = &block else {

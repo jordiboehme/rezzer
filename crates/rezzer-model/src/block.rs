@@ -150,7 +150,9 @@ pub enum Block {
         ordered: bool,
         /// The number of the first item of an ordered list when it is not 1: `None` for 1 and
         /// for a bullet list. Left out of the JSON when `None`, so a list without it is written
-        /// as before and an older consumer reads past it.
+        /// as before and an older consumer reads past it. Any `u32` is allowed: a list whose last
+        /// number passes nine digits (more than CommonMark reads) is written as a bullet list
+        /// with each item's number as its first text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         start: Option<u32>,
         /// One entry per list item, each a sequence of blocks.

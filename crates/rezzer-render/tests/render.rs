@@ -8042,6 +8042,24 @@ fn a_nested_list_not_starting_at_one_is_apart_from_the_item_line() {
     let lists = parsed_lists(&md);
     assert_eq!(lists.len(), 2, "{md}");
     assert_eq!(lists[1], (Some(16), 1, vec!["Alpha".into()]), "{md}");
+    // A task item without text: its check box is paragraph text to plain CommonMark, so the
+    // late list needs the blank line there too.
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![vec![
+            Block::Task {
+                state: TaskState::Open,
+                inlines: vec![],
+                anchor: None,
+            },
+            ordered(Some(16), &["Alpha"]),
+        ]],
+        anchor: None,
+    }]);
+    let lists = parsed_lists(&md);
+    assert_eq!(lists.len(), 2, "{md}");
+    assert_eq!(lists[1], (Some(16), 1, vec!["Alpha".into()]), "{md}");
     // The lead line of an ordered item that itself starts late.
     let md = body_of(vec![Block::List {
         ordered: true,

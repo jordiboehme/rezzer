@@ -761,6 +761,9 @@ pub(crate) fn list_block(
                     && !item.get(1).is_some_and(starts_late);
                 let body = match (head.is_empty(), rest.is_empty()) {
                     (_, true) => head,
+                    // A check box without text is paragraph text to plain CommonMark, which a
+                    // late list cannot break into.
+                    (true, false) if item.get(1).is_some_and(starts_late) => format!("\n\n{rest}"),
                     (true, false) => format!("\n{rest}"),
                     (false, false) if tight_next => format!("{head}\n{rest}"),
                     (false, false) => format!("{head}\n\n{rest}"),
