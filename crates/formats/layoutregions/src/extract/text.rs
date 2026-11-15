@@ -62,7 +62,7 @@ pub enum TextBlock {
     /// A list item: its marker takes the first `cut` bytes of the trimmed text of its first
     /// line. It `joins` the list of the item before it.
     Item {
-        ordered: bool,
+        mark: ListMark,
         cut: usize,
         joins: bool,
     },
@@ -70,13 +70,38 @@ pub enum TextBlock {
     Paragraph { breaks: Vec<(u32, u32)> },
 }
 
-/// The block that line `i` of `lines` opens, and the line after it. `open_list` is whether
-/// the block before it was a list item that is still open (a line without text leaves it
-/// open; a heading or a paragraph closes it).
+/// The marker of a list item: a bullet, or the number it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMark {
+    Bullet,
+    Number(u32),
+}
+
+impl ListMark {
+    /// Whether an item marked `next` goes on the list of an item marked `self`: a bullet after
+    /// a bullet, `n + 1` after `n`. A number that jumps (or goes back) starts a list of its own,
+    /// so the list keeps the number of its first item and its items count on by one.
+    pub fn runs_on_to(self, next: ListMark) -> bool {
+        match (self, next) {
+            (ListMark::Bullet, ListMark::Bullet) => true,
+            (ListMark::Number(n), ListMark::Number(m)) => n.checked_add(1) == Some(m),
+            _ => false,
+        }
+    }
+
+    /// Whether the mark is a number.
+    pub fn ordered(self) -> bool {
+        matches!(self, ListMark::Number(_))
+    }
+}
+
+/// The block that line `i` of `lines` opens, and the line after it. `open_list` is the mark of
+/// the last item of the list still open before it (a line without text leaves it open; a
+/// heading or a paragraph closes it).
 pub fn next_block<R: LineRun>(
     lines: &[TextLine<'_, R>],
     i: usize,
-    open_list: bool,
+    open_list: Option<ListMark>,
     cx: &TextCx<'_>,
 ) -> (TextBlock, usize) {
     debug_assert_eq!(cx.block.len(), lines.len(), "one block key per line");
@@ -103,7 +128,7 @@ pub fn next_block<R: LineRun>(
             .count();
         let mid_sentence =
             k > 0 && goes_on(k - 1, k) && !lines[k - 1].text.ends_with(['.', ':', ';', '!', '?']);
-        (!(found.0 && digits >= 3 && mid_sentence)).then_some(found)
+        (!(found.0.ordered() && digits >= 3 && mid_sentence)).then_some(found)
     };
     if let Some(level) = heading_level(l) {
         // The heading ends with its block of its own (or where its lines end); whether it is
@@ -144,7 +169,7 @@ pub fn next_block<R: LineRun>(
             j,
         );
     }
-    if let Some((ordered, cut)) = marker(i) {
+    if let Some((mark, cut)) = marker(i) {
         let mut j = i + 1;
         while j < lines.len()
             && heading_level(&lines[j]).is_none()
@@ -154,16 +179,11 @@ pub fn next_block<R: LineRun>(
         {
             j += 1;
         }
-        // An item follows the item before it when the gap is not over twice the usual.
-        let joins = i > 0 && open_list && list_gap_ok(&lines[i - 1], l);
-        return (
-            TextBlock::Item {
-                ordered,
-                cut,
-                joins,
-            },
-            j,
-        );
+        // An item follows the item before it when its mark runs on from that item's (see
+        // [`ListMark::runs_on_to`]) and the gap is not over twice the usual.
+        let joins =
+            i > 0 && open_list.is_some_and(|m| m.runs_on_to(mark)) && list_gap_ok(&lines[i - 1], l);
+        return (TextBlock::Item { mark, cut, joins }, j);
     }
     let mut j = i + 1;
     while j < lines.len()
@@ -250,12 +270,16 @@ fn bold_title_after<R: LineRun>(lines: &[TextLine<'_, R>]) -> bool {
     pitch > 0.0 && prev.y - cur.y > TITLE_STEP * pitch
 }
 
-/// The marker of a list line: `(ordered, bytes of marker and the space after it)`.
-pub fn list_marker(text: &str) -> Option<(bool, usize)> {
+/// The largest number of digits a list number has: CommonMark reads at most nine, and a longer
+/// run of digits before a point is an identifier or an amount, not a line number.
+const MAX_MARK_DIGITS: usize = 9;
+
+/// The marker of a list line: its mark and the bytes of marker and the space after it.
+pub fn list_marker(text: &str) -> Option<(ListMark, usize)> {
     let first = text.chars().next()?;
     if first == '\u{2022}' {
         let rest = &text[first.len_utf8()..];
-        return Some((false, text.len() - rest.trim_start().len()));
+        return Some((ListMark::Bullet, text.len() - rest.trim_start().len()));
     }
     if matches!(first, '-' | '*' | '\u{2013}') {
         let rest = &text[first.len_utf8()..];
@@ -266,12 +290,12 @@ pub fn list_marker(text: &str) -> Option<(bool, usize)> {
         // a code set between stars): no bullet.
         let closed = first == '*' && rest.split_whitespace().any(|w| w == "*");
         if pad == 1 && !closed {
-            return Some((false, text.len() - rest.trim_start().len()));
+            return Some((ListMark::Bullet, text.len() - rest.trim_start().len()));
         }
         return None;
     }
     let digits = text.chars().take_while(char::is_ascii_digit).count();
-    if digits == 0 {
+    if digits == 0 || digits > MAX_MARK_DIGITS {
         return None;
     }
     let rest = &text[digits..];
@@ -279,7 +303,12 @@ pub fn list_marker(text: &str) -> Option<(bool, usize)> {
     if !after.starts_with(char::is_whitespace) {
         return None;
     }
-    Some((true, text.len() - after.trim_start().len()))
+    // Nine digits always fit.
+    let number = text[..digits].parse().ok()?;
+    Some((
+        ListMark::Number(number),
+        text.len() - after.trim_start().len(),
+    ))
 }
 
 /// Whether a line opens with a `*`, `-` or U+2013 run whose padding a piece gap parts from

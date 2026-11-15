@@ -27,7 +27,7 @@ use rezzer_model::{
 use layoutregions::GapIn;
 use layoutregions::extract::spatial::SpatialFrame;
 use layoutregions::extract::text::{
-    Demotion, TextBlock, TextCx, continues, list_marker, next_block, signed_amount,
+    Demotion, ListMark, TextBlock, TextCx, continues, list_marker, next_block, signed_amount,
 };
 #[cfg(doc)]
 use layoutregions::file::FileFacts;
@@ -4066,6 +4066,8 @@ pub(crate) fn time_over(budget: &Budget) -> Result<(), LimitHit> {
 #[derive(Default)]
 struct Built {
     blocks: Vec<Block>,
+    /// The mark of the last item of the list built last (see [`Built::item`]).
+    last_mark: Option<ListMark>,
     stop: Option<LimitHit>,
     /// What is being built now, which a stop cuts.
     pending: Pending,
@@ -4836,15 +4838,22 @@ impl Built {
         }
     }
 
-    /// Adds a list item; it joins the list just built when `list` names the same list.
+    /// Adds a list item; it joins the list just built when `list` names the same list and its
+    /// mark runs on from the mark of that list's last item (see [`ListMark::runs_on_to`]): a
+    /// tagged list whose numbers jump is two lists. A new list keeps the number of its first
+    /// item as its start.
     fn item(
         &mut self,
         list: Option<usize>,
-        ordered: bool,
+        mark: ListMark,
         runs: Vec<&Run>,
         cx: &Context<'_>,
         open: &mut Option<Option<usize>>,
     ) {
+        let runs_on = self.last_mark.is_some_and(|m| m.runs_on_to(mark));
+        if !runs_on {
+            *open = None;
+        }
         let joins = *open == Some(list) && matches!(self.blocks.last(), Some(Block::List { .. }));
         self.pending = if joins { Pending::Item } else { Pending::Block };
         let Some(inlines) = self.inlines(&runs, cx) else {
@@ -4855,6 +4864,7 @@ impl Built {
             && let Some(Block::List { items, .. }) = self.blocks.last_mut()
         {
             items.push(vec![para]);
+            self.last_mark = Some(mark);
             // The item joins a list that is kept already.
             self.mark = None;
             self.probes_found();
@@ -4862,13 +4872,17 @@ impl Built {
         }
         self.push(
             Block::List {
-                ordered,
-                start: None,
+                ordered: mark.ordered(),
+                start: match mark {
+                    ListMark::Number(n) if n != 1 => Some(n),
+                    _ => None,
+                },
                 items: vec![vec![para]],
                 anchor: None,
             },
             cx,
         );
+        self.last_mark = Some(mark);
         *open = Some(list);
     }
 }
@@ -5577,7 +5591,7 @@ fn untagged(
     let mut i = 0;
     let mut open_list: Option<Option<usize>> = None;
     while i < all.len() && out.stop.is_none() {
-        let (found, j) = next_block(&all, i, open_list.is_some(), &text);
+        let (found, j) = next_block(&all, i, open_list.and(out.last_mark), &text);
         let kind = line_keys[i].0;
         let heading = kind == Some(Kind::Heading);
         let paragraph = matches!(kind, Some(Kind::Paragraph | Kind::List));
@@ -5633,18 +5647,14 @@ fn untagged(
             TextBlock::Item { .. } if kind == Some(Kind::Paragraph) => {
                 out.paragraph(runs(), None, cx);
             }
-            TextBlock::Item {
-                ordered,
-                cut,
-                joins,
-            } => {
+            TextBlock::Item { mark, cut, joins } => {
                 let owned = without_marker(&all[i].runs.iter().collect::<Vec<_>>(), cut);
                 let mut runs: Vec<&Run> = owned.iter().collect();
                 runs.extend(all[i + 1..j].iter().flat_map(|l| l.runs.iter()));
                 if !joins {
                     open_list = None;
                 }
-                out.item(None, ordered, runs, cx, &mut open_list);
+                out.item(None, mark, runs, cx, &mut open_list);
                 out.own(ids, span(flow, &all[i..j]));
                 i = j;
                 continue;
@@ -6044,11 +6054,11 @@ fn tagged(flow: &[Run], slots: &[Slot], ids: Option<&[u32]>, cx: &Context<'_>, o
                 // itself.
                 let text: String = taken.iter().map(|r| r.text.as_str()).collect();
                 match list_marker(text.trim_start()) {
-                    Some((ordered, cut)) => {
+                    Some((mark, cut)) => {
                         let owned = without_marker(&taken, cut);
-                        out.item(Some(list), ordered, owned.iter().collect(), cx, open);
+                        out.item(Some(list), mark, owned.iter().collect(), cx, open);
                     }
-                    None => out.item(Some(list), false, taken, cx, open),
+                    None => out.item(Some(list), ListMark::Bullet, taken, cx, open),
                 }
             }
             Slot::Para(_, role) => {

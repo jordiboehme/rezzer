@@ -2673,7 +2673,7 @@ fn an_address_in_small_print_is_a_paragraph_with_its_breaks() {
             block: &block,
             own: &[],
         };
-        match next_block(&lines, 0, false, &cx) {
+        match next_block(&lines, 0, None, &cx) {
             (TextBlock::Paragraph { breaks }, 3) => breaks,
             other => panic!("{other:?}"),
         }

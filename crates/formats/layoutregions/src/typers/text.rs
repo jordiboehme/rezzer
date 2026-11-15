@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use crate::extract::table::grid::{Piece, piece_count, pieces_of};
-use crate::extract::text::{Demotion, TextBlock, TextCx, next_block, sentences};
+use crate::extract::text::{Demotion, ListMark, TextBlock, TextCx, next_block, sentences};
 use crate::file::{Band, bold_led, in_text_size, plain_size};
 use crate::input::{PrimId, TextRun};
 use crate::line::{ink, text_lines};
@@ -275,7 +275,7 @@ impl SegText {
         // leaves it as it is, a heading or a paragraph closes it.
         let mut blocks = Vec::new();
         let mut spans = Vec::new();
-        let mut open = false;
+        let mut open: Option<ListMark> = None;
         let mut i = before;
         while i < end {
             let (found, j) = next_block(&all, i, open, &cx);
@@ -283,7 +283,7 @@ impl SegText {
             let read = match found {
                 TextBlock::Empty => None,
                 TextBlock::Heading { demoted, .. } => {
-                    open = false;
+                    open = None;
                     Some(Read::Heading {
                         size: all[i].size,
                         plain: plain_size(all[i].size, view.file.body_size),
@@ -292,7 +292,7 @@ impl SegText {
                     })
                 }
                 TextBlock::Paragraph { .. } => {
-                    open = false;
+                    open = None;
                     Some(Read::Paragraph {
                         lines: j - i,
                         sentences: sentences(&all[i..j]),
@@ -306,8 +306,8 @@ impl SegText {
                             .unwrap_or(0),
                     })
                 }
-                TextBlock::Item { joins, .. } => {
-                    open = true;
+                TextBlock::Item { mark, joins, .. } => {
+                    open = Some(mark);
                     Some(Read::Item {
                         joins,
                         lines: j - i,

@@ -31,15 +31,15 @@ fn run(text: &str, line: u32, y: f32, size: f32) -> TextRun {
 /// or a paragraph closes it, a line without text leaves it as it is.
 fn walk(lines: &[TextLine<'_, TextRun>], cx: &TextCx<'_>) -> Vec<(TextBlock, Range<usize>)> {
     let mut out = Vec::new();
-    let mut open = false;
+    let mut open = None;
     let mut i = 0;
     while i < lines.len() {
         let (block, j) = next_block(lines, i, open, cx);
         assert!(j > i, "the walk goes on");
         match &block {
             TextBlock::Empty => {}
-            TextBlock::Item { .. } => open = true,
-            _ => open = false,
+            TextBlock::Item { mark, .. } => open = Some(*mark),
+            _ => open = None,
         }
         out.push((block, i..j));
         i = j;
@@ -63,11 +63,11 @@ fn levels(heading_sizes: &[f32]) -> Levels<'_> {
 
 #[test]
 fn markers() {
-    assert_eq!(list_marker("\u{2022} one"), Some((false, 4)));
-    assert_eq!(list_marker("- two"), Some((false, 2)));
-    assert_eq!(list_marker("\u{2013} three"), Some((false, 4)));
-    assert_eq!(list_marker("12) four"), Some((true, 4)));
-    assert_eq!(list_marker("3. five"), Some((true, 3)));
+    assert_eq!(list_marker("\u{2022} one"), Some((ListMark::Bullet, 4)));
+    assert_eq!(list_marker("- two"), Some((ListMark::Bullet, 2)));
+    assert_eq!(list_marker("\u{2013} three"), Some((ListMark::Bullet, 4)));
+    assert_eq!(list_marker("12) four"), Some((ListMark::Number(12), 4)));
+    assert_eq!(list_marker("3. five"), Some((ListMark::Number(3), 3)));
     assert_eq!(list_marker("-5 degrees"), None);
     assert_eq!(list_marker("2024 was"), None);
     assert_eq!(list_marker("1.5 litres"), None);
@@ -77,10 +77,13 @@ fn markers() {
     // A star closed by a lone star on its line encloses an item, no bullet;
     // a star bullet over text with a star in a word still is one.
     assert_eq!(list_marker("* A123456B * x/y"), None);
-    assert_eq!(list_marker("* Erste Position"), Some((false, 2)));
-    assert_eq!(list_marker("* Rabatt 5* auf alles"), Some((false, 2)));
+    assert_eq!(list_marker("* Erste Position"), Some((ListMark::Bullet, 2)));
+    assert_eq!(
+        list_marker("* Rabatt 5* auf alles"),
+        Some((ListMark::Bullet, 2))
+    );
     assert_eq!(list_marker("\u{2013}\t\tkeine"), None);
-    assert_eq!(list_marker("* Punkt"), Some((false, 2)));
+    assert_eq!(list_marker("* Punkt"), Some((ListMark::Bullet, 2)));
 }
 
 /// The minus after an amount with cents ends the amount; a hyphen after a word or a whole
@@ -193,7 +196,7 @@ fn a_list_between_paragraphs() {
             (TextBlock::Paragraph { breaks: Vec::new() }, 0..1),
             (
                 TextBlock::Item {
-                    ordered: false,
+                    mark: ListMark::Bullet,
                     cut: 2,
                     joins: false
                 },
@@ -201,7 +204,7 @@ fn a_list_between_paragraphs() {
             ),
             (
                 TextBlock::Item {
-                    ordered: false,
+                    mark: ListMark::Bullet,
                     cut: 2,
                     joins: true
                 },
@@ -259,7 +262,7 @@ fn extractors_return_every_prim_once() {
             (TextBlock::Paragraph { breaks: Vec::new() }, 1..3),
             (
                 TextBlock::Item {
-                    ordered: true,
+                    mark: ListMark::Number(1),
                     cut: 3,
                     joins: false
                 },
@@ -267,7 +270,7 @@ fn extractors_return_every_prim_once() {
             ),
             (
                 TextBlock::Item {
-                    ordered: true,
+                    mark: ListMark::Number(2),
                     cut: 3,
                     joins: true
                 },
@@ -459,7 +462,7 @@ fn a_name_over_its_smaller_address_lines_opens_the_address() {
             block: &block,
             own: &[],
         };
-        match next_block(&lines, 0, false, &cx) {
+        match next_block(&lines, 0, None, &cx) {
             (
                 TextBlock::Heading {
                     demoted, breaks, ..
@@ -575,7 +578,7 @@ fn a_name_over_its_smaller_address_lines_opens_the_address() {
         own: &[],
     };
     assert!(matches!(
-        next_block(&lines, 0, false, &cx),
+        next_block(&lines, 0, None, &cx),
         (TextBlock::Heading { demoted: None, .. }, 1)
     ));
 }
@@ -834,4 +837,60 @@ fn a_colon_line_under_a_line_in_another_face_keeps_the_break() {
     };
     assert!(breaks(true).contains(&(0, 2)));
     assert!(!breaks(false).contains(&(0, 2)));
+}
+
+#[test]
+fn a_list_marker_keeps_its_number() {
+    assert_eq!(list_marker("16. Alpha"), Some((ListMark::Number(16), 4)));
+    assert_eq!(list_marker("22) Beta"), Some((ListMark::Number(22), 4)));
+    assert_eq!(list_marker("0. Gamma"), Some((ListMark::Number(0), 3)));
+    assert_eq!(list_marker("- Delta"), Some((ListMark::Bullet, 2)));
+    assert_eq!(list_marker("\u{2022} Delta"), Some((ListMark::Bullet, 4)));
+}
+
+#[test]
+fn a_number_of_ten_digits_is_no_list_marker() {
+    assert_eq!(list_marker("1234567890. Alpha"), None);
+    assert_eq!(
+        list_marker("123456789. Alpha"),
+        Some((ListMark::Number(123_456_789), 11))
+    );
+}
+
+#[test]
+fn a_list_mark_runs_on_by_one() {
+    use ListMark::{Bullet, Number};
+    assert!(Bullet.runs_on_to(Bullet));
+    assert!(Number(16).runs_on_to(Number(17)));
+    assert!(!Number(16).runs_on_to(Number(20)));
+    assert!(!Number(17).runs_on_to(Number(16)));
+    assert!(!Number(16).runs_on_to(Number(16)));
+    assert!(!Number(1).runs_on_to(Bullet));
+    assert!(!Bullet.runs_on_to(Number(1)));
+    assert!(!Number(u32::MAX).runs_on_to(Number(0)));
+}
+
+#[test]
+fn an_item_whose_number_does_not_run_on_starts_a_new_list() {
+    let joins = |second: &str| {
+        let runs = vec![
+            run("16. Alpha", 0, 700.0, 10.0),
+            run(second, 1, 688.0, 10.0),
+        ];
+        let lines = text_lines(&runs);
+        let block = vec![None; lines.len()];
+        let cx = TextCx {
+            levels: &levels(&[]),
+            block: &block,
+            own: &[],
+        };
+        let blocks = walk(&lines, &cx);
+        let [_, (TextBlock::Item { joins, .. }, _)] = &blocks[..] else {
+            panic!("{blocks:?}");
+        };
+        *joins
+    };
+    assert!(!joins("20. Beta"));
+    assert!(joins("17. Beta"));
+    assert!(!joins("- Beta"));
 }
