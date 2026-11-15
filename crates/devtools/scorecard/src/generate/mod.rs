@@ -44,6 +44,10 @@ pub fn sample<T>(items: Vec<T>, cap: usize) -> Vec<T> {
         .collect()
 }
 
+/// The words of the lead a generator writes for a block of text (`~` with the first words):
+/// a `~` text shorter than this is a whole block of the file (see `check::split`).
+pub const LEAD_WORDS: usize = 10;
+
 /// The first `words` words of `text` (all of it when it has no more). A word of dots only is
 /// a leader, layout and not text: it is left out.
 pub fn lead(text: &str, words: usize) -> String {

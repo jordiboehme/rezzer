@@ -353,7 +353,10 @@ pub fn tagged(doc: &Document) -> Vec<Fact> {
             RegionKind::Paragraph | RegionKind::List => {
                 let words = unit.text.split(' ').count();
                 if words >= 3 {
-                    texts.push(Fact::text(Term::contains(&lead(&unit.text, 10))));
+                    texts.push(Fact::text(Term::contains(&lead(
+                        &unit.text,
+                        super::LEAD_WORDS,
+                    ))));
                 }
             }
             _ => continue,

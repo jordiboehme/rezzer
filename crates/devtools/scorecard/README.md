@@ -55,15 +55,18 @@ blocks and cells with text, in reading order, the text starts at a word of the f
 runs to its end, every one after it is a whole part of the text, and the last one starts with
 the rest of it. A text that is a whole block (an exact text, or a `~` text of fewer than 10
 words) must end where the last one ends. Cells of one table row must be all the filled cells
-of that row. A `text` fact on such a split text is missing.
+of that row. A `text` fact on such a split text is missing. A structure fact (`row`,
+`same_row`, `not_row`, `cell_under`) names a cell by its whole text: for it a split counts
+only over blocks that are no table cells, since a read that has the text only cut over cells
+has no such cell. A `not_row` with a text that stands only split so is missing.
 Otherwise:
 
 | Fact | Wrong when | Missing when |
 |---|---|---|
 | `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
 | `row`, `same_row` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
-| `cell_under` | the header and the value are cells of one table, the value in one cell only, not under the header | the texts stand, but not as cells of one table, or the value stands in several cells of it |
-| `not_row` | a row holds both | never |
+| `cell_under` | the header and the value are cells of one table, not under the header | the texts stand, but not as cells of one table |
+| `not_row` | a row holds both | a text stands only split over blocks that are no table cells |
 | `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |
 | `order` | the second text stands first | never |
 | `text` | the text is lost | the text is split over adjacent blocks or cells |
@@ -114,10 +117,11 @@ A cell text that holds a literal `|` is written as `\|`.
 - White space is normalised: every run of white space is one space, and there is none at the
   ends.
 - `<br>` is a line break. For the whole text of a cell a line break is white space.
-- A word broken at a line end reads as one word: a soft hyphen before white space is a hyphen
-  and the white space goes, any other soft hyphen goes, and a hyphen after a letter loses one
-  space before the next letter (`quill- work` is `quill-work`; `a - b` stays). This holds for
-  the lines of a block or cell joined into its whole text too.
+- A word broken at a line end reads as one word: a soft hyphen before white space or at the
+  end is a hyphen and the white space goes, and any other soft hyphen goes. Where the lines of
+  a block or cell join into its whole text, a line that ends in a hyphen after a letter joins
+  the next line without a space when it starts with a letter (`quill-` and `work` give
+  `quill-work`). Inside one line a hyphen and a space stay (`Brim- und Quill`).
 - A bullet (`•`) with white space at the start of a text goes: it marks the text, it is no
   word of it.
 - `A@2` means the text is the 2nd line of its cell. Lines are counted from 1.

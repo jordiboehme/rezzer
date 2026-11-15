@@ -33,6 +33,7 @@ use rezzer_model::RegionKind;
 
 use crate::doc::{Placed, Table, Unit, View};
 use crate::facts::{Fact, Kind, Mode, Term};
+use crate::generate::LEAD_WORDS;
 use crate::text::{Decimal, find_words, first_numbers, has_number, has_words, starts_with_words};
 
 /// What the read says about one fact.
@@ -159,20 +160,28 @@ fn stands(view: &View, term: &Term) -> bool {
     view.units.iter().any(|u| holds(view, term, u))
 }
 
-/// The words of a `~` text below which it is taken as a whole block: the generators write a
-/// lead of 10 words, so a shorter one is a whole block of the file.
-const LEAD_WORDS: usize = 10;
-
 /// Whether the text of `term` stands split over adjacent units: over consecutive units with
 /// text, in view order, the term starts at a word of the first unit and that unit's text from
 /// there is a start of the term, every unit after it is a whole part of the term, and the last
 /// unit starts with the rest of it. A term that is a whole block (an exact text, or a `~` text
-/// of fewer than [`LEAD_WORDS`] words) ends where the last unit ends. A unit that ends in a
-/// hyphen after a letter joins the next one without a space, as a line does (see
-/// [`crate::text::norm`]). Units that are cells of
-/// one table row must be all the filled cells of that row: a third cell of another column
-/// makes the read say something else.
+/// of fewer than [`LEAD_WORDS`] words, the lead the generators write) ends where the last unit
+/// ends. A unit that ends in a hyphen after a letter joins the next one without a space, as a
+/// line does (see [`crate::text::join_lines`]). Units that are cells of one table row must be
+/// all the filled cells of that row: a third cell of another column makes the read say
+/// something else. This is the split of a `text` fact: the text stands, cut.
 pub fn split(view: &View, term: &Term) -> bool {
+    split_over(view, term, true)
+}
+
+/// [`split`] over units none of which is a table cell: the split a structure fact (`row`,
+/// `same_row`, `not_row`, `cell_under`) accepts. Such a fact names a cell by its whole text,
+/// and a read that has that text only cut over cells has no such cell.
+fn split_apart(view: &View, term: &Term) -> bool {
+    split_over(view, term, false)
+}
+
+/// [`split`], over cells too when `cells`.
+fn split_over(view: &View, term: &Term, cells: bool) -> bool {
     let whole = match term.mode {
         Mode::Exact => true,
         Mode::Contains => term.text.split(' ').count() < LEAD_WORDS,
@@ -182,6 +191,13 @@ pub fn split(view: &View, term: &Term) -> bool {
     let filled: Vec<usize> = (0..view.units.len())
         .filter(|&u| !view.units[u].text.is_empty())
         .collect();
+    let fits = |taken: &[usize]| {
+        if cells {
+            one_row(view, taken)
+        } else {
+            taken.iter().all(|&u| view.units[u].table.is_none())
+        }
+    };
     let starts_at_word = |text: &str, rest: &str| {
         text.starts_with(rest)
             && text[rest.len()..]
@@ -204,7 +220,7 @@ pub fn split(view: &View, term: &Term) -> bool {
                 let unit = view.units[next].text.as_str();
                 taken.push(next);
                 if starts_at_word(unit, rest) {
-                    if (!whole || unit.len() == rest.len()) && one_row(view, &taken) {
+                    if (!whole || unit.len() == rest.len()) && fits(&taken) {
                         return true;
                     }
                     break;
@@ -250,10 +266,16 @@ fn one_row(view: &View, units: &[usize]) -> bool {
 }
 
 /// Whether the text of `term` stands nowhere in the document, with or without a colon at its
-/// end (a label is matched so), and not split over adjacent units ([`split`]). `*` names no
+/// end (a label is matched so), and not split over adjacent units: for a text fact as
+/// [`split`] reads it, for a structure fact (`structure`) as [`split_apart`] does. `*` names no
 /// text and is never lost.
-fn lost(view: &View, term: &Term) -> bool {
-    if term.mode == Mode::Any || stands(view, term) || split(view, term) {
+fn lost(view: &View, term: &Term, structure: bool) -> bool {
+    let cut = if structure {
+        split_apart(view, term)
+    } else {
+        split(view, term)
+    };
+    if term.mode == Mode::Any || stands(view, term) || cut {
         return false;
     }
     match term.text.strip_suffix(':') {
@@ -600,13 +622,9 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
             let terms: Vec<&Term> = terms.iter().collect();
             wrong_if(cells_of_one_table(view, None, &terms))
         }
-        // A value that stands in several cells of the table may stand under the header in a
-        // cell the read does not show: only a value of one cell is a contradiction.
-        Kind::CellUnder { header, value } => wrong_if(view.tables.iter().any(|table| {
-            let cells = || table.rows.iter().flatten().map(|p| &view.units[p.unit]);
-            cells().any(|c| fits_label(header, &c.text, view.decimal))
-                && cells().filter(|c| matches(view, value, c)).count() == 1
-        })),
+        Kind::CellUnder { header, value } => {
+            wrong_if(cells_of_one_table(view, Some(header), &[value]))
+        }
         Kind::Pair { label, value } => wrong_if(paired_otherwise(view, label, value)),
         Kind::Heading { text, level } => {
             wrong_if(level.is_some_and(|l| heading_of_another_level(view, text, l)))
@@ -617,7 +635,7 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
         // A text split over adjacent units is not said as one text: whether a row holds it
         // with the other, the read does not say.
         Kind::NotRow(a, b) => {
-            let split_only = |t: &Term| !stands(view, t) && split(view, t);
+            let split_only = |t: &Term| !stands(view, t) && split_apart(view, t);
             wrong_if(!split_only(a) && !split_only(b))
         }
         // An order that does not hold: the read says otherwise.
@@ -649,7 +667,14 @@ pub fn check(view: &View, fact: &Fact) -> Outcome {
     // there the lost text decides.
     let verdict = if held && !fact.is_negative() {
         Verdict::Held
-    } else if fact.terms().into_iter().any(|t| lost(view, t)) {
+    } else if fact.terms().into_iter().any(|t| {
+        // A heading, an order or a link names no cell: only a structure fact does.
+        let structure = matches!(
+            fact.kind,
+            Kind::Row(_) | Kind::SameRow(_) | Kind::NotRow(..) | Kind::CellUnder { .. }
+        );
+        lost(view, t, structure)
+    }) {
         Verdict::Wrong
     } else if held {
         Verdict::Held

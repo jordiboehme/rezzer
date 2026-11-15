@@ -16,10 +16,10 @@ const SOFT_HYPHEN: char = '\u{AD}';
 const BULLET: char = '\u{2022}';
 
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
-/// ends. A word broken at a line end reads as one: a soft hyphen before white space is a
-/// hyphen and the white space goes, a soft hyphen elsewhere goes, and a hyphen after a letter
-/// loses one space before the next letter (`quill- work` is `quill-work`, `a - b` stays). A
-/// bullet with white space at the start goes: it marks the text, it is no word of it.
+/// ends. A soft hyphen before white space or at the end is a hyphen and the white space goes
+/// (a word broken there); a soft hyphen elsewhere goes. A hyphen and a space inside the text
+/// stay (`Brim- und Quill`); only where lines meet does a broken word join ([`join_lines`]).
+/// A bullet with white space at the start goes: it marks the text, it is no word of it.
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
     let mut spaced = String::with_capacity(text.len());
@@ -36,26 +36,41 @@ pub fn norm(text: &str) -> String {
         let c = chars[k];
         let next = chars.get(k + 1).copied();
         if c == SOFT_HYPHEN {
-            if next == Some(' ') {
-                out.push('-');
-                k += 2;
-            } else {
-                k += 1;
+            match next {
+                Some(' ') => {
+                    out.push('-');
+                    k += 2;
+                }
+                None => {
+                    out.push('-');
+                    k += 1;
+                }
+                Some(_) => k += 1,
             }
             continue;
         }
         out.push(c);
-        let letter_before = k > 0 && chars[k - 1].is_alphabetic();
-        let letter_after = chars.get(k + 2).is_some_and(|c| c.is_alphabetic());
-        if c == '-' && letter_before && next == Some(' ') && letter_after {
-            k += 2;
-            continue;
-        }
         k += 1;
     }
     let mut start = out.chars();
     if start.next() == Some(BULLET) && start.next() == Some(' ') {
         out = out[BULLET.len_utf8() + 1..].to_string();
+    }
+    out
+}
+
+/// Normalised lines joined into one text: with a space, but without one after a hyphen that
+/// follows a letter when the next line starts with a letter (a word broken at the line end:
+/// `quill-` and `work` give `quill-work`). Empty lines are skipped.
+pub fn join_lines<S: AsRef<str>>(lines: &[S]) -> String {
+    let mut out = String::new();
+    for line in lines.iter().map(AsRef::as_ref).filter(|l| !l.is_empty()) {
+        let mut end = out.chars().rev();
+        let broken = end.next() == Some('-') && end.next().is_some_and(char::is_alphabetic);
+        if !out.is_empty() && !(broken && line.starts_with(char::is_alphabetic)) {
+            out.push(' ');
+        }
+        out.push_str(line);
     }
     out
 }

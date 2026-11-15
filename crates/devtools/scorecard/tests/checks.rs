@@ -977,13 +977,15 @@ fn a_leading_bullet_is_no_text() {
 }
 
 #[test]
-fn cell_under_a_value_in_two_columns_is_missing() {
+fn cell_under_a_value_in_two_columns_is_wrong() {
+    // The header and the value are cells of one table, and no cell under the header holds
+    // the value: the read says otherwise, however often the value stands.
     let twice = doc(vec![table(
         "p1:t1",
         1,
         &[&["Test A", "Test B", "Test C"], &["", "7.", "7."]],
     )]);
-    judge(&twice, &[("cell_under: Test A => 7. [table]", Missing)]);
+    judge(&twice, &[("cell_under: Test A => 7. [table]", Wrong)]);
     let once = doc(vec![table(
         "p1:t1",
         1,
@@ -1021,4 +1023,74 @@ fn not_row_on_a_split_text_is_missing() {
         &d,
         &[("not_row: Dorn | Varrow pay to the plinth [table]", Missing)],
     );
+}
+
+#[test]
+fn a_label_cut_over_two_rows_is_lost_for_a_row() {
+    // The read cuts the label over two rows and sets its second half beside the value.
+    let d = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Brim", "Amount"], &["due", "12.34"]],
+    )]);
+    judge(
+        &d,
+        &[
+            ("row: Amount due | 12.34 [table]", Wrong),
+            // As a text it stands, cut over cells: missing.
+            ("text: Amount due 12.34 [text]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_with_the_head_of_a_text_in_a_row_is_wrong() {
+    // A row holds Dorn and the head of the other text.
+    let cut = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Dorn", "Varrow pay to"], &["the plinth", ""]],
+    )]);
+    judge(
+        &cut,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Wrong)],
+    );
+    let out_of_table = doc(vec![
+        table("p1:t1", 0, &[&["Dorn", "Varrow pay to"]]),
+        paragraph("p1:b1", "the plinth"),
+    ]);
+    judge(
+        &out_of_table,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Wrong)],
+    );
+}
+
+#[test]
+fn a_text_cut_into_two_cells_is_lost_for_a_structure_fact() {
+    // A structure fact names a cell by its whole text: a read that has it only cut into two
+    // cells has no such cell. A text fact takes the cut as missing.
+    let d = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Brim", ""], &["Amount due:", "12.34"]],
+    )]);
+    judge(
+        &d,
+        &[
+            ("cell_under: Brim => Amount due: 12.34 [table]", Wrong),
+            ("row: Amount due: 12.34 [table]", Wrong),
+            ("text: Amount due: 12.34 [text]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn a_suspended_hyphen_stays_apart() {
+    use scorecard::text::norm;
+    // A hyphen and a space inside one line are text: only a line or block end joins.
+    assert_eq!(norm("Brim- und Quill"), "Brim- und Quill");
+    let glued = doc(vec![paragraph("p1:b1", "Brim-und Quill")]);
+    judge(&glued, &[("text: Brim- und Quill [text]", Wrong)]);
+    let apart = doc(vec![paragraph("p1:b1", "Brim- und Quill")]);
+    judge(&apart, &[("text: Brim- und Quill [text]", Held)]);
 }

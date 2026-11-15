@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use rezzer_model::{Block, Cell, Document, Inline, RegionKind, RegionNote, Value};
 
-use crate::text::{Decimal, decimal_of, lines, norm};
+use crate::text::{Decimal, decimal_of, join_lines, lines, norm};
 
 /// Roles of paragraphs that hold Rezzer's own words.
 const OWN_ROLES: [&str; 3] = ["page", "found-by", "pictures"];
@@ -259,8 +259,8 @@ impl View {
             .map(String::as_str)
             .filter(|l| !l.is_empty())
             .collect();
-        // A word broken at the end of a line joins over the lines (see `norm`).
-        let text = norm(&held.join(" "));
+        // A word broken at the end of a line joins over the lines.
+        let text = join_lines(&held);
         self.units.push(Unit {
             lines,
             text,
