@@ -881,3 +881,72 @@ fn a_listing_with_blank_lines_and_flat_sections_is_one_fence() {
         }
     }
 }
+
+/// A listing whose list of fields sits deeper under its parent key, between flat lines, with
+/// no blank line and no other text between its lines.
+pub const NESTED: [(usize, &str); 16] = [
+    (0, "target:"),
+    (2, "table: final_events"),
+    (2, "columns:"),
+    (4, "- name: alpha_field   # the key"),
+    (6, "type: TEXT"),
+    (4, "- name: beta_field    # when it came"),
+    (6, "type: TIMESTAMP"),
+    (4, "- name: gamma_field   # how many"),
+    (6, "type: NUMBER"),
+    (4, "- name: delta_field"),
+    (6, "type: TEXT"),
+    (0, "pipe:"),
+    (2, "auto_ingest: true"),
+    (2, "schedule: daily"),
+    (0, "owner: data_team"),
+    (0, "notes: none"),
+];
+
+/// One page: a paragraph, [`NESTED`] on a filled background box, a paragraph.
+pub fn nested_page() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in OVER {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 10.0;
+    // The background of the listing, as a browser draws it: a filled box with a border.
+    let top = y + 12.0;
+    let bottom = y - 12.0 * NESTED.len() as f32 + 6.0;
+    c += &format!(
+        "0.95 g 0.8 G {} {bottom} 400 {} re B 0 g 0 G\n",
+        LEFT - 6.0,
+        top - bottom
+    );
+    for (indent, line) in NESTED {
+        c += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    y -= 12.0;
+    c += &show(
+        "F1",
+        BODY,
+        LEFT,
+        y,
+        "The table keeps every row it was given, in the order of their time.",
+    );
+    two_pages(&[c])
+}
+
+/// The deeper part of a listing stays under its parent: one fence for the whole listing,
+/// every line indented from the listing's leftmost line.
+#[test]
+fn a_nested_list_stays_in_its_listing_with_its_indent() {
+    let bytes = nested_page();
+    let md = markdown(&read(&bytes));
+    let lines: Vec<String> = NESTED
+        .iter()
+        .map(|(indent, line)| format!("{}{line}", " ".repeat(*indent)))
+        .collect();
+    let fence = format!("```\n{}\n```", lines.join("\n"));
+    assert!(md.contains(&fence), "the listing is not one fence:\n{fence}\n\n{md}");
+    assert_eq!(md.matches("```").count(), 2, "more than one fence:\n{md}");
+}
