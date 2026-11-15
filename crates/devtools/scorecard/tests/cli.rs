@@ -867,6 +867,11 @@ fn bar_takes_a_truth_change_that_names_every_fact() {
         stdout.contains("plinth\twobble.pdf.facts\tadded, is wrong\trow: Brask | 7 [table]\n"),
         "{stdout}"
     );
+    // The closing line counts the truth changes and the wrong facts among them.
+    assert!(
+        stdout.ends_with("0 facts changed, 2 truth changes (1 wrong), 0 breaks\n"),
+        "{stdout}"
+    );
     // Without the file both differences break.
     let out = run(&["bar", &before, &after]);
     let stdout = text(&out.stdout);
@@ -895,6 +900,46 @@ fn bar_takes_a_truth_change_that_names_every_fact() {
     assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains("added to the truth, not named\trow: Brask"),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_refuses_a_truth_its_check_did_not_score() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    let after = scored(dir.path(), "after", &bar_before());
+    // The truth copy of the after folder gains two facts of one class that its check never
+    // scored, and the truth-change file names both. Such a fact would count as held: the
+    // folder is refused, as a folder whose check and truth are out of step.
+    let copy = Path::new(&after).join("truth/plinth/wobble.pdf.facts");
+    std::fs::write(
+        &copy,
+        BAR_FACTS.replace(
+            "row: Dorn | 5 [table]\n",
+            "row: Brask | 9 [table]\nrow: Dorn | 5 [table]\nrow: Varrow | 5 [table]\n",
+        ),
+    )
+    .unwrap();
+    let change = dir.path().join("truth-change.tsv");
+    std::fs::write(
+        &change,
+        "plinth\twobble.pdf.facts\trow: Brask | 9 [table]\tnot scored\n\
+         plinth\twobble.pdf.facts\trow: Varrow | 5 [table]\tnot scored\n",
+    )
+    .unwrap();
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change.to_str().unwrap(),
+        &before,
+        &after,
+    ]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
+    assert!(
+        text(&out.stderr)
+            .contains("wobble.pdf.facts table: the check scored 3 facts, the truth has 5"),
         "{}",
         printed(&out)
     );

@@ -182,8 +182,10 @@ fn compare(args: &[String]) -> Result<(), Stop> {
         out.push_str(&format!("broken\t{why}\n"));
     }
     out.push_str(&format!(
-        "{} facts changed, {} breaks\n",
+        "{} facts changed, {} truth changes ({} wrong), {} breaks\n",
         bar.changed.len(),
+        bar.truth_changes,
+        bar.truth_wrong,
         bar.broken.len()
     ));
     print!("{out}");

@@ -625,6 +625,10 @@ pub struct Bar {
     /// truth-change files that matched nothing: printed, no break.
     pub notes: Vec<String>,
     pub broken: Vec<String>,
+    /// The named facts of one truth only, and how many of them are wrong (an added fact that
+    /// is wrong after, a removed fact that was wrong before).
+    pub truth_changes: usize,
+    pub truth_wrong: usize,
 }
 
 /// set, half, class.
@@ -734,6 +738,8 @@ fn read_scored(dir: &Path) -> Result<Scored, String> {
         let text =
             std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut current: Option<(String, String)> = None;
+        // set, file, class -> the facts the check scored.
+        let mut scored_facts: BTreeMap<(String, String, String), usize> = BTreeMap::new();
         for (k, line) in text.lines().enumerate() {
             if let Some(rest) = line.strip_prefix("  ") {
                 let (verdict, rest) = if let Some(rest) = rest.strip_prefix("WRONG line ") {
@@ -773,9 +779,55 @@ fn read_scored(dir: &Path) -> Result<Scored, String> {
                         .files
                         .entry(key.clone())
                         .or_insert_with(|| (fields[1].to_string(), BTreeMap::new()));
+                    let total = fields
+                        .get(3)
+                        .and_then(|f| f.split_once(" / "))
+                        .and_then(|(_, t)| t.parse::<usize>().ok())
+                        .ok_or_else(|| format!("{}: no passed / total", at(k)))?;
+                    *scored_facts
+                        .entry((key.0.clone(), key.1.clone(), fields[2].to_string()))
+                        .or_default() += total;
                     current = Some(key);
                 }
                 _ => return Err(format!("{}: not a line of a check with names", at(k))),
+            }
+        }
+        // Every file with a read: the check scored, per class, as many facts as the truth
+        // holds. Else a fact of the truth that was never scored would count as held.
+        let read: Vec<(String, String)> = scored
+            .files
+            .keys()
+            .filter(|(s, _)| s == set)
+            .cloned()
+            .collect();
+        for key in read {
+            let file = &key.1;
+            let mut want: BTreeMap<&str, usize> = BTreeMap::new();
+            for class in truth.get(&key).into_iter().flat_map(|t| t.values()) {
+                *want.entry(class).or_default() += 1;
+            }
+            let classes: BTreeSet<&str> = want
+                .keys()
+                .copied()
+                .chain(
+                    scored_facts
+                        .keys()
+                        .filter(|(s, f, _)| s == set && f == file)
+                        .map(|(_, _, c)| c.as_str()),
+                )
+                .collect();
+            for class in classes {
+                let got = scored_facts
+                    .get(&(set.to_string(), file.clone(), class.to_string()))
+                    .copied()
+                    .unwrap_or(0);
+                let has = want.get(class).copied().unwrap_or(0);
+                if got != has {
+                    return Err(format!(
+                        "{}: {file} {class}: the check scored {got} facts, the truth has {has}",
+                        dir.display()
+                    ));
+                }
             }
         }
         scored.truth.extend(truth);
@@ -893,6 +945,8 @@ pub fn bar(
                         continue;
                     }
                     used_change.insert(id);
+                    out.truth_changes += 1;
+                    out.truth_wrong += usize::from(v == Some(Verdict::Wrong));
                     let state = match v {
                         Some(v) => format!(
                             "{}, {} {}",

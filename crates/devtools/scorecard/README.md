@@ -185,7 +185,11 @@ is not in a folder's truth is never held there. `bar` prints every fact whose ve
 With `--allow <file>` the facts named there may go from held to missing, and the fewer
 passed facts this makes is no break. Such a change is marked `(allowed)`. A move to wrong
 still breaks. With `--truth-change <file>` the facts named there may stand in one truth only:
-each is listed with its verdict and left out of the counts. Both files have one fact per line:
+each is listed with its verdict and left out of the counts. The closing line counts these
+truth changes and the wrong facts among them, so that a task report can say why each is there.
+A folder whose check scored, for a file and class, another number of facts than its truth
+holds is refused: a fact of the truth that was never scored would count as held. (A swap of
+one held fact for another in one file and class keeps the number and is not seen.) Both files have one fact per line:
 set, file, fact and reason, parted by tabs; a line that starts with `#` is a comment. A line
 of either file that names no change is listed (`unused allow`, `unused truth change`).
 `bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six
