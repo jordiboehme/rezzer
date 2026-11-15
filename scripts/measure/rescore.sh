@@ -28,16 +28,17 @@ mkdir -p "$3" || exit 2
 OUT=$(cd "$3" && pwd)
 [ "$OUT" = "$SCORED" ] && { echo "the out-dir is the scored folder" >&2; exit 2; }
 
+LINE="rescore: tool $C, truth $TRUTH, reads $SCORED/dump"
+echo "$LINE"
+echo "$LINE" > "$OUT/rescore.txt"
+
+# The first line of the output is the one above: git writes nothing to stdout here.
 WT=$MEASURE_HOME/tool
-worktree "$1"
+worktree "$1" >&2
 waitlock
 (cd "$WT" && CARGO_TARGET_DIR="$MEASURE_HOME/tool-target" cargo build --release -p scorecard) \
   > "$OUT/build.log" 2>&1 || { echo "the tool of $C is not built, see $OUT/build.log" >&2; exit 1; }
 SC=$MEASURE_HOME/tool-target/release/scorecard
-
-LINE="rescore: tool $C, truth $TRUTH, reads $SCORED/dump"
-echo "$LINE"
-echo "$LINE" > "$OUT/rescore.txt"
 
 TSV=$OUT/scorecard-$C.tsv
 REGIONS=$OUT/regions-$C.tsv
