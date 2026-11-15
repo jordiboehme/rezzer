@@ -57,7 +57,7 @@ A PDF page has no paragraphs and no tables. It has pieces of text at places, dra
 Regions:
 
 - Rezzer cuts each page into regions. It cuts at the boxes and grids the page draws, at the white space between columns and blocks and where the style of the text changes. Every piece of text ends in exactly one region
-- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, footnotes, running header or running footer. The title on page 1 is a kind of its own
+- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, code, footnotes, running header or running footer. The title on page 1 is a kind of its own
 - A kind needs evidence. Each kind looks for its own signs in the region. For a table these are drawn cells, a header row and columns that the rows share. The signs add up to a score from 0 to 1000. A kind wins only when its score is high enough and clearly ahead of the next kind
 - Where it can, Rezzer measures against the file itself, not against fixed numbers: its body text size, its heading sizes, the gaps between its lines. So a page set larger or smaller is read by the same rules
 - In a tagged PDF a region that the tags state keeps the kind the tags give it
@@ -69,6 +69,14 @@ Reading order:
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
 - The rows of a table stay in order, a heading stands before its section and a caption stays with its picture
 - The order of blocks that do not depend on each other has no meaning: an address beside a date box, boxes at the side, the columns of a footer. It can differ from the order you would read them in
+
+Code:
+
+- Code is often set in a monospaced font, where every character has the same width. Rezzer knows such a font by its flag in the file or by its widths. The name of the font does not count
+- Lines in a monospaced font become a code block when they follow each other, start one or more characters further right than the first line of the block and have no columns. The block keeps its lines and the spaces at their start, so the indent of YAML or Python stays. Rezzer does not read pairs, tables or lists in it. It does not guess the language
+- A forms page or an invoice often sets its values, an address or a whole page in a monospaced font. Those lines are no code. Rezzer reads code blocks only on a page where at least half of the lines in that font stand in such blocks. Lines in a column of a wider line, lines that end in one column like amounts and lines with wide gaps between their parts are no code either
+- A monospaced word or statement inside a line of text becomes inline code. It must be set on the same baseline as the text and not larger than it. A value that a form prints into a line of labels is set larger or off the baseline, so it stays plain text. Inline code that goes over the end of a line stays one piece
+- In the JSON the region of a code block has the kind `preformatted`
 
 A region that no kind is clear for:
 
@@ -100,7 +108,7 @@ How many notes you get:
 Regions in the JSON:
 
 - The JSON model lists the regions of every page in `regions`. The Markdown does not show this list
-- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code`, `footnote_legend` or `spatial` (a region kept as laid out)
+- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code` (a barcode), `preformatted` (a code block), `footnote_legend` or `spatial` (a region kept as laid out)
 - `page` and `anchor`: the page and the block or table the region became, like `p1:b30` or `p1:t2`
 - `bounds`: the box of the region on the page in points, as `x0, y0, x1, y1` from the lower left corner
 - `certainty`: `exact` (the file states it), `rule` (found from the layout) or `unsure`. A region that is `unsure` with the kind `spatial` is kept as laid out. Text that a table finder did not read is `unsure` too, but it keeps its kind and is written as usual
