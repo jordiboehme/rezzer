@@ -83,6 +83,11 @@ adler2 = { version = "=2.0.1", default-features = false }
 brotli-decompressor = "=6.3.1"
 # One version for the three hayro crates. hayro-interpret's default features embed the
 # standard 14 font substitutes and the predefined CMaps that text extraction needs.
+# Held at 0.8.0 (2026-11-15): 0.9.0 drops `OutlineGlyph::font_cache_key`, the key of the font
+# dictionary that the text device files every font fact under (style, monospaced flag, embedded
+# program, bar fonts). 0.9.0 gives a glyph only the key of its font data, which is missing for
+# Type1 and shared by fonts with one stand-in program. Moving needs the text device to learn the
+# font of a glyph another way first.
 hayro = "=0.8.0"
 hayro-interpret = "=0.8.0"
 hayro-syntax = "=0.8.0"
