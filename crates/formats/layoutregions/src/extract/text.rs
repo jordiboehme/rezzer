@@ -75,6 +75,10 @@ pub enum TextBlock {
 pub enum ListMark {
     Bullet,
     Number(u32),
+    /// A number written with a leading zero (`07.`). A list number cannot keep the zero
+    /// (CommonMark drops it), so the label stays in the item's text and the item goes on a
+    /// bullet list, as a list whose numbers pass nine digits is written.
+    Padded(u32),
 }
 
 impl ListMark {
@@ -84,14 +88,21 @@ impl ListMark {
     pub fn runs_on_to(self, next: ListMark) -> bool {
         match (self, next) {
             (ListMark::Bullet, ListMark::Bullet) => true,
-            (ListMark::Number(n), ListMark::Number(m)) => n.checked_add(1) == Some(m),
+            (ListMark::Number(n), ListMark::Number(m))
+            | (ListMark::Padded(n), ListMark::Padded(m)) => n.checked_add(1) == Some(m),
             _ => false,
         }
     }
 
-    /// Whether the mark is a number.
+    /// Whether the item is written as an item of an ordered list: a number the list number
+    /// keeps as it is shown.
     pub fn ordered(self) -> bool {
         matches!(self, ListMark::Number(_))
+    }
+
+    /// Whether the mark is a number, with or without a leading zero.
+    pub fn numbered(self) -> bool {
+        matches!(self, ListMark::Number(_) | ListMark::Padded(_))
     }
 }
 
@@ -128,7 +139,7 @@ pub fn next_block<R: LineRun>(
             .count();
         let mid_sentence =
             k > 0 && goes_on(k - 1, k) && !lines[k - 1].text.ends_with(['.', ':', ';', '!', '?']);
-        (!(found.0.ordered() && digits >= 3 && mid_sentence)).then_some(found)
+        (!(found.0.numbered() && digits >= 3 && mid_sentence)).then_some(found)
     };
     if let Some(level) = heading_level(l) {
         // The heading ends with its block of its own (or where its lines end); whether it is
@@ -305,6 +316,10 @@ pub fn list_marker(text: &str) -> Option<(ListMark, usize)> {
     }
     // Nine digits always fit.
     let number = text[..digits].parse().ok()?;
+    if digits > 1 && text.starts_with('0') {
+        // The label stays in the text, so the marker cuts nothing.
+        return Some((ListMark::Padded(number), 0));
+    }
     Some((
         ListMark::Number(number),
         text.len() - after.trim_start().len(),

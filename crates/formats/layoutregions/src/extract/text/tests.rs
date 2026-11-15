@@ -894,3 +894,14 @@ fn an_item_whose_number_does_not_run_on_starts_a_new_list() {
     assert!(joins("17. Beta"));
     assert!(!joins("- Beta"));
 }
+
+#[test]
+fn a_number_with_a_leading_zero_keeps_its_label() {
+    // CommonMark drops a leading zero of a list number, so the label stays in the text.
+    assert_eq!(list_marker("07. Alpha"), Some((ListMark::Padded(7), 0)));
+    assert_eq!(list_marker("007) Alpha"), Some((ListMark::Padded(7), 0)));
+    assert_eq!(list_marker("0. Alpha"), Some((ListMark::Number(0), 3)));
+    assert!(ListMark::Padded(7).runs_on_to(ListMark::Padded(8)));
+    assert!(!ListMark::Padded(9).runs_on_to(ListMark::Number(10)));
+    assert!(!ListMark::Padded(7).ordered());
+}

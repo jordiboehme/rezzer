@@ -130,21 +130,30 @@ fn tagged_list(items: &[(&[&str], &str)]) -> Vec<u8> {
     let mut lis = Vec::new();
     for (labels, body) in &mcids {
         let li = b.reserve();
-        let k: Vec<String> = labels.iter().map(|m| m.to_string()).collect();
-        let lbl = b.add(format!(
-            "<< /Type /StructElem /S /Lbl /P {li} 0 R /Pg {kid} 0 R /K [{}] >>",
-            k.join(" ")
-        ));
-        for &m in labels {
-            parents[m] = format!("{lbl} 0 R");
+        // An item without label pieces has no `Lbl`.
+        let mut kids = Vec::new();
+        if !labels.is_empty() {
+            let k: Vec<String> = labels.iter().map(|m| m.to_string()).collect();
+            let lbl = b.add(format!(
+                "<< /Type /StructElem /S /Lbl /P {li} 0 R /Pg {kid} 0 R /K [{}] >>",
+                k.join(" ")
+            ));
+            for &m in labels {
+                parents[m] = format!("{lbl} 0 R");
+            }
+            kids.push(format!("{lbl} 0 R"));
         }
         let lbody = b.add(format!(
             "<< /Type /StructElem /S /LBody /P {li} 0 R /Pg {kid} 0 R /K [{body}] >>"
         ));
         parents[*body] = format!("{lbody} 0 R");
+        kids.push(format!("{lbody} 0 R"));
         b.set(
             li,
-            format!("<< /Type /StructElem /S /LI /P {list} 0 R /K [{lbl} 0 R {lbody} 0 R] >>"),
+            format!(
+                "<< /Type /StructElem /S /LI /P {list} 0 R /K [{}] >>",
+                kids.join(" ")
+            ),
         );
         lis.push(format!("{li} 0 R"));
     }
@@ -237,4 +246,105 @@ fn a_tagged_label_with_its_number_in_its_own_span_keeps_it() {
         "{:#?}",
         out.document.body
     );
+}
+
+/// The lines of one untagged page at a pitch of 14 points, under a title line.
+fn untagged_lines(lines: &[&str]) -> Vec<u8> {
+    let mut content = show("F1", 10.0, 72.0, 760.0, "Zorbel form");
+    for (k, line) in lines.iter().enumerate() {
+        content += &show("F1", 10.0, 72.0, 730.0 - 14.0 * k as f32, line);
+    }
+    pdf(&[Page::text(content)], "")
+}
+
+#[test]
+fn a_bullet_after_a_numbered_item_starts_a_list_of_its_own() {
+    // A bullet is no number of the list before it: it gets no invented number.
+    let out = read(&untagged_lines(&["3. Alpha", "- Beta", "4. Gamma"]));
+    assert_eq!(
+        lists(&out.document.body),
+        vec![
+            (true, Some(3), vec!["Alpha".to_string()]),
+            (false, None, vec!["Beta".to_string()]),
+            (true, Some(4), vec!["Gamma".to_string()]),
+        ],
+        "{:#?}",
+        out.document.body
+    );
+}
+
+#[test]
+fn a_tagged_item_without_a_number_after_a_numbered_one_starts_a_list_of_its_own() {
+    let out = read(&tagged_list(&[
+        (&["3. "], "Pick a quill"),
+        (&[], "Trim the quill"),
+        (&["4. "], "Dip the quill"),
+    ]));
+    assert_eq!(
+        lists(&out.document.body),
+        vec![
+            (true, Some(3), vec!["Pick a quill".to_string()]),
+            (false, None, vec!["Trim the quill".to_string()]),
+            (true, Some(4), vec!["Dip the quill".to_string()]),
+        ],
+        "{:#?}",
+        out.document.body
+    );
+}
+
+/// A number written with a leading zero cannot be a list number (CommonMark drops the zero):
+/// the items stay a bullet list with each label as printed as their first text.
+#[test]
+fn a_label_with_a_leading_zero_keeps_it() {
+    let out = read(&untagged_lines(&[
+        "07. Plain wages from abroad",
+        "08. Quill share",
+        "09. Ink share",
+    ]));
+    assert_eq!(
+        lists(&out.document.body),
+        vec![(
+            false,
+            None,
+            vec![
+                "07. Plain wages from abroad".to_string(),
+                "08. Quill share".to_string(),
+                "09. Ink share".to_string()
+            ]
+        )],
+        "{:#?}",
+        out.document.body
+    );
+    let md = markdown(&out);
+    assert!(
+        md.contains("- 07\\. Plain wages from abroad\n- 08\\. Quill share\n- 09\\. Ink share"),
+        "{md}"
+    );
+    let out = read(&tagged_list(&[
+        (&["07. "], "Pick a quill"),
+        (&["08. "], "Trim the quill"),
+    ]));
+    assert_eq!(
+        lists(&out.document.body),
+        vec![(
+            false,
+            None,
+            vec![
+                "07. Pick a quill".to_string(),
+                "08. Trim the quill".to_string()
+            ]
+        )],
+        "{:#?}",
+        out.document.body
+    );
+}
+
+#[test]
+fn a_tagged_label_without_a_space_before_its_body_keeps_its_number() {
+    let out = read(&tagged_list(&[(&["3."], "Pick a quill")]));
+    let found = lists(&out.document.body);
+    assert_eq!(found.len(), 1, "{:#?}", out.document.body);
+    // Read as a marker the number is the start, else it stays in the item text.
+    let (_, start, items) = &found[0];
+    assert!(*start == Some(3) || items[0].starts_with("3."), "{found:?}");
 }
