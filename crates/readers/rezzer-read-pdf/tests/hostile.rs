@@ -5567,3 +5567,60 @@ fn the_look_at_the_clock_of_the_plain_lines_moves_where_the_read_ends() {
 
 /// The value of `PLAIN_CHECK` in the reader.
 const PLAIN_CHECK_PAGES: u32 = 64;
+
+/// `file` with every offset of its classic cross-reference table moved by `by` bytes, and its
+/// `startxref` moved by `start_by`.
+fn shift_xref(file: &[u8], by: i64, start_by: i64) -> Vec<u8> {
+    let at = file
+        .windows(6)
+        .rposition(|w| w == b"\nxref\n")
+        .expect("a classic table")
+        + 1;
+    let (head, tail) = file.split_at(at);
+    let mut out = String::new();
+    for line in std::str::from_utf8(tail).expect("an ASCII table").lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        if fields.len() == 4 && fields[2] == "n" && fields[0].len() == 10 {
+            let o: i64 = fields[0].parse().expect("an offset");
+            out.push_str(&format!("{:010} {} n ", o + by, fields[1]));
+        } else if let Ok(o) = line.parse::<i64>() {
+            out.push_str(&(o + start_by).to_string());
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    [head, out.as_bytes()].concat()
+}
+
+#[test]
+fn a_table_with_wrong_offsets_is_rebuilt_with_a_note() {
+    let file = one_page(b"BT /F1 12 Tf 72 700 Td (Velmorn quisk) Tj ET", nothing);
+    for (by, start_by) in [(0, 0), (5, 0), (-3, 0), (0, 7)] {
+        let out = read(&shift_xref(&file, by, start_by));
+        assert!(
+            body_text(&out.document.body).contains("Velmorn quisk"),
+            "{by} {start_by}: {:#?}",
+            out.document.losses
+        );
+        let rebuilt: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("rebuilt from a file scan"))
+            .collect();
+        if (by, start_by) == (0, 0) {
+            assert!(rebuilt.is_empty(), "{rebuilt:#?}");
+            continue;
+        }
+        assert_eq!(
+            rebuilt.len(),
+            1,
+            "{by} {start_by}: {:#?}",
+            out.document.losses
+        );
+        assert_eq!(rebuilt[0].location, "document");
+        assert_eq!(rebuilt[0].why, LossReason::Damaged);
+        assert_eq!(rebuilt[0].severity, Severity::Warning);
+    }
+}
