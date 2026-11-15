@@ -659,25 +659,82 @@ pub const AROUND: f32 = 3.0;
 /// run of the face on the line next to it: a print run's values under or over its smaller
 /// labels. Code is set at the size of the text around it or smaller, in one size.
 fn larger_than_around(texts: &[TextRun]) -> bool {
-    let mono: Vec<&TextRun> = texts
-        .iter()
-        .filter(|r| r.font_kind == FontKind::Monospace && !r.text.trim().is_empty())
-        .collect();
-    let mut by_y: Vec<&TextRun> = texts.iter().filter(|r| !r.text.trim().is_empty()).collect();
-    by_y.sort_by(|a, b| a.y.total_cmp(&b.y));
+    // The lines of the page with ink, each with its runs by their left edge and, for each of
+    // them, the furthest right end of a run up to it: the runs of a line that overlap a run
+    // across are found by a search and a walk back while an end can still reach it. The runs
+    // of the run's own line are never looked at.
+    struct Row {
+        lo: f32,
+        hi: f32,
+        line: u32,
+        ids: Vec<u32>,
+        reach: Vec<f32>,
+    }
+    let mut by_line: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, r) in texts.iter().enumerate() {
+        if !r.text.trim().is_empty() && r.x.is_finite() && r.y.is_finite() && r.w.is_finite() {
+            by_line.entry(r.line).or_default().push(i as u32);
+        }
+    }
     work::add(texts.len() as u64);
-    mono.iter().any(|m| {
-        let reach = AROUND * m.size.max(1.0);
-        let lo = by_y.partition_point(|r| r.y < m.y - reach);
-        let hi = by_y.partition_point(|r| r.y <= m.y + reach);
-        work::add((hi - lo) as u64);
-        by_y[lo..hi].iter().any(|r| {
-            r.line != m.line
-                && r.x < m.x + m.w
-                && r.x + r.w > m.x
-                && r.size * (1.0 + CODE_SIZE_TIE) < m.size
+    let mut rows: Vec<Row> = by_line
+        .into_iter()
+        .map(|(line, mut ids)| {
+            ids.sort_by(|&a, &b| texts[a as usize].x.total_cmp(&texts[b as usize].x));
+            work::add(ids.len() as u64);
+            let mut end = f32::MIN;
+            let reach = ids
+                .iter()
+                .map(|&i| {
+                    let r = &texts[i as usize];
+                    end = end.max(r.x + r.w);
+                    end
+                })
+                .collect();
+            let ys = ids.iter().map(|&i| texts[i as usize].y);
+            let lo = ys.clone().fold(f32::MAX, f32::min);
+            let hi = ys.fold(f32::MIN, f32::max);
+            Row {
+                lo,
+                hi,
+                line,
+                ids,
+                reach,
+            }
         })
-    })
+        .collect();
+    rows.sort_by(|a, b| a.lo.total_cmp(&b.lo).then(a.line.cmp(&b.line)));
+    let spread = rows.iter().map(|r| r.hi - r.lo).fold(0.0f32, f32::max);
+    texts
+        .iter()
+        .filter(|m| m.font_kind == FontKind::Monospace && !m.text.trim().is_empty())
+        .any(|m| {
+            let reach = AROUND * m.size.max(1.0);
+            let from = rows.partition_point(|r| r.lo < m.y - reach - spread);
+            let to = rows.partition_point(|r| r.lo <= m.y + reach);
+            work::add(to.saturating_sub(from) as u64 + 1);
+            rows.get(from..to).unwrap_or(&[]).iter().any(|row| {
+                if row.line == m.line {
+                    return false;
+                }
+                let before = row
+                    .ids
+                    .partition_point(|&i| texts[i as usize].x < m.x + m.w);
+                let mut k = before;
+                while k > 0 && row.reach[k - 1] > m.x {
+                    k -= 1;
+                    work::add(1);
+                    let r = &texts[row.ids[k] as usize];
+                    if r.x + r.w > m.x
+                        && (r.y - m.y).abs() <= reach
+                        && r.size * (1.0 + CODE_SIZE_TIE) < m.size
+                    {
+                        return true;
+                    }
+                }
+                false
+            })
+        })
 }
 
 /// Whether the page of `texts` holds running text: at least [`RUNNING_LINES`] lines with

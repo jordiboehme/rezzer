@@ -1244,18 +1244,22 @@ impl Builder<'_> {
     /// on the page as a whole, so a part of one that a drawn box or a cut gives a segment is
     /// code as all of it is.
     fn blocks_in(&self, ids: &[u32]) -> Vec<Vec<u32>> {
-        let mut out: Vec<(u32, Vec<u32>)> = Vec::new();
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        let mut at: HashMap<u32, usize> = HashMap::new();
         work::add(ids.len() as u64);
         for &i in ids {
             let Some(&b) = self.block_of.get(i as usize).filter(|b| **b != u32::MAX) else {
                 continue;
             };
-            match out.iter_mut().find(|(k, _)| *k == b) {
-                Some((_, list)) => list.push(i),
-                None => out.push((b, vec![i])),
+            match at.get(&b) {
+                Some(&k) => out[k].push(i),
+                None => {
+                    at.insert(b, out.len());
+                    out.push(vec![i]);
+                }
             }
         }
-        out.into_iter().map(|(_, list)| list).collect()
+        out
     }
 
     /// Parts the preformatted blocks of the text runs `ids` of segment `s` (at depth `d`) off
