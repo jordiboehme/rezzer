@@ -1367,3 +1367,372 @@ fn code_backgrounds_are_no_table() {
         );
     }
 }
+
+/// What stands over a table on a page: two paragraphs and, between them, a listing shaped as
+/// code (the face is code on the page), one flat command line and a paragraph with a code span
+/// in it (its use is unsure), or nothing in the face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Head {
+    Listing,
+    Unsure,
+    Plain,
+}
+
+/// A table under the paragraphs: its shape and which of its cells are set in the monospaced
+/// face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Grid {
+    /// Drawn rules around every cell, the names in the face.
+    RuledNames,
+    /// Drawn rules around every cell, two defaults in the face.
+    RuledSome,
+    /// Drawn rules around every cell, a word in the face inside the text of a cell: a code
+    /// span in a line of text, but in a cell of a grid.
+    RuledSpan,
+    /// No rules, the names in the face.
+    BorderlessNames,
+    /// No rules, two defaults in the face.
+    BorderlessSome,
+    /// Labels in Helvetica, their values in the face a cell gap to the right.
+    Pairs,
+    /// Rows of three columns all in the face, the amounts flush right.
+    AllMono,
+}
+
+/// The rows of the table of options: a name, what it means and its default.
+const OPTIONS: [(&str, &str, &str); 5] = [
+    ("Name", "Meaning", "Default"),
+    ("batch_size", "Rows read in one step", "500"),
+    ("retry_count", "Tries before the pipe gives up", "3"),
+    ("timeout", "Seconds to wait for a file", "30"),
+    ("target_table", "Where the rows are written", "events"),
+];
+
+/// A page of `head` over the table `grid`, at `scale` and moved by `shift`, with a line of
+/// text under it.
+fn table_page(head: Head, grid: Grid, scale: f32, shift: (f32, f32)) -> Vec<u8> {
+    let at = |x: f32, y: f32| (x * scale + shift.0, y * scale + shift.1);
+    let put = |c: &mut String, font: &str, size: f32, x: f32, y: f32, text: &str| {
+        let (px, py) = at(x, y);
+        *c += &show(font, size * scale, px, py, text);
+    };
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    let para = |c: &mut String, y: &mut f32| {
+        for line in RUNNING {
+            put(c, "F1", BODY, LEFT, *y, line);
+            *y -= 14.0;
+        }
+        *y -= 8.0;
+    };
+    para(&mut c, &mut y);
+    match head {
+        Head::Listing => {
+            for (indent, line) in [
+                (0, "pipe:"),
+                (2, "name: load_events"),
+                (2, "source:"),
+                (4, "stage: gamma_stage"),
+                (4, "format: plain"),
+                (2, "mode: append"),
+            ] {
+                put(&mut c, "F3", CODE, LEFT + indent as f32 * step, y, line);
+                y -= 12.0;
+            }
+            y -= 10.0;
+        }
+        Head::Unsure => {
+            put(&mut c, "F3", CODE, LEFT, y, "pipe run load_events");
+            y -= 22.0;
+            let before = "To stop the pipe for a while, set ";
+            put(&mut c, "F1", BODY, LEFT, y, before);
+            let x = LEFT + helvetica_width(before, BODY);
+            put(&mut c, "F3", CODE, x, y, "paused");
+            let x = x + 6.0 * step;
+            put(
+                &mut c,
+                "F1",
+                BODY,
+                x,
+                y,
+                " to true and keep the rest of the file.",
+            );
+            y -= 22.0;
+        }
+        Head::Plain => {}
+    }
+    para(&mut c, &mut y);
+    y -= 6.0;
+    let rule = |c: &mut String, (x0, y0): (f32, f32), (x1, y1): (f32, f32)| {
+        let (a, b) = at(x0, y0);
+        let (d, e) = at(x1, y1);
+        *c += &format!("{a} {b} m {d} {e} l S\n");
+    };
+    match grid {
+        Grid::RuledNames
+        | Grid::RuledSome
+        | Grid::RuledSpan
+        | Grid::BorderlessNames
+        | Grid::BorderlessSome => {
+            let ruled = matches!(grid, Grid::RuledNames | Grid::RuledSome | Grid::RuledSpan);
+            let cols = [LEFT, 190.0, 400.0, 500.0];
+            let top = y + 12.0;
+            for (k, (a, b, d)) in OPTIONS.iter().enumerate() {
+                let name_mono = k > 0 && matches!(grid, Grid::RuledNames | Grid::BorderlessNames);
+                let default_mono =
+                    (k == 2 || k == 4) && matches!(grid, Grid::RuledSome | Grid::BorderlessSome);
+                let face = |mono: bool| if mono { ("F3", CODE) } else { ("F1", BODY) };
+                let (f, s) = face(name_mono);
+                put(&mut c, f, s, cols[0] + 4.0, y, a);
+                if grid == Grid::RuledSpan && k == 2 {
+                    // "Tries before the pipe gives up" with "pipe" in the face.
+                    let before = "Tries before the ";
+                    put(&mut c, "F1", BODY, cols[1] + 4.0, y, before);
+                    let x = cols[1] + 4.0 + helvetica_width(before, BODY);
+                    put(&mut c, "F3", CODE, x, y, "pipe");
+                    let x = x + 4.0 * step;
+                    put(&mut c, "F1", BODY, x, y, " gives up");
+                } else {
+                    put(&mut c, "F1", BODY, cols[1] + 4.0, y, b);
+                }
+                let (f, s) = face(default_mono);
+                put(&mut c, f, s, cols[2] + 4.0, y, d);
+                if ruled {
+                    rule(&mut c, (cols[0], y - 5.0), (cols[3], y - 5.0));
+                }
+                y -= 18.0;
+            }
+            if ruled {
+                let bottom = y + 18.0 - 5.0;
+                rule(&mut c, (cols[0], top), (cols[3], top));
+                for x in cols {
+                    rule(&mut c, (x, top), (x, bottom));
+                }
+            }
+        }
+        Grid::Pairs => {
+            for (label, value) in [
+                ("Customer:", "Northwind Ltd"),
+                ("Order:", "A-1044"),
+                ("Carrier:", "Blue Freight"),
+                ("Due:", "12.03.2026"),
+                ("Total:", "1.250,00"),
+            ] {
+                put(&mut c, "F1", BODY, LEFT, y, label);
+                put(&mut c, "F3", CODE, 200.0, y, value);
+                y -= 16.0;
+            }
+        }
+        Grid::AllMono => {
+            for (a, q, amt) in [
+                ("Item", "Qty", "Amount"),
+                ("Widget small", "2", "19.00"),
+                ("Widget large", "10", "250.00"),
+                ("Freight", "1", "8.50"),
+                ("Total", "", "277.50"),
+            ] {
+                put(&mut c, "F3", CODE, LEFT, y, a);
+                if !q.is_empty() {
+                    let x = LEFT + (30 - q.len()) as f32 * step;
+                    put(&mut c, "F3", CODE, x, y, q);
+                }
+                let x = LEFT + (45 - amt.len()) as f32 * step;
+                put(&mut c, "F3", CODE, x, y, amt);
+                y -= 12.0;
+            }
+        }
+    }
+    y -= 22.0;
+    put(&mut c, "F1", BODY, LEFT, y, RUNNING[0]);
+    two_pages(&[c])
+}
+
+/// The Markdown of a table page from the table on: from the first word of the table to the
+/// end of the body (the line under it included), without the notes.
+fn table_part(md: &str, grid: Grid) -> String {
+    let first = match grid {
+        Grid::Pairs => "Customer",
+        Grid::AllMono => "Item",
+        _ => "Name",
+    };
+    let from = md
+        .lines()
+        .position(|l| l.contains(first))
+        .unwrap_or(md.lines().count());
+    md.lines()
+        .skip(from)
+        .take_while(|l| !l.starts_with("## ") && !l.starts_with("> ") && !l.starts_with("[^"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end()
+        .to_string()
+}
+
+/// The cells of each row of the table `grid`, in order.
+fn grid_rows(grid: Grid) -> Vec<Vec<&'static str>> {
+    match grid {
+        Grid::Pairs => vec![
+            vec!["Customer:", "Northwind Ltd"],
+            vec!["Order:", "A-1044"],
+            vec!["Carrier:", "Blue Freight"],
+            vec!["Due:", "12.03.2026"],
+            vec!["Total:", "1.250,00"],
+        ],
+        Grid::AllMono => vec![
+            vec!["Item", "Qty", "Amount"],
+            vec!["Widget small", "2", "19.00"],
+            vec!["Widget large", "10", "250.00"],
+            vec!["Freight", "1", "8.50"],
+            vec!["Total", "277.50"],
+        ],
+        _ => OPTIONS.iter().map(|(a, b, d)| vec![*a, *b, *d]).collect(),
+    }
+}
+
+/// A table on a page with code reads as the same table does on a page without code: its cells
+/// set in the monospaced face are cell text, never code, and never taken from the table. A
+/// ruled grid is structure the page states, and so are labels with their values a cell gap
+/// apart: both read as without the code. A table without rules may fall back to its lines kept
+/// as laid out, with a note; in no case is a row read empty with its values elsewhere.
+#[test]
+fn a_table_on_a_page_with_code_reads_as_without_the_code() {
+    let mut wrong = Vec::new();
+    for grid in [
+        Grid::RuledNames,
+        Grid::RuledSome,
+        Grid::RuledSpan,
+        Grid::BorderlessNames,
+        Grid::BorderlessSome,
+        Grid::Pairs,
+        Grid::AllMono,
+    ] {
+        let plain = markdown(&read(&table_page(Head::Plain, grid, 1.0, (0.0, 0.0))));
+        let want = table_part(&plain, grid);
+        assert!(
+            want.lines().any(|l| l.starts_with('|')),
+            "{grid:?}: no table without the code:\n{plain}"
+        );
+        let strict = matches!(
+            grid,
+            Grid::RuledNames | Grid::RuledSome | Grid::RuledSpan | Grid::Pairs
+        );
+        for head in [Head::Listing, Head::Unsure] {
+            let md = markdown(&read(&table_page(head, grid, 1.0, (0.0, 0.0))));
+            let got = table_part(&md, grid);
+            if std::env::var_os("SHOW_MD").is_some() {
+                println!("===== {head:?} {grid:?}\n{got}");
+            }
+            let fallback = got.contains("kept as laid out") && got.contains("Needs vision");
+            if got != want && (strict || !fallback) {
+                wrong.push(format!(
+                    "{head:?} {grid:?}: the table reads otherwise with the code:\n{got}\n---- \
+                     without it:\n{want}"
+                ));
+            }
+            // Each row whole on one line of the read, the rows in order, no row empty.
+            let lines: Vec<&str> = got.lines().collect();
+            let mut at = 0;
+            for row in grid_rows(grid) {
+                match lines[at..].iter().position(|l| {
+                    let mut from = 0;
+                    row.iter().all(|cell| match l[from..].find(cell) {
+                        Some(k) => {
+                            from += k + cell.len();
+                            true
+                        }
+                        None => false,
+                    })
+                }) {
+                    Some(k) => at += k + 1,
+                    None => {
+                        wrong.push(format!(
+                            "{head:?} {grid:?}: the row {row:?} is not whole:\n{got}"
+                        ));
+                        break;
+                    }
+                }
+            }
+            if let Some(l) = lines
+                .iter()
+                .find(|l| l.starts_with('|') && l.split('|').all(|c| c.trim().is_empty()))
+            {
+                wrong.push(format!("{head:?} {grid:?}: an empty row {l:?}:\n{got}"));
+            }
+            if head == Head::Listing && !md.contains("```\npipe:\n  name: load_events") {
+                wrong.push(format!("{grid:?}: the listing is no code:\n{md}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A table with cells in the monospaced face on a page with code reads the same however the
+/// page is drawn: at half and twice the size, and moved.
+#[test]
+fn a_table_on_a_page_with_code_reads_the_same_however_the_page_is_drawn() {
+    for grid in [Grid::RuledSome, Grid::RuledSpan, Grid::Pairs] {
+        let want = table_part(
+            &markdown(&read(&table_page(Head::Listing, grid, 1.0, (0.0, 0.0)))),
+            grid,
+        );
+        assert!(
+            want.lines().any(|l| l.starts_with('|')),
+            "{grid:?}: no table:\n{want}"
+        );
+        for (scale, shift) in [(0.5, (0.0, 0.0)), (2.0, (0.0, 0.0)), (1.0, (-30.0, 45.0))] {
+            let md = markdown(&read(&table_page(Head::Listing, grid, scale, shift)));
+            assert_eq!(
+                table_part(&md, grid),
+                want,
+                "{grid:?} at {scale} moved by {shift:?}:\n{md}"
+            );
+        }
+    }
+}
+
+/// A listing in a drawn frame (one box, no grid of cells) is still code: a frame is no table.
+#[test]
+fn a_listing_in_a_drawn_frame_is_code() {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 14.0;
+    let top = y + 12.0;
+    for (indent, line) in [
+        (0, "pipe:"),
+        (2, "name: load_events"),
+        (2, "source:"),
+        (4, "stage: gamma_stage"),
+        (4, "format: plain"),
+        (2, "mode: append"),
+    ] {
+        c += &show("F3", CODE, LEFT + 6.0 + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    let bottom = y + 6.0;
+    c += &format!("{} {bottom} {} {} re S\n", LEFT, 300.0, top - bottom);
+    y -= 14.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    let md = markdown(&read(&two_pages(&[c])));
+    assert!(
+        md.contains(
+            "```\npipe:\n  name: load_events\n  source:\n    stage: gamma_stage\n    \
+             format: plain\n  mode: append\n```"
+        ),
+        "the framed listing is no code:\n{md}"
+    );
+    for line in md.lines().filter(|l| l.starts_with('|')) {
+        assert!(
+            !line.contains("load_events"),
+            "a table of the code: {line}\n{md}"
+        );
+    }
+}
