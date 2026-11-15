@@ -593,3 +593,133 @@ fn census() {
         }
     }
 }
+
+/// A long listing over a page break: lines at the listing's left edge first, comments aligned
+/// after their values (on more than a quarter of the lines of the first part), a parent key over its children, comments the source wrapped at the
+/// listing's right edge onto a line at the left edge. Each page: its lines, each with its
+/// indentation in characters.
+pub const LISTING: [&[(usize, &str)]; 2] = [
+    &[
+        (0, "# Example spec for a pipeline"),
+        (0, "database: ALPHA_DB      # main database"),
+        (0, "schema: beta_schema   # where the tables live"),
+        (0, "stage:                  # where files land"),
+        (2, "name: gamma_stage"),
+        (2, "url: s3://bucket/path/"),
+        (0, "storage_integration: delta_int   # set up once"),
+        (0, "file_format: epsilon_format   # shared format"),
+        (0, "file_format_opts:   # Format for files (could be"),
+        (0, "defined globally)"),
+        (0, "pipe:"),
+        (2, "append_only: true # Since we only add new rows (no"),
+        (0, "updates to raw)"),
+        (2, "auto_ingest: true"),
+    ],
+    &[
+        (0, "table: # Final table"),
+        (2, "name: final_events"),
+        (2, "columns:"),
+        (4, "- id"),
+        (4, "- created_at"),
+        (0, "# ... other fields ..."),
+    ],
+];
+
+/// Two pages: a paragraph over the first part of [`LISTING`] at the foot of page 1, the rest
+/// at the head of page 2 over a paragraph.
+pub fn listing_pages() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let para = |c: &mut String, y: &mut f32, lines: &[&str]| {
+        for line in lines {
+            *c += &show("F1", BODY, LEFT, *y, line);
+            *y -= 14.0;
+        }
+    };
+    let code = |c: &mut String, y: &mut f32, lines: &[(usize, &str)]| {
+        for (indent, line) in lines {
+            *c += &show("F3", CODE, LEFT + *indent as f32 * step, *y, line);
+            *y -= 12.0;
+        }
+    };
+    let mut first = String::new();
+    let mut y = 400.0;
+    para(&mut first, &mut y, &OVER);
+    y -= 10.0;
+    code(&mut first, &mut y, LISTING[0]);
+    let mut second = String::new();
+    let mut y = 780.0;
+    code(&mut second, &mut y, LISTING[1]);
+    y -= 12.0;
+    para(
+        &mut second,
+        &mut y,
+        &["The table keeps every row it was given, in the order of their time."],
+    );
+
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let (flags, widths) = Mono::Flag.font();
+    let desc = b.add(format!(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags {flags} \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>"
+    ));
+    let widths: Vec<String> = widths.iter().map(u32::to_string).collect();
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
+        widths.join(" ")
+    ));
+    let mut kids = Vec::new();
+    for c in [first, second] {
+        let content = b.stream("", c.as_bytes());
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> \
+             /Contents {content} 0 R >>"
+        ));
+        kids.push(format!("{kid} 0 R"));
+    }
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{}] /Count 2 >>", kids.join(" ")),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+/// Each part of a long listing, bounded by text in a proportional face or by the edge of the
+/// page, is one code block with its lines as written: lines at its left edge, a wrapped
+/// comment and aligned comments included. None of its lines is a pair, a table or a list.
+#[test]
+fn a_listing_bounded_by_text_is_one_block_with_its_lines_at_the_edge() {
+    let bytes = listing_pages();
+    let md = markdown(&read(&bytes));
+    for part in LISTING {
+        let lines: Vec<String> = part
+            .iter()
+            .map(|(indent, line)| format!("{}{line}", " ".repeat(*indent)))
+            .collect();
+        let fence = format!("```\n{}\n```", lines.join("\n"));
+        assert!(md.contains(&fence), "a part is not one fence:\n{fence}\n\n{md}");
+    }
+    let (_, pages) = read_engine_pages(&bytes);
+    for p in &pages {
+        for r in &p.regions.regions {
+            let texts = region_texts(p, r);
+            let code = texts.iter().any(|t| {
+                LISTING
+                    .iter()
+                    .flat_map(|part| part.iter())
+                    .any(|(_, line)| t.trim() == *line)
+            });
+            assert!(
+                !code || r.kind.name() == "preformatted",
+                "a {} region of the listing: {texts:?}",
+                r.kind.name()
+            );
+        }
+    }
+}
