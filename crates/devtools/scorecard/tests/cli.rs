@@ -952,7 +952,8 @@ fn watch_file(root: &Path) -> String {
     let at = root.join("watch.tsv");
     std::fs::write(
         &at,
-        "# set, file, fact, baseline\nplinth\twobble.pdf.facts\trow: Quell | 9 [table]\twrong\n",
+        "# set, file, fact, baseline, reason\n\
+         plinth\twobble.pdf.facts\trow: Quell | 9 [table]\twrong\ta row of two records cut\n",
     )
     .unwrap();
     at.to_str().unwrap().to_string()
@@ -1037,6 +1038,20 @@ fn bar_watch_lets_a_changed_read_move_a_watched_fact() {
         "{}",
         printed(&out)
     );
+}
+
+#[test]
+fn bar_watch_refuses_a_line_without_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    let watch = dir.path().join("watch.tsv");
+    std::fs::write(
+        &watch,
+        "plinth\twobble.pdf.facts\trow: Quell | 9 [table]\twrong\n",
+    )
+    .unwrap();
+    let out = run(&["bar", "--watch", watch.to_str().unwrap(), &before, &before]);
+    assert_eq!(out.status.code(), Some(2), "{}", printed(&out));
 }
 
 #[test]

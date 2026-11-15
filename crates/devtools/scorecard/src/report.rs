@@ -1081,8 +1081,9 @@ fn reads_of(dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{}: rescore.txt names no folder of reads", note.display()))
 }
 
-/// The watched facts of a watch file: lines `set  file  fact  baseline`, tab-separated, the
-/// baseline a verdict name; `#` lines and empty lines are skipped.
+/// The watched facts of a watch file: lines `set  file  fact  baseline  reason`,
+/// tab-separated, the baseline a verdict name and the reason why the fact is watched at it;
+/// `#` lines and empty lines are skipped.
 fn read_watch(path: &str) -> Result<Vec<(Named, Verdict)>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
     let mut out = Vec::new();
@@ -1096,13 +1097,18 @@ fn read_watch(path: &str) -> Result<Vec<(Named, Verdict)>, String> {
                 .find(|v| v.name() == name)
         };
         match line.split('\t').collect::<Vec<_>>().as_slice() {
-            [set, file, fact, base] if verdict(base).is_some() => out.push((
-                (set.to_string(), file.to_string(), fact.to_string()),
-                verdict(base).expect("checked"),
-            )),
+            [set, file, fact, base, reason]
+                if verdict(base).is_some() && !reason.trim().is_empty() =>
+            {
+                out.push((
+                    (set.to_string(), file.to_string(), fact.to_string()),
+                    verdict(base).expect("checked"),
+                ))
+            }
             _ => {
                 return Err(format!(
-                    "{path} line {}: not set, file, fact and a baseline verdict, tab-separated",
+                    "{path} line {}: not set, file, fact, a baseline verdict and a reason, \
+                     tab-separated",
                     k + 1
                 ));
             }

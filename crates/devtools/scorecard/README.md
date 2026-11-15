@@ -213,8 +213,8 @@ With `--watch <file>` it also prints, for each fact the file names, its baseline
 its verdict before and after and whether the read of its file is the same in both folders. A
 watched fact whose verdict after is not its baseline breaks the bar when the read is the same:
 only a change of the read may move it, never a change of the check or of the truth. The file
-has one fact per line: set, file, fact and baseline verdict (`held`, `missing` or `wrong`),
-parted by tabs. The reads are the folder's `dump/`, or for a rescored folder the reads its
+has one fact per line: set, file, fact, baseline verdict (`held`, `missing` or `wrong`) and
+the reason it is watched at that verdict, parted by tabs. The reads are the folder's `dump/`, or for a rescored folder the reads its
 `rescore.txt` names; without them `bar` refuses. Reads are compared byte for byte, so reads of
 two releases (whose version fields differ) always count as changed.
 `bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six
