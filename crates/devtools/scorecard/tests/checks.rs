@@ -991,3 +991,34 @@ fn cell_under_a_value_in_two_columns_is_missing() {
     )]);
     judge(&once, &[("cell_under: Test A => 7. [table]", Wrong)]);
 }
+
+#[test]
+fn a_word_broken_at_the_end_of_a_unit_is_split() {
+    // A line-end hyphen joins the next block as it joins the next line (see `norm`).
+    let d = doc(vec![
+        paragraph("p1:b1", "BRIM QUILL-"),
+        paragraph("p1:b2", "WORK"),
+        paragraph("p1:b3", "Fenwick"),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: BRIM QUILL-WORK [text]", Missing),
+            ("row: BRIM QUILL-WORK | Fenwick [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_on_a_split_text_is_missing() {
+    // No row holds both: the read does not say them as one text, so it does not say the fact.
+    let d = doc(vec![
+        paragraph("p1:b1", "(1A) Varrow pay to"),
+        paragraph("p1:b2", "the plinth"),
+        paragraph("p1:b3", "Dorn"),
+    ]);
+    judge(
+        &d,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Missing)],
+    );
+}

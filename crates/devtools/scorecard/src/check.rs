@@ -167,7 +167,9 @@ const LEAD_WORDS: usize = 10;
 /// text, in view order, the term starts at a word of the first unit and that unit's text from
 /// there is a start of the term, every unit after it is a whole part of the term, and the last
 /// unit starts with the rest of it. A term that is a whole block (an exact text, or a `~` text
-/// of fewer than [`LEAD_WORDS`] words) ends where the last unit ends. Units that are cells of
+/// of fewer than [`LEAD_WORDS`] words) ends where the last unit ends. A unit that ends in a
+/// hyphen after a letter joins the next one without a space, as a line does (see
+/// [`crate::text::norm`]). Units that are cells of
 /// one table row must be all the filled cells of that row: a third cell of another column
 /// makes the read say something else.
 pub fn split(view: &View, term: &Term) -> bool {
@@ -193,7 +195,7 @@ pub fn split(view: &View, term: &Term) -> bool {
         let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(at, _)| at + 1));
         for at in starts {
             let head = &text[at..];
-            let Some(rest) = want.strip_prefix(head).and_then(|r| r.strip_prefix(' ')) else {
+            let Some(rest) = past(want, head) else {
                 continue;
             };
             let mut rest = rest;
@@ -207,7 +209,7 @@ pub fn split(view: &View, term: &Term) -> bool {
                     }
                     break;
                 }
-                match rest.strip_prefix(unit).and_then(|r| r.strip_prefix(' ')) {
+                match past(rest, unit) {
                     Some(r) => rest = r,
                     None => break,
                 }
@@ -215,6 +217,18 @@ pub fn split(view: &View, term: &Term) -> bool {
         }
     }
     false
+}
+
+/// What of `text` is left after `piece` and the bound to the next unit: a space, or nothing
+/// after a hyphen that follows a letter when a letter comes next (a word broken at a line end).
+fn past<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(piece)?;
+    if let Some(r) = rest.strip_prefix(' ') {
+        return Some(r);
+    }
+    let mut end = piece.chars().rev();
+    let broken = end.next() == Some('-') && end.next().is_some_and(char::is_alphabetic);
+    (broken && rest.chars().next().is_some_and(char::is_alphabetic)).then_some(rest)
 }
 
 /// Whether the units, when they are all cells of one table row, are all the filled cells of
@@ -600,8 +614,14 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
         Kind::Link(_) => Verdict::Missing,
         // A text split over adjacent units stands, but not in one: the read does not say it.
         Kind::Text(text) => wrong_if(!split(view, text)),
-        // A negative fact that does not hold, an order: the read says otherwise.
-        Kind::NotRow(..) | Kind::Order(..) => Verdict::Wrong,
+        // A text split over adjacent units is not said as one text: whether a row holds it
+        // with the other, the read does not say.
+        Kind::NotRow(a, b) => {
+            let split_only = |t: &Term| !stands(view, t) && split(view, t);
+            wrong_if(!split_only(a) && !split_only(b))
+        }
+        // An order that does not hold: the read says otherwise.
+        Kind::Order(..) => Verdict::Wrong,
     }
 }
 
