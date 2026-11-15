@@ -1736,3 +1736,67 @@ fn a_listing_in_a_drawn_frame_is_code() {
         );
     }
 }
+
+/// A page of two columns of running text, with a listing and a line with a code span in the
+/// right column, on the baselines of the left one. The page is judged once: the listing is one
+/// fence, the span is inline code, and every run is in exactly one region.
+#[test]
+fn two_columns_with_code_read_the_code_once() {
+    let step = ADVANCE * CODE;
+    let words = [
+        "The pipe reads each new file once",
+        "and keeps a note of the files it",
+        "has read so far, so a file that is",
+        "written again under the same name",
+        "is not read a second time by it.",
+    ];
+    let code: [(usize, &str); 6] = [
+        (0, "pipe:"),
+        (2, "name: load_events"),
+        (2, "source:"),
+        (4, "stage: gamma_stage"),
+        (4, "format: plain"),
+        (2, "mode: append"),
+    ];
+    let mut c = String::new();
+    // The right column: text, the listing, text, a line with a span, text.
+    let mut right: Vec<(f32, String, &str, f32)> = Vec::new();
+    for w in words {
+        right.push((0.0, w.to_string(), "F1", BODY));
+    }
+    for (indent, line) in code {
+        right.push((indent as f32 * step, line.to_string(), "F3", CODE));
+    }
+    for w in words {
+        right.push((0.0, w.to_string(), "F1", BODY));
+    }
+    let mut y = 760.0;
+    for k in 0..24 {
+        c += &show("F1", BODY, LEFT, y, words[k % words.len()]);
+        if let Some((dx, text, face, size)) = right.get(k) {
+            c += &show(face, *size, 320.0 + dx, y, text);
+        }
+        if k == right.len() {
+            let before = "To stop it, set ";
+            c += &show("F1", BODY, 320.0, y, before);
+            let x = 320.0 + helvetica_width(before, BODY);
+            c += &show("F3", CODE, x, y, "paused");
+            c += &show("F1", BODY, x + 6.0 * step, y, " to true.");
+        }
+        y -= 14.0;
+    }
+    let bytes = two_pages(&[c]);
+    let md = markdown(&read(&bytes));
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{md}");
+    }
+    assert!(
+        md.contains(
+            "```\npipe:\n  name: load_events\n  source:\n    stage: gamma_stage\n    format: \
+             plain\n  mode: append\n```"
+        ),
+        "the listing is not one fence:\n{md}"
+    );
+    assert!(md.contains("set `paused` to true."), "no code span:\n{md}");
+    common::assert_every_run_in_one_region(&bytes);
+}
