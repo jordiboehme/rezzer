@@ -15,11 +15,16 @@ const SOFT_HYPHEN: char = '\u{AD}';
 /// The bullet a list item or a tagged heading may start with.
 const BULLET: char = '\u{2022}';
 
+/// The most digits of a list number: CommonMark reads no more, so a longer number is no list
+/// label.
+const MAX_LIST_DIGITS: usize = 9;
+
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
 /// ends. A soft hyphen before white space or at the end is a hyphen and the white space goes
 /// (a word broken there); a soft hyphen elsewhere goes. A hyphen and a space inside the text
 /// stay (`Brim- und Quill`); only where lines meet does a broken word join ([`join_lines`]).
-/// A bullet with white space at the start goes: it marks the text, it is no word of it.
+/// A bullet with white space at the start goes: it marks the text, it is no word of it. A
+/// start of 1 to 9 digits, `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
     let mut spaced = String::with_capacity(text.len());
@@ -55,6 +60,12 @@ pub fn norm(text: &str) -> String {
     let mut start = out.chars();
     if start.next() == Some(BULLET) && start.next() == Some(' ') {
         out = out[BULLET.len_utf8() + 1..].to_string();
+    }
+    // A list number with a closing parenthesis reads as one with a point: the Markdown of a
+    // list prints either, and a cell may print `22)` where a list item has `22.`.
+    let digits = out.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=MAX_LIST_DIGITS).contains(&digits) && out[digits..].starts_with(") ") {
+        out.replace_range(digits..digits + 1, ".");
     }
     out
 }

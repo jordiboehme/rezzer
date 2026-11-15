@@ -124,6 +124,13 @@ A cell text that holds a literal `|` is written as `\|`.
   `quill-work`). Inside one line a hyphen and a space stay (`Brim- und Quill`).
 - A bullet (`•`) with white space at the start of a text goes: it marks the text, it is no
   word of it.
+- A list number with a closing parenthesis reads as one with a point: a text that starts
+  with 1 to 9 digits, `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
+- The first block of each item of an ordered list carries the item's number, counted from the
+  list's start, as the Markdown prints it (`16.`). A text matches the block's text, or the
+  number, a space and the text (`Plain wages` and `16. Plain wages`), so a read with another
+  number loses `16. Plain wages`. A text that names a line (`A@2`) is compared with that line
+  alone, without the number. Order facts see the numbers in the document's text too.
 - `A@2` means the text is the 2nd line of its cell. Lines are counted from 1.
 - `~TEXT` means the place holds the text among other text. It is found only at word bounds.
 - `#1234.5` means the place holds this amount, however it is printed. It is found in
@@ -227,7 +234,8 @@ anchor, or of the regions that hold a text. It prints no text of the file.
 `gen` writes facts from the file itself: from the tags of a tagged PDF, from the invoice XML
 a PDF carries (ZUGFeRD, Factur-X) and from filled form fields. The JSON is the read of the
 file with its tags. Each fact is written once per file. A `cell_under` fact is written only
-for a value that stands once in its table.
+for a value that stands once in its table. The `text` and `order` facts of an item of an
+ordered list name it with its number (`~16. Plain wages`).
 
 ## What the truth is worth
 

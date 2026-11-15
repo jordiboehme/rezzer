@@ -26,8 +26,14 @@
 //! - `text`: one block or cell holds the text.
 //! - `link`: a link has exactly this target.
 //!
+//! A text is compared with the text of a block or cell, and the first block of an item of an
+//! ordered list also with its number in front (`16. Plain wages`); a term that names a line
+//! is compared with that line alone.
+//!
 //! A fact that does not hold is wrong when a text is lost or the read says otherwise, and
 //! missing when the read does not say it; see [`Verdict`] and the README of the crate.
+
+use std::borrow::Cow;
 
 use rezzer_model::RegionKind;
 
@@ -119,11 +125,12 @@ impl Place {
     }
 }
 
-/// The text a term is compared with: the unit's whole text, or the line the term names.
-fn target<'a>(term: &Term, unit: &'a Unit) -> Option<&'a str> {
+/// The text a term is compared with: the line the term names, or the unit's whole text, with
+/// its list number when it opens an item of an ordered list ([`Unit::label`]).
+fn target<'a>(term: &Term, unit: &'a Unit) -> Option<Cow<'a, str>> {
     match term.line {
-        None => Some(unit.text.as_str()),
-        Some(n) => unit.lines.get(n - 1).map(String::as_str),
+        None => Some(unit.said()),
+        Some(n) => unit.lines.get(n - 1).map(|l| Cow::Borrowed(l.as_str())),
     }
 }
 
@@ -141,16 +148,20 @@ fn fits(term: &Term, text: &str, decimal: Decimal) -> bool {
     }
 }
 
-/// Whether the unit is what `term` asks for.
+/// Whether the unit is what `term` asks for: its text, or its list number and its text.
 fn matches(view: &View, term: &Term, unit: &Unit) -> bool {
-    target(term, unit).is_some_and(|text| fits(term, text, view.decimal))
+    let plain =
+        || term.line.is_none() && unit.label.is_some() && fits(term, &unit.text, view.decimal);
+    target(term, unit).is_some_and(|text| fits(term, &text, view.decimal)) || plain()
 }
 
-/// Whether the unit holds the text of `term` at all, among other text.
+/// Whether the unit holds the text of `term` at all, among other text: in its text, with
+/// its list number in front when it has one.
 fn holds(view: &View, term: &Term, unit: &Unit) -> bool {
+    let said = unit.said();
     match &term.mode {
-        Mode::Exact | Mode::Contains => has_words(&unit.text, &term.text),
-        Mode::Number(n) => has_number(&unit.text, n, view.decimal),
+        Mode::Exact | Mode::Contains => has_words(&said, &term.text),
+        Mode::Number(n) => has_number(&said, n, view.decimal),
         Mode::Any => false,
     }
 }
@@ -163,7 +174,8 @@ fn stands(view: &View, term: &Term) -> bool {
 /// Whether the text of `term` stands split over adjacent units: over consecutive units with
 /// text, in view order, the term starts at a word of the first unit and that unit's text from
 /// there is a start of the term, every unit after it is a whole part of the term, and the last
-/// unit starts with the rest of it. A term that is a whole block (an exact text, or a `~` text
+/// unit starts with the rest of it; a unit's text is taken with its list number
+/// ([`Unit::said`]). A term that is a whole block (an exact text, or a `~` text
 /// of fewer than [`LEAD_WORDS`] words, the lead the generators write) ends where the last unit
 /// ends. A unit that ends in a hyphen after a letter joins the next one without a space, as a
 /// line does (see [`crate::text::join_lines`]). Units that are cells of one table row must be
@@ -206,7 +218,8 @@ fn split_over(view: &View, term: &Term, cells: bool) -> bool {
                 .is_none_or(|c| !c.is_alphanumeric())
     };
     for (k, &first) in filled.iter().enumerate() {
-        let text = view.units[first].text.as_str();
+        let said = view.units[first].said();
+        let text = said.as_ref();
         // Every word start of the first unit where its text runs into the term.
         let starts = std::iter::once(0).chain(text.match_indices(' ').map(|(at, _)| at + 1));
         for at in starts {
@@ -217,7 +230,8 @@ fn split_over(view: &View, term: &Term, cells: bool) -> bool {
             let mut rest = rest;
             let mut taken = vec![first];
             for &next in &filled[k + 1..] {
-                let unit = view.units[next].text.as_str();
+                let said = view.units[next].said();
+                let unit = said.as_ref();
                 taken.push(next);
                 if starts_at_word(unit, rest) {
                     if (!whole || unit.len() == rest.len()) && fits(&taken) {
@@ -468,7 +482,7 @@ fn pair(view: &View, label: &Term, value: &Term) -> bool {
     let in_row = |table: &Table, row: &Vec<Placed>| {
         let cells = filled(view, row);
         let is = |l: &Unit, v: &Unit| {
-            target(label, l).is_some_and(|t| fits_label(label, t, d)) && matches(view, value, v)
+            target(label, l).is_some_and(|t| fits_label(label, &t, d)) && matches(view, value, v)
         };
         if cells.len() == 2 {
             return is(cells[0], cells[1]);
@@ -534,7 +548,7 @@ fn pairs<'a>(view: &'a View) -> Vec<(Part<'a>, Part<'a>)> {
 fn paired_otherwise(view: &View, label: &Term, value: &Term) -> bool {
     let d = view.decimal;
     let label_fits = |part: &Part| match part {
-        Part::Unit(u) => target(label, u).is_some_and(|t| fits_label(label, t, d)),
+        Part::Unit(u) => target(label, u).is_some_and(|t| fits_label(label, &t, d)),
         Part::Span(text) => fits_label(label, text, d),
     };
     let value_fits = |part: &Part| match part {
@@ -573,7 +587,7 @@ fn first_place(view: &View, term: &Term) -> Option<usize> {
                 if holds(view, term, unit) {
                     return Some(at);
                 }
-                at += unit.text.len() + 1;
+                at += unit.said().len() + 1;
             }
             None
         }

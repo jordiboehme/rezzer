@@ -59,6 +59,22 @@ pub fn cell(text: &str) -> Value {
     spanned(text, 1, 1)
 }
 
+/// A list of `items`, each one paragraph of its text; ordered from `start` when `start` is
+/// given (`Some(1)` writes no start, as the model does for a list from 1).
+pub fn list(anchor: &str, start: Option<u32>, items: &[&str]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .enumerate()
+        .map(|(n, t)| json!([paragraph(&format!("{anchor}:i{n}"), t)]))
+        .collect();
+    let mut list =
+        json!({ "type": "list", "ordered": start.is_some(), "items": items, "anchor": anchor });
+    if let Some(start) = start.filter(|&s| s != 1) {
+        list["start"] = json!(start);
+    }
+    list
+}
+
 /// A cell that spans `rows` rows and `cols` columns.
 pub fn spanned(text: &str, rows: u32, cols: u32) -> Value {
     json!({ "inlines": inlines(text), "row_span": rows, "col_span": cols })

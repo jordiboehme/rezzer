@@ -502,3 +502,43 @@ fn a_tagged_pdf_loses_its_tags_and_nothing_else() {
     assert_eq!(strip_tags(&bytes).unwrap(), Stripped::NotTagged);
     assert!(strip_tags(b"no pdf").is_err());
 }
+
+#[test]
+fn the_tagged_truth_writes_a_list_item_with_its_number() {
+    let doc = document(
+        vec![list(
+            "p1:l1",
+            Some(16),
+            &[
+                "Plain wages from the yard abroad",
+                "Brim share of the quill",
+            ],
+        )],
+        vec![region("p1:l1", "list", "exact", STATED)],
+        Vec::new(),
+    );
+    let facts = tagged(&doc);
+    assert_eq!(
+        lines(&facts),
+        [
+            "order: ~16. Plain wages from the yard << ~17. Brim share of the quill [order]",
+            "text: ~16. Plain wages from the yard abroad [text]",
+            "text: ~17. Brim share of the quill [text]",
+        ]
+    );
+    assert_eq!(passed(&doc, &facts), facts.len());
+    // A read that prints other numbers fails the text facts.
+    let renumbered = document(
+        vec![list(
+            "p1:l1",
+            None,
+            &[
+                "Plain wages from the yard abroad",
+                "Brim share of the quill",
+            ],
+        )],
+        vec![region("p1:l1", "list", "exact", STATED)],
+        Vec::new(),
+    );
+    assert_eq!(passed(&renumbered, &facts), 0);
+}

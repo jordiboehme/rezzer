@@ -1094,3 +1094,74 @@ fn a_suspended_hyphen_stays_apart() {
     let apart = doc(vec![paragraph("p1:b1", "Brim- und Quill")]);
     judge(&apart, &[("text: Brim- und Quill [text]", Held)]);
 }
+
+#[test]
+fn a_list_item_is_matched_with_and_without_its_number() {
+    let d = doc(vec![list(
+        "p1:l1",
+        Some(16),
+        &["Plain wages", "Brim share"],
+    )]);
+    judge(
+        &d,
+        &[
+            ("text: 16. Plain wages [text]", Held),
+            ("text: Plain wages [text]", Held),
+            ("text: 17. Brim share [text]", Held),
+            // The read gives another number: it says something else.
+            ("text: 1. Plain wages [text]", Wrong),
+            ("order: 16. Plain wages << 17. Brim share [order]", Held),
+        ],
+    );
+    // A bullet list gives no number.
+    let bullets = doc(vec![list("p1:l1", None, &["Plain wages"])]);
+    judge(
+        &bullets,
+        &[
+            ("text: Plain wages [text]", Held),
+            ("text: 1. Plain wages [text]", Wrong),
+        ],
+    );
+    // A term that names a line is compared with that line alone.
+    let lined = doc(vec![list("p1:l1", Some(3), &["Plain wages\nof the yard"])]);
+    judge(
+        &lined,
+        &[
+            ("text: 3. Plain wages of the yard [text]", Held),
+            ("text: Plain wages of the yard [text]", Held),
+        ],
+    );
+}
+
+#[test]
+fn a_table_text_with_a_number_is_missing_beside_a_list_item() {
+    let d = doc(vec![
+        list("p1:l1", Some(1), &["Period"]),
+        paragraph("p1:b1", "from - to"),
+    ]);
+    judge(&d, &[("row: 1. Period | from - to [table]", Missing)]);
+}
+
+#[test]
+fn a_closing_parenthesis_number_reads_as_a_point() {
+    use scorecard::text::norm;
+    assert_eq!(norm("22) Ink"), "22. Ink");
+    assert_eq!(norm("123456789) Ink"), "123456789. Ink");
+    // Ten digits, no space after it, a letter or text before it: no list number.
+    assert_eq!(norm("1234567890) Ink"), "1234567890) Ink");
+    assert_eq!(norm("22)Ink"), "22)Ink");
+    assert_eq!(norm("a) Ink"), "a) Ink");
+    assert_eq!(norm("Ink 22) Ink"), "Ink 22) Ink");
+    // A list label and a cell that prints the number with a parenthesis compare alike.
+    let d = doc(vec![
+        list("p1:l1", Some(22), &["Ink"]),
+        table("p1:t1", 0, &[&["22) Ink", "Quill"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: 22) Ink [text]", Held),
+            ("row: 22. Ink | Quill [table]", Held),
+        ],
+    );
+}

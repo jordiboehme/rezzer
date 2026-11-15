@@ -4,10 +4,13 @@
 
 //! A document as the facts see it: its texts in reading order, one unit per block, list item
 //! paragraph or table cell, with the lines of each; its tables as grids; its links and the
-//! kind of the region each block stands in. Form fields listed beside the body are not in it. Words Rezzer adds itself (the page
+//! kind of the region each block stands in. The first unit of each item of an ordered list
+//! carries the item's number as its label (`16.`), counted from the list's start: the Markdown
+//! prints it, so a fact can see a wrong number. Form fields listed beside the body are not in it. Words Rezzer adds itself (the page
 //! marker, "Found by" lines, picture notes, status marks) are left out: a fact is about the
 //! file.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
@@ -34,6 +37,25 @@ pub struct Unit {
     pub heading: Option<u8>,
     /// The table of a cell, as an index into [`View::tables`].
     pub table: Option<usize>,
+    /// The number of the list item this unit opens (`16.`), for the first unit of an item of an
+    /// ordered list. It is not in [`Unit::lines`] or [`Unit::text`].
+    pub label: Option<String>,
+}
+
+impl Unit {
+    /// The label, a space and the text; the text alone for a unit without a label.
+    pub fn labelled(&self) -> String {
+        self.said().into_owned()
+    }
+
+    /// [`Unit::labelled`], borrowed when there is no label.
+    pub fn said(&self) -> Cow<'_, str> {
+        match &self.label {
+            Some(label) if self.text.is_empty() => Cow::Borrowed(label.as_str()),
+            Some(label) => Cow::Owned(format!("{label} {}", self.text)),
+            None => Cow::Borrowed(self.text.as_str()),
+        }
+    }
 }
 
 /// A cell in the grid of a table: the unit of its text and the columns it covers.
@@ -81,7 +103,7 @@ pub fn short_name(name: &str) -> String {
 pub struct View {
     pub units: Vec<Unit>,
     pub tables: Vec<Table>,
-    /// The texts of all units in reading order, joined by spaces.
+    /// The texts of all units in reading order, each with its label, joined by spaces.
     pub stream: String,
     /// The targets of the links, each with the unit it stands in.
     pub links: Vec<(String, usize)>,
@@ -124,11 +146,11 @@ impl View {
             }
         }
         view.blocks(&doc.body, &[]);
-        let texts: Vec<&str> = view
+        let texts: Vec<Cow<str>> = view
             .units
             .iter()
-            .map(|u| u.text.as_str())
-            .filter(|t| !t.is_empty())
+            .filter(|u| !u.text.is_empty())
+            .map(Unit::said)
             .collect();
         view.stream = texts.join(" ");
         view.decimal = decimal_of(&view.stream);
@@ -196,10 +218,20 @@ impl View {
                 let chain = View::chain(anchor.as_ref(), around);
                 self.inlines(inlines, chain, None, None);
             }
-            Block::List { items, anchor, .. } => {
+            Block::List {
+                items,
+                anchor,
+                ordered,
+                start,
+            } => {
                 let chain = View::chain(anchor.as_ref(), around);
-                for item in items {
+                let first = u64::from(start.unwrap_or(1));
+                for (n, item) in items.iter().enumerate() {
+                    let from = self.units.len();
                     self.blocks(item, &chain);
+                    if *ordered {
+                        self.label_item(from, first + n as u64);
+                    }
                 }
             }
             Block::Table {
@@ -246,6 +278,22 @@ impl View {
         }
     }
 
+    /// Gives the first unit with text from `from` on, when it is no table cell, the label of
+    /// item `number`: the number and a point, as the Markdown prints it. A unit that opens a
+    /// nested item as well keeps both labels, the outer one first.
+    fn label_item(&mut self, from: usize, number: u64) {
+        let Some(unit) = self.units[from..].iter_mut().find(|u| !u.text.is_empty()) else {
+            return;
+        };
+        if unit.table.is_some() {
+            return;
+        }
+        unit.label = Some(match unit.label.take() {
+            Some(inner) => format!("{number}. {inner}"),
+            None => format!("{number}."),
+        });
+    }
+
     /// Adds a unit of `lines` and gives its index.
     fn unit(
         &mut self,
@@ -267,6 +315,7 @@ impl View {
             anchors,
             heading,
             table,
+            label: None,
         });
         self.units.len() - 1
     }
