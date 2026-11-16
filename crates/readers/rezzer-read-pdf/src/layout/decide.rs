@@ -283,8 +283,22 @@ fn decide_in_order(
     stop: &dyn Fn() -> bool,
 ) -> Decided {
     let margins = Margins::of(limits);
-    let (segs, drawn) =
-        layoutregions::segment::segment_page_drawn_edges(page, grids, edges, limits, stop);
+    // A page the engine judges itself (the path of the engine alone) is judged without its
+    // running headers and footers, as the read judges its pages (see `mono::page_face`); a
+    // page the read judged keeps its judgement.
+    let running = if matches!(page.face, layoutregions::FaceIn::Unjudged)
+        && page
+            .texts
+            .iter()
+            .any(|t| t.font_kind == layoutregions::FontKind::Monospace)
+    {
+        facts.index.running_lines(&page.texts, page.size[1])
+    } else {
+        Vec::new()
+    };
+    let (segs, drawn) = layoutregions::segment::segment_page_drawn_edges(
+        page, grids, edges, &running, limits, stop,
+    );
     let untyped = drawn.is_none();
     let (segs, typed) = match drawn {
         Some(drawn) => {

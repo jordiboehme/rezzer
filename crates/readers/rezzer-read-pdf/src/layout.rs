@@ -367,7 +367,7 @@ impl Style {
                     return (Vec::new(), Vec::new());
                 }
                 // The runs of the page's flow, and its running lines found on all its runs, as
-                // the layout finds them (`furniture_out` before `classified`).
+                // the layout finds them (`running_of` before `classified`).
                 let runs = flow(p);
                 let mut order: Vec<&Run> = runs.iter().collect();
                 order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
@@ -796,6 +796,64 @@ pub(crate) fn engine_decisions_why(
     pages: &[layoutregions::PageIn],
     tagged: bool,
 ) -> Vec<Vec<DecisionWhy>> {
+    engine_decided(pages, tagged)
+        .into_iter()
+        .map(|decided| {
+            (0..decided.decisions.len())
+                .map(|k| {
+                    // What made the segment and each one over it, innermost first.
+                    let mut made = Vec::new();
+                    let mut at = Some(decided.decisions[k].seg);
+                    while let Some(s) = at.and_then(|s| decided.segs.all.get(s.0 as usize)) {
+                        made.push(format!("{:?}", s.source));
+                        at = s.parent;
+                    }
+                    let mut prims = decided.prims(k).to_vec();
+                    prims.sort_unstable();
+                    let d = &decided.decisions[k];
+                    let ids = |s: &[layoutregions::Signal]| {
+                        s.iter().map(|s| s.id).collect::<Vec<_>>().join(",")
+                    };
+                    let claims: Vec<String> = decided
+                        .typed
+                        .get(&d.seg)
+                        .map(|t| {
+                            t.iter()
+                                .map(|t| {
+                                    format!("{} {} {}", t.kind.name(), t.score.0, ids(&t.signals))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let why = format!(
+                        "{:?} {} [{}] claims [{}]",
+                        d.certainty,
+                        d.score.0,
+                        ids(&d.signals),
+                        claims.join(" | ")
+                    );
+                    (d.kind, prims, made.join("<"), why)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// How the engine alone judges the use of the monospaced face of each page of `pages` (see
+/// [`layoutregions::segment::mono::judged`]), on the path of [`engine_decisions_why`]; `None`
+/// for a page without a run in the face. A page the host judged keeps its judgement.
+pub(crate) fn engine_faces(
+    pages: &[layoutregions::PageIn],
+    tagged: bool,
+) -> Vec<Option<layoutregions::segment::mono::Face>> {
+    engine_decided(pages, tagged)
+        .into_iter()
+        .map(|d| d.segs.face.map(|f| f.face))
+        .collect()
+}
+
+/// The decisions of the region engine alone on each of `pages` (see [`engine_decisions_why`]).
+fn engine_decided(pages: &[layoutregions::PageIn], tagged: bool) -> Vec<decide::Decided> {
     // The lines of a file are learned with their runs in the order of their places,
     // whatever order they are handed in (`file::learn` sorts them), on this path and on the
     // read's (`Style::learn` in `lay_out`): the body size, the heading sizes and the running
@@ -844,7 +902,7 @@ pub(crate) fn engine_decisions_why(
         .enumerate()
         .map(|(n, page)| {
             let grids = layoutregions::segment::drawn::grids(&page.rules);
-            let decided = decide::decide(
+            decide::decide(
                 page,
                 &grids,
                 (&facts, &index, edges.get(n).copied().unwrap_or_default()),
@@ -852,43 +910,7 @@ pub(crate) fn engine_decisions_why(
                 (&no_pre, &no_signal),
                 &limits,
                 &|| false,
-            );
-            (0..decided.decisions.len())
-                .map(|k| {
-                    // What made the segment and each one over it, innermost first.
-                    let mut made = Vec::new();
-                    let mut at = Some(decided.decisions[k].seg);
-                    while let Some(s) = at.and_then(|s| decided.segs.all.get(s.0 as usize)) {
-                        made.push(format!("{:?}", s.source));
-                        at = s.parent;
-                    }
-                    let mut prims = decided.prims(k).to_vec();
-                    prims.sort_unstable();
-                    let d = &decided.decisions[k];
-                    let ids = |s: &[layoutregions::Signal]| {
-                        s.iter().map(|s| s.id).collect::<Vec<_>>().join(",")
-                    };
-                    let claims: Vec<String> = decided
-                        .typed
-                        .get(&d.seg)
-                        .map(|t| {
-                            t.iter()
-                                .map(|t| {
-                                    format!("{} {} {}", t.kind.name(), t.score.0, ids(&t.signals))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let why = format!(
-                        "{:?} {} [{}] claims [{}]",
-                        d.certainty,
-                        d.score.0,
-                        ids(&d.signals),
-                        claims.join(" | ")
-                    );
-                    (d.kind, prims, made.join("<"), why)
-                })
-                .collect()
+            )
         })
         .collect()
 }
@@ -1419,24 +1441,15 @@ impl Places {
     }
 }
 
-/// The runs of `page` with a running header or footer set in the monospaced face taken out of
-/// the face: a form's number at the foot of each page is no code and says nothing of the
-/// page's use of the face. The use itself is judged once on the page as the engine takes it
-/// (see [`judge_face`]).
-fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> {
+/// The line numbers of the running headers and footers of the page of `runs`, a page of
+/// `height`, when a run of the page is set in the monospaced face (else none): the engine
+/// judges the page's use of the face without them (see [`judge_face`]). They are found on the
+/// runs as the page gives them, before the flow is built.
+fn running_of(height: f32, runs: &[Run], cx: &Context<'_>) -> Vec<u32> {
     if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
-        return runs;
+        return Vec::new();
     }
-    let furniture: HashSet<u32> = cx
-        .style
-        .running
-        .running_lines(&runs, height)
-        .into_iter()
-        .collect();
-    for r in runs.iter_mut().filter(|r| furniture.contains(&r.line)) {
-        r.family &= !crate::text::MONOSPACED;
-    }
-    runs
+    cx.style.running.running_lines(runs, height)
 }
 
 /// Judges once how the page uses its monospaced face (see
@@ -1444,14 +1457,18 @@ fn furniture_out(height: f32, mut runs: Vec<Run>, cx: &Context<'_>) -> Vec<Run> 
 /// (`engine_in`, whose run i is run i of `flow`), in the order of its places, and hands the
 /// judgement to the engine in [`layoutregions::PageIn::face`] by the ids of `engine_in`: the
 /// segmentation, the typers, the pre-pass readers and the blocks all read it, and none judges
-/// again. On a page whose
-/// face is the face of its data no run is taken for monospaced any more, so no rule of code
-/// reads a print run's values, addresses or rows; a listing that goes on from or onto another
-/// page as code keeps its face. The use of the face, `None` on a page without a run in it.
+/// again. The engine judges the page without its running lines (`running`, see
+/// [`running_of`]), and names the runs that leave the face with the judgement
+/// ([`layoutregions::segment::mono::out_of_face`]): those of the running lines (a form's number
+/// at the foot of each page is no code), and on a page whose face is the face of its data
+/// every run but a listing that goes on from or onto another page as code, so no rule of code
+/// reads a print run's values, addresses or rows. Those runs are no longer taken for
+/// monospaced. The use of the face, `None` on a page without a run in it.
 fn judge_face(
     engine_in: &mut layoutregions::PageIn,
     flow: &mut Flow,
     cx: &Context<'_>,
+    running: &[u32],
 ) -> Option<layoutregions::segment::mono::Face> {
     use layoutregions::FaceIn;
     use layoutregions::segment::mono::Face;
@@ -1471,20 +1488,18 @@ fn judge_face(
         .copied()
         .unwrap_or_default();
     let per_line = layoutregions::extract::table::texted_per_line(&engine_in.texts);
-    let Some(face) = layoutregions::segment::mono::judged(engine_in, &per_line, edges) else {
+    let face = layoutregions::segment::mono::judged(engine_in, &per_line, edges, running);
+    let out = layoutregions::segment::mono::out_of_face(face.as_ref(), &engine_in.texts, running);
+    for i in out {
+        let (r, t) = (&mut flow.runs[i as usize], &mut engine_in.texts[i as usize]);
+        r.family &= !crate::text::MONOSPACED;
+        t.font_kind = engine::text_run(r).font_kind;
+    }
+    let Some(face) = face else {
         engine_in.face = FaceIn::NoFace;
         return None;
     };
-    if face.face == Face::Data {
-        let kept: HashSet<u32> = face.blocks.iter().flatten().copied().collect();
-        for (i, (r, t)) in flow.runs.iter_mut().zip(&mut engine_in.texts).enumerate() {
-            if !kept.contains(&(i as u32)) {
-                r.family &= !crate::text::MONOSPACED;
-                t.font_kind = engine::text_run(r).font_kind;
-            }
-        }
-    }
-    let use_of = face.face;
+    let use_of: Face = face.face;
     engine_in.face = FaceIn::Judged(face);
     Some(use_of)
 }
@@ -1576,7 +1591,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
-    let runs = furniture_out(height, runs, cx);
+    let running = running_of(height, &runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()
@@ -1623,7 +1638,7 @@ fn page_blocks_until(
         }
     };
     // The one judgement of the face, which the code spans are read by (see `mono::code_spans`).
-    built.face = judge_face(&mut engine_in, &mut flow, cx);
+    built.face = judge_face(&mut engine_in, &mut flow, cx, &running);
     let slots = flow.slots.clone();
     let mut notes: Vec<(String, LossReason, Severity)> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();

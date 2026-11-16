@@ -732,6 +732,13 @@ impl FileIndex {
             two_page: file.two_page.iter().cloned().collect(),
         }
     }
+
+    /// The line numbers of the running headers and footers of the page of `runs`, a page of
+    /// `height` (see [`RunningIndex::running_lines`]): the lines a page the engine judges
+    /// itself is judged without (see [`crate::segment::mono::page_face`]).
+    pub fn running_lines<R: LineRun>(&self, runs: &[R], height: f32) -> Vec<u32> {
+        self.running.running_lines(runs, height)
+    }
 }
 
 /// The title of page 1 as the view finds it: the line numbers of its heading, and where its

@@ -585,13 +585,23 @@ pub const RUNNING_LINES: usize = 2;
 ///
 /// A listing that goes on from or onto another page as code (`edges`) is a block on a page
 /// of any use.
+///
+/// The lines `running` names (the page's running headers and footers, by their line numbers,
+/// see [`crate::file::RunningIndex::running_lines`]) are left out of the judgement: a form's
+/// number set in the face at the foot of each page says nothing of the page's use of the face.
+/// Their runs are judged as runs of another face, and a page whose only runs in the face stand
+/// on them has no face. A host takes them out of the face for the rest of its read too (see
+/// [`out_of_face`]).
 pub fn page_face(
     texts: &[TextRun],
     per_line: &HashMap<u32, u32>,
     edges: Edges,
+    running: &[u32],
 ) -> Option<PageFace> {
     #[cfg(debug_assertions)]
     FACE_CALLS.with(|c| c.set(c.get().saturating_add(1)));
+    let texts = without_running(texts, running);
+    let texts: &[TextRun] = &texts;
     if !texts.iter().any(|r| r.font_kind == FontKind::Monospace) {
         return None;
     }
@@ -687,15 +697,16 @@ pub fn judged(
     page: &crate::PageIn,
     per_line: &HashMap<u32, u32>,
     edges: Edges,
+    running: &[u32],
 ) -> Option<PageFace> {
     match &page.face {
         crate::FaceIn::Unjudged => {
             // Judged on the runs in the order of their places, whatever order they come in,
             // and named by the ids of `page`.
             let Some(order) = crate::RunOrder::of(page) else {
-                return page_face(&page.texts, per_line, edges);
+                return page_face(&page.texts, per_line, edges, running);
             };
-            let mut face = page_face(&order.page.texts, per_line, edges)?;
+            let mut face = page_face(&order.page.texts, per_line, edges, running)?;
             for i in face.blocks.iter_mut().chain(&mut face.plain).flatten() {
                 let b = order.back.get(*i as usize).copied();
                 debug_assert!(b.is_some(), "the face names a run the page does not have");
@@ -725,6 +736,43 @@ pub fn judged(
             Some(face.clone())
         }
     }
+}
+
+/// `texts` with the runs on the lines `running` names judged as runs of another face (see
+/// [`page_face`]); borrowed when no run in the face stands on them.
+fn without_running<'a>(texts: &'a [TextRun], running: &[u32]) -> std::borrow::Cow<'a, [TextRun]> {
+    let on = |r: &TextRun| r.font_kind == FontKind::Monospace && running.contains(&r.line);
+    if running.is_empty() || !texts.iter().any(on) {
+        return std::borrow::Cow::Borrowed(texts);
+    }
+    work::add(texts.len() as u64);
+    let mut owned = texts.to_vec();
+    for r in owned.iter_mut().filter(|r| on(r)) {
+        r.font_kind = FontKind::Unknown;
+    }
+    std::borrow::Cow::Owned(owned)
+}
+
+/// The runs of `texts` in the monospaced face that leave it once the page is judged (`face`,
+/// from [`judged`] with the running lines `running`): the runs on the running lines, and on a
+/// page whose face is the face of its data every run outside a listing that goes on over a
+/// page break. A host that reads the page further by its runs takes these out of the face, so
+/// that no later rule reads them as code.
+pub fn out_of_face(face: Option<&PageFace>, texts: &[TextRun], running: &[u32]) -> Vec<u32> {
+    let kept: std::collections::HashSet<u32> = match face {
+        Some(f) if f.face == Face::Data => f.blocks.iter().flatten().copied().collect(),
+        _ => std::collections::HashSet::new(),
+    };
+    let data = face.is_some_and(|f| f.face == Face::Data);
+    texts
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| {
+            r.font_kind == FontKind::Monospace
+                && (running.contains(&r.line) || (data && !kept.contains(&(*i as u32))))
+        })
+        .map(|(i, _)| i as u32)
+        .collect()
 }
 
 /// How far over or under a run of the monospaced face text in another face stands to be the

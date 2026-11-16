@@ -2555,3 +2555,86 @@ fn the_measured_code_pages_are_what_the_generators_write() {
     names.sort();
     assert_eq!(found, names);
 }
+
+/// Three pages of running text, each with a running footer set in the monospaced face (a form
+/// number at the foot of each page), and with `listing` a listing shaped as code on each page
+/// between its paragraphs. The text of each page stands lower than on the page before, and
+/// each listing names its own stage, so that only the footer repeats.
+fn footer_pages(listing: bool) -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let pages: Vec<String> = ["alpha", "beta", "gamma"]
+        .iter()
+        .enumerate()
+        .map(|(k, stage)| {
+            let mut c = String::new();
+            let mut y = 760.0 - 90.0 * k as f32;
+            let (first, last): (&[&str], &[&str]) = if k % 2 == 0 {
+                (&RUNNING, &OVER)
+            } else {
+                (&OVER, &RUNNING)
+            };
+            for line in first {
+                c += &show("F1", BODY, LEFT, y, line);
+                y -= 14.0;
+            }
+            if listing {
+                y -= 8.0;
+                for (indent, line) in [
+                    (0, "pipe:".to_string()),
+                    (2, format!("name: load_{stage}")),
+                    (2, "source:".to_string()),
+                    (4, format!("stage: {stage}_stage")),
+                ] {
+                    c += &show("F3", CODE, LEFT + indent as f32 * step, y, &line);
+                    y -= 12.0;
+                }
+            }
+            y -= 8.0;
+            for line in last {
+                c += &show("F1", BODY, LEFT, y, line);
+                y -= 14.0;
+            }
+            c += &show("F3", CODE, LEFT, 40.0, "QWERTY-0042 R7");
+            c
+        })
+        .collect();
+    pages_of(&pages, 600, "0 0 595 842")
+}
+
+/// A running header or footer set in the monospaced face says nothing of the page's use of the
+/// face: the engine leaves it out of its one judgement, on the read's path and on the path of
+/// the engine alone (a page handed in unjudged, its footer in the face as the file draws it).
+/// On a page whose only run in the face is its footer the page has no face; on a code page the
+/// footer does not make the face less sure.
+#[test]
+fn a_running_footer_in_the_face_is_left_out_of_the_judgement_on_both_paths() {
+    use rezzer_read_pdf::layoutregions::segment::mono::Face;
+    use rezzer_read_pdf::layoutregions::{FaceIn, FontKind};
+    for (listing, want) in [(false, None), (true, Some(Face::Code))] {
+        let (_, pages) = read_engine_pages(&footer_pages(listing));
+        let read: Vec<Option<Face>> = pages
+            .iter()
+            .map(|p| match &p.input.face {
+                FaceIn::Judged(f) => Some(f.face),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(read, vec![want; 3], "the read, listing {listing}");
+        let inputs: Vec<_> = pages
+            .iter()
+            .map(|p| {
+                let mut input = p.input.clone();
+                input.given.clear();
+                input.face = FaceIn::Unjudged;
+                for t in &mut input.texts {
+                    if t.text.contains("QWERTY-0042") {
+                        t.font_kind = FontKind::Monospace;
+                    }
+                }
+                input
+            })
+            .collect();
+        let alone = rezzer_read_pdf::engine_faces(&inputs, pages[0].tagged);
+        assert_eq!(alone, read, "the engine alone, listing {listing}");
+    }
+}

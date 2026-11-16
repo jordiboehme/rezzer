@@ -65,13 +65,13 @@ fn lines_at(lines: &[(f32, &str)], step: f32) -> Vec<TextRun> {
 /// Whether the page of `texts` has preformatted blocks: on a page whose face is code its
 /// blocks, on another page the listings that go on over a page break as code.
 fn has_blocks(texts: &[TextRun]) -> bool {
-    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default())
+    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default(), &[])
         .is_some_and(|f| !f.blocks.is_empty())
 }
 
 /// How the page of `texts` uses its monospaced face.
 fn face_of(texts: &[TextRun]) -> Option<layoutregions::segment::mono::Face> {
-    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default())
+    layoutregions::segment::mono::page_face(texts, &texted_per_line(texts), Default::default(), &[])
         .map(|f| f.face)
 }
 
@@ -548,7 +548,7 @@ fn a_page_of_running_text_and_unproven_code_is_unsure_and_without_it_data() {
         texts
     };
     let face =
-        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default(), &[]).map(|f| f.face);
     assert_eq!(
         face(&page(RUNNING_LINES, RUNNING_WORDS)),
         Some(Face::Unsure)
@@ -588,7 +588,7 @@ fn code_set_larger_than_text_right_around_it_is_data() {
         texts
     };
     let face =
-        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+        |t: &[TextRun]| page_face(t, &texted_per_line(t), Default::default(), &[]).map(|f| f.face);
     assert_eq!(face(&page(AROUND * 0.8)), Some(Face::Data));
     assert_eq!(face(&page(AROUND * 1.2)), Some(Face::Unsure));
 }
@@ -619,7 +619,8 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
     let per_line = texted_per_line(&texts);
     assert_eq!(
         code_text(
-            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default(), &[])
+                .as_ref(),
             &texts,
             &[]
         ),
@@ -634,7 +635,8 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
     };
     assert_eq!(
         code_text(
-            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default(), &[])
+                .as_ref(),
             &texts,
             &[grid]
         ),
@@ -648,7 +650,8 @@ fn code_in_a_line_of_text_is_code_and_a_value_a_cell_gap_away_or_in_a_grid_is_no
     };
     assert_eq!(
         code_text(
-            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default()).as_ref(),
+            layoutregions::segment::mono::page_face(&texts, &per_line, Default::default(), &[])
+                .as_ref(),
             &texts,
             &[away]
         ),
@@ -688,7 +691,7 @@ fn a_line_of_many_runs_is_judged_in_work_about_its_runs() {
         let texts = page(n);
         let per_line = texted_per_line(&texts);
         let before = work_steps();
-        let face = page_face(&texts, &per_line, Default::default());
+        let face = page_face(&texts, &per_line, Default::default(), &[]);
         assert!(face.is_some());
         before.zip(work_steps()).map(|(b, a)| a - b)
     };
@@ -828,6 +831,7 @@ fn the_engine_judges_the_face_once_and_reads_the_judgement_it_is_given() {
             &page,
             &texted_per_line(&page.texts),
             Default::default(),
+            &[],
         )
         .expect("a page with a run in the face"),
     );
@@ -894,6 +898,7 @@ fn the_engine_judges_a_page_in_the_order_of_its_places() {
         &page,
         &texted_per_line(&page.texts),
         Default::default(),
+        &[],
     )
     .expect("a page with a run in the face");
     let mut reversed = page.clone();
@@ -903,6 +908,7 @@ fn the_engine_judges_a_page_in_the_order_of_its_places() {
         &reversed,
         &texted_per_line(&reversed.texts),
         Default::default(),
+        &[],
     )
     .expect("a page with a run in the face");
     assert_eq!(got.face, want.face);
@@ -1044,7 +1050,7 @@ fn a_data_column_in_the_face_is_data_by_the_engine() {
         texts
     };
     let judge = |t: &[TextRun]| {
-        let face = page_face(t, &texted_per_line(t), Default::default()).map(|f| f.face);
+        let face = page_face(t, &texted_per_line(t), Default::default(), &[]).map(|f| f.face);
         let spans = code_spans(face, t).iter().filter(|s| **s).count();
         (face, spans)
     };
@@ -1099,4 +1105,36 @@ fn a_span_drawn_in_several_runs_is_judged_as_one() {
     let mut shuffled = three.clone();
     shuffled.reverse();
     assert_eq!(spans(&shuffled), vec![false, true, true, true, false]);
+}
+
+/// A running header or footer in the monospaced face is left out of the judgement of the
+/// page's use of the face: a page of running text whose only run in the face is its footer has
+/// no face, and the footer is named among the runs that leave the face. Without its line named
+/// as running, the footer alone makes the page's use of the face a question.
+#[test]
+fn a_running_line_in_the_face_is_left_out_of_the_judgement() {
+    use layoutregions::segment::mono::{out_of_face, page_face};
+    let texts = vec![
+        run(
+            "The pipe reads each new file once and keeps a note of it,",
+            50.0,
+            700.0,
+            0,
+            FontKind::Proportional,
+        ),
+        run(
+            "so a file that is written again is not read a second time.",
+            50.0,
+            686.0,
+            1,
+            FontKind::Proportional,
+        ),
+        run("QWERTY-0042 R7", 50.0, 40.0, 2, FontKind::Monospace),
+    ];
+    let per_line = texted_per_line(&texts);
+    let judged = |running: &[u32]| page_face(&texts, &per_line, Default::default(), running);
+    assert!(judged(&[]).is_some(), "the footer is judged when not named");
+    assert_eq!(judged(&[2]), None);
+    assert_eq!(out_of_face(None, &texts, &[2]), vec![2]);
+    assert!(out_of_face(None, &texts, &[]).is_empty());
 }

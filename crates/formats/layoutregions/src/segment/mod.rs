@@ -218,14 +218,19 @@ pub fn segment_page_drawn(
 
 /// [`segment_page_drawn`] with the listings the page shares with the pages around it (see
 /// [`mono::listing_edges`]), which the file knows and the page alone does not.
+///
+/// `running` names the page's running headers and footers by their line numbers (see
+/// [`crate::file::RunningIndex::running_lines`]): a page the host did not judge is judged
+/// without them (see [`mono::page_face`]).
 pub fn segment_page_drawn_edges(
     page: &PageIn,
     grids: &Result<drawn::Grids, drawn::Unsearched>,
     edges: mono::Edges,
+    running: &[u32],
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> (Segments, Option<drawn::DrawnStructure>) {
-    segment_edges(page, Some(grids), None, edges, limits, stop)
+    segment_edges(page, Some(grids), None, (edges, running), limits, stop)
 }
 
 /// [`segment_page`] on the drawn structure a host found itself, in the frame of `page`: its
@@ -249,15 +254,23 @@ fn segment_with(
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> (Segments, Option<drawn::DrawnStructure>) {
-    segment_edges(page, grids, found, mono::Edges::default(), limits, stop)
+    segment_edges(
+        page,
+        grids,
+        found,
+        (mono::Edges::default(), &[]),
+        limits,
+        stop,
+    )
 }
 
-/// [`segment_with`] with the listings the page shares with the pages around it.
+/// [`segment_with`] with the listings the page shares with the pages around it and its
+/// running lines.
 fn segment_edges(
     page: &PageIn,
     grids: Option<&Result<drawn::Grids, drawn::Unsearched>>,
     found: Option<&drawn::DrawnStructure>,
-    edges: mono::Edges,
+    (edges, running): (mono::Edges, &[u32]),
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> (Segments, Option<drawn::DrawnStructure>) {
@@ -278,7 +291,7 @@ fn segment_edges(
         per_line: crate::extract::table::texted_per_line(&page.texts),
         block_of: Vec::new(),
     };
-    let face = mono::judged(page, &b.per_line, edges);
+    let face = mono::judged(page, &b.per_line, edges, running);
     b.block_of = mono::block_of_runs(face.as_ref(), page.texts.len());
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The

@@ -286,6 +286,18 @@ pub fn engine_facts_by_order(
     layout::engine_facts_by_order(pages, tagged)
 }
 
+/// How the region engine alone judges the use of the monospaced face of each page of `pages`
+/// (see [`layoutregions::segment::mono::judged`]), on the path of [`engine_decisions`]: the
+/// same as the read when each page is handed in unjudged. For the tests; not a stable
+/// interface.
+#[doc(hidden)]
+pub fn engine_faces(
+    pages: &[layoutregions::PageIn],
+    tagged: bool,
+) -> Vec<Option<layoutregions::segment::mono::Face>> {
+    layout::engine_faces(pages, tagged)
+}
+
 /// [`engine_decisions`] with the reasons of each decision in words (its certainty, score and
 /// signals, and the candidates of its segment). For the path trace of a metamorphic pin; not a
 /// stable interface.
