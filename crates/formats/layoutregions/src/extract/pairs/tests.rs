@@ -1921,14 +1921,19 @@ fn a_raised_marker_the_legend_explains_is_no_marker_set_apart() {
     assert!(markers_apart(&runs).is_empty());
 }
 
-/// Outside labels the rule does not hold: a line of running text keeps its raised digit with
-/// its word, as before.
+/// In a line of running text too a raised digit or star after a number is a marker written
+/// apart, never read into the number; a raised ordinal after a number stays with it.
 #[test]
-fn a_raised_digit_in_running_text_is_unchanged() {
-    let runs = [
-        run("Tally", 50.0, 700.0, 6.6),
-        run("1", after("Tally", 50.0), 701.9, 4.7),
-        run(" goes on", after("Tally", 50.0) + 2.8, 700.0, 6.6),
-    ];
-    assert_eq!(crate::line::text_line(&runs).text, "Tally1 goes on");
+fn a_raised_marker_after_a_number_in_running_text_is_set_apart() {
+    let line = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+            run(" goes on", after(base, 50.0) + 2.8, 700.0, 6.6),
+        ];
+        crate::line::text_line(&runs).text
+    };
+    assert_eq!(line("Tally 100", "1"), "Tally 100 1 goes on");
+    assert_eq!(line("Tally 100", "*"), "Tally 100 * goes on");
+    assert_eq!(line("Tally 21", "st"), "Tally 21st goes on");
 }

@@ -310,7 +310,11 @@ fn overprints(text: &str) -> bool {
 /// and its value set against it (`Name` and `Hinterhaus`). A word cut by a change of style goes
 /// on in a small letter (`Rechnungs` and `nummer`, `Muster` and `mann`): one word. A smaller run after
 /// a word is a raised part of it (`21st`), a word in pieces of one style is one word, and a
-/// number in pieces (a change of font inside `1234,56`) is one number.
+/// number in pieces (a change of font inside `1234,56`) is one number. A raised marker right
+/// after a number is the exception: digits or stars set smaller and higher after a word that
+/// ends in a digit are never read into the number (`100` with a raised `1` is `100 1`, never
+/// the other number `1001`; see [`crate::extract::pairs::set_apart`]), in a line of any kind.
+/// A raised ordinal after a number stays with it (`21st`).
 pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     if r.x() + OVERPRINT * r.size() < ink_end && overprints(r.text()) {
         return true;
@@ -318,6 +322,11 @@ pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     let Some(b) = before else {
         return false;
     };
+    if b.text().trim_end().ends_with(|c: char| c.is_ascii_digit())
+        && crate::extract::pairs::set_apart(r, b)
+    {
+        return true;
+    }
     let (last, first) = (
         b.text().split_whitespace().next_back(),
         r.text().split_whitespace().next(),
