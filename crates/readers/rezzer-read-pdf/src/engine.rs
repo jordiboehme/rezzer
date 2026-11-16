@@ -100,7 +100,8 @@ pub(crate) fn text_run(r: &Run) -> TextRun {
         w: r.w,
         h: r.h,
         size: r.size,
-        font: r.family,
+        // The key names the family only; the face is the kind (see `TextRun::font`).
+        font: r.family & !crate::text::MONOSPACED,
         font_kind: if crate::text::is_monospaced(r.family) {
             FontKind::Monospace
         } else {

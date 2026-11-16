@@ -2601,6 +2601,31 @@ fn footer_pages(listing: bool) -> Vec<u8> {
     pages_of(&pages, 600, "0 0 595 842")
 }
 
+/// The family key of a run names its family, never its face: on a code page the listing's runs
+/// stay in the monospaced face and the running footer in the same font leaves it, and both
+/// carry one key, so the engine (which takes runs out of the face by their kind alone) sees one
+/// family on the read's path and on the path of the engine alone. A key with the face in it
+/// would part the footer from its family on one path only.
+#[test]
+fn a_run_that_leaves_the_face_keeps_the_key_of_its_family() {
+    use rezzer_read_pdf::layoutregions::FontKind;
+    let (_, pages) = read_engine_pages(&footer_pages(true));
+    for (n, p) in pages.iter().enumerate() {
+        let texts = &p.input.texts;
+        let footer = texts
+            .iter()
+            .find(|t| t.text.contains("QWERTY-0042"))
+            .expect("the footer");
+        let listing = texts
+            .iter()
+            .find(|t| t.text.contains("pipe:"))
+            .expect("the listing");
+        assert_eq!(footer.font_kind, FontKind::Unknown, "page {}", n + 1);
+        assert_eq!(listing.font_kind, FontKind::Monospace, "page {}", n + 1);
+        assert_eq!(footer.font, listing.font, "page {}", n + 1);
+    }
+}
+
 /// A running header or footer set in the monospaced face says nothing of the page's use of the
 /// face: the engine leaves it out of its one judgement, on the read's path and on the path of
 /// the engine alone (a page handed in unjudged, its footer in the face as the file draws it).
