@@ -4780,6 +4780,12 @@ fn table_cells(bytes: &[u8]) -> Vec<Vec<Vec<String>>> {
 /// second leave how often empty. The lines of one drawn row are the lines of its tall cells.
 /// Its cells, each line break written `<br>`, and its Markdown.
 fn lettered_records_page() -> (Vec<Vec<Vec<String>>>, String) {
+    lettered_records_page_with([0.0, 0.0])
+}
+
+/// [`lettered_records_page`] with the item and the value of the first record set lower by
+/// `drop` (item, value) points.
+fn lettered_records_page_with(drop: [f32; 2]) -> (Vec<Vec<Vec<String>>>, String) {
     let mut c = String::from("0.5 w ");
     for y in [700.0f32, 664.0, 628.0, 592.0] {
         c += &format!("72 {y} m 432 {y} l S ");
@@ -4811,9 +4817,10 @@ fn lettered_records_page() -> (Vec<Vec<Vec<String>>>, String) {
             c += &show("F1", 9.0, 78.0, top - 10.0 * j as f32, line);
         }
         for (j, (item, often)) in records.iter().enumerate() {
-            c += &show("F1", 9.0, 220.0, top - 10.0 * j as f32, item);
+            let [a, b] = if k + j == 0 { drop } else { [0.0, 0.0] };
+            c += &show("F1", 9.0, 220.0, top - a - 10.0 * j as f32, item);
             if !often.is_empty() {
-                c += &show("F1", 9.0, 330.0, top - 10.0 * j as f32, often);
+                c += &show("F1", 9.0, 330.0, top - b - 10.0 * j as f32, often);
             }
         }
     }
@@ -4850,6 +4857,42 @@ fn lettered_records_in_one_drawn_row_keep_each_letter_with_its_value() {
         });
         assert!(found, "{item} with {often}: {table:?}\n{md}");
     }
+}
+
+/// The lettered records with the first record's item set 3.5 points and its value 1.4 points
+/// lower: the drawn rows hold the lines of tall cells, but the value lies near two lines of the
+/// first drawn row, so the lines cannot be set beside each other for sure. Read as paragraphs,
+/// the lines of the cells were interleaved; the region is kept as laid out, aligned, and says
+/// so: each label's lines in their order, each record's value on its line.
+#[test]
+fn drawn_rows_whose_lines_are_unsure_keep_the_region_laid_out() {
+    let (tables, md) = lettered_records_page_with([3.5, 1.4]);
+    assert!(tables.is_empty(), "{tables:?}\n{md}");
+    assert!(
+        md.contains("its drawn rows hold tall cells whose lines cannot be set beside each other")
+            && md.contains("its text is kept as laid out"),
+        "{md}"
+    );
+    assert!(!md.contains("its text stays paragraphs"), "{md}");
+    let fences = fences(&md);
+    let [fence] = &fences[..] else {
+        panic!("one fence:\n{md}");
+    };
+    let line = |w: &str| fence.iter().position(|l| l.contains(w));
+    for w in [
+        "(1) Costs of the plorn",
+        "for the wex and",
+        "(2) Tolt of the zarn",
+        "daily",
+    ] {
+        assert!(line(w).is_some(), "{w}:\n{md}");
+    }
+    assert!(
+        line("(1) Costs of the plorn") < line("for the wex and"),
+        "{md}"
+    );
+    assert_eq!(line("(b) Toll"), line("daily"), "{md}");
+    assert_eq!(line("(c) Fuel"), line("weekly"), "{md}");
 }
 
 /// The f1040 page 1 shape in invented words: a grid of tall cells cut into lines, each cell's

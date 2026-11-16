@@ -504,6 +504,9 @@ pub(super) fn borderless(
         let mut refused: Option<(&'static str, f32, usize)> = None;
         // Why a region without a caption is no table, when its refusal is a loss.
         let mut lost: Option<&'static str> = None;
+        // Whether the region is the lines of tall cells in drawn rows that cannot be set beside
+        // each other for sure: its text is kept as laid out, aligned.
+        let mut unsure_cells = false;
         let mut taken = false;
         for pieces in &sets {
             let runs: Vec<usize> = pieces
@@ -645,6 +648,7 @@ pub(super) fn borderless(
                     claim.push(planned);
                 }
                 Err(why) => {
+                    unsure_cells |= why == table::DRAWN_LINES_UNSURE;
                     if let (Some(line), None) = (caption_line, refused) {
                         let why = if split { SIDE_BY_SIDE } else { why };
                         refused = Some((why, b[3], line));
@@ -677,7 +681,33 @@ pub(super) fn borderless(
         // A grid of rules over the same text may have said so already.
         let (lo, hi) = (flow.at[lines[a].start], flow.at[lines[z - 1].end - 1]);
         let said = found.unsure.iter().any(|u| (lo..=hi).contains(&u.at));
-        if let (false, Some(why)) = (taken, lost) {
+        if !taken && unsure_cells {
+            // The lines of tall cells in drawn rows that cannot be set beside each other: read
+            // as paragraphs, the lines of the cells would be interleaved. The region is kept as
+            // laid out, aligned (see `Found::laid`), and says so.
+            let ids = flow.ids[lines[a].start..lines[z - 1].end].to_vec();
+            found.laid.extend(&ids);
+            found.doubts.push((ids, table::DRAWN_LINES_UNSURE));
+            if !said {
+                let place = flow.runs[lines[a].start..lines[z - 1].end].iter().fold(
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    |b, r| {
+                        [
+                            b[0].min(r.x),
+                            b[1].min(r.y),
+                            b[2].max(r.x + r.w),
+                            b[3].max(r.y),
+                        ]
+                    },
+                );
+                found.quiet.push((
+                    lo,
+                    table::DRAWN_LINES_UNSURE,
+                    Refused::LaidRegion,
+                    quiet_place(place),
+                ));
+            }
+        } else if let (false, Some(why)) = (taken, lost) {
             // A block of three lines or more in three columns or more looks like a table: its
             // refusal is a loss, unless a grid or band refused without a note holds its text
             // and its loss speaks for it.

@@ -90,6 +90,13 @@ pub const CROSSES_LINES: &str = "its text crosses its lines";
 /// Why cells are no table's. Cells of long text: prose, not values.
 pub const LONG_TEXT: &str = "its cells hold long text";
 
+/// Why lines without rules are no table: they are the lines of tall cells in drawn rows (see
+/// `grid::by_drawn_row`), but the lines of a drawn row cannot be set beside each other for sure
+/// (see [`lines::slot_lines`]). Read as paragraphs, the lines of its cells would be interleaved:
+/// the reader keeps the text as laid out.
+pub const DRAWN_LINES_UNSURE: &str =
+    "its drawn rows hold tall cells whose lines cannot be set beside each other for sure";
+
 /// Why cells are no table's. Cells whose text goes on into the cell below like prose.
 pub const RUNS_ON: &str = "its text runs on from row to row like prose";
 

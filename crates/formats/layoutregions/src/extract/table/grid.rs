@@ -10,8 +10,8 @@ use std::collections::HashMap;
 
 use super::banded::{long_or_prose, run_on_rows};
 use super::{
-    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange,
-    SHORT_CELL, TableOut, TitleCut,
+    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, DRAWN_LINES_UNSURE, ROWS_ALIKE, RUNS_ON,
+    RUNS_OVER_COLUMNS, RunRange, SHORT_CELL, TableOut, TitleCut,
 };
 use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
@@ -572,9 +572,10 @@ pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
 /// rule between its lines), most drawn rows hold two rows or more, and the rows of a drawn row
 /// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
 /// row is the cells of its rows in one column, in order. The rows of `out` joined from two rows
-/// or more come with it: they are written by their line slots. None when the grid shows no such
-/// drawn rows, when a joined row's runs cannot all be set on one line slot for sure, or when
-/// the drawn rows may hold records of their own:
+/// or more come with it: they are written by their line slots; and whether the runs of every
+/// joined row can be set on one line slot for sure (see `lines::slot_lines`): when they cannot,
+/// the drawn rows hold but no row can be written. None when the grid shows no such drawn rows,
+/// or when the drawn rows may hold records of their own:
 /// - a row joined to the row over it with a cell that does not go on: every cell of it that
 ///   holds text must open with a small letter, after any marks (`(b)`, a dash). Its own key or a
 ///   value that opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`; so is a
@@ -591,7 +592,7 @@ fn by_drawn_row<R: LineRun>(
     rows: &[Vec<GridCell>],
     texts: &[Vec<String>],
     rules: &[f32],
-) -> Option<(Vec<Vec<GridCell>>, Vec<usize>)> {
+) -> Option<(Vec<Vec<GridCell>>, Vec<usize>, bool)> {
     let band_of = |row: &[GridCell]| -> Option<usize> {
         let ys = row
             .iter()
@@ -694,9 +695,8 @@ fn by_drawn_row<R: LineRun>(
     });
     (run_on_rows(&merged).is_empty()
         && !alike
-        && slots_sure
         && !merged.iter().flatten().any(|t| sentence_inside(t)))
-    .then_some((out, joined))
+    .then_some((out, joined, slots_sure))
 }
 
 /// Whether a sentence ends inside `t` with more text after it: a word with a small letter in it
@@ -1061,11 +1061,14 @@ pub fn grid_cells_with<R: LineRun>(
         Some(RUNS_ON) if cuts.is_empty() => {
             // A table caption lets fewer rows make a table, but not fewer drawn rows: the
             // rebuild needs as many as a grid without a caption.
-            let Some((drawn, joined)) = by_drawn_row(runs, &rows, &texts, around.rules)
+            let Some((drawn, joined, sure)) = by_drawn_row(runs, &rows, &texts, around.rules)
                 .filter(|d| d.0.len() >= rows_needed.max(1) + usize::from(table_caption))
             else {
                 return Err(RUNS_ON);
             };
+            if !sure {
+                return Err(DRAWN_LINES_UNSURE);
+            }
             slotted = joined;
             let texts = drawn
                 .iter()

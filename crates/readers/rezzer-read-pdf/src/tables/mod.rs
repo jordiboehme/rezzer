@@ -372,6 +372,9 @@ pub(crate) enum Refused {
     Band,
     /// A block of lines in columns without rules.
     Region,
+    /// A block of lines in columns without rules kept as laid out, aligned (see
+    /// [`table::DRAWN_LINES_UNSURE`]).
+    LaidRegion,
 }
 
 /// Reasons said of several grids or bands: how many have each and why, as `2 (they cover
@@ -412,6 +415,9 @@ pub(crate) fn plural(why: &str) -> &str {
         "it is too tall for a header over lines" => "they are too tall for headers over lines",
         "its cells hold too few column titles" => "their cells hold too few column titles",
         RUNS_ON => "their text runs on from row to row like prose",
+        table::DRAWN_LINES_UNSURE => {
+            "their drawn rows hold tall cells whose lines cannot be set beside each other for sure"
+        }
         ruled::MARK_COLUMNS => "their many columns are the sides of check boxes",
         ruled::PARTS_A_CELL => "their rows would part the lines of one drawn cell",
         "some of its text stands between its columns" => {

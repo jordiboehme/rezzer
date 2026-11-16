@@ -5674,6 +5674,13 @@ fn refused_quietly(page: u32, mut quiet: Vec<tables::Quiet>) -> Vec<String> {
             "its text stays paragraphs",
             "their text stays paragraphs",
         ),
+        (
+            tables::Refused::LaidRegion,
+            "a block of text in columns",
+            "blocks of text in columns",
+            "its text is kept as laid out",
+            "their text is kept as laid out",
+        ),
     ] {
         let why: Vec<&str> = quiet.iter().filter(|q| q.2 == kind).map(|q| q.1).collect();
         match why.as_slice() {
