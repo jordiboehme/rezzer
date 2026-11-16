@@ -4557,3 +4557,46 @@ fn a_table_parts_at_a_band_kept_as_laid_out() {
         out.document.losses
     );
 }
+
+/// The J1 band right under the header: no part of the table holds the titles alone. The band's
+/// text stands first, as laid out, then the table: its header, then its two items.
+#[test]
+fn a_band_kept_as_laid_out_under_the_header_leaves_the_header_with_the_body() {
+    let bands: [[&[&str]; 3]; 3] = [
+        [&["Pin", "Nail"], &["", "8,00"], &[""]],
+        [
+            &["Bolt small", "Code 17"],
+            &["100,00", "119,00"],
+            &["200,00", "238,00"],
+        ],
+        [
+            &["Nut wide", "Code 18"],
+            &["50,00", "59,50"],
+            &["150,00", "178,50"],
+        ],
+    ];
+    // The first band starts at 668: its lines at 654 and 642; price column 198, sum 318.
+    let extra = show("F1", 10.0, 198.0, 651.5, "7,00") + &show("F1", 10.0, 318.0, 649.5, "5,00");
+    let out = read(&lined_page_with(
+        ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
+        &bands,
+        &extra,
+    ));
+    let blocks = page(&out, 1);
+    let pin = blocks
+        .iter()
+        .position(|b| !matches!(b, Block::Table { .. }) && format!("{b:?}").contains("Pin"))
+        .expect("the band's text");
+    let table = blocks
+        .iter()
+        .position(|b| matches!(b, Block::Table { .. }))
+        .expect("a table");
+    assert!(pin < table, "{blocks:?}");
+    let found = tables(blocks);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let (head, rows) = &found[0];
+    assert_eq!(*head, 1, "{rows:?}");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0][0], "Part");
+    assert!(rows[1][0].starts_with("Bolt small"), "{rows:?}");
+}

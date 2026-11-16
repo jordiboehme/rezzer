@@ -782,7 +782,36 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let t = take.tables.len();
     // A table parted at drawn rows kept as laid out (see `ruled_cells`): each part is a table
     // of its own, so the text of such a row stands between the rows it stood between.
-    let mut cuts: Vec<usize> = table.parts.clone();
+    // The header is judged on the whole table before it is parted (its first row by its text
+    // when no rule or style made one), so every part can repeat it. A part that would hold only
+    // header rows is no part: its header goes on to the rows after the row kept as laid out.
+    let header_rows = if table.parts.is_empty() || table.header_rows > 0 {
+        table.header_rows
+    } else {
+        let rows: Vec<Vec<Vec<Run>>> = table
+            .rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| c.runs.iter().map(|&i| flow.runs[i].clone()).collect())
+                    .collect()
+            })
+            .collect();
+        let view: Vec<Vec<&[Run]>> = rows
+            .iter()
+            .map(|r| r.iter().map(Vec::as_slice).collect())
+            .collect();
+        layoutregions::extract::table::header_of(&view)
+    };
+    let mut cuts: Vec<usize> = table
+        .parts
+        .iter()
+        .copied()
+        .filter(|&c| c > header_rows)
+        .collect();
+    // The first part starts after the row kept as laid out when that row came right under the
+    // header: the table then stands at its first row of the body.
+    let moved_head = cuts.len() < table.parts.len();
     cuts.push(table.rows.len());
     let mut from = 0usize;
     let pieces: Vec<TableOut> = cuts
@@ -790,7 +819,7 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         .map(|&to| {
             let piece = TableOut {
                 rows: table.rows[from..to].to_vec(),
-                header_rows: if from == 0 { table.header_rows } else { 0 },
+                header_rows: if from == 0 { header_rows } else { 0 },
                 ..TableOut::default()
             };
             from = to;
@@ -872,8 +901,28 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let at = s.title.iter().map(|&i| flow.at[i]).fold(at, usize::min);
     let mut whole = table.clone();
     let mut drawn = b;
+    let mut at = at;
+    let mut top = b[3];
     if !table.parts.is_empty() {
         whole.rows = pieces[0].rows.clone();
+        whole.header_rows = header_rows;
+        if moved_head {
+            // The table stands where its body starts, after the row kept as laid out.
+            let body: Vec<usize> = whole.rows[header_rows.min(whole.rows.len())..]
+                .iter()
+                .flatten()
+                .flat_map(|c| c.runs.iter().copied())
+                .collect();
+            if let Some(a) = body.iter().map(|&i| flow.at[i]).min() {
+                at = a;
+            }
+            top = body
+                .iter()
+                .map(|&i| flow.runs[i].y + flow.runs[i].size)
+                .fold(f32::MIN, f32::max)
+                .min(b[3]);
+            drawn[3] = top;
+        }
         drawn[1] = whole
             .rows
             .iter()
@@ -936,9 +985,9 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         first_part,
         Planned {
             at,
-            top: b[3],
+            top,
             rows: planned_rows(&whole),
-            header_rows: table.header_rows,
+            header_rows: whole.header_rows,
             trs: Vec::new(),
             additions: Vec::new(),
             tagged: None,
