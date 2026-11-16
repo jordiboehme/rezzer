@@ -4881,3 +4881,56 @@ fn a_house_number_far_right_of_its_street_stays_with_it() {
     let street = read.iter().find(|r| r.1.contains(&1)).expect("the street");
     assert!(street.1.contains(&2), "{read:?}");
 }
+
+/// A letter's head as `a_date_far_right_of_the_name_is_a_block_of_its_own`
+/// sets it, with a far piece beside the name that no rule reads for sure: a date with its
+/// month in words, a month and a year, a short number after a label word. The piece has the
+/// shape of a street with its number, so it is neither parted out nor proven to be a line of
+/// the address: the address is no paragraph that holds it (kept as laid out). Both ways: a
+/// date in figures is parted out and the address stays a paragraph; a given name without a
+/// digit stays in it.
+#[test]
+fn an_unsure_piece_beside_the_name_keeps_the_address_as_laid_out() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |first: &'static str, second: &'static str| {
+        let texts = vec![
+            wide(bold(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(run(first, 400.0, 720.0, 8.0, 0), 23.6),
+            wide(run(second, 440.0, 720.0, 8.0, 0), 26.7),
+            wide(bold(run("Lane 1", 40.0, 708.3, 9.0, 1)), 54.5),
+            wide(bold(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        // The rest of the letter: a bold title, a bold total, a line of an amount and ten
+        // lines of 7 points.
+        let mut body: Vec<TextRun> = vec![
+            wide(bold(run("Bill", 40.0, 640.0, 9.0, 40)), 44.0),
+            wide(
+                bold(run("Total sum 2.345,67 EUR", 40.0, 600.0, 9.0, 41)),
+                119.5,
+            ),
+            wide(run("Sum 1.234,56", 40.0, 580.0, 9.0, 42), 67.5),
+        ];
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        decided_over(texts, Vec::new(), body)
+    };
+    for (first, second) in [(" March", " 3, 2026"), (" Mai", " 2026"), (" Tel", " 0301")] {
+        let r = read(first, second);
+        let glued = r
+            .iter()
+            .any(|g| g.0 == Kind::Paragraph && g.1.contains(&0) && g.1.contains(&1));
+        assert!(!glued, "{first}{second}: {r:?}");
+    }
+    let parted = read(" Day", " 01.02.2026");
+    let address = parted.iter().find(|g| g.1.contains(&0)).expect("the name");
+    assert_eq!(
+        (address.0, address.1.as_slice()),
+        (Kind::Paragraph, &[0, 3, 4][..]),
+        "{parted:?}"
+    );
+    let given = read(" Alma", " Maria");
+    let address = given.iter().find(|g| g.1.contains(&0)).expect("the name");
+    assert!(address.1.contains(&1), "{given:?}");
+}

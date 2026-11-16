@@ -1282,3 +1282,40 @@ fn a_date_beside_the_name_is_no_address_line() {
     assert_eq!(far("Mai 2026"), None, "a month and a year: a known limit");
     assert_eq!(far("May Lane 12"), None, "a street named like a month");
 }
+
+/// A far piece beside the name in the shape of a street with its number, with a digit (a date
+/// with its month in words, a month and a year, a short number after a label word) is read as
+/// unsure: not parted, not proven a line of the address. Both ways: a date in figures is
+/// parted, a given name without a digit belongs to the block, a care-of line belongs.
+#[test]
+fn a_piece_in_the_shape_of_a_street_beside_the_name_is_unsure() {
+    let read = |label: &str, value: &str| {
+        let name = &[
+            ("Quintberg", 40.0, 45.0),
+            (label, 300.0, 25.0),
+            (value, 340.0, 30.0),
+        ];
+        // The value run starts with its blank, as a producer sets it after the label.
+        let value = format!(" {value}");
+        let name = &[name[0], name[1], (value.as_str(), 340.0, 30.0)];
+        far_piece_of_address(&text_lines(&head_over_address(name)))
+    };
+    for (label, value) in [
+        ("March", "3, 2026"),
+        ("Mai", "2026"),
+        ("Tel", "0301"),
+        ("Tel.", "0301 2345"),
+    ] {
+        assert_eq!(
+            read(label, value),
+            Some(FarPiece::Unsure),
+            "{label} {value}"
+        );
+    }
+    assert_eq!(
+        read("Day", "01.02.2026"),
+        Some(FarPiece::Apart { line: 0, run: 1 })
+    );
+    assert_eq!(read("Alma", "Maria"), None, "a given name");
+    assert_eq!(read("c/o", "Bert 4"), None, "a care-of line");
+}

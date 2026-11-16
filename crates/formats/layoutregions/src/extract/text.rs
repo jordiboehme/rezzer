@@ -17,7 +17,7 @@
 
 pub mod title;
 
-use crate::extract::pairs::blocks::{address_block, address_line, postal, postal_any};
+use crate::extract::pairs::blocks::{address_block, address_line, postal, postal_any, street_line};
 use crate::file::{Levels, data_only, plain_size};
 use crate::line::{
     EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size, text_line,
@@ -576,9 +576,9 @@ pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<
 ///   word the value shapes and the cut both read as a date) or no line of an address of its
 ///   own (see `address_line`: a street or a PO box with its number, a town with its
 ///   postcode, a care-of line). A piece of letters only (a given name in a name field, a
-///   legal form) stays on the name's line. A date with its month in words is read by no
-///   rule of the engine and takes the shape of a street (`March 3, 2026`): it stays in the
-///   block, a known limit, as does a short number after a label word (`Tel 0301`);
+///   legal form) stays on the name's line. A piece in the shape of a street with its number
+///   (a date with its month in words, `March 3, 2026`, or a short number after a label word,
+///   `Tel 0301`) is not parted: see [`FarPiece::Unsure`];
 /// - the lines with the name's line without the piece are a block of an address (see
 ///   [`address_block`]) that holds a postal address as German, English or US letters set it
 ///   (see `postal_any`).
@@ -586,6 +586,34 @@ pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<
 /// A word of the name at a word gap stays on the name, and so does a piece over the lines of
 /// the address (two names side by side, each over its own address lines).
 pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize, usize)> {
+    match far_piece_of_address(lines)? {
+        FarPiece::Apart { line, run } => Some((line, run)),
+        FarPiece::Unsure => None,
+    }
+}
+
+/// What the address test reads a far piece beside a name over its address as (see
+/// [`address_far_piece`] and [`far_piece_of_address`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FarPiece {
+    /// No part of the address: the piece from run `run` of line `line` on.
+    Apart { line: usize, run: usize },
+    /// Neither parted out nor proven a part of the address: the piece holds a digit and has
+    /// the shape of a street with its number (words, then a short number), which a street, a
+    /// PO box, a date with its month in words (`March 3, 2026`, `Mai 2026`) and a short number
+    /// after a label word (`Tel 0301`) all have. The cue says no more, so the address is no
+    /// paragraph that holds the piece: it is kept as laid out.
+    Unsure,
+}
+
+/// The far piece beside a name over its address, with what the address test reads it as:
+/// the geometry of [`address_far_piece`], then the text of the piece. A piece of letters
+/// only (a given name, a legal form) and an address line of another shape (a care-of line,
+/// a town with its postcode, a street with its number first) belong to the block: `None`,
+/// as for no far piece. A date in figures, or a piece with a digit and no address shape, is
+/// [`FarPiece::Apart`]; a piece with a digit in the shape of a street with its number is
+/// [`FarPiece::Unsure`]. Either needs the block without the piece to be an address.
+pub fn far_piece_of_address<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<FarPiece> {
     let first = lines.first()?;
     if lines.len() < 3 || lines.len() > NAME_ADDRESS_LINES {
         return None;
@@ -612,16 +640,22 @@ pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize
         let name_line = &lines[i];
         let k = far_piece(name_line, right_edge)?;
         let piece = text_line(&name_line.runs[k..]);
+        if !piece.text.chars().any(|c| c.is_ascii_digit()) {
+            return None;
+        }
         // A word of the piece that the value shapes and the cut read as a date (in figures)
         // makes it a date, whatever the words before it: no address line.
         let dated = piece
             .text
             .split_whitespace()
             .any(|w| crate::typers::pairs::value_shape(w) && crate::segment::cut::reads_as_date(w));
-        if !piece.text.chars().any(|c| c.is_ascii_digit()) || (!dated && address_line(&piece.text))
-        {
+        let found = if dated || !address_line(&piece.text) {
+            FarPiece::Apart { line: i, run: k }
+        } else if street_line(&piece.text) {
+            FarPiece::Unsure
+        } else {
             return None;
-        }
+        };
         let name = text_line(&name_line.runs[..k]);
         let texts: Vec<&str> = lines
             .iter()
@@ -634,7 +668,7 @@ pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize
                 }
             })
             .collect();
-        (address_block(&texts) && postal_any(&texts)).then_some((i, k))
+        (address_block(&texts) && postal_any(&texts)).then_some(found)
     })
 }
 

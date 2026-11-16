@@ -176,7 +176,7 @@ fn town_line(l: &str) -> bool {
 
 /// A line of a street or a PO box with its number after it: words, then a number of at most
 /// four characters (`Musterweg 1`, `Hauptstr. 2a`, `Postfach 12 34`).
-fn street_line(l: &str) -> bool {
+pub(crate) fn street_line(l: &str) -> bool {
     let w: Vec<&str> = l.split_whitespace().collect();
     w.len() >= 2
         && w[0]
