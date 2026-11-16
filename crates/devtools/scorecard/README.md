@@ -220,8 +220,11 @@ set, file, fact and reason, parted by tabs; a line that starts with `#` is a com
 of either file that names no change is listed (`unused allow`, `unused truth change`).
 With `--watch <file>` it also prints, for each fact the file names, its baseline verdict,
 its verdict before and after and whether the read of its file is the same in both folders. A
-watched fact whose verdict after is not its baseline breaks the bar when the read is the same:
-only a change of the read may move it, never a change of the check or of the truth. The file
+watched fact whose verdict after is not its baseline breaks the bar, whatever moved it (the
+read, the check or the truth), and so does a watched fact that the truth after does not hold.
+A watched fact leaves its baseline only when the watch file is changed on purpose, with the new
+baseline and its reason. A fact that keeps its baseline never breaks, also when the read
+changed. The file
 has one fact per line: set, file, fact, baseline verdict (`held`, `missing` or `wrong`) and
 the reason it is watched at that verdict, parted by tabs. A watched fact is found in a truth by
 what it says, not by how its line is written: a truth that writes the same fact in another line

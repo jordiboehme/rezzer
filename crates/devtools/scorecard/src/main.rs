@@ -22,8 +22,8 @@
 //!   every break: a set, half and class with more wrong or fewer passed facts or another
 //!   total, a fact that is wrong now, a held fact that is not held now, a fact of one truth
 //!   only. `--allow` names facts that may go from held to missing, `--truth-change` the facts
-//!   that one truth adds or drops, `--watch` facts that only a change of the read may move
-//!   from their baseline verdict. Exit code 1 on a break, 2 on an error.
+//!   that one truth adds or drops, `--watch` facts that no change may move from their
+//!   baseline verdict (only a new watch file moves a baseline). Exit code 1 on a break, 2 on an error.
 //! - `scorecard trace <json> <anchor or text>`: the kind, certainty, evidence ids and bounds
 //!   of the region at the anchor, or of the regions that hold the text. No other text.
 //! - `scorecard gen tagged <json>`, `gen invoice <pdf> <json>`, `gen fields <json>` and

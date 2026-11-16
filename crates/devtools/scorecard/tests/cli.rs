@@ -1006,7 +1006,7 @@ fn bar_watch_breaks_when_a_check_or_truth_change_moves_a_watched_fact() {
     assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains(
-            "broken\tplinth\twobble.pdf.facts\twatched fact left wrong with the same read\trow: Quell | 9 [table]\n"
+            "broken\tplinth\twobble.pdf.facts\twatched fact is not in the truth after\trow: Quell | 9 [table]\n"
         ),
         "{}",
         printed(&out)
@@ -1050,10 +1050,12 @@ fn bar_watch_finds_a_watched_fact_written_in_another_line() {
 }
 
 #[test]
-fn bar_watch_lets_a_changed_read_move_a_watched_fact() {
+fn bar_watch_breaks_when_a_changed_read_moves_a_watched_fact() {
     let dir = tempfile::tempdir().unwrap();
     let before = scored(dir.path(), "before", &bar_before());
-    // Quell and 9 share a row now: the read moved the fact, which the watch shows.
+    // Quell and 9 share a row now: the read moved the fact. The watch shows it and breaks,
+    // whatever moved it: a watched fact leaves its baseline only when the watch file is
+    // changed on purpose.
     let read = bar_read(
         &[
             &["Varrow", "7"],
@@ -1066,10 +1068,87 @@ fn bar_watch_lets_a_changed_read_move_a_watched_fact() {
     let after = scored(dir.path(), "after", &read);
     let watch = watch_file(dir.path());
     let out = run(&["bar", "--watch", &watch, &before, &after]);
-    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
     assert!(
         text(&out.stdout).contains(
             "watch\tplinth\twobble.pdf.facts\twrong\twrong -> held\treader change\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+    assert!(
+        text(&out.stdout).contains(
+            "broken\tplinth\twobble.pdf.facts\twatched fact left wrong with a changed read\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_watch_breaks_when_a_watched_fact_leaves_the_truth_with_a_changed_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // The read changed somewhere else (a loose text more), and the after truth leaves the
+    // watched fact out; the truth-change file names it, so only the watch breaks.
+    let read = bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "8"],
+            &["Brask", "9"],
+            &["Dorn", "5"],
+        ],
+        &["Zimble", "Florp"],
+    );
+    let fewer = BAR_FACTS.replace("row: Quell | 9 [table]\n", "");
+    let after = scored_on(dir.path(), "after", &read, &fewer);
+    let change = dir.path().join("truth-change.tsv");
+    std::fs::write(
+        &change,
+        "plinth\twobble.pdf.facts\trow: Quell | 9 [table]\ta rule of the truth\n",
+    )
+    .unwrap();
+    let watch = watch_file(dir.path());
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change.to_str().unwrap(),
+        "--watch",
+        &watch,
+        &before,
+        &after,
+    ]);
+    assert_eq!(out.status.code(), Some(1), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "broken\tplinth\twobble.pdf.facts\twatched fact is not in the truth after\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
+fn bar_watch_stays_quiet_when_a_changed_read_keeps_a_watched_fact() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // The read changed somewhere else (a loose text more); the watched fact stays wrong.
+    let read = bar_read(
+        &[
+            &["Varrow", "7"],
+            &["Quell", "8"],
+            &["Brask", "9"],
+            &["Dorn", "5"],
+        ],
+        &["Zimble", "Florp"],
+    );
+    let after = scored(dir.path(), "after", &read);
+    let watch = watch_file(dir.path());
+    let out = run(&["bar", "--watch", &watch, &before, &after]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "watch\tplinth\twobble.pdf.facts\twrong\twrong -> wrong\treader change\trow: Quell | 9 [table]\n"
         ),
         "{}",
         printed(&out)

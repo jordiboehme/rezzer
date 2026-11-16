@@ -1147,8 +1147,10 @@ fn verdict_in(scored: &Scored, (set, file, fact): &Named) -> Option<Verdict> {
 
 /// The watch of [`bar`]: each watched fact with its baseline, its verdict in both folders and
 /// whether the read of its file is the same in both. A watched fact whose verdict after is not
-/// its baseline breaks the bar when the read of its file did not change: only a change of the
-/// read may move it, never a change of the check or of the truth.
+/// its baseline breaks the bar, whatever moved it (the read, the check or the truth), and so
+/// does one that the truth after does not hold: a watched fact leaves its baseline only when
+/// the watch file is changed on purpose. A fact that keeps its baseline never breaks, also
+/// when the read of its file changed.
 fn watch_facts(
     out: &mut Bar,
     path: &str,
@@ -1174,11 +1176,20 @@ fn watch_facts(
             name(a),
             if same { "same read" } else { "reader change" }
         ));
-        if same && a != Some(base) {
-            out.broken.push(format!(
-                "{set}\t{file}\twatched fact left {} with the same read\t{fact}",
-                base.name()
-            ));
+        match a {
+            None => out.broken.push(format!(
+                "{set}\t{file}\twatched fact is not in the truth after\t{fact}"
+            )),
+            Some(v) if v != base => out.broken.push(format!(
+                "{set}\t{file}\twatched fact left {} with {}\t{fact}",
+                base.name(),
+                if same {
+                    "the same read"
+                } else {
+                    "a changed read"
+                }
+            )),
+            Some(_) => {}
         }
     }
     Ok(())
