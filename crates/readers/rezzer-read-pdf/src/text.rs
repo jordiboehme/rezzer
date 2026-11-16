@@ -1088,7 +1088,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
         drop((ink, sizes, rules));
         if short {
             notes.push(Note::Limit(format!(
-                "the check boxes drawn as lines on page {n} are not looked for: the page draws                  too many short lines for its text; all its lines are read as lines of the page"
+                "the check boxes drawn as lines on page {n} are not looked for: the page draws \
+                 too many short lines for its text; all its lines are read as lines of the page"
             )));
         }
         for (r, mark) in dev.rules.iter_mut().zip(mark) {

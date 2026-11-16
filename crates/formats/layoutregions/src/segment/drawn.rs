@@ -145,7 +145,7 @@ pub fn glyph_boxes(
     // A line drawn again about on the same place is looked at once, by its first drawing:
     // `copies` holds each later drawing with the drawing it follows.
     let (flats, mut copies) = near_copies_merged(flats, &|l| l.1, &add);
-    let (uprights, more) = near_copies_merged(uprights, &|l| l.0, &add);
+    let (uprights, more) = near_copies_merged(uprights, &|l| l.1, &add);
     copies.extend(more);
     let mut hs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
     let mut vs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
@@ -236,8 +236,10 @@ type Short = (f32, f32, f32, usize);
 /// The short lines `lines` (at, from, to, index) of one kind without their near copies: a line
 /// whose at, from and to each lie within half the snap of those of a line kept before it (in
 /// the order of at, from, to and index) is a copy of that line. A line is compared only with
-/// the kept lines of its own strip of `key` and the strips beside it (see [`SNAP`]). The lines
-/// kept, and each copy with the line it follows. `add` counts the steps.
+/// the kept lines of its own strip of `key` (its lower or left end) and the strips beside it
+/// (see [`SNAP`]), so the pieces of a dashed rule, at one place and apart along it, are not
+/// compared with each other. The lines kept, and each copy with the line it follows. `add`
+/// counts the steps.
 fn near_copies_merged(
     mut lines: Vec<Short>,
     key: &dyn Fn(&Short) -> f32,
@@ -1110,7 +1112,7 @@ mod tests {
         // Near copies merged as the bounded search merges them.
         let (kept, mut copies) = near_copies_merged(hs, &|l| l.1, &|_| {});
         let mut hs = kept;
-        let (kept, more) = near_copies_merged(vs, &|l| l.0, &|_| {});
+        let (kept, more) = near_copies_merged(vs, &|l| l.1, &|_| {});
         let mut vs = kept;
         copies.extend(more);
         hs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
