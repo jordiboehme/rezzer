@@ -4916,6 +4916,9 @@ enum TitleBand {
     NoValues,
     /// Every title on one line.
     Flat,
+    /// The tall titles beside a label at the right that wraps onto a second line, running on
+    /// in a small letter, in place of the title of three lines, over rows of values.
+    Label,
 }
 
 /// The dol-wh347 page 2 shape in invented words: in the drawn frame of a form (one grid of many
@@ -4958,13 +4961,17 @@ fn title_band_page_moved(how: TitleBand, cm: &str) -> (String, Vec<String>) {
     for &x in &xs {
         if tall {
             c += &show("F1", 7.0, x, 590.0, "Plim");
-            c += &show("F1", 7.0, x, 579.0, "Kind");
+            // A short word in capitals with a stop is an abbreviation, no sentence end.
+            c += &show("F1", 7.0, x, 579.0, "Kind NO.");
             c += &show("F1", 7.0, x, 567.0, "Code");
         } else {
             c += &show("F1", 7.0, x, 578.0, "Plim");
         }
     }
-    if tall {
+    if how == TitleBand::Label {
+        c += &show("F1", 6.0, 480.0, 588.0, "Total wex for its plim");
+        c += &show("F1", 6.0, 480.0, 580.0, "and gorm");
+    } else if tall {
         c += &show("F1", 8.0, 480.0, 588.0, "Total");
         c += &show("F1", 8.0, 480.0, 578.0, "Wexing");
         c += &show("F1", 8.0, 480.0, 567.0, "Credo");
@@ -5038,6 +5045,20 @@ fn a_refused_header_row_of_one_band_prints_aligned() {
         !outside.contains("Wexing") && !outside.contains("Kind"),
         "{md}"
     );
+}
+
+/// A row of box labels in which one long label wraps, running on like prose, beside the tall
+/// titles over their values (the irs-f6744 page 104 shape): the stacks that read as prose hold
+/// a small share of the band's text, so the band is still kept as laid out, aligned.
+#[test]
+fn a_refused_header_row_with_a_wrapped_label_prints_aligned() {
+    let (md, _) = title_band_page(TitleBand::Label);
+    let fences = fences(&md);
+    let [fence] = &fences[..] else {
+        panic!("one fence:\n{md}");
+    };
+    assert!(fence.iter().any(|l| l.contains("Total wex")), "{md}");
+    assert!(fence.iter().any(|l| l.matches("Kind").count() == 6), "{md}");
 }
 
 /// The same titles without values under them: nothing shows that they are column titles (a

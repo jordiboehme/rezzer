@@ -1954,6 +1954,20 @@ fn a_joined_cell_with_a_sentence_end_inside_is_prose() {
     assert!(by_drawn_rows(&TALL, 3, false).is_ok());
 }
 
+/// A stop after a word with a small letter, before a word that opens with a capital, ends a
+/// sentence; after a word in capitals, or before a number or a small letter, it is an
+/// abbreviation, as in a column title or a box label.
+#[test]
+fn a_stop_of_an_abbreviation_is_no_sentence_end() {
+    use super::grid::sentence_inside;
+    assert!(sentence_inside("Mark it. Then keep"));
+    assert!(sentence_inside("Plim wex! Gorm"));
+    assert!(!sentence_inside("PLIM NO. Wexed"));
+    assert!(!sentence_inside("Plim desig. 12 Wexed"));
+    assert!(!sentence_inside("Plim desig. and wexed"));
+    assert!(!sentence_inside("Plim gorm wex."));
+}
+
 /// Joined rows that are all alike are no table, though the lines they are made of differ.
 #[test]
 fn joined_rows_all_alike_are_refused() {

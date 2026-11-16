@@ -455,12 +455,14 @@ pub fn ruled_bands<R: LineRun>(runs: &[R], ids: &[usize], hs: &[Line]) -> Vec<(f
     bands
 }
 
-/// Whether the stacks of a band (see [`stacks`]) read as prose, not as titles: column titles are
-/// short and hold no sentence. Prose when the stacks' texts are long or one runs on from line
-/// to line like prose (the rule of tables without rules, `banded::long_or_prose`: each stack a
-/// cell of one row for the length, each stack's lines a column for the run-on), or a sentence
-/// ends inside a stack with more text after it (an item of a statement, a mark beside its
-/// sentences).
+/// Whether the stacks of a band (see [`stacks`]) read as prose, not as titles: the stacks that
+/// read as prose hold most of the band's text (more than half of its characters). A stack reads
+/// as prose when its lines run on like prose (the run-on rule of tables without rules,
+/// `banded::run_on_rows`, the stack's lines a column) or a sentence ends inside it with more
+/// text after it (see `grid::sentence_inside`). An item of a statement, a mark beside its
+/// sentences, is prose; a row of titles or box labels in which some labels wrap beside short
+/// ones is not. (The length rule of tables without rules is not asked: box labels of a form are
+/// long and still titles.)
 pub fn stacks_read_as_prose<R: LineRun>(runs: &[R], band: &[usize]) -> bool {
     let lines_of = |stack: &[usize]| -> Vec<String> {
         let mut lines: Vec<((u32, u32), Vec<usize>)> = Vec::new();
@@ -478,13 +480,19 @@ pub fn stacks_read_as_prose<R: LineRun>(runs: &[R], band: &[usize]) -> bool {
     };
     let stacks: Vec<Vec<String>> = stacks(runs, band).iter().map(|s| lines_of(s)).collect();
     let whole: Vec<String> = stacks.iter().map(|lines| lines.join(" ")).collect();
-    let long = super::banded::long_or_prose(std::slice::from_ref(&whole), super::SHORT_CELL)
-        == Some(super::LONG_TEXT);
-    let runs_on = stacks.iter().any(|lines| {
+    let runs_on = |lines: &[String]| {
         let column: Vec<Vec<String>> = lines.iter().map(|l| vec![l.clone()]).collect();
         !super::banded::run_on_rows(&column).is_empty()
-    });
-    long || runs_on || whole.iter().any(|t| super::grid::sentence_inside(t))
+    };
+    let chars = |t: &str| t.chars().filter(|c| !c.is_whitespace()).count();
+    let all: usize = whole.iter().map(|t| chars(t)).sum();
+    let prose: usize = stacks
+        .iter()
+        .zip(&whole)
+        .filter(|(lines, t)| runs_on(lines) || super::grid::sentence_inside(t))
+        .map(|(_, t)| chars(t))
+        .sum();
+    2 * prose > all
 }
 
 /// The cells of a band without dividers (see [`stacks`]) as [`cell_lines`] writes them, each

@@ -671,15 +671,19 @@ fn by_drawn_row<R: LineRun>(
     .then_some(out)
 }
 
-/// Whether a sentence ends inside `t` with more text after it: a word before its last that ends
-/// with a full stop, an exclamation or a question mark. The lines of one tall cell or of one
-/// column title hold no such end; prose cut into narrow columns does.
+/// Whether a sentence ends inside `t` with more text after it: a word with a small letter in it
+/// that ends with a full stop, an exclamation or a question mark, followed by a word that opens
+/// with a capital (the next sentence). A word in capitals with a stop (`NO.` in a column title),
+/// or a stop followed by a number or a small letter (`desig. 12` in a box label), is an
+/// abbreviation, no sentence end. The lines of one tall cell or of one column title hold no
+/// such end; prose cut into narrow columns does.
 pub(crate) fn sentence_inside(t: &str) -> bool {
     let words: Vec<&str> = t.split_whitespace().collect();
-    words.len() > 1
-        && words[..words.len() - 1]
-            .iter()
-            .any(|w| w.ends_with(['.', '!', '?']))
+    words.windows(2).any(|w| {
+        w[0].ends_with(['.', '!', '?'])
+            && w[0].chars().any(char::is_lowercase)
+            && w[1].chars().next().is_some_and(char::is_uppercase)
+    })
 }
 
 /// The text of a cell of a grid: its ranges in the order of the runs, joined by spaces.
