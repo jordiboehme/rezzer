@@ -2003,6 +2003,16 @@ fn cut_runs(
         ..*ruled
     };
     let mut found = cut::xy_cut_ruled(&pieces, ruled, limits, stop);
+    // A piece far right of a name over its address is no part of the address.
+    let text = |k: usize| {
+        let words: Vec<&str> = members[k]
+            .iter()
+            .map(|&m| texts[ids[m] as usize].text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        words.join(" ")
+    };
+    cut::part_far_pieces(&mut found, &pieces, &text);
     let mut extents = Vec::with_capacity(found.groups.len());
     for group in &mut found.groups {
         extents.push(

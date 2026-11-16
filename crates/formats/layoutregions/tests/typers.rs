@@ -4109,13 +4109,23 @@ fn decided(parts: &[(&'static str, f32, f32, f32, u32)]) -> Vec<(Kind, Vec<&'sta
 /// places of its runs in `own` in the order of the region. Every run of `own` stands in
 /// exactly one region.
 fn decided_on(own: Vec<TextRun>, rules: Vec<RuleIn>) -> Vec<(Kind, Vec<usize>)> {
+    decided_over(own, rules, prose(50, 500.0))
+}
+
+/// [`decided_on`] over the runs `body` instead of the block of prose: the prose sets the
+/// body size of the page.
+fn decided_over(
+    own: Vec<TextRun>,
+    rules: Vec<RuleIn>,
+    body: Vec<TextRun>,
+) -> Vec<(Kind, Vec<usize>)> {
     use layoutregions::segment::drawn::grids;
     use layoutregions::segment::segment_page_drawn;
     use layoutregions::typers::type_page;
     let n = own.len();
     let mut texts = own;
     // Prose far under the parts: they are a group of the page, not the page.
-    texts.extend(prose(50, 500.0));
+    texts.extend(body);
     let mut p = page(1, texts);
     p.rules = rules;
     let file = [FilePage::of(&p)];
@@ -4747,4 +4757,49 @@ fn rows_of_a_table_with_a_wrapped_last_row_are_no_side_blocks() {
         });
         assert!(seen > 0);
     }
+}
+
+/// A letter's head: a bold name over the bold lines of its address, in the
+/// name's size, and a date label with its date far right on the name's baseline. The date is
+/// no part of the address: the address is one paragraph of its three lines, and the date pair
+/// is a block of its own. Read on whole layout lines, the date pair was a part of the name's
+/// line inside the address. Set over the lines of the address, a little left of their right
+/// edge, the piece stays on the name's line.
+#[test]
+fn a_date_far_right_of_the_name_is_a_block_of_its_own() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |day: f32, street: f32| {
+        let texts = vec![
+            wide(bold(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(run(" Day", day, 720.0, 8.0, 0), 23.6),
+            wide(run(" 01.02.2026", day + 40.0, 720.0, 8.0, 0), 40.0),
+            wide(bold(run("Lane 1", 40.0, 708.3, 9.0, 1)), street),
+            wide(bold(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        // The body of the letter: ten lines of 7 points under the head, as a letter sets it.
+        let mut body: Vec<TextRun> = vec![
+            wide(bold(run("Bill", 40.0, 640.0, 9.0, 40)), 44.0),
+            wide(
+                bold(run("Total sum 2.345,67 EUR", 40.0, 600.0, 9.0, 41)),
+                119.5,
+            ),
+            wide(run("Sum 1.234,56", 40.0, 580.0, 9.0, 42), 67.5),
+        ];
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        decided_over(texts, Vec::new(), body)
+    };
+    let far = read(400.0, 54.5);
+    let address = far.iter().find(|r| r.1.contains(&0)).expect("the name");
+    assert_eq!(address.0, Kind::Paragraph, "{far:?}");
+    assert_eq!(address.1, [0, 3, 4], "{far:?}");
+    let date = far.iter().find(|r| r.1.contains(&1)).expect("the date");
+    assert_eq!(date.1, [1, 2], "{far:?}");
+    assert_eq!(date.0, Kind::LabelValue, "{far:?}");
+    // A street line that reaches to 450 stands under the piece at 400: the piece stays on
+    // the name's line.
+    let over = read(400.0, 410.0);
+    assert!(over.iter().any(|r| r.1.starts_with(&[0, 1])), "{over:?}");
 }

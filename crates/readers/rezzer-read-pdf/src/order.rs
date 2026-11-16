@@ -702,7 +702,7 @@ const NO_RULES: cut::Ruled<'static> = cut::Ruled {
 /// The pieces `ids` of `pieces` in reading order: columns one after the other, with the
 /// pieces that cross the gutter (titles, notes across the columns) splitting the columns into
 /// bands. The cut itself is the engine's ([`cut::xy_cut`]).
-fn reading_order(pieces: &[Piece], ids: &[usize], rules: &cut::Ruled<'_>) -> Order {
+fn reading_order(frags: &[Frag], pieces: &[Piece], ids: &[usize], rules: &cut::Ruled<'_>) -> Order {
     let cutting: Vec<cut::Piece> = ids.iter().map(|&i| cut_piece(&pieces[i])).collect();
     // The text pass orders a page before the layout has a budget at hand; of the limits the
     // cut reads only `max_cut_depth`, which `rezzer_layout::pdf::engine_limits` keeps at its
@@ -714,7 +714,18 @@ fn reading_order(pieces: &[Piece], ids: &[usize], rules: &cut::Ruled<'_>) -> Ord
         joined: cut::at_heights(rules.joined, &cutting),
         joints: rules.joints,
     };
-    let found = cut::xy_cut_ruled(&cutting, rules, &Limits::default(), &|| false);
+    let mut found = cut::xy_cut_ruled(&cutting, rules, &Limits::default(), &|| false);
+    // A piece far right of a name over its address is no part of the address.
+    let text = |k: usize| {
+        let words: Vec<&str> = pieces[ids[k]]
+            .frags
+            .iter()
+            .map(|&f| frags[f].text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        words.join(" ")
+    };
+    cut::part_far_pieces(&mut found, &cutting, &text);
     let mut out = Order {
         ids: Vec::with_capacity(ids.len()),
         sides: Vec::new(),
@@ -762,7 +773,7 @@ fn lines_in(
         let all: Vec<usize> = (0..frags.len()).collect();
         ps = pieces_in(frags, &all, &head, 0).0;
         order = if columns {
-            reading_order(&ps, &(0..ps.len()).collect::<Vec<_>>(), rules)
+            reading_order(frags, &ps, &(0..ps.len()).collect::<Vec<_>>(), rules)
         } else {
             let mut o: Vec<usize> = (0..ps.len()).collect();
             o.sort_by(|&a, &b| {
@@ -976,7 +987,7 @@ fn boxed_order(
     let top: Vec<usize> = (0..free_end.min(first_stand))
         .chain(first_stand..ps.len())
         .collect();
-    let out = reading_order(&ps, &top, rules);
+    let out = reading_order(frags, &ps, &top, rules);
     let mut order = Order {
         ids: Vec::with_capacity(ps.len()),
         sides: Vec::new(),
@@ -988,7 +999,7 @@ fn boxed_order(
         match ps[id].stand {
             Some(g) => {
                 let members: Vec<usize> = inner[g].clone().collect();
-                order.append(reading_order(&ps, &members, rules));
+                order.append(reading_order(frags, &ps, &members, rules));
             }
             None => order.ids.push(id),
         }
@@ -1623,6 +1634,34 @@ mod tests {
         assert_eq!(text[6], "left column line 5 words");
         assert_eq!(text[7], "right column line 0 words");
         assert_eq!(text[13], "A footer note across both of the columns here");
+    }
+
+    /// A letter's head: a name over its street and town, and a date label
+    /// with its date far right on the name's baseline. The date pieces are no part of the
+    /// name's line: the name, the street and the town are read as lines of their own, and the
+    /// label with its date after them. With the street reaching under the date, the row stays
+    /// whole.
+    #[test]
+    fn a_date_far_right_of_a_name_over_its_address_is_read_after_the_address() {
+        let head = |street: &str| {
+            vec![
+                frag("Alma Quintberg", 40.0, 720.0),
+                frag("Day", 400.0, 720.0),
+                frag("01.02.2026", 440.0, 720.0),
+                frag(street, 40.0, 708.0),
+                frag("12345 Townly", 40.0, 696.0),
+            ]
+        };
+        assert_eq!(
+            lines_of(&head("Lane 1"), true),
+            [vec![0], vec![3], vec![4], vec![1, 2]]
+        );
+        // A street of 62 characters ends at 412, under the date label.
+        let long = format!("Lane 1 {}", "x".repeat(55));
+        assert_eq!(
+            lines_of(&head(&long), true),
+            [vec![0, 1, 2], vec![3], vec![4]]
+        );
     }
 
     #[test]

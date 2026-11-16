@@ -980,3 +980,115 @@ fn filled_by_the_largest_edges_agrees_with_a_walk_of_all_edges() {
     }
     assert!(seen > 0, "some line fills its measure");
 }
+
+/// A run of `text` from `x`, `w` wide, on baseline `y`.
+fn placed(text: &str, x: f32, w: f32, y: f32, size: f32, line: u32) -> TextRun {
+    TextRun {
+        x,
+        w,
+        ..run(text, line, y, size)
+    }
+}
+
+/// The lines of a letter's head: the name line from its runs, over a street and a town
+/// line at 9 points (`Lane 1` ends at 67, `12345 Townly` at 94, so the right edge of the
+/// lines under the name is 94).
+fn head(name: Vec<TextRun>, under: &[(&str, f32)]) -> Vec<TextRun> {
+    let mut runs = name;
+    for (k, (text, w)) in under.iter().enumerate() {
+        let k = k as u32 + 1;
+        runs.push(placed(text, 40.0, *w, 720.0 - 11.7 * k as f32, 9.0, k));
+    }
+    runs
+}
+
+/// A date label with its date far right on the name's baseline is no part of the address:
+/// the address test works on the pieces of the name's line, and the piece far right of the
+/// name and of every line under it is left out. The address holds the three lines without
+/// it. A piece that starts left of the right edge of the lines under the name stands over
+/// them and stays (both ways of that edge, 94).
+#[test]
+fn a_piece_far_right_of_the_name_is_no_part_of_the_address() {
+    let under = [("Lane 1", 27.0), ("12345 Townly", 54.0)];
+    let at = |day: f32| {
+        head(
+            vec![
+                placed("Alma Quint", 40.0, 45.0, 720.0, 9.0, 0),
+                placed("Day", day, 12.0, 720.0, 8.0, 0),
+                placed("01.02.2026", day + 20.0, 40.0, 720.0, 8.0, 0),
+            ],
+            &under,
+        )
+    };
+    let runs = at(400.0);
+    let lines = text_lines(&runs);
+    assert_eq!(address_far_piece(&lines), Some(1));
+    // The address without the piece is the name, the street and the town.
+    let name = text_line(&lines[0].runs[..1]);
+    assert_eq!(name.text, "Alma Quint");
+    // The right edge of the lines under the name is 94: a piece from 94.5 is right of it,
+    // one from 93.5 stands over the town line.
+    assert_eq!(address_far_piece(&text_lines(&at(94.5))), Some(1));
+    assert_eq!(address_far_piece(&text_lines(&at(93.5))), None);
+}
+
+/// A word of the name set a word gap after the first one, right of the lines under the name,
+/// stays on the name. The gap test moves both ways: the piece gap is 0.8 of the larger size
+/// (7.2 points at 9), a word just under it stays, just over it goes.
+#[test]
+fn a_second_word_of_the_name_at_a_word_gap_stays() {
+    // `Almaberta` ends at 80.5, right of the street (67) and the town (`1234 Town`, 80.5).
+    let under = [("Lane 1", 27.0), ("1234 Town", 40.5)];
+    let at = |gap: f32| {
+        head(
+            vec![
+                placed("Almaberta", 40.0, 40.5, 720.0, 9.0, 0),
+                placed("Quint", 80.5 + gap, 22.5, 720.0, 9.0, 0),
+            ],
+            &under,
+        )
+    };
+    assert_eq!(address_far_piece(&text_lines(&at(2.7))), None, "a word gap");
+    assert_eq!(
+        address_far_piece(&text_lines(&at(7.1))),
+        None,
+        "under the piece gap"
+    );
+    assert_eq!(
+        address_far_piece(&text_lines(&at(7.3))),
+        Some(1),
+        "over the piece gap"
+    );
+}
+
+/// A piece far right of a name with fewer than two lines under it, or over lines that are
+/// no postal address, stays on its line: the test needs the support of two lines under the
+/// name for their right edge, and an address.
+#[test]
+fn a_far_piece_with_no_address_under_it_stays_on_its_line() {
+    let name = || {
+        vec![
+            placed("Alma Quint", 40.0, 45.0, 720.0, 9.0, 0),
+            placed("Day", 400.0, 12.0, 720.0, 8.0, 0),
+            placed("01.02.2026", 420.0, 40.0, 720.0, 8.0, 0),
+        ]
+    };
+    let one = head(name(), &[("12345 Townly", 54.0)]);
+    assert_eq!(
+        address_far_piece(&text_lines(&one)),
+        None,
+        "one line under it"
+    );
+    let two = head(name(), &[("Lane 1", 27.0), ("12345 Townly", 54.0)]);
+    assert_eq!(
+        address_far_piece(&text_lines(&two)),
+        Some(1),
+        "two lines under it"
+    );
+    let notes = head(name(), &[("Some notes", 45.0), ("More notes", 45.0)]);
+    assert_eq!(address_far_piece(&text_lines(&notes)), None, "no address");
+    // The lines under the name start at its left edge: an indented street is no line of it.
+    let mut indented = head(name(), &[("Lane 1", 27.0), ("12345 Townly", 54.0)]);
+    indented[3].x = 60.0;
+    assert_eq!(address_far_piece(&text_lines(&indented)), None, "indented");
+}

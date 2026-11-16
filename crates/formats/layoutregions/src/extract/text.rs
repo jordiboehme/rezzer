@@ -20,7 +20,7 @@ pub mod title;
 use crate::extract::pairs::blocks::{address_block, postal};
 use crate::file::{Levels, data_only, plain_size};
 use crate::line::{
-    EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size,
+    EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size, text_line,
 };
 
 /// A line goes on a list item when it starts more than this share of the text size right of
@@ -531,6 +531,73 @@ pub fn name_over_address<R: LineRun>(
         .find(|&n| n > j - i && address_block(&texts[..n]) && postal(&texts[..n]))
         .filter(|&n| !(named && postal(&texts[j - i..n])))
         .map(|n| i + n)
+}
+
+/// The index in `line.runs` (its runs from left to right) of the first run of a piece far
+/// right on the line: the first run with ink that stands apart from the ink before it on the
+/// line by more than the line's own piece gap ([`PIECE_GAP`] of the larger of the two sizes,
+/// a share of the text size so that it holds at every scale), when it starts right of
+/// `right_edge`. What follows it on the line is part of the piece: a later gap does not part
+/// a label from its value. `None` when the line is one piece, or its second piece starts at
+/// or left of `right_edge`.
+pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<usize> {
+    let mut before: Option<(f32, f32)> = None;
+    for (k, r) in line.runs.iter().enumerate() {
+        if r.text().trim().is_empty() {
+            continue;
+        }
+        if let Some((end, size)) = before
+            && r.x() - end > PIECE_GAP * size.max(r.size())
+        {
+            return (r.x() > right_edge).then_some(k);
+        }
+        let end = r.x() + r.w().max(0.0);
+        before = Some((before.map_or(end, |b| b.0.max(end)), r.size()));
+    }
+    None
+}
+
+/// Where the piece far right on the name's line starts, when `lines` (from the top down, each
+/// with its runs from left to right) are a name over its address with a piece beside the name
+/// that is no part of the address (a date set on the name's baseline, at the right of a
+/// letter's head): the index of the piece's first run in the first line's runs (see
+/// [`far_piece`]). The address test works on the pieces of a line, not on whole lines:
+///
+/// - the name and the lines under it share one left edge (see [`EDGE_SIZES`]);
+/// - two lines or more stand under the name: their right edge, the largest right end of their
+///   ink, is the support of the test. A piece beside a name alone, or over one line, says
+///   nothing of a column of its own;
+/// - a piece of the name's line stands apart from the name by more than the piece gap and
+///   starts right of that right edge (see [`far_piece`]);
+/// - the name without the piece and the lines under it, at most [`NAME_ADDRESS_LINES`], are
+///   a block of an address (see [`address_block`]) that holds a postal address (see
+///   [`postal`]).
+///
+/// A word of the name at a word gap stays on the name, and so does a piece over the lines of
+/// the address (two names side by side, each over its own address lines).
+pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<usize> {
+    let [first, under @ ..] = lines else {
+        return None;
+    };
+    if under.len() < 2 || lines.len() > NAME_ADDRESS_LINES {
+        return None;
+    }
+    let at_edge =
+        |l: &TextLine<'_, R>| (l.x - first.x).abs() <= EDGE_SIZES * first.size.max(l.size);
+    if !under.iter().all(at_edge) {
+        return None;
+    }
+    let right_edge = under
+        .iter()
+        .flat_map(|l| l.runs.iter())
+        .filter(|r| !r.text().trim().is_empty())
+        .map(|r| r.x() + r.w().max(0.0))
+        .fold(f32::MIN, f32::max);
+    let k = far_piece(first, right_edge)?;
+    let name = text_line(&first.runs[..k]);
+    let mut texts: Vec<&str> = vec![name.text.as_str()];
+    texts.extend(under.iter().map(|l| l.text.as_str()));
+    (address_block(&texts) && postal(&texts)).then_some(k)
 }
 
 /// Whether the line `k` of `block` (a paragraph or a heading) starts after a line break
