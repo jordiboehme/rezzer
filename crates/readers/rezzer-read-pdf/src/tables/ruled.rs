@@ -753,15 +753,15 @@ fn without_mark_edges(
 }
 
 /// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
-/// table (cells told by the column they start in, past the places cells over several rows above
-/// cover), between the same two drawn row edges `ys` (top to bottom), stand in two rows, the first
-/// stands alone on its line (no other cell of its row has text there: a line the cell's text
-/// wrapped onto, no record's line), the text goes on from it into the second (it ends without a
-/// stop, the next opens with a small letter), and the second line holds no text left of it in its
-/// row (a record's key stands left of its description: a description that opens small under a
-/// wrapped one is a record of its own). The drawn rows say the lines are one cell's; a cut there
-/// would put a piece of the cell in another row. Records the drawing holds two to a drawn row are
-/// still parted: each record's lines stand beside its other cells.
+/// table (cells told by the column they start in), between the same two drawn row edges `ys`
+/// (top to bottom), stand in two rows, the first stands alone on its line (no other cell of its
+/// row has text there: a line the cell's text wrapped onto, no record's line), the text goes on
+/// from it into the second (it ends without a stop, the next opens with a small letter), and the
+/// second line holds no text left of it in its row (a record's key stands left of its
+/// description: a description that opens small under a wrapped one is a record of its own). The
+/// drawn rows say the lines are one cell's; a cut there would put a piece of the cell in another
+/// row. Records the drawing holds two to a drawn row are still parted: each record's lines stand
+/// beside its other cells.
 ///
 /// The lines of a row are looked up among the runs of that row only, by baseline, so the work grows
 /// with the runs, not with their square. The steps are counted.
@@ -770,26 +770,11 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
     let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
     // The runs of each row by baseline: (baseline, column).
     let mut lines: Vec<Vec<(f32, usize)>> = vec![Vec::new(); table.rows.len()];
-    // The rows each column is still covered for by a cell over several rows above, as the
-    // cells of a row leave out the places such a cell covers.
-    let mut covered: Vec<usize> = Vec::new();
     for (r, row) in table.rows.iter().enumerate() {
         let mut k = 0usize;
-        let mut next: Vec<usize> = covered.iter().map(|n| n.saturating_sub(1)).collect();
         for cell in row {
-            while covered.get(k).is_some_and(|n| *n > 0) {
-                k += 1;
-            }
             let start = k;
-            let span = cell.col_span.max(1) as usize;
-            k += span;
-            if next.len() < k {
-                next.resize(k, 0);
-            }
-            for n in &mut next[start..k] {
-                *n = (*n).max(cell.row_span.max(1) as usize - 1);
-            }
-            crate::work::add(span as u64);
+            k += cell.col_span.max(1) as usize;
             let k = start;
             for &i in &cell.runs {
                 crate::work::add(1);
@@ -803,7 +788,6 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
                 lines[r].push((run.y, k));
             }
         }
-        covered = next;
     }
     for row in &mut lines {
         row.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -2282,52 +2266,6 @@ mod tests {
         assert!(!spans_part("over the plim", "with the gorm", "Tolt"));
         // A line that opens anew parts nothing.
         assert!(!spans_part("over the plim", "", "With the gorm"));
-    }
-
-    /// Whether the rows of a table of one drawn row part a drawn cell: a first row of a cell
-    /// over two rows in the first column, then `second` and `third` in the second and third
-    /// columns, alone on their line; a second row of a cell in each of the second and third
-    /// columns (the first is the cell from above), holding `lower` in `column`, on a line under.
-    fn row_spans_part(second: &str, third: &str, lower: &str, column: usize) -> bool {
-        let at = |text: &str, x: f32, y: f32| Run {
-            y,
-            ..spaced(text, x)
-        };
-        let x = [40.0f32, 160.0, 300.0];
-        let runs = vec![
-            at(second, x[1], 200.0),
-            at(third, x[2], 200.0),
-            at(lower, x[column], 188.0),
-        ];
-        let cell = |runs: Vec<usize>, row_span: u32| layoutregions::extract::table::CellOut {
-            runs,
-            row_span,
-            col_span: 1,
-            status: None,
-        };
-        let (d, e) = if column == 1 {
-            (vec![2], vec![])
-        } else {
-            (vec![], vec![2])
-        };
-        let table = TableOut {
-            rows: vec![
-                vec![cell(vec![], 2), cell(vec![0], 1), cell(vec![1], 1)],
-                vec![cell(d, 1), cell(e, 1)],
-            ],
-            ..TableOut::default()
-        };
-        parts_a_cell(&runs, &table, &[300.0, 0.0])
-    }
-
-    /// The columns of the cells of a row under a cell over two rows start after that cell: a
-    /// line of the third column that goes on into the third column of the next row parts a
-    /// cell, and a line of the second column does not go on into the third.
-    #[test]
-    fn a_parted_cell_is_found_by_its_column_under_a_cell_over_two_rows() {
-        assert!(row_spans_part("", "over the plim", "with the gorm", 2));
-        assert!(!row_spans_part("over the plim", "", "with the gorm", 2));
-        assert!(row_spans_part("over the plim", "", "with the gorm", 1));
     }
 
     /// Two titles on one line, each over the rule of its own
