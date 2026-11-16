@@ -905,3 +905,78 @@ fn a_number_with_a_leading_zero_keeps_its_label() {
     assert!(!ListMark::Padded(9).runs_on_to(ListMark::Number(10)));
     assert!(!ListMark::Padded(7).ordered());
 }
+
+/// The work of the line breaks of one block of `n` lines, each a colon line that fills the
+/// measure, so that every line asks whether the line over it is wrapped (see [`filled`]).
+fn line_break_steps(n: usize) -> u64 {
+    let lines: Vec<(&str, f32)> = (0..n)
+        .map(|_| ("Wexel: brim of the tarn and the plim", 300.0))
+        .collect();
+    let before = crate::work::work_steps();
+    breaks_of(&lines);
+    let after = crate::work::work_steps();
+    after.zip(before).map_or(0, |(a, b)| a - b)
+}
+
+/// The line breaks of a block are linear in its lines: whether a line fills its measure looks
+/// at the largest right edges of the column, found once per block, not at every edge again for
+/// every line. Twice the lines cost about twice the work (a walk of all edges per line would
+/// cost four times as much).
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn the_line_breaks_of_a_block_grow_with_its_lines() {
+    let (one, two) = (line_break_steps(400), line_break_steps(800));
+    assert!(one > 0);
+    assert!(
+        10 * two <= 23 * one,
+        "{one} steps for 400 lines, {two} for 800"
+    );
+}
+
+/// [`filled`] as it was first written, a walk of all other edges per line: the reference the
+/// form with [`top_right_edges`] must agree with.
+fn filled_by_walk(edges: &[(f32, f32)], at: usize, size: f32, word: f32) -> bool {
+    let others = || {
+        edges
+            .iter()
+            .enumerate()
+            .filter(move |&(m, _)| m != at && m != at + 1)
+            .map(|(_, e)| e.1)
+    };
+    let Some(&(_, end)) = edges.get(at) else {
+        return false;
+    };
+    let measure = others().fold(end, f32::max);
+    end + (0.25 + SPARE) * size + word > measure
+        && others().any(|e| e + (0.25 + SPARE) * size > measure)
+}
+
+/// The largest right edges found once give the same answer as a walk of all edges, for every
+/// line of columns of one to seven lines whose edges tie, stand close or far apart.
+#[test]
+fn filled_by_the_largest_edges_agrees_with_a_walk_of_all_edges() {
+    let rights = [100.0, 300.0, 299.0, 288.0, 300.0, 240.0, 310.0];
+    let mut seen = 0;
+    for n in 1..=rights.len() {
+        for shift in 0..rights.len() {
+            let edges: Vec<(f32, f32)> = (0..n)
+                .map(|m| (0.0, rights[(m + shift) % rights.len()]))
+                .collect();
+            let top = top_right_edges(&edges);
+            for at in 0..=n {
+                for word in [0.0, 5.0, 20.0] {
+                    assert_eq!(
+                        filled(&edges, &top, at, 10.0, word),
+                        filled_by_walk(&edges, at, 10.0, word),
+                        "{edges:?} at {at}, word {word}"
+                    );
+                    seen += usize::from(filled_by_walk(&edges, at, 10.0, word));
+                }
+            }
+        }
+    }
+    assert!(seen > 0, "some line fills its measure");
+}

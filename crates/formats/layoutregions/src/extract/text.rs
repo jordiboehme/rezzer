@@ -608,6 +608,7 @@ fn line_breaks<R: LineRun>(
     }
     let column = &all[lo..hi];
     let column_edges = ink_edges(column);
+    let column_top = top_right_edges(&column_edges);
     let around = wraps(column, &column_edges, ends_in_amount);
     let edges = ink_edges(lines);
     // One edge of the block's lines, in the largest text size among them (see [`EDGE_SIZES`]).
@@ -663,7 +664,7 @@ fn line_breaks<R: LineRun>(
         let apart = !wraps[k] || !around[i - lo + k];
         let column = other_column(a, b, lines[k].y - next.y, lines[k].size.max(next.size));
         let own = own.get(i + k + 1).is_some_and(|&o| o);
-        let wrapped = filled(&column_edges, i - lo + k, next.size, word);
+        let wrapped = || filled(&column_edges, &column_top, i - lo + k, next.size, word);
         let label = label_line(&lines[k], next, wrapped);
         if own
             || fits
@@ -681,27 +682,43 @@ fn line_breaks<R: LineRun>(
     out
 }
 
-/// Whether the line `at` of a column (with the ink edges `edges`) fills its measure, as a line
-/// wrapped in prose does: the measure is the right edge of the column's lines but the next line
-/// (`at + 1`, of text `size`, its first word `word` wide); the line ends within the room
-/// [`wraps`] leaves for a space, [`SPARE`] and that word before it; and a line other than the
-/// two ends at the measure, within a space and [`SPARE`] (the error of a word's width), so the
-/// measure is shown by a line of its own. One line alone shows no measure: the widest line of a
-/// block (a long name over a label line) always reaches its own edge.
-fn filled(edges: &[(f32, f32)], at: usize, size: f32, word: f32) -> bool {
-    let others = || {
-        edges
-            .iter()
-            .enumerate()
-            .filter(move |&(m, _)| m != at && m != at + 1)
-            .map(|(_, e)| e.1)
-    };
+/// The three largest right edges of a column's lines (`edges`, see [`ink_edges`]), each with
+/// its line, the largest first: [`filled`] takes the largest one that is neither of the two
+/// lines it asks about. Found once per block, in work linear in its lines.
+fn top_right_edges(edges: &[(f32, f32)]) -> Vec<(f32, usize)> {
+    crate::work::add(edges.len() as u64);
+    let mut top: Vec<(f32, usize)> = Vec::with_capacity(4);
+    for (m, e) in edges.iter().enumerate() {
+        let at = top.partition_point(|t| t.0 >= e.1);
+        if at < 3 {
+            top.insert(at, (e.1, m));
+            top.truncate(3);
+        }
+    }
+    top
+}
+
+/// Whether the line `at` of a column (with the ink edges `edges` and their largest right edges
+/// `top`, see [`top_right_edges`]) fills its measure, as a line wrapped in prose does: the
+/// measure is the right edge of the column's lines but the next line (`at + 1`, of text
+/// `size`, its first word `word` wide); the line ends within the room [`wraps`] leaves for a
+/// space, [`SPARE`] and that word before it; and a line other than the two ends at the
+/// measure, within a space and [`SPARE`] (the error of a word's width), so the measure is
+/// shown by a line of its own. One line alone shows no measure: the widest line of a block (a
+/// long name over a label line) always reaches its own edge. The work is the same for every
+/// line, whatever the size of the column.
+fn filled(edges: &[(f32, f32)], top: &[(f32, usize)], at: usize, size: f32, word: f32) -> bool {
+    crate::work::add(1);
     let Some(&(_, end)) = edges.get(at) else {
         return false;
     };
-    let measure = others().fold(end, f32::max);
-    end + (0.25 + SPARE) * size + word > measure
-        && others().any(|e| e + (0.25 + SPARE) * size > measure)
+    // The largest edge of a line other than the two: the other lines of the column end at or
+    // before it, so a line ends at the measure exactly when this one does.
+    let Some(&(other, _)) = top.iter().find(|t| t.1 != at && t.1 != at + 1) else {
+        return false;
+    };
+    let measure = end.max(other);
+    end + (0.25 + SPARE) * size + word > measure && other + (0.25 + SPARE) * size > measure
 }
 
 /// Whether `next` is a line of a short label with a colon and its value (it parts so by the
@@ -717,14 +734,18 @@ fn filled(edges: &[(f32, f32)], at: usize, size: f32, word: f32) -> bool {
 ///
 /// A short line with no end mark (a name, a town, a short title), or the widest line of a
 /// block with no second line at its edge, keeps the break, whatever the colon line opens with.
-fn label_line<R: LineRun>(prev: &TextLine<'_, R>, next: &TextLine<'_, R>, wrapped: bool) -> bool {
+fn label_line<R: LineRun>(
+    prev: &TextLine<'_, R>,
+    next: &TextLine<'_, R>,
+    wrapped: impl FnOnce() -> bool,
+) -> bool {
     let code = next
         .runs
         .iter()
         .find(|r| !r.text().trim().is_empty())
         .is_some_and(LineRun::mono);
     let goes_on = !prev.text.ends_with(['.', '!', '?', ':', ';'])
-        && (wrapped && one_face(prev, next) || code && next.text.starts_with(char::is_lowercase));
+        && (one_face(prev, next) && wrapped() || code && next.text.starts_with(char::is_lowercase));
     !goes_on && crate::typers::pairs::line_pair_cut(next.runs, false).is_some()
 }
 
