@@ -4825,3 +4825,35 @@ fn a_date_far_right_of_the_name_is_a_block_of_its_own() {
     let over = read(400.0, 410.0);
     assert!(over.iter().any(|r| r.1.starts_with(&[0, 1])), "{over:?}");
 }
+
+/// A surname over its street and town with the given name far right on
+/// its line (a printed form with name fields): the given name is a part of the name, no
+/// block of its own. The piece of letters stays on the name's line, a date pair goes.
+#[test]
+fn a_given_name_far_right_of_the_surname_stays_with_it() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |far: &'static str, w: f32| {
+        let texts = vec![
+            wide(run("Quintberg", 40.0, 720.0, 9.0, 0), 45.0),
+            wide(run(far, 150.0, 720.0, 9.0, 0), w),
+            wide(run("Lane 1", 40.0, 708.3, 9.0, 1), 30.0),
+            wide(run("12345 Townly", 40.0, 696.6, 9.0, 2), 60.0),
+        ];
+        let body = (0..10u32)
+            .map(|k| {
+                let line = "the firm sends the goods on the terms agreed with the buyer and";
+                wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+            })
+            .collect();
+        decided_over(texts, Vec::new(), body)
+    };
+    let given = read("Alma", 20.0);
+    let name = given
+        .iter()
+        .find(|r| r.1.contains(&0))
+        .expect("the surname");
+    assert!(name.1.contains(&1), "{given:?}");
+    let date = read("Day 01.02.2026", 70.0);
+    let name = date.iter().find(|r| r.1.contains(&0)).expect("the surname");
+    assert!(!name.1.contains(&1), "{date:?}");
+}

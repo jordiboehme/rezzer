@@ -570,7 +570,7 @@ pub fn part_far_pieces(found: &mut Cut, pieces: &[Piece], text: &dyn Fn(usize) -
                     .iter()
                     .map(|r| crate::line::text_line(r.as_slice()))
                     .collect();
-                address_far_piece(&lines).map(|at| rows[0][at..].to_vec())
+                address_far_piece(&lines).map(|(row, at)| rows[row][at..].to_vec())
             })
             .flatten();
         let Some(far) = far else {

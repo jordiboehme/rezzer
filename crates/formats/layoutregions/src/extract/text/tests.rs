@@ -1022,19 +1022,16 @@ fn a_piece_far_right_of_the_name_is_no_part_of_the_address() {
     };
     let runs = at(400.0);
     let lines = text_lines(&runs);
-    assert_eq!(address_far_piece(&lines), Some(1));
-    // The address without the piece is the name, the street and the town.
-    let name = text_line(&lines[0].runs[..1]);
-    assert_eq!(name.text, "Alma Quint");
+    assert_eq!(address_far_piece(&lines), Some((0, 1)));
     // The right edge of the lines under the name is 94: a piece from 94.5 is right of it,
     // one from 93.5 stands over the town line.
-    assert_eq!(address_far_piece(&text_lines(&at(94.5))), Some(1));
+    assert_eq!(address_far_piece(&text_lines(&at(94.5))), Some((0, 1)));
     assert_eq!(address_far_piece(&text_lines(&at(93.5))), None);
 }
 
-/// A word of the name set a word gap after the first one, right of the lines under the name,
-/// stays on the name. The gap test moves both ways: the piece gap is 0.8 of the larger size
-/// (7.2 points at 9), a word just under it stays, just over it goes.
+/// A word set a word gap after the name, right of the lines under the name, stays on the
+/// name, even with a number in it. The gap test moves both ways: the piece gap is 0.8 of the
+/// larger size (7.2 points at 9), a piece just under it stays, just over it goes.
 #[test]
 fn a_second_word_of_the_name_at_a_word_gap_stays() {
     // `Almaberta` ends at 80.5, right of the street (67) and the town (`1234 Town`, 80.5).
@@ -1043,7 +1040,7 @@ fn a_second_word_of_the_name_at_a_word_gap_stays() {
         head(
             vec![
                 placed("Almaberta", 40.0, 40.5, 720.0, 9.0, 0),
-                placed("Quint", 80.5 + gap, 22.5, 720.0, 9.0, 0),
+                placed("No 47110815", 80.5 + gap, 45.0, 720.0, 9.0, 0),
             ],
             &under,
         )
@@ -1056,7 +1053,7 @@ fn a_second_word_of_the_name_at_a_word_gap_stays() {
     );
     assert_eq!(
         address_far_piece(&text_lines(&at(7.3))),
-        Some(1),
+        Some((0, 1)),
         "over the piece gap"
     );
 }
@@ -1082,7 +1079,7 @@ fn a_far_piece_with_no_address_under_it_stays_on_its_line() {
     let two = head(name(), &[("Lane 1", 27.0), ("12345 Townly", 54.0)]);
     assert_eq!(
         address_far_piece(&text_lines(&two)),
-        Some(1),
+        Some((0, 1)),
         "two lines under it"
     );
     let notes = head(name(), &[("Some notes", 45.0), ("More notes", 45.0)]);
@@ -1091,4 +1088,144 @@ fn a_far_piece_with_no_address_under_it_stays_on_its_line() {
     let mut indented = head(name(), &[("Lane 1", 27.0), ("12345 Townly", 54.0)]);
     indented[3].x = 60.0;
     assert_eq!(address_far_piece(&text_lines(&indented)), None, "indented");
+}
+
+/// The lines of a head at 9 points from the runs of its name line, over `Lane 1` (40..70)
+/// and `12345 Townly` (40..100).
+fn head_over_address(name: &[(&str, f32, f32)]) -> Vec<TextRun> {
+    let runs = name
+        .iter()
+        .map(|&(t, x, w)| placed(t, x, w, 720.0, 9.0, 0))
+        .collect();
+    head(runs, &[("Lane 1", 30.0), ("12345 Townly", 60.0)])
+}
+
+/// A piece of letters far right of the name is a part of the name or of the address (a
+/// given name in a name field, a legal form, a care-of line) or a box number: it stays on
+/// the name's line. The far piece needs a digit and no address shape of its own: a date
+/// pair and a phone number go. Both ways: a given name with a long customer number goes, a
+/// box number or a care-of line with a number stays.
+#[test]
+fn a_piece_of_letters_or_an_address_line_beside_the_name_stays() {
+    let far = |name: &[(&str, f32, f32)]| address_far_piece(&text_lines(&head_over_address(name)));
+    let surname = ("Quintberg", 40.0, 45.0);
+    assert!(
+        far(&[surname, ("Alma", 150.0, 20.0)]).is_none(),
+        "given name at 150"
+    );
+    assert!(
+        far(&[surname, ("Alma Maria", 300.0, 50.0)]).is_none(),
+        "given name at 300"
+    );
+    assert!(
+        far(&[("Muster", 40.0, 30.0), ("GmbH", 120.0, 20.0)]).is_none(),
+        "legal form"
+    );
+    assert!(
+        far(&[("Muster GmbH", 40.0, 55.0), ("c/o Bert Ruhm", 300.0, 65.0)]).is_none(),
+        "c/o"
+    );
+    assert!(
+        far(&[("Muster GmbH", 40.0, 55.0), ("Postfach 12 34", 300.0, 70.0)]).is_none(),
+        "box"
+    );
+    assert!(
+        far(&[
+            ("Muster GmbH", 40.0, 55.0),
+            ("c/o Bert Ruhm 4", 300.0, 75.0)
+        ])
+        .is_none(),
+        "c/o number"
+    );
+    assert!(
+        far(&[surname, ("Day 01.02.2026", 300.0, 70.0)]).is_some(),
+        "date pair"
+    );
+    assert!(
+        far(&[surname, ("Tel. 0123 456789", 300.0, 80.0)]).is_some(),
+        "phone"
+    );
+    assert!(
+        far(&[surname, ("Alma 47110815", 300.0, 65.0)]).is_some(),
+        "with a number"
+    );
+}
+
+/// The lines of a block at 9 points from the left edge 40, each `(text, width)`, with the
+/// date pair `Day 01.02.2026` from 300 on line `name`.
+fn block_with_date(lines: &[(&str, f32)], name: usize) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    for (k, (text, w)) in lines.iter().enumerate() {
+        let (k, y) = (k as u32, 720.0 - 11.7 * k as f32);
+        runs.push(placed(text, 40.0, *w, y, 9.0, k));
+        if k as usize == name {
+            runs.push(placed("Day 01.02.2026", 300.0, 70.0, y, 9.0, k));
+        }
+    }
+    runs
+}
+
+/// English and US letters: a street with its number first and a town with its postcode at
+/// the end (a UK postcode of two parts, a US state and ZIP code). The date pair beside the
+/// name leaves the address. Lines that look close but are no address keep it on the name's
+/// line: a street in small letters, a town without its postcode or with a short one, a
+/// sentence that ends in a number, rows of a table with numbers first.
+#[test]
+fn a_date_beside_an_english_or_us_name_leaves_the_address() {
+    let far = |lines: &[(&str, f32)]| address_far_piece(&text_lines(&block_with_date(lines, 0)));
+    let name = ("Alma Quint", 45.0);
+    let uk = [
+        name,
+        ("10 Lane Road", 55.0),
+        ("Townly", 30.0),
+        ("AB1 2CD", 35.0),
+    ];
+    assert_eq!(far(&uk), Some((0, 1)), "UK");
+    let uk_town = [name, ("10 Lane Road", 55.0), ("Townly AB1 2CD", 65.0)];
+    assert_eq!(far(&uk_town), Some((0, 1)), "UK on the town line");
+    let us = [
+        name,
+        ("123 Main St", 55.0),
+        ("Springfield, IL 62704", 100.0),
+    ];
+    assert_eq!(far(&us), Some((0, 1)), "US");
+    let zip4 = [
+        name,
+        ("123 Main St.", 55.0),
+        ("Springfield, IL 62704-1234", 120.0),
+    ];
+    assert_eq!(far(&zip4), Some((0, 1)), "US with nine digits");
+    let small = [name, ("10 lane road", 55.0), ("Townly AB1 2CD", 65.0)];
+    assert_eq!(far(&small), None, "a street in small letters");
+    let no_code = [name, ("10 Lane Road", 55.0), ("Townly", 30.0)];
+    assert_eq!(far(&no_code), None, "no postcode");
+    let short_zip = [name, ("123 Main St", 55.0), ("Springfield, IL 6270", 100.0)];
+    assert_eq!(far(&short_zip), None, "a ZIP code of four digits");
+    let sentence = [name, ("we paid it in 2026", 90.0), ("Townly AB1 2CD", 65.0)];
+    assert_eq!(far(&sentence), None, "a sentence that ends in a number");
+    let rows = [
+        ("Parts", 30.0),
+        ("12 Bolts", 40.0),
+        ("4 Nuts", 30.0),
+        ("Total 4500", 50.0),
+    ];
+    assert_eq!(far(&rows), None, "rows of a table");
+}
+
+/// A line over the name (a salutation of a letter) is a line of the block: the row that
+/// holds the piece is asked, not only the first row. Both ways: the piece beside the name or
+/// beside the line over it leaves the address; beside the street, with one line under it,
+/// it stays.
+#[test]
+fn the_row_of_the_name_is_asked_under_a_line_over_it() {
+    let lines = [
+        ("Herrn", 25.0),
+        ("Alma Quint", 45.0),
+        ("Lane 1", 30.0),
+        ("12345 Townly", 60.0),
+    ];
+    let far = |name: usize| address_far_piece(&text_lines(&block_with_date(&lines, name)));
+    assert_eq!(far(1), Some((1, 1)), "beside the name");
+    assert_eq!(far(0), Some((0, 1)), "beside the line over the name");
+    assert_eq!(far(2), None, "beside the street");
 }

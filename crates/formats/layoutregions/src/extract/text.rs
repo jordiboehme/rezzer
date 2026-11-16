@@ -17,7 +17,7 @@
 
 pub mod title;
 
-use crate::extract::pairs::blocks::{address_block, postal};
+use crate::extract::pairs::blocks::{address_block, address_line, postal, postal_any};
 use crate::file::{Levels, data_only, plain_size};
 use crate::line::{
     EDGE_SIZES, GAP_RATIO, LABEL_STEP, LineRun, PIECE_GAP, TextLine, ink, same_size, text_line,
@@ -560,44 +560,72 @@ pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<
 /// Where the piece far right on the name's line starts, when `lines` (from the top down, each
 /// with its runs from left to right) are a name over its address with a piece beside the name
 /// that is no part of the address (a date set on the name's baseline, at the right of a
-/// letter's head): the index of the piece's first run in the first line's runs (see
-/// [`far_piece`]). The address test works on the pieces of a line, not on whole lines:
+/// letter's head): the line of the name and the index of the piece's first run in its runs
+/// (see [`far_piece`]). The address test works on the pieces of a line, not on whole lines:
 ///
-/// - the name and the lines under it share one left edge (see [`EDGE_SIZES`]);
-/// - two lines or more stand under the name: their right edge, the largest right end of their
-///   ink, is the support of the test. A piece beside a name alone, or over one line, says
-///   nothing of a column of its own;
+/// - the lines share one left edge (see [`EDGE_SIZES`]), at most [`NAME_ADDRESS_LINES`] of
+///   them. The name's line is the first line with two lines or more under it that holds such
+///   a piece: a line over the name (a salutation, `Herrn`) is a line of the block too;
+/// - the right edge of the other lines, the largest right end of their ink, is the support of
+///   the test: two lines or more under the name. A piece beside a name alone, or over one
+///   line, says nothing of a column of its own;
 /// - a piece of the name's line stands apart from the name by more than the piece gap and
 ///   starts right of that right edge (see [`far_piece`]);
-/// - the name without the piece and the lines under it, at most [`NAME_ADDRESS_LINES`], are
-///   a block of an address (see [`address_block`]) that holds a postal address (see
-///   [`postal`]).
+/// - the piece says by its text that it is neither a part of the name nor of the address: it
+///   holds a digit (a date, a phone or a customer number), and it is no line of an address of
+///   its own (see `address_line`: a street or a PO box with its number, a town with its
+///   postcode, a care-of line). A piece of letters only (a given name in a name field, a
+///   legal form) stays on the name's line;
+/// - the lines with the name's line without the piece are a block of an address (see
+///   [`address_block`]) that holds a postal address as German, English or US letters set it
+///   (see `postal_any`).
 ///
 /// A word of the name at a word gap stays on the name, and so does a piece over the lines of
 /// the address (two names side by side, each over its own address lines).
-pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<usize> {
-    let [first, under @ ..] = lines else {
-        return None;
-    };
-    if under.len() < 2 || lines.len() > NAME_ADDRESS_LINES {
+pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize, usize)> {
+    let first = lines.first()?;
+    if lines.len() < 3 || lines.len() > NAME_ADDRESS_LINES {
         return None;
     }
     let at_edge =
         |l: &TextLine<'_, R>| (l.x - first.x).abs() <= EDGE_SIZES * first.size.max(l.size);
-    if !under.iter().all(at_edge) {
+    if !lines.iter().all(at_edge) {
         return None;
     }
-    let right_edge = under
-        .iter()
-        .flat_map(|l| l.runs.iter())
-        .filter(|r| !r.text().trim().is_empty())
-        .map(|r| r.x() + r.w().max(0.0))
-        .fold(f32::MIN, f32::max);
-    let k = far_piece(first, right_edge)?;
-    let name = text_line(&first.runs[..k]);
-    let mut texts: Vec<&str> = vec![name.text.as_str()];
-    texts.extend(under.iter().map(|l| l.text.as_str()));
-    (address_block(&texts) && postal(&texts)).then_some(k)
+    let end = |l: &TextLine<'_, R>| {
+        l.runs
+            .iter()
+            .filter(|r| !r.text().trim().is_empty())
+            .map(|r| r.x() + r.w().max(0.0))
+            .fold(f32::MIN, f32::max)
+    };
+    (0..lines.len() - 2).find_map(|i| {
+        let right_edge = lines
+            .iter()
+            .enumerate()
+            .filter(|&(n, _)| n != i)
+            .map(|(_, l)| end(l))
+            .fold(f32::MIN, f32::max);
+        let name_line = &lines[i];
+        let k = far_piece(name_line, right_edge)?;
+        let piece = text_line(&name_line.runs[k..]);
+        if !piece.text.chars().any(|c| c.is_ascii_digit()) || address_line(&piece.text) {
+            return None;
+        }
+        let name = text_line(&name_line.runs[..k]);
+        let texts: Vec<&str> = lines
+            .iter()
+            .enumerate()
+            .map(|(n, l)| {
+                if n == i {
+                    name.text.as_str()
+                } else {
+                    l.text.as_str()
+                }
+            })
+            .collect();
+        (address_block(&texts) && postal_any(&texts)).then_some((i, k))
+    })
 }
 
 /// Whether the line `k` of `block` (a paragraph or a heading) starts after a line break
