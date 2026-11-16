@@ -2692,3 +2692,54 @@ fn an_unsure_piece_beside_a_name_is_kept_as_laid_out() {
     let (address, _) = read("Alma", "Maria");
     assert!(address.1.iter().any(|t| t.contains("Maria")), "{address:?}");
 }
+
+/// The letter head of `an_unsure_piece_beside_a_name_is_kept_as_laid_out` repeated at the top
+/// of each of three pages, all in plain 9 points, with the piece as one run: the head is a
+/// running band of the file. No region of another kind than one kept as laid out holds the
+/// name and the piece on any page (the reader writes a header band as a paragraph, which
+/// would glue the piece into the address); the head is kept as laid out with its note.
+#[test]
+fn an_unsure_piece_beside_a_name_in_a_running_head_is_kept_as_laid_out() {
+    use rezzer_read_pdf::layoutregions::Kind;
+    let bodies = [
+        "the firm sends the goods on the terms agreed with the buyer and",
+        "the buyer pays the bill within ten days of the day it arrives and",
+        "a part that is missing is sent on as soon as it is in the store and",
+    ];
+    for piece in ["March 3, 2026", "Tel 0301"] {
+        let pages: Vec<Page> = bodies
+            .iter()
+            .map(|line| {
+                let mut c = show("F1", 9.0, 40.0, 800.0, "Alma Quintberg")
+                    + &show("F1", 9.0, 400.0, 800.0, piece)
+                    + &show("F1", 9.0, 40.0, 788.3, "Lane 1")
+                    + &show("F1", 9.0, 40.0, 776.6, "12345 Townly");
+                for k in 0..10 {
+                    c += &show("F1", 7.0, 40.0, 500.0 - 9.1 * k as f32, line);
+                }
+                Page::text(c)
+            })
+            .collect();
+        let bytes = pdf(&pages, "");
+        common::assert_every_run_in_one_region(&bytes);
+        let (out, engine) = common::read_engine_pages(&bytes);
+        for page in &engine {
+            for r in &page.regions.regions {
+                let texts = common::region_texts(page, r);
+                let both = texts.iter().any(|t| t.contains("Quintberg"))
+                    && texts
+                        .iter()
+                        .any(|t| t.contains(piece.split(' ').next().unwrap()));
+                assert!(
+                    !both || r.kind == Kind::Spatial,
+                    "{piece}, page {}: {:?} holds {texts:?}",
+                    page.input.page,
+                    r.kind
+                );
+            }
+        }
+        // Kept as laid out, the head is written line by line as it stands, with its note.
+        let md = common::markdown(&out);
+        assert!(md.contains("is kept as laid out"), "{piece}:\n{md}");
+    }
+}

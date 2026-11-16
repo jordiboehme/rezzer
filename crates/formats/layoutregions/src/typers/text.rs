@@ -913,6 +913,12 @@ pub fn type_list(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// Header band: every line with ink is a running header of the file on this page.
 pub fn type_header_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer, a band
+        // of running lines too: the reader writes a band as a paragraph (see
+        // `type_paragraph`). Kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         t.lines
             .iter()
             .all(|&l| view.band(l) == Some(Band::Top))
@@ -931,6 +937,12 @@ pub fn type_header_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// the two-page rule say so in a second signal.
 pub fn type_footer_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer, a band
+        // of running lines too: the reader writes a band as a paragraph (see
+        // `type_paragraph`). Kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         if !t.lines.iter().all(|&l| view.band(l) == Some(Band::Bottom)) {
             return None;
         }
