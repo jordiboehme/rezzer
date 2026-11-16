@@ -1,0 +1,76 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R 9 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /FontDescriptor 4 0 R /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<<  /Length 1215 >>
+stream
+BT /F1 10 Tf 72 400 Td (The pipeline below reads the new rows of the event table every five minutes and) Tj ET
+BT /F1 10 Tf 72 386 Td (writes them to the final table. Each part of the file has a short note that says) Tj ET
+BT /F1 10 Tf 72 372 Td (what it does, so a reader can change one part without reading the rest of it.) Tj ET
+BT /F3 9 Tf 72 348 Td (# Example spec for a pipeline) Tj ET
+BT /F3 9 Tf 72 336 Td (database: ALPHA_DB      # main database) Tj ET
+BT /F3 9 Tf 72 324 Td (schema: beta_schema   # where the tables live) Tj ET
+BT /F3 9 Tf 72 312 Td (stage:                  # where files land) Tj ET
+BT /F3 9 Tf 82.8 300 Td (name: gamma_stage) Tj ET
+BT /F3 9 Tf 82.8 288 Td (url: s3://bucket/path/) Tj ET
+BT /F3 9 Tf 72 276 Td (storage_integration: delta_int   # set up once) Tj ET
+BT /F3 9 Tf 72 264 Td (file_format: epsilon_format   # shared format) Tj ET
+BT /F3 9 Tf 72 252 Td (file_format_opts:   # Format for files \(could be) Tj ET
+BT /F3 9 Tf 72 240 Td (defined globally\)) Tj ET
+BT /F3 9 Tf 72 228 Td (pipe:) Tj ET
+BT /F3 9 Tf 82.8 216 Td (append_only: true # Since we only add new rows \(no) Tj ET
+BT /F3 9 Tf 72 204 Td (updates to raw\)) Tj ET
+BT /F3 9 Tf 82.8 192 Td (auto_ingest: true) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<<  /Length 377 >>
+stream
+BT /F3 9 Tf 72 780 Td (table: # Final table) Tj ET
+BT /F3 9 Tf 82.8 768 Td (name: final_events) Tj ET
+BT /F3 9 Tf 82.8 756 Td (columns:) Tj ET
+BT /F3 9 Tf 93.6 744 Td (- id) Tj ET
+BT /F3 9 Tf 93.6 732 Td (- created_at) Tj ET
+BT /F3 9 Tf 72 720 Td (# ... other fields ...) Tj ET
+BT /F1 10 Tf 72 696 Td (The table keeps every row it was given, in the order of their time.) Tj ET
+
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000197 00000 n 
+0000000370 00000 n 
+0000000913 00000 n 
+0000002181 00000 n 
+0000002317 00000 n 
+0000002746 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R  >>
+startxref
+2882
+%%EOF

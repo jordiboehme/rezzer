@@ -2485,3 +2485,73 @@ fn a_listing_goes_on_over_a_break_only_from_the_runs_the_read_keeps() {
         "a code span on a page whose use of the face is code:\n{md}"
     );
 }
+
+/// The pages of the measured set `code` (`tests/corpus/code`), each with its file name: a
+/// listing with indentation and a paragraph with code spans, the same page with each span
+/// drawn in two runs, a listing over a page break, a code page over a ruled table with names
+/// in the monospaced face, a page whose use of the face is unsure, and a page of data rows
+/// all in the face.
+fn measured_pages() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("code-block.pdf", page(Mono::Flag, 1.0, (0.0, 0.0))),
+        (
+            "code-split-spans.pdf",
+            page_with(
+                Mono::Flag,
+                Shape {
+                    split_spans: true,
+                    ..Shape::default()
+                },
+            ),
+        ),
+        ("code-listing-break.pdf", listing_pages()),
+        (
+            "code-ruled-table.pdf",
+            table_page(Head::Listing, Grid::RuledNames, 1.0, (0.0, 0.0)),
+        ),
+        ("code-unsure.pdf", unsure_page()),
+        (
+            "code-data-rows.pdf",
+            table_page(Head::Plain, Grid::AllMono, 1.0, (0.0, 0.0)),
+        ),
+        (
+            "code-data-form.pdf",
+            table_page(Head::Plain, Grid::Pairs, 1.0, (0.0, 0.0)),
+        ),
+    ]
+}
+
+/// The measured set `code` is the files [`measured_pages`] writes, kept in
+/// `tests/corpus/code` so that the reader of any commit reads the same files (see
+/// `scripts/measure/scorecard.sh`); their facts are written by hand in `tests/scorecard/code`.
+/// The files are CC0. With `REZZER_WRITE_CODE_PAGES` set, this test writes them instead.
+#[test]
+fn the_measured_code_pages_are_what_the_generators_write() {
+    let dir =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../tests/corpus/code");
+    let write = std::env::var_os("REZZER_WRITE_CODE_PAGES").is_some();
+    let mut names = Vec::new();
+    for (name, bytes) in measured_pages() {
+        let path = dir.join(name);
+        if write {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+        } else {
+            let kept = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                kept == bytes,
+                "{name} differs from what its generator writes: write the set again and \
+                 check its facts"
+            );
+        }
+        names.push(name.to_string());
+    }
+    // No other file is in the set.
+    let mut found: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    names.sort();
+    assert_eq!(found, names);
+}

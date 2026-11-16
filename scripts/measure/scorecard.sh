@@ -22,6 +22,9 @@
 #                     another folder of them
 #   generated         the generated variants, read at <commit>, against what the variants of
 #                     the repo as it is checked out must read as
+#   code              pages with code, generated once and kept in tests/corpus/code (CC0), against
+#                     the facts written by hand in tests/scorecard/code: listings, code spans,
+#                     a page whose use of the monospaced face is unsure and pages of data in it
 # Every set is split in a `dev` and a `held` half by a hash of the file name.
 #
 # The files of the corpus and the tools are taken from the repo as it is checked out, so two
@@ -112,6 +115,10 @@ REZZER_WANTS_DIR=$OUT/truth/generated repo_cargo nextest run -p rezzer-read-pdf 
   --test variants --run-ignored only dump_generated_wants > "$OUT/truth-generated.log" 2>&1 \
   || { echo "the truth of generated failed, see $OUT/truth-generated.log" >&2; exit 1; }
 SETS="$SETS generated"
+mkdir -p "$OUT/truth/code"
+cp -R "$REPO/tests/scorecard/code/." "$OUT/truth/code" || exit 1
+dump code "$REPO/tests/corpus/code"
+SETS="$SETS code"
 
 TSV=$OUT/scorecard-$C.tsv
 REGIONS=$OUT/regions-$C.tsv
