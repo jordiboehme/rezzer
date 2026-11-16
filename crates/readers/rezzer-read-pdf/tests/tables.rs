@@ -4328,6 +4328,11 @@ fn two_tables_with_the_same_icon_cells_each_have_their_loss() {
 /// points apart (an empty text leaves its line empty). Each row is as high as its most lines.
 /// The content `extra` is drawn too (runs set by hand).
 fn lined_page_with(titles: [&str; 3], bands: &[[&[&str]; 3]], extra: &str) -> Vec<u8> {
+    pdf(&[Page::text(lined_content(titles, bands, extra))], "")
+}
+
+/// The content of the page of [`lined_page_with`].
+fn lined_content(titles: [&str; 3], bands: &[[&[&str]; 3]], extra: &str) -> String {
     let (left, mut top) = (72.0f32, 700.0f32);
     let mut c = show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
     c += "0.5 w ";
@@ -4357,7 +4362,7 @@ fn lined_page_with(titles: [&str; 3], bands: &[[&[&str]; 3]], extra: &str) -> Ve
     }
     c += extra;
     c += &show("F1", 10.0, 72.0, top - 40.0, "A paragraph after the table.");
-    pdf(&[Page::text(c)], "")
+    c
 }
 
 /// The cells of the tables of page 1, each line break written `<br>`.
@@ -5223,8 +5228,13 @@ fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_moved() {
 
 /// The band of a ruled table whose lines cannot be set for sure (b2's J1 band) is kept as laid
 /// out between the parts of its table, aligned: one fenced block in which each value stands in
-/// its column of characters. Written as plain lines, the values of a line stood one after the
-/// other, apart from their columns.
+/// its column of characters, and each value on the line of its own line: the prices of the
+/// first line (7,00, 5,00) on the line of `Pin`, the price of the second line (8,00) on the
+/// line of `Nail`. Written as plain lines, the values of a line stood one after the other,
+/// apart from their columns. Read on two paths: the page alone, where the pre-pass reads the
+/// table and its unsure runs reach the layout as text it keeps (the left part of the table
+/// area's decision, aligned by the runs the pre-pass names as laid out), and the same page with
+/// a form field, where the table area's reader reads it (its own laid runs).
 #[test]
 fn a_band_kept_as_laid_out_prints_aligned() {
     let bands: [[&[&str]; 3]; 4] = [
@@ -5246,28 +5256,48 @@ fn a_band_kept_as_laid_out_prints_aligned() {
         ],
     ];
     let extra = show("F1", 10.0, 198.0, 587.5, "7,00") + &show("F1", 10.0, 318.0, 585.5, "5,00");
-    let out = read(&lined_page_with(
+    let content = lined_content(
         ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
         &bands,
         &extra,
-    ));
-    let md = markdown(&out);
-    let fences = fences(&md);
-    let [fence] = &fences[..] else {
-        panic!("one fence:\n{md}");
+    );
+    let field = Page {
+        content: content.clone(),
+        annots: vec![
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plorn) /Rect [400 720 560 735] >>"
+                .to_string(),
+        ],
+        ..Page::default()
     };
-    let col = |word: &str| {
-        fence
-            .iter()
-            .find_map(|l| l.find(word).map(|b| l[..b].chars().count()))
-    };
-    assert!(col("Pin").is_some() && col("Nail").is_some(), "{md}");
-    assert_eq!(col("Pin"), col("Nail"), "{md}");
-    // The price of the second line stands under the price of the first, the sum of the first
-    // in a column of its own.
-    assert!(col("8,00").is_some(), "{md}");
-    assert_eq!(col("8,00"), col("7,00"), "{md}");
-    assert!(col("5,00") > col("7,00"), "{md}");
+    for (path, page) in [("alone", Page::text(content)), ("with a field", field)] {
+        let out = read(&pdf(&[page], ""));
+        let md = markdown(&out);
+        let fences = fences(&md);
+        let [fence] = &fences[..] else {
+            panic!("{path}: one fence:\n{md}");
+        };
+        let at = |word: &str| {
+            fence
+                .iter()
+                .enumerate()
+                .find_map(|(k, l)| l.find(word).map(|b| (k, l[..b].chars().count())))
+        };
+        let (line, col) = (|w: &str| at(w).map(|a| a.0), |w: &str| at(w).map(|a| a.1));
+        assert!(
+            col("Pin").is_some() && col("Nail").is_some(),
+            "{path}:\n{md}"
+        );
+        assert_eq!(col("Pin"), col("Nail"), "{path}:\n{md}");
+        // The price of the second line stands under the price of the first, the sum of the
+        // first in a column of its own.
+        assert!(col("8,00").is_some(), "{path}:\n{md}");
+        assert_eq!(col("8,00"), col("7,00"), "{path}:\n{md}");
+        assert!(col("5,00") > col("7,00"), "{path}:\n{md}");
+        // Each value on the line of its own line.
+        assert_eq!(line("7,00"), line("Pin"), "{path}:\n{md}");
+        assert_eq!(line("5,00"), line("Pin"), "{path}:\n{md}");
+        assert_eq!(line("8,00"), line("Nail"), "{path}:\n{md}");
+    }
 }
 
 /// The header row of the dol-wh347 page 2 shape, the page shifted, and scaled a little about
