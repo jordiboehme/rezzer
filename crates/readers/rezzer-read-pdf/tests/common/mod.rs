@@ -2192,6 +2192,14 @@ pub struct Cpu(std::time::Duration, std::time::Instant);
 /// The wall time after which a read is taken to hang, whatever the machine's load.
 pub const HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// The time limit of a read whose result a test holds by counted work: an hour, as the dump of
+/// the generated reads takes (`dump_generated_reads`). The reader's own time stops (the read,
+/// and the barcode scans with a quarter of it) are then far past what such a read takes on a
+/// busy machine, so the load cannot change what the read gives; a read that hangs is ended by
+/// nextest (`.config/nextest.toml`) and by [`HANG`]. One wall-time stop is left: a picture's
+/// decode may take at most 10 seconds whatever the limit (`Scans::new`).
+pub const NO_TIME_STOP: std::time::Duration = std::time::Duration::from_secs(3600);
+
 impl Cpu {
     pub fn now() -> Cpu {
         Cpu(thread_cpu(), std::time::Instant::now())

@@ -76,6 +76,18 @@ fn read(bytes: &[u8]) -> ReadOutcome {
     read_with(bytes, &Budget::new(hostile()))
 }
 
+/// [`read`] with no time stop a busy machine could reach (see `common::NO_TIME_STOP`), for the
+/// tests that hold a read by its counted work: the load then cannot change what it gives.
+fn read_untimed(bytes: &[u8]) -> ReadOutcome {
+    read_with(
+        bytes,
+        &Budget::new(Limits {
+            max_time: common::NO_TIME_STOP,
+            ..hostile()
+        }),
+    )
+}
+
 fn read_with(bytes: &[u8], budget: &Budget) -> ReadOutcome {
     common::read_in(bytes, &ReadOptions::default(), budget)
 }
@@ -1750,12 +1762,23 @@ fn the_cells_of_36000_small_tables_are_charged() {
 fn one_huge_glyph_does_not_widen_the_caption_search() {
     // The caption band once came from the largest size on the page: one glyph as high as the
     // page made every region look at every line.
+    let (_, twin) = counted(|| read_untimed(&tiny_tables(36_000, false)));
     let start = Cpu::now();
-    let (out, steps) = counted(|| read(&tiny_tables(36_000, true)));
+    let (out, steps) = counted(|| read_untimed(&tiny_tables(36_000, true)));
     assert_runaway(start);
-    // The count measured when the bound was set (2026-11-11: 15,956,114), with half of it
-    // again as margin; a caption search over every line of the page would take far more.
-    assert_steps_under("36,000 tiny tables and one huge glyph", steps, 24_000_000);
+    // In steps, against the same tables with the glyph at the size of their text: the huge
+    // glyph adds no work (2026-11-16: 20,955,151 steps against a twin of 20,940,158). A
+    // search that a size of the page widens to every line, for each table, takes thousands of
+    // times the twin. (The tables of this page are no longer typed one by one through the
+    // caption search, so a caption band as wide as the page costs one look here; the twin
+    // holds any other look that the largest size on the page would widen.)
+    assert_steps_within(
+        "36,000 tiny tables and one huge glyph",
+        steps,
+        twin,
+        2,
+        STEP_SLACK,
+    );
     assert!(
         page(&out, 1)
             .iter()
@@ -4760,14 +4783,16 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // Whether a row of boxes heads lines below it is looked at with the page's lines built
     // once (they are counted where they are built), in steps of work: against the same boxes
     // apart, which make no rows, the ratio measured when the bound was set (2026-11-13:
-    // 33,274,696 against 45,221,722, 0.74 times: the boxes apart are each placed alone by
-    // the reading order, the rows as one region each; 4.2 times before the engine placed the regions) with half
+    // 33,274,696 against 45,221,722, 0.74 times; 2026-11-16: 33,410,010 against
+    // 100,353,669, 0.33 times: the boxes apart are each placed alone by the reading order,
+    // the rows as one region each; 4.2 times before the engine placed the regions) with half
     // of it again as margin and rounded up to a whole; against the page at half its size
-    // (750 rows over 85,000 runs), [`DOUBLE`].
-    let (_, twin) = counted(|| read(&rows_of_field_boxes(true)));
-    let (_, half) = counted(|| read(&rows_of_field_boxes_n(false, 750, 85_000)));
+    // (750 rows over 85,000 runs), [`DOUBLE`]. The reads have no time stop a busy machine
+    // could reach, so only the counts decide.
+    let (_, twin) = counted(|| read_untimed(&rows_of_field_boxes(true)));
+    let (_, half) = counted(|| read_untimed(&rows_of_field_boxes_n(false, 750, 85_000)));
     let start = Cpu::now();
-    let (out, steps) = counted(|| read(&rows_of_field_boxes(false)));
+    let (out, steps) = counted(|| read_untimed(&rows_of_field_boxes(false)));
     assert_runaway(start);
     assert_steps_within("1,500 rows of field boxes", steps, twin, 2, STEP_SLACK);
     assert_steps_within("1,500 against 750 rows", steps, half, DOUBLE, STEP_SLACK);
@@ -4776,10 +4801,10 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // of boxes against every line at their edge. That work was not counted:
     // 15,785,201,608 steps for 1,500 rows once it was, about 40 s of the 43 s this test
     // took. Now a box looks at the ends near its own and a pair at the lines that reach
-    // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; this test
-    // takes about 7 s). What is left for each region is one pass over the page's boxes and
-    // lines, at most 4,096 boxes a page.
-    let (_, twin_half) = counted(|| read(&rows_of_field_boxes_n(true, 750, 85_000)));
+    // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; 2026-11-16:
+    // 100,353,669 against 44,762,867, 2.24 times; this test takes about 8 s). What is left for
+    // each region is one pass over the page's boxes and lines, at most 4,096 boxes a page.
+    let (_, twin_half) = counted(|| read_untimed(&rows_of_field_boxes_n(true, 750, 85_000)));
     assert_steps_within(
         "1,500 against 750 rows of boxes apart",
         twin,
@@ -4863,25 +4888,38 @@ fn labels_over_dates(n: usize, label: &str) -> Vec<u8> {
     ignore = "work steps are counted in debug builds only"
 )]
 fn many_date_labels_on_page_1_cost_about_what_their_text_costs() {
-    // 50,000 date labels, each over a date alone on its line, read at the default limits
-    // (the hostile memory limit holds fewer glyphs on a page): the value of each label is
-    // found by the baselines near it, so the page costs about what the same lines cost with a
-    // word that is no date label. No date is taken: the dates are a list.
-    let at_default = |bytes: &[u8]| read_with(bytes, &Budget::new(Limits::default()));
-    // In steps, and in the thread's CPU time against the twin's for a look-around a label
-    // causes that no counter sees (see `a_line_of_stops_costs_about_as_much_as_its_text`).
-    let twin_start = Cpu::now();
-    let (_, twin) = counted(|| at_default(&labels_over_dates(50_000, "Daten")));
-    let twin_cpu = twin_start.elapsed();
+    // 5,000 date labels, each over a date alone on its line: the value of each label is found
+    // among the few pieces after it and by the baselines near it, so the page costs about what
+    // the same lines cost with a word that is no date label. No date is taken: the dates are
+    // a list. Each piece a label looks at is a step (the pieces after it, those near the
+    // baseline of its value, the dates of the page against its own), so a look that walks
+    // the page for each label shows in the count: 5,000 labels over 10,000 pieces are
+    // 50,000,000 steps, against a twin of about 4 million (2026-11-16: 4,087,612 against
+    // 3,987,643). The count needs no larger page: the page of 50,000 labels this test once
+    // read took 40 s for the same proof, and its CPU time against the twin's stood in for
+    // the pieces after a label, which were not counted then.
+    let ((_, twin_peak), twin) =
+        counted(|| common::peak_of(|| read_untimed(&labels_over_dates(5_000, "Daten"))));
+    let (_, half) = counted(|| read_untimed(&labels_over_dates(2_500, "Datum")));
     let start = Cpu::now();
-    let (out, steps) = counted(|| at_default(&labels_over_dates(50_000, "Datum")));
+    let ((out, peak), steps) =
+        counted(|| common::peak_of(|| read_untimed(&labels_over_dates(5_000, "Datum"))));
     assert_runaway(start);
-    assert_steps_within("50,000 date labels", steps, twin, 2, STEP_SLACK);
-    assert_cpu_within(start, twin_cpu);
-    // The page of 750,000 glyphs takes about 520 MiB at the default limits; the dates add
-    // no copy of the page.
-    let peak = heap_peak_bytes();
-    assert!(peak < 768 << 20, "heap peak {} MiB", peak >> 20);
+    assert_steps_within("5,000 date labels", steps, twin, 2, STEP_SLACK);
+    assert_steps_within(
+        "5,000 against 2,500 date labels",
+        steps,
+        half,
+        DOUBLE,
+        STEP_SLACK,
+    );
+    // The dates add no copy of the page: the heap peak stays within half again the twin's.
+    assert!(
+        peak <= twin_peak + twin_peak / 2,
+        "heap peak {} KiB against {} KiB of the twin",
+        peak >> 10,
+        twin_peak >> 10
+    );
     assert!(out.document.properties.document_date.is_none());
     assert!(text(page(&out, 1)).contains("Datum"));
 }
