@@ -636,6 +636,7 @@ pub fn ruled_cells<R: LineRun>(
     // A row whose runs cannot all be set on one slot for sure is no row of the table: its runs
     // keep their text where it stands, as laid out, and the reader says so.
     let (mut slotted, mut unsure_lines) = (Vec::new(), 0usize);
+    let mut parts: Vec<usize> = Vec::new();
     if !kept.is_empty() {
         let mut out_rows: Vec<usize> = Vec::new();
         for (k, row) in planned_rows.iter().enumerate() {
@@ -668,6 +669,15 @@ pub fn ruled_cells<R: LineRun>(
             }
         }
         why.sort_unstable_by_key(|w| w.0);
+        // The table goes on after each such row: its rows after it are a part of their own,
+        // so the row's text stands between the rows it stood between.
+        parts = out_rows
+            .iter()
+            .enumerate()
+            .map(|(j, k)| k - j)
+            .filter(|&k| k > 0 && k < planned_rows.len())
+            .collect();
+        parts.dedup();
     }
     Cells::Table(TableOut {
         rows: planned_rows,
@@ -678,6 +688,7 @@ pub fn ruled_cells<R: LineRun>(
         pictures: Vec::new(),
         unsure_lines,
         slotted,
+        parts,
     })
 }
 

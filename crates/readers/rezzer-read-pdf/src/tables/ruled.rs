@@ -218,6 +218,9 @@ struct Taking {
     icon_work: usize,
     /// The grids and bands refused with a note or a loss: the ids of their runs, and why.
     doubts: Doubts,
+    /// Tables that go on a table parted at a drawn row kept as laid out: each with the table
+    /// whose header rows it repeats.
+    repeats: Vec<(usize, usize)>,
 }
 
 impl Taking {
@@ -239,6 +242,7 @@ impl Taking {
             strokes: None,
             icon_work: 0,
             doubts: Vec::new(),
+            repeats: Vec::new(),
         }
     }
 }
@@ -776,7 +780,26 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         }
     };
     let t = take.tables.len();
-    claim_cells(&mut take.claimed, t, &table);
+    // A table parted at drawn rows kept as laid out (see `ruled_cells`): each part is a table
+    // of its own, so the text of such a row stands between the rows it stood between.
+    let mut cuts: Vec<usize> = table.parts.clone();
+    cuts.push(table.rows.len());
+    let mut from = 0usize;
+    let pieces: Vec<TableOut> = cuts
+        .iter()
+        .map(|&to| {
+            let piece = TableOut {
+                rows: table.rows[from..to].to_vec(),
+                header_rows: if from == 0 { table.header_rows } else { 0 },
+                ..TableOut::default()
+            };
+            from = to;
+            piece
+        })
+        .collect();
+    for (p, piece) in pieces.iter().enumerate() {
+        claim_cells(&mut take.claimed, t + p, piece);
+    }
     // Lines a drawn band keeps in its cells though the page does not prove that they belong
     // to its record (see `ruled_cells`).
     match table.unsure_lines {
@@ -847,27 +870,92 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         take.claimed[i] = Some((t, CAPTION_ROW as usize, 0));
     }
     let at = s.title.iter().map(|&i| flow.at[i]).fold(at, usize::min);
-    take.tables.push(Planned {
-        at,
-        top: b[3],
-        rows: planned_rows(&table),
-        header_rows: table.header_rows,
-        trs: Vec::new(),
-        additions: Vec::new(),
-        tagged: None,
-        continues: false,
-        caption: Vec::new(),
-        found_by: s.side.then_some(SIDE_FOUND_BY),
-        kind: if s.side {
-            layoutregions::Kind::LabelValue
-        } else {
-            layoutregions::Kind::Table
+    let mut whole = table.clone();
+    let mut drawn = b;
+    if !table.parts.is_empty() {
+        whole.rows = pieces[0].rows.clone();
+        drawn[1] = whole
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.runs)
+            .map(|&i| flow.runs[i].y - flow.runs[i].size)
+            .fold(b[3], f32::min);
+        whole.slotted.retain(|&r| r < whole.rows.len());
+        found.uncertain.push(format!(
+            "a table on page {} goes on after a row it keeps as laid out: the rows after that \
+             row are read as a table of their own under the same header",
+            sh.page
+        ));
+    }
+    for (p, piece) in pieces.iter().enumerate().skip(1) {
+        let start: usize = pieces[..p].iter().map(|q| q.rows.len()).sum();
+        let mut part = piece.clone();
+        part.slotted = table
+            .slotted
+            .iter()
+            .filter(|&&r| r >= start && r < start + piece.rows.len())
+            .map(|&r| r - start)
+            .collect();
+        let runs: Vec<usize> = part
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|c| c.runs.iter().copied())
+            .collect();
+        let part_at = runs.iter().map(|&i| flow.at[i]).min().unwrap_or(at);
+        let top = runs
+            .iter()
+            .map(|&i| flow.runs[i].y + flow.runs[i].size)
+            .fold(f32::MIN, f32::max);
+        let foot = runs
+            .iter()
+            .map(|&i| flow.runs[i].y - flow.runs[i].size)
+            .fold(f32::MAX, f32::min);
+        take.repeats.push((t + p, t));
+        take.tables.push(Planned {
+            at: part_at,
+            top,
+            rows: planned_rows(&part),
+            header_rows: 0,
+            trs: Vec::new(),
+            additions: Vec::new(),
+            tagged: None,
+            continues: false,
+            caption: Vec::new(),
+            found_by: None,
+            kind: layoutregions::Kind::Table,
+            ids: Vec::new(),
+            by: Detector::Ruled,
+            drawn: Some([b[0], foot, b[2], top]),
+            pictures: Vec::new(),
+        });
+    }
+    let first_part = take.tables.len() - (pieces.len() - 1);
+    take.tables.insert(
+        first_part,
+        Planned {
+            at,
+            top: b[3],
+            rows: planned_rows(&whole),
+            header_rows: table.header_rows,
+            trs: Vec::new(),
+            additions: Vec::new(),
+            tagged: None,
+            continues: false,
+            caption: Vec::new(),
+            found_by: s.side.then_some(SIDE_FOUND_BY),
+            kind: if s.side {
+                layoutregions::Kind::LabelValue
+            } else {
+                layoutregions::Kind::Table
+            },
+            ids: Vec::new(),
+            by: Detector::Ruled,
+            drawn: Some(drawn),
+            pictures: Vec::new(),
         },
-        ids: Vec::new(),
-        by: Detector::Ruled,
-        drawn: Some(b),
-        pictures: Vec::new(),
-    });
+    );
     Next::Section
 }
 
@@ -953,6 +1041,7 @@ fn leave_flow(
         quietly,
         icons,
         doubts,
+        repeats,
         ..
     } = take;
     found.quiet = quiet;
@@ -1024,9 +1113,30 @@ fn leave_flow(
         }
     }
     for (k, t) in tables.iter_mut().enumerate() {
-        if t.header_rows == 0 && k >= pairs && k < strips_from {
+        if t.header_rows == 0 && k >= pairs && k < strips_from && !repeats.iter().any(|r| r.0 == k)
+        {
             t.header_rows = header_of(&t.rows);
         }
+    }
+    // A table that goes on a table parted at a row kept as laid out repeats its header rows.
+    for &(t, from) in &repeats {
+        let n = tables[from].header_rows;
+        let head: Vec<Vec<PlannedCell>> = tables[from].rows[..n]
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| PlannedCell {
+                        runs: c.runs.clone(),
+                        row_span: c.row_span,
+                        col_span: c.col_span,
+                        status: c.status,
+                        slotted: false,
+                    })
+                    .collect()
+            })
+            .collect();
+        tables[t].rows.splice(0..0, head);
+        tables[t].header_rows = n;
     }
     if template.is_some() {
         for &(t, r, k, _) in &icons {

@@ -139,6 +139,10 @@ pub struct TableOut {
     /// Rows written by their line slots (see [`lines::slot_lines`]): drawn rows kept whole
     /// though nothing proves that their lines are one record.
     pub slotted: Vec<usize>,
+    /// Rows where the table goes on after a drawn row it left out as laid out (see
+    /// [`LINES_UNSURE`]), from the top: the rows from each are a part of their own, read after
+    /// the text of that row, under the table's header again.
+    pub parts: Vec<usize>,
 }
 
 /// What an extractor makes of the lines or the grid it is given.

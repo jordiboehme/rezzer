@@ -4486,3 +4486,74 @@ fn a_tall_value_does_not_move_a_price_off_its_line() {
     let tall = kept_band_with(odd, &(price + &show("F1", 14.0, 318.0, 591.0, "5,00")));
     assert!(tall.is_none() || tall == plain, "{tall:?}");
 }
+
+/// J1 in the middle of a table: a band whose lines cannot be set for sure (a price 2.5 points
+/// under its line beside a sum 4.5 points under it) between two item bands above and one below.
+/// The table parts at the band: the rows before it, then the band's text as laid out, then the
+/// rows after it as a table again under the same header, and the read says that the table goes
+/// on.
+#[test]
+fn a_table_parts_at_a_band_kept_as_laid_out() {
+    let bands: [[&[&str]; 3]; 4] = [
+        [
+            &["Bolt small", "Code 17"],
+            &["100,00", "119,00"],
+            &["200,00", "238,00"],
+        ],
+        [
+            &["Nut wide", "Code 18"],
+            &["50,00", "59,50"],
+            &["150,00", "178,50"],
+        ],
+        [&["Pin", "Nail"], &["", "8,00"], &[""]],
+        [
+            &["Peg tall", "Code 20"],
+            &["30,00", "35,70"],
+            &["90,00", "107,10"],
+        ],
+    ];
+    // The third band starts at 604: its lines at 590 and 578; price column 198, sum 318.
+    let extra = show("F1", 10.0, 198.0, 587.5, "7,00") + &show("F1", 10.0, 318.0, 585.5, "5,00");
+    let out = read(&lined_page_with(
+        ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
+        &bands,
+        &extra,
+    ));
+    let blocks = page(&out, 1);
+    let kinds: Vec<String> = blocks
+        .iter()
+        .map(|b| match b {
+            Block::Table { rows, .. } => {
+                format!("table {}", plain_text(&rows[rows.len() - 1][0].inlines))
+            }
+            other => format!("text {other:?}"),
+        })
+        .collect();
+    let first = kinds
+        .iter()
+        .position(|k| k.starts_with("table"))
+        .expect("a table");
+    let pin = kinds
+        .iter()
+        .position(|k| k.contains("Pin"))
+        .expect("the band's text");
+    let last = kinds
+        .iter()
+        .rposition(|k| k.starts_with("table"))
+        .expect("a table");
+    assert!(first < pin && pin < last, "{kinds:?}");
+    assert!(kinds[first].contains("Nut wide"), "{kinds:?}");
+    assert!(kinds[last].contains("Peg tall"), "{kinds:?}");
+    let all = lined_cells(&out);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(all[1][0], all[0][0], "the header again");
+    assert_eq!(all[1].len(), 2, "{all:?}");
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("goes on")),
+        "{:?}",
+        out.document.losses
+    );
+}
