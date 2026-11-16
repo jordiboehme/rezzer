@@ -441,6 +441,7 @@ pub(super) fn borderless(
                 }
                 kv.push(claim.len());
                 claim.push(Planned {
+                    released: Vec::new(),
                     at: flow.at[first],
                     top: top.y + top.size,
                     rows: rows
@@ -577,6 +578,7 @@ pub(super) fn borderless(
                 Ok(grid) => {
                     taken = true;
                     let planned = Planned {
+                        released: Vec::new(),
                         at: flow.at[first],
                         top: b[3],
                         // Filled in below, once the runs are taken out.

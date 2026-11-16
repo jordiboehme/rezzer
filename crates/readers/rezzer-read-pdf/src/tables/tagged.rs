@@ -747,6 +747,7 @@ pub(crate) fn tagged(
         }
         let (at, top) = first[&t];
         out.push(Planned {
+            released: Vec::new(),
             at,
             top,
             rows,

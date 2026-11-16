@@ -3186,6 +3186,7 @@ fn line_pairs(area: &mut Flow) -> Option<Planned> {
     let top = area.runs[first].y;
     area.take(|i, _| taken[i]);
     Some(Planned {
+        released: Vec::new(),
         at,
         top,
         rows,
@@ -3236,6 +3237,7 @@ fn label_over_value(area: &mut Flow) -> Option<Planned> {
     let ids = area.ids.clone();
     area.take(|_, _| true);
     Some(Planned {
+        released: Vec::new(),
         at,
         top,
         rows,
@@ -4477,6 +4479,7 @@ impl Built {
         if self.stop.is_some() {
             return;
         }
+        plan.leave_out_released();
         let earlier = plan.tagged.filter(|_| plan.continues);
         // Text for rows an earlier page began has no overhead (no new cells). It is built
         // first, so the overhead set aside below stays with the rows it is for.
@@ -6861,6 +6864,7 @@ mod tests {
             ..run("Muster Titel", 0, 700.0, 10.0)
         };
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: (0..rows)
@@ -6982,6 +6986,7 @@ mod tests {
         };
         let before = (links.left.get(), links.freed.get());
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: vec![vec![PlannedCell {
@@ -7040,6 +7045,7 @@ mod tests {
             geometry: false,
         };
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: vec![vec![PlannedCell {

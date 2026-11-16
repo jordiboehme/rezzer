@@ -1169,6 +1169,7 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
             .fold(f32::MAX, f32::min);
         take.repeats.push((t + p, t));
         take.tables.push(Planned {
+            released: Vec::new(),
             at: part_at,
             top,
             rows: planned_rows(&part),
@@ -1190,6 +1191,7 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     take.tables.insert(
         first_part,
         Planned {
+            released: Vec::new(),
             at,
             top: b[3],
             rows: planned_rows(&whole),

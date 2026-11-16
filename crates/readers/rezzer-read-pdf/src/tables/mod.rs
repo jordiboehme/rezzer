@@ -131,6 +131,10 @@ pub(crate) struct Planned {
     /// The pictures in its cells: row, cell and the picture, by its place among
     /// the page's pictures (`layoutregions::PrimId::Picture`).
     pub pictures: Vec<(usize, usize, u32)>,
+    /// Rows whose runs left the table before its cells were filled (see
+    /// `release_unsure_slots`): their text is kept as laid out where it stands, and the writer
+    /// leaves the empty row out.
+    pub released: Vec<usize>,
 }
 
 /// The detector, or the class of a detector, that found a table: its region's signal id and
@@ -249,6 +253,59 @@ impl Detector {
 }
 
 impl Planned {
+    /// Leaves out the rows whose runs were released before the cells were filled (see
+    /// [`Planned::released`]), as the table is written: each is empty, and its text stands where
+    /// it stood. A row stays (an empty row of the table) when a cell over several rows reaches
+    /// into it or starts in it (leaving it out would shift the cells of the rows such a cell
+    /// reaches over), or when it still holds a run or a picture. The rows of the header and the
+    /// pictures of the cells keep their rows.
+    pub(crate) fn leave_out_released(&mut self) {
+        if self.released.is_empty() {
+            return;
+        }
+        // The rows a cell over several rows of an earlier row reaches into.
+        let mut reached = vec![false; self.rows.len()];
+        for (r, row) in self.rows.iter().enumerate() {
+            for c in row {
+                for below in reached
+                    .iter_mut()
+                    .skip(r + 1)
+                    .take(c.row_span.max(1) as usize - 1)
+                {
+                    *below = true;
+                }
+            }
+        }
+        let mut out: Vec<usize> = self
+            .released
+            .iter()
+            .copied()
+            .filter(|&r| {
+                r < self.rows.len()
+                    && !reached[r]
+                    && self.pictures.iter().all(|p| p.0 != r)
+                    && self.rows[r]
+                        .iter()
+                        .all(|c| c.runs.is_empty() && c.row_span <= 1)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        for &r in out.iter().rev() {
+            self.rows.remove(r);
+            if r < self.trs.len() {
+                self.trs.remove(r);
+            }
+            if r < self.header_rows {
+                self.header_rows -= 1;
+            }
+        }
+        for p in &mut self.pictures {
+            p.0 -= out.partition_point(|&o| o < p.0);
+        }
+        self.released.clear();
+    }
+
     /// Whether the table is one of labels and values that the field reader made: from drawn
     /// boxes, rows of fields or the totals of a column beside a section. Its rows are label
     /// and value, also where column titles stand over one row of items.
@@ -639,13 +696,12 @@ type Target = Option<(u32, u32, u32)>;
 /// The row of a [`Target`] that sends a run to the table's caption.
 const CAPTION_ROW: u32 = u32::MAX;
 
-/// Moves the runs `target` names out of `flow` into the cells of `planned`. Each cell is sized
-/// for its runs first: a list grown one run at a time keeps room for four.
 /// Releases from their tables the runs of each row of `planned` written by its line slots whose
 /// runs, in the order of the flow (the order `fill` puts them in), cannot all be set on one slot
 /// for sure (see `layoutregions::extract::table::lines::slot_lines`): written line by line
 /// instead, a value could stand beside another record's line. Their text stays where it stands,
-/// kept as laid out with the reason (see [`Found::laid`]), and the row is left without runs.
+/// kept as laid out with the reason (see [`Found::laid`]), and the row is left without runs and
+/// named in [`Planned::released`], so the writer leaves it out.
 /// The engine slots such a row only when it is sure, on the same runs, so no shape is known
 /// that reaches this; it is the release build's guard for the writer's assertion.
 fn release_unsure_slots(
@@ -695,11 +751,14 @@ fn release_unsure_slots(
         for c in &mut planned[t as usize].rows[r as usize] {
             c.slotted = false;
         }
+        planned[t as usize].released.push(r as usize);
         found.laid.extend(&ids);
         found.doubts.push((ids, table::LINES_UNSURE));
     }
 }
 
+/// Moves the runs `target` names out of `flow` into the cells of `planned`. Each cell is sized
+/// for its runs first: a list grown one run at a time keeps room for four.
 fn fill(planned: &mut [Planned], flow: &mut Flow, target: &[Target]) {
     let mut counts: HashMap<(u32, u32, u32), usize> = HashMap::new();
     for t in target.iter().flatten() {
@@ -796,6 +855,7 @@ mod tests {
 
     fn planned(kind: layoutregions::Kind, found_by: Option<&'static str>) -> Planned {
         Planned {
+            released: Vec::new(),
             at: 0,
             top: 0.0,
             rows: Vec::new(),
@@ -812,6 +872,82 @@ mod tests {
             drawn: None,
             pictures: Vec::new(),
         }
+    }
+
+    /// The rows released before the cells were filled are left out as the table is written:
+    /// an empty released row goes, and the rows under it, the header and the pictures move up
+    /// with it. A released row stays when a cell over two rows reaches into it, when it holds a
+    /// picture, or when it holds a run.
+    #[test]
+    fn released_rows_are_left_out_where_no_cell_reaches_into_them() {
+        let cell = |row_span: u32, text: &str| PlannedCell {
+            runs: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![Run {
+                    page: 1,
+                    text: text.into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 6.0,
+                    h: 10.0,
+                    size: 10.0,
+                    bold: false,
+                    italic: false,
+                    family: 0,
+                    mcid: None,
+                    uri: None,
+                    line: 0,
+                    off_axis: false,
+                    note: false,
+                    gaps: crate::layout::Gaps::new(Vec::new()),
+                }]
+            },
+            row_span,
+            col_span: 1,
+            status: None,
+            slotted: false,
+        };
+        let texts = |p: &Planned| -> Vec<String> {
+            p.rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|c| c.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect()
+        };
+        let mut p = planned(layoutregions::Kind::Table, None);
+        p.rows = vec![
+            vec![cell(1, ""), cell(1, "")],
+            vec![cell(1, "Plim"), cell(1, "Wex")],
+            vec![cell(2, "Gorm"), cell(1, "Zarn")],
+            vec![cell(1, "")],
+            vec![cell(1, ""), cell(1, "")],
+            vec![cell(1, "Tolt"), cell(1, "")],
+        ];
+        p.header_rows = 2;
+        p.pictures = vec![(2, 1, 7), (4, 0, 8)];
+        p.released = vec![0, 3, 4, 5];
+        p.leave_out_released();
+        // Row 0 goes; row 3 stays (the cell over two rows above reaches into it), row 4 stays
+        // (a picture), row 5 stays (a run).
+        assert_eq!(texts(&p), ["Plim|Wex", "Gorm|Zarn", "", "|", "Tolt|"]);
+        assert_eq!(p.header_rows, 1);
+        assert_eq!(p.pictures, [(1, 1, 7), (3, 0, 8)]);
+        assert!(p.released.is_empty());
+        // Without the picture the empty row 4 goes too.
+        let mut q = planned(layoutregions::Kind::Table, None);
+        q.rows = vec![
+            vec![cell(1, "Plim")],
+            vec![cell(1, "")],
+            vec![cell(1, "Gorm")],
+        ];
+        q.released = vec![1];
+        q.leave_out_released();
+        assert_eq!(texts(&q), ["Plim", "Gorm"]);
     }
 
     /// A detector of one kind of table gives its regions that kind; the others keep the

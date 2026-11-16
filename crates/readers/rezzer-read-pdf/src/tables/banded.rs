@@ -211,6 +211,7 @@ fn one_band(sh: &Shared<'_>, band: &Band, floor: f32, take: &mut Taken<'_>, work
     let t = take.tables.len();
     claim_cells(take.claimed, t, &table);
     take.tables.push(Planned {
+        released: Vec::new(),
         at,
         top: b[3],
         rows: planned_rows(&table),

@@ -73,6 +73,7 @@ pub(super) fn pairs_table(
         slotted: false,
     };
     Some(Planned {
+        released: Vec::new(),
         at: flow.at[*first],
         top,
         rows: fields
