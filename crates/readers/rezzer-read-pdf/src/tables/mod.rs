@@ -55,6 +55,29 @@ pub(crate) struct Rule {
 pub(crate) enum RuleKind {
     Line,
     Rect,
+    /// A line that is a side of a box for one mark, as a check box (see
+    /// `layoutregions::segment::drawn::GLYPH_BOX`): a line everywhere, but it parts no cell of
+    /// a ruled table (see `ruled::without_mark_edges`).
+    MarkSide,
+    /// A rectangle that is a box for one mark: a rectangle everywhere, but it parts no cell.
+    MarkBox,
+}
+
+impl RuleKind {
+    /// Whether the rule is a line (a side of a box for one mark too).
+    pub(crate) fn line(self) -> bool {
+        matches!(self, RuleKind::Line | RuleKind::MarkSide)
+    }
+
+    /// Whether the rule is a rectangle (a box for one mark too).
+    pub(crate) fn rect(self) -> bool {
+        matches!(self, RuleKind::Rect | RuleKind::MarkBox)
+    }
+
+    /// Whether the rule draws a box for one mark: a shape beside the text of a cell.
+    pub(crate) fn mark(self) -> bool {
+        matches!(self, RuleKind::MarkSide | RuleKind::MarkBox)
+    }
 }
 
 /// A horizontal rule of the page, its pieces joined: its height `y`, its ends and its
@@ -561,12 +584,14 @@ fn end_rules(rules: &[Rule]) -> Vec<HRule> {
             continue;
         }
         match r.kind {
-            RuleKind::Line => lines.push(layoutregions::segment::drawn::Line {
-                at: (y0 + y1) / 2.0,
-                from: x0,
-                to: x1,
-            }),
-            RuleKind::Rect => out.push(HRule {
+            RuleKind::Line | RuleKind::MarkSide => {
+                lines.push(layoutregions::segment::drawn::Line {
+                    at: (y0 + y1) / 2.0,
+                    from: x0,
+                    to: x1,
+                })
+            }
+            RuleKind::Rect | RuleKind::MarkBox => out.push(HRule {
                 y: (y0 + y1) / 2.0,
                 x0,
                 x1,

@@ -14,7 +14,7 @@ use layoutregions::{GivenRegion, Kind};
 
 use crate::layout::{Drawn, Run};
 use crate::order::Turn;
-use crate::tables::{Rule, RuleKind};
+use crate::tables::Rule;
 use crate::text::PageItems;
 
 /// The primitives of one page. `runs` are the runs of the page's flow in order (after the
@@ -134,7 +134,7 @@ pub(crate) fn rule_in(r: &Rule) -> RuleIn {
         y1: r.y1,
         thick: 0.0,
         dashed: false,
-        rect: r.kind == RuleKind::Rect,
+        rect: r.kind.rect(),
     }
 }
 
@@ -218,6 +218,7 @@ mod tests {
 
     #[test]
     fn rules_and_rects_map_with_their_kind() {
+        use crate::tables::RuleKind;
         let rules = [
             Rule {
                 x0: 10.0,

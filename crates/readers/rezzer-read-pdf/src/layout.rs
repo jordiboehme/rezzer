@@ -3657,7 +3657,7 @@ fn join_pair_rows(placed: Vec<Placed>, text: &Flow, drawn: &Drawn<'_>) -> Vec<Pl
     for r in drawn.rules {
         let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
         let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
-        if x1 - x0 > y1 - y0 || r.kind == tables::RuleKind::Rect {
+        if x1 - x0 > y1 - y0 || r.kind.rect() {
             sides(y0, y1, x0, x1);
         }
     }

@@ -4884,8 +4884,8 @@ fn a_wide_grid_of_many_real_columns_is_not_rebuilt_by_its_drawn_rows() {
 }
 
 /// Two grids of tall cells in drawn rows on a page with a form field, inside the frame of the
-/// form: each grid is read on its own area, and each reading refuses the frame again for its
-/// many columns. Both grids are rebuilt, and the page says once that the frame is not read as
+/// form: each grid is read on its own area, and each reading refuses the frame again (it
+/// covers most of the page). Both grids are rebuilt, and the page says once that the frame is not read as
 /// a table.
 #[test]
 fn a_frame_refused_for_each_table_area_is_said_once() {
@@ -4907,7 +4907,7 @@ fn a_frame_refused_for_each_table_area_is_said_once() {
         .losses
         .iter()
         .map(|l| l.what.as_str())
-        .filter(|w| w.contains("more than 15 columns"))
+        .filter(|w| w.contains("a grid of drawn rules on page 1"))
         .collect();
     assert_eq!(frame.len(), 1, "{frame:#?}");
 }
@@ -5206,10 +5206,8 @@ fn records_between_drawn_rules_are_not_joined_into_one_row() {
 }
 
 /// The grid of tall cells in drawn rows read through the reader's own path (the reader without
-/// rules, the drawn rules across in points), the whole page shifted, and scaled a little about
-/// its middle: the same table. (A larger change of scale changes the path, not the rule: the
-/// frame of the form no longer covers most of the page at half size, and a grid scaled inside
-/// the frame no longer meets it and is a grid of its own; see the report of Task b3.)
+/// rules, the drawn rules across in points), the whole page shifted, and scaled about its
+/// middle, a little and to half its size: the same table. (Double size does not fit the page.)
 #[test]
 fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_moved() {
     let plain = table_cells(&drawn_rows_page(DrawnRows::Rules));
@@ -5218,11 +5216,38 @@ fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_moved() {
         (1.0f32, 7.0f32, -11.0f32),
         (0.9, 30.6, 39.6),
         (1.05, -15.3, -19.8),
+        (0.5, 153.0, 198.0),
     ] {
         let grid = drawn_rows_grid(DrawnRows::Rules);
         let c = format!("q {k} 0 0 {k} {dx} {dy} cm\n0.5 w 28 30 560 740 re S\n{grid}Q\n");
         let moved = table_cells(&pdf(&[Page::text(c)], ""));
         assert_eq!(moved, plain, "scale {k}, shift {dx} {dy}");
+    }
+    // At half size the frame is no page frame: the ruled reader reads the grid. Its many
+    // columns are the sides of check boxes and its rows would part a drawn cell, so it is
+    // refused quietly and kept as laid out, and the lines are rebuilt by the drawn rows: every
+    // cell's pieces in one row, no text lost.
+    let grid = drawn_rows_grid(DrawnRows::Rules);
+    let c = format!("q 0.5 0 0 0.5 153 198 cm\n0.5 w 28 30 560 740 re S\n{grid}Q\n");
+    let out = read(&pdf(&[Page::text(c)], ""));
+    let md = markdown(&out);
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("so its text is kept as laid out")),
+        "{:?}",
+        out.document.losses
+    );
+    for word in [
+        "plorn",
+        "Aye",
+        "Also in the town",
+        "unfitted",
+        "relatives",
+        "Grants",
+    ] {
+        assert!(md.contains(word), "{word}:\n{md}");
     }
 }
 
@@ -5323,4 +5348,68 @@ fn a_refused_header_row_prints_the_same_moved() {
         let (moved, md) = fence(cm);
         assert_eq!(moved, plain, "{cm}:\n{md}");
     }
+}
+
+/// A ruled grid of three drawn rows, each a label of three lines beside two cells of two
+/// lines, on the first and the third line of the label; the third line of the label opens
+/// with `third` (a small letter: it goes on from the second). Its Markdown and the cells of
+/// its tables.
+fn parted_label_page(third: &str) -> (String, Vec<Vec<Vec<String>>>) {
+    let mut c = String::from("0.5 w ");
+    for y in [700.0f32, 660.0, 620.0, 580.0] {
+        c += &format!("72 {y} m 432 {y} l S ");
+    }
+    for x in [72.0f32, 192.0, 312.0, 432.0] {
+        c += &format!("{x} 700 m {x} 580 l S ");
+    }
+    c += "\n";
+    for (k, word) in ["Plim", "Gorm", "Zarn"].iter().enumerate() {
+        let top = 688.0 - 40.0 * k as f32;
+        c += &show("F1", 9.0, 78.0, top, &format!("{word} the wex"));
+        c += &show("F1", 9.0, 78.0, top - 10.0, "for the gorm and");
+        c += &show("F1", 9.0, 78.0, top - 20.0, &format!("{third} the plim"));
+        c += &show("F1", 9.0, 198.0, top, "Aye");
+        c += &show("F1", 9.0, 198.0, top - 20.0, "Nay");
+        c += &show("F1", 9.0, 318.0, top, "Tolt");
+        c += &show("F1", 9.0, 318.0, top - 20.0, "Dorn");
+    }
+    let bytes = pdf(&[Page::text(c)], "");
+    (markdown(&read(&bytes)), table_cells(&bytes))
+}
+
+/// A ruled grid whose rows the reader would cut at the lines that fill the drawn row (two
+/// records to a drawn row), where the label of each drawn row runs on from its second line into
+/// its third in a small letter: the cut would put the end of the label in another row, so the
+/// grid is refused quietly and its text kept as laid out, aligned, with a note. With the third
+/// line opening anew (a capital), each drawn row holds two records and is cut into its rows.
+#[test]
+fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
+    let (md, cells) = parted_label_page("with");
+    assert!(cells.is_empty(), "{cells:?}\n{md}");
+    assert!(
+        md.contains(
+            "its rows would part the lines of one drawn cell, so its text is kept as laid out"
+        ),
+        "{md}"
+    );
+    let fences = fences(&md);
+    let [fence] = &fences[..] else {
+        panic!("one fence:\n{md}");
+    };
+    let col = |w: &str| {
+        fence
+            .iter()
+            .find_map(|l| l.find(w).map(|b| l[..b].chars().count()))
+    };
+    assert_eq!(col("for the gorm"), col("with the plim"), "{md}");
+    let (md, cells) = parted_label_page("With");
+    let [table] = &cells[..] else {
+        panic!("one table:\n{md}");
+    };
+    assert!(
+        table
+            .iter()
+            .any(|r| r[0] == "With the plim" && r[1] == "Nay"),
+        "{cells:?}"
+    );
 }

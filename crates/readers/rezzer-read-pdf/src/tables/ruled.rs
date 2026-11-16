@@ -375,6 +375,16 @@ fn section(
 /// times the word spacing of its row's text.
 const WIDE_GAP: f32 = 1.5;
 
+/// Why a ruled grid is no table: it has more than [`MAX_COLUMNS`] columns only by the sides of
+/// boxes for marks (check boxes beside the words of its cells), so its text is kept as laid out.
+pub(crate) const MARK_COLUMNS: &str =
+    "its many columns are the sides of check boxes, so its text is kept as laid out";
+
+/// Why a ruled grid is no table: the rows its cells were read in would part the lines of one
+/// drawn cell, so its text is kept as laid out (see [`parts_a_cell`]).
+pub(crate) const PARTS_A_CELL: &str =
+    "its rows would part the lines of one drawn cell, so its text is kept as laid out";
+
 /// The usual white space between two words from ink to ink, as a share of the text's size, for
 /// a row with no word gap to measure: the space's advance and the side bearings of the letters
 /// next to it (as the gaps of a run are measured).
@@ -643,6 +653,126 @@ impl Refusal<'_> {
     }
 }
 
+/// The lines and edges of the grid section `s` without those that only the sides of boxes for
+/// one mark draw (see `RuleKind::MarkSide`): an inner edge goes when no other of the page's
+/// `rules` lies within [`SNAP`] of it along the section (a flat rule or a rectangle's top or
+/// bottom across its width for a row edge, an upright one or a side across its height for a
+/// column edge, or the end of one), and with it the section's lines there. The outer edges
+/// stay, and so does every edge of a section that would keep fewer than two rows or two
+/// columns. A box for one mark that touches a rule of the grid leaves that rule's edge as it is.
+fn without_mark_edges(
+    rules: &[Rule],
+    s: &GridSection,
+) -> (Vec<Line>, Vec<Line>, Vec<f32>, Vec<f32>) {
+    if !rules.iter().any(|r| r.kind.mark()) {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    }
+    let (Some(&left), Some(&right), Some(&top), Some(&bottom)) =
+        (s.xs.first(), s.xs.last(), s.ys.first(), s.ys.last())
+    else {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    };
+    // The other rules as flat and upright lines: (at, from, to).
+    let (mut flat, mut upright): (Vec<[f32; 3]>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
+    for r in rules.iter().filter(|r| !r.kind.mark()) {
+        let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
+        let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
+        if r.kind.rect() {
+            flat.extend([[y0, x0, x1], [y1, x0, x1]]);
+            upright.extend([[x0, y0, y1], [x1, y0, y1]]);
+        } else if x1 - x0 >= y1 - y0 {
+            flat.push([(y0 + y1) / 2.0, x0, x1]);
+        } else {
+            upright.push([(x0 + x1) / 2.0, y0, y1]);
+        }
+    }
+    let drawn = |at: f32, (lo, hi): (f32, f32), along: &[[f32; 3]], across: &[[f32; 3]]| {
+        along
+            .iter()
+            .any(|l| (l[0] - at).abs() <= SNAP && l[1] < hi && l[2] > lo)
+            || across.iter().any(|l| {
+                l[0] > lo - SNAP
+                    && l[0] < hi + SNAP
+                    && ((l[1] - at).abs() <= SNAP || (l[2] - at).abs() <= SNAP)
+            })
+    };
+    let keep = |edges: &[f32], span: (f32, f32), along: &[[f32; 3]], across: &[[f32; 3]]| {
+        let last = edges.len().saturating_sub(1);
+        edges
+            .iter()
+            .enumerate()
+            .filter(|&(k, &e)| k == 0 || k == last || drawn(e, span, along, across))
+            .map(|(_, &e)| e)
+            .collect::<Vec<f32>>()
+    };
+    let ys = keep(&s.ys, (left, right), &flat, &upright);
+    let xs = keep(&s.xs, (bottom, top), &upright, &flat);
+    // A section that the box sides alone made a grid of two rows and two columns stays as it
+    // is: without them it is a box, which the readers of boxes read.
+    if xs.len() < 3 || ys.len() < 3 {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    }
+    let gone = |edges: &[f32], kept: &[f32], at: f32| {
+        edges
+            .iter()
+            .any(|e| (e - at).abs() <= SNAP && !kept.contains(e))
+            && !kept.iter().any(|e| (e - at).abs() <= SNAP)
+    };
+    let h =
+        s.h.iter()
+            .copied()
+            .filter(|l| !gone(&s.ys, &ys, l.at))
+            .collect();
+    let v =
+        s.v.iter()
+            .copied()
+            .filter(|l| !gone(&s.xs, &xs, l.at))
+            .collect();
+    (h, v, xs, ys)
+}
+
+/// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
+/// table, between the same two drawn row edges `ys` (top to bottom), stand in two rows, and
+/// the text goes on from the first into the second (the first ends without a stop, the next
+/// opens with a small letter). The drawn rows say the lines are one cell's; a cut there would
+/// put a piece of the cell in another row. Records the drawing holds two to a drawn row are
+/// still parted: each record opens anew.
+fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
+    // Each run of a cell: its drawn row, the cell's column, its row.
+    let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for (r, row) in table.rows.iter().enumerate() {
+        for (k, cell) in row.iter().enumerate() {
+            for &i in &cell.runs {
+                let Some(run) = runs.get(i) else { continue };
+                if run.text.trim().is_empty() {
+                    continue;
+                }
+                let (_, cy) = middle(run);
+                let band = ys.partition_point(|e| *e > cy).saturating_sub(1);
+                at.push((band, k, r, i));
+            }
+        }
+    }
+    // By drawn row and column, then top to bottom and left to right.
+    at.sort_by(|a, b| {
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then(runs[b.3].y.total_cmp(&runs[a.3].y))
+            .then(runs[a.3].x.total_cmp(&runs[b.3].x))
+    });
+    at.windows(2).any(|w| {
+        let (a, b) = (&runs[w[0].3], &runs[w[1].3]);
+        (w[0].0, w[0].1) == (w[1].0, w[1].1)
+            && w[0].2 != w[1].2
+            && !a.text.trim_end().ends_with(['.', ':', ';', '!', '?'])
+            && b.text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(char::is_lowercase)
+    })
+}
+
 /// Reads a section of two rows and two columns or more as a table, or refuses it (see
 /// [`Refusal`]): what the page says against a table (boxed fields, a figure caption, too many
 /// columns, the area) is looked at here, the cells, the header and the tests of the cells in
@@ -728,6 +858,22 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         refusal.refuse(take, FIGURE_NEAR);
         return Next::Section;
     }
+    // The sides of a box for one mark (a check box beside the words of a cell) part no row and
+    // no column: the box is a shape in its cell, so its sides count no column either.
+    let (h, v, xs, ys) = without_mark_edges(sh.rules, &s);
+    let (xs, ys) = (&xs, &ys);
+    if cols > MAX_COLUMNS && refusal.noted && xs.len() - 1 <= MAX_COLUMNS {
+        // Its many columns are the sides of boxes for marks: read as text with a note, the
+        // lines of its cells would be interleaved, and its rows are no record of the cells.
+        // Its text is kept as laid out, aligned.
+        found.laid.extend(mine.iter().map(|&i| flow.ids[i]));
+        Refusal {
+            noted: false,
+            ..refusal
+        }
+        .refuse(take, MARK_COLUMNS);
+        return Next::Section;
+    }
     if cols > MAX_COLUMNS {
         // The bands of the grid between rules across its text that hold a row of column titles
         // of several lines beside titles of one, over values that start under them: read as
@@ -752,8 +898,8 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let cells = ruled_cells(
         &flow.runs,
         &RuledIn {
-            h: &s.h,
-            v: &s.v,
+            h: &h,
+            v: &v,
             xs,
             ys,
             open,
@@ -798,6 +944,18 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
             return Next::Section;
         }
     };
+    // Rows that part the lines of one drawn cell are no rows of the drawing: the grid is
+    // refused quietly and its text kept as laid out, aligned, so no line of a cell stands in
+    // another row.
+    if parts_a_cell(&flow.runs, &table, ys) {
+        found.laid.extend(mine.iter().map(|&i| flow.ids[i]));
+        Refusal {
+            noted: false,
+            ..refusal
+        }
+        .refuse(take, PARTS_A_CELL);
+        return Next::Section;
+    }
     let t = take.tables.len();
     // A table parted at drawn rows kept as laid out (see `ruled_cells`): each part is a table
     // of its own, so the text of such a row stands between the rows it stood between.

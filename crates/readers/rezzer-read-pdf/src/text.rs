@@ -1064,6 +1064,35 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 !backgrounds[k - 1]
             });
         }
+        // A box for one mark (a check box) is a shape beside the text: it parts no cell of a
+        // ruled table (see `RuleKind::MarkSide`).
+        let (ink, sizes): (Vec<(f32, f32)>, Vec<f32>) = dev
+            .glyphs
+            .iter()
+            .filter(|g| !g.invisible)
+            .map(|g| {
+                let size = g.size.max(0.1);
+                (
+                    (
+                        g.x + g.dx * 0.25 * size,
+                        g.y + g.dy * 0.25 * size + 0.25 * size,
+                    ),
+                    g.size,
+                )
+            })
+            .unzip();
+        let rules: Vec<layoutregions::RuleIn> =
+            dev.rules.iter().map(crate::engine::rule_in).collect();
+        let mark = layoutregions::segment::drawn::glyph_boxes(&rules, &ink, &sizes);
+        drop((ink, sizes, rules));
+        for (r, mark) in dev.rules.iter_mut().zip(mark) {
+            use crate::tables::RuleKind;
+            r.kind = match r.kind {
+                RuleKind::Line if mark => RuleKind::MarkSide,
+                RuleKind::Rect if mark => RuleKind::MarkBox,
+                kind => kind,
+            };
+        }
         let found = regions::structure(n, &dev.rules, (width, height), &fields, &inked);
         drop(inked);
         drop(fields);
@@ -2221,7 +2250,7 @@ fn code_backgrounds(
     // Each box found, with the size of its code.
     let mut found: Vec<([f32; 4], f32)> = Vec::new();
     for (k, r) in rules.iter().enumerate() {
-        if r.kind != crate::tables::RuleKind::Rect {
+        if !r.kind.rect() {
             continue;
         }
         by.steps += 1;

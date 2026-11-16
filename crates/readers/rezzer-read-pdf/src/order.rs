@@ -15,7 +15,7 @@ pub(crate) use layoutregions::segment::cut::SIZE_STEP;
 use layoutregions::{Bounds, Limits};
 
 use crate::layout::{Gap, Gaps, Run};
-use crate::tables::{Rule, RuleKind};
+use crate::tables::Rule;
 use crate::text::{Gl, Link, Texts, is_monospaced};
 
 /// A gap wider than this many font sizes between two glyphs of a line separates two words.
@@ -1389,7 +1389,7 @@ pub(crate) fn runs_in(
     // rule it sorts its own by: a slanted stroke is neither.
     let (flat, uprights) = cut::flat_and_upright(rules.iter().map(|r| {
         let (a, b) = (turn.apply(r.x0, r.y0), turn.apply(r.x1, r.y1));
-        ([a.0, a.1, b.0, b.1], matches!(r.kind, RuleKind::Rect))
+        ([a.0, a.1, b.0, b.1], r.kind.rect())
     }));
     // By height, once for the page: each cut of a part of it takes the rules at its own
     // heights (see `reading_order`). The cut sorts the same way and keeps the order of rules
