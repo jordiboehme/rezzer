@@ -221,7 +221,9 @@ its verdict before and after and whether the read of its file is the same in bot
 watched fact whose verdict after is not its baseline breaks the bar when the read is the same:
 only a change of the read may move it, never a change of the check or of the truth. The file
 has one fact per line: set, file, fact, baseline verdict (`held`, `missing` or `wrong`) and
-the reason it is watched at that verdict, parted by tabs. The reads are the folder's `dump/`, or for a rescored folder the reads its
+the reason it is watched at that verdict, parted by tabs. A watched fact is found in a truth by
+what it says, not by how its line is written: a truth that writes the same fact in another line
+(other white space, a soft hyphen as a hyphen) still holds it. The reads are the folder's `dump/`, or for a rescored folder the reads its
 `rescore.txt` names; without them `bar` refuses. Reads are compared byte for byte, so reads of
 two releases (whose version fields differ) always count as changed.
 `bar` exits with 1 on a break and with 2 when it cannot read a folder: a table of six

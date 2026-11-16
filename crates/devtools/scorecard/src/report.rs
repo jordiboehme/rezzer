@@ -1117,13 +1117,32 @@ fn read_watch(path: &str) -> Result<Vec<(Named, Verdict)>, String> {
     Ok(out)
 }
 
+/// The one fact a line writes, when it writes one.
+fn fact_of(line: &str) -> Option<crate::facts::Fact> {
+    match parse(line).ok()?.as_mut_slice() {
+        [one] => Some(one.fact.clone()),
+        _ => None,
+    }
+}
+
 /// The verdict of a fact in a scored folder: none when its truth does not hold it or its file
-/// has no read; else what the check file lists, held when it lists nothing.
+/// has no read; else what the check file lists, held when it lists nothing. The fact is found
+/// by what it says, not by how its line is written: a truth that writes the same fact in
+/// another line (other white space, a soft hyphen as a hyphen) still holds it.
 fn verdict_in(scored: &Scored, (set, file, fact): &Named) -> Option<Verdict> {
     let key = (set.clone(), file.clone());
-    scored.truth.get(&key)?.get(fact)?;
+    let lines = scored.truth.get(&key)?;
+    let line = if lines.contains_key(fact) {
+        fact.clone()
+    } else {
+        let wanted = fact_of(fact)?;
+        lines
+            .keys()
+            .find(|l| fact_of(l).as_ref() == Some(&wanted))?
+            .clone()
+    };
     let (_, failing) = scored.files.get(&key)?;
-    Some(failing.get(fact).copied().unwrap_or(Verdict::Held))
+    Some(failing.get(&line).copied().unwrap_or(Verdict::Held))
 }
 
 /// The watch of [`bar`]: each watched fact with its baseline, its verdict in both folders and

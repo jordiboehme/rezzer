@@ -1014,6 +1014,42 @@ fn bar_watch_breaks_when_a_check_or_truth_change_moves_a_watched_fact() {
 }
 
 #[test]
+fn bar_watch_finds_a_watched_fact_written_in_another_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let before = scored(dir.path(), "before", &bar_before());
+    // The same read; the after truth writes the watched fact with more white space: another
+    // line, the same fact. The truth-change file names both lines.
+    let respaced = BAR_FACTS.replace("row: Quell | 9 [table]\n", "row: Quell  |  9 [table]\n");
+    assert_ne!(respaced, BAR_FACTS);
+    let after = scored_on(dir.path(), "after", &bar_before(), &respaced);
+    let change = dir.path().join("truth-change.tsv");
+    std::fs::write(
+        &change,
+        "plinth\twobble.pdf.facts\trow: Quell | 9 [table]\twritten again\n\
+         plinth\twobble.pdf.facts\trow: Quell  |  9 [table]\twritten again\n",
+    )
+    .unwrap();
+    let watch = watch_file(dir.path());
+    let out = run(&[
+        "bar",
+        "--truth-change",
+        change.to_str().unwrap(),
+        "--watch",
+        &watch,
+        &before,
+        &after,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", printed(&out));
+    assert!(
+        text(&out.stdout).contains(
+            "watch\tplinth\twobble.pdf.facts\twrong\twrong -> wrong\tsame read\trow: Quell | 9 [table]\n"
+        ),
+        "{}",
+        printed(&out)
+    );
+}
+
+#[test]
 fn bar_watch_lets_a_changed_read_move_a_watched_fact() {
     let dir = tempfile::tempdir().unwrap();
     let before = scored(dir.path(), "before", &bar_before());
