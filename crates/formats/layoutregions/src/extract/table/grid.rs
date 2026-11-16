@@ -8,15 +8,16 @@
 
 use std::collections::HashMap;
 
-use super::banded::long_or_prose;
+use super::banded::{long_or_prose, run_on_rows};
 use super::{
-    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, ROWS_ALIKE, RUNS_OVER_COLUMNS, RunRange,
+    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange,
     SHORT_CELL, TableOut, TitleCut,
 };
 use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
 use crate::file::CURRENCIES;
 use crate::line::LineRun;
+use crate::segment::drawn::{Line, SNAP};
 
 /// Share of the rows of a table without rules whose pieces stay inside the columns.
 const CLEAN_ROWS: f32 = 0.8;
@@ -546,6 +547,98 @@ pub fn grid_cells<R: LineRun>(
 pub struct Around<'a> {
     pub pictures: &'a [(u32, [f32; 4])],
     pub breaks: &'a [f32],
+    /// The heights of the drawn rules that run across the whole width of the lines, top to
+    /// bottom: the drawn rows the lines stand in (see [`by_drawn_row`]).
+    pub rules: &'a [f32],
+}
+
+/// The heights of the drawn rules of `hs` (lines across the page with their collinear pieces
+/// joined, as `segment::drawn::merged` gives them, any order) that run across `x0..x1` whole, top to bottom:
+/// the drawn rows lines between `x0` and `x1` stand in (see [`Around::rules`]). An end may fall
+/// short by the snap of drawn lines.
+pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
+    let mut rules: Vec<f32> = hs
+        .iter()
+        .filter(|l| l.from.min(l.to) <= x0 + SNAP && l.from.max(l.to) >= x1 - SNAP)
+        .map(|l| l.at)
+        .collect();
+    rules.sort_by(|a, b| b.total_cmp(a));
+    rules
+}
+
+/// The rows of a grid that run on like prose (`texts`, the cells of `rows`) rebuilt by its
+/// drawn rows, when its lines are the lines of tall cells cut into rows: every row stands in
+/// one drawn row (between two of the `rules` that run across the lines, top to bottom, with no
+/// rule between its lines), a drawn row holds two rows or more, and the rows of a drawn row
+/// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
+/// row is the cells of its rows in one column, in order. None when the grid shows no such
+/// drawn rows, or when the rebuilt rows still run on from one drawn row into the next: prose
+/// runs on across a drawn rule.
+fn by_drawn_row<R: LineRun>(
+    runs: &[R],
+    rows: &[Vec<GridCell>],
+    texts: &[Vec<String>],
+    rules: &[f32],
+) -> Option<Vec<Vec<GridCell>>> {
+    let band_of = |row: &[GridCell]| -> Option<usize> {
+        let ys = row
+            .iter()
+            .flat_map(|c| &c.ranges)
+            .flat_map(|&(s, e)| s..e)
+            .filter_map(|i| runs.get(i))
+            .filter(|r| !r.text().trim().is_empty())
+            .map(|r| r.y());
+        let (top, bottom) = ys.fold((f32::MIN, f32::MAX), |(t, b), y| (t.max(y), b.min(y)));
+        (top >= bottom)
+            .then(|| rules.windows(2).position(|w| w[0] > top && w[1] < bottom))
+            .flatten()
+    };
+    let bands: Vec<usize> = rows.iter().map(|r| band_of(r)).collect::<Option<_>>()?;
+    if !bands.windows(2).any(|w| w[0] == w[1])
+        || !run_on_rows(texts).iter().all(|&r| bands[r] == bands[r - 1])
+    {
+        return None;
+    }
+    let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
+    let mut out: Vec<Vec<GridCell>> = Vec::new();
+    for (k, row) in rows.iter().enumerate() {
+        if k > 0 && bands[k] == bands[k - 1] {
+            let last = out.last_mut()?;
+            if shape(last) != shape(row) {
+                return None;
+            }
+            for (into, cell) in last.iter_mut().zip(row) {
+                into.ranges.extend(&cell.ranges);
+                into.pictures.extend(&cell.pictures);
+            }
+        } else {
+            out.push(
+                row.iter()
+                    .map(|c| GridCell {
+                        ranges: c.ranges.clone(),
+                        span: c.span,
+                        pictures: c.pictures.clone(),
+                    })
+                    .collect(),
+            );
+        }
+    }
+    let merged: Vec<Vec<String>> = out
+        .iter()
+        .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
+        .collect();
+    run_on_rows(&merged).is_empty().then_some(out)
+}
+
+/// The text of a cell of a grid: its ranges in the order of the runs, joined by spaces.
+fn cell_text<R: LineRun>(runs: &[R], c: &GridCell) -> String {
+    let mut ranges = c.ranges.clone();
+    ranges.sort_unstable();
+    ranges
+        .iter()
+        .map(|&(s, e)| text_of(runs, s, e))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The column of the pictures that a piece of the header line over no text column names: two
@@ -863,19 +956,7 @@ pub fn grid_cells_with<R: LineRun>(
         .collect();
     let texts: Vec<Vec<String>> = rows
         .iter()
-        .map(|r| {
-            r.iter()
-                .map(|c| {
-                    let mut ranges = c.ranges.clone();
-                    ranges.sort_unstable();
-                    ranges
-                        .iter()
-                        .map(|&(s, e)| text_of(runs, s, e))
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .collect()
-        })
+        .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
         .collect();
     if texts.len() > 1 && texts.iter().all(|r| *r == texts[0]) {
         return Err(ROWS_ALIKE);
@@ -886,9 +967,27 @@ pub fn grid_cells_with<R: LineRun>(
     } else {
         SHORT_CELL
     };
-    if let Some(why) = long_or_prose(&texts, short) {
-        return Err(why);
-    }
+    // Rows that run on like prose only inside the drawn rows they stand in are the lines of
+    // tall cells cut into rows: the drawn rows state the rows, so the grid is rebuilt by them,
+    // and as many rows are needed as for any grid. The drawn rows say which row each line is
+    // in, so no line's row is unsure.
+    let (rows, texts) = match long_or_prose(&texts, short) {
+        Some(RUNS_ON) if cuts.is_empty() => {
+            let Some(drawn) = by_drawn_row(runs, &rows, &texts, around.rules)
+                .filter(|d| d.len() >= rows_needed.max(1))
+            else {
+                return Err(RUNS_ON);
+            };
+            let texts = drawn
+                .iter()
+                .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
+                .collect();
+            unsure_lines = 0;
+            (drawn, texts)
+        }
+        Some(why) => return Err(why),
+        None => (rows, texts),
+    };
     // Numbered entries with page numbers in the last column, going up, are a table of
     // contents.
     let pages: Vec<Option<u32>> = texts

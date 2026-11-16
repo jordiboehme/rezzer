@@ -373,15 +373,23 @@ pub(crate) fn long_or_prose(texts: &[Vec<String>], short: usize) -> Option<&'sta
     if lens.is_empty() || (lens[lens.len() / 2] >= short && 2 * numbers < lens.len()) {
         return Some(LONG_TEXT);
     }
-    for r in 1..texts.len() {
-        for (above, below) in texts[r - 1].iter().zip(&texts[r]) {
-            let words = above.split_whitespace().count();
-            let ends = above.ends_with(['.', ':', ';', '!', '?']);
-            let line = words >= PROSE_WORDS && above.chars().count() >= PROSE_LINE;
-            if line && !ends && below.chars().next().is_some_and(char::is_lowercase) {
-                return Some(RUNS_ON);
-            }
-        }
+    if !run_on_rows(texts).is_empty() {
+        return Some(RUNS_ON);
     }
     None
+}
+
+/// The rows of `texts` (rows of cells) whose cell goes on from the cell over it like prose
+/// (see [`long_or_prose`]), each once, from the top.
+pub(crate) fn run_on_rows(texts: &[Vec<String>]) -> Vec<usize> {
+    (1..texts.len())
+        .filter(|&r| {
+            texts[r - 1].iter().zip(&texts[r]).any(|(above, below)| {
+                let words = above.split_whitespace().count();
+                let ends = above.ends_with(['.', ':', ';', '!', '?']);
+                let line = words >= PROSE_WORDS && above.chars().count() >= PROSE_LINE;
+                line && !ends && below.chars().next().is_some_and(char::is_lowercase)
+            })
+        })
+        .collect()
 }

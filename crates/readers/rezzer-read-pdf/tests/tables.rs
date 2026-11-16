@@ -9,7 +9,10 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Builder, Page, helvetica_width, markdown, pdf, show, sized_page};
+use common::{
+    Builder, DRAWN_ROWS, DrawnRows, Page, drawn_rows_page, helvetica_width, markdown, pdf, show,
+    sized_page,
+};
 use rezzer_limits::{Budget, Limits};
 use rezzer_model::{
     Anchor, Block, Cell, Completeness, Inline, LossReason, ReadOptions, ReadOutcome, SectionKind,
@@ -4738,4 +4741,122 @@ fn a_row_of_two_line_titles_without_values_under_it_keeps_its_text() {
     // The bottom rule stands at 378 and the text size is 7: five sizes reach down to 343.
     assert!(kept(&UNDER_TITLES, 345.0));
     assert!(!kept(&UNDER_TITLES, 340.0));
+}
+
+/// The cells of the tables of page 1 of `bytes`, white space collapsed.
+fn table_cells(bytes: &[u8]) -> Vec<Vec<Vec<String>>> {
+    let out = read(bytes);
+    tables(page(&out, 1))
+        .into_iter()
+        .map(|(_, rows)| {
+            rows.into_iter()
+                .map(|r| {
+                    r.into_iter()
+                        .map(|c| c.split_whitespace().collect::<Vec<_>>().join(" "))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// The f1040 page 1 shape in invented words: a grid of tall cells cut into lines, each cell's
+/// lines read as rows of their own, so the third row's cells run on like prose from one line
+/// to the next and the grid was refused, its text one paragraph. The rules across the grid
+/// state its rows: it is rebuilt with one row per drawn row and cells by column, each check
+/// box's piece kept inside its cell, and no note says that a line's row is unsure.
+#[test]
+fn a_grid_of_tall_cells_in_drawn_rows_is_rebuilt_by_its_drawn_rows() {
+    let bytes = drawn_rows_page(DrawnRows::Rules);
+    let out = read(&bytes);
+    let found = table_cells(&bytes);
+    let want: Vec<Vec<String>> = DRAWN_ROWS
+        .iter()
+        .map(|[label, cell]| {
+            std::iter::once(label.to_string())
+                .chain(std::iter::repeat_n(cell.to_string(), 4))
+                .collect()
+        })
+        .collect();
+    assert!(
+        found.iter().any(|t| t.ends_with(&want)),
+        "{found:#?}\n{}",
+        markdown(&out)
+    );
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .all(|l| !l.what.contains("kept as a line of the row above")),
+        "{:?}",
+        out.document.losses
+    );
+}
+
+/// The same grid drawn with its rules across in pieces: the pieces make one rule, so the grid
+/// is rebuilt the same way.
+#[test]
+fn a_grid_of_tall_cells_in_drawn_rows_of_rules_in_pieces_is_rebuilt_too() {
+    let whole = table_cells(&drawn_rows_page(DrawnRows::Rules));
+    let pieces = table_cells(&drawn_rows_page(DrawnRows::RulesInPieces));
+    assert!(!whole.is_empty());
+    assert_eq!(whole, pieces);
+}
+
+/// The same grid with no rule across it: only the form's frame stands over and under it, so
+/// all its lines are in one drawn row, which is one row, too few for a table. Nothing states its
+/// rows: its lines still run on like prose and it is read as before, as a paragraph.
+#[test]
+fn a_grid_of_tall_cells_without_drawn_rows_keeps_its_read() {
+    let bytes = drawn_rows_page(DrawnRows::NoRules);
+    let out = read(&bytes);
+    assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
+    let text = paragraphs(page(&out, 1)).join("\n");
+    assert!(text.contains("Small levy Grant for"), "{text}");
+}
+
+/// The same grid with a rule through its third row: the lines of its cells run on like prose
+/// across the drawn rule, so the drawn rows are not the rows of tall cells and the grid is read
+/// as before, as a paragraph.
+#[test]
+fn a_grid_whose_text_runs_on_across_a_drawn_rule_keeps_its_read() {
+    let bytes = drawn_rows_page(DrawnRows::RuleThroughCells);
+    let out = read(&bytes);
+    assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
+    let text = paragraphs(page(&out, 1)).join("\n");
+    assert!(text.contains("Small levy Grant for"), "{text}");
+}
+
+/// A real wide grid: 17 columns, each between dividers of its own, in three drawn rows whose
+/// first cells hold two lines that run on. It is not a page's frame, so it is refused for its
+/// many columns with its note, and its text is not read again without its rules: the rebuild by
+/// drawn rows does not reach it.
+#[test]
+fn a_wide_grid_of_many_real_columns_is_not_rebuilt_by_its_drawn_rows() {
+    let mut c = String::new();
+    let xs: Vec<f32> = (0..=17).map(|k| 40.0 + 32.0 * k as f32).collect();
+    for (r, top) in [600.0f32, 570.0, 540.0].iter().enumerate() {
+        c += &show("F1", 7.0, 42.0, top - 10.0, "Plorn of the");
+        c += &show("F1", 7.0, 42.0, top - 19.0, "hall");
+        for (k, x) in xs[1..17].iter().enumerate() {
+            c += &show("F1", 7.0, x + 2.0, top - 10.0, &format!("{}", 10 * r + k));
+        }
+    }
+    for y in [600.0f32, 570.0, 540.0, 510.0] {
+        c += &format!("0.5 w 40 {y} m 584 {y} l S\n");
+    }
+    for x in &xs {
+        c += &format!("0.5 w {x} 510 m {x} 600 l S\n");
+    }
+    let bytes = pdf(&[Page::text(c)], "");
+    let out = read(&bytes);
+    assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("more than 15 columns")),
+        "{:?}",
+        out.document.losses
+    );
 }

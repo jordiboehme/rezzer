@@ -33,7 +33,9 @@ use crate::extract::table::banded::{
     long_or_prose,
 };
 use crate::extract::table::caption::{FIGURE_NEAR, caption_inside, captions_near};
-use crate::extract::table::grid::{Piece, Shape, amount, grid_cells, set_full, titles_over_values};
+use crate::extract::table::grid::{
+    Around, Piece, Shape, amount, grid_cells_with, rules_across, set_full, titles_over_values,
+};
 use crate::extract::table::ruled::{
     RuledIn, boxed_field, edges, hanging_rows, ruled_cells, sentence_across,
 };
@@ -46,7 +48,7 @@ use crate::input::{PrimId, TextRun};
 use crate::line::LineRun;
 use crate::region::{Bounds, Kind, Signal};
 use crate::segment::cut::SIZE_STEP;
-use crate::segment::drawn::{Grids, Line, SNAP, grid_frame};
+use crate::segment::drawn::{Grids, Line, SNAP, grid_frame, merged};
 use crate::segment::{Segment, Source};
 use crate::typers::{Lined, PageView, Typed, lined, seg_runs, signal, text_alone};
 
@@ -971,7 +973,24 @@ fn lines(view: &PageView<'_>, seg: &Segment, given: bool) -> Find {
         return refused(Speaks::Figure, FIGURE_NEAR);
     }
     let rows_needed = if table_caption { 2 } else { 3 };
-    match grid_cells(&runs, &pieces, rows_needed, table_caption) {
+    // The drawn rules across the whole width of the lines, top to bottom: the drawn rows a
+    // grid of cut tall cells stands in. Ends meet within the snap of the drawn lines. A filled
+    // bar no higher than that snap is a rule drawn as a box: it states a row as a line does.
+    let bars = view.page.boxes.iter().filter_map(|x| {
+        let (w, h) = (x.bounds.x1 - x.bounds.x0, x.bounds.y1 - x.bounds.y0);
+        (x.filled && !x.widget && h <= SNAP && w > h).then_some(Line {
+            at: (x.bounds.y0 + x.bounds.y1) / 2.0,
+            from: x.bounds.x0,
+            to: x.bounds.x1,
+        })
+    });
+    let drawn = merged(view.hs().iter().copied().chain(bars).collect());
+    let rules = rules_across(&drawn, b[0], b[2]);
+    let around = Around {
+        rules: &rules,
+        ..Around::default()
+    };
+    match grid_cells_with(&runs, &pieces, around, rows_needed, table_caption) {
         Ok(t) => {
             if !given && let Some(why) = view.area().refuses(b, &sizes) {
                 return refused_for(why);

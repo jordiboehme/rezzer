@@ -91,6 +91,8 @@ pub(super) fn borderless(
 ) {
     let lines = flow_lines(flow);
     let by_y = ByY::new(&flow.runs, &lines);
+    // The page's rules with their collinear pieces joined: a rule drawn in pieces is one.
+    let whole_rules = layoutregions::segment::drawn::merged(hsegs.to_vec());
     // The number of pieces of each line; the pieces themselves are built for a region only.
     let counts: Vec<usize> = lines.iter().map(|l| piece_count(flow, l)).collect();
     // Lines of other directions, and lines a refused ruled grid holds, are in no region.
@@ -550,9 +552,12 @@ pub(super) fn borderless(
                 *first = titles.into_iter().next().unwrap_or_default();
             }
             let pieces = &cut;
+            // The drawn rows the lines stand in: the rules across the region's whole width.
+            let rules = grid::rules_across(&whole_rules, x0, x1);
             let around = grid::Around {
                 pictures: &near,
                 breaks: &breaks,
+                rules: &rules,
             };
             let cells = grid_cells_with(&flow.runs, pieces, around, rows_needed, table_caption);
             let verdict = cells.and_then(|grid| {
