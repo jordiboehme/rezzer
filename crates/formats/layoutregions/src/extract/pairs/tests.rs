@@ -1941,4 +1941,48 @@ fn a_raised_marker_after_a_number_in_running_text_is_set_apart() {
     assert_eq!(line("Tally 100,", "1"), "Tally 100, 1 goes on");
     // A word that ends in a point takes no such rule.
     assert_eq!(line("Tally mtl.", "1"), "Tally mtl.1 goes on");
+    // A number with its decimal comma is a number too.
+    assert_eq!(line("Tally 1,5", "1"), "Tally 1,5 1 goes on");
+    // A raised digit after a number with no mark is a marker, also where it could be a power:
+    // the read today, written apart.
+    assert_eq!(line("Tally 10", "6"), "Tally 10 6 goes on");
+}
+
+/// Two raised digits right after a number that ends with a point or comma are its cents (a
+/// price set as `12,⁵⁰`): they join it. A single raised digit or a star there is a marker and
+/// stays apart (`2025.` with a raised `2`).
+#[test]
+fn raised_cents_after_a_number_and_its_mark_join_it() {
+    let line = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+            run(" goes on", after(base, 50.0) + 5.6, 700.0, 6.6),
+        ];
+        crate::line::text_line(&runs).text
+    };
+    assert_eq!(line("Tally 12,", "50"), "Tally 12,50 goes on");
+    assert_eq!(line("Tally 9.", "99"), "Tally 9.99 goes on");
+    assert_eq!(line("Tally 12,", "5"), "Tally 12, 5 goes on");
+    assert_eq!(line("Tally 2025.", "2"), "Tally 2025. 2 goes on");
+    assert_eq!(line("Tally 12,", "*"), "Tally 12, * goes on");
+    // Two raised digits right after the number with no mark are no cents: a marker.
+    assert_eq!(line("Tally 12", "50"), "Tally 12 50 goes on");
+}
+
+/// In a cell or a pair value, raised cents after a number and its mark join it too; a single
+/// raised digit there is set apart.
+#[test]
+fn raised_cents_in_a_cell_are_not_set_apart() {
+    let cell = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+        ];
+        markers_apart(&runs)
+    };
+    assert!(cell("12,", "50").is_empty());
+    assert!(cell("9.", "99").is_empty());
+    assert_eq!(cell("12,", "5"), [1]);
+    assert_eq!(cell("12", "50"), [1]);
 }

@@ -344,8 +344,9 @@ fn line_texts(page: &layoutregions::PageIn) -> Vec<String> {
 }
 
 /// The page of note markers after numbers under every change that keeps its meaning: each
-/// raised marker stays apart from the number before it (`2026 4`, `100 1`), never read into it,
-/// whether the runs are cut at their words, joined, moved, scaled or shuffled.
+/// raised marker stays apart from the number before it (`2026 4`, `100 1`, `2025. 2`), never read
+/// into it, and raised cents join their price (`12,50`, `9.99`), whether the runs are cut at
+/// their words, joined, moved, scaled or shuffled.
 #[test]
 fn a_marker_after_a_number_stays_apart_under_every_change() {
     let shape = all_shapes()
@@ -362,5 +363,13 @@ fn a_marker_after_a_number_stays_apart_under_every_change() {
         assert!(has("Harvest 2026 4"), "{t:?}: {lines:?}");
         assert!(has("The mill sold 100 1 crates"), "{t:?}: {lines:?}");
         assert!(!has("20264") && !has("1001"), "{t:?}: {lines:?}");
+        assert!(
+            has("A crate costs 12,50 and a tray 9.99 since 2025. 2 Prices hold"),
+            "{t:?}: {lines:?}"
+        );
+        assert!(
+            !has("12, 50") && !has("9. 99") && !has("2025.2"),
+            "{t:?}: {lines:?}"
+        );
     }
 }

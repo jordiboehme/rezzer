@@ -212,13 +212,18 @@ pub const COMPOUND_UNIT_WORDS: &[&str] = &["s"];
 /// stars are set apart, also after a digit (a label `Box 4` with a raised `2` reads `Box 4 2`,
 /// never the other number `42`). Raised letters stay with their word (an ordinal, `21st`), and
 /// so does a raised `2` or `3` after a unit word (see [`UNIT_WORDS`]), also as the last part of a
-/// compound unit (`kg/m3`, `N/mm2`).
+/// compound unit (`kg/m3`, `N/mm2`). Two raised digits right after a number that ends with
+/// its point or comma are the cents of a price (`12,⁵⁰` is `12,50`, `9.⁹⁹` is `9.99`) and stay
+/// with it too; a single raised digit or a star there is a marker (`2025.` with a raised `2`).
 pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
     let t = r.text().trim();
     if r.note() || t.is_empty() || !raised(r, left) {
         return false;
     }
     if !t.chars().all(|c| c.is_ascii_digit() || c == '*') {
+        return false;
+    }
+    if cents(t, left.text()) {
         return false;
     }
     // The unit word is the last part of the last word: a compound unit (`kg/m`, `N/mm`,
@@ -231,6 +236,19 @@ pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
         .map_or("", |w| w.trim_matches(|c: char| !c.is_alphanumeric()));
     let unit = UNIT_WORDS.contains(&word) || (compound && COMPOUND_UNIT_WORDS.contains(&word));
     !(matches!(t, "2" | "3") && unit)
+}
+
+/// Whether the raised text `t` is the cents of the number that `before` ends with: exactly two
+/// digits after a number and its point or comma. Cents are two digits by the way prices are
+/// written, so this is no measure of the page; one digit is a marker, and three or more are no
+/// raised marker at all (see [`raised`]). A legend that names the digits as a note makes the
+/// run a note run first, and a note run is never cents.
+fn cents(t: &str, before: &str) -> bool {
+    let number = before
+        .trim_end()
+        .strip_suffix(['.', ','])
+        .is_some_and(|n| n.ends_with(|c: char| c.is_ascii_digit()));
+    number && t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The runs of `runs` (one label or cell, in any order) that are set apart from the run

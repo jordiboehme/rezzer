@@ -300,3 +300,90 @@ fn a_raised_marker_after_a_number_and_its_stop_reads_apart() {
         markdown(&out)
     );
 }
+
+/// Prices with raised cents after the comma or point (`12,⁵⁰`, `9.⁹⁹`): the cents join their
+/// number. A single raised digit after the point stays a marker, written apart.
+#[test]
+fn raised_cents_after_a_price_join_it() {
+    let c = line_with_raised(
+        "F1",
+        10.0,
+        72.0,
+        700.0,
+        &[
+            ("A crate costs 12,", "50"),
+            (" and a tray 9.", "99"),
+            (" since 2025.", "2"),
+            (" Prices hold.", ""),
+        ],
+    );
+    let out = read(&pdf(&[Page::text(c)], ""));
+    assert_eq!(
+        paragraphs(&out),
+        ["A crate costs 12,50 and a tray 9.99 since 2025. 2 Prices hold."],
+        "{}",
+        markdown(&out)
+    );
+}
+
+/// A raised group of two digits after a number and its comma that the page's legend names as
+/// a note: a footnote reference, apart from the number, never its cents.
+#[test]
+fn raised_digits_after_a_number_and_its_comma_that_the_legend_names_are_a_reference() {
+    let mut c = line_with_raised(
+        "F1",
+        10.0,
+        72.0,
+        700.0,
+        &[
+            ("The mill sold plums", "12"),
+            (" in crates of 100,", "13"),
+            (" to the town.", ""),
+        ],
+    );
+    c += &show("F1", 6.0, 72.0, 68.0, "12 Counted at the gate of the yard.");
+    c += &show("F1", 6.0, 72.0, 60.0, "13 Each crate holds one tray.");
+    let out = read(&pdf(&[Page::text(c)], ""));
+    let para = blocks(&out)
+        .into_iter()
+        .find_map(|b| match b {
+            Block::Paragraph { inlines, .. } if plain_text(inlines).contains("mill") => {
+                Some(inlines.clone())
+            }
+            _ => None,
+        })
+        .expect("the paragraph");
+    let refs = para
+        .iter()
+        .filter(|i| matches!(i, Inline::FootnoteRef { .. }))
+        .count();
+    assert_eq!(refs, 2, "{para:?}\n{}", markdown(&out));
+    let text = plain_text(&para);
+    assert!(text.contains("of 100, to"), "{text}");
+    assert!(!text.contains("100,13"), "{text}");
+}
+
+/// A decimal number and a number that could take a power, each with a raised digit after it:
+/// the digit is a marker, written apart (the read today; a power after a number is not told
+/// from a marker).
+#[test]
+fn a_raised_digit_after_a_decimal_and_after_a_power_base_reads_apart() {
+    let c = line_with_raised(
+        "F1",
+        10.0,
+        72.0,
+        700.0,
+        &[
+            ("The yield rose by 1,5", "1"),
+            (" to near 10", "6"),
+            (" plums a year.", ""),
+        ],
+    );
+    let out = read(&pdf(&[Page::text(c)], ""));
+    assert_eq!(
+        paragraphs(&out),
+        ["The yield rose by 1,5 1 to near 10 6 plums a year."],
+        "{}",
+        markdown(&out)
+    );
+}

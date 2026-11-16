@@ -315,7 +315,8 @@ fn overprints(text: &str) -> bool {
 /// ends in a digit are never read into the number (`100` with a raised `1` is `100 1`, never
 /// the other number `1001`, and `2025.` with a raised `1` is `2025. 1`, never `2025.1`; see
 /// [`crate::extract::pairs::set_apart`]), in a line of any kind.
-/// A raised ordinal after a number stays with it (`21st`).
+/// A raised ordinal after a number stays with it (`21st`), and so do raised cents after a number
+/// and its point or comma (`12,` with a raised `50` is the price `12,50`).
 pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     if r.x() + OVERPRINT * r.size() < ink_end && overprints(r.text()) {
         return true;
