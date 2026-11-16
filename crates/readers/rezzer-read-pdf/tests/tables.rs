@@ -5575,7 +5575,9 @@ fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
 /// A grid refused because its rows would part a drawn cell is refused quietly, so its runs go
 /// on to the reader without rules. That reader builds no table from them either: the label
 /// page, moved and scaled, has the refusal's note and no table, and its text is kept as laid
-/// out, each label's lines together in one fence.
+/// out, each label's lines together in one fence. A pin, not a failure reproduced: no guarded
+/// shape is known where the reader without rules builds a table (the half size form frame is
+/// rebuilt by its drawn rows, as wanted); this holds the read of this shape under five moves.
 #[test]
 fn the_reader_without_rules_builds_no_table_from_a_grid_refused_for_a_parted_cell() {
     for cm in [
