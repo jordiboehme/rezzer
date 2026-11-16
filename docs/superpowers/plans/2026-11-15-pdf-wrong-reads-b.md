@@ -59,7 +59,7 @@ Every line of the Global Constraints of part 2a holds here, word for word (the c
 
 **The rule (engine, a support count over the columns):** a drawn band is one record, its lines kept as `<br>` in each cell, when at least two columns have a title of `k` lines (`k >= 2`, from the table), every such column holds `k` lines in every body band, and every column with a title of one line holds 1 to `k` lines in each band. One column of evidence is not enough. Without it the cut stays as today. This is the AGENTS output rule "keep cell lines as `<br>` unless a wrap is proven" turned to the case where the titles prove that the lines belong together. The constant 2 (columns of evidence) gets its reason in a comment (one multi-line title is often a long title that wraps; two that agree on `k` are a layout choice) and a both-way test.
 
-**A limit, stated:** a real table with a drawn rule after every second record and two-line titles in two columns reads as one row of two records after the fix. Each value stays in its column and in order (`<br>`), no value goes to another item. A test documents it and the docs say it (Task b9).
+**A limit, stated:** a real table with a drawn rule after every second record and two-line titles in two columns reads as one row of two records after the fix. Each value stays in its column and in order (`<br>`), no value goes to another item. A test documents it and the docs say it (Task b10).
 
 **Files:**
 - Modify: `crates/formats/layoutregions/src/extract/table/ruled.rs` (`fn titles_prove_records(heads: &[usize], lines_per_band: &[Vec<usize>]) -> Option<usize>`, the `k` when the support holds)
@@ -248,7 +248,28 @@ No set holds a fact of either shape today, so the wrong count does not move; the
 
 ---
 
-## Task b9: Close: full measure, remaining pins, docs, release notes, full gate
+## Task b9: A date pair on its own row stays out of a heading
+
+**The failing shape (review of Task b1, M4):** the sibling of the letter head of Task b1. A date label with its date in bold 9 stands on its own row at the right of the head, over the name; the name, street and town are under it at the left; a bold 9 title line stands under the address. The read joins the date pair and the title line into one `Heading` (engine probe T2 of the review, through `segment_page_drawn` and `type_page` with a 7 point body). The same read on base `62fa0b30` and on the Task b1 head: it is not Task b1's rule. A date pair inside a heading is a wrong read (the pair is no title, and the title gains a date). No set holds a fact of the shape today, so the wrong count does not move; the generated facts of this task make it visible.
+
+**Path trace (first, before any rule):** probe the T2 shape with `trace_shape` (a new docs shape) and with the engine helper `decided_over` of `tests/typers.rs`: name the step that puts the date runs and the title runs into one segment (the cut, the style steps or the walk) and the typer that reads the segment as one heading. The rule is chosen from that trace; this plan names none.
+
+**Files:**
+- Test: `crates/readers/rezzer-read-pdf/tests/variants/docs.rs` (the new shape), `crates/readers/rezzer-read-pdf/tests/variants/known.rs`, `crates/formats/layoutregions/tests/typers.rs`
+- Modify: the files the trace names, in `crates/formats/layoutregions`
+
+### Steps
+
+- [ ] **Step 1: Add the generated shape with a pin.** A new docs shape "letter head with a bold date pair over the name": the T2 layout (date pair in bold 9 on its own row far right over the name, name, street and town under it, a bold 9 title line under the address, a 7 point body). Its facts want the title as the only heading text, the date pair as a pair of its own and the address as one paragraph. Commit it with a `known.rs` pin of what it breaks today, measure it on its own as Task b8 Step 1 does (the wrong count rises by the new shape's facts, each named). Commit: `test(pdf): add a generated letter head with a bold date pair over the name`.
+- [ ] **Step 2: Trace.** As above; the trace goes into the task report before the rule.
+- [ ] **Step 3: Write the failing test.** `a_bold_date_pair_over_the_name_stays_out_of_the_title` in `tests/typers.rs` with the T2 shape: the date pair is in no region with the title line. It must fail on the path the trace names.
+- [ ] **Step 4: Implement the rule** in the engine, with every new constant's reason and both-way test.
+- [ ] **Step 5: Unpin and measure.** Remove the pin; `B` = the Step 1 commit; expected wrong back to the count before Step 1, the new facts wrong to held, nothing else moves.
+- [ ] **Step 6: Gate and commit.** `fix(layout): keep a date pair on its own row out of a heading`.
+
+---
+
+## Task b10: Close: full measure, remaining pins, docs, release notes, full gate
 
 **Files:**
 - Modify: `docs/formats/pdf.md`, `release-notes/v0.1.1.md`, `crates/devtools/scorecard/README.md` (the bar, the rescore tool, the label view and the stacks, if not described yet)
@@ -293,4 +314,5 @@ No set holds a fact of either shape today, so the wrong count does not move; the
 | b6 | trace only | 8 |
 | b7 | A3 8 | 0 |
 | b8 | raised marks after words and marker groups (new generated facts: up at Step 1, back at Step 6) | 0 |
-| b9 | none | 0 |
+| b9 | a date pair on its own row joined to a heading (new generated facts: up at Step 1, back at Step 5) | 0 |
+| b10 | none | 0 |
