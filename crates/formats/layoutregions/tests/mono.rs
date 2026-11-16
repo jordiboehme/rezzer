@@ -1138,3 +1138,34 @@ fn a_running_line_in_the_face_is_left_out_of_the_judgement() {
     assert_eq!(out_of_face(None, &texts, &[2]), vec![2]);
     assert!(out_of_face(None, &texts, &[]).is_empty());
 }
+
+/// On a page whose face is the face of its data every run in the face leaves it but the runs
+/// of a listing that goes on over a page break (the blocks of the judgement); on a code page
+/// none does. Runs in another face are never named.
+#[test]
+fn on_a_data_page_only_a_continued_listing_keeps_the_face() {
+    use layoutregions::segment::mono::{Face, PageFace, out_of_face};
+    let texts = vec![
+        run("table: final_events", 50.0, 700.0, 0, FontKind::Monospace),
+        run("Total", 50.0, 680.0, 1, FontKind::Proportional),
+        run("277.50", 200.0, 680.0, 1, FontKind::Monospace),
+        run("Freight", 50.0, 668.0, 2, FontKind::Monospace),
+    ];
+    let face = |face: Face| PageFace {
+        face,
+        blocks: vec![vec![0]],
+        plain: Vec::new(),
+    };
+    assert_eq!(
+        out_of_face(Some(&face(Face::Data)), &texts, &[]),
+        vec![2, 3]
+    );
+    assert!(out_of_face(Some(&face(Face::Code)), &texts, &[]).is_empty());
+    assert!(out_of_face(Some(&face(Face::Unsure)), &texts, &[]).is_empty());
+    // A running line leaves the face on a page of any use, a kept block's run too.
+    assert_eq!(out_of_face(Some(&face(Face::Code)), &texts, &[0]), vec![0]);
+    assert_eq!(
+        out_of_face(Some(&face(Face::Data)), &texts, &[0]),
+        vec![0, 2, 3]
+    );
+}

@@ -2489,8 +2489,8 @@ fn a_listing_goes_on_over_a_break_only_from_the_runs_the_read_keeps() {
 /// The pages of the measured set `code` (`tests/corpus/code`), each with its file name: a
 /// listing with indentation and a paragraph with code spans, the same page with each span
 /// drawn in two runs, a listing over a page break, a code page over a ruled table with names
-/// in the monospaced face, a page whose use of the face is unsure, and a page of data rows
-/// all in the face.
+/// in the monospaced face, a page whose use of the face is unsure, a page of data rows all in
+/// the face, and a form of labels with their values in the face.
 fn measured_pages() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("code-block.pdf", page(Mono::Flag, 1.0, (0.0, 0.0))),
@@ -2609,7 +2609,7 @@ fn footer_pages(listing: bool) -> Vec<u8> {
 #[test]
 fn a_running_footer_in_the_face_is_left_out_of_the_judgement_on_both_paths() {
     use rezzer_read_pdf::layoutregions::segment::mono::Face;
-    use rezzer_read_pdf::layoutregions::{FaceIn, FontKind};
+    use rezzer_read_pdf::layoutregions::{FaceIn, FontKind, PrimId};
     for (listing, want) in [(false, None), (true, Some(Face::Code))] {
         let (_, pages) = read_engine_pages(&footer_pages(listing));
         let read: Vec<Option<Face>> = pages
@@ -2636,5 +2636,61 @@ fn a_running_footer_in_the_face_is_left_out_of_the_judgement_on_both_paths() {
             .collect();
         let alone = rezzer_read_pdf::engine_faces(&inputs, pages[0].tagged);
         assert_eq!(alone, read, "the engine alone, listing {listing}");
+        // The page each path reads on after the judgement: the footer's runs leave the face
+        // on both, before the lines and segments are made, so no later step reads them as in
+        // the face on one path only.
+        let [_, facts] = rezzer_read_pdf::engine_facts_by_order(&inputs, pages[0].tagged);
+        let index = rezzer_read_pdf::layoutregions::typers::FileIndex::new(&facts);
+        for (n, (input, p)) in inputs.iter().zip(&pages).enumerate() {
+            let running = index.running_lines(&input.texts, input.size[1]);
+            assert!(
+                !running.is_empty(),
+                "page {}: the footer is a running line",
+                n + 1
+            );
+            let on = rezzer_read_pdf::layoutregions::segment::mono::judge_page(
+                input,
+                Default::default(),
+                &running,
+            );
+            let kinds = |texts: &[rezzer_read_pdf::layoutregions::TextRun]| {
+                texts.iter().map(|t| t.font_kind).collect::<Vec<_>>()
+            };
+            assert_eq!(
+                kinds(&on.texts),
+                kinds(&p.input.texts),
+                "page {}, listing {listing}",
+                n + 1
+            );
+        }
+        // And the same regions on both paths.
+        let regions = |kinds: Vec<(String, Vec<PrimId>)>| {
+            let mut v: Vec<(String, Vec<PrimId>)> = kinds
+                .into_iter()
+                .map(|(k, mut p)| {
+                    p.sort_unstable();
+                    (k, p)
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let decided = rezzer_read_pdf::engine_decisions(&inputs, pages[0].tagged);
+        for (n, p) in pages.iter().enumerate() {
+            let of_read = regions(
+                p.regions
+                    .regions
+                    .iter()
+                    .map(|r| (r.kind.name().to_string(), r.prims.clone()))
+                    .collect(),
+            );
+            let of_engine = regions(
+                decided[n]
+                    .iter()
+                    .map(|(k, prims, _)| (k.name().to_string(), prims.clone()))
+                    .collect(),
+            );
+            assert_eq!(of_engine, of_read, "page {}, listing {listing}", n + 1);
+        }
     }
 }

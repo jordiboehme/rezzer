@@ -283,9 +283,10 @@ fn decide_in_order(
     stop: &dyn Fn() -> bool,
 ) -> Decided {
     let margins = Margins::of(limits);
-    // A page the engine judges itself (the path of the engine alone) is judged without its
-    // running headers and footers, as the read judges its pages (see `mono::page_face`); a
-    // page the read judged keeps its judgement.
+    // A page the engine judges itself (the path of the engine alone) is judged once here,
+    // without its running headers and footers, and the runs that leave the face with the
+    // judgement are taken out of it before the segmentation, as the read does with its pages
+    // (see `mono::judge_page`); a page the read judged keeps its judgement.
     let running = if matches!(page.face, layoutregions::FaceIn::Unjudged)
         && page
             .texts
@@ -296,6 +297,8 @@ fn decide_in_order(
     } else {
         Vec::new()
     };
+    let judged = layoutregions::segment::mono::judge_page(page, edges, &running);
+    let page: &PageIn = &judged;
     let (segs, drawn) = layoutregions::segment::segment_page_drawn_edges(
         page, grids, edges, &running, limits, stop,
     );

@@ -1493,7 +1493,9 @@ fn judge_face(
     for i in out {
         let (r, t) = (&mut flow.runs[i as usize], &mut engine_in.texts[i as usize]);
         r.family &= !crate::text::MONOSPACED;
-        t.font_kind = engine::text_run(r).font_kind;
+        // As `engine::text_run` maps a run without the bit: its family key and no face.
+        t.font = r.family;
+        t.font_kind = layoutregions::FontKind::Unknown;
     }
     let Some(face) = face else {
         engine_in.face = FaceIn::NoFace;

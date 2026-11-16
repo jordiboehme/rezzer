@@ -775,6 +775,35 @@ pub fn out_of_face(face: Option<&PageFace>, texts: &[TextRun], running: &[u32]) 
         .collect()
 }
 
+/// `page` as the engine reads it on: a page the host did not judge is judged once ([`judged`]
+/// with its running lines `running` and the listings it shares with the pages around it,
+/// `edges`), and the runs that leave the face with the judgement ([`out_of_face`]) are taken
+/// out of it, so that no later step (the lines, the segmentation, the typers) reads them as
+/// in the face; the judgement goes with the page ([`crate::FaceIn`]). This is what a host
+/// that judges the page itself does with its own runs. A page the host judged is handed on as
+/// it is.
+pub fn judge_page<'a>(
+    page: &'a crate::PageIn,
+    edges: Edges,
+    running: &[u32],
+) -> std::borrow::Cow<'a, crate::PageIn> {
+    if !matches!(page.face, crate::FaceIn::Unjudged) {
+        return std::borrow::Cow::Borrowed(page);
+    }
+    let per_line = crate::extract::table::texted_per_line(&page.texts);
+    let face = judged(page, &per_line, edges, running);
+    let out = out_of_face(face.as_ref(), &page.texts, running);
+    let mut judged_page = page.clone();
+    for i in out {
+        judged_page.texts[i as usize].font_kind = FontKind::Unknown;
+    }
+    judged_page.face = match face {
+        Some(f) => crate::FaceIn::Judged(f),
+        None => crate::FaceIn::NoFace,
+    };
+    std::borrow::Cow::Owned(judged_page)
+}
+
 /// How far over or under a run of the monospaced face text in another face stands to be the
 /// text around it, in sizes of the run: three, the lines next to it and the line after those.
 pub const AROUND: f32 = 3.0;
