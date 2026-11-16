@@ -379,4 +379,4 @@ Every path that builds a label text follows the rule: the strip pairs (`labels_i
 | a8 | A1 readers (seen by red tests and dumps) | 190 |
 | a9 | A1 10 + B3 3, on the truth made again | 177 |
 
-Part 2b starts at 177: A7 39, A6 33, A5 86, A2 9, A4 5, A3 5.
+Part 2b starts at 180 (measured; the plan said 177 before the a2 ruling that counts three B5 facts as A3 reads): A7 39, A6 33, A5 86, A2 9, A4 5, A3 8.

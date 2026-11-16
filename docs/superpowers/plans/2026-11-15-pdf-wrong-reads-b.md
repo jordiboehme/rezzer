@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** take the wrong count of the three-outcome scorecard from 177 (after part 2a) to 0 by fixing the groups A7, A5, A2, A6, A4 and A3 of the PDF reader, then close 0.1.1 part 2 with a full measure, the docs and the release notes.
+**Goal:** take the wrong count of the three-outcome scorecard from 180 (after part 2a; 177 in the first draft, plus the three facts of a2 that the part a ruling counts as A3 reads, so A3 is 8) to 0 by fixing the groups A7, A5, A2, A6, A4 and A3 of the PDF reader, then close 0.1.1 part 2 with a full measure, the docs and the release notes.
 
 **Architecture:** one task per group, each from its real failure and path trace, with the rule in the layout engine. A2 comes before A4 and A3 because their fallbacks use its output (a refused area written as an aligned laid-out block). A3 is traced in a task of its own before its rule is written. The last task measures dev and held, reads every changed dump and writes the public text.
 
@@ -46,7 +46,7 @@ Every line of the Global Constraints of part 2a holds here, word for word (the c
 - [ ] **Step 2: Run them.** `cargo nextest run -p layoutregions`. Expected: the first FAILS, the others PASS.
 - [ ] **Step 3: Implement the rule.**
 - [ ] **Step 4: Unpin.** Remove the first `known.rs` entry of the shape; the two-page entry keeps `Inv::Role` only (its cause is the legend taken as a footer) and loses `Inv::Paragraph`. `cargo nextest run -p rezzer-read-pdf --test variants` PASS; metamorphic pins of the shape only go down.
-- [ ] **Step 5: Measure.** Expected wrong: minus 39 (138 [177]); generated held text 0. Every fact the bar prints gets its reason.
+- [ ] **Step 5: Measure.** Expected wrong: minus 39 (141 [180]); generated held text 0. Every fact the bar prints gets its reason.
 - [ ] **Step 6: Gate and commit.** `fix(layout): leave a piece far right of the name out of the address`.
 
 ---
@@ -71,7 +71,7 @@ Every line of the Global Constraints of part 2a holds here, word for word (the c
 - [ ] **Step 2: Run them.** Expected: the first and the support tests FAIL, the cut tests PASS.
 - [ ] **Step 3: Implement the rule.**
 - [ ] **Step 4: Unpin.** Remove the `known.rs` entry of the shape and any metamorphic line it frees. `cargo nextest run -p rezzer-read-pdf --test variants --test tables` PASS.
-- [ ] **Step 5: Measure.** Expected wrong: minus 86 (52 [138]); generated dev table 0. Read every corpus and forms table whose rows changed.
+- [ ] **Step 5: Measure.** Expected wrong: minus 86 (55 [141]); generated dev table 0. Read every corpus and forms table whose rows changed.
 - [ ] **Step 6: Gate and commit.** `fix(layout): keep a drawn row whole when two column titles have as many lines`.
 
 ---
@@ -108,7 +108,7 @@ Every line of the Global Constraints of part 2a holds here, word for word (the c
 - [ ] **Step 2: Run them.** Expected: FAIL.
 - [ ] **Step 3: Implement** the evidence, the output and the stacks.
 - [ ] **Step 4: Run** `cargo nextest run -p rezzer-read-pdf -p rezzer-render -p layoutregions -p scorecard` and the corpus test. Every changed snapshot is a refused grid now kept as laid out, or the new note wording; list each with its file and page.
-- [ ] **Step 5: Measure, reasons and the allow list.** The standard measure (`B` = Task b2) and the check run (this task's reads with the b2 tool: the 9 facts stay `WRONG` there; every fact that moves only with the new tool is the check's share, listed). Expected wrong: minus 9 (43 [52]); corpus-untagged dev table 0, forms-untagged dev table 5 (A3 only), forms-untagged held table 0. A fact that was held in a paragraph of a changed region and is now missing goes into the allow file under the named exception, one line each; any other drop blocks.
+- [ ] **Step 5: Measure, reasons and the allow list.** The standard measure (`B` = Task b2) and the check run (this task's reads with the b2 tool: the 9 facts stay `WRONG` there; every fact that moves only with the new tool is the check's share, listed). Expected wrong: minus 9 (46 [55]); corpus-untagged dev table 0, forms-untagged dev table 8 (A3 only), forms-untagged held table 0. Read by eye the untagged `bmf-lstbesch-2026` item of the form's line 23: its number is right since part a, but its text runs from the label into the second sub-row while the first sub-row stands apart (final review of part a, M8); say in the report whether the A2 rule parts it. A fact that was held in a paragraph of a changed region and is now missing goes into the allow file under the named exception, one line each; any other drop blocks.
 - [ ] **Step 6: Gate and commit.** `fix(pdf): keep a refused table with tall cells as laid out and aligned`.
 
 ---
@@ -142,7 +142,7 @@ When both candidates fit, the evidence is a tie: the band order of today stays, 
 - [ ] **Step 2: Run them.** Expected: the first and the frame content test FAIL, the others PASS.
 - [ ] **Step 3: Implement tier 1, measure, then tier 2.**
 - [ ] **Step 4: Unpin.** Remove the `known.rs` entry of "a column flowing past a framed figure" and the metamorphic lines of the shape that hold now. `cargo nextest run -p rezzer-read-pdf --test variants --test metamorphic --test text` and `cargo nextest run -p layoutregions` PASS.
-- [ ] **Step 5: Measure.** Expected wrong: minus 33 (10 [43]); generated dev order 0. Say which tier is kept and why. The allow file does not apply to this task: no held fact may drop.
+- [ ] **Step 5: Measure.** Expected wrong: minus 33 (13 [46]); generated dev order 0. Say which tier is kept and why. The allow file does not apply to this task: no held fact may drop.
 - [ ] **Step 6: Gate and commit.** `fix(layout): read a column on past a frame when the band order is ruled out`.
 
 ---
@@ -171,7 +171,7 @@ It is typed on its own; when no type is clear, it is one aligned laid-out block 
 - [ ] **Step 2: Run them.** Expected: the first FAILS, the guards PASS.
 - [ ] **Step 3: Implement the rule.**
 - [ ] **Step 4: Run** `cargo nextest run -p layoutregions -p rezzer-read-pdf` and the metamorphic tests; pins only go down.
-- [ ] **Step 5: Measure.** Expected wrong: minus 5 (5 [10]); corpus-untagged dev text 0. A held fact of the column that turns missing because the column became a laid-out block goes into the allow file under the named exception, one line each.
+- [ ] **Step 5: Measure.** Expected wrong: minus 5 (8 [13]); corpus-untagged dev text 0. A held fact of the column that turns missing because the column became a laid-out block goes into the allow file under the named exception, one line each.
 - [ ] **Step 6: Gate and commit.** `fix(layout): read a margin column with its own lines across bands as one block`.
 
 ---
@@ -197,7 +197,7 @@ The controller has the report reviewed before Task b7 starts.
 1. a column gutter that is empty in every row of the candidate, header rows included, with a header of its own on each side, parts the candidate into tables side by side, each then checked as a table on its own;
 2. a header cell of several lines that shares a row with a data cell is a sign of a wrong grid: the candidate is refused and goes Task b3's way (aligned, kept as laid out, with its note).
 
-**Fallback, stated:** the split into three tables is the goal. Where only evidence 2 holds, the honest answer is the laid-out block: the 5 facts become missing, and a fact the merged table held that turns missing goes into the allow file under the named exception. If neither rule can be made to fire on the trace, the output change that still reaches 0 is to write the whole answer-sheet region as an aligned laid-out run with a note that its columns could not be parted.
+**Fallback, stated:** the split into three tables is the goal. Where only evidence 2 holds, the honest answer is the laid-out block: the 8 facts become missing, and a fact the merged table held that turns missing goes into the allow file under the named exception. If neither rule can be made to fire on the trace, the output change that still reaches 0 is to write the whole answer-sheet region as an aligned laid-out run with a note that its columns could not be parted.
 
 **Files:**
 - Modify: the finder Task b6 names, in `crates/formats/layoutregions/src/extract/table/`
@@ -209,7 +209,7 @@ The controller has the report reviewed before Task b7 starts.
 - [ ] **Step 2: Run them.** Expected: the first two FAIL.
 - [ ] **Step 3: Implement the reviewed rule.**
 - [ ] **Step 4: Run** `cargo nextest run -p layoutregions -p rezzer-read-pdf` and the corpus test; list each table that split or turned laid out.
-- [ ] **Step 5: Measure.** Expected wrong: minus 5 (0 [5]). The dump of page 8 shows no row with texts of two test columns.
+- [ ] **Step 5: Measure.** Expected wrong: minus 8 (0 [8]). The dump of page 8 shows no row with texts of two test columns. The watch (`watch-a3.tsv`) breaks on every watched fact that leaves its baseline, also on a fix: once the red tests and the read by eye close a fact, write its new baseline into a new watch file with the reason, on purpose, and run the bar with that file; never drop the watch.
 - [ ] **Step 6: Gate and commit.** `fix(layout): part an answer sheet at the gutters of its test columns`.
 
 ---
@@ -222,11 +222,12 @@ The controller has the report reviewed before Task b7 starts.
 ### Steps
 
 - [ ] **Step 1: Full measure.** `scripts/measure/scorecard.sh` on the head and `rescore.sh` of `sc-P1` with the head's tool and truth; `scorecard bar` between them with the allow files of b3, b5 and b7. `wrong` is 0 in every set, half and class. Write the table of passed, missing and wrong per set, half and class, before and after, and say per group (A1 to A8) where its facts went. Name any gain on dev with a loss on held.
+- [ ] **Step 1b: Make every truth again with the final tool** (final review of part a, I2): `truth.sh` today does not give the truth in use for `irs-f6744`, `irs-f941`, `bmf-lstbesch-2026` and the repo file `irs-f1040-2025`. Make the corpus and forms truths again with the head's tool into new folders (never delete a truth folder), score the head on them and name every verdict that moves. The three text facts of `irs-f6744` that the a2 lead rule brought into the sample read wrong only because the check counts the reader's "possible table not rebuilt" notice paragraph as text between the parts of a split text (traced in the part a final fix); fix that in the check (a notice is no text of the file) with a red test, or name them. The measure of the code set sees no region kind (M4): add a fact for the kind of a block or one public file with code under a free license in its held half.
 - [ ] **Step 2: Cross check on the old truth.** Rescore the head's reads on the forms truth kept before part 2a's Task a9 (`$MEASURE_HOME/truth/forms-<before a9>`) and the corpus truth of `A2C`: list every fact that is wrong there and say why (a list number the old truth did not have is expected; anything else is a finding).
 - [ ] **Step 3: Read every changed dump** between `sc-P1` and the head: name each file and variant and say in one line what changed (better, the same, or the named fallback of a task), in neutral words. Check the A3 facts of irs-f6744 page 8 by eye.
 - [ ] **Step 4: The pins that stay.** List every entry left in `tests/variants/known.rs` and in the `KNOWN` lists of `tests/form_fields/main.rs`, one line each on why it is no wrong read by the AGENTS definition (every text kept once and in order, no value in a wrong row or pair, a named loss). An entry that is a wrong read by that definition is a finding: report it; the claim "no known wrong read" does not hold while it stands.
-- [ ] **Step 5: docs/formats/pdf.md.** In plain words: a numbered list keeps the numbers the page prints, a list starts again where the numbers jump, and two lists side by side use `.` and `)` so Markdown keeps them apart; a raised number after a label that no footnote explains is written after the label with a space, but a raised power after a unit and an ordinal stay with their word; a table that cannot be rebuilt but has cells of several lines is kept as laid out, aligned in its columns, with a note; a narrow column at the edge of a page that runs past pictures on its own lines is read as one block; a date beside a name on a letter is not part of the address; a column that goes on under a frame across the page is read on before the next column when its hyphen shows it, else the page is read band by band; a drawn row is one row when two column titles have as many lines, and a table with a rule after every second record then shows two records in one row; a line with a colon breaks only where the line above can end. The JSON part: `start` on a list. No internal names, no Oxford comma, no em or en dashes.
-- [ ] **Step 6: release-notes/v0.1.1.md.** Add the fixes under `## Fixes` in the owner's voice, after the part 1 entries: short plain sentences, everyday words, no idioms, no Oxford comma, no em or en dashes, nothing the reader cannot know. One bold lead per fix, then what was wrong before and what Rezzer does now, as the existing entries do. Keep "Breaking changes: None." (the new `start` field is optional). Example of the tone: "**Numbered lists keep their numbers.** Before, a line that starts with 16 in a PDF became a list item with the number 1. Now the list starts at 16, as on the page."
+- [ ] **Step 5: docs/formats/pdf.md.** In plain words: a numbered list keeps the numbers the page prints, a list starts again where the numbers jump, and two lists side by side use `.` and `)` so Markdown keeps them apart; a raised number after a label that no footnote explains is written after the label with a space, and a raised number or star right after a number is always written apart from it in any text, but a raised power after a unit and an ordinal stay with their word; name the known limits: a number with a raised power reads with a space (`10 6`), a raised digit after `in` or after a word of letters only is a marker, a price with raised cents reads as two numbers; a table that cannot be rebuilt but has cells of several lines is kept as laid out, aligned in its columns, with a note; a narrow column at the edge of a page that runs past pictures on its own lines is read as one block; a date beside a name on a letter is not part of the address; a column that goes on under a frame across the page is read on before the next column when its hyphen shows it, else the page is read band by band; a drawn row is one row when two column titles have as many lines, and a table with a rule after every second record then shows two records in one row; a line with a colon breaks only where the line above can end. The JSON part: `start` on a list. No internal names, no Oxford comma, no em or en dashes.
+- [ ] **Step 6: release-notes/v0.1.1.md.** Add the fixes under `## Fixes` in the owner's voice, after the part 1 entries: short plain sentences, everyday words, no idioms, no Oxford comma, no em or en dashes, nothing the reader cannot know. One bold lead per fix, then what was wrong before and what Rezzer does now, as the existing entries do. Keep "Breaking changes: None." (the new `start` field is optional). Check the sentence of the colon lines (line 8 today, "keep their own line"): since part a a colon line that goes on a wrapped sentence is joined to it, so say that. Example of the tone: "**Numbered lists keep their numbers.** Before, a line that starts with 16 in a PDF became a list item with the number 1. Now the list starts at 16, as on the page."
 - [ ] **Step 7: Full gate.**
   ```bash
   export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -249,12 +250,12 @@ The controller has the report reviewed before Task b7 starts.
 
 | After | Fixes | Wrong |
 |---|---|---|
-| (part 2a) | | 177 |
-| b1 | A7 39 | 138 |
-| b2 | A5 86 | 52 |
-| b3 | A2 9 (fallback: aligned laid-out block) | 43 |
-| b4 | A6 33 | 10 |
-| b5 | A4 5 | 5 |
-| b6 | trace only | 5 |
-| b7 | A3 5 | 0 |
+| (part 2a) | | 180 |
+| b1 | A7 39 | 141 |
+| b2 | A5 86 | 55 |
+| b3 | A2 9 (fallback: aligned laid-out block) | 46 |
+| b4 | A6 33 | 13 |
+| b5 | A4 5 | 8 |
+| b6 | trace only | 8 |
+| b7 | A3 8 | 0 |
 | b8 | none | 0 |
