@@ -4084,7 +4084,8 @@ pub(crate) fn time_over(budget: &Budget) -> Result<(), LimitHit> {
 #[derive(Default)]
 struct Built {
     blocks: Vec<Block>,
-    /// The mark of the last item of the list built last (see [`Built::item`]).
+    /// The mark of the last item of the list built last (see [`Built::item`]), while that list
+    /// is open; cleared with it (see [`Built::close_list`]), so no later item reads a stale mark.
     last_mark: Option<ListMark>,
     stop: Option<LimitHit>,
     /// What is being built now, which a stop cuts.
@@ -4854,6 +4855,12 @@ impl Built {
                 cx,
             );
         }
+    }
+
+    /// Closes the open list `open`: a block that is no item of it stands after it.
+    fn close_list(&mut self, open: &mut Option<Option<usize>>) {
+        *open = None;
+        self.last_mark = None;
     }
 
     /// Adds a list item; it joins the list just built when `list` names the same list and its
@@ -5678,7 +5685,7 @@ fn untagged(
                 continue;
             }
         }
-        open_list = None;
+        out.close_list(&mut open_list);
         out.own(ids, span(flow, &all[i..j]));
         i = j;
     }
@@ -6064,7 +6071,7 @@ fn tagged(flow: &[Run], slots: &[Slot], ids: Option<&[u32]>, cx: &Context<'_>, o
         let taken = std::mem::take(current);
         match slot {
             Slot::Heading(level, _) => {
-                *open = None;
+                out.close_list(open);
                 out.heading(level, taken, cx);
             }
             Slot::Item { list, .. } => {
@@ -6080,11 +6087,11 @@ fn tagged(flow: &[Run], slots: &[Slot], ids: Option<&[u32]>, cx: &Context<'_>, o
                 }
             }
             Slot::Para(_, role) => {
-                *open = None;
+                out.close_list(open);
                 out.paragraph(taken, role, cx);
             }
             Slot::Free | Slot::Cell { .. } => {
-                *open = None;
+                out.close_list(open);
                 out.paragraph(taken, None, cx);
             }
         }
