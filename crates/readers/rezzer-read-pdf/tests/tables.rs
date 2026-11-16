@@ -4558,10 +4558,11 @@ fn a_table_parts_at_a_band_kept_as_laid_out() {
     );
 }
 
-/// The J1 band right under the header: no part of the table holds the titles alone. The band's
-/// text stands first, as laid out, then the table: its header, then its two items.
+/// The J1 band right under the header: the page's order stays. A table of the header rows
+/// alone, then the band's text as laid out, then the two items as a table under the header
+/// again, with the note that the table goes on.
 #[test]
-fn a_band_kept_as_laid_out_under_the_header_leaves_the_header_with_the_body() {
+fn a_band_kept_as_laid_out_under_the_header_keeps_the_order_of_the_page() {
     let bands: [[&[&str]; 3]; 3] = [
         [&["Pin", "Nail"], &["", "8,00"], &[""]],
         [
@@ -4583,20 +4584,32 @@ fn a_band_kept_as_laid_out_under_the_header_leaves_the_header_with_the_body() {
         &extra,
     ));
     let blocks = page(&out, 1);
+    let at: Vec<usize> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| matches!(b, Block::Table { .. }))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(at.len(), 2, "{blocks:?}");
     let pin = blocks
         .iter()
         .position(|b| !matches!(b, Block::Table { .. }) && format!("{b:?}").contains("Pin"))
         .expect("the band's text");
-    let table = blocks
-        .iter()
-        .position(|b| matches!(b, Block::Table { .. }))
-        .expect("a table");
-    assert!(pin < table, "{blocks:?}");
+    assert!(at[0] < pin && pin < at[1], "{blocks:?}");
     let found = tables(blocks);
-    assert_eq!(found.len(), 1, "{found:?}");
     let (head, rows) = &found[0];
-    assert_eq!(*head, 1, "{rows:?}");
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!((*head, rows.len()), (1, 1), "{rows:?}");
     assert_eq!(rows[0][0], "Part");
+    let (head, rows) = &found[1];
+    assert_eq!((*head, rows.len()), (1, 3), "{rows:?}");
+    assert_eq!(rows[0], found[0].1[0]);
     assert!(rows[1][0].starts_with("Bolt small"), "{rows:?}");
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("goes on")),
+        "{:?}",
+        out.document.losses
+    );
 }
