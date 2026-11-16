@@ -188,8 +188,12 @@ fn street_line(l: &str) -> bool {
 
 /// A line of a street with its number before it, as English letters set it (`10 Lane Road`,
 /// `123 Main St.`): a number of at most five digits and an optional letter, then words that
-/// each start with a capital, the last of them letters only.
+/// each start with a capital, the last of them letters only. A line that reads as a town
+/// with its postcode first (see `town_line`: `12345 Townly`) is no such street.
 fn number_first_street(l: &str) -> bool {
+    if town_line(l) {
+        return false;
+    }
     let w: Vec<&str> = l.split_whitespace().collect();
     let number = |n: &str| {
         let digits = n.chars().take_while(char::is_ascii_digit).count();
@@ -246,13 +250,16 @@ fn town_postcode_after(l: &str) -> bool {
 }
 
 /// Whether lines are a postal address as German, English or US letters set it: a town line
-/// (see [`postal`], or with its postcode at the end, see `town_postcode_after`) and a street
-/// line (see [`postal`], or with its number first, see `number_first_street`).
+/// (see [`postal`], or with its postcode at the end, see `town_postcode_after`) and, on
+/// another line, a street line (see [`postal`], or with its number first, see
+/// `number_first_street`). One line is never both the street and the town.
 pub(crate) fn postal_any(lines: &[&str]) -> bool {
-    lines.iter().any(|l| town_line(l) || town_postcode_after(l))
-        && lines
-            .iter()
-            .any(|l| street_line(l) || number_first_street(l))
+    let town = |l: &str| town_line(l) || town_postcode_after(l);
+    let street = |l: &str| street_line(l) || number_first_street(l);
+    lines
+        .iter()
+        .enumerate()
+        .any(|(i, t)| town(t) && lines.iter().enumerate().any(|(j, s)| j != i && street(s)))
 }
 
 /// Whether a line is a line of an address by its own shape: a street or a PO box with its

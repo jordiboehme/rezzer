@@ -4857,3 +4857,27 @@ fn a_given_name_far_right_of_the_surname_stays_with_it() {
     let name = date.iter().find(|r| r.1.contains(&0)).expect("the surname");
     assert!(!name.1.contains(&1), "{date:?}");
 }
+
+/// A street without its number, the number far right on its row (the
+/// street and number fields of a printed form), over a town and a country line: the number
+/// stays in one region with its street.
+#[test]
+fn a_house_number_far_right_of_its_street_stays_with_it() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let texts = vec![
+        wide(run("Alma Quintberg", 40.0, 720.0, 9.0, 0), 70.0),
+        wide(run("Lane", 40.0, 708.3, 9.0, 1), 20.0),
+        wide(run("12", 300.0, 708.3, 9.0, 1), 10.0),
+        wide(run("12345 Townly", 40.0, 696.6, 9.0, 2), 60.0),
+        wide(run("GERMANY", 40.0, 684.9, 9.0, 3), 40.0),
+    ];
+    let body = (0..10u32)
+        .map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        })
+        .collect();
+    let read = decided_over(texts, Vec::new(), body);
+    let street = read.iter().find(|r| r.1.contains(&1)).expect("the street");
+    assert!(street.1.contains(&2), "{read:?}");
+}

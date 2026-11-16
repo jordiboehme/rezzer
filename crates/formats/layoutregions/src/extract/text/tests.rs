@@ -1229,3 +1229,56 @@ fn the_row_of_the_name_is_asked_under_a_line_over_it() {
     assert_eq!(far(0), Some((0, 1)), "beside the line over the name");
     assert_eq!(far(2), None, "beside the street");
 }
+
+/// A street without its number, the number far right on its row (the street and number
+/// fields of a printed form), over a town and a country line: the number stays with its
+/// street. The street and the town of an address are two lines: a town line alone (`12345
+/// Townly`, a number and a capitalised word) is no street too. Both ways: the street with
+/// its number on it and a date far right of the name still part the date.
+#[test]
+fn a_house_number_far_right_of_its_street_stays() {
+    let lines = |street: &str, w: f32, number: bool, date: bool| {
+        let mut runs = vec![placed("Alma Quintberg", 40.0, 70.0, 720.0, 9.0, 0)];
+        if date {
+            runs.push(placed("Day 01.02.2026", 300.0, 70.0, 720.0, 9.0, 0));
+        }
+        runs.push(placed(street, 40.0, w, 708.3, 9.0, 1));
+        if number {
+            runs.push(placed("12", 300.0, 10.0, 708.3, 9.0, 1));
+        }
+        runs.push(placed("12345 Townly", 40.0, 60.0, 696.6, 9.0, 2));
+        runs.push(placed("GERMANY", 40.0, 40.0, 684.9, 9.0, 3));
+        runs
+    };
+    let far = |runs: Vec<TextRun>| address_far_piece(&text_lines(&runs));
+    assert_eq!(
+        far(lines("Lane", 20.0, true, false)),
+        None,
+        "the house number"
+    );
+    assert_eq!(
+        far(lines("Lane 12", 35.0, false, true)),
+        Some((0, 1)),
+        "the date"
+    );
+}
+
+/// A date beside the name that the engine's value shapes read as a date is no address line,
+/// whatever its words: `Day 3/3/2026` goes. A date with its month in words is not read by
+/// them (`March 3, 2026`, `Mai 2026` take the shape of a street with its number) and stays
+/// in the block: a known limit. A street named like a month with its house number stays.
+#[test]
+fn a_date_beside_the_name_is_no_address_line() {
+    let far = |piece: &str| {
+        let name = &[("Quintberg", 40.0, 45.0), (piece, 300.0, 70.0)];
+        address_far_piece(&text_lines(&head_over_address(name)))
+    };
+    assert_eq!(far("Day 3/3/2026"), Some((0, 1)), "a date in figures");
+    assert_eq!(
+        far("March 3, 2026"),
+        None,
+        "a month in words: a known limit"
+    );
+    assert_eq!(far("Mai 2026"), None, "a month and a year: a known limit");
+    assert_eq!(far("May Lane 12"), None, "a street named like a month");
+}

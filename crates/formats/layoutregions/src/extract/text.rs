@@ -572,10 +572,13 @@ pub fn far_piece<R: LineRun>(line: &TextLine<'_, R>, right_edge: f32) -> Option<
 /// - a piece of the name's line stands apart from the name by more than the piece gap and
 ///   starts right of that right edge (see [`far_piece`]);
 /// - the piece says by its text that it is neither a part of the name nor of the address: it
-///   holds a digit (a date, a phone or a customer number), and it is no line of an address of
-///   its own (see `address_line`: a street or a PO box with its number, a town with its
+///   holds a digit (a date, a phone or a customer number), and it is a date in figures (a
+///   word the value shapes and the cut both read as a date) or no line of an address of its
+///   own (see `address_line`: a street or a PO box with its number, a town with its
 ///   postcode, a care-of line). A piece of letters only (a given name in a name field, a
-///   legal form) stays on the name's line;
+///   legal form) stays on the name's line. A date with its month in words is read by no
+///   rule of the engine and takes the shape of a street (`March 3, 2026`): it stays in the
+///   block, a known limit, as does a short number after a label word (`Tel 0301`);
 /// - the lines with the name's line without the piece are a block of an address (see
 ///   [`address_block`]) that holds a postal address as German, English or US letters set it
 ///   (see `postal_any`).
@@ -609,7 +612,14 @@ pub fn address_far_piece<R: LineRun>(lines: &[TextLine<'_, R>]) -> Option<(usize
         let name_line = &lines[i];
         let k = far_piece(name_line, right_edge)?;
         let piece = text_line(&name_line.runs[k..]);
-        if !piece.text.chars().any(|c| c.is_ascii_digit()) || address_line(&piece.text) {
+        // A word of the piece that the value shapes and the cut read as a date (in figures)
+        // makes it a date, whatever the words before it: no address line.
+        let dated = piece
+            .text
+            .split_whitespace()
+            .any(|w| crate::typers::pairs::value_shape(w) && crate::segment::cut::reads_as_date(w));
+        if !piece.text.chars().any(|c| c.is_ascii_digit()) || (!dated && address_line(&piece.text))
+        {
             return None;
         }
         let name = text_line(&name_line.runs[..k]);
