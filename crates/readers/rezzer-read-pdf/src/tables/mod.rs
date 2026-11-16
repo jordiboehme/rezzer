@@ -250,6 +250,9 @@ pub(crate) struct PlannedCell {
     pub col_span: u32,
     /// What the cell says when it has no runs: a field left empty is a grey status.
     pub status: Option<&'static str>,
+    /// The cell's row is written by its line slots (see
+    /// `layoutregions::extract::table::lines::slot_lines`).
+    pub slotted: bool,
 }
 
 /// What a detector found on a page besides tables: a region that may be a table and is left as
@@ -651,13 +654,15 @@ fn planned_rows(table: &TableOut) -> Vec<Vec<PlannedCell>> {
     table
         .rows
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(k, r)| {
             r.iter()
                 .map(|c| PlannedCell {
                     runs: Vec::new(),
                     row_span: c.row_span,
                     col_span: c.col_span,
                     status: c.status,
+                    slotted: table.slotted.contains(&k),
                 })
                 .collect()
         })

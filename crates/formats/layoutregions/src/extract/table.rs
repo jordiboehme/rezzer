@@ -130,6 +130,9 @@ pub struct TableOut {
     /// shows that they go on it (see `grid::grid_cells`): each may be a row of its own. The
     /// reader says so with the table.
     pub unsure_lines: usize,
+    /// Rows written by their line slots (see [`lines::slot_lines`]): drawn rows kept whole
+    /// though nothing proves that their lines are one record.
+    pub slotted: Vec<usize>,
 }
 
 /// What an extractor makes of the lines or the grid it is given.

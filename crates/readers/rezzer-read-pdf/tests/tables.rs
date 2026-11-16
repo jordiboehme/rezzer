@@ -4319,3 +4319,141 @@ fn two_tables_with_the_same_icon_cells_each_have_their_loss() {
     assert_eq!(losses.len(), 2, "{:?}", out.document.losses);
     assert_eq!(losses[0], losses[1]);
 }
+
+/// A ruled table of three columns 120 wide: a header row of `titles` (`\n` parts the lines of
+/// a title), then one drawn band for each of `bands`, each cell its lines from the top, 12
+/// points apart (an empty text leaves its line empty). Each row is as high as its most lines.
+fn lined_page(titles: [&str; 3], bands: &[[&[&str]; 3]]) -> Vec<u8> {
+    let (left, mut top) = (72.0f32, 700.0f32);
+    let mut c = show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
+    c += "0.5 w ";
+    let head: Vec<Vec<&str>> = titles.iter().map(|t| t.split('\n').collect()).collect();
+    let mut rows: Vec<Vec<Vec<&str>>> = vec![head];
+    rows.extend(bands.iter().map(|b| b.iter().map(|c| c.to_vec()).collect()));
+    let mut ys = vec![top];
+    for row in &rows {
+        let most = row.iter().map(Vec::len).max().unwrap_or(1);
+        for (k, cell) in row.iter().enumerate() {
+            for (n, text) in cell.iter().enumerate() {
+                if !text.is_empty() {
+                    let (x, y) = (left + 6.0 + 120.0 * k as f32, top - 14.0 - 12.0 * n as f32);
+                    c += &show("F1", 10.0, x, y, text);
+                }
+            }
+        }
+        top -= 8.0 + 12.0 * most as f32;
+        ys.push(top);
+    }
+    for y in &ys {
+        c += &format!("{left} {y} m {} {y} l S ", left + 360.0);
+    }
+    for k in 0..=3 {
+        let x = left + 120.0 * k as f32;
+        c += &format!("{x} {} m {x} {top} l S ", ys[0]);
+    }
+    c += &show("F1", 10.0, 72.0, top - 40.0, "A paragraph after the table.");
+    pdf(&[Page::text(c)], "")
+}
+
+/// The cells of the tables of page 1, each line break written `<br>`.
+fn lined_cells(out: &ReadOutcome) -> Vec<Vec<Vec<String>>> {
+    page(out, 1)
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table { rows, .. } => Some(
+                rows.iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|c| {
+                                c.inlines
+                                    .iter()
+                                    .map(|i| match i {
+                                        Inline::LineBreak => "<br>".to_string(),
+                                        other => plain_text(std::slice::from_ref(other)),
+                                    })
+                                    .collect::<String>()
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Two item bands that agree with titles of one, two and two lines, then `odd`, a band the
+/// titles do not explain: the table and its cells.
+fn kept_band(odd: [&[&str]; 3]) -> Vec<String> {
+    let bands: [[&[&str]; 3]; 3] = [
+        [
+            &["Bolt small", "Code 17"],
+            &["100,00", "119,00"],
+            &["200,00", "238,00"],
+        ],
+        [
+            &["Nut wide", "Code 18"],
+            &["50,00", "59,50"],
+            &["150,00", "178,50"],
+        ],
+        odd,
+    ];
+    let out = read(&lined_page(
+        ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
+        &bands,
+    ));
+    let mut all = lined_cells(&out);
+    assert_eq!(all.len(), 1, "{all:?}");
+    let rows = all.remove(0);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[1][1], "100,00<br>119,00");
+    rows[3].clone()
+}
+
+/// A band the titles do not explain is kept whole and written by its line slots: a value on
+/// the band's second line keeps an empty first line in its cell, so it stays beside the
+/// second record, never beside the first.
+#[test]
+fn a_kept_band_keeps_a_value_on_its_own_line() {
+    let row = kept_band([&["Pin", "Nail"], &["7,00", "8,00"], &["", "8,00"]]);
+    assert_eq!(row, ["Pin<br>Nail", "7,00<br>8,00", "<br>8,00"]);
+}
+
+/// The honest side: a value on the band's first line only, and three full lines, read as they
+/// stand.
+#[test]
+fn a_kept_band_filled_from_the_top_reads_as_it_stands() {
+    let row = kept_band([&["Pin", "Nail"], &["7,00", "8,00"], &["7,00"]]);
+    assert_eq!(row, ["Pin<br>Nail", "7,00<br>8,00", "7,00"]);
+    let row = kept_band([
+        &["Pin", "Nail", "Tack"],
+        &["7,00", "8,00", "9,00"],
+        &["7,00", "8,00", "9,00"],
+    ]);
+    assert_eq!(
+        row,
+        [
+            "Pin<br>Nail<br>Tack",
+            "7,00<br>8,00<br>9,00",
+            "7,00<br>8,00<br>9,00"
+        ]
+    );
+}
+
+/// An empty line between two lines of a cell of a kept band stays an empty line.
+#[test]
+fn a_kept_band_keeps_an_empty_line_between_two_lines() {
+    let row = kept_band([
+        &["Pin", "Nail", "Tack"],
+        &["7,00", "8,00", "9,00"],
+        &["7,00", "", "9,00"],
+    ]);
+    assert_eq!(
+        row,
+        [
+            "Pin<br>Nail<br>Tack",
+            "7,00<br>8,00<br>9,00",
+            "7,00<br><br>9,00"
+        ]
+    );
+}

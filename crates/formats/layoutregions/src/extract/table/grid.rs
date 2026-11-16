@@ -946,6 +946,7 @@ pub fn grid_cells_with<R: LineRun>(
             })
             .collect(),
         unsure_lines,
+        slotted: Vec::new(),
     })
 }
 

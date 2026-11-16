@@ -69,6 +69,7 @@ pub(super) fn pairs_table(
         row_span: 1,
         col_span: 1,
         status,
+        slotted: false,
     };
     Some(Planned {
         at: flow.at[*first],

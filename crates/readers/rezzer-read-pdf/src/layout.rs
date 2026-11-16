@@ -3096,6 +3096,7 @@ fn line_pairs(area: &mut Flow) -> Option<Planned> {
         row_span: 1,
         col_span: 1,
         status: None,
+        slotted: false,
     };
     // The only line of the area with ink is lone, as the typer reads a group of one line.
     let lone = one_line(area);
@@ -3152,6 +3153,7 @@ fn label_over_value(area: &mut Flow) -> Option<Planned> {
         row_span: 1,
         col_span: 1,
         status,
+        slotted: false,
     };
     let rows: Vec<Vec<PlannedCell>> = under
         .iter()
@@ -4486,7 +4488,7 @@ impl Built {
             .rows
             .iter()
             .flatten()
-            .any(|c| c.runs.windows(2).any(|w| w[0].line != w[1].line));
+            .any(|c| c.slotted || c.runs.windows(2).any(|w| w[0].line != w[1].line));
         let ends = if lined {
             column_ends(&plan.rows, plan.drawn.map(|b| b[0].max(b[2])))
         } else {
@@ -4556,6 +4558,10 @@ impl Built {
             // Each cell's lines stay lines unless a line wraps.
             let lines = if !lined {
                 vec![layoutregions::extract::table::lines::CellLines::default(); row.len()]
+            } else if row.iter().any(|c| c.slotted) {
+                // A drawn row kept whole for want of evidence is written by its line slots.
+                let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
+                layoutregions::extract::table::lines::slot_lines(&runs)
             } else {
                 let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
                 let mut col = 0usize;
@@ -4700,6 +4706,9 @@ impl Built {
         if lines.broken.is_empty() && lines.glued.is_empty() && lines.lead == 0 {
             return self.cell_inlines(runs, cx);
         }
+        if !lines.gaps.is_empty() {
+            return self.gapped_inlines(runs, lines, cx);
+        }
         let charged = time_over(cx.budget).and_then(|()| cx.budget.add_elements(1));
         if let Err(hit) = charged {
             self.stop_at(hit, cx);
@@ -4721,6 +4730,45 @@ impl Built {
         let joined = self.joined_inlines(&refs, &breaks, &glued, cx);
         self.in_cell = false;
         out.extend(joined?);
+        Some(out)
+    }
+
+    /// [`Built::lined_inlines`] for a cell with empty lines between its lines (see
+    /// `lines.gaps`): the runs are written in stretches parted where an empty line stands, with
+    /// a line break and the empty lines between two stretches.
+    fn gapped_inlines(
+        &mut self,
+        runs: &[Run],
+        lines: &layoutregions::extract::table::lines::CellLines,
+        cx: &Context<'_>,
+    ) -> Option<Vec<Inline>> {
+        let mut out: Vec<Inline> = Vec::new();
+        let mut from = 0usize;
+        let mut cuts: Vec<(usize, usize)> = lines.gaps.clone();
+        cuts.push((runs.len(), 0));
+        let mut before = lines.lead;
+        for (at, empty) in cuts {
+            let part = layoutregions::extract::table::lines::CellLines {
+                lead: before,
+                broken: lines
+                    .broken
+                    .iter()
+                    .filter(|&&k| k > from && k < at)
+                    .map(|&k| k - from)
+                    .collect(),
+                glued: lines
+                    .glued
+                    .iter()
+                    .filter(|&&k| k > from && k < at)
+                    .map(|&k| k - from)
+                    .collect(),
+                gaps: Vec::new(),
+            };
+            out.extend(self.lined_inlines(&runs[from..at], &part, cx)?);
+            // The break that ends the stretch's last line, then its empty lines.
+            before = 1 + empty;
+            from = at;
+        }
         Some(out)
     }
 
@@ -6709,6 +6757,7 @@ mod tests {
                         row_span: 1,
                         col_span: 1,
                         status: None,
+                        slotted: false,
                     }]
                 })
                 .collect(),
@@ -6827,6 +6876,7 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             }]],
             trs: Vec::new(),
             additions: Vec::new(),
@@ -6884,6 +6934,7 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             }]],
             trs: Vec::new(),
             additions: Vec::new(),

@@ -1593,12 +1593,13 @@ fn a_merged_or_open_band_leaves_no_proof() {
     assert_eq!(rows[1][0], "Bolt small<br>Code 17");
 }
 
-/// The table of `g` with its count of lines kept in a band for want of evidence.
-fn drawn_unsure(g: &Grid) -> usize {
+/// The count of lines `g` keeps in a band for want of evidence, and the rows written by their
+/// line slots.
+fn drawn_unsure(g: &Grid) -> (usize, Vec<usize>) {
     let Cells::Table(table) = read(g) else {
         panic!("a table");
     };
-    table.unsure_lines
+    (table.unsure_lines, table.slotted)
 }
 
 /// A total band of one line in the amount columns has no second line to cut: it is left out
@@ -1688,7 +1689,7 @@ fn a_band_that_does_not_agree_is_kept_whole_and_said() {
     let rows = drawn_rows(&g);
     assert_eq!(rows.len(), 4, "{rows:?}");
     assert_eq!(rows[3], ["Pin short<br>Code 19", "7,00<br>8,33", "7,00"]);
-    assert_eq!(drawn_unsure(&g), 1);
+    assert_eq!(drawn_unsure(&g), (1, vec![3]));
     // Two agreeing bands against two that do not: no proof.
     assert_eq!(
         titles_prove_records(
@@ -1701,5 +1702,5 @@ fn a_band_that_does_not_agree_is_kept_whole_and_said() {
     let g = drawn(&ONE_TWO_TWO, &four);
     let rows = drawn_rows(&g);
     assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
-    assert_eq!(drawn_unsure(&g), 0);
+    assert_eq!(drawn_unsure(&g), (0, vec![]));
 }

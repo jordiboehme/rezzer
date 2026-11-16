@@ -8,6 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::banded::{BAND_EDGE, BODY_GAP, row_starts};
+#[cfg(doc)]
+use super::lines;
 use super::{
     CELL_GAP, CROSSES_LINES, CellOut, Cells, EMPTY_CELLS, MAX_SQUARES, NO_ROWS_AND_COLUMNS,
     PROSE_LINE, PROSE_WORDS, RUNS_INTO_CELL, RunRange, SENTENCE_ACROSS, TableOut, alone_on_line,
@@ -501,7 +503,8 @@ pub fn ruled_cells<R: LineRun>(
     let cell_at = |x: f32, y: f32| cells.cell_at(x, y);
     // Rows of the body that only column rules part: the lines of a band that fill at
     // least half of its columns with text, the first of them included, each start a row.
-    let (mut anchors, unsure_lines) = anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
+    let (mut anchors, unsure_lines, kept) =
+        anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
     // The lines under a header of hanging rules are rows by the header's columns.
     open_anchors(runs, within, (xs, ys), s.open, &row_at, &mut anchors);
     let bands = Bands { anchors };
@@ -630,6 +633,22 @@ pub fn ruled_cells<R: LineRun>(
     for &p in gone.iter().rev() {
         planned_rows.remove(p);
     }
+    // The rows of the bands kept whole for want of evidence: written by their line slots.
+    let slotted: Vec<usize> = if kept.is_empty() {
+        Vec::new()
+    } else {
+        planned_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                row.iter().flat_map(|c| &c.runs).any(|&i| {
+                    let r = cells.row_at(middle(&runs[i]).1);
+                    kept.contains(&r)
+                })
+            })
+            .map(|(k, _)| k)
+            .collect()
+    };
     Cells::Table(TableOut {
         rows: planned_rows,
         header_rows,
@@ -638,6 +657,7 @@ pub fn ruled_cells<R: LineRun>(
         cuts: Vec::new(),
         pictures: Vec::new(),
         unsure_lines,
+        slotted,
     })
 }
 
@@ -1402,7 +1422,8 @@ fn lines_per_column(runs: &[(f32, f32, usize)], cols: usize) -> Vec<usize> {
 /// half of the cells that hold text in the band (an empty first cell included). No band is
 /// cut when the rules part most bands into one record each, nor when the titles prove that it
 /// is one record or leave it unexplained (see [`titles_prove_records`]); with it, the count of
-/// lines kept in such unexplained bands that the cut would have made rows (unsure lines).
+/// lines kept in such unexplained bands that the cut would have made rows (unsure lines), and
+/// the grid rows of those bands (written by line slots, see [`lines::slot_lines`]).
 fn anchor_rows<R: LineRun>(
     runs: &[R],
     within: &[usize],
@@ -1410,7 +1431,7 @@ fn anchor_rows<R: LineRun>(
     cells: &Squares<'_>,
     row_at: &dyn Fn(f32) -> usize,
     cell_at: &dyn Fn(f32, f32) -> (usize, usize),
-) -> (Vec<Vec<f32>>, usize) {
+) -> (Vec<Vec<f32>>, usize, Vec<usize>) {
     let (is_open, owner, extent) = (&cells.is_open, &cells.owner, &cells.extent);
     let rows = is_open.len();
     let mut out: Vec<Vec<f32>> = vec![Vec::new(); rows];
@@ -1501,6 +1522,7 @@ fn anchor_rows<R: LineRun>(
     // nor explain is not cut either (a cut would part a record on no evidence): its lines stay
     // in its cells and are counted as unsure, so the table says so.
     let mut unsure = 0usize;
+    let mut kept: Vec<usize> = Vec::new();
     let heads = title_lines(&titles, cols);
     let proof = heads
         .as_ref()
@@ -1512,11 +1534,14 @@ fn anchor_rows<R: LineRun>(
                 BandFit::Agrees => out[*r].clear(),
                 BandFit::Summary => {}
                 BandFit::Other => {
-                    unsure += out[*r].len().saturating_sub(1);
+                    if !out[*r].is_empty() {
+                        unsure += out[*r].len() - 1;
+                        kept.push(*r);
+                    }
                     out[*r].clear();
                 }
             }
         }
     }
-    (out, unsure)
+    (out, unsure, kept)
 }

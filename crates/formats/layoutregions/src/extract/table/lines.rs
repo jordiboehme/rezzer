@@ -264,6 +264,65 @@ pub struct CellLines {
     /// The runs that start a line going on right after the line before it, with no space: an
     /// address that runs on.
     pub glued: Vec<usize>,
+    /// Empty lines between two lines of the cell: each run (by its place in the cell's runs)
+    /// that starts a line after a break, with the count of empty lines before it (see
+    /// [`slot_lines`]).
+    pub gaps: Vec<(usize, usize)>,
+}
+
+/// How the cells of a drawn row kept whole for want of evidence (see `ruled::anchor_rows`) are
+/// written: by the row's line slots. The baselines of all cells of the row make its slots
+/// (runs within a third of their size of a slot's first baseline stand on it); every line of a
+/// cell is a line of its own, and each cell keeps an empty line for each slot it leaves empty
+/// before its first line and between two of its lines. So a value stays beside the values of
+/// its own record: a value on the second line keeps an empty first line, never moving up
+/// beside the first record. Empty slots after a cell's last line are not written.
+pub fn slot_lines<R: LineRun>(cells: &[&[R]]) -> Vec<CellLines> {
+    let mut ys: Vec<(f32, f32)> = cells
+        .iter()
+        .flat_map(|c| c.iter())
+        .filter(|r| !r.text().trim().is_empty())
+        .map(|r| (r.y(), r.size().max(1.0)))
+        .collect();
+    ys.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut slots: Vec<f32> = Vec::new();
+    for (y, size) in ys {
+        if slots.last().is_none_or(|f| f - y > 0.3 * size) {
+            slots.push(y);
+        }
+    }
+    let slot_of = |y: f32| {
+        slots
+            .iter()
+            .enumerate()
+            .min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()))
+            .map_or(0, |p| p.0)
+    };
+    cells
+        .iter()
+        .map(|cell| {
+            let mut out = CellLines::default();
+            let mut prev: Option<usize> = None;
+            for (k, r) in cell.iter().enumerate() {
+                if r.text().trim().is_empty() {
+                    continue;
+                }
+                let slot = slot_of(r.y());
+                match prev {
+                    None => out.lead = slot,
+                    Some(p) if slot > p => {
+                        out.broken.push(k);
+                        if slot > p + 1 {
+                            out.gaps.push((k, slot - p - 1));
+                        }
+                    }
+                    Some(_) => {}
+                }
+                prev = Some(prev.map_or(slot, |p| p.max(slot)));
+            }
+            out
+        })
+        .collect()
 }
 
 /// How the cells of one table row (each its runs, in reading order) are written: each cell's
@@ -358,6 +417,7 @@ pub fn cell_lines<R: LineRun>(
                 lead,
                 broken,
                 glued,
+                gaps: Vec::new(),
             }
         })
         .collect()
@@ -398,6 +458,36 @@ mod tests {
             .into_iter()
             .map(|c| (c.lead, c.broken))
             .collect()
+    }
+
+    /// A row written by its line slots: each cell keeps an empty line for a slot it leaves
+    /// empty before its first line and between two of its lines; two runs on one slot are one
+    /// line.
+    #[test]
+    fn slots_keep_empty_lines_before_and_between_lines() {
+        let names = [
+            run("Pin", 40.0, 100.0),
+            run("Nail", 40.0, 88.0),
+            run("Tack", 40.0, 76.0),
+        ];
+        let late = [run("8,00", 200.0, 88.0)];
+        let holed = [run("7,00", 300.0, 100.0), run("9,00", 300.0, 76.0)];
+        let one = [run("Lorem", 400.0, 100.0), run("ipsum", 430.0, 100.4)];
+        let cells: [&[TextRun]; 4] = [&names, &late, &holed, &one];
+        type Slotted = (usize, Vec<usize>, Vec<(usize, usize)>);
+        let got: Vec<Slotted> = slot_lines(&cells)
+            .into_iter()
+            .map(|c| (c.lead, c.broken, c.gaps))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (0, vec![1, 2], vec![]),
+                (1, vec![], vec![]),
+                (0, vec![1], vec![(1, 1)]),
+                (0, vec![], vec![]),
+            ]
+        );
     }
 
     /// A timetable row: the stops and the times keep their lines; a platform on the second line

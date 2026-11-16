@@ -450,6 +450,7 @@ pub(super) fn borderless(
                                     row_span: 1,
                                     col_span: 1,
                                     status: None,
+                                    slotted: false,
                                 })
                                 .collect()
                         })
@@ -1825,12 +1826,14 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             },
             PlannedCell {
                 runs: Vec::new(),
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             },
         ];
         split_title(&mut row, 0, 0, 6);
