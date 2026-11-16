@@ -271,63 +271,120 @@ pub struct CellLines {
 }
 
 /// How the cells of a drawn row kept whole for want of evidence (see `ruled::anchor_rows`) are
-/// written: by the row's line slots. The baselines of all cells of the row make its slots
-/// (runs within a third of their size of a slot's first baseline stand on it); every line of a
-/// cell is a line of its own, and each cell keeps an empty line for each slot it leaves empty
-/// before its first line and between two of its lines. So a value stays beside the values of
-/// its own record: a value on the second line keeps an empty first line, never moving up
-/// beside the first record. Empty slots after a cell's last line are not written.
-pub fn slot_lines<R: LineRun>(cells: &[&[R]]) -> Vec<CellLines> {
-    // The runs with text, from the top: (baseline, size, cell, place in the cell).
-    let mut all: Vec<(f32, f32, usize, usize)> = cells
+/// written: by the row's line slots, or `None` when a run cannot be set on one slot for sure.
+///
+/// The runs on the base line make the slots, taken by baseline from the top (so the order of
+/// the input does not matter): a run joins the open slot when its baseline lies within
+/// [`SLOT_NEAR`] of the larger size of the two of the slot's median baseline, else it opens the
+/// next. A raised or lowered run (a footnote reference) takes the slot of the base run before it
+/// in its cell (or after it, when it comes first) and never opens one. Each run must then lie
+/// within that window of its own slot's median and of no other; a run that lies near two
+/// slots or none, a cell whose runs do not go down the slots in order, or a raised run without
+/// a base run in its cell leaves the row unsure (`None`): the caller keeps it as laid out with a
+/// note instead, so no value can land on another record's line.
+///
+/// Every line of a cell is a line of its own, and each cell keeps an empty line for each slot
+/// it leaves empty before its first line and between two of its lines: a value on the second
+/// line keeps an empty first line, never moving up beside the first record. Empty slots after a
+/// cell's last line are not written.
+pub fn slot_lines<R: LineRun>(cells: &[&[R]]) -> Option<Vec<CellLines>> {
+    use crate::input::Shift;
+    let near = |a: f32, b: f32| SLOT_NEAR * a.max(b);
+    // The runs with text on the base line, from the top: (baseline, size, cell, place).
+    let mut base: Vec<(f32, f32, usize, usize)> = cells
         .iter()
         .enumerate()
         .flat_map(|(c, cell)| {
             cell.iter()
                 .enumerate()
-                .filter(|(_, r)| !r.text().trim().is_empty())
+                .filter(|(_, r)| !r.text().trim().is_empty() && r.shift() == Shift::Base)
                 .map(move |(k, r)| (r.y(), r.size().max(1.0), c, k))
         })
         .collect();
-    all.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // Each run keeps the slot it joins here: one rule builds the slots and places the runs, so
-    // a run the rule counts on a line never moves to a nearer slot opened after it.
-    let mut slot: Vec<Vec<Option<usize>>> = cells.iter().map(|c| vec![None; c.len()]).collect();
-    let mut first: Option<f32> = None;
-    let mut n = 0usize;
-    for (y, size, c, k) in all {
-        if first.is_some_and(|f| f - y > 0.3 * size) {
-            n += 1;
-            first = Some(y);
-        } else if first.is_none() {
-            first = Some(y);
+    base.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)));
+    // The slots: their baselines and the largest size on each.
+    let mut slots: Vec<(Vec<f32>, f32)> = Vec::new();
+    let median = |ys: &[f32]| -> f32 {
+        let mut v = ys.to_vec();
+        v.sort_by(f32::total_cmp);
+        let m = v.len() / 2;
+        if v.len() % 2 == 1 {
+            v[m]
+        } else {
+            (v[m - 1] + v[m]) / 2.0
         }
-        slot[c][k] = Some(n);
+    };
+    let mut slot: Vec<Vec<Option<usize>>> = cells.iter().map(|c| vec![None; c.len()]).collect();
+    for &(y, size, c, k) in &base {
+        let joins = slots
+            .last()
+            .is_some_and(|(ys, big)| (median(ys) - y).abs() <= near(size, *big));
+        if !joins {
+            slots.push((Vec::new(), size));
+        }
+        let last = slots.last_mut()?;
+        last.0.push(y);
+        last.1 = last.1.max(size);
+        slot[c][k] = Some(slots.len() - 1);
     }
-    slot.iter()
-        .map(|of| {
-            let mut out = CellLines::default();
-            let mut prev: Option<usize> = None;
-            for (k, s) in of.iter().enumerate() {
-                let Some(s) = *s else {
-                    continue;
-                };
-                match prev {
-                    None => out.lead = s,
-                    Some(p) if s > p => {
-                        out.broken.push(k);
-                        if s > p + 1 {
-                            out.gaps.push((k, s - p - 1));
-                        }
-                    }
-                    Some(_) => {}
-                }
-                prev = Some(prev.map_or(s, |p| p.max(s)));
+    // Each base run lies near its own slot's median and no other.
+    let medians: Vec<(f32, f32)> = slots.iter().map(|(ys, big)| (median(ys), *big)).collect();
+    for &(y, size, c, k) in &base {
+        let own = slot[c][k]?;
+        let mut hits = medians
+            .iter()
+            .enumerate()
+            .filter(|(_, (m, big))| (m - y).abs() <= near(size, *big));
+        if hits.next().map(|h| h.0) != Some(own) || hits.next().is_some() {
+            return None;
+        }
+    }
+    // A raised or lowered run takes the slot of the base run before it in its cell, or after it.
+    for (c, cell) in cells.iter().enumerate() {
+        for (k, r) in cell.iter().enumerate() {
+            if r.text().trim().is_empty() || r.shift() == Shift::Base {
+                continue;
             }
-            out
-        })
-        .collect()
+            let before = (0..k)
+                .rev()
+                .find_map(|j| slot[c][j].filter(|_| cell[j].shift() == Shift::Base));
+            let after = (k + 1..cell.len())
+                .find_map(|j| slot[c][j].filter(|_| cell[j].shift() == Shift::Base));
+            slot[c][k] = Some(before.or(after)?);
+        }
+    }
+    let mut out = Vec::with_capacity(cells.len());
+    for of in &slot {
+        let mut lines = CellLines::default();
+        let mut prev: Option<usize> = None;
+        for (k, s) in of.iter().enumerate() {
+            let Some(s) = *s else {
+                continue;
+            };
+            match prev {
+                None => lines.lead = s,
+                // The runs of a cell go down the slots in order, or the row is unsure.
+                Some(p) if s < p => return None,
+                Some(p) if s > p => {
+                    lines.broken.push(k);
+                    if s > p + 1 {
+                        lines.gaps.push((k, s - p - 1));
+                    }
+                }
+                Some(_) => {}
+            }
+            prev = Some(s);
+        }
+        out.push(lines);
+    }
+    Some(out)
 }
+
+/// Two baselines stand on one line slot when they lie at most this share of the larger size of
+/// the two apart: the share the ruled reader's band lines use (`ruled::anchor_rows`), so a slot
+/// is a line of the band as the cut would see it. Less than half a line, so two lines set solid
+/// never share a slot; more than the jitter of one line's runs.
+pub const SLOT_NEAR: f32 = 0.3;
 
 /// How the cells of one table row (each its runs, in reading order) are written: each cell's
 /// lines stay lines of their own unless one wraps into the next (see [`meets`]; `limits` holds
@@ -496,13 +553,14 @@ mod tests {
     /// The slots of the runs of `cells`, by cell, in [`slot_lines`]'s terms.
     fn slots_of(cells: &[&[TextRun]]) -> Vec<Slotted> {
         slot_lines(cells)
+            .expect("sure slots")
             .into_iter()
             .map(|c| (c.lead, c.broken, c.gaps))
             .collect()
     }
 
-    /// A price 2.5 points under its line counts on that line; a sum 4.5 points under the first
-    /// line opens a slot of its own. The price keeps the slot it joined, as without the jitter.
+    /// J1: a price 2.5 points under its line beside a sum 4.5 points under the first line, which
+    /// opens a slot of its own. The price never moves to the sum's slot.
     #[test]
     fn a_run_keeps_the_slot_it_joined() {
         let names = [run("Pin", 40.0, 100.0), run("Nail", 40.0, 88.0)];
@@ -510,13 +568,97 @@ mod tests {
         let plain = [run("7,00", 200.0, 100.0), run("8,00", 200.0, 88.0)];
         let jittered = [run("7,00", 200.0, 97.5), run("8,00", 200.0, 88.0)];
         let a = slots_of(&[&names, &plain, &sum]);
-        let b = slots_of(&[&names, &jittered, &sum]);
-        assert_eq!(a, b);
         assert_eq!(a[1], (0, vec![1], vec![(1, 1)]));
+        // With the jitter the price lies near the slot of the sum too: the row is unsure and
+        // kept as laid out, or it reads as without the jitter; never with the price moved.
+        if let Some(b) = slot_lines(&[&names[..], &jittered[..], &sum[..]]) {
+            let b: Vec<Slotted> = b.into_iter().map(|c| (c.lead, c.broken, c.gaps)).collect();
+            assert_eq!(a, b);
+        }
+    }
+
+    /// A run of `text` in the size `size`, raised off its line when `raised`.
+    fn sized(text: &str, x: f32, y: f32, size: f32, raised: bool) -> TextRun {
+        let mut r = run(text, x, y);
+        r.size = size;
+        r.h = size;
+        if raised {
+            r.shift = Shift::Raised;
+        }
+        r
+    }
+
+    /// [`SLOT_NEAR`] moved both ways: two baselines 2.9 points apart in the size 10 share a
+    /// slot, 3.1 points apart they do not (each then lies near its own slot only).
+    #[test]
+    fn two_baselines_share_a_slot_within_the_share_of_their_size() {
+        assert_eq!(SLOT_NEAR, 0.3);
+        let name = [run("Pin", 40.0, 100.0)];
+        let near = [run("7,00", 200.0, 97.1)];
+        let far = [run("7,00", 200.0, 96.9)];
+        assert_eq!(
+            slots_of(&[&name, &near]),
+            [(0, vec![], vec![]), (0, vec![], vec![])]
+        );
+        assert_eq!(
+            slots_of(&[&name, &far]),
+            [(0, vec![], vec![]), (1, vec![], vec![])]
+        );
+    }
+
+    /// U1: a footnote reference raised 2.5 points over a name takes the name's slot and opens
+    /// none, so a price 1 point under the line stays on it, as without the reference.
+    #[test]
+    fn a_raised_run_takes_its_base_runs_slot() {
+        let plain = [run("Pin", 40.0, 100.0), run("Nail", 40.0, 88.0)];
+        let marked = [
+            run("Pin", 40.0, 100.0),
+            sized("1", 56.0, 102.5, 6.0, true),
+            run("Nail", 40.0, 88.0),
+        ];
+        let price = [run("7,00", 200.0, 99.0), run("8,00", 200.0, 88.0)];
+        let without = slots_of(&[&plain, &price]);
+        let with = slots_of(&[&marked, &price]);
+        assert_eq!(without[1], with[1]);
+        assert_eq!(with[0], (0, vec![2], vec![]));
+        // The same mark on the base line (not known as raised) is a run of its line too.
+        let unknown = [
+            run("Pin", 40.0, 100.0),
+            sized("1", 56.0, 102.5, 6.0, false),
+            run("Nail", 40.0, 88.0),
+        ];
+        assert_eq!(slots_of(&[&unknown, &price])[1], without[1]);
+    }
+
+    /// U2: the slots do not hang on the order of the input runs; a cell whose runs come bottom
+    /// first cannot be written down its slots, so the row is unsure (`None`), never read with
+    /// a value on another line.
+    #[test]
+    fn the_order_of_the_input_does_not_move_a_slot() {
+        let names = [run("Pin", 40.0, 100.0), run("Nail", 40.0, 88.0)];
+        let down = [run("7,00", 200.0, 100.0), run("8,00", 200.0, 88.0)];
+        let up = [run("8,00", 200.0, 88.0), run("7,00", 200.0, 100.0)];
+        assert_eq!(slots_of(&[&names, &down])[1], (0, vec![1], vec![]));
+        assert!(slot_lines(&[&names[..], &up[..]]).is_none());
+        // The slots of the names are the same whatever order the cells come in.
+        let a = slots_of(&[&names, &down]);
+        let b = slots_of(&[&down, &names]);
+        assert_eq!(a[0], b[1]);
+    }
+
+    /// A run that lies near two slots, or a cell of a raised run alone, leaves the row unsure.
+    #[test]
+    fn a_run_between_two_slots_leaves_the_row_unsure() {
+        let names = [run("Pin", 40.0, 100.0), run("Nail", 40.0, 95.0)];
+        let between = [run("7,00", 200.0, 97.5)];
+        assert!(slot_lines(&[&names[..], &between[..]]).is_none());
+        let alone = [sized("1", 200.0, 102.5, 6.0, true)];
+        assert!(slot_lines(&[&names[..1], &alone[..]]).is_none());
     }
 
     /// Metamorphic: a small jitter of every baseline (up to a tenth of the size, each run its
-    /// own) never moves a run to another slot.
+    /// own), in mixed sizes and with a raised reference, never moves a run to another slot: the
+    /// read stays, or the row falls to unsure, never to other slots.
     #[test]
     fn small_jitter_keeps_every_slot() {
         let rows: [[&str; 3]; 3] = [
@@ -527,17 +669,26 @@ mod tests {
         let build = |jitter: &dyn Fn(usize, usize) -> f32| -> Vec<Vec<TextRun>> {
             (0..3)
                 .map(|c| {
-                    rows.iter()
+                    let mut cell: Vec<TextRun> = rows
+                        .iter()
                         .enumerate()
                         .filter(|(_, r)| !r[c].is_empty())
                         .map(|(l, r)| {
-                            run(
+                            // The sum column in a larger size.
+                            let size = if c == 2 { 12.0 } else { 10.0 };
+                            sized(
                                 r[c],
                                 40.0 + 100.0 * c as f32,
-                                100.0 - 12.0 * l as f32 + jitter(l, c),
+                                100.0 - 14.0 * l as f32 + jitter(l, c),
+                                size,
+                                false,
                             )
                         })
-                        .collect()
+                        .collect();
+                    if c == 0 {
+                        cell.insert(1, sized("2", 58.0, 103.0 + jitter(9, c), 6.0, true));
+                    }
+                    cell
                 })
                 .collect()
         };
@@ -549,11 +700,17 @@ mod tests {
                 let h = (seed.wrapping_mul(2_654_435_761) ^ (l as u32 * 97 + c as u32 * 31))
                     .wrapping_mul(40_503)
                     % 2001;
-                (h as f32 / 1000.0 - 1.0) * 1.0
+                h as f32 / 1000.0 - 1.0
             };
             let moved = build(&shake);
             let moved: Vec<&[TextRun]> = moved.iter().map(Vec::as_slice).collect();
-            assert_eq!(slots_of(&moved), want, "seed {seed}");
+            if let Some(got) = slot_lines(&moved) {
+                let got: Vec<Slotted> = got
+                    .into_iter()
+                    .map(|c| (c.lead, c.broken, c.gaps))
+                    .collect();
+                assert_eq!(got, want, "seed {seed}");
+            }
         }
     }
 

@@ -4323,7 +4323,8 @@ fn two_tables_with_the_same_icon_cells_each_have_their_loss() {
 /// A ruled table of three columns 120 wide: a header row of `titles` (`\n` parts the lines of
 /// a title), then one drawn band for each of `bands`, each cell its lines from the top, 12
 /// points apart (an empty text leaves its line empty). Each row is as high as its most lines.
-fn lined_page(titles: [&str; 3], bands: &[[&[&str]; 3]]) -> Vec<u8> {
+/// The content `extra` is drawn too (runs set by hand).
+fn lined_page_with(titles: [&str; 3], bands: &[[&[&str]; 3]], extra: &str) -> Vec<u8> {
     let (left, mut top) = (72.0f32, 700.0f32);
     let mut c = show("F1", 10.0, 72.0, 760.0, "A paragraph before the table.");
     c += "0.5 w ";
@@ -4351,6 +4352,7 @@ fn lined_page(titles: [&str; 3], bands: &[[&[&str]; 3]]) -> Vec<u8> {
         let x = left + 120.0 * k as f32;
         c += &format!("{x} {} m {x} {top} l S ", ys[0]);
     }
+    c += extra;
     c += &show("F1", 10.0, 72.0, top - 40.0, "A paragraph after the table.");
     pdf(&[Page::text(c)], "")
 }
@@ -4385,6 +4387,12 @@ fn lined_cells(out: &ReadOutcome) -> Vec<Vec<Vec<String>>> {
 /// Two item bands that agree with titles of one, two and two lines, then `odd`, a band the
 /// titles do not explain: the table and its cells.
 fn kept_band(odd: [&[&str]; 3]) -> Vec<String> {
+    kept_band_with(odd, "").expect("the kept band is a row")
+}
+
+/// [`kept_band`] with `extra` drawn too: the kept band's row, or `None` when it is no row of
+/// the table (its text kept as laid out).
+fn kept_band_with(odd: [&[&str]; 3], extra: &str) -> Option<Vec<String>> {
     let bands: [[&[&str]; 3]; 3] = [
         [
             &["Bolt small", "Code 17"],
@@ -4398,16 +4406,17 @@ fn kept_band(odd: [&[&str]; 3]) -> Vec<String> {
         ],
         odd,
     ];
-    let out = read(&lined_page(
+    let out = read(&lined_page_with(
         ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
         &bands,
+        extra,
     ));
     let mut all = lined_cells(&out);
     assert_eq!(all.len(), 1, "{all:?}");
     let rows = all.remove(0);
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows.len() == 3 || rows.len() == 4, "{rows:?}");
     assert_eq!(rows[1][1], "100,00<br>119,00");
-    rows[3].clone()
+    rows.get(3).cloned()
 }
 
 /// A band the titles do not explain is kept whole and written by its line slots: a value on
@@ -4456,4 +4465,24 @@ fn a_kept_band_keeps_an_empty_line_between_two_lines() {
             "7,00<br><br>9,00"
         ]
     );
+}
+
+/// R8: a tall value (14 points, 1 point over the line) in the sum beside a price 2.5 points
+/// under the same line. The price stays on its record's line, as without the tall value, or
+/// the band is kept as laid out; it never moves to another line. The kept band starts at 604:
+/// its first line at 590, its second at 578; the price column at 198, the sum column at 318.
+#[test]
+fn a_tall_value_does_not_move_a_price_off_its_line() {
+    let odd: [&[&str]; 3] = [&["Pin", "Nail"], &["", "8,00"], &[""]];
+    let price = show("F1", 10.0, 198.0, 587.5, "7,00");
+    let plain = kept_band_with(
+        odd,
+        &(price.clone() + &show("F1", 10.0, 318.0, 590.0, "5,00")),
+    );
+    assert_eq!(
+        plain.as_deref(),
+        Some(&["Pin<br>Nail", "7,00<br>8,00", "5,00"].map(String::from)[..])
+    );
+    let tall = kept_band_with(odd, &(price + &show("F1", 14.0, 318.0, 591.0, "5,00")));
+    assert!(tall.is_none() || tall == plain, "{tall:?}");
 }

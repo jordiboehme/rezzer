@@ -4558,10 +4558,18 @@ impl Built {
             // Each cell's lines stay lines unless a line wraps.
             let lines = if !lined {
                 vec![layoutregions::extract::table::lines::CellLines::default(); row.len()]
-            } else if row.iter().any(|c| c.slotted) {
-                // A drawn row kept whole for want of evidence is written by its line slots.
-                let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
-                layoutregions::extract::table::lines::slot_lines(&runs)
+            } else if let Some(slots) = row
+                .iter()
+                .any(|c| c.slotted)
+                .then(|| {
+                    // A drawn row kept whole for want of evidence is written by its line slots (the
+                    // engine kept it only when they are sure).
+                    let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
+                    layoutregions::extract::table::lines::slot_lines(&runs)
+                })
+                .flatten()
+            {
+                slots
             } else {
                 let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
                 let mut col = 0usize;

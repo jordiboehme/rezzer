@@ -78,6 +78,15 @@ pub trait LineRun {
     fn mono(&self) -> bool {
         false
     }
+    /// Whether the run is raised or lowered off its line: a footnote reference is raised; the
+    /// base line when the reader does not know.
+    fn shift(&self) -> crate::input::Shift {
+        if self.note() {
+            crate::input::Shift::Raised
+        } else {
+            crate::input::Shift::Base
+        }
+    }
     /// The white space between its words, from the glyphs, in order (see [`GapIn`]).
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_;
 }
@@ -118,6 +127,9 @@ impl LineRun for TextRun {
     }
     fn mono(&self) -> bool {
         self.font_kind == crate::input::FontKind::Monospace
+    }
+    fn shift(&self) -> crate::input::Shift {
+        self.shift
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.gaps.iter().copied()
@@ -167,6 +179,9 @@ impl<R: LineRun> LineRun for &R {
     }
     fn mono(&self) -> bool {
         (**self).mono()
+    }
+    fn shift(&self) -> crate::input::Shift {
+        (**self).shift()
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         (**self).gaps()

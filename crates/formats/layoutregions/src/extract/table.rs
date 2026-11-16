@@ -68,6 +68,12 @@ pub const RUNS_INTO_CELL: &str = "it runs over the side of its cell into the tex
 /// not written in its cells.
 pub const SENTENCE_ACROSS: &str = "it reads as a sentence across the columns of its row";
 
+/// Why the runs of a drawn row are in no cell: the row is kept whole for want of evidence that
+/// its lines are records, and a run of it cannot be set on one line of the row for sure (see
+/// [`lines::slot_lines`]). The text stays where it stands, as laid out.
+pub const LINES_UNSURE: &str =
+    "its lines cannot be set beside the lines of the other cells of its row";
+
 /// Why a line of a table without rules is in no cell: it stands between two rows and runs over
 /// the gutter between two columns (a note between rows).
 pub(crate) const RUNS_OVER_COLUMNS: &str = "it stands between two rows and runs over their columns";
