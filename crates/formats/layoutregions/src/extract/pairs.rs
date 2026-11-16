@@ -238,6 +238,10 @@ pub fn set_apart<R: LineRun>(r: &R, left: &R) -> bool {
 /// right, the run before being the last one with ink.
 pub fn markers_apart<R: LineRun>(runs: &[R]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..runs.len()).filter(|&i| inked(&runs[i])).collect();
+    // The walk and the sort of the cell's runs, about one step a run and a step a halving.
+    crate::work::add(
+        (runs.len() + order.len() * (usize::BITS - order.len().leading_zeros()) as usize) as u64,
+    );
     order.sort_by(|&a, &b| {
         let (ra, rb) = (&runs[a], &runs[b]);
         (ra.page(), ra.line())

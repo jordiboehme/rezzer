@@ -325,7 +325,9 @@ impl Style {
             index,
             code_edges: BTreeMap::new(),
         };
-        if !stopped {
+        // A tagged file finds them on the runs its tags keep (see
+        // [`Style::listing_edges_kept`]), so it does not look at all runs first.
+        if !stopped && !tagged {
             style.code_edges = style.listing_edges(pages, &|p| Cow::Borrowed(p.runs));
         }
         (style, stopped)
