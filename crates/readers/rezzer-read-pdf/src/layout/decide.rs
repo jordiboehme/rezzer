@@ -138,6 +138,11 @@ impl Decided {
     pub(super) fn class(&self, k: usize, tagged: bool) -> Class {
         let kind = self.decisions[k].kind;
         match self.pre.get(k).copied().flatten() {
+            // Text a reader refused is laid out by the walk, but for the runs it keeps as laid
+            // out, aligned (given as a spatial region).
+            Some((_, true)) if matches!(self.source(k), Source::Given(Kind::Spatial)) => {
+                return Class::Spatial;
+            }
             Some((_, true)) => return Class::Text,
             Some((_, false)) => return Class::Table,
             None => {}

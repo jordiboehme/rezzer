@@ -270,6 +270,124 @@ pub struct CellLines {
     pub gaps: Vec<(usize, usize)>,
 }
 
+/// Whether a refused table candidate is kept as laid out, by its own rows (`candidate_rows`:
+/// for each row band, the filled cells of the band, as [`cell_lines`] writes them): a band
+/// holds a cell of several kept lines beside a cell of one. Read as text, the lines of such
+/// cells are interleaved: the first line of the tall cell, then the short cells, then the rest
+/// of the tall cell. Kept as laid out, each cell stands in its column. The lines counted are
+/// the kept ones (a line break, or a line glued on), not the lines on the page: a paragraph
+/// that wraps in its column joins its lines and is one line, so prose beside a box keeps its
+/// paragraphs. A candidate whose cells all keep one line, or whose bands hold one cell each,
+/// reads as text without loss.
+pub fn kept_as_laid_out(candidate_rows: &[Vec<CellLines>]) -> bool {
+    let kept = |c: &CellLines| 1 + c.broken.len() + c.glued.len();
+    candidate_rows
+        .iter()
+        .any(|row| row.iter().any(|c| kept(c) >= 2) && row.iter().any(|c| kept(c) == 1))
+}
+
+/// The stacks of a band of lines (`band`: its runs, by their place in `runs`), the cells of a
+/// band without dividers as they stand on the page: each stack its runs, top to bottom and
+/// left to right. A line's runs make pieces where they stand
+/// [`crate::extract::spatial::SPATIAL_PIECE_GAP`] character advances or more apart (the pieces
+/// of the text kept as laid out, so the cells are what that output shows; the advance is the
+/// median over the band's runs). A piece goes on the stack of the piece over it on the line
+/// before when that piece is the only one over it and stands over no other piece of its line;
+/// else it starts a stack. The order is the order the stacks start in. Runs off the line's
+/// axis and runs without text are left out.
+pub fn stacks<R: LineRun>(runs: &[R], band: &[usize]) -> Vec<Vec<usize>> {
+    let inked: Vec<usize> = band
+        .iter()
+        .copied()
+        .filter(|&i| {
+            runs.get(i)
+                .is_some_and(|r| !r.text().trim().is_empty() && !r.off_axis())
+        })
+        .collect();
+    let mut advances: Vec<f32> = inked
+        .iter()
+        .map(|&i| runs[i].w() / runs[i].text().chars().count().max(1) as f32)
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .collect();
+    advances.sort_by(f32::total_cmp);
+    let Some(&adv) = advances.get(advances.len() / 2) else {
+        return Vec::new();
+    };
+    let gap = crate::extract::spatial::SPATIAL_PIECE_GAP * adv;
+    // The lines, top to bottom, each its runs.
+    let mut by_line: Vec<((u32, u32), f32, Vec<usize>)> = Vec::new();
+    for &i in &inked {
+        let r = &runs[i];
+        let key = (r.page(), r.line());
+        match by_line.iter_mut().find(|l| l.0 == key) {
+            Some(l) => {
+                l.1 = l.1.max(r.y());
+                l.2.push(i);
+            }
+            None => by_line.push((key, r.y(), vec![i])),
+        }
+    }
+    by_line.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(b.1.total_cmp(&a.1)));
+    let over = |a: (f32, f32), b: (f32, f32)| a.0 < b.1 && b.0 < a.1;
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    // The pieces of the line before: their x range and their stack.
+    let mut open: Vec<((f32, f32), usize)> = Vec::new();
+    for (_, _, mut ids) in by_line {
+        ids.sort_by(|&a, &b| runs[a].x().total_cmp(&runs[b].x()));
+        let mut pieces: Vec<((f32, f32), Vec<usize>)> = Vec::new();
+        for i in ids {
+            let (x0, x1) = (runs[i].x(), runs[i].x() + runs[i].w().max(0.0));
+            match pieces.last_mut() {
+                Some((p, members)) if x0 - p.1 < gap => {
+                    p.1 = p.1.max(x1);
+                    members.push(i);
+                }
+                _ => pieces.push(((x0, x1), vec![i])),
+            }
+        }
+        let mut next = Vec::with_capacity(pieces.len());
+        for (at, members) in &pieces {
+            let mut above = open.iter().filter(|(o, _)| over(*o, *at));
+            let goes_on = match (above.next(), above.next()) {
+                (Some(&(o, s)), None)
+                    if pieces.iter().filter(|(q, _)| over(o, *q)).count() == 1 =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            };
+            let s = goes_on.unwrap_or_else(|| {
+                out.push(Vec::new());
+                out.len() - 1
+            });
+            out[s].extend(members);
+            next.push((*at, s));
+        }
+        open = next;
+    }
+    out
+}
+
+/// The cells of a band without dividers (see [`stacks`]) as [`cell_lines`] writes them, each
+/// within the right edge of its stack: the evidence of [`kept_as_laid_out`] for a band whose
+/// cells only the layout shows.
+pub fn stacked_cells<R: LineRun>(runs: &[R], band: &[usize]) -> Vec<CellLines> {
+    let stacks: Vec<Vec<&R>> = stacks(runs, band)
+        .into_iter()
+        .map(|s| s.into_iter().map(|i| &runs[i]).collect())
+        .collect();
+    let limits: Vec<f32> = stacks
+        .iter()
+        .map(|s| {
+            s.iter()
+                .map(|r| r.x() + r.w().max(0.0))
+                .fold(f32::MIN, f32::max)
+        })
+        .collect();
+    let cells: Vec<&[&R]> = stacks.iter().map(Vec::as_slice).collect();
+    cell_lines(&cells, &limits, &|_, _| RunsOn::Apart)
+}
+
 /// How the cells of a drawn row kept whole for want of evidence (see `ruled::anchor_rows`) are
 /// written: by the row's line slots, or `None` when a run cannot be set on one slot for sure.
 ///
@@ -512,6 +630,75 @@ mod tests {
 
     fn apart(_: &TextRun, _: &TextRun) -> RunsOn {
         RunsOn::Apart
+    }
+
+    /// Whether the runs of one band without dividers are kept as laid out, by their stacks.
+    fn kept(runs: &[TextRun]) -> bool {
+        let band: Vec<usize> = (0..runs.len()).collect();
+        kept_as_laid_out(&[stacked_cells(runs, &band)])
+    }
+
+    /// Titles of two lines beside a title of one line, in one band without dividers: each
+    /// title is a stack of its own, the tall ones keep their line breaks (the second line
+    /// opens with a capital), so the band is kept as laid out. With every title on one line,
+    /// or with the second lines taken away, nothing is kept: the evidence moves both ways.
+    #[test]
+    fn titles_of_two_lines_beside_one_line_are_kept_as_laid_out() {
+        let tall = [
+            run("Plim", 40.0, 700.0),
+            run("Brack date", 120.0, 700.0),
+            run("Gorm", 120.0, 690.0),
+            run("Wex size", 220.0, 700.0),
+            run("Tolt", 220.0, 690.0),
+        ];
+        assert!(kept(&tall));
+        let flat = [
+            run("Plim", 40.0, 700.0),
+            run("Brack date Gorm", 120.0, 700.0),
+            run("Wex size Tolt", 220.0, 700.0),
+        ];
+        assert!(!kept(&flat));
+        assert!(!kept(&tall[..1]));
+        // All titles of two lines: no title of one line beside them.
+        let all_tall = [
+            &tall[1..],
+            &[run("Plim", 40.0, 700.0), run("Zarn", 40.0, 690.0)],
+        ]
+        .concat();
+        assert!(!kept(&all_tall));
+    }
+
+    /// A paragraph that wraps in its column beside a box of one glyph: its lines are full and
+    /// the next goes on with a small letter, so they join into one kept line and nothing is
+    /// kept as laid out. The same lines with room left at their ends break, and are kept.
+    #[test]
+    fn prose_beside_a_box_keeps_its_paragraphs() {
+        let prose = [
+            run("X", 40.0, 700.0),
+            run("Lorem ipsum dolor sit amet", 80.0, 700.0),
+            run("consectetur adipiscing elit", 80.0, 690.0),
+        ];
+        assert!(!kept(&prose));
+        let short = [
+            run("X", 40.0, 700.0),
+            run("Lorem ipsum", 80.0, 700.0),
+            run("Consectetur adipiscing elit", 80.0, 690.0),
+        ];
+        assert!(kept(&short));
+    }
+
+    /// The stacks of a band: a piece goes on the stack over it only when it is the only piece
+    /// under that one; two pieces under one piece start stacks of their own.
+    #[test]
+    fn a_stack_goes_on_under_one_piece_only() {
+        let runs = [
+            run("Plim plam", 40.0, 700.0),
+            run("Gorm", 40.0, 690.0),
+            run("Wex", 80.0, 690.0),
+            run("Tolt", 40.0, 680.0),
+        ];
+        let band: Vec<usize> = (0..runs.len()).collect();
+        assert_eq!(stacks(&runs, &band), vec![vec![0], vec![1, 3], vec![2]]);
     }
 
     fn of(cells: &[&[TextRun]], limits: &[f32]) -> Vec<(usize, Vec<usize>)> {

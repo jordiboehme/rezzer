@@ -1727,6 +1727,7 @@ fn page_blocks_until(
         notes: today_notes,
         unsure: today_unsure,
         doubts: today_doubts,
+        laid: today_laid,
         issues: today_issues,
         cells: today_cells,
         own_lines: today_own_lines,
@@ -1798,15 +1799,22 @@ fn page_blocks_until(
     // The text a family kept refused: text where it stands, with why; no typer reads it. It is
     // given as a paragraph so that the walk writes it, and decided unsure (`decide::decide`).
     let mut pre_doubts: tables::Doubts = Vec::new();
+    let mut today_laid = today_laid;
+    today_laid.sort_unstable();
     for (f, ids, why) in today_doubts {
         let ids: Vec<u32> = ids.into_iter().filter(|i| !held.contains(i)).collect();
+        // The runs a family keeps as laid out, aligned (cells of several lines beside cells of
+        // one line), are given as a region of their own, kept as laid out; the rest stays
+        // paragraphs.
+        let (laid, text): (Vec<u32>, Vec<u32>) = ids
+            .iter()
+            .partition(|i| today_laid.binary_search(i).is_ok());
+        for (kind, ids) in [(Kind::Paragraph, text), (Kind::Spatial, laid)] {
+            if !ids.is_empty() {
+                give(&mut given, kind, &ids, today::Part::Refused(f, why));
+            }
+        }
         if !ids.is_empty() {
-            give(
-                &mut given,
-                Kind::Paragraph,
-                &ids,
-                today::Part::Refused(f, why),
-            );
             pre_doubts.push((ids, why));
         }
     }
@@ -2235,6 +2243,11 @@ fn page_blocks_until(
     let inked_before =
         layoutregions::line::inked_before(spatial_flow.runs.iter().map(|r| r.text.as_str()));
     let mut spatial_parts: BTreeMap<(u32, u32), SpatialPart> = BTreeMap::new();
+    // Runs a reader refused and keeps as laid out, aligned: a region given as such (see
+    // `tables::Found::laid`), written one block a line in its columns.
+    let refused_laid = |d: u32, id: u32| {
+        doubt_of.contains_key(&id) && matches!(decided.pre[d as usize], Some((_, true)))
+    };
     // By decision: its part, the place of its last run and that run's index in `spatial_flow`
     // (a run of another decision between them stands between them too).
     let mut last_of: HashMap<u32, (u32, usize, usize)> = HashMap::new();
@@ -2257,7 +2270,14 @@ fn page_blocks_until(
                 top: f32::MIN,
                 ids: Vec::new(),
                 pieces: Vec::new(),
-                why: if decided.untyped {
+                aligned: refused_laid(d, id),
+                why: if let Some(why) = doubt_of
+                    .get(&id)
+                    .filter(|_| matches!(decided.pre[d as usize], Some((_, true))))
+                {
+                    // Runs a reader refused and keeps as laid out: its reason.
+                    decide::unread_why(Kind::Table, Some(why))
+                } else if decided.untyped {
                     "the time limit was reached before its region type was looked for".to_string()
                 } else if decided.limit[d as usize] {
                     "a bound of the segmentation, or the time limit, left it whole before it \
@@ -2281,6 +2301,7 @@ fn page_blocks_until(
                 pieces: Vec::new(),
                 why,
                 limit: false,
+                aligned: false,
             },
         );
     }
@@ -2394,6 +2415,7 @@ fn page_blocks_until(
                         doubt_of.get(&id).copied(),
                     ),
                     limit: false,
+                    aligned: false,
                 });
             sp.at = sp.at.min(at);
             sp.top = sp.top.max(r.y);
@@ -2539,6 +2561,9 @@ fn page_blocks_until(
     let mut spatial_whys: Vec<(usize, String, bool)> = Vec::new();
     // Where each block kept as laid out stands on the page, by its place in the blocks.
     let mut spatial_frames: Vec<(usize, SpatialFrame)> = Vec::new();
+    // The blocks that are further rows of the block before them, by their writer (see
+    // `SpatialPart::aligned`).
+    let mut forced: HashSet<usize> = HashSet::new();
     // Why runs were written as they were, where the writing says it (see `decide::agree`):
     // the reason of each block kept as laid out, by its runs.
     let mut whys: Vec<String> = Vec::new();
@@ -2713,10 +2738,28 @@ fn page_blocks_until(
                 let k = whys.len();
                 whys.push(s.why.clone());
                 why_of.extend(s.ids.iter().map(|&i| (i, k)));
-                if built.spatial(lines, targets, cx) {
-                    let at = built.blocks.len() - 1;
-                    spatial_whys.push((at, s.why, s.limit));
-                    spatial_frames.extend(frame.map(|f| (at, f)));
+                // A refused table kept as laid out, aligned: a block a line, the lines after
+                // the first further rows of it on one grid; the note stands at the first.
+                let parts = if s.aligned {
+                    lines.into_iter().map(|l| vec![l]).collect()
+                } else {
+                    vec![lines]
+                };
+                let mut first = None;
+                for lines in parts {
+                    if built.spatial(lines, targets.clone(), cx) {
+                        let at = built.blocks.len() - 1;
+                        match first {
+                            None => {
+                                first = Some(at);
+                                spatial_whys.push((at, s.why.clone(), s.limit));
+                            }
+                            Some(_) => {
+                                forced.insert(at);
+                            }
+                        }
+                        spatial_frames.extend(frame.map(|f| (at, f)));
+                    }
                 }
             }
         }
@@ -2843,10 +2886,11 @@ fn page_blocks_until(
         .iter()
         .map(|r| r.host as usize)
         .collect();
-    spatial_frames.retain(|(k, _)| hosting.contains(k));
+    spatial_frames.retain(|(k, _)| hosting.contains(k) || forced.contains(k));
     place_spatial(
         &mut laid.blocks,
         &spatial_frames,
+        &forced,
         layoutregions::extract::spatial::page_grid(&engine_in),
     );
     laid.engine_in = Some(engine_in);
@@ -3930,9 +3974,14 @@ enum Placed {
 ///
 /// The columns of a block are counted from its own left edge in its own character width
 /// They say nothing about another block until both stand on one grid.
+///
+/// A block of `forced` is a further row of the block before it by its writer (the lines of a
+/// refused table kept as laid out, aligned): it joins that block's run whatever its columns,
+/// as each of its lines may hold one piece.
 fn place_spatial(
     blocks: &mut [Block],
     frames: &[(usize, SpatialFrame)],
+    forced: &HashSet<usize>,
     page: Option<layoutregions::extract::spatial::PageGrid>,
 ) {
     let Some(page) = page.filter(|p| p.left.is_finite() && p.unit.is_finite() && p.unit > 0.0)
@@ -3957,17 +4006,21 @@ fn place_spatial(
         if !matches!(blocks.get(k), Some(Block::Spatial { .. })) {
             continue;
         }
-        let joins = runs.last().is_some_and(|run| {
-            let (&(first, start), &(last, above)) = (&run[0], &run[run.len() - 1]);
-            // Only pictures stand between the last block of the run and this one.
-            last < k
-                && blocks[last + 1..k]
-                    .iter()
-                    .all(|b| matches!(b, Block::Media { .. }))
-                && columns(&blocks[first])
-                && columns(&blocks[k])
-                && frame.under(&above, start.x0, &page)
-        });
+        let follows = |run: &Vec<(usize, SpatialFrame)>| run[run.len() - 1].0 + 1 == k;
+        let joins = runs
+            .last()
+            .is_some_and(|run| forced.contains(&k) && follows(run))
+            || runs.last().is_some_and(|run| {
+                let (&(first, start), &(last, above)) = (&run[0], &run[run.len() - 1]);
+                // Only pictures stand between the last block of the run and this one.
+                last < k
+                    && blocks[last + 1..k]
+                        .iter()
+                        .all(|b| matches!(b, Block::Media { .. }))
+                    && columns(&blocks[first])
+                    && columns(&blocks[k])
+                    && frame.under(&above, start.x0, &page)
+            });
         match runs.last_mut() {
             Some(run) if joins => run.push((k, frame)),
             _ => runs.push(vec![(k, frame)]),
@@ -4026,6 +4079,10 @@ struct SpatialPart {
     /// Kept as laid out because a limit or a stop ended the search before its kind was
     /// looked for: its loss is a `Limit` one.
     limit: bool,
+    /// A table candidate a reader refused and keeps as laid out, aligned: it is written one
+    /// block a line, each a further row of the one before, so that the Markdown writes its
+    /// lines as one block in their columns, each cell's lines in one column of characters.
+    aligned: bool,
 }
 
 /// A preformatted block (see [`layoutregions::segment::mono`]): where its first run stands,
@@ -8862,6 +8919,7 @@ mod tests {
     /// on one grid of the page, and the columns of a run are counted on that grid.
     #[test]
     fn blocks_kept_as_laid_out_join_only_on_one_grid_of_the_page() {
+        let none = HashSet::new();
         // A frame of one line at `x0` on the baseline `y`, columns `adv` wide, in 10 points.
         let frame = |x0: f32, y: f32, adv: f32| SpatialFrame {
             x0,
@@ -8890,6 +8948,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (2, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8906,6 +8965,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(190.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8921,6 +8981,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 616.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
@@ -8930,6 +8991,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (2, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
@@ -8937,11 +8999,12 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
         let mut blocks = vec![labels(), values()];
-        place_spatial(&mut blocks, &[(0, frame(90.0, 700.0, 5.0))], page);
+        place_spatial(&mut blocks, &[(0, frame(90.0, 700.0, 5.0))], &none, page);
         assert_eq!(
             grids(&blocks),
             [(Some((10, false)), vec![0, 20, 40]), (None, vec![0, 20])]
@@ -8958,6 +9021,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 4.0)), (1, frame(93.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8972,6 +9036,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 688.0, 5.0))],
+            &none,
             None,
         );
         assert_eq!(

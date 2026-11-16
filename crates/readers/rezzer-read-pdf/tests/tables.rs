@@ -4613,3 +4613,119 @@ fn a_band_kept_as_laid_out_under_the_header_keeps_the_order_of_the_page() {
         out.document.losses
     );
 }
+
+/// A row of column titles between two rules, without dividers, in one style but for the
+/// numbers: titles of two lines (the second opens with a capital, so it keeps its line) beside
+/// titles of one line, over a row of values under the frame. The row of fields is not read as
+/// labels and values, and its titles are kept as laid out, aligned: one fenced block in which
+/// each title's lines start in one column of characters. Read as it stands, the first lines of
+/// all titles would come before their second lines.
+/// The row of column titles of the tests below, over a row of values when `values` (see
+/// [`a_row_of_fields_with_two_line_titles_is_kept_as_laid_out`]): its titles of two lines
+/// when `tall`, else each title its first line alone. Its row-of-fields losses, and its
+/// Markdown.
+fn title_row(tall: bool, values: bool) -> (Vec<String>, String) {
+    let titles: [(f32, &str, &str, &str); 9] = [
+        (50.0, "", "Plim", ""),
+        (78.0, "1b", "Brack", "Gorm"),
+        (118.0, "1c", "Wex", "Tolt"),
+        (158.0, "1a", "Quint", "Vorp"),
+        (201.0, "1d", "Zelt", ""),
+        (256.0, "1e", "Darn or", "Other Fisk"),
+        (300.0, "", "Hab (-)", ""),
+        (345.0, "1g", "Wosh Sal", "Lam Dist"),
+        (395.0, "4", "Fedra Inc", "Tax Held"),
+    ];
+    let mut c = String::from("0.5 w 48 399 m 505 399 l S\n0.5 w 48 378 m 505 378 l S\n");
+    for (x, num, first, second) in titles {
+        let mut at = x;
+        if !num.is_empty() {
+            c += &show("F2", 7.0, at, 390.0, num);
+            at += helvetica_width(num, 7.0) + 2.0;
+        }
+        c += &show("F1", 7.0, at, 390.0, first);
+        if tall && !second.is_empty() {
+            c += &show("F1", 7.0, x, 383.0, second);
+        }
+    }
+    if values {
+        for (x, v) in [
+            (50.0, "Sale"),
+            (78.0, "01/02/2026"),
+            (118.0, "03/04/2026"),
+            (213.0, "2,000.00"),
+        ] {
+            c += &show("F1", 7.0, x, 364.0, v);
+        }
+    }
+    c += "0.5 w 48 350 m 505 350 l S\n";
+    let out = common::read(&pdf(&[Page::text(c)], ""));
+    let losses = out
+        .document
+        .losses
+        .iter()
+        .map(|l| l.what.clone())
+        .filter(|w| w.contains("row of fields"))
+        .collect();
+    (losses, markdown(&out))
+}
+
+#[test]
+fn a_row_of_fields_with_two_line_titles_is_kept_as_laid_out() {
+    let (losses, md) = title_row(true, true);
+    assert!(
+        losses
+            .iter()
+            .any(|w| w.contains("not read as labels and values")),
+        "{losses:?}"
+    );
+    assert!(
+        losses
+            .iter()
+            .all(|w| w.ends_with("their text is kept as laid out")),
+        "{losses:?}"
+    );
+    let fence: Vec<&str> = md
+        .split("```text\n")
+        .nth(1)
+        .and_then(|f| f.split("\n```").next())
+        .map(|f| f.lines().collect())
+        .unwrap_or_default();
+    let col = |line: &str, word: &str| line.find(word).map(|b| line[..b].chars().count());
+    let [first, second] = fence[..] else {
+        panic!("one fence of two lines:\n{md}");
+    };
+    for (head, under) in [
+        ("1b Brack", "Gorm"),
+        ("1a Quint", "Vorp"),
+        ("1e Darn or", "Other Fisk"),
+        ("1g Wosh Sal", "Lam Dist"),
+    ] {
+        assert_eq!(col(first, head), col(second, under), "{head}:\n{md}");
+    }
+    assert!(first.contains("Plim") && first.contains("Hab (-)"), "{md}");
+}
+
+/// The same row with every title on one line: no title of several lines beside one of one, so
+/// nothing is kept as laid out; the row's text is read as it stands, as before.
+#[test]
+fn a_row_of_fields_with_one_line_titles_keeps_its_text() {
+    let (losses, md) = title_row(false, true);
+    assert!(
+        losses.iter().all(|w| !w.contains("kept as laid out")),
+        "{losses:?}"
+    );
+    assert!(!md.contains("```text"), "{md}");
+}
+
+/// The same titles of two lines with no line of values under them: no column of values starts
+/// under a title, so they may be labels over their values, and nothing is kept as laid out.
+#[test]
+fn a_row_of_two_line_titles_without_values_under_it_keeps_its_text() {
+    let (losses, md) = title_row(true, false);
+    assert!(
+        losses.iter().all(|w| !w.contains("kept as laid out")),
+        "{losses:?}"
+    );
+    assert!(!md.contains("```text"), "{md}");
+}

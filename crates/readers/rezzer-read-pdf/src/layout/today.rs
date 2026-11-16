@@ -71,6 +71,8 @@ pub(super) struct Reading {
     pub unsure: Vec<(Family, Unsure)>,
     /// The text the readers refused and keep as it stands: the ids of its runs and why.
     pub doubts: Vec<(Family, Vec<u32>, &'static str)>,
+    /// The runs of `doubts` kept as laid out, aligned (see `tables::Found::laid`).
+    pub laid: Vec<u32>,
     /// What a bound or the stop cut short in the segments the readers read by.
     pub issues: Vec<layoutregions::Issue>,
     /// The cells of rows of fields the ruled pass read apart: the ids of each cell's runs
@@ -212,6 +214,7 @@ pub(super) fn read(
         }
     };
     out.tables.extend(found.tables);
+    out.laid = found.laid;
     out.cells = found.cells;
     out.own_lines = found.own_lines;
     out.unsure.extend(

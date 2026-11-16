@@ -310,6 +310,11 @@ pub(crate) struct Found {
     /// Grids, bands, regions, rows of fields and boxes refused with a note or a loss that
     /// keep their text as it stands: the ids of their runs (see [`Flow::ids`]) and why.
     pub doubts: Doubts,
+    /// The runs of refused grids and rows of fields whose cells of several lines stand beside
+    /// cells of one line, by their ids (see [`Flow::ids`]): a subset of the runs of `doubts`,
+    /// kept as laid out, aligned, not as paragraphs (see
+    /// `layoutregions::extract::table::lines::laid_out_runs`).
+    pub laid: Vec<u32>,
     /// The runs of blocks side by side that a paragraph wrapped in one of them shows (see
     /// `paragraph_columns`), by their ids (see [`Flow::ids`]): each line of such a block
     /// stays a line of its own, never joined to the line over it. Sorted when read.

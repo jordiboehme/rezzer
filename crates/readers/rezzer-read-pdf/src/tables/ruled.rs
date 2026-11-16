@@ -1519,6 +1519,7 @@ fn strip_tables(
         &mut found.doubts,
         &mut bodies,
         &mut found.apart,
+        &mut found.laid,
     );
     // The runs of each frame of column titles over items, by the frame, and its titles.
     if !bodies.is_empty() {
