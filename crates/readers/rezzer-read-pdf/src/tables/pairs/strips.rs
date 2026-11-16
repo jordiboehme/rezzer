@@ -1433,16 +1433,20 @@ fn ends(
     }
 }
 
-/// Stacks of a strip whose start a value of the line under the strip shares, at least: two
+/// How far under a strip of titles its values are looked for, in the strip's text sizes: the
+/// first row of values stands right under its titles, or under a name line of its item (two
+/// lines of a size and their leading), never further down.
+const UNDER_SIZES: f32 = 5.0;
+
+/// Stacks of a strip whose start a value of the lines under the strip shares, at least: two
 /// columns of values under their titles make a row of column titles, where one could be a
 /// label over a value by chance.
 const TITLE_COLUMNS: usize = 2;
 
-/// Whether the strip's runs `cell` (one cell, no dividers) are titles over values: the first
-/// line of text under the strip, within three of the strip's text sizes under its bottom rule
-/// (`bottom`, as a row of values stands right under its titles), starts a run under the start
-/// of [`TITLE_COLUMNS`] stacks of the strip or more (see
-/// [`layoutregions::extract::table::lines::stacks`]), within one character advance.
+/// Whether the strip's runs `cell` (one cell, no dividers) are titles over values: the lines
+/// of text under the strip, within [`UNDER_SIZES`] of the strip's text sizes under its bottom
+/// rule (`bottom`), start runs under the starts of [`TITLE_COLUMNS`] stacks of the strip or
+/// more (see [`layoutregions::extract::table::lines::stacks`]), within one character advance.
 fn titles_over_values(runs: &[Run], by_y: &ByY, bottom: f32, cell: &[usize]) -> bool {
     let mid = |v: &mut Vec<f32>| {
         v.sort_by(f32::total_cmp);
@@ -1463,18 +1467,11 @@ fn titles_over_values(runs: &[Run], by_y: &ByY, bottom: f32, cell: &[usize]) -> 
     ) else {
         return false;
     };
-    let under: Vec<usize> = by_y
-        .runs_between(bottom - 3.0 * size, bottom)
+    let starts: Vec<f32> = by_y
+        .runs_between(bottom - UNDER_SIZES * size, bottom)
         .into_iter()
         .filter(|i| inked(i) && !cell.contains(i))
-        .collect();
-    let Some(top) = under.iter().map(|&i| runs[i].y).max_by(f32::total_cmp) else {
-        return false;
-    };
-    let starts: Vec<f32> = under
-        .iter()
-        .filter(|&&i| (runs[i].y - top).abs() < 0.5 * size)
-        .map(|&i| runs[i].x)
+        .map(|i| runs[i].x)
         .collect();
     layoutregions::extract::table::lines::stacks(runs, cell)
         .iter()

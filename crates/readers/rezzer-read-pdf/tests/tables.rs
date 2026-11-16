@@ -4614,17 +4614,11 @@ fn a_band_kept_as_laid_out_under_the_header_keeps_the_order_of_the_page() {
     );
 }
 
-/// A row of column titles between two rules, without dividers, in one style but for the
-/// numbers: titles of two lines (the second opens with a capital, so it keeps its line) beside
-/// titles of one line, over a row of values under the frame. The row of fields is not read as
-/// labels and values, and its titles are kept as laid out, aligned: one fenced block in which
-/// each title's lines start in one column of characters. Read as it stands, the first lines of
-/// all titles would come before their second lines.
-/// The row of column titles of the tests below, over a row of values when `values` (see
-/// [`a_row_of_fields_with_two_line_titles_is_kept_as_laid_out`]): its titles of two lines
-/// when `tall`, else each title its first line alone. Its row-of-fields losses, and its
-/// Markdown.
-fn title_row(tall: bool, values: bool) -> (Vec<String>, String) {
+/// The row of column titles of the tests below over the `values` (each at its left edge) on
+/// the baseline `y` (see [`a_row_of_fields_with_two_line_titles_is_kept_as_laid_out`]): its
+/// titles of two lines when `tall`, else each title its first line alone. Its row-of-fields
+/// losses, and its Markdown.
+fn title_row(tall: bool, values: &[(f32, &str)], y: f32) -> (Vec<String>, String) {
     let titles: [(f32, &str, &str, &str); 9] = [
         (50.0, "", "Plim", ""),
         (78.0, "1b", "Brack", "Gorm"),
@@ -4648,15 +4642,8 @@ fn title_row(tall: bool, values: bool) -> (Vec<String>, String) {
             c += &show("F1", 7.0, x, 383.0, second);
         }
     }
-    if values {
-        for (x, v) in [
-            (50.0, "Sale"),
-            (78.0, "01/02/2026"),
-            (118.0, "03/04/2026"),
-            (213.0, "2,000.00"),
-        ] {
-            c += &show("F1", 7.0, x, 364.0, v);
-        }
+    for &(x, v) in values {
+        c += &show("F1", 7.0, x, y, v);
     }
     c += "0.5 w 48 350 m 505 350 l S\n";
     let out = common::read(&pdf(&[Page::text(c)], ""));
@@ -4670,9 +4657,23 @@ fn title_row(tall: bool, values: bool) -> (Vec<String>, String) {
     (losses, markdown(&out))
 }
 
+/// The values under the titles of [`title_row`]: three of them start under a title.
+const UNDER_TITLES: [(f32, &str); 4] = [
+    (50.0, "Sale"),
+    (78.0, "01/02/2026"),
+    (118.0, "03/04/2026"),
+    (213.0, "2,000.00"),
+];
+
+/// A row of column titles between two rules, without dividers, in one style but for the
+/// numbers: titles of two lines (the second opens with a capital, so it keeps its line) beside
+/// titles of one line, over a row of values under the frame. The row of fields is not read as
+/// labels and values, and its titles are kept as laid out, aligned: one fenced block in which
+/// each title's lines start in one column of characters. Read as it stands, the first lines of
+/// all titles would come before their second lines.
 #[test]
 fn a_row_of_fields_with_two_line_titles_is_kept_as_laid_out() {
-    let (losses, md) = title_row(true, true);
+    let (losses, md) = title_row(true, &UNDER_TITLES, 364.0);
     assert!(
         losses
             .iter()
@@ -4710,7 +4711,7 @@ fn a_row_of_fields_with_two_line_titles_is_kept_as_laid_out() {
 /// nothing is kept as laid out; the row's text is read as it stands, as before.
 #[test]
 fn a_row_of_fields_with_one_line_titles_keeps_its_text() {
-    let (losses, md) = title_row(false, true);
+    let (losses, md) = title_row(false, &UNDER_TITLES, 364.0);
     assert!(
         losses.iter().all(|w| !w.contains("kept as laid out")),
         "{losses:?}"
@@ -4718,14 +4719,23 @@ fn a_row_of_fields_with_one_line_titles_keeps_its_text() {
     assert!(!md.contains("```text"), "{md}");
 }
 
-/// The same titles of two lines with no line of values under them: no column of values starts
-/// under a title, so they may be labels over their values, and nothing is kept as laid out.
+/// The same titles of two lines with no values under them, with a value under one title
+/// alone, and with the values further under them than five text sizes: no two columns of
+/// values start under their titles, so the titles may be labels over their values, and
+/// nothing is kept as laid out. The values under two titles, and the values within five
+/// sizes, are kept (the evidence moves both ways).
 #[test]
 fn a_row_of_two_line_titles_without_values_under_it_keeps_its_text() {
-    let (losses, md) = title_row(true, false);
-    assert!(
-        losses.iter().all(|w| !w.contains("kept as laid out")),
-        "{losses:?}"
-    );
-    assert!(!md.contains("```text"), "{md}");
+    let kept = |values: &[(f32, &str)], y: f32| {
+        let (losses, md) = title_row(true, values, y);
+        let laid = losses.iter().any(|w| w.contains("kept as laid out"));
+        assert_eq!(laid, md.contains("```text"), "{losses:?}\n{md}");
+        laid
+    };
+    assert!(!kept(&[], 364.0));
+    assert!(!kept(&UNDER_TITLES[..1], 364.0));
+    assert!(kept(&UNDER_TITLES[..2], 364.0));
+    // The bottom rule stands at 378 and the text size is 7: five sizes reach down to 343.
+    assert!(kept(&UNDER_TITLES, 345.0));
+    assert!(!kept(&UNDER_TITLES, 340.0));
 }
