@@ -466,8 +466,9 @@ impl Seen {
 /// piece and what follows it on its row are a group of their own right after the group, at a
 /// gutter ([`Split::Gutter`]), and start a line ([`Cut::sides`]). A group kept whole by a
 /// bound, a group of labels over values, a group with a line of its own ([`Cut::breaks`])
-/// or a drawn box is left as it is. `text` is the text of a piece by its index. Linear in
-/// the pieces.
+/// or a drawn box is left as it is. `text` is the text of a piece by its index. Each group
+/// is passed once; a group of three to [`crate::extract::text::NAME_ADDRESS_LINES`] lines
+/// with ink is sorted once: n log n in the pieces at most.
 pub fn part_far_pieces(found: &mut Cut, pieces: &[Piece], text: &dyn Fn(usize) -> String) {
     use crate::extract::text::{NAME_ADDRESS_LINES, address_far_piece};
     use crate::input::{FontKind, Shift, TextRun};
@@ -475,15 +476,30 @@ pub fn part_far_pieces(found: &mut Cut, pieces: &[Piece], text: &dyn Fn(usize) -
     while g < found.groups.len() {
         let group = &found.groups[g];
         work::add(group.len() as u64);
-        let skip = found.kept.binary_search(&g).is_ok()
+        // The lines with ink of the group, as far as an address reaches: a group of more is
+        // passed before it is sorted.
+        let mut lines: Vec<u32> = Vec::new();
+        let tall = group.iter().any(|&k| {
+            let q = &pieces[k];
+            if q.inked && !lines.contains(&q.line) {
+                lines.push(q.line);
+            }
+            lines.len() > NAME_ADDRESS_LINES
+        });
+        let skip = tall
+            || lines.len() < 3
+            || found.kept.binary_search(&g).is_ok()
             || found.cells.binary_search(&g).is_ok()
             || group
                 .iter()
                 .any(|k| found.breaks.binary_search(k).is_ok() || pieces[*k].boxed.is_some());
         // The rows of the group with ink, from the top down, each from left to right; a
-        // group of more rows than an address has is passed at its first row too many.
+        // group of more rows with ink than an address has is passed at its first row too
+        // many.
         let mut rows: Vec<Vec<usize>> = Vec::new();
         if !skip {
+            let n = group.len() as u64;
+            work::add(n * u64::from(n.max(2).ilog2()));
             let mut sorted: Vec<usize> = group.clone();
             sorted.sort_by(|&a, &b| {
                 pieces[a]
@@ -491,16 +507,26 @@ pub fn part_far_pieces(found: &mut Cut, pieces: &[Piece], text: &dyn Fn(usize) -
                     .cmp(&pieces[b].line)
                     .then(pieces[a].bounds.x0.total_cmp(&pieces[b].bounds.x0))
             });
+            let inked = |r: &[usize]| r.iter().any(|&k| pieces[k].inked);
+            // The rows with ink so far, and whether the open row has ink yet.
+            let (mut with_ink, mut open_inked) = (0usize, false);
             for k in sorted {
                 match rows.last_mut() {
                     Some(r) if pieces[r[0]].line == pieces[k].line => r.push(k),
-                    _ => rows.push(vec![k]),
+                    _ => {
+                        rows.push(vec![k]);
+                        open_inked = false;
+                    }
                 }
-                if rows.len() > NAME_ADDRESS_LINES + 1 {
+                if pieces[k].inked && !open_inked {
+                    open_inked = true;
+                    with_ink += 1;
+                }
+                if with_ink > NAME_ADDRESS_LINES {
                     break;
                 }
             }
-            rows.retain(|r| r.iter().any(|&k| pieces[k].inked));
+            rows.retain(|r| inked(r));
             rows.sort_by(|a, b| {
                 let top = |r: &[usize]| {
                     r.iter()

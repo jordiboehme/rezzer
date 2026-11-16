@@ -4798,6 +4798,28 @@ fn a_date_far_right_of_the_name_is_a_block_of_its_own() {
     let date = far.iter().find(|r| r.1.contains(&1)).expect("the date");
     assert_eq!(date.1, [1, 2], "{far:?}");
     assert_eq!(date.0, Kind::LabelValue, "{far:?}");
+    // The date pair set in the face of the address lines (bold 9) or every line plain: no
+    // style step parts it, the address test does.
+    for face in [true, false] {
+        let set = |r: TextRun| TextRun { bold: face, ..r };
+        let texts = vec![
+            wide(set(run("Alma Quintberg", 40.0, 720.0, 9.0, 0)), 78.0),
+            wide(set(run(" Day", 400.0, 720.0, 9.0, 0)), 23.6),
+            wide(set(run(" 01.02.2026", 440.0, 720.0, 9.0, 0)), 40.0),
+            wide(set(run("Lane 1", 40.0, 708.3, 9.0, 1)), 54.5),
+            wide(set(run("12345 Townly", 40.0, 696.6, 9.0, 2)), 78.5),
+        ];
+        let mut body: Vec<TextRun> = Vec::new();
+        body.extend((0..10u32).map(|k| {
+            let line = "the firm sends the goods on the terms agreed with the buyer and";
+            wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+        }));
+        let same = decided_over(texts, Vec::new(), body);
+        let address = same.iter().find(|r| r.1.contains(&0)).expect("the name");
+        assert_eq!(address.1, [0, 3, 4], "bold {face}: {same:?}");
+        let date = same.iter().find(|r| r.1.contains(&1)).expect("the date");
+        assert_eq!(date.1, [1, 2], "bold {face}: {same:?}");
+    }
     // A street line that reaches to 450 stands under the piece at 400: the piece stays on
     // the name's line.
     let over = read(400.0, 410.0);
