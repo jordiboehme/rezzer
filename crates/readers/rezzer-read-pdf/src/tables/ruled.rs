@@ -732,11 +732,12 @@ fn without_mark_edges(
 }
 
 /// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
-/// table, between the same two drawn row edges `ys` (top to bottom), stand in two rows, and
-/// the text goes on from the first into the second (the first ends without a stop, the next
-/// opens with a small letter). The drawn rows say the lines are one cell's; a cut there would
-/// put a piece of the cell in another row. Records the drawing holds two to a drawn row are
-/// still parted: each record opens anew.
+/// table, between the same two drawn row edges `ys` (top to bottom), stand in two rows, the
+/// first stands alone on its line (no other cell of its row has text there: a line the cell's
+/// text wrapped onto, no record's line), and the text goes on from it into the second (it ends
+/// without a stop, the next opens with a small letter). The drawn rows say the lines are one
+/// cell's; a cut there would put a piece of the cell in another row. Records the drawing holds
+/// two to a drawn row are still parted: each record's lines stand beside its other cells.
 fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
     // Each run of a cell: its drawn row, the cell's column, its row.
     let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
@@ -760,10 +761,19 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
             .then(runs[b.3].y.total_cmp(&runs[a.3].y))
             .then(runs[a.3].x.total_cmp(&runs[b.3].x))
     });
+    // Whether the run `i` of row `r`, column `k` stands alone on its line: no run of another
+    // cell of its row on the same line (baselines within a third of the size, as the lines of
+    // a band are told apart).
+    let alone = |i: usize, r: usize, k: usize| {
+        let a = &runs[i];
+        !at.iter()
+            .any(|o| o.2 == r && o.1 != k && (runs[o.3].y - a.y).abs() <= 0.3 * a.size.max(1.0))
+    };
     at.windows(2).any(|w| {
         let (a, b) = (&runs[w[0].3], &runs[w[1].3]);
         (w[0].0, w[0].1) == (w[1].0, w[1].1)
             && w[0].2 != w[1].2
+            && alone(w[0].3, w[0].2, w[0].1)
             && !a.text.trim_end().ends_with(['.', ':', ';', '!', '?'])
             && b.text
                 .trim_start()
