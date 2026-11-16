@@ -1165,3 +1165,47 @@ fn a_closing_parenthesis_number_reads_as_a_point() {
         ],
     );
 }
+
+#[test]
+fn a_list_number_is_no_amount_and_no_text_of_its_own() {
+    // The amount 10 is lost; only an item numbered 10 stands.
+    let d = doc(vec![
+        list("p1:l1", Some(10), &["Plain wages"]),
+        table("p1:t1", 0, &[&["Brim", "7"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: #10 [text]", Wrong),
+            ("text: 10. [text]", Wrong),
+            ("not_row: Brim | #10 [table]", Wrong),
+            ("not_row: Brim | 10. [table]", Wrong),
+            ("order: #10 << Brim [order]", Wrong),
+            ("order: 10. << Brim [order]", Wrong),
+            ("row: Brim | #10 [table]", Wrong),
+            ("row: Brim | 10. [table]", Wrong),
+            // A fact that names the item's text with its number still sees it.
+            ("text: 10. Plain wages [text]", Held),
+            ("not_row: 10. Plain wages | Brim [table]", Held),
+            ("order: 10. Plain wages << Brim [order]", Held),
+        ],
+    );
+    // A lost cell value that is a bare number is not found in a list label.
+    let d = doc(vec![
+        list("p1:l1", Some(1), &["Plain wages"]),
+        table("p1:t1", 1, &[&["Brim"], &["Quill"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("cell_under: Brim => 1. [table]", Wrong),
+            ("cell_under: Brim => #1 [table]", Wrong),
+        ],
+    );
+    // An order term that is only the number of an item is not found in its label.
+    let d = doc(vec![
+        list("p1:l1", Some(3), &["Plain wages"]),
+        paragraph("p1:b1", "Brim"),
+    ]);
+    judge(&d, &[("order: 3. << Brim [order]", Wrong)]);
+}

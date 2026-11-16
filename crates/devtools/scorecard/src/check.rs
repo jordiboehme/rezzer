@@ -155,15 +155,35 @@ fn matches(view: &View, term: &Term, unit: &Unit) -> bool {
     target(term, unit).is_some_and(|text| fits(term, &text, view.decimal)) || plain()
 }
 
-/// Whether the unit holds the text of `term` at all, among other text: in its text, with
-/// its list number in front when it has one.
+/// Whether the unit holds the text of `term` at all, among other text: in its text, or with
+/// its list number in front when the match runs on into the text. A list number alone is no
+/// text of the file and no amount: it never holds a term by itself.
 fn holds(view: &View, term: &Term, unit: &Unit) -> bool {
-    let said = unit.said();
     match &term.mode {
-        Mode::Exact | Mode::Contains => has_words(&said, &term.text),
-        Mode::Number(n) => has_number(&said, n, view.decimal),
+        Mode::Exact | Mode::Contains => {
+            has_words(&unit.text, &term.text)
+                || unit.label.as_deref().is_some_and(|label| {
+                    let said = unit.said();
+                    past_label(&said, label.len(), &term.text, 0).is_some()
+                })
+        }
+        Mode::Number(n) => has_number(&unit.text, n, view.decimal),
         Mode::Any => false,
     }
+}
+
+/// The first place from `from` on where `needle` stands in `hay` at word bounds and runs past
+/// the first `label` bytes of `hay` and the space after them: a match inside a list number is
+/// no match.
+fn past_label(hay: &str, label: usize, needle: &str, from: usize) -> Option<usize> {
+    let mut from = from;
+    while let Some(at) = find_words(hay, needle, from) {
+        if at + needle.len() > label + 1 {
+            return Some(at);
+        }
+        from = at + hay[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
 }
 
 /// Whether the document holds the text of `term` in some block or cell.
@@ -579,7 +599,18 @@ fn heading_of_another_level(view: &View, text: &Term, level: u8) -> bool {
 /// Where the text of `term` stands first in the document's text.
 fn first_place(view: &View, term: &Term) -> Option<usize> {
     match &term.mode {
-        Mode::Exact | Mode::Contains => find_words(&view.stream, &term.text, 0),
+        // A place inside a list number alone is no place of the text.
+        Mode::Exact | Mode::Contains => {
+            let mut from = 0;
+            while let Some(at) = find_words(&view.stream, &term.text, from) {
+                let end = at + term.text.len();
+                if !view.labels.iter().any(|r| r.start <= at && end <= r.end) {
+                    return Some(at);
+                }
+                from = at + view.stream[at..].chars().next().map_or(1, char::len_utf8);
+            }
+            None
+        }
         // An amount stands where the first unit that holds it starts.
         Mode::Number(_) => {
             let mut at = 0;

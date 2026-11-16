@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use rezzer_model::{Block, Cell, Document, Inline, RegionKind, RegionNote, Value};
 
@@ -105,6 +106,9 @@ pub struct View {
     pub tables: Vec<Table>,
     /// The texts of all units in reading order, each with its label, joined by spaces.
     pub stream: String,
+    /// Where the labels of [`Unit::label`] stand in [`View::stream`], as byte ranges: a text
+    /// found only inside one is no text of the file.
+    pub labels: Vec<Range<usize>>,
     /// The targets of the links, each with the unit it stands in.
     pub links: Vec<(String, usize)>,
     /// The mark the amounts of the document part their decimals with.
@@ -146,14 +150,20 @@ impl View {
             }
         }
         view.blocks(&doc.body, &[]);
-        let texts: Vec<Cow<str>> = view
-            .units
-            .iter()
-            .filter(|u| !u.text.is_empty())
-            .map(Unit::said)
-            .collect();
-        view.stream = texts.join(" ");
-        view.decimal = decimal_of(&view.stream);
+        let mut plain = Vec::new();
+        for unit in view.units.iter().filter(|u| !u.text.is_empty()) {
+            if !view.stream.is_empty() {
+                view.stream.push(' ');
+            }
+            if let Some(label) = &unit.label {
+                let at = view.stream.len();
+                view.labels.push(at..at + label.len());
+            }
+            view.stream.push_str(&unit.said());
+            plain.push(unit.text.as_str());
+        }
+        // A list number is no amount: the decimal mark is read from the texts alone.
+        view.decimal = decimal_of(&plain.join(" "));
         view
     }
 

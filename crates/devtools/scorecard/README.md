@@ -130,7 +130,9 @@ A cell text that holds a literal `|` is written as `\|`.
   list's start, as the Markdown prints it (`16.`). A text matches the block's text, or the
   number, a space and the text (`Plain wages` and `16. Plain wages`), so a read with another
   number loses `16. Plain wages`. A text that names a line (`A@2`) is compared with that line
-  alone, without the number. Order facts see the numbers in the document's text too.
+  alone, without the number. Order facts see the numbers in the document's text too. The number
+  alone holds nothing: it is no amount (`#10`), no text of its own (`10.`) and no place of an
+  order; a match must run on into the item's text.
 - `A@2` means the text is the 2nd line of its cell. Lines are counted from 1.
 - `~TEXT` means the place holds the text among other text. It is found only at word bounds.
 - `#1234.5` means the place holds this amount, however it is printed. It is found in
