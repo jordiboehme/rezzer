@@ -2435,6 +2435,9 @@ fn page_blocks_until(
                 });
             sp.at = sp.at.min(at);
             sp.top = sp.top.max(r.y);
+            // A part is aligned only when every run of it is kept as laid out by a reader: a
+            // note line or a sentence among them keeps the part plain, whatever run comes first.
+            sp.aligned &= laid_runs.contains(&id);
             // The pieces of a run the readers cut share its id: the ids are made unique below.
             sp.ids.push(id);
             sp.pieces.push(r);
