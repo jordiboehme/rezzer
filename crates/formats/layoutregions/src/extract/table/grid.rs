@@ -573,9 +573,11 @@ pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
 /// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
 /// row is the cells of its rows in one column, in order. None when the grid shows no such
 /// drawn rows, or when the drawn rows may hold records of their own:
-/// - a row joined to the row over it that shows no going on of its own (no cell that opens
-///   with a small letter, and a first cell that is not empty): its own key or a value that
-///   opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`;
+/// - a row joined to the row over it with a cell that does not go on: every cell of it that
+///   holds text must open with a small letter or with a mark (`(b)`, a sign). Its own key or a
+///   value that opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`; so is a
+///   value under an empty key, as `| Zarn` under `Plim | Wex main office` (grouped records,
+///   the group's label written once);
 /// - two rows of one drawn row with an amount in the same column: one cell holds one amount;
 /// - a joined cell with the end of a sentence inside it: prose in narrow columns, not the lines
 ///   of one tall cell;
@@ -613,7 +615,14 @@ fn by_drawn_row<R: LineRun>(
     if 2 * sizes.iter().filter(|&&n| n >= 2).count() <= sizes.len() {
         return None;
     }
-    let opens_small = |t: &String| t.chars().next().is_some_and(char::is_lowercase);
+    // A cell that goes on from the cell over it: a small letter, or a mark that is no letter
+    // or digit (`(b)` of a list of items, a dash). A capital or a digit opens anew.
+    let goes_on_cell = |t: &String| {
+        t.trim_start()
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_lowercase() || !c.is_alphanumeric())
+    };
     let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
     let mut out: Vec<Vec<GridCell>> = Vec::new();
     // The columns that hold an amount in a row of the drawn row being built.
@@ -621,8 +630,7 @@ fn by_drawn_row<R: LineRun>(
     for (k, row) in rows.iter().enumerate() {
         let has_amount: Vec<bool> = texts[k].iter().map(|t| amount(t)).collect();
         if k > 0 && bands[k] == bands[k - 1] {
-            let goes_on =
-                texts[k].first().is_some_and(String::is_empty) || texts[k].iter().any(opens_small);
+            let goes_on = texts[k].iter().all(goes_on_cell);
             if !goes_on || has_amount.iter().zip(&amounts).any(|(a, b)| *a && *b) {
                 return None;
             }

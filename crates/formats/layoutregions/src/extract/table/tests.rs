@@ -1845,6 +1845,44 @@ fn records_in_one_drawn_row_are_not_joined() {
     assert!(by_drawn_rows(&goes_on, 3, false).is_ok());
 }
 
+/// Grouped records between drawn rules, the group's label written once and no amounts: a
+/// value under an empty label that opens with a capital is a record of its own (`Zarn` is
+/// no line of `Wex main office of the gorm hall`), so the grid is refused. The same groups
+/// whose joined lines open with a small letter or with a mark are the lines of tall cells.
+#[test]
+fn grouped_records_under_a_label_written_once_are_not_joined() {
+    let grouped: [&[(&str, &str)]; 3] = [
+        &[
+            ("Plim", "Wex main office of the"),
+            ("", "gorm hall"),
+            ("", "Zarn"),
+        ],
+        &[("Tolt", "Dorn"), ("", "Brask")],
+        &[("Glim", "Fesk"), ("", "Trov")],
+    ];
+    assert_eq!(by_drawn_rows(&grouped, 3, false), Err(RUNS_ON));
+    let goes_on: [&[(&str, &str)]; 3] = [
+        &[
+            ("Plim", "Wex main office of the"),
+            ("", "gorm hall"),
+            ("", "(b) Zarn"),
+        ],
+        &[("Tolt", "Dorn and its"), ("", "outer towns")],
+        &[("Glim", "Fesk with the"), ("", "border towns")],
+    ];
+    assert_eq!(
+        by_drawn_rows(&goes_on, 3, false),
+        Ok(vec![
+            vec![
+                "Plim".to_string(),
+                "Wex main office of the gorm hall (b) Zarn".to_string()
+            ],
+            vec!["Tolt".to_string(), "Dorn and its outer towns".to_string()],
+            vec!["Glim".to_string(), "Fesk with the border towns".to_string()],
+        ])
+    );
+}
+
 /// Two lines of one drawn row with an amount in the same column are two records; one amount
 /// in the drawn row is the value of its tall cell.
 #[test]
