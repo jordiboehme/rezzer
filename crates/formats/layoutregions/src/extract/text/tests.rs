@@ -1265,8 +1265,10 @@ fn a_house_number_far_right_of_its_street_stays() {
 
 /// A date beside the name that the engine's value shapes read as a date is no address line,
 /// whatever its words: `Day 3/3/2026` goes. A date with its month in words is not read by
-/// them (`March 3, 2026`, `Mai 2026` take the shape of a street with its number) and stays
-/// in the block: a known limit. A street named like a month with its house number stays.
+/// them (`March 3, 2026`, `Mai 2026` take the shape of a street with its number):
+/// `address_far_piece` gives `None` because the piece is unsure (see
+/// `a_piece_in_the_shape_of_a_street_beside_the_name_is_unsure`), and the block is kept as
+/// laid out. A street named like a month with its house number stays.
 #[test]
 fn a_date_beside_the_name_is_no_address_line() {
     let far = |piece: &str| {
@@ -1274,12 +1276,8 @@ fn a_date_beside_the_name_is_no_address_line() {
         address_far_piece(&text_lines(&head_over_address(name)))
     };
     assert_eq!(far("Day 3/3/2026"), Some((0, 1)), "a date in figures");
-    assert_eq!(
-        far("March 3, 2026"),
-        None,
-        "a month in words: a known limit"
-    );
-    assert_eq!(far("Mai 2026"), None, "a month and a year: a known limit");
+    assert_eq!(far("March 3, 2026"), None, "a month in words: unsure");
+    assert_eq!(far("Mai 2026"), None, "a month and a year: unsure");
     assert_eq!(far("May Lane 12"), None, "a street named like a month");
 }
 

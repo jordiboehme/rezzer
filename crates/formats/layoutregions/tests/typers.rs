@@ -4934,3 +4934,70 @@ fn an_unsure_piece_beside_the_name_keeps_the_address_as_laid_out() {
     let address = given.iter().find(|g| g.1.contains(&0)).expect("the name");
     assert!(address.1.contains(&1), "{given:?}");
 }
+
+/// A bold name over its bold street and town in a heading size over a 7
+/// point body, with a piece far right of the name as one run that the address test reads as
+/// unsure (a date with its month in words, a short number after a label word, a short
+/// street). No text typer takes the block with the piece glued in: the heading and the
+/// paragraph refuse it alike, and the block is kept as laid out (or the piece stands in a
+/// region of its own).
+#[test]
+fn an_unsure_piece_beside_a_name_in_a_heading_face_is_glued_into_no_region() {
+    let wide = |r: TextRun, w: f32| TextRun { w, ..r };
+    let read = |piece: TextRun, size: f32| {
+        let step = size * 1.3;
+        let texts = vec![
+            wide(
+                bold(run("Alma Quintberg", 40.0, 720.0, size, 0)),
+                78.0 * size / 9.0,
+            ),
+            piece,
+            wide(
+                bold(run("Lane 1", 40.0, 720.0 - step, size, 1)),
+                30.0 * size / 9.0,
+            ),
+            wide(
+                bold(run("12345 Townly", 40.0, 720.0 - 2.0 * step, size, 2)),
+                60.0 * size / 9.0,
+            ),
+        ];
+        let body = (0..10u32)
+            .map(|k| {
+                let line = "the firm sends the goods on the terms agreed with the buyer and";
+                wide(run(line, 40.0, 500.0 - 9.1 * k as f32, 7.0, 50 + k), 221.0)
+            })
+            .collect();
+        decided_over(texts, Vec::new(), body)
+    };
+    let probes = [
+        (
+            "bold 9",
+            wide(bold(run("March 3, 2026", 400.0, 720.0, 9.0, 0)), 65.0),
+            9.0,
+        ),
+        (
+            "plain 8",
+            wide(run("March 3, 2026", 400.0, 720.0, 8.0, 0), 58.0),
+            9.0,
+        ),
+        (
+            "bold 12",
+            wide(bold(run("Tel 0301", 400.0, 720.0, 12.0, 0)), 52.0),
+            12.0,
+        ),
+        (
+            "short street",
+            wide(bold(run("Weg 2", 400.0, 720.0, 9.0, 0)), 26.0),
+            9.0,
+        ),
+    ];
+    for (what, piece, size) in probes {
+        let r = read(piece, size);
+        // Kept as laid out (`Spatial`) the block writes each line as it stands; any other
+        // kind that holds the name and the piece reads the piece into the address.
+        let glued = r
+            .iter()
+            .any(|g| g.0 != Kind::Spatial && g.1.contains(&0) && g.1.contains(&1));
+        assert!(!glued, "{what}: {r:?}");
+    }
+}

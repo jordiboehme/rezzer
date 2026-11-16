@@ -806,6 +806,11 @@ pub fn type_heading(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
         return None;
     }
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         let mut size = f32::MAX;
         let mut plain = false;
         let mut bold = true;
@@ -863,6 +868,11 @@ pub fn type_heading(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// items that go on right of their marker (`list.hanging`).
 pub fn type_list(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         let mut items = 0;
         let mut joined = 0;
         let mut hanging = 0;
@@ -975,6 +985,11 @@ pub fn type_footnote_legend(view: &PageView<'_>, seg: &Segment) -> Option<Typed>
 pub fn type_title_block(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     let title = view.title()?;
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         if t.lines != title.lines {
             return None;
         }
