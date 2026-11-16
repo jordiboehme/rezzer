@@ -738,12 +738,18 @@ fn without_mark_edges(
 /// without a stop, the next opens with a small letter). The drawn rows say the lines are one
 /// cell's; a cut there would put a piece of the cell in another row. Records the drawing holds
 /// two to a drawn row are still parted: each record's lines stand beside its other cells.
+///
+/// The lines of a row are looked up among the runs of that row only, by baseline, so the work
+/// grows with the runs, not with their square. The steps are counted.
 fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
     // Each run of a cell: its drawn row, the cell's column, its row.
     let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // The runs of each row by baseline: (baseline, column).
+    let mut lines: Vec<Vec<(f32, usize)>> = vec![Vec::new(); table.rows.len()];
     for (r, row) in table.rows.iter().enumerate() {
         for (k, cell) in row.iter().enumerate() {
             for &i in &cell.runs {
+                crate::work::add(1);
                 let Some(run) = runs.get(i) else { continue };
                 if run.text.trim().is_empty() {
                     continue;
@@ -751,8 +757,12 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
                 let (_, cy) = middle(run);
                 let band = ys.partition_point(|e| *e > cy).saturating_sub(1);
                 at.push((band, k, r, i));
+                lines[r].push((run.y, k));
             }
         }
+    }
+    for row in &mut lines {
+        row.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     }
     // By drawn row and column, then top to bottom and left to right.
     at.sort_by(|a, b| {
@@ -761,25 +771,33 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
             .then(runs[b.3].y.total_cmp(&runs[a.3].y))
             .then(runs[a.3].x.total_cmp(&runs[b.3].x))
     });
-    // Whether the run `i` of row `r`, column `k` stands alone on its line: no run of another
-    // cell of its row on the same line (baselines within a third of the size, as the lines of
-    // a band are told apart).
-    let alone = |i: usize, r: usize, k: usize| {
+    crate::work::add(at.len() as u64);
+    // Whether a run of row `r` other than of column `k` passes `other`, on the line of the run
+    // `i` (baselines within a third of its size, as the lines of a band are told apart).
+    let on_line = |i: usize, r: usize, other: &dyn Fn(usize) -> bool| {
         let a = &runs[i];
-        !at.iter()
-            .any(|o| o.2 == r && o.1 != k && (runs[o.3].y - a.y).abs() <= 0.3 * a.size.max(1.0))
+        let near = 0.3 * a.size.max(1.0);
+        let row = &lines[r];
+        let from = row.partition_point(|o| o.0 - a.y < -near);
+        row[from..]
+            .iter()
+            .take_while(|o| o.0 - a.y <= near)
+            .any(|o| {
+                crate::work::add(1);
+                other(o.1)
+            })
     };
     at.windows(2).any(|w| {
         let (a, b) = (&runs[w[0].3], &runs[w[1].3]);
         (w[0].0, w[0].1) == (w[1].0, w[1].1)
             && w[0].2 != w[1].2
-            && alone(w[0].3, w[0].2, w[0].1)
             && !a.text.trim_end().ends_with(['.', ':', ';', '!', '?'])
             && b.text
                 .trim_start()
                 .chars()
                 .next()
                 .is_some_and(char::is_lowercase)
+            && !on_line(w[0].3, w[0].2, &|c| c != w[0].1)
     })
 }
 
@@ -2133,6 +2151,58 @@ mod tests {
     fn flow_of(runs: Vec<Run>) -> Flow {
         let n = runs.len();
         Flow::new(runs, vec![crate::layout::Slot::Free; n])
+    }
+
+    /// The work steps of asking whether the rows of a table part a drawn cell, the table one
+    /// drawn row of `n` rows of two cells, each cell one line that goes on from the line over
+    /// it (no stop, a small letter), so that each line is looked at.
+    fn parted_work(n: usize) -> Option<u64> {
+        let mut runs = Vec::new();
+        let mut rows = Vec::new();
+        for k in 0..n {
+            let y = 10.0 + 12.0 * (n - k) as f32;
+            for x in [40.0f32, 200.0] {
+                runs.push(Run {
+                    y,
+                    ..spaced("plim wex", x)
+                });
+            }
+            rows.push(
+                (0..2)
+                    .map(|c| layoutregions::extract::table::CellOut {
+                        runs: vec![2 * k + c],
+                        row_span: 1,
+                        col_span: 1,
+                        status: None,
+                    })
+                    .collect(),
+            );
+        }
+        let table = TableOut {
+            rows,
+            ..TableOut::default()
+        };
+        let ys = [12.0 * (n + 2) as f32, 0.0];
+        let before = crate::work::work_steps()?;
+        assert!(!parts_a_cell(&runs, &table, &ys));
+        let after = crate::work::work_steps()?;
+        Some(after - before)
+    }
+
+    /// Whether the rows of a table part a drawn cell is asked with work in line with its runs,
+    /// not their square: each line is looked up among the lines of its own row. Measured
+    /// 17,497 steps for 5,000 runs and 69,997 for 20,000 (4.0 times); a look at every run of the
+    /// table took 199,980,000 for 20,000.
+    #[test]
+    fn asking_whether_rows_part_a_cell_costs_work_in_line_with_the_runs() {
+        let (Some(small), Some(large)) = (parted_work(2_500), parted_work(10_000)) else {
+            // A release build does not count work.
+            return;
+        };
+        assert!(
+            large < 5 * small,
+            "{small} steps for 5,000 runs, {large} for 20,000"
+        );
     }
 
     /// Two titles on one line, each over the rule of its own
