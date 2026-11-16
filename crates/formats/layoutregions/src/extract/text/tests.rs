@@ -897,7 +897,7 @@ fn an_item_whose_number_does_not_run_on_starts_a_new_list() {
 
 #[test]
 fn a_number_with_a_leading_zero_keeps_its_label() {
-    // CommonMark drops a leading zero of a list number, so the label stays in the text.
+    // A list start in the model has no leading zero, so the label stays in the text.
     assert_eq!(list_marker("07. Alpha"), Some((ListMark::Padded(7), 0)));
     assert_eq!(list_marker("007) Alpha"), Some((ListMark::Padded(7), 0)));
     assert_eq!(list_marker("0. Alpha"), Some((ListMark::Number(0), 3)));

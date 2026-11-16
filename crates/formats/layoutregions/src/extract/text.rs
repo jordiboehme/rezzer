@@ -75,9 +75,9 @@ pub enum TextBlock {
 pub enum ListMark {
     Bullet,
     Number(u32),
-    /// A number written with a leading zero (`07.`). A list number cannot keep the zero
-    /// (CommonMark drops it), so the label stays in the item's text and the item goes on a
-    /// bullet list, as a list whose numbers pass nine digits is written.
+    /// A number written with a leading zero (`07.`). The model keeps a list's start as a
+    /// number, which has no leading zero, so the label stays in the item's text and the item
+    /// goes on a bullet list, as a list whose numbers pass nine digits is written.
     Padded(u32),
 }
 
@@ -281,8 +281,9 @@ fn bold_title_after<R: LineRun>(lines: &[TextLine<'_, R>]) -> bool {
     pitch > 0.0 && prev.y - cur.y > TITLE_STEP * pitch
 }
 
-/// The largest number of digits a list number has: CommonMark reads at most nine, and a longer
-/// run of digits before a point is an identifier or an amount, not a line number.
+/// The largest number of digits a list number has: nine, so that every list number fits the
+/// start a list keeps in the model (a `u32`), and a longer run of digits before a point is an
+/// identifier or an amount, not a line number.
 const MAX_MARK_DIGITS: usize = 9;
 
 /// The marker of a list line: its mark and the bytes of marker and the space after it.
