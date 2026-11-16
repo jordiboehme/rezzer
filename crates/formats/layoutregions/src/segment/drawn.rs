@@ -48,6 +48,12 @@ pub const GLYPH_BOX: f32 = 1.5;
 /// [`GLYPH_BOX`] times the body size, with no point of `ink` (where a glyph of the page stands)
 /// inside. The body size is the median of `sizes`, the sizes of the page's glyphs: a page
 /// without text has no such box. The order of the rules plays no part.
+///
+/// The work grows with the rules and the ink, not with their square: a flat line pairs only
+/// with the flat lines of about its left end that stand above it by no more than the bound (so
+/// a hatch of many short lines costs a few looks a line), a side is looked up by its place and
+/// its lower end, and the ink by the square of the bound it stands in. The steps are counted
+/// (see [`work`]).
 pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<bool> {
     let mut out = vec![false; rules.len()];
     let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
@@ -55,66 +61,115 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
     let Some(&body) = sorted.get(sorted.len() / 2) else {
         return out;
     };
+    work::add((sizes.len() + rules.len() + ink.len()) as u64);
     let most = GLYPH_BOX * body;
-    let mut ink: Vec<(f32, f32)> = ink.to_vec();
-    ink.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The square of the bound a value stands in, along one axis.
+    let square = |v: f32| (v / most).floor() as i64;
+    // The ink by the square it stands in: a box no wider and no higher than the bound lies in
+    // at most two squares each way.
+    let mut squares: HashMap<(i64, i64), Vec<(f32, f32)>> = HashMap::new();
+    for &(x, y) in ink {
+        squares
+            .entry((square(x), square(y)))
+            .or_default()
+            .push((x, y));
+    }
     // Whether the box x0, y0, x1, y1 is small and holds no ink.
     let empty_mark = |x0: f32, y0: f32, x1: f32, y1: f32| {
         if x1 - x0 > most || y1 - y0 > most {
             return false;
         }
-        let from = ink.partition_point(|p| p.0 <= x0);
-        !ink[from..]
-            .iter()
-            .take_while(|p| p.0 < x1)
-            .any(|p| p.1 > y0 && p.1 < y1)
+        let (a, b) = (square(x0), square(y0));
+        let (c, d) = (
+            square(x1).min(a.saturating_add(2)),
+            square(y1).min(b.saturating_add(2)),
+        );
+        !(a..=c).any(|i| {
+            (b..=d).any(|j| {
+                squares.get(&(i, j)).is_some_and(|points| {
+                    work::add(points.len() as u64);
+                    points
+                        .iter()
+                        .any(|p| p.0 > x0 && p.0 < x1 && p.1 > y0 && p.1 < y1)
+                })
+            })
+        })
     };
     let flat = |r: &RuleIn| (r.y0 - r.y1).abs() <= SNAP / 2.0;
-    // The short flat lines (at, from, to, index) by their left end, and the short upright
-    // ones (at, from, to, index) by their place.
-    let mut hs: Vec<(f32, f32, f32, usize)> = Vec::new();
-    let mut vs: Vec<(f32, f32, f32, usize)> = Vec::new();
+    // Strips of the snap's width, along one axis: two values within the snap lie in one strip
+    // or in two next to each other.
+    let strip = |v: f32| (v / SNAP).floor() as i64;
+    // The short flat lines (at, from, to, index) by the strip of their left end, each strip from
+    // the bottom up, and the short upright ones (at, from, to, index) by the strip of their
+    // place, each strip by its lower end.
+    let mut hs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
+    let mut vs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
     for (k, r) in rules.iter().enumerate() {
         let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
         let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
         if r.rect {
             out[k] = empty_mark(x0, y0, x1, y1);
         } else if flat(r) && x1 - x0 <= most + SNAP {
-            hs.push(((y0 + y1) / 2.0, x0, x1, k));
+            hs.entry(strip(x0))
+                .or_default()
+                .push(((y0 + y1) / 2.0, x0, x1, k));
         } else if !flat(r) && y1 - y0 <= most + SNAP {
-            vs.push(((x0 + x1) / 2.0, y0, y1, k));
+            vs.entry(strip((x0 + x1) / 2.0))
+                .or_default()
+                .push(((x0 + x1) / 2.0, y0, y1, k));
         }
     }
-    hs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
-    vs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for lines in hs.values_mut() {
+        lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
+    }
+    for lines in vs.values_mut() {
+        lines.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.3.cmp(&b.3)));
+    }
     let near = |a: f32, b: f32| (a - b).abs() <= SNAP;
-    // The upright line at `x` from `lo` to `hi`, its ends within the snap.
+    let around = |k: i64| k.saturating_sub(1)..=k.saturating_add(1);
+    // The upright line at `x` from `lo` to `hi`, its ends within the snap; of several, the
+    // leftmost (then the first drawn).
     let side = |x: f32, lo: f32, hi: f32| {
-        let from = vs.partition_point(|v| v.0 < x - SNAP);
-        vs[from..]
-            .iter()
-            .take_while(|v| v.0 <= x + SNAP)
-            .find(|v| near(v.1, lo) && near(v.2, hi))
+        around(strip(x))
+            .filter_map(|k| vs.get(&k))
+            .flat_map(|lines| {
+                let from = lines.partition_point(|v| v.1 - lo < -SNAP);
+                lines[from..].iter().take_while(|v| v.1 - lo <= SNAP)
+            })
+            .inspect(|_| work::add(1))
+            .filter(|v| v.0 >= x - SNAP && v.0 <= x + SNAP && near(v.2, hi))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)))
             .map(|v| v.3)
     };
-    for (a, low) in hs.iter().enumerate() {
-        for high in hs[a + 1..].iter().take_while(|h| h.1 <= low.1 + SNAP) {
-            let (bottom, top) = if low.0 < high.0 {
-                (low, high)
-            } else {
-                (high, low)
-            };
-            if !near(low.2, high.2) || top.0 - bottom.0 <= SNAP / 2.0 {
-                continue;
-            }
-            let (x0, x1) = (low.1.min(high.1), low.2.max(high.2));
-            let (Some(left), Some(right)) = (side(x0, bottom.0, top.0), side(x1, bottom.0, top.0))
-            else {
-                continue;
-            };
-            if empty_mark(x0, bottom.0, x1, top.0) {
-                for k in [low.3, high.3, left, right] {
-                    out[k] = true;
+    for lows in hs.values() {
+        for low in lows {
+            // The flat lines over `low` with their left ends within the snap of its own, more
+            // than half a snap and no more than the bound above it.
+            let highs = around(strip(low.1))
+                .filter_map(|k| hs.get(&k))
+                .flat_map(|lines| {
+                    let from = lines.partition_point(|h| h.0 - low.0 <= SNAP / 2.0);
+                    lines[from..].iter().take_while(|h| h.0 - low.0 <= most)
+                });
+            for high in highs {
+                work::add(1);
+                let lefts = if high.1 >= low.1 {
+                    high.1 <= low.1 + SNAP
+                } else {
+                    low.1 <= high.1 + SNAP
+                };
+                if !lefts || !near(low.2, high.2) {
+                    continue;
+                }
+                let (x0, x1) = (low.1.min(high.1), low.2.max(high.2));
+                let (Some(left), Some(right)) = (side(x0, low.0, high.0), side(x1, low.0, high.0))
+                else {
+                    continue;
+                };
+                if empty_mark(x0, low.0, x1, high.0) {
+                    for k in [low.3, high.3, left, right] {
+                        out[k] = true;
+                    }
                 }
             }
         }
@@ -899,6 +954,165 @@ mod tests {
         assert_eq!(
             super::glyph_boxes(&[rect(10.0, 10.0, 16.0, 16.0)], &[], &[]),
             [false]
+        );
+    }
+
+    /// The boxes for marks as a look at every pair of short flat lines finds them (the search
+    /// before it was bounded): the oracle of the bounded search.
+    fn glyph_boxes_by_pairs(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<bool> {
+        let mut out = vec![false; rules.len()];
+        let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
+        sorted.sort_by(f32::total_cmp);
+        let Some(&body) = sorted.get(sorted.len() / 2) else {
+            return out;
+        };
+        let most = GLYPH_BOX * body;
+        let mut ink: Vec<(f32, f32)> = ink.to_vec();
+        ink.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Whether the box x0, y0, x1, y1 is small and holds no ink.
+        let empty_mark = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            if x1 - x0 > most || y1 - y0 > most {
+                return false;
+            }
+            let from = ink.partition_point(|p| p.0 <= x0);
+            !ink[from..]
+                .iter()
+                .take_while(|p| p.0 < x1)
+                .any(|p| p.1 > y0 && p.1 < y1)
+        };
+        let flat = |r: &RuleIn| (r.y0 - r.y1).abs() <= SNAP / 2.0;
+        // The short flat lines (at, from, to, index) by their left end, and the short upright
+        // ones (at, from, to, index) by their place.
+        let mut hs: Vec<(f32, f32, f32, usize)> = Vec::new();
+        let mut vs: Vec<(f32, f32, f32, usize)> = Vec::new();
+        for (k, r) in rules.iter().enumerate() {
+            let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
+            let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
+            if r.rect {
+                out[k] = empty_mark(x0, y0, x1, y1);
+            } else if flat(r) && x1 - x0 <= most + SNAP {
+                hs.push(((y0 + y1) / 2.0, x0, x1, k));
+            } else if !flat(r) && y1 - y0 <= most + SNAP {
+                vs.push(((x0 + x1) / 2.0, y0, y1, k));
+            }
+        }
+        hs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+        vs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let near = |a: f32, b: f32| (a - b).abs() <= SNAP;
+        // The upright line at `x` from `lo` to `hi`, its ends within the snap.
+        let side = |x: f32, lo: f32, hi: f32| {
+            let from = vs.partition_point(|v| v.0 < x - SNAP);
+            vs[from..]
+                .iter()
+                .take_while(|v| v.0 <= x + SNAP)
+                .find(|v| near(v.1, lo) && near(v.2, hi))
+                .map(|v| v.3)
+        };
+        for (a, low) in hs.iter().enumerate() {
+            for high in hs[a + 1..].iter().take_while(|h| h.1 <= low.1 + SNAP) {
+                let (bottom, top) = if low.0 < high.0 {
+                    (low, high)
+                } else {
+                    (high, low)
+                };
+                if !near(low.2, high.2) || top.0 - bottom.0 <= SNAP / 2.0 {
+                    continue;
+                }
+                let (x0, x1) = (low.1.min(high.1), low.2.max(high.2));
+                let (Some(left), Some(right)) =
+                    (side(x0, bottom.0, top.0), side(x1, bottom.0, top.0))
+                else {
+                    continue;
+                };
+                if empty_mark(x0, bottom.0, x1, top.0) {
+                    for k in [low.3, high.3, left, right] {
+                        out[k] = true;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The bounded search finds the boxes a look at every pair finds: boxes of four lines with
+    /// their ends a little off, in any order, beside lone lines, three sides of a box, stacked
+    /// short lines, small rectangles and ink, over 300 random pages.
+    #[test]
+    fn the_bounded_search_finds_the_boxes_a_look_at_every_pair_finds() {
+        let mut seed = 7u64;
+        let mut roll = |n: u32| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % u64::from(n)) as f32
+        };
+        let mut boxes = 0;
+        for _ in 0..300 {
+            let mut rules: Vec<RuleIn> = Vec::new();
+            for _ in 0..30 {
+                let (x, y) = (4.0 * roll(20), 4.0 * roll(20));
+                let (w, h) = (2.0 + roll(12), 2.0 + roll(12));
+                // A jitter of up to 2.5 points, past the snap now and then.
+                let j: Vec<f32> = (0..20).map(|_| 0.5 * roll(6) - 1.25).collect();
+                match roll(6) as u32 {
+                    0 => rules.push(rect(x, y, x + w, y + h)),
+                    1 | 2 => {
+                        rules.push(line(x + j[0], y, x + w + j[1], y + 0.25 * j[2]));
+                        rules.push(line(x + j[3], y + h, x + w + j[4], y + h));
+                        rules.push(line(x, y + j[5], x + 0.25 * j[6], y + h + j[7]));
+                        if roll(4) > 0.0 {
+                            rules.push(line(x + w, y + j[8], x + w, y + h + j[9]));
+                        }
+                    }
+                    3 => {
+                        for k in 0..6 {
+                            let at = y + 0.5 * roll(4) + 1.5 * k as f32;
+                            rules.push(line(x + j[10 + k], at, x + w + j[16], at));
+                        }
+                    }
+                    4 => rules.push(line(x, y, x + j[0], y + h)),
+                    _ => rules.push(line(x, y, x + w, y + j[0])),
+                }
+            }
+            // Shuffled, so the order of the rules plays a part if any.
+            for k in (1..rules.len()).rev() {
+                rules.swap(k, roll(k as u32 + 1) as usize);
+            }
+            let ink: Vec<(f32, f32)> = (0..20).map(|_| (4.0 * roll(22), 4.0 * roll(22))).collect();
+            let sizes = [5.0 + roll(4); 3];
+            let want = glyph_boxes_by_pairs(&rules, &ink, &sizes);
+            assert_eq!(super::glyph_boxes(&rules, &ink, &sizes), want, "{rules:?}");
+            boxes += want.iter().filter(|b| **b).count();
+        }
+        assert!(boxes > 1_000, "{boxes} rules of boxes");
+    }
+
+    /// The work steps of finding the boxes for marks among `n` short flat lines of the same
+    /// ends stacked 2 points apart (a hatch drawn as strokes), with one glyph under each tenth.
+    fn hatch_work(n: usize) -> Option<u64> {
+        let rules: Vec<RuleIn> = (0..n)
+            .map(|k| line(40.0, 2.0 * k as f32, 48.0, 2.0 * k as f32))
+            .collect();
+        let ink: Vec<(f32, f32)> = (0..n / 10).map(|k| (44.0, 20.0 * k as f32 + 1.0)).collect();
+        let before = work::work_steps()?;
+        let found = super::glyph_boxes(&rules, &ink, &[7.0; 5]);
+        let after = work::work_steps()?;
+        assert!(!found.contains(&true));
+        Some(after - before)
+    }
+
+    /// The work of the search grows with the lines of a hatch, not with their square: a line
+    /// pairs only with the lines a box height above it. Measured 15,240 steps for 2,500 lines
+    /// and 60,990 for 10,000 (4.0 times); a look at every pair took 49,995,000 for 10,000.
+    #[test]
+    fn a_hatch_of_many_short_lines_costs_work_in_line_with_its_lines() {
+        let (Some(small), Some(large)) = (hatch_work(2_500), hatch_work(10_000)) else {
+            // A release build does not count work.
+            return;
+        };
+        assert!(
+            large < 5 * small,
+            "{small} steps for 2,500 lines, {large} for 10,000"
         );
     }
 
