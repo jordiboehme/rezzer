@@ -455,6 +455,38 @@ pub fn ruled_bands<R: LineRun>(runs: &[R], ids: &[usize], hs: &[Line]) -> Vec<(f
     bands
 }
 
+/// Whether the stacks of a band (see [`stacks`]) read as prose, not as titles: column titles are
+/// short and hold no sentence. Prose when the stacks' texts are long or one runs on from line
+/// to line like prose (the rule of tables without rules, `banded::long_or_prose`: each stack a
+/// cell of one row for the length, each stack's lines a column for the run-on), or a sentence
+/// ends inside a stack with more text after it (an item of a statement, a mark beside its
+/// sentences).
+pub fn stacks_read_as_prose<R: LineRun>(runs: &[R], band: &[usize]) -> bool {
+    let lines_of = |stack: &[usize]| -> Vec<String> {
+        let mut lines: Vec<((u32, u32), Vec<usize>)> = Vec::new();
+        for &i in stack {
+            let key = (runs[i].page(), runs[i].line());
+            match lines.iter_mut().find(|l| l.0 == key) {
+                Some(l) => l.1.push(i),
+                None => lines.push((key, vec![i])),
+            }
+        }
+        lines
+            .iter()
+            .map(|(_, ids)| crate::extract::pairs::words(runs, ids))
+            .collect()
+    };
+    let stacks: Vec<Vec<String>> = stacks(runs, band).iter().map(|s| lines_of(s)).collect();
+    let whole: Vec<String> = stacks.iter().map(|lines| lines.join(" ")).collect();
+    let long = super::banded::long_or_prose(std::slice::from_ref(&whole), super::SHORT_CELL)
+        == Some(super::LONG_TEXT);
+    let runs_on = stacks.iter().any(|lines| {
+        let column: Vec<Vec<String>> = lines.iter().map(|l| vec![l.clone()]).collect();
+        !super::banded::run_on_rows(&column).is_empty()
+    });
+    long || runs_on || whole.iter().any(|t| super::grid::sentence_inside(t))
+}
+
 /// The cells of a band without dividers (see [`stacks`]) as [`cell_lines`] writes them, each
 /// within the right edge of its stack: the evidence of [`kept_as_laid_out`] for a band whose
 /// cells only the layout shows.

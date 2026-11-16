@@ -5068,6 +5068,68 @@ fn a_refused_header_row_of_one_line_titles_keeps_its_read() {
     assert!(fences(&md).is_empty(), "{md}");
 }
 
+/// A refused frame of a form whose bands between rules across the text hold the items of a
+/// statement under a line of text: a mark beside the lines of its text (`lines`, the first
+/// item's), over the next item laid out the same way; under the items a row of boxes whose dividers make the frame one
+/// grid of many columns over most of the page, refused quietly. Its Markdown.
+fn item_bands_page(lines: &[&str]) -> String {
+    let mut c = String::from("0.5 w 28 30 560 740 re S\n");
+    for y in [605.0f32, 560.0, 530.0, 500.0] {
+        c += &format!("0.5 w 28 {y} m 588 {y} l S\n");
+    }
+    for k in 0..18 {
+        let x = 40.0 + 30.0 * k as f32;
+        c += &format!("0.5 w {x} 500 m {x} 530 l S\n");
+    }
+    c += &show("F1", 8.0, 60.0, 612.0, "Zarn the plim for each gorm.");
+    c += &show("F1", 8.0, 60.0, 590.0, "(a)");
+    for (k, line) in lines.iter().enumerate() {
+        c += &show("F1", 8.0, 90.0, 590.0 - 10.0 * k as f32, line);
+    }
+    c += &show("F1", 8.0, 60.0, 548.0, "(b)");
+    c += &show(
+        "F1",
+        8.0,
+        90.0,
+        548.0,
+        "Each gorm was paid in full on the day",
+    );
+    c += &show("F1", 8.0, 90.0, 538.0, "the wex was due for the plim.");
+    markdown(&read(&pdf(&[Page::text(c)], "")))
+}
+
+/// Item bands of a refused frame read as prose keep their paragraphs: a mark beside sentences
+/// that end inside its stack, or beside one sentence that runs on from a short line, over the
+/// next item, is no row of column titles over values (the mark and the text of the next item
+/// start under its stacks), so no fence is written and each sentence stays whole. The header
+/// row of titles over values still is (`a_refused_header_row_of_one_band_prints_aligned`).
+#[test]
+fn item_bands_of_prose_in_a_refused_frame_keep_their_paragraphs() {
+    let sentences = [
+        "Each gorm listed was paid the wex.",
+        "No part of it was taken back.",
+        "The plim was kept for each day.",
+    ];
+    // A short first line: the next line's first word would fit after it, so the line is kept,
+    // though the sentence runs on in a small letter.
+    let runs_on = [
+        "Each gorm listed was paid",
+        "the full wex for the plim of each day and",
+        "no part of it was taken back from the gorm",
+    ];
+    for lines in [&sentences, &runs_on] {
+        let md = item_bands_page(lines);
+        assert!(fences(&md).is_empty(), "{md}");
+        // The text in its order, a kept line break (a backslash at the line's end) as a space.
+        let flat = md
+            .replace("\\\n", " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(flat.contains(&lines.join(" ")), "{md}");
+    }
+}
+
 /// Records in narrow cells between drawn rules (the review of the drawn rows rebuild): a
 /// header row under a rule, then records of a code and a meaning, some meanings on two lines,
 /// with rules only between groups of records (`groups`) or only around the body, under a table

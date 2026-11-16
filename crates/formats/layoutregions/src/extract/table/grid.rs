@@ -664,17 +664,22 @@ fn by_drawn_row<R: LineRun>(
         .iter()
         .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
         .collect();
-    // A sentence that ends inside a joined cell, with more text after it.
-    let sentence_inside = |t: &String| {
-        let words: Vec<&str> = t.split_whitespace().collect();
-        words.len() > 1
-            && words[..words.len() - 1]
-                .iter()
-                .any(|w| w.ends_with(['.', '!', '?']))
-    };
     let alike = merged.len() > 1 && merged.iter().all(|r| *r == merged[0]);
-    (run_on_rows(&merged).is_empty() && !alike && !merged.iter().flatten().any(sentence_inside))
-        .then_some(out)
+    (run_on_rows(&merged).is_empty()
+        && !alike
+        && !merged.iter().flatten().any(|t| sentence_inside(t)))
+    .then_some(out)
+}
+
+/// Whether a sentence ends inside `t` with more text after it: a word before its last that ends
+/// with a full stop, an exclamation or a question mark. The lines of one tall cell or of one
+/// column title hold no such end; prose cut into narrow columns does.
+pub(crate) fn sentence_inside(t: &str) -> bool {
+    let words: Vec<&str> = t.split_whitespace().collect();
+    words.len() > 1
+        && words[..words.len() - 1]
+            .iter()
+            .any(|w| w.ends_with(['.', '!', '?']))
 }
 
 /// The text of a cell of a grid: its ranges in the order of the runs, joined by spaces.
