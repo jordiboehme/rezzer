@@ -1447,7 +1447,12 @@ const TITLE_COLUMNS: usize = 2;
 /// of text under the strip, within [`UNDER_SIZES`] of the strip's text sizes under its bottom
 /// rule (`bottom`), start runs under the starts of [`TITLE_COLUMNS`] stacks of the strip or
 /// more (see [`layoutregions::extract::table::lines::stacks`]), within one character advance.
-fn titles_over_values(runs: &[Run], by_y: &ByY, bottom: f32, cell: &[usize]) -> bool {
+pub(in crate::tables) fn titles_over_values(
+    runs: &[Run],
+    by_y: &ByY,
+    bottom: f32,
+    cell: &[usize],
+) -> bool {
     let mid = |v: &mut Vec<f32>| {
         v.sort_by(f32::total_cmp);
         v.get(v.len() / 2).copied()

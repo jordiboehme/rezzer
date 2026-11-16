@@ -4910,3 +4910,158 @@ fn a_frame_refused_for_each_table_area_is_said_once() {
         .collect();
     assert_eq!(frame.len(), 1, "{frame:#?}");
 }
+
+/// How [`title_band_page`] draws its row of column titles.
+#[derive(Clone, Copy, PartialEq)]
+enum TitleBand {
+    /// Titles of three lines in each column beside a title of one line, over rows of values.
+    Tall,
+    /// The same titles with no values under them.
+    NoValues,
+    /// Every title on one line.
+    Flat,
+}
+
+/// The dol-wh347 page 2 shape in invented words: in the drawn frame of a form (one grid of many
+/// columns over most of the page, refused quietly), a header row between two rules across the
+/// text: a title of one line at the left, six columns of titles of three lines (each line in a
+/// drawn sub-row of its own, the sub-rules only under the six columns) and a title of three
+/// lines at the right, over rows of values that start under the titles. Its Markdown and the
+/// page's losses.
+fn title_band_page(how: TitleBand) -> (String, Vec<String>) {
+    let xs: Vec<f32> = (0..6).map(|k| 140.0 + 55.0 * k as f32).collect();
+    let mut c = String::from("0.5 w 28 30 560 740 re S\n");
+    c += &show(
+        "F1",
+        8.0,
+        60.0,
+        612.0,
+        "Glorp the plim and wex for each gorm listed under it.",
+    );
+    for y in [605.0f32, 560.0, 545.0, 530.0] {
+        c += &format!("0.5 w 28 {y} m 588 {y} l S\n");
+    }
+    if how != TitleBand::Flat {
+        for y in [587.0f32, 576.0] {
+            c += &format!("0.5 w 135 {y} m 465 {y} l S\n");
+        }
+    }
+    for &x in &xs {
+        c += &format!("0.5 w {} 530 m {} 605 l S\n", x - 4.0, x - 4.0);
+        c += &format!("0.5 w {} 530 m {} 560 l S\n", x + 25.0, x + 25.0);
+        c += &format!("0.5 w {} 530 m {} 560 l S\n", x + 40.0, x + 40.0);
+    }
+    c += "0.5 w 470 530 m 470 605 l S\n";
+    let tall = how != TitleBand::Flat;
+    c += &show("F1", 8.0, 60.0, 578.0, "Name of gorm");
+    for &x in &xs {
+        if tall {
+            c += &show("F1", 7.0, x, 590.0, "Plim");
+            c += &show("F1", 7.0, x, 579.0, "Kind");
+            c += &show("F1", 7.0, x, 567.0, "Code");
+        } else {
+            c += &show("F1", 7.0, x, 578.0, "Plim");
+        }
+    }
+    if tall {
+        c += &show("F1", 8.0, 480.0, 588.0, "Total");
+        c += &show("F1", 8.0, 480.0, 578.0, "Wexing");
+        c += &show("F1", 8.0, 480.0, 567.0, "Credo");
+    } else {
+        c += &show("F1", 8.0, 480.0, 578.0, "Total");
+    }
+    if how != TitleBand::NoValues {
+        for y in [550.0f32, 535.0] {
+            for &x in &xs {
+                c += &show("F1", 6.0, x, y, "Zarn");
+                c += &show("F1", 8.0, x + 28.0, y, "$");
+            }
+            c += &show("F1", 8.0, 480.0, y, "$");
+        }
+    }
+    let out = read(&pdf(&[Page::text(c)], ""));
+    let losses = out.document.losses.iter().map(|l| l.what.clone()).collect();
+    (markdown(&out), losses)
+}
+
+/// The fenced blocks of `md`, each its lines.
+fn fences(md: &str) -> Vec<Vec<&str>> {
+    md.split("```text\n")
+        .skip(1)
+        .filter_map(|f| f.split("\n```").next())
+        .map(|f| f.lines().collect())
+        .collect()
+}
+
+/// The header row of the dol-wh347 page 2 shape: the grid is refused quietly (the form's
+/// frame), and read as text the lines of its titles were interleaved (the first lines of the
+/// tall titles, then the title of one line with the second lines). The band between the rules
+/// across the text holds titles of several lines beside a title of one, over values that start
+/// under them: it is kept as laid out, aligned, one fenced block in which each title's lines
+/// stand in one column of characters.
+#[test]
+fn a_refused_header_row_of_one_band_prints_aligned() {
+    let (md, losses) = title_band_page(TitleBand::Tall);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("its text is read without the grid")),
+        "{losses:?}"
+    );
+    let fences = fences(&md);
+    let [fence] = &fences[..] else {
+        panic!("one fence:\n{md}");
+    };
+    let col = |line: &str, word: &str| line.find(word).map(|b| line[..b].chars().count());
+    let at = |word: &str| {
+        fence
+            .iter()
+            .position(|l| l.contains(word))
+            .unwrap_or_else(|| panic!("{word} in the fence:\n{md}"))
+    };
+    for stack in [["Plim", "Kind", "Code"], ["Total", "Wexing", "Credo"]] {
+        let rows: Vec<usize> = stack.iter().map(|w| at(w)).collect();
+        assert!(rows.windows(2).all(|w| w[0] < w[1]), "{stack:?}:\n{md}");
+        let cols: Vec<Option<usize>> = stack
+            .iter()
+            .zip(&rows)
+            .map(|(w, &r)| col(fence[r], w))
+            .collect();
+        assert!(cols.windows(2).all(|w| w[0] == w[1]), "{stack:?}:\n{md}");
+    }
+    assert_eq!(fence[at("Name of gorm")].matches("Kind").count(), 6, "{md}");
+    // No title's text stays in a paragraph besides the fence.
+    let outside = md.replace(&fence.join("\n"), "");
+    assert!(
+        !outside.contains("Wexing") && !outside.contains("Kind"),
+        "{md}"
+    );
+}
+
+/// The same titles without values under them: nothing shows that they are column titles (a
+/// label over its value has the same stacks), so the band keeps its read, without a fence.
+#[test]
+fn a_refused_header_row_without_values_under_it_keeps_its_read() {
+    let (md, losses) = title_band_page(TitleBand::NoValues);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("its text is read without the grid")),
+        "{losses:?}"
+    );
+    assert!(fences(&md).is_empty(), "{md}");
+}
+
+/// The same row with every title on one line, over its values: no title of several lines
+/// stands beside one of one, so its text reads in order as it is, without a fence.
+#[test]
+fn a_refused_header_row_of_one_line_titles_keeps_its_read() {
+    let (md, losses) = title_band_page(TitleBand::Flat);
+    assert!(
+        losses
+            .iter()
+            .any(|l| l.contains("its text is read without the grid")),
+        "{losses:?}"
+    );
+    assert!(fences(&md).is_empty(), "{md}");
+}

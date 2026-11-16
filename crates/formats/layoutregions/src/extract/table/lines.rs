@@ -26,6 +26,7 @@
 //! parted into rows; no value moves to another row.
 
 use crate::line::LineRun;
+use crate::segment::drawn::Line;
 
 /// A line of one cell stands on a line of another when their baselines are at most this share
 /// of the larger size apart: half a line, so no line can stand on two.
@@ -368,6 +369,92 @@ pub fn stacks<R: LineRun>(runs: &[R], band: &[usize]) -> Vec<Vec<usize>> {
     out
 }
 
+/// The bands of a grid's text (`ids`: its runs, by their place in `runs`) between drawn rules
+/// that run across the text next to them (`hs`: the page's horizontal lines, joined): each band
+/// the place of its bottom rule and its runs, top to bottom. A rule runs across where no line of
+/// text stands on both sides of it (a run stands where the middle of its height is) and it
+/// reaches over the ink of the nearest line above it and the nearest line below it, within one
+/// character advance (the median over the text) at each end. A rule that parts the cells of a
+/// header of several lines (under the first line of a title over two columns) leaves a
+/// title of the header beside it, so the lines next to it reach past its ends, and it parts no
+/// band. Runs off the line's axis and runs without text are placed only by their middle.
+pub fn ruled_bands<R: LineRun>(runs: &[R], ids: &[usize], hs: &[Line]) -> Vec<(f32, Vec<usize>)> {
+    let middle = |i: usize| runs[i].y() + runs[i].h().max(0.0) / 2.0;
+    let inked: Vec<usize> = ids
+        .iter()
+        .copied()
+        .filter(|&i| {
+            runs.get(i)
+                .is_some_and(|r| !r.text().trim().is_empty() && !r.off_axis())
+        })
+        .collect();
+    let mut advances: Vec<f32> = inked
+        .iter()
+        .map(|&i| runs[i].w() / runs[i].text().chars().count().max(1) as f32)
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .collect();
+    advances.sort_by(f32::total_cmp);
+    let Some(&adv) = advances.get(advances.len() / 2) else {
+        return Vec::new();
+    };
+    // The lines of text: the middles of their runs, low and high, and the ends of their ink.
+    let mut at_line: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::new();
+    let mut lines: Vec<[f32; 4]> = Vec::new();
+    for &i in &inked {
+        let r = &runs[i];
+        let (m, x0, x1) = (middle(i), r.x(), r.x() + r.w().max(0.0));
+        let k = *at_line.entry((r.page(), r.line())).or_insert_with(|| {
+            lines.push([m, m, x0, x1]);
+            lines.len() - 1
+        });
+        let l = &mut lines[k];
+        *l = [l[0].min(m), l[1].max(m), l[2].min(x0), l[3].max(x1)];
+    }
+    let (Some(low), Some(high)) = (
+        lines.iter().map(|l| l[0]).min_by(f32::total_cmp),
+        lines.iter().map(|l| l[1]).max_by(f32::total_cmp),
+    ) else {
+        return Vec::new();
+    };
+    let mut across: Vec<f32> = hs
+        .iter()
+        .filter(|h| h.at > low && h.at < high)
+        .filter(|h| {
+            if lines.iter().any(|l| l[0] < h.at && l[1] > h.at) {
+                return false;
+            }
+            let reaches = |l: &[f32; 4]| h.from <= l[2] + adv && h.to >= l[3] - adv;
+            let above = lines
+                .iter()
+                .filter(|l| l[0] > h.at)
+                .min_by(|a, b| a[0].total_cmp(&b[0]));
+            let below = lines
+                .iter()
+                .filter(|l| l[1] < h.at)
+                .max_by(|a, b| a[1].total_cmp(&b[1]));
+            above.is_some_and(reaches) && below.is_some_and(reaches)
+        })
+        .map(|h| h.at)
+        .collect();
+    across.sort_by(|a, b| b.total_cmp(a));
+    across.dedup();
+    let has_ink = |i: usize| !runs[i].text().trim().is_empty() && !runs[i].off_axis();
+    let mut bands = Vec::new();
+    for pair in across.windows(2) {
+        let (top, bottom) = (pair[0], pair[1]);
+        let band: Vec<usize> = ids
+            .iter()
+            .copied()
+            .filter(|&i| runs.get(i).is_some() && middle(i) < top && middle(i) > bottom)
+            .collect();
+        if band.iter().any(|&i| has_ink(i)) {
+            bands.push((bottom, band));
+        }
+    }
+    bands
+}
+
 /// The cells of a band without dividers (see [`stacks`]) as [`cell_lines`] writes them, each
 /// within the right edge of its stack: the evidence of [`kept_as_laid_out`] for a band whose
 /// cells only the layout shows.
@@ -699,6 +786,50 @@ mod tests {
         ];
         let band: Vec<usize> = (0..runs.len()).collect();
         assert_eq!(stacks(&runs, &band), vec![vec![0], vec![1, 3], vec![2]]);
+    }
+
+    /// A rule across the text parts bands; a rule under the first line of the titles over a
+    /// few columns only, beside a title of one line that reaches past its ends, parts none; a
+    /// rule that a line of text stands on both sides of parts none.
+    #[test]
+    fn ruled_bands_part_at_rules_across_the_text_only() {
+        let line = |at: f32, from: f32, to: f32| Line { at, from, to };
+        let mut runs = vec![
+            run("Glorp the plim", 40.0, 720.0),
+            run("Plim", 120.0, 700.0),
+            run("Plom", 180.0, 700.0),
+            run("Name of gorm", 40.0, 690.0),
+            run("Kind", 120.0, 690.0),
+            run("Kind", 180.0, 690.0),
+            run("Zarn", 120.0, 650.0),
+        ];
+        let texts = |runs: &[TextRun], hs: &[Line]| -> Vec<Vec<String>> {
+            let ids: Vec<usize> = (0..runs.len()).collect();
+            ruled_bands(runs, &ids, hs)
+                .iter()
+                .map(|(_, b)| b.iter().map(|&i| runs[i].text.clone()).collect())
+                .collect()
+        };
+        let across = [line(715.0, 30.0, 300.0), line(660.0, 30.0, 300.0)];
+        let ids: Vec<usize> = (0..runs.len()).collect();
+        let bands = ruled_bands(&runs, &ids, &across);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(bands[0].0, 660.0);
+        assert_eq!(
+            texts(&runs, &across),
+            [["Plim", "Plom", "Name of gorm", "Kind", "Kind"]]
+        );
+        // The rule under the first line of titles stops short of the title at the left.
+        let short = [across[0], line(697.0, 110.0, 300.0), across[1]];
+        assert_eq!(texts(&runs, &short).len(), 1);
+        // Drawn over the whole width, it parts the titles.
+        let whole = [across[0], line(697.0, 30.0, 300.0), across[1]];
+        assert_eq!(texts(&runs, &whole).len(), 2);
+        // A run of the line of the title at the left stands over that rule: it parts nothing.
+        let mut tall = run("Credo", 240.0, 698.0);
+        tall.line = runs[3].line;
+        runs.push(tall);
+        assert_eq!(texts(&runs, &whole).len(), 1);
     }
 
     fn of(cells: &[&[TextRun]], limits: &[f32]) -> Vec<(usize, Vec<usize>)> {

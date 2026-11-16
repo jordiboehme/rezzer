@@ -19,7 +19,7 @@ use layoutregions::segment::drawn::{Grids, Line, Unsearched};
 use super::banded::{Band, Shared, Taken, banded};
 use super::pairs::{
     Top, claim, field_cuts, field_strips, frame_tops, frames, holds_values, pairs_table,
-    taken_by_grids,
+    taken_by_grids, titles_over_values,
 };
 use super::side::{Beside, SIDE_FOUND_BY, SIDE_WORK, Side, StripKind, side_columns, totals_top};
 use super::*;
@@ -725,6 +725,20 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         return Next::Section;
     }
     if cols > MAX_COLUMNS {
+        // The bands of the grid between rules across its text that hold a row of column titles
+        // of several lines beside titles of one, over values that start under them: read as
+        // text, their lines would be interleaved. They are kept as laid out, aligned (see
+        // `Found::laid`); the rest of the grid's text is read as the refusal says.
+        for (bottom, band) in
+            layoutregions::extract::table::lines::ruled_bands(&flow.runs, &mine, sh.hs)
+        {
+            if layoutregions::extract::table::lines::kept_as_laid_out(&[
+                layoutregions::extract::table::lines::stacked_cells(&flow.runs, &band),
+            ]) && titles_over_values(&flow.runs, sh.by_y, bottom, &band)
+            {
+                found.laid.extend(band.iter().map(|&i| flow.ids[i]));
+            }
+        }
         refusal.refuse(take, MANY_COLUMNS);
         return Next::Section;
     }

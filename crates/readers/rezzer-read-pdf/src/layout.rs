@@ -2186,9 +2186,14 @@ fn page_blocks_until(
     // run: they are text, as before.
     // The text the pre-pass readers refused is laid out from their copy of the flow: a
     // refused row of fields was put there cell by cell, each cell on lines of its own.
+    // Runs a reader refused and keeps as laid out, aligned, are a spatial region (see
+    // `Decided::class`): they are laid out once, in their columns, never from the copy too.
     let refused_run = |id: u32| {
         decided.of_run.get(id as usize).is_some_and(|&d| {
-            d != decide::NONE && matches!(decided.pre[d as usize], Some((_, true)))
+            d != decide::NONE
+                && matches!(decided.pre[d as usize], Some((_, true)))
+                && decided.source(d as usize)
+                    != layoutregions::segment::Source::Given(Kind::Spatial)
         })
     };
     let pre_left = {
