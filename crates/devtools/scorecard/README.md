@@ -265,6 +265,11 @@ ordered list name it with its number (`~16. Plain wages`).
   for it. A caption beside its picture gives no fact: a picture has no text to name. The
   last block of a page and the first of the next page give a fact too. The model does not say how a page is turned, so a page whose text is read
   in a turned frame gives no facts of a flow.
+- **List numbers are the model's, not the Markdown's.** The view counts an item's number from
+  the list's `start`, so a fault of the renderer that writes another number (a start dropped
+  between two lists next to each other) is seen only by the render tests. The numbers of a
+  tagged truth come from the same marker rule (`list_marker`) as the untagged read, so a fault
+  that both share is not seen either.
 - **Untagged rows are a lower bound.** The same file is read with its tags taken out and
   scored against that truth. Text extraction is shared with the truth, and tag conventions
   that the layout does not show count as failures. The number is a lower bound on
