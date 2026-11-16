@@ -739,8 +739,9 @@ pub(super) fn borderless(
                     .push((flow.ids[lines[a].start..lines[z - 1].end].to_vec(), why));
             }
         }
-        if let (false, Some((why, top, line))) = (taken, refused) {
-            // A caption gates one note: a region it gated before said so.
+        if let (false, false, Some((why, top, line))) = (taken, unsure_cells, refused) {
+            // A caption gates one note: a region it gated before said so. A region kept as
+            // laid out for its unsure drawn lines has said so above, with its doubt.
             if !said && !noted.contains(&line) {
                 noted.push(line);
                 found

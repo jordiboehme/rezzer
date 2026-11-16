@@ -4783,9 +4783,17 @@ fn lettered_records_page() -> (Vec<Vec<Vec<String>>>, String) {
     lettered_records_page_with([0.0, 0.0])
 }
 
-/// [`lettered_records_page`] with the item and the value of the first record set lower by
-/// `drop` (item, value) points.
+/// [`lettered_records_page_captioned`] without a caption.
 fn lettered_records_page_with(drop: [f32; 2]) -> (Vec<Vec<Vec<String>>>, String) {
+    lettered_records_page_captioned(drop, "")
+}
+
+/// [`lettered_records_page`] with the item and the value of the first record set lower by
+/// `drop` (item, value) points, and `caption` (if any) over the drawn rows.
+fn lettered_records_page_captioned(
+    drop: [f32; 2],
+    caption: &str,
+) -> (Vec<Vec<Vec<String>>>, String) {
     let mut c = String::from("0.5 w ");
     for y in [700.0f32, 664.0, 628.0, 592.0] {
         c += &format!("72 {y} m 432 {y} l S ");
@@ -4823,6 +4831,9 @@ fn lettered_records_page_with(drop: [f32; 2]) -> (Vec<Vec<Vec<String>>>, String)
                 c += &show("F1", 9.0, 330.0, top - b - 10.0 * j as f32, often);
             }
         }
+    }
+    if !caption.is_empty() {
+        c += &show("F1", 9.0, 72.0, 712.0, caption);
     }
     let out = read(&pdf(&[Page::text(c)], ""));
     (lined_cells(&out), markdown(&out))
@@ -4893,6 +4904,21 @@ fn drawn_rows_whose_lines_are_unsure_keep_the_region_laid_out() {
     );
     assert_eq!(line("(b) Toll"), line("daily"), "{md}");
     assert_eq!(line("(c) Fuel"), line("weekly"), "{md}");
+}
+
+/// The drawn rows whose lines are unsure under a table caption: the region is kept as laid
+/// out, and the page says why as it does without the caption (the region's loss and the loss
+/// of its block), with no note of the caption beside them and no doubt given twice.
+#[test]
+fn a_captioned_region_of_unsure_drawn_lines_says_so_once() {
+    let why = "cannot be set beside each other for sure";
+    let (_, plain) = lettered_records_page_with([3.5, 1.4]);
+    let (tables, md) =
+        lettered_records_page_captioned([3.5, 1.4], "Table 3: Plorn costs of the wex");
+    assert!(tables.is_empty(), "{tables:?}\n{md}");
+    assert_eq!(md.matches(why).count(), plain.matches(why).count(), "{md}");
+    assert!(!md.contains("not rebuilt"), "{md}");
+    assert_eq!(fences(&md).len(), 1, "{md}");
 }
 
 /// The f1040 page 1 shape in invented words: a grid of tall cells cut into lines, each cell's
