@@ -313,7 +313,8 @@ fn overprints(text: &str) -> bool {
 /// number in pieces (a change of font inside `1234,56`) is one number. A raised marker right
 /// after a number is the exception: digits or stars set smaller and higher after a word that
 /// ends in a digit are never read into the number (`100` with a raised `1` is `100 1`, never
-/// the other number `1001`; see [`crate::extract::pairs::set_apart`]), in a line of any kind.
+/// the other number `1001`, and `2025.` with a raised `1` is `2025. 1`, never `2025.1`; see
+/// [`crate::extract::pairs::set_apart`]), in a line of any kind.
 /// A raised ordinal after a number stays with it (`21st`).
 pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     if r.x() + OVERPRINT * r.size() < ink_end && overprints(r.text()) {
@@ -322,9 +323,12 @@ pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     let Some(b) = before else {
         return false;
     };
-    if b.text().trim_end().ends_with(|c: char| c.is_ascii_digit())
-        && crate::extract::pairs::set_apart(r, b)
-    {
+    // A point or comma after the number (a sentence that ends in a year, an amount before a
+    // comma) would make the glued marker a decimal (`2025.1`, `100,1`): it stands after the
+    // number all the same.
+    let end = b.text().trim_end();
+    let end = end.strip_suffix(['.', ',']).unwrap_or(end);
+    if end.ends_with(|c: char| c.is_ascii_digit()) && crate::extract::pairs::set_apart(r, b) {
         return true;
     }
     let (last, first) = (

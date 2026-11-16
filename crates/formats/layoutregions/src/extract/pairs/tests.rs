@@ -1936,4 +1936,9 @@ fn a_raised_marker_after_a_number_in_running_text_is_set_apart() {
     assert_eq!(line("Tally 100", "1"), "Tally 100 1 goes on");
     assert_eq!(line("Tally 100", "*"), "Tally 100 * goes on");
     assert_eq!(line("Tally 21", "st"), "Tally 21st goes on");
+    // After the point or comma that follows a number too: no decimal is made.
+    assert_eq!(line("Tally 2025.", "1"), "Tally 2025. 1 goes on");
+    assert_eq!(line("Tally 100,", "1"), "Tally 100, 1 goes on");
+    // A word that ends in a point takes no such rule.
+    assert_eq!(line("Tally mtl.", "1"), "Tally mtl.1 goes on");
 }

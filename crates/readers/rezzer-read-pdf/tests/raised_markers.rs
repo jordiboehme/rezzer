@@ -275,3 +275,28 @@ fn a_raised_marker_after_a_number_on_a_page_with_a_legend_reads_apart() {
     assert!(text.contains("of 100 2 to"), "{text}");
     assert!(!text.contains("1002") && !text.contains("  "), "{text}");
 }
+
+/// A sentence that ends in a year, and an amount before a comma, each followed by a raised
+/// marker after the mark: the marker is written apart, never read into a number with the mark
+/// (`2025.1`, `100,1`).
+#[test]
+fn a_raised_marker_after_a_number_and_its_stop_reads_apart() {
+    let c = line_with_raised(
+        "F1",
+        10.0,
+        72.0,
+        700.0,
+        &[
+            ("The mill sold 100,", "1"),
+            (" crates of plums in 2025.", "2"),
+            (" More came later.", ""),
+        ],
+    );
+    let out = read(&pdf(&[Page::text(c)], ""));
+    assert_eq!(
+        paragraphs(&out),
+        ["The mill sold 100, 1 crates of plums in 2025. 2 More came later."],
+        "{}",
+        markdown(&out)
+    );
+}
