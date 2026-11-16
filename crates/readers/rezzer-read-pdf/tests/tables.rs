@@ -4743,6 +4743,15 @@ fn a_row_of_two_line_titles_without_values_under_it_keeps_its_text() {
     assert!(!kept(&UNDER_TITLES, 340.0));
 }
 
+/// Whether the read says that a grid of drawn rules is refused quietly (the form's frame): the
+/// path the drawn rows tests go, before the reader without rules reads the grid.
+fn frame_refused_quietly(out: &ReadOutcome) -> bool {
+    out.document
+        .losses
+        .iter()
+        .any(|l| l.what.contains("its text is read without the grid"))
+}
+
 /// The cells of the tables of page 1 of `bytes`, white space collapsed.
 fn table_cells(bytes: &[u8]) -> Vec<Vec<Vec<String>>> {
     let out = read(bytes);
@@ -4769,6 +4778,7 @@ fn table_cells(bytes: &[u8]) -> Vec<Vec<Vec<String>>> {
 fn a_grid_of_tall_cells_in_drawn_rows_is_rebuilt_by_its_drawn_rows() {
     let bytes = drawn_rows_page(DrawnRows::Rules);
     let out = read(&bytes);
+    assert!(frame_refused_quietly(&out), "{:?}", out.document.losses);
     let found = table_cells(&bytes);
     let want: Vec<Vec<String>> = DRAWN_ROWS
         .iter()
@@ -4810,6 +4820,16 @@ fn a_grid_of_tall_cells_in_drawn_rows_of_rules_in_pieces_is_rebuilt_too() {
 fn a_grid_of_tall_cells_without_drawn_rows_keeps_its_read() {
     let bytes = drawn_rows_page(DrawnRows::NoRules);
     let out = read(&bytes);
+    // Without the rules across, the frame and the dividers make no grid of many columns: the
+    // reader without rules reads the lines and refuses them as prose.
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("runs on from row to row like prose")),
+        "{:?}",
+        out.document.losses
+    );
     assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
     let text = paragraphs(page(&out, 1)).join("\n");
     assert!(text.contains("Small levy Grant for"), "{text}");
@@ -4822,6 +4842,7 @@ fn a_grid_of_tall_cells_without_drawn_rows_keeps_its_read() {
 fn a_grid_whose_text_runs_on_across_a_drawn_rule_keeps_its_read() {
     let bytes = drawn_rows_page(DrawnRows::RuleThroughCells);
     let out = read(&bytes);
+    assert!(frame_refused_quietly(&out), "{:?}", out.document.losses);
     assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
     let text = paragraphs(page(&out, 1)).join("\n");
     assert!(text.contains("Small levy Grant for"), "{text}");
