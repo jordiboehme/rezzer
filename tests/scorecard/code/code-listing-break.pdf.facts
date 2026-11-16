@@ -1,5 +1,7 @@
 # Written by hand from the content tables of the generator (code_blocks.rs: OVER, LISTING).
 # A listing that starts at the foot of page 1 and goes on at the head of page 2.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
 text: The pipeline below reads the new rows of the event table every five minutes and [text]
 text: \# Example spec for a pipeline [text]
 text: database: ALPHA_DB \# main database [text]
@@ -14,6 +16,10 @@ text: auto_ingest: true [text]
 text: table: \# Final table [text]
 text: name: final_events [text]
 text: \# ... other fields ... [text]
+text: \# Example spec for a pipeline database: ALPHA_DB \# main database schema: beta_schema \# where the tables live [text]
+text: pipe: append_only: true \# Since we only add new rows (no updates to raw) auto_ingest: true [text]
+text: table: \# Final table name: final_events columns: - id - created_at [text]
+text: - created_at \# ... other fields ... [text]
 text: The table keeps every row it was given, in the order of their time. [text]
 order: what it does, so a reader can change << \# Example spec for a pipeline [order]
 order: \# Example spec for a pipeline << database: ALPHA_DB [order]

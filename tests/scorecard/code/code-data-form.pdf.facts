@@ -1,6 +1,8 @@
 # Written by hand from the content tables of the generator (code_blocks.rs: RUNNING,
 # Grid::Pairs). Labels in a proportional face, each with its value in the monospaced face a
 # cell gap to the right.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
 text: The pipe reads each new file once and keeps a note of the files it has read so far, [text]
 pair: Customer == Northwind Ltd [pair]
 pair: Order == A-1044 [pair]

@@ -1,5 +1,7 @@
 # Written by hand from the content tables of the generator (code_blocks.rs: OVER, YAML, INLINE).
 # A listing with its indentation between paragraphs, and a paragraph with code spans.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
 text: The pipeline below reads the new rows of the event table every five minutes and [text]
 text: what it does, so a reader can change one part without reading the rest of it. [text]
 text: pipeline: [text]

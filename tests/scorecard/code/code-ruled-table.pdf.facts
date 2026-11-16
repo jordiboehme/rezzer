@@ -1,5 +1,7 @@
 # Written by hand from the content tables of the generator (code_blocks.rs: RUNNING, the
 # listing of Head::Listing, OPTIONS). A code page over a ruled table with names in the face.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
 text: The pipe reads each new file once and keeps a note of the files it has read so far, [text]
 text: pipe: [text]
 text: name: load_events [text]
