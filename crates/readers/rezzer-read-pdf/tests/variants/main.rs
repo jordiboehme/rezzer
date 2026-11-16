@@ -519,6 +519,7 @@ shape_tests! {
     an_amount_in_its_box_before_a_note_column => "an amount in its box before a note column",
     a_row_of_labels_over_two_blocks_of_fields => "a row of labels over two blocks of fields",
     a_row_of_labels_in_drawn_boxes_over_two_blocks_of_fields => "a row of labels over two blocks of fields in drawn boxes",
+    note_markers_after_numbers => "note markers after numbers in a heading and a sentence",
     template_logos => "template logos",
     a_ruler_of_short_ticks => "a ruler of short ticks",
     codes_in_a_barcode_font_named_for_codes_size_10 => "codes in a barcode font named for codes, size 10, gap 5",
