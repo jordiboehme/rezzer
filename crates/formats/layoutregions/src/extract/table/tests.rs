@@ -1704,3 +1704,226 @@ fn a_band_that_does_not_agree_is_kept_whole_and_said() {
     assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
     assert_eq!(drawn_unsure(&g), (0, vec![]));
 }
+
+/// Lines in two columns (a label at 40, a cell at 260) in drawn rows: each band its lines, 12
+/// points apart, a rule over each band and one under the last. The runs, the pieces of each
+/// line and the heights of the rules, top to bottom.
+fn drawn_bands(bands: &[&[(&str, &str)]]) -> (Vec<TextRun>, Vec<Vec<Piece>>, Vec<f32>) {
+    let (mut runs, mut pieces, mut rules) = (Vec::new(), Vec::new(), Vec::new());
+    let mut y = 700.0f32;
+    let mut line = 0u32;
+    for band in bands {
+        rules.push(y + 10.0);
+        for (label, cell) in band.iter() {
+            let start = runs.len();
+            if !label.is_empty() {
+                runs.push(run_at(label, 40.0, y, line));
+            }
+            if !cell.is_empty() {
+                runs.push(run_at(cell, 260.0, y, line));
+            }
+            pieces.push(pieces_of(&runs, start, runs.len()));
+            line += 1;
+            y -= 12.0;
+        }
+    }
+    rules.push(y + 10.0);
+    (runs, pieces, rules)
+}
+
+/// The rows of the grid of `bands` read with its drawn rows, each its cells' texts, or why it
+/// is refused.
+fn by_drawn_rows(
+    bands: &[&[(&str, &str)]],
+    rows_needed: usize,
+    caption: bool,
+) -> Result<Vec<Vec<String>>, &'static str> {
+    let (runs, pieces, rules) = drawn_bands(bands);
+    let around = super::grid::Around {
+        rules: &rules,
+        ..Default::default()
+    };
+    super::grid::grid_cells_with(&runs, &pieces, around, rows_needed, caption).map(|t| {
+        t.rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| {
+                        let mut ids = c.runs.clone();
+                        ids.sort_unstable();
+                        ids.iter()
+                            .map(|&i| runs[i].text.trim())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+/// Three drawn rows of tall cells: each line of a cell that goes on opens small or under an
+/// empty label.
+const TALL: [&[(&str, &str)]; 3] = [
+    &[
+        ("(5) Mark if kept with you", "(a) Aye in the town"),
+        ("over most of the plorn", "(b) Also in the town"),
+    ],
+    &[
+        ("(6) Mark if", "Fulltimer Lastingly pupil"),
+        ("", "and wholly unfitted"),
+    ],
+    &[
+        ("(7) Grants", "Small levy grant for the"),
+        ("", "other relatives"),
+    ],
+];
+
+/// A grid of tall cells cut into lines, in drawn rows, is rebuilt one row a drawn row; with a
+/// rule between the lines of the last drawn row, where the text runs on across the rule, it
+/// is not (the joined rows still run on), though most drawn rows still hold tall cells.
+#[test]
+fn a_grid_of_tall_cells_is_rebuilt_by_its_drawn_rows() {
+    assert_eq!(
+        by_drawn_rows(&TALL, 3, false),
+        Ok(vec![
+            vec![
+                "(5) Mark if kept with you over most of the plorn".to_string(),
+                "(a) Aye in the town (b) Also in the town".to_string()
+            ],
+            vec![
+                "(6) Mark if".to_string(),
+                "Fulltimer Lastingly pupil and wholly unfitted".to_string()
+            ],
+            vec![
+                "(7) Grants".to_string(),
+                "Small levy grant for the other relatives".to_string()
+            ],
+        ])
+    );
+    let cut: [&[(&str, &str)]; 5] = [TALL[0], TALL[1], TALL[1], &TALL[2][..1], &TALL[2][1..]];
+    assert_eq!(by_drawn_rows(&cut, 3, false), Err(RUNS_ON));
+}
+
+/// Records of their own in one drawn row (the review's grouped records): a joined row with its
+/// own key and a value that opens anew is a record, so the grid is refused, with a table
+/// caption or without one.
+#[test]
+fn records_in_one_drawn_row_are_not_joined() {
+    let grouped: [&[(&str, &str)]; 3] = [
+        &[("Code", "Meaning")],
+        &[
+            ("A1", "Paid by the plan holder at"),
+            ("", "the end of each month"),
+        ],
+        &[("B2", "Not paid"), ("C3", "Refund of the"), ("", "fee")],
+    ];
+    assert_eq!(by_drawn_rows(&grouped, 3, false), Err(RUNS_ON));
+    let captioned: [&[(&str, &str)]; 2] = [
+        &[("Code", "Meaning")],
+        &[
+            ("A1", "Paid by the plan holder at"),
+            ("", "the end of each month"),
+            ("B2", "Not paid"),
+            ("C3", "Refund of the"),
+            ("", "fee"),
+        ],
+    ];
+    assert_eq!(by_drawn_rows(&captioned, 2, true), Err(RUNS_ON));
+    // With the record's line going on in a small letter, it is a line of the cell above.
+    let goes_on: [&[(&str, &str)]; 3] = [
+        &[("Code", "Meaning")],
+        &[
+            ("A1", "Paid by the plan holder at"),
+            ("", "the end of each month"),
+        ],
+        &[
+            ("B2", "Not paid by the holder in"),
+            ("", "full or in parts"),
+        ],
+    ];
+    assert!(by_drawn_rows(&goes_on, 3, false).is_ok());
+}
+
+/// Two lines of one drawn row with an amount in the same column are two records; one amount
+/// in the drawn row is the value of its tall cell.
+#[test]
+fn two_amounts_in_one_column_of_a_drawn_row_are_not_joined() {
+    let two: [&[(&str, &str)]; 3] = [
+        TALL[0],
+        TALL[1],
+        &[
+            ("(7) Grants for the plorn", "12.50"),
+            ("and other relatives", "13.00"),
+        ],
+    ];
+    assert_eq!(by_drawn_rows(&two, 3, false), Err(RUNS_ON));
+    let one: [&[(&str, &str)]; 3] = [
+        TALL[0],
+        TALL[1],
+        &[
+            ("(7) Grants for the plorn", "12.50"),
+            ("and other relatives", ""),
+        ],
+    ];
+    assert!(by_drawn_rows(&one, 3, false).is_ok());
+}
+
+/// Most drawn rows must hold two lines or more: with one tall drawn row among drawn rows of
+/// one line the grid is refused; with two tall drawn rows of three it is rebuilt.
+#[test]
+fn most_drawn_rows_hold_lines_of_tall_cells() {
+    let few: [&[(&str, &str)]; 3] = [&[("Plim", "Zarn")], &[("Gorm", "Wex")], TALL[0]];
+    assert_eq!(by_drawn_rows(&few, 3, false), Err(RUNS_ON));
+    let most: [&[(&str, &str)]; 3] = [&[("Plim", "Zarn")], TALL[1], TALL[0]];
+    assert!(by_drawn_rows(&most, 3, false).is_ok());
+}
+
+/// A table caption lets two rows make a table, but the rebuild needs as many drawn rows as a
+/// grid without a caption: two drawn rows are refused with a caption, three are rebuilt.
+#[test]
+fn a_caption_does_not_lower_the_drawn_rows_needed() {
+    assert_eq!(by_drawn_rows(&TALL[..2], 2, true), Err(RUNS_ON));
+    assert!(by_drawn_rows(&TALL, 2, true).is_ok());
+}
+
+/// Prose in narrow columns between drawn rules: a sentence that ends inside a joined cell
+/// with more text after it is no tall cell, so the grid is refused; the same lines without the
+/// end of a sentence inside are rebuilt.
+#[test]
+fn a_joined_cell_with_a_sentence_end_inside_is_prose() {
+    let prose: [&[(&str, &str)]; 3] = [
+        &[
+            ("(5) Mark it. Then keep the", "(a) Aye in the town"),
+            ("plorn with you", "(b) Also in the town"),
+        ],
+        TALL[1],
+        TALL[2],
+    ];
+    assert_eq!(by_drawn_rows(&prose, 3, false), Err(RUNS_ON));
+    assert!(by_drawn_rows(&TALL, 3, false).is_ok());
+}
+
+/// Joined rows that are all alike are no table, though the lines they are made of differ.
+#[test]
+fn joined_rows_all_alike_are_refused() {
+    let band: &[(&str, &str)] = &[("Plim gorm wex tolt dorn", "Aye"), ("zarn", "")];
+    assert_eq!(by_drawn_rows(&[band, band, band], 3, false), Err(RUNS_ON));
+}
+
+/// The rules across `x0..x1`: a rule whose ends fall short by up to the snap of drawn lines
+/// is across, one shorter is not; a rule in touching pieces is across once merged.
+#[test]
+fn rules_across_take_ends_within_the_snap() {
+    use crate::segment::drawn::{SNAP, merged};
+    let across = |hs: &[Line]| super::grid::rules_across(hs, 40.0, 400.0);
+    assert_eq!(across(&[seg(500.0, 40.0 + SNAP, 400.0 - SNAP)]), [500.0]);
+    assert!(across(&[seg(500.0, 40.0 + 2.0 * SNAP, 400.0)]).is_empty());
+    let pieces = vec![seg(500.0, 30.0, 200.0), seg(500.0, 200.0, 410.0)];
+    assert!(across(&pieces).is_empty());
+    assert_eq!(across(&merged(pieces)), [500.0]);
+    assert_eq!(
+        across(&[seg(300.0, 30.0, 410.0), seg(500.0, 30.0, 410.0)]),
+        [500.0, 300.0]
+    );
+}

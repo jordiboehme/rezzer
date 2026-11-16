@@ -4789,7 +4789,7 @@ fn a_grid_of_tall_cells_in_drawn_rows_is_rebuilt_by_its_drawn_rows() {
         })
         .collect();
     assert!(
-        found.iter().any(|t| t.ends_with(&want)),
+        found.contains(&want),
         "{found:#?}\n{}",
         markdown(&out)
     );
@@ -5064,4 +5064,53 @@ fn a_refused_header_row_of_one_line_titles_keeps_its_read() {
         "{losses:?}"
     );
     assert!(fences(&md).is_empty(), "{md}");
+}
+
+/// Records in narrow cells between drawn rules (the review of the drawn rows rebuild): a
+/// header row under a rule, then records of a code and a meaning, some meanings on two lines,
+/// with rules only between groups of records (`groups`) or only around the body, under a table
+/// caption (`caption`). The cells of its tables.
+fn grouped_records(caption: bool, groups: bool) -> Vec<Vec<Vec<String>>> {
+    let mut c = String::new();
+    if caption {
+        c += &show("F2", 10.0, 72.0, 640.0, "Table 3: Codes");
+    }
+    let lines: [(&str, &str, bool); 6] = [
+        ("Code", "Meaning", true),
+        ("A1", "Paid by the plan holder at", true),
+        ("", "the end of each month", false),
+        ("B2", "Not paid", true),
+        ("C3", "Refund of the", false),
+        ("", "fee", false),
+    ];
+    let mut y = 620.0f32;
+    for (k, (code, meaning, rule_over)) in lines.iter().enumerate() {
+        if k < 2 || (groups && *rule_over) {
+            c += &format!("0.5 w 60 {} m 300 {} l S\n", y + 11.0, y + 11.0);
+        }
+        if !code.is_empty() {
+            c += &show("F1", 10.0, 72.0, y, code);
+        }
+        c += &show("F1", 10.0, 120.0, y, meaning);
+        y -= 14.0;
+    }
+    c += &format!("0.5 w 60 {} m 300 {} l S\n", y + 11.0, y + 11.0);
+    table_cells(&pdf(&[Page::text(c)], ""))
+}
+
+/// No rebuild by drawn rows joins records of their own: with a caption and rules around the
+/// body only, or without a caption and rules between groups, no cell holds two records' codes
+/// or two meanings. The grid of tall cells in drawn rows is still rebuilt (see
+/// `a_grid_of_tall_cells_in_drawn_rows_is_rebuilt_by_its_drawn_rows`).
+#[test]
+fn records_between_drawn_rules_are_not_joined_into_one_row() {
+    for (caption, groups) in [(true, false), (false, true), (true, true), (false, false)] {
+        let tables = grouped_records(caption, groups);
+        for cell in tables.iter().flatten().flatten() {
+            let joined = (cell.contains("A1") && cell.contains("B2"))
+                || (cell.contains("Paid by") && cell.contains("Not paid"))
+                || (cell.contains("Not paid") && cell.contains("Refund"));
+            assert!(!joined, "caption {caption}, groups {groups}: {tables:?}");
+        }
+    }
 }

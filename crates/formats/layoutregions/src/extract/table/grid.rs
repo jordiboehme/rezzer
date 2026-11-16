@@ -569,11 +569,19 @@ pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
 /// The rows of a grid that run on like prose (`texts`, the cells of `rows`) rebuilt by its
 /// drawn rows, when its lines are the lines of tall cells cut into rows: every row stands in
 /// one drawn row (between two of the `rules` that run across the lines, top to bottom, with no
-/// rule between its lines), a drawn row holds two rows or more, and the rows of a drawn row
+/// rule between its lines), most drawn rows hold two rows or more, and the rows of a drawn row
 /// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
 /// row is the cells of its rows in one column, in order. None when the grid shows no such
-/// drawn rows, or when the rebuilt rows still run on from one drawn row into the next: prose
-/// runs on across a drawn rule.
+/// drawn rows, or when the drawn rows may hold records of their own:
+/// - a row joined to the row over it that shows no going on of its own (no cell that opens
+///   with a small letter, and a first cell that is not empty): its own key or a value that
+///   opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`;
+/// - two rows of one drawn row with an amount in the same column: one cell holds one amount;
+/// - a joined cell with the end of a sentence inside it: prose in narrow columns, not the lines
+///   of one tall cell;
+/// - joined rows that are all alike, or that still run on from one drawn row into the next:
+///   prose runs on across a drawn rule. (A line that runs on into the line under a drawn rule
+///   makes its joined cell run on into the cell under the rule too, so the joined rows show it.)
 fn by_drawn_row<R: LineRun>(
     runs: &[R],
     rows: &[Vec<GridCell>],
@@ -594,15 +602,35 @@ fn by_drawn_row<R: LineRun>(
             .flatten()
     };
     let bands: Vec<usize> = rows.iter().map(|r| band_of(r)).collect::<Option<_>>()?;
-    if !bands.windows(2).any(|w| w[0] == w[1])
-        || !run_on_rows(texts).iter().all(|&r| bands[r] == bands[r - 1])
-    {
+    // Most drawn rows hold rows of tall cells: a share of them, not one by chance.
+    let mut sizes: Vec<usize> = Vec::new();
+    for (k, b) in bands.iter().enumerate() {
+        match sizes.last_mut() {
+            Some(n) if k > 0 && bands[k - 1] == *b => *n += 1,
+            _ => sizes.push(1),
+        }
+    }
+    if 2 * sizes.iter().filter(|&&n| n >= 2).count() <= sizes.len() {
         return None;
     }
+    let opens_small = |t: &String| t.chars().next().is_some_and(char::is_lowercase);
     let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
     let mut out: Vec<Vec<GridCell>> = Vec::new();
+    // The columns that hold an amount in a row of the drawn row being built.
+    let mut amounts: Vec<bool> = Vec::new();
     for (k, row) in rows.iter().enumerate() {
+        let has_amount: Vec<bool> = texts[k].iter().map(|t| amount(t)).collect();
         if k > 0 && bands[k] == bands[k - 1] {
+            let goes_on =
+                texts[k].first().is_some_and(String::is_empty) || texts[k].iter().any(opens_small);
+            if !goes_on || has_amount.iter().zip(&amounts).any(|(a, b)| *a && *b) {
+                return None;
+            }
+            amounts = amounts
+                .iter()
+                .zip(&has_amount)
+                .map(|(a, b)| *a || *b)
+                .collect();
             let last = out.last_mut()?;
             if shape(last) != shape(row) {
                 return None;
@@ -612,6 +640,7 @@ fn by_drawn_row<R: LineRun>(
                 into.pictures.extend(&cell.pictures);
             }
         } else {
+            amounts = has_amount;
             out.push(
                 row.iter()
                     .map(|c| GridCell {
@@ -627,7 +656,17 @@ fn by_drawn_row<R: LineRun>(
         .iter()
         .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
         .collect();
-    run_on_rows(&merged).is_empty().then_some(out)
+    // A sentence that ends inside a joined cell, with more text after it.
+    let sentence_inside = |t: &String| {
+        let words: Vec<&str> = t.split_whitespace().collect();
+        words.len() > 1
+            && words[..words.len() - 1]
+                .iter()
+                .any(|w| w.ends_with(['.', '!', '?']))
+    };
+    let alike = merged.len() > 1 && merged.iter().all(|r| *r == merged[0]);
+    (run_on_rows(&merged).is_empty() && !alike && !merged.iter().flatten().any(sentence_inside))
+        .then_some(out)
 }
 
 /// The text of a cell of a grid: its ranges in the order of the runs, joined by spaces.
@@ -973,8 +1012,10 @@ pub fn grid_cells_with<R: LineRun>(
     // in, so no line's row is unsure.
     let (rows, texts) = match long_or_prose(&texts, short) {
         Some(RUNS_ON) if cuts.is_empty() => {
+            // A table caption lets fewer rows make a table, but not fewer drawn rows: the
+            // rebuild needs as many as a grid without a caption.
             let Some(drawn) = by_drawn_row(runs, &rows, &texts, around.rules)
-                .filter(|d| d.len() >= rows_needed.max(1))
+                .filter(|d| d.len() >= rows_needed.max(1) + usize::from(table_caption))
             else {
                 return Err(RUNS_ON);
             };
