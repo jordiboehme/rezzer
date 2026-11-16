@@ -137,7 +137,8 @@ pub struct TableOut {
     /// reader says so with the table.
     pub unsure_lines: usize,
     /// Rows written by their line slots (see [`lines::slot_lines`]): drawn rows kept whole
-    /// though nothing proves that their lines are one record.
+    /// though nothing proves that their lines are one record, and the rows of a grid without
+    /// rules joined into the tall cells of their drawn row (see `grid::by_drawn_row`).
     pub slotted: Vec<usize>,
     /// Rows where the table goes on after a drawn row it left out as laid out (see
     /// [`LINES_UNSURE`]), from the top: the rows from each are a part of their own, read after

@@ -4774,6 +4774,84 @@ fn table_cells(bytes: &[u8]) -> Vec<Vec<Vec<String>>> {
         .collect()
 }
 
+/// Three drawn rows (rules across, no rule between the columns), each a label of three lines
+/// that runs on like prose beside lettered records of an item and how often it comes, one
+/// record a line; a record in the middle of the first drawn row and the first record of the
+/// second leave how often empty. The lines of one drawn row are the lines of its tall cells.
+/// Its cells, each line break written `<br>`, and its Markdown.
+fn lettered_records_page() -> (Vec<Vec<Vec<String>>>, String) {
+    let mut c = String::from("0.5 w ");
+    for y in [700.0f32, 664.0, 628.0, 592.0] {
+        c += &format!("72 {y} m 432 {y} l S ");
+    }
+    c += "\n";
+    // Each drawn row: its label's lines, and its records (item, how often).
+    type Drawn<'a> = ([&'a str; 3], &'a [(&'a str, &'a str)]);
+    let rows: [Drawn<'_>; 3] = [
+        (
+            ["(1) Costs of the plorn", "for the wex and", "the gorm"],
+            &[
+                ("(a) Rent", "monthly"),
+                ("(b) Food", ""),
+                ("(c) Fuel", "weekly"),
+            ],
+        ),
+        (
+            ["(2) Tolt of the zarn", "over the dorn and", "the quib"],
+            &[("(a) Fees", ""), ("(b) Toll", "daily")],
+        ),
+        (
+            ["(3) Lorn of the vell", "under the plim and", "the wex"],
+            &[("(a) Dues", "weekly"), ("(b) Rates", "monthly")],
+        ),
+    ];
+    for (k, (label, records)) in rows.iter().enumerate() {
+        let top = 690.0 - 36.0 * k as f32;
+        for (j, line) in label.iter().enumerate() {
+            c += &show("F1", 9.0, 78.0, top - 10.0 * j as f32, line);
+        }
+        for (j, (item, often)) in records.iter().enumerate() {
+            c += &show("F1", 9.0, 220.0, top - 10.0 * j as f32, item);
+            if !often.is_empty() {
+                c += &show("F1", 9.0, 330.0, top - 10.0 * j as f32, often);
+            }
+        }
+    }
+    let out = read(&pdf(&[Page::text(c)], ""));
+    (lined_cells(&out), markdown(&out))
+}
+
+/// Lettered records in one drawn row (`(a) Rent | monthly` over `(b) Food | weekly`) joined
+/// into the tall cells of their drawn row keep each record on its own line: line k of each cell
+/// stands on the same line, so each letter stays with its value, also after a record whose value
+/// is empty (`weekly` stays beside `(c) Fuel` and does not move up beside `(b) Food`).
+#[test]
+fn lettered_records_in_one_drawn_row_keep_each_letter_with_its_value() {
+    let (tables, md) = lettered_records_page();
+    let [table] = &tables[..] else {
+        panic!("one table:\n{md}");
+    };
+    for (item, often) in [
+        ("(a) Rent", "monthly"),
+        ("(c) Fuel", "weekly"),
+        ("(b) Toll", "daily"),
+        ("(a) Dues", "weekly"),
+        ("(b) Rates", "monthly"),
+    ] {
+        let line = |cell: &str, word: &str| {
+            cell.split("<br>")
+                .position(|l| l.split_whitespace().collect::<Vec<_>>().join(" ") == word)
+        };
+        let found = table.iter().any(|row| {
+            row.iter().any(|a| {
+                let at = line(a, item);
+                at.is_some() && row.iter().any(|b| line(b, often) == at)
+            })
+        });
+        assert!(found, "{item} with {often}: {table:?}\n{md}");
+    }
+}
+
 /// The f1040 page 1 shape in invented words: a grid of tall cells cut into lines, each cell's
 /// lines read as rows of their own, so the third row's cells run on like prose from one line
 /// to the next and the grid was refused, its text one paragraph. The rules across the grid

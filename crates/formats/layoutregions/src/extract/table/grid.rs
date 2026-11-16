@@ -571,8 +571,10 @@ pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
 /// one drawn row (between two of the `rules` that run across the lines, top to bottom, with no
 /// rule between its lines), most drawn rows hold two rows or more, and the rows of a drawn row
 /// have the same cells (count and spans). The drawn rules state the rows; a cell of a drawn
-/// row is the cells of its rows in one column, in order. None when the grid shows no such
-/// drawn rows, or when the drawn rows may hold records of their own:
+/// row is the cells of its rows in one column, in order. The rows of `out` joined from two rows
+/// or more come with it: they are written by their line slots. None when the grid shows no such
+/// drawn rows, when a joined row's runs cannot all be set on one line slot for sure, or when
+/// the drawn rows may hold records of their own:
 /// - a row joined to the row over it with a cell that does not go on: every cell of it that
 ///   holds text must open with a small letter, after any marks (`(b)`, a dash). Its own key or a
 ///   value that opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`; so is a
@@ -589,7 +591,7 @@ fn by_drawn_row<R: LineRun>(
     rows: &[Vec<GridCell>],
     texts: &[Vec<String>],
     rules: &[f32],
-) -> Option<Vec<Vec<GridCell>>> {
+) -> Option<(Vec<Vec<GridCell>>, Vec<usize>)> {
     let band_of = |row: &[GridCell]| -> Option<usize> {
         let ys = row
             .iter()
@@ -625,6 +627,8 @@ fn by_drawn_row<R: LineRun>(
     };
     let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
     let mut out: Vec<Vec<GridCell>> = Vec::new();
+    // The rows of `out` joined from two rows or more.
+    let mut joined: Vec<usize> = Vec::new();
     // The columns that hold an amount in a row of the drawn row being built.
     let mut amounts: Vec<bool> = Vec::new();
     for (k, row) in rows.iter().enumerate() {
@@ -647,6 +651,9 @@ fn by_drawn_row<R: LineRun>(
                 into.ranges.extend(&cell.ranges);
                 into.pictures.extend(&cell.pictures);
             }
+            if joined.last() != Some(&(out.len() - 1)) {
+                joined.push(out.len() - 1);
+            }
         } else {
             amounts = has_amount;
             out.push(
@@ -665,10 +672,31 @@ fn by_drawn_row<R: LineRun>(
         .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
         .collect();
     let alike = merged.len() > 1 && merged.iter().all(|r| *r == merged[0]);
+    // A joined row is written by its line slots, so line k of each of its cells stands on one
+    // line and a record's pieces stay side by side (`(c) Fuel | weekly` after `(b) Food |`
+    // with no value); a joined row whose runs cannot all be set on one slot for sure is no
+    // rebuild (see `lines::slot_lines`).
+    let slots_sure = joined.iter().all(|&k| {
+        let of: Vec<Vec<&R>> = out[k]
+            .iter()
+            .map(|c| {
+                let mut ranges = c.ranges.clone();
+                ranges.sort_unstable();
+                ranges
+                    .iter()
+                    .flat_map(|&(s, e)| s..e)
+                    .filter_map(|i| runs.get(i))
+                    .collect()
+            })
+            .collect();
+        let of: Vec<&[&R]> = of.iter().map(Vec::as_slice).collect();
+        super::lines::slot_lines(&of).is_some()
+    });
     (run_on_rows(&merged).is_empty()
         && !alike
+        && slots_sure
         && !merged.iter().flatten().any(|t| sentence_inside(t)))
-    .then_some(out)
+    .then_some((out, joined))
 }
 
 /// Whether a sentence ends inside `t` with more text after it: a word with a small letter in it
@@ -872,6 +900,8 @@ pub fn grid_cells_with<R: LineRun>(
     let mut above: Vec<usize> = Vec::new();
     // The lines kept as lines of the row above them without clear evidence.
     let mut unsure_lines = 0usize;
+    // The rows written by their line slots (see [`TableOut::slotted`]).
+    let mut slotted: Vec<usize> = Vec::new();
     for (k, row) in placed.iter().enumerate() {
         let number = |&(_, span, (s, e)): &Placement| span == 1 && amount(&text_of(runs, s, e));
         let stacked = !anchors.is_empty()
@@ -1031,11 +1061,12 @@ pub fn grid_cells_with<R: LineRun>(
         Some(RUNS_ON) if cuts.is_empty() => {
             // A table caption lets fewer rows make a table, but not fewer drawn rows: the
             // rebuild needs as many as a grid without a caption.
-            let Some(drawn) = by_drawn_row(runs, &rows, &texts, around.rules)
-                .filter(|d| d.len() >= rows_needed.max(1) + usize::from(table_caption))
+            let Some((drawn, joined)) = by_drawn_row(runs, &rows, &texts, around.rules)
+                .filter(|d| d.0.len() >= rows_needed.max(1) + usize::from(table_caption))
             else {
                 return Err(RUNS_ON);
             };
+            slotted = joined;
             let texts = drawn
                 .iter()
                 .map(|r| r.iter().map(|c| cell_text(runs, c)).collect())
@@ -1103,7 +1134,7 @@ pub fn grid_cells_with<R: LineRun>(
             })
             .collect(),
         unsure_lines,
-        slotted: Vec::new(),
+        slotted,
         parts: Vec::new(),
     })
 }
