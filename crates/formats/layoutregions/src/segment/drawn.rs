@@ -42,6 +42,14 @@ pub const SNAP: f32 = 2.0;
 /// the text size; a box for a value or a cell holds a word or more and is wider.
 pub const GLYPH_BOX: f32 = 1.5;
 
+/// The most steps the look for boxes for marks may take on a page, for each rule and each point
+/// of ink of the page: sixty-four. A line is looked at with the lines of about its left end a
+/// box height above it, once its near copies are merged: on a form a few, on a hatch the box
+/// height over its pitch (about ten at a pitch of a point). A page that takes more is built
+/// against the look: no rule of it is a box for a mark, as before boxes for marks were looked
+/// for, and a note says so.
+pub const GLYPH_BOX_WORK: u64 = 64;
+
 /// Which of `rules` draw a box for one mark (see [`GLYPH_BOX`]): a rectangle, or one of four
 /// lines that close one (two flat lines of the same ends and two upright lines at those ends,
 /// reaching from one to the other, ends within [`SNAP`]), no wider and no higher than
@@ -49,21 +57,39 @@ pub const GLYPH_BOX: f32 = 1.5;
 /// inside. The body size is the median of `sizes`, the sizes of the page's glyphs: a page
 /// without text has no such box. The order of the rules plays no part.
 ///
-/// The work grows with the rules and the ink, not with their square: a line drawn again on the
-/// same place is looked at once (its copies are lines of a box when it is), a flat line pairs
-/// only with the flat lines of about its left end that stand above it by no more than the bound
-/// (so a hatch of many short lines costs a few looks a line), a side is looked up by its place
-/// and its lower end, and the ink by the square of the bound it stands in. The steps are
-/// counted (see [`work`]). The search for the lines over a line goes on after a box is found:
-/// two boxes can share a line (a box parted by a line across it), and each marks its own.
-pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<bool> {
+/// And whether the look stopped short: past [`GLYPH_BOX_WORK`] steps for each rule and point of
+/// ink, or when `stop` says so, no rule is a box for a mark (the honest fallback: the rules are
+/// rules of the page, as before such boxes were looked for).
+///
+/// The work grows with the rules and the ink, not with their square: a line drawn again about
+/// on the same place (its at, from and to each within half the snap of a line drawn before) is
+/// looked at once, and its copies are lines of a box when it is; a flat line pairs only with
+/// the flat lines of about its left end that stand above it by no more than the bound (so a
+/// hatch of many short lines costs a few looks a line); a side is looked up by its place and its
+/// lower end; and the ink by the square of the bound it stands in. The steps are counted in
+/// every build for the budget, and for the work tests (see [`work`]). The search for the lines
+/// over a line goes on after a box is found: two boxes can share a line (a box parted by a line
+/// across it), and each marks its own.
+pub fn glyph_boxes(
+    rules: &[RuleIn],
+    ink: &[(f32, f32)],
+    sizes: &[f32],
+    stop: &dyn Fn() -> bool,
+) -> (Vec<bool>, bool) {
     let mut out = vec![false; rules.len()];
     let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
     sorted.sort_by(f32::total_cmp);
     let Some(&body) = sorted.get(sorted.len() / 2) else {
-        return out;
+        return (out, false);
     };
-    work::add((sizes.len() + rules.len() + ink.len()) as u64);
+    let budget = GLYPH_BOX_WORK.saturating_mul((rules.len() + ink.len()) as u64);
+    let steps = std::cell::Cell::new(0u64);
+    let add = |n: u64| {
+        steps.set(steps.get().saturating_add(n));
+        work::add(n);
+    };
+    let over = || steps.get() > budget;
+    add((sizes.len() + rules.len() + ink.len()) as u64);
     let most = GLYPH_BOX * body;
     // The square of the bound a value stands in, along one axis.
     let square = |v: f32| (v / most).floor() as i64;
@@ -89,7 +115,7 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
         !(a..=c).any(|i| {
             (b..=d).any(|j| {
                 squares.get(&(i, j)).is_some_and(|points| {
-                    work::add(points.len() as u64);
+                    add(points.len() as u64);
                     points
                         .iter()
                         .any(|p| p.0 > x0 && p.0 < x1 && p.1 > y0 && p.1 < y1)
@@ -104,44 +130,30 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
     // The short flat lines (at, from, to, index) by the strip of their left end, each strip from
     // the bottom up, and the short upright ones (at, from, to, index) by the strip of their
     // place, each strip by its lower end.
-    let mut hs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
-    let mut vs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
+    let (mut flats, mut uprights) = (Vec::new(), Vec::new());
     for (k, r) in rules.iter().enumerate() {
         let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
         let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
         if r.rect {
             out[k] = empty_mark(x0, y0, x1, y1);
         } else if flat(r) && x1 - x0 <= most + SNAP {
-            hs.entry(strip(x0))
-                .or_default()
-                .push(((y0 + y1) / 2.0, x0, x1, k));
+            flats.push(((y0 + y1) / 2.0, x0, x1, k));
         } else if !flat(r) && y1 - y0 <= most + SNAP {
-            vs.entry(strip((x0 + x1) / 2.0))
-                .or_default()
-                .push(((x0 + x1) / 2.0, y0, y1, k));
+            uprights.push(((x0 + x1) / 2.0, y0, y1, k));
         }
     }
-    // A line drawn again on the same place (the same at, from and to) is looked at once, by
-    // its first drawing: `copies` holds each later drawing with its first, which it follows.
-    let mut copies: Vec<(usize, usize)> = Vec::new();
-    for lines in hs.values_mut().chain(vs.values_mut()) {
-        lines.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then(a.1.total_cmp(&b.1))
-                .then(a.2.total_cmp(&b.2))
-                .then(a.3.cmp(&b.3))
-        });
-        let mut first: Option<(f32, f32, f32, usize)> = None;
-        lines.retain(|l| {
-            match first {
-                Some(f) if (f.0, f.1, f.2) == (l.0, l.1, l.2) => {
-                    copies.push((l.3, f.3));
-                    return false;
-                }
-                _ => first = Some(*l),
-            }
-            true
-        });
+    // A line drawn again about on the same place is looked at once, by its first drawing:
+    // `copies` holds each later drawing with the drawing it follows.
+    let (flats, mut copies) = near_copies_merged(flats, &|l| l.1, &add);
+    let (uprights, more) = near_copies_merged(uprights, &|l| l.0, &add);
+    copies.extend(more);
+    let mut hs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
+    let mut vs: HashMap<i64, Vec<(f32, f32, f32, usize)>> = HashMap::new();
+    for l in flats {
+        hs.entry(strip(l.1)).or_default().push(l);
+    }
+    for l in uprights {
+        vs.entry(strip(l.0)).or_default().push(l);
     }
     for lines in hs.values_mut() {
         lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
@@ -160,13 +172,21 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
                 let from = lines.partition_point(|v| v.1 - lo < -SNAP);
                 lines[from..].iter().take_while(|v| v.1 - lo <= SNAP)
             })
-            .inspect(|_| work::add(1))
+            .inspect(|_| add(1))
             .filter(|v| v.0 >= x - SNAP && v.0 <= x + SNAP && near(v.2, hi))
             .min_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)))
             .map(|v| v.3)
     };
-    for lows in hs.values() {
+    // The strips in a fixed order, so a stop comes at the same place on every run.
+    let mut order: Vec<&i64> = hs.keys().collect();
+    order.sort_unstable();
+    let mut looked = 0usize;
+    for lows in order.into_iter().filter_map(|k| hs.get(k)) {
         for low in lows {
+            looked += 1;
+            if over() || (looked.is_multiple_of(256) && stop()) {
+                return (vec![false; rules.len()], true);
+            }
             // The flat lines over `low` with their left ends within the snap of its own, more
             // than half a snap and no more than the bound above it.
             let highs = around(strip(low.1))
@@ -176,7 +196,10 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
                     lines[from..].iter().take_while(|h| h.0 - low.0 <= most)
                 });
             for high in highs {
-                work::add(1);
+                add(1);
+                if over() {
+                    return (vec![false; rules.len()], true);
+                }
                 let lefts = if high.1 >= low.1 {
                     high.1 <= low.1 + SNAP
                 } else {
@@ -198,10 +221,71 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
             }
         }
     }
+    if over() {
+        return (vec![false; rules.len()], true);
+    }
     for (copy, first) in copies {
         out[copy] = out[first];
     }
-    out
+    (out, false)
+}
+
+/// A short line: its at, from and to, and its index among the rules.
+type Short = (f32, f32, f32, usize);
+
+/// The short lines `lines` (at, from, to, index) of one kind without their near copies: a line
+/// whose at, from and to each lie within half the snap of those of a line kept before it (in
+/// the order of at, from, to and index) is a copy of that line. A line is compared only with
+/// the kept lines of its own strip of `key` and the strips beside it (see [`SNAP`]). The lines
+/// kept, and each copy with the line it follows. `add` counts the steps.
+fn near_copies_merged(
+    mut lines: Vec<Short>,
+    key: &dyn Fn(&Short) -> f32,
+    add: &dyn Fn(u64),
+) -> (Vec<Short>, Vec<(usize, usize)>) {
+    let half = SNAP / 2.0;
+    lines.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
+    add(lines.len() as u64);
+    let strip = |l: &Short| (key(l) / SNAP).floor() as i64;
+    // The kept lines of each strip, from the bottom up, and the first of them within half a
+    // snap below the line looked at.
+    type Kept = (Vec<Short>, usize);
+    let mut kept: HashMap<i64, Kept> = HashMap::new();
+    let mut out: Vec<Short> = Vec::new();
+    let mut copies: Vec<(usize, usize)> = Vec::new();
+    for l in lines {
+        let k = strip(&l);
+        let mut first: Option<usize> = None;
+        for t in k.saturating_sub(1)..=k.saturating_add(1) {
+            let Some((of, low)) = kept.get_mut(&t) else {
+                continue;
+            };
+            while *low < of.len() && l.0 - of[*low].0 > half {
+                *low += 1;
+            }
+            let near = of[*low..].iter().find(|o| {
+                add(1);
+                (l.0 - o.0).abs() <= half && (l.1 - o.1).abs() <= half && (l.2 - o.2).abs() <= half
+            });
+            if let Some(o) = near {
+                first = Some(o.3);
+                break;
+            }
+        }
+        match first {
+            Some(f) => copies.push((l.3, f)),
+            None => {
+                kept.entry(k).or_default().0.push(l);
+                out.push(l);
+            }
+        }
+    }
+    (out, copies)
 }
 
 /// A grid or region that covers more of the page than this is the page's frame.
@@ -965,7 +1049,7 @@ mod tests {
     fn a_small_empty_box_is_a_box_for_one_mark() {
         let sizes = [7.0f32; 5];
         let ink = [(50.0f32, 52.0f32)];
-        let marks = |rules: &[RuleIn]| super::glyph_boxes(rules, &ink, &sizes);
+        let marks = |rules: &[RuleIn]| super::glyph_boxes(rules, &ink, &sizes, &|| false).0;
         assert_eq!(marks(&[rect(10.0, 10.0, 16.0, 16.0)]), [true]);
         assert_eq!(marks(&[rect(10.0, 10.0, 20.0, 20.0)]), [true]);
         assert_eq!(marks(&[rect(10.0, 10.0, 22.0, 22.0)]), [false]);
@@ -979,7 +1063,7 @@ mod tests {
         assert_eq!(marks(&four), [true; 4]);
         assert_eq!(marks(&four[..3]), [false; 3]);
         assert_eq!(
-            super::glyph_boxes(&[rect(10.0, 10.0, 16.0, 16.0)], &[], &[]),
+            super::glyph_boxes(&[rect(10.0, 10.0, 16.0, 16.0)], &[], &[], &|| false).0,
             [false]
         );
     }
@@ -1023,6 +1107,12 @@ mod tests {
                 vs.push(((x0 + x1) / 2.0, y0, y1, k));
             }
         }
+        // Near copies merged as the bounded search merges them.
+        let (kept, mut copies) = near_copies_merged(hs, &|l| l.1, &|_| {});
+        let mut hs = kept;
+        let (kept, more) = near_copies_merged(vs, &|l| l.0, &|_| {});
+        let mut vs = kept;
+        copies.extend(more);
         hs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
         vs.sort_by(|a, b| a.0.total_cmp(&b.0));
         let near = |a: f32, b: f32| (a - b).abs() <= SNAP;
@@ -1058,15 +1148,9 @@ mod tests {
                 }
             }
         }
-        // A copy of a short line (the same at, from and to) is a line of a box when the line
-        // is: the bounded search looks at each place once.
-        for lines in [&hs, &vs] {
-            for a in lines.iter() {
-                if let Some(first) = lines.iter().find(|b| (b.0, b.1, b.2) == (a.0, a.1, a.2)) {
-                    out[a.3] = out[a.3] || out[first.3];
-                    out[first.3] = out[a.3];
-                }
-            }
+        // A near copy of a short line is a line of a box when the line is.
+        for (copy, first) in copies {
+            out[copy] = out[first];
         }
         out
     }
@@ -1118,7 +1202,11 @@ mod tests {
             let ink: Vec<(f32, f32)> = (0..20).map(|_| (4.0 * roll(22), 4.0 * roll(22))).collect();
             let sizes = [5.0 + roll(4); 3];
             let want = glyph_boxes_by_pairs(&rules, &ink, &sizes);
-            assert_eq!(super::glyph_boxes(&rules, &ink, &sizes), want, "{rules:?}");
+            assert_eq!(
+                super::glyph_boxes(&rules, &ink, &sizes, &|| false),
+                (want.clone(), false),
+                "{rules:?}"
+            );
             boxes += want.iter().filter(|b| **b).count();
         }
         assert!(boxes > 1_000, "{boxes} rules of boxes");
@@ -1132,7 +1220,8 @@ mod tests {
             .collect();
         let ink: Vec<(f32, f32)> = (0..n / 10).map(|k| (44.0, 20.0 * k as f32 + 1.0)).collect();
         let before = work::work_steps()?;
-        let found = super::glyph_boxes(&rules, &ink, &[7.0; 5]);
+        let (found, short) = super::glyph_boxes(&rules, &ink, &[7.0; 5], &|| false);
+        assert!(!short);
         let after = work::work_steps()?;
         assert!(!found.contains(&true));
         Some(after - before)
@@ -1165,7 +1254,8 @@ mod tests {
         ];
         let rules: Vec<RuleIn> = (0..n).flat_map(|_| strokes.clone()).collect();
         let before = work::work_steps()?;
-        let found = super::glyph_boxes(&rules, &[(50.0, 52.0)], &[7.0; 5]);
+        let (found, short) = super::glyph_boxes(&rules, &[(50.0, 52.0)], &[7.0; 5], &|| false);
+        assert!(!short);
         let after = work::work_steps()?;
         assert!(found.iter().all(|b| *b));
         Some(after - before)
@@ -1185,6 +1275,83 @@ mod tests {
             large < 5 * small,
             "{small} steps for 2,500 copies, {large} for 10,000"
         );
+    }
+
+    /// The work steps of finding the boxes for marks among `n` near copies of each of the four
+    /// strokes of one box for a mark, each copy moved by up to 0.45 points in at, from and to (a
+    /// stroke drawn again after a turn of the page, with rounding): every copy is a line of the
+    /// box, and the look does not stop short.
+    fn near_copies_work(n: usize) -> Option<u64> {
+        let mut seed = 5u64;
+        let mut j = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            0.05 * ((seed >> 33) % 19) as f32 - 0.45
+        };
+        let mut rules = Vec::new();
+        for _ in 0..n {
+            rules.push(line(10.0 + j(), 16.0 + j(), 16.0 + j(), 16.0));
+            rules.push(line(10.0 + j(), 10.0 + j(), 10.0, 16.0 + j()));
+            rules.push(line(16.0 + j(), 10.0 + j(), 16.0, 16.0 + j()));
+            rules.push(line(10.0 + j(), 10.0 + j(), 16.0 + j(), 10.0));
+        }
+        let before = work::work_steps();
+        let (found, short) = super::glyph_boxes(&rules, &[(50.0, 52.0)], &[7.0; 5], &|| false);
+        let after = work::work_steps();
+        assert!(!short);
+        assert!(found.iter().all(|b| *b));
+        before.zip(after).map(|(b, a)| a - b)
+    }
+
+    /// Near copies of the strokes of one box are merged before the pairing: the work grows with
+    /// the copies, and each copy is a line of the box.
+    #[test]
+    fn near_copies_of_one_stroke_cost_work_in_line_with_the_copies() {
+        let (Some(small), Some(large)) = (near_copies_work(250), near_copies_work(1_000)) else {
+            // A release build does not count work for the tests; the marks are checked.
+            return;
+        };
+        assert!(
+            large < 5 * small,
+            "{small} steps for 250 near copies, {large} for 1,000"
+        );
+    }
+
+    /// Short flat lines of one left end, 1.05 points apart (more than half the snap, so no
+    /// line is a copy of another), each height with `lengths` lines of other right ends: each
+    /// line is looked at with about ten heights over it times `lengths`.
+    fn crowded(lengths: usize) -> (Vec<bool>, bool) {
+        let mut rules = Vec::new();
+        for k in 0..400 {
+            for j in 0..lengths {
+                let at = 1.05 * k as f32;
+                rules.push(line(40.0, at, 42.0 + 1.05 * j as f32, at));
+            }
+        }
+        // Two sides close a box at the bottom, so a box is found when the look ends.
+        rules.push(line(40.0, 0.0, 40.0, 6.3));
+        rules.push(line(42.0, 0.0, 42.0, 6.3));
+        super::glyph_boxes(&rules, &[], &[7.0; 5], &|| false)
+    }
+
+    /// The look stops past `GLYPH_BOX_WORK` steps for each rule: three lengths at each height
+    /// cost about thirty looks a line and are looked at whole (the box at the bottom is found);
+    /// ten lengths cost about a hundred, past the budget, and no rule is a box for a mark. A
+    /// stop asked for ends the look the same way.
+    #[test]
+    fn the_look_for_boxes_for_marks_stops_past_its_budget() {
+        let (found, short) = crowded(3);
+        assert!(!short);
+        assert!(found.iter().any(|b| *b));
+        let (found, short) = crowded(10);
+        assert!(short);
+        assert!(found.iter().all(|b| !*b));
+        let rules: Vec<RuleIn> = (0..600)
+            .map(|k| line(40.0, 2.0 * k as f32, 48.0, 2.0 * k as f32))
+            .collect();
+        let (found, short) = super::glyph_boxes(&rules, &[], &[7.0; 5], &|| true);
+        assert!(short && found.iter().all(|b| !*b));
     }
 
     fn page(rules: Vec<RuleIn>, widgets: &[[f32; 4]]) -> PageIn {

@@ -5578,6 +5578,39 @@ fn the_reader_without_rules_builds_no_table_from_a_grid_refused_for_a_parted_cel
     }
 }
 
+/// A page that draws many short lines of one left end about a point apart, each height with
+/// ten lengths, beside its text: the look for check boxes drawn as lines stops past its budget,
+/// no line is a check box, a note says so, and the text is read whole.
+#[test]
+fn a_page_built_against_the_look_for_check_boxes_says_so_and_keeps_its_text() {
+    let mut c = String::from("0.3 w ");
+    for k in 0..400 {
+        let y = 300.0 + 1.05 * k as f32;
+        for j in 0..10 {
+            c += &format!("40 {y} m {} {y} l S ", 42.0 + 1.05 * j as f32);
+        }
+    }
+    c += "\n";
+    for (k, line) in ["Plorn the wex", "gorm of the zarn", "Tolt and dorn"]
+        .iter()
+        .enumerate()
+    {
+        c += &show("F1", 10.0, 200.0, 700.0 - 14.0 * k as f32, line);
+    }
+    let out = read(&pdf(&[Page::text(c)], ""));
+    let md = markdown(&out);
+    assert!(
+        out.document.losses.iter().any(|l| l
+            .what
+            .contains("check boxes drawn as lines on page 1 are not looked for")),
+        "{:?}",
+        out.document.losses
+    );
+    for line in ["Plorn the wex", "gorm of the zarn", "Tolt and dorn"] {
+        assert!(md.contains(line), "{line}:\n{md}");
+    }
+}
+
 /// A ruled table of options: rules over and under its header and under its body, and a rule
 /// between each two columns, so its body is one drawn row. Each record is a key, a value and a
 /// description in small letters; the description of the first wraps onto a second line, alone

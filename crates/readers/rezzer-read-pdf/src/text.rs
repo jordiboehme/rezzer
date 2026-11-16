@@ -1083,8 +1083,14 @@ impl<'p, 'a> PageReader<'p, 'a> {
             .unzip();
         let rules: Vec<layoutregions::RuleIn> =
             dev.rules.iter().map(crate::engine::rule_in).collect();
-        let mark = layoutregions::segment::drawn::glyph_boxes(&rules, &ink, &sizes);
+        let (mark, short) =
+            layoutregions::segment::drawn::glyph_boxes(&rules, &ink, &sizes, self.stop);
         drop((ink, sizes, rules));
+        if short {
+            notes.push(Note::Limit(format!(
+                "the check boxes drawn as lines on page {n} are not looked for: the page draws                  too many short lines for its text; all its lines are read as lines of the page"
+            )));
+        }
         for (r, mark) in dev.rules.iter_mut().zip(mark) {
             use crate::tables::RuleKind;
             r.kind = match r.kind {
