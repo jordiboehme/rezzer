@@ -40,7 +40,7 @@ pub(super) struct Taken<'a> {
     pub held: &'a mut [bool],
     pub refusals: &'a mut Vec<(usize, f32, &'static str)>,
     /// Bands refused without a note, for the losses of the page, and their runs.
-    pub quiet: &'a mut Vec<(usize, &'static str, Refused)>,
+    pub quiet: &'a mut Vec<Quiet>,
     pub quietly: &'a mut [bool],
     pub tables: &'a mut Vec<Planned>,
     pub skipped: &'a mut Vec<String>,
@@ -128,7 +128,7 @@ fn one_band(sh: &Shared<'_>, band: &Band, floor: f32, take: &mut Taken<'_>, work
         if band.cut
             && let Some(at) = head.iter().map(|&i| flow.at[i]).min()
         {
-            take.quiet.push((at, why, Refused::Band));
+            take.quiet.push((at, why, Refused::Band, quiet_place(b)));
             for &i in &head {
                 take.quietly[i] = true;
             }
@@ -195,7 +195,7 @@ fn one_band(sh: &Shared<'_>, band: &Band, floor: f32, take: &mut Taken<'_>, work
         // The page's frame or tiny text: no note and its text stays free, as for a ruled
         // grid, but a loss. On a picture the band is a chart's: no loss either.
         if !sh.area.on_picture(area) {
-            take.quiet.push((at, why, Refused::Band));
+            take.quiet.push((at, why, Refused::Band, quiet_place(area)));
             for &i in runs() {
                 take.quietly[i] = true;
             }

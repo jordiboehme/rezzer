@@ -2049,6 +2049,10 @@ fn page_blocks_until(
             ids: area.ids,
         }));
     }
+    // The notes of the pre-pass reading, and the grids, bands and regions the table areas
+    // refused quietly so far, by kind and runs: each is said once on the page.
+    let pre_said: HashSet<String> = pre_notes.iter().map(|n| n.0.clone()).collect();
+    let mut quiet_seen: HashSet<(tables::Refused, [i32; 4])> = HashSet::new();
     notes.extend(pre_notes);
     // What a bound cut short in the segments the pre-pass readers read by is the page's too.
     let mut segment_issues = decided.segs.issues.clone();
@@ -2134,10 +2138,11 @@ fn page_blocks_until(
                 }
                 said.extend(f.uncertain.into_iter().map(|w| (w, LossReason::Uncertain)));
                 // A grid refused quietly is the page's (its frame, say): each table area of
-                // the page reads it again, and it is said once.
-                for w in refused_quietly(page, f.quiet) {
-                    if !notes.iter().any(|(s, _, _)| *s == w) && !said.iter().any(|(s, _)| *s == w)
-                    {
+                // the page reads it again, and it is said once. It is known by its kind and its
+                // runs, before its note is written: two grids refused alike in two areas keep
+                // a count of two.
+                for w in refused_quietly(page, unseen_quiet(&mut quiet_seen, f.quiet)) {
+                    if !pre_said.contains(&w) {
                         said.push((w, LossReason::Uncertain));
                     }
                 }
@@ -5616,12 +5621,20 @@ fn without_marker(runs: &[&Run], cut: usize) -> Vec<Run> {
     runs
 }
 
+/// The refusals of `quiet` the page has not said yet (`seen`: each refused grid, band or region
+/// by its kind and its place, see [`tables::Quiet`]), and `seen` with them: a grid each table
+/// area reads again is said once, and two grids refused alike stay two.
+fn unseen_quiet(
+    seen: &mut HashSet<(tables::Refused, [i32; 4])>,
+    mut quiet: Vec<tables::Quiet>,
+) -> Vec<tables::Quiet> {
+    quiet.retain(|q| seen.insert((q.2, q.3)));
+    quiet
+}
+
 /// The losses for a page's grids, header bands and blocks in columns refused without a note:
 /// one for each kind, naming why, by reason in reading order.
-fn refused_quietly(
-    page: u32,
-    mut quiet: Vec<(usize, &'static str, tables::Refused)>,
-) -> Vec<String> {
+fn refused_quietly(page: u32, mut quiet: Vec<tables::Quiet>) -> Vec<String> {
     quiet.sort_by_key(|q| q.0);
     let mut out = Vec::new();
     for (kind, one, many, tail, tails) in [
@@ -8921,6 +8934,26 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A grid that two table areas refuse quietly is said once; two grids refused alike in two
+    /// areas are said as two, in one note that counts them.
+    #[test]
+    fn a_quiet_refusal_is_said_once_per_grid_not_per_wording() {
+        let why = layoutregions::extract::table::area::MANY_COLUMNS;
+        let grid = |y: i32| (0usize, why, tables::Refused::Grid, [28, y, 560, 740]);
+        let mut seen = HashSet::new();
+        let first = unseen_quiet(&mut seen, vec![grid(30)]);
+        assert_eq!(first.len(), 1);
+        assert!(unseen_quiet(&mut seen, vec![grid(30)]).is_empty());
+        let other = unseen_quiet(&mut seen, vec![grid(400)]);
+        assert_eq!(other.len(), 1);
+        let said = refused_quietly(1, [first, other].concat());
+        assert_eq!(said.len(), 1);
+        assert!(
+            said[0].starts_with("2 grids of drawn rules on page 1"),
+            "{said:?}"
+        );
     }
 
     /// A block kept as laid out joins the one before it only

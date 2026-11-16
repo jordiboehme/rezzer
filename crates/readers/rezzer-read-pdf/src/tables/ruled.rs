@@ -198,7 +198,7 @@ struct Taking {
     /// the grids refused without a note.
     held: Vec<bool>,
     refusals: Vec<(usize, f32, &'static str)>,
-    quiet: Vec<(usize, &'static str, Refused)>,
+    quiet: Vec<Quiet>,
     /// Runs of grids and bands refused without a note: their loss speaks for them.
     quietly: Vec<bool>,
     /// Runs that title the section below a cut: no section above takes them, and the section
@@ -608,6 +608,8 @@ fn hanging_rows(
 struct Refusal<'a> {
     at: usize,
     top: f32,
+    /// The grid's bounds (x0, y0, x1, y1).
+    bounds: [f32; 4],
     noted: bool,
     chart: bool,
     /// The grid's runs, and the ids of the page's runs (see [`Flow::ids`]).
@@ -622,7 +624,8 @@ impl Refusal<'_> {
         }
         if !self.noted {
             if !self.chart {
-                take.quiet.push((self.at, why, Refused::Grid));
+                take.quiet
+                    .push((self.at, why, Refused::Grid, quiet_place(self.bounds)));
                 for &i in self.mine {
                     take.quietly[i] = true;
                 }
@@ -712,6 +715,7 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let refusal = Refusal {
         at,
         top: b[3],
+        bounds: b,
         noted,
         chart: figure_caption || sh.area.on_picture(b),
         mine: &mine,

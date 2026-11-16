@@ -690,7 +690,20 @@ pub(super) fn borderless(
                 (z - a >= 3 && columned >= 3) || aligned
             };
             if looks && !said && !quietly {
-                found.quiet.push((lo, why, Refused::Region));
+                let place = flow.runs[lines[a].start..lines[z - 1].end].iter().fold(
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    |b, r| {
+                        [
+                            b[0].min(r.x),
+                            b[1].min(r.y),
+                            b[2].max(r.x + r.w),
+                            b[3].max(r.y),
+                        ]
+                    },
+                );
+                found
+                    .quiet
+                    .push((lo, why, Refused::Region, quiet_place(place)));
                 found
                     .doubts
                     .push((flow.ids[lines[a].start..lines[z - 1].end].to_vec(), why));

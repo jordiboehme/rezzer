@@ -282,7 +282,7 @@ pub(crate) struct Found {
     /// Grids and bands with text refused without a note: where each stands in the reading
     /// order, why and what it is. Their text is free for the detector without rules. The
     /// layout writes them as losses, one per kind and page.
-    pub quiet: Vec<(usize, &'static str, Refused)>,
+    pub quiet: Vec<Quiet>,
     /// Text a detector left as it stands, unsure what it is: the layout writes each as an
     /// Info `Uncertain` loss.
     pub uncertain: Vec<String>,
@@ -325,8 +325,20 @@ pub(crate) struct Found {
 /// ids of its runs (see [`Flow::ids`]) and why.
 pub(crate) type Doubts = Vec<(Vec<u32>, &'static str)>;
 
+/// A grid, band or region refused without a note: where it stands in the reading order of its
+/// area, why, what it is, and where it stands on the page (see [`quiet_place`]), which names it
+/// whatever table area of the page reads it (each area holds runs of its own, the drawn rules
+/// are the page's).
+pub(crate) type Quiet = (usize, &'static str, Refused, [i32; 4]);
+
+/// The place of a refused grid, band or region of bounds `b` (x0, y0, x1, y1), in whole
+/// points: the same rules give the same bounds in every area, and two grids apart differ.
+pub(crate) fn quiet_place(b: [f32; 4]) -> [i32; 4] {
+    b.map(|v| v.round() as i32)
+}
+
 /// What a refusal without a note refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Refused {
     /// A grid of drawn rules.
     Grid,
