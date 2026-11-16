@@ -2295,6 +2295,15 @@ pub const DRAWN_ROWS: [[&str; 2]; 3] = [
 /// the drawn frame of a form.
 #[allow(dead_code)]
 pub fn drawn_rows_page(how: DrawnRows) -> Vec<u8> {
+    // The frame of the form, around the page: with the dividers and the boxes it is one grid of
+    // many columns over most of the page, refused as the page's frame.
+    let c = String::from("0.5 w 28 30 560 740 re S\n") + &drawn_rows_grid(how);
+    pdf(&[Page::text(c)], "")
+}
+
+/// The content of the grid of [`drawn_rows_page`], without the frame of the form.
+#[allow(dead_code)]
+pub fn drawn_rows_grid(how: DrawnRows) -> String {
     let xs = [155.0f32, 263.0, 371.0, 479.0];
     let mut c = String::new();
     // Label cells, at the left.
@@ -2339,9 +2348,6 @@ pub fn drawn_rows_page(how: DrawnRows) -> Vec<u8> {
         }
         c += &format!("0.5 w {} 369 m {} 435 l S\n", x - 5.0, x - 5.0);
     }
-    // The frame of the form, around the page: with the dividers and the boxes it is one grid of
-    // many columns over most of the page, refused as the page's frame.
-    c += "0.5 w 28 30 560 740 re S\n";
     let through: &[f32] = if how == DrawnRows::RuleThroughCells {
         &[380.0]
     } else {
@@ -2360,5 +2366,5 @@ pub fn drawn_rows_page(how: DrawnRows) -> Vec<u8> {
             DrawnRows::NoRules => {}
         }
     }
-    pdf(&[Page::text(c)], "")
+    c
 }

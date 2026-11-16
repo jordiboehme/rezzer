@@ -2132,11 +2132,14 @@ fn page_blocks_until(
                         said.push((w, LossReason::Limit));
                     }
                 }
-                for (list, why) in [
-                    (f.uncertain, LossReason::Uncertain),
-                    (refused_quietly(page, f.quiet), LossReason::Uncertain),
-                ] {
-                    said.extend(list.into_iter().map(|w| (w, why)));
+                said.extend(f.uncertain.into_iter().map(|w| (w, LossReason::Uncertain)));
+                // A grid refused quietly is the page's (its frame, say): each table area of
+                // the page reads it again, and it is said once.
+                for w in refused_quietly(page, f.quiet) {
+                    if !notes.iter().any(|(s, _, _)| *s == w) && !said.iter().any(|(s, _)| *s == w)
+                    {
+                        said.push((w, LossReason::Uncertain));
+                    }
                 }
             }
         }

@@ -10,8 +10,8 @@ mod common;
 use std::path::PathBuf;
 
 use common::{
-    Builder, DRAWN_ROWS, DrawnRows, Page, drawn_rows_page, helvetica_width, markdown, pdf, show,
-    sized_page,
+    Builder, DRAWN_ROWS, DrawnRows, Page, drawn_rows_grid, drawn_rows_page, helvetica_width,
+    markdown, pdf, show, sized_page,
 };
 use rezzer_limits::{Budget, Limits};
 use rezzer_model::{
@@ -4859,4 +4859,33 @@ fn a_wide_grid_of_many_real_columns_is_not_rebuilt_by_its_drawn_rows() {
         "{:?}",
         out.document.losses
     );
+}
+
+/// Two grids of tall cells in drawn rows on a page with a form field, inside the frame of the
+/// form: each grid is read on its own area, and each reading refuses the frame again for its
+/// many columns. Both grids are rebuilt, and the page says once that the frame is not read as
+/// a table.
+#[test]
+fn a_frame_refused_for_each_table_area_is_said_once() {
+    let grid = drawn_rows_grid(DrawnRows::Rules);
+    let c = format!("0.5 w 28 30 560 740 re S\n{grid}q 1 0 0 1 0 250 cm\n{grid}Q\n");
+    let page = Page {
+        content: c,
+        annots: vec![
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (plorn) /Rect [400 720 560 735] >>"
+                .to_string(),
+        ],
+        ..Page::default()
+    };
+    let bytes = pdf(&[page], "");
+    let out = read(&bytes);
+    assert_eq!(table_cells(&bytes).len(), 2, "{}", markdown(&out));
+    let frame: Vec<&str> = out
+        .document
+        .losses
+        .iter()
+        .map(|l| l.what.as_str())
+        .filter(|w| w.contains("more than 15 columns"))
+        .collect();
+    assert_eq!(frame.len(), 1, "{frame:#?}");
 }
