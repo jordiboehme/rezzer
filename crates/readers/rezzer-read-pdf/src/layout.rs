@@ -8939,28 +8939,27 @@ mod tests {
             .collect()
     }
 
-    /// A grid that two table areas refuse quietly is said once; two grids refused alike in two
-    /// areas are said as two, in one note that counts them.
+    /// A grid that two table areas refuse quietly is said once; two grids refused alike, each
+    /// in an area of its own, are said once each: the page keeps a note for each grid, where
+    /// the words alone made one of them.
     #[test]
     fn a_quiet_refusal_is_said_once_per_grid_not_per_wording() {
         let why = layoutregions::extract::table::area::MANY_COLUMNS;
         let grid = |y: i32| (0usize, why, tables::Refused::Grid, [28, y, 560, 740]);
         let mut seen = HashSet::new();
-        let first = unseen_quiet(&mut seen, vec![grid(30)]);
-        assert_eq!(first.len(), 1);
-        assert!(unseen_quiet(&mut seen, vec![grid(30)]).is_empty());
-        let other = unseen_quiet(&mut seen, vec![grid(400)]);
-        assert_eq!(other.len(), 1);
-        let said = refused_quietly(1, [first, other].concat());
-        assert_eq!(said.len(), 1);
+        // Each area of the page in turn, as the layout reads them.
+        let mut said = Vec::new();
+        for area in [vec![grid(30)], vec![grid(30)], vec![grid(400)]] {
+            said.extend(refused_quietly(1, unseen_quiet(&mut seen, area)));
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
         assert!(
-            said[0].starts_with("2 grids of drawn rules on page 1"),
+            said.iter()
+                .all(|w| w.starts_with("a grid of drawn rules on page 1")),
             "{said:?}"
         );
     }
 
-    /// A block kept as laid out joins the one before it only
-    /// on one grid of the page, and the columns of a run are counted on that grid.
     #[test]
     fn blocks_kept_as_laid_out_join_only_on_one_grid_of_the_page() {
         let none = HashSet::new();
