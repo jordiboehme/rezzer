@@ -753,18 +753,18 @@ fn without_mark_edges(
 }
 
 /// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
-/// table (cells told by the column they start in, past the places cells over several rows
-/// above cover), between the same two drawn row edges `ys`
-/// (top to bottom), stand in two rows, the first stands alone on its line (no other cell of its
-/// row has text there: a line the cell's text wrapped onto, no record's line), the text goes on from it into the second (it ends
-/// without a stop, the next opens with a small letter), and the second line holds no text left
-/// of it in its row (a record's key stands left of its description: a description that opens
-/// small under a wrapped one is a record of its own). The drawn rows say the lines are one
-/// cell's; a cut there would put a piece of the cell in another row. Records the drawing holds
-/// two to a drawn row are still parted: each record's lines stand beside its other cells.
+/// table (cells told by the column they start in, past the places cells over several rows above
+/// cover), between the same two drawn row edges `ys` (top to bottom), stand in two rows, the first
+/// stands alone on its line (no other cell of its row has text there: a line the cell's text
+/// wrapped onto, no record's line), the text goes on from it into the second (it ends without a
+/// stop, the next opens with a small letter), and the second line holds no text left of it in its
+/// row (a record's key stands left of its description: a description that opens small under a
+/// wrapped one is a record of its own). The drawn rows say the lines are one cell's; a cut there
+/// would put a piece of the cell in another row. Records the drawing holds two to a drawn row are
+/// still parted: each record's lines stand beside its other cells.
 ///
-/// The lines of a row are looked up among the runs of that row only, by baseline, so the work
-/// grows with the runs, not with their square. The steps are counted.
+/// The lines of a row are looked up among the runs of that row only, by baseline, so the work grows
+/// with the runs, not with their square. The steps are counted.
 fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
     // Each run of a cell: its drawn row, the column the cell starts in, its row.
     let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
@@ -1353,10 +1353,11 @@ fn leave_flow(
             .map(|(b, _)| *b)
             .collect();
     }
-    let target: Vec<Target> = claimed
+    let mut target: Vec<Target> = claimed
         .into_iter()
         .map(|c| c.map(|(t, r, k)| (t as u32, r as u32, k as u32)))
         .collect();
+    release_unsure_slots(&mut tables, flow, &mut target, found);
     fill(&mut tables, flow, &target);
     // A title drawn as an icon counts as a header cell while the first row is judged: it
     // stands for its text there. It is no text of the file, so it leaves its cell again, and

@@ -641,6 +641,65 @@ const CAPTION_ROW: u32 = u32::MAX;
 
 /// Moves the runs `target` names out of `flow` into the cells of `planned`. Each cell is sized
 /// for its runs first: a list grown one run at a time keeps room for four.
+/// Releases from their tables the runs of each row of `planned` written by its line slots whose
+/// runs, in the order of the flow (the order `fill` puts them in), cannot all be set on one slot
+/// for sure (see `layoutregions::extract::table::lines::slot_lines`): written line by line
+/// instead, a value could stand beside another record's line. Their text stays where it stands,
+/// kept as laid out with the reason (see [`Found::laid`]), and the row is left without runs.
+/// The engine slots such a row only when it is sure, on the same runs, so no shape is known
+/// that reaches this; it is the release build's guard for the writer's assertion.
+fn release_unsure_slots(
+    planned: &mut [Planned],
+    flow: &Flow,
+    target: &mut [Target],
+    found: &mut Found,
+) {
+    // The flow places of the runs of each slotted row, cell by cell.
+    let mut rows: HashMap<(u32, u32), Vec<Vec<usize>>> = HashMap::new();
+    for (i, t) in target.iter().enumerate() {
+        let Some((t, r, c)) = *t else { continue };
+        if r == CAPTION_ROW {
+            continue;
+        }
+        let Some(row) = planned.get(t as usize).and_then(|p| p.rows.get(r as usize)) else {
+            continue;
+        };
+        if !row.iter().any(|c| c.slotted) {
+            continue;
+        }
+        let cells = rows
+            .entry((t, r))
+            .or_insert_with(|| vec![Vec::new(); row.len()]);
+        if let Some(cell) = cells.get_mut(c as usize) {
+            cell.push(i);
+        }
+    }
+    let mut unsure: Vec<(u32, u32)> = Vec::new();
+    for (&(t, r), cells) in &rows {
+        let runs: Vec<Vec<&Run>> = cells
+            .iter()
+            .map(|c| c.iter().filter_map(|&i| flow.runs.get(i)).collect())
+            .collect();
+        let runs: Vec<&[&Run]> = runs.iter().map(Vec::as_slice).collect();
+        if layoutregions::extract::table::lines::slot_lines(&runs).is_none() {
+            unsure.push((t, r));
+        }
+    }
+    unsure.sort_unstable();
+    for (t, r) in unsure {
+        let mut ids = Vec::new();
+        for i in rows[&(t, r)].iter().flatten() {
+            target[*i] = None;
+            ids.push(flow.ids[*i]);
+        }
+        for c in &mut planned[t as usize].rows[r as usize] {
+            c.slotted = false;
+        }
+        found.laid.extend(&ids);
+        found.doubts.push((ids, table::LINES_UNSURE));
+    }
+}
+
 fn fill(planned: &mut [Planned], flow: &mut Flow, target: &[Target]) {
     let mut counts: HashMap<(u32, u32, u32), usize> = HashMap::new();
     for t in target.iter().flatten() {

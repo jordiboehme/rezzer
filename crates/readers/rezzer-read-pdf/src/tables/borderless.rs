@@ -812,6 +812,7 @@ pub(super) fn borderless(
     }
     // The runs of all accepted regions leave the flow at once; each goes to its cell.
     let mut planned = claim;
+    release_unsure_slots(&mut planned, flow, &mut target, found);
     fill(&mut planned, flow, &target);
     for (t, k) in splits {
         split_label(&mut planned[t].rows[k]);
