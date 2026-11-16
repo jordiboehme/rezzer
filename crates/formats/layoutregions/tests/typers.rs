@@ -5004,9 +5004,10 @@ fn an_unsure_piece_beside_a_name_in_a_heading_face_is_glued_into_no_region() {
 
 /// The lines of a grid of tall cells in three drawn rows (the f1040 shape in invented words):
 /// a label at 75 and a cell at 260, the lines of each cell going on in a small letter or under
-/// an empty label. The rows are drawn by `bars`: filled boxes `height` points high, centred on
-/// the rules between the drawn rows (a rule drawn as a box), or as bands behind the rows.
-fn drawn_bar_rows(height: f32) -> Tree {
+/// an empty label. The rows are drawn by filled boxes `height` points high, centred on the
+/// rules between the drawn rows (a rule drawn as a box, `behind` false), or behind each line of
+/// text, centred on the middle of its letters (shaded bands behind the rows, `behind` true).
+fn drawn_bar_rows(height: f32, behind: bool) -> Tree {
     let lines: [(&str, &str, f32); 6] = [
         ("(5) Mark if kept with you", "(a) Aye in the town", 700.0),
         ("over most of the plorn", "(b) Also in the town", 690.0),
@@ -5024,7 +5025,12 @@ fn drawn_bar_rows(height: f32) -> Tree {
     }
     // The frame of the form around the grid.
     let mut page = sheet(texts, box_rules([68.0, 630.0, 425.0, 718.0]));
-    for y in [711.0f32, 685.0, 661.0, 637.0] {
+    let centres: Vec<f32> = if behind {
+        lines.iter().map(|l| l.2 + 3.0).collect()
+    } else {
+        vec![711.0, 685.0, 661.0, 637.0]
+    };
+    for y in centres {
         page.boxes.push(BoxIn {
             bounds: Bounds {
                 x0: 70.0,
@@ -5041,15 +5047,18 @@ fn drawn_bar_rows(height: f32) -> Tree {
 }
 
 /// A filled bar no higher than a drawn rule's snap states a row as a rule does: the grid of
-/// tall cells is a table rebuilt by its drawn rows. Filled boxes as high as a row (shaded bands
-/// behind the rows) are no rules: the lines run on like prose and no table is typed.
+/// tall cells is a table rebuilt by its drawn rows. Filled boxes as high as a row are no rules,
+/// on the rules' heights or as shaded bands behind the lines of the rows: the lines run on like
+/// prose and no table is typed.
 #[test]
 fn a_thin_filled_bar_is_a_row_rule_and_a_shaded_band_is_not() {
     let lines = || text_of_lines((100..106).collect());
-    let typed = drawn_bar_rows(1.0).typed(&lines());
+    let typed = drawn_bar_rows(1.0, false).typed(&lines());
     let table = find(&typed, Kind::Table);
     assert!(table.is_some_and(|t| t.score.0 > 0), "{typed:#?}");
-    let typed = drawn_bar_rows(10.0).typed(&lines());
-    let table = find(&typed, Kind::Table);
-    assert!(table.is_none_or(|t| t.score.0 == 0), "{typed:#?}");
+    for behind in [false, true] {
+        let typed = drawn_bar_rows(10.0, behind).typed(&lines());
+        let table = find(&typed, Kind::Table);
+        assert!(table.is_none_or(|t| t.score.0 == 0), "{typed:#?}");
+    }
 }
