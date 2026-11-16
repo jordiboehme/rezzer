@@ -734,8 +734,10 @@ fn without_mark_edges(
 /// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
 /// table, between the same two drawn row edges `ys` (top to bottom), stand in two rows, the
 /// first stands alone on its line (no other cell of its row has text there: a line the cell's
-/// text wrapped onto, no record's line), and the text goes on from it into the second (it ends
-/// without a stop, the next opens with a small letter). The drawn rows say the lines are one
+/// text wrapped onto, no record's line), the text goes on from it into the second (it ends
+/// without a stop, the next opens with a small letter), and the second line holds no text left
+/// of it in its row (a record's key stands left of its description: a description that opens
+/// small under a wrapped one is a record of its own). The drawn rows say the lines are one
 /// cell's; a cut there would put a piece of the cell in another row. Records the drawing holds
 /// two to a drawn row are still parted: each record's lines stand beside its other cells.
 ///
@@ -798,6 +800,7 @@ fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
                 .next()
                 .is_some_and(char::is_lowercase)
             && !on_line(w[0].3, w[0].2, &|c| c != w[0].1)
+            && !on_line(w[1].3, w[1].2, &|c| c < w[1].1)
     })
 }
 

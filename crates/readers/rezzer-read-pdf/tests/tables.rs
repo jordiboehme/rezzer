@@ -5413,3 +5413,70 @@ fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
         "{cells:?}"
     );
 }
+
+/// A ruled table of options: rules over and under its header and under its body, and a rule
+/// between each two columns, so its body is one drawn row. Each record is a key, a value and a
+/// description in small letters; the description of the first wraps onto a second line, alone
+/// on its line and without a stop, over the next record's description. Its Markdown and the
+/// cells of its tables.
+fn options_page() -> (String, Vec<Vec<Vec<String>>>) {
+    let mut c = String::from("0.5 w ");
+    for y in [700.0f32, 685.0, 620.0] {
+        c += &format!("72 {y} m 432 {y} l S ");
+    }
+    for x in [72.0f32, 160.0, 230.0, 432.0] {
+        c += &format!("{x} 700 m {x} 620 l S ");
+    }
+    c += "\n";
+    for (x, word) in [(78.0, "Name"), (166.0, "Value"), (236.0, "Meaning")] {
+        c += &show("F1", 9.0, x, 690.0, word);
+    }
+    for (y, key, value, meaning) in [
+        (672.0, "plorn", "30", "wex to wait for the gorm"),
+        (662.0, "", "", "over the tolt"),
+        (650.0, "zarn", "3", "dorn the plim again"),
+        (638.0, "vell", "9", "lorn of the quib"),
+    ] {
+        if !key.is_empty() {
+            c += &show("F1", 9.0, 78.0, y, key);
+            c += &show("F1", 9.0, 166.0, y, value);
+        }
+        c += &show("F1", 9.0, 236.0, y, meaning);
+    }
+    let bytes = pdf(&[Page::text(c)], "");
+    (markdown(&read(&bytes)), table_cells(&bytes))
+}
+
+/// The rows of a ruled table part a drawn cell only where the line after the cut holds no text
+/// left of it: a record's key stands left of its description. The options table keeps its
+/// table, the wrapped description in its record and the next description in its own; the
+/// label of the drawn rows, whose next line has no key beside it, is still kept as laid out.
+#[test]
+fn a_record_whose_description_opens_small_is_no_parted_cell() {
+    let (md, cells) = options_page();
+    let [table] = &cells[..] else {
+        panic!("one table:\n{md}");
+    };
+    assert!(
+        table.iter().any(|r| r[0] == "plorn"
+            && r[1] == "30"
+            && r[2] == "wex to wait for the gorm over the tolt"),
+        "{cells:?}"
+    );
+    assert!(
+        table
+            .iter()
+            .any(|r| r[0] == "zarn" && r[1] == "3" && r[2] == "dorn the plim again"),
+        "{cells:?}"
+    );
+    assert!(
+        !md.contains("would part the lines of one drawn cell"),
+        "{md}"
+    );
+    let (md, cells) = parted_label_page("with");
+    assert!(cells.is_empty(), "{cells:?}\n{md}");
+    assert!(
+        md.contains("would part the lines of one drawn cell"),
+        "{md}"
+    );
+}
