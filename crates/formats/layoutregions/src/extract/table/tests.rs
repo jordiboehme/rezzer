@@ -5,7 +5,9 @@
 use std::collections::HashMap;
 
 use super::grid::{Piece, Shape, VALUE_EDGE, grid_cells, pieces_of, title_cut, value_cut};
-use super::ruled::{GridPart, RuledIn, column_cuts, ruled_cells};
+use super::ruled::{
+    GridPart, PROVING_TITLES, RuledIn, column_cuts, ruled_cells, titles_prove_records,
+};
 use super::*;
 use crate::input::{FontKind, GapIn, Shift, TextRun};
 use crate::segment::drawn::Line;
@@ -1189,4 +1191,215 @@ fn a_grid_cuts_a_glued_label_and_value_at_the_value_column() {
     assert!(grid.rows.iter().all(|r| r.len() == 2), "two cells a row");
     // The cut inside the run of row 1: its cell 0, its first run, at the byte of `20481`.
     assert_eq!(grid.cuts, vec![(1, 0, 0, 19)]);
+}
+
+/// A grid drawn in full over the column edges 0, 120, 220, 320: a header row with the lines
+/// of each column's title (`\n` parts them), then one drawn band for each of `bands`, each
+/// cell its lines from the top, 12 points apart. Each band is as high as its most lines.
+fn drawn(titles: &[&str], bands: &[&[&[&str]]]) -> Grid {
+    let xs = vec![0.0, 120.0, 220.0, 320.0];
+    let title_lines: Vec<Vec<&str>> = titles.iter().map(|t| t.split('\n').collect()).collect();
+    let mut rows: Vec<Vec<Vec<&str>>> = vec![title_lines];
+    rows.extend(
+        bands
+            .iter()
+            .map(|b| b.iter().map(|c| c.to_vec()).collect::<Vec<_>>()),
+    );
+    let mut ys = vec![600.0f32];
+    let mut runs = Vec::new();
+    let mut line = 0u32;
+    for row in &rows {
+        let top = *ys.last().unwrap();
+        let most = row.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        for k in 0..most {
+            let y = top - 12.0 - 12.0 * k as f32;
+            for (c, cell) in row.iter().enumerate() {
+                if let Some(text) = cell.get(k) {
+                    runs.push(run_at(text, xs[c] + 5.0, y, line));
+                }
+            }
+            line += 1;
+        }
+        ys.push(top - 8.0 - 12.0 * most as f32);
+    }
+    let (left, right, bottom) = (xs[0], xs[xs.len() - 1], *ys.last().unwrap());
+    let h = ys.iter().map(|&y| seg(y, left, right)).collect();
+    let v = xs.iter().map(|&x| seg(x, bottom, 600.0)).collect();
+    Grid { h, v, xs, ys, runs }
+}
+
+/// The table `drawn` makes of `g`: each cell its runs' texts in order, parted by `<br>`.
+fn drawn_rows(g: &Grid) -> Vec<Vec<String>> {
+    let Cells::Table(table) = read(g) else {
+        panic!("a table");
+    };
+    assert!(table.unplaced.is_empty());
+    table
+        .rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| {
+                    let texts: Vec<&str> =
+                        c.runs.iter().map(|&i| g.runs[i].text.as_str()).collect();
+                    texts.join("<br>")
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Two bands of an item over its code beside two amounts over two amounts.
+const ITEMS: [&[&[&str]]; 2] = [
+    &[
+        &["Bolt small", "Code 17"],
+        &["100,00", "119,00"],
+        &["200,00", "238,00"],
+    ],
+    &[
+        &["Nut wide", "Code 18"],
+        &["50,00", "59,50"],
+        &["150,00", "178,50"],
+    ],
+];
+
+/// The titles of the item columns: one of one line, two of two lines.
+const ONE_TWO_TWO: [&str; 3] = ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"];
+
+#[test]
+fn titles_of_one_two_two_lines_keep_bands_of_two_lines_whole() {
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &ITEMS));
+    assert_eq!(
+        rows,
+        [
+            vec!["Part", "Price plain<br>with fee", "Sum plain<br>with fee"],
+            vec![
+                "Bolt small<br>Code 17",
+                "100,00<br>119,00",
+                "200,00<br>238,00"
+            ],
+            vec!["Nut wide<br>Code 18", "50,00<br>59,50", "150,00<br>178,50"],
+        ]
+    );
+}
+
+#[test]
+fn one_two_line_title_among_one_line_titles_keeps_the_cut() {
+    // Support 1: one title of two lines is often a long title that wraps.
+    let rows = drawn_rows(&drawn(&["Part", "Price plain\nwith fee", "Sum"], &ITEMS));
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
+    assert_eq!(rows[2], ["Code 17", "119,00", "238,00"]);
+}
+
+/// [`PROVING_TITLES`] moved both ways: one column of evidence keeps the cut, two keep the
+/// band whole; and the support breaks when one band or one column does not agree.
+#[test]
+fn two_columns_of_evidence_hold_and_one_does_not() {
+    assert_eq!(PROVING_TITLES, 2);
+    let bands = [vec![2, 2, 2], vec![2, 2, 2]];
+    assert_eq!(titles_prove_records(&[1, 2, 1], &bands), None);
+    assert_eq!(titles_prove_records(&[1, 2, 2], &bands), Some(2));
+    assert_eq!(titles_prove_records(&[2, 2, 2], &bands), Some(2));
+    // A column of one title line holds 1 to k lines a band, so k + 1 breaks the support.
+    assert_eq!(
+        titles_prove_records(&[1, 2, 2], &[vec![1, 2, 2], vec![2, 2, 2]]),
+        Some(2)
+    );
+    assert_eq!(
+        titles_prove_records(&[1, 2, 2], &[vec![3, 2, 2], vec![2, 2, 2]]),
+        None
+    );
+    assert_eq!(
+        titles_prove_records(&[1, 2, 2], &[vec![0, 2, 2], vec![2, 2, 2]]),
+        None
+    );
+    // One band whose column of a two-line title holds one line breaks it.
+    assert_eq!(
+        titles_prove_records(&[1, 2, 2], &[vec![2, 2, 2], vec![2, 1, 2]]),
+        None
+    );
+    // A column without a title or with a title of a third count is no evidence either way.
+    assert_eq!(titles_prove_records(&[0, 2, 2], &bands), None);
+    assert_eq!(titles_prove_records(&[3, 2, 2], &bands), None);
+    // No band, no proof.
+    assert_eq!(titles_prove_records(&[1, 2, 2], &[]), None);
+    // The same through the grid: one band of three lines in a column of a two-line title
+    // breaks the support, and every band is cut as today.
+    let odd: [&[&[&str]]; 2] = [
+        ITEMS[0],
+        &[
+            &["Nut wide", "Code 18"],
+            &["50,00", "59,50", "9,50"],
+            &["150,00", "178,50"],
+        ],
+    ];
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &odd));
+    assert!(rows.len() > 3, "{rows:?}");
+    assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
+}
+
+#[test]
+fn titles_of_one_line_keep_the_cut() {
+    let rows = drawn_rows(&drawn(&["Part", "Price", "Sum"], &ITEMS));
+    assert_eq!(
+        rows,
+        [
+            vec!["Part", "Price", "Sum"],
+            vec!["Bolt small", "100,00", "200,00"],
+            vec!["Code 17", "119,00", "238,00"],
+            vec!["Nut wide", "50,00", "150,00"],
+            vec!["Code 18", "59,50", "178,50"],
+        ]
+    );
+}
+
+#[test]
+fn titles_of_two_lines_over_bands_of_three_keep_the_cut() {
+    let three: [&[&[&str]]; 2] = [
+        &[
+            &["Bolt small", "Code 17", "Lot 4"],
+            &["100,00", "119,00", "1,00"],
+            &["200,00", "238,00", "2,00"],
+        ],
+        &[
+            &["Nut wide", "Code 18", "Lot 5"],
+            &["50,00", "59,50", "3,00"],
+            &["150,00", "178,50", "4,00"],
+        ],
+    ];
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &three));
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    assert_eq!(rows[3], ["Lot 4", "1,00", "2,00"]);
+}
+
+/// The limit of the rule: a table with a drawn rule after every second record and titles of
+/// two lines in two columns reads as one row for each band. Every value stays in its column
+/// and in the order of the page; none goes to another record.
+#[test]
+fn a_rule_after_every_second_record_with_two_line_titles_reads_as_one_row() {
+    let paired: [&[&[&str]]; 2] = [
+        &[
+            &["Amber", "Birch"],
+            &["11,00", "12,00"],
+            &["21,00", "22,00"],
+        ],
+        &[
+            &["Cedar", "Delta"],
+            &["13,00", "14,00"],
+            &["23,00", "24,00"],
+        ],
+    ];
+    let rows = drawn_rows(&drawn(&["Name", "First\nfee", "Second\nfee"], &paired));
+    assert_eq!(
+        rows,
+        [
+            vec!["Name", "First<br>fee", "Second<br>fee"],
+            vec!["Amber<br>Birch", "11,00<br>12,00", "21,00<br>22,00"],
+            vec!["Cedar<br>Delta", "13,00<br>14,00", "23,00<br>24,00"],
+        ]
+    );
+    // With titles of one line the same bands are cut into their records.
+    let rows = drawn_rows(&drawn(&["Name", "First", "Second"], &paired));
+    assert_eq!(rows.len(), 5, "{rows:?}");
 }

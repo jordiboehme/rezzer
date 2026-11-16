@@ -1258,12 +1258,71 @@ fn open_bands<R: LineRun>(
     }
 }
 
+/// How many columns must have a title of the same count of lines (two or more) before those
+/// lines prove that a drawn band is one record. One title of several lines is often a long
+/// title that wraps in a narrow column; two titles that agree on their count are a layout
+/// choice: the table sets each record in that many lines.
+pub(super) const PROVING_TITLES: usize = 2;
+
+/// The count `k` of lines in a record when the titles prove that each drawn band of the body
+/// is one record: at least [`PROVING_TITLES`] columns have a title of `k` lines (`k` 2 or
+/// more), every other column a title of one line, every column of a `k`-line title holds `k`
+/// lines in every band and every column of a one-line title holds 1 to `k`. `heads` holds the
+/// lines of each column's title, `lines_per_band` the lines of each column in each band of the
+/// body that has text. A column without a title or of a title of a third count is no evidence,
+/// and no proof.
+pub(super) fn titles_prove_records(
+    heads: &[usize],
+    lines_per_band: &[Vec<usize>],
+) -> Option<usize> {
+    let k = heads.iter().copied().max()?;
+    let support = heads.iter().filter(|&&h| h == k).count();
+    if k < 2 || support < PROVING_TITLES || lines_per_band.is_empty() {
+        return None;
+    }
+    if heads.iter().any(|&h| h != 1 && h != k) {
+        return None;
+    }
+    let holds = |band: &Vec<usize>| {
+        band.len() == heads.len()
+            && heads.iter().zip(band).all(
+                |(&h, &n)| {
+                    if h == k { n == k } else { (1..=k).contains(&n) }
+                },
+            )
+    };
+    lines_per_band.iter().all(holds).then_some(k)
+}
+
+/// The lines of each of `cols` columns among `runs` (baseline, size, column): runs of one
+/// column whose baselines lie within a third of their size of the line's first are one line.
+fn lines_per_column(runs: &[(f32, f32, usize)], cols: usize) -> Vec<usize> {
+    let mut out = vec![0usize; cols];
+    for (c, n) in out.iter_mut().enumerate() {
+        let mut ys: Vec<(f32, f32)> = runs
+            .iter()
+            .filter(|r| r.2 == c)
+            .map(|r| (r.0, r.1))
+            .collect();
+        ys.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut first: Option<f32> = None;
+        for (y, size) in ys {
+            if first.is_none_or(|f| f - y > 0.3 * size) {
+                first = Some(y);
+                *n += 1;
+            }
+        }
+    }
+    out
+}
+
 /// For each grid row of `cells` (its `is_open` says which are rows under a header of hanging
 /// rules), the baselines of the lines that start a row in it, going up: empty when the band
 /// is one row. A band of the body whose cells are each one square and of which at least two
 /// hold text is cut when at least two of its lines are anchors: lines with text in at least
 /// half of the cells that hold text in the band (an empty first cell included). No band is
-/// cut when the rules part most bands into one record each.
+/// cut when the rules part most bands into one record each, or when the titles prove that each
+/// band is one record (see [`titles_prove_records`]).
 fn anchor_rows<R: LineRun>(
     runs: &[R],
     within: &[usize],
@@ -1280,6 +1339,8 @@ fn anchor_rows<R: LineRun>(
     let (mut texted, mut records) = (0usize, 0usize);
     // The runs of each band, by baseline from the top.
     let mut bands: Vec<Vec<(f32, f32, usize)>> = vec![Vec::new(); rows];
+    // The runs of the header, by the column of their cell, for the lines of each title.
+    let mut titles: Vec<(f32, f32, usize)> = Vec::new();
     for &i in within {
         let r = &runs[i];
         let (cx, cy) = middle(r);
@@ -1287,12 +1348,24 @@ fn anchor_rows<R: LineRun>(
         let o = cell_at(cx, cy);
         if row >= head && o.0 == row {
             bands[row].push((r.y(), r.size().max(1.0), o.1));
+        } else if row < head {
+            titles.push((r.y(), r.size().max(1.0), o.1));
         }
     }
+    // The lines of each column in each band of the body with text, for the proof of the
+    // titles; a band merged across its squares or open is no record of the grid's columns,
+    // so it leaves no proof. Bands without text say nothing and are left out.
+    let cols = owner.first().map_or(0, Vec::len);
+    let mut lines_per_band: Vec<Vec<usize>> = Vec::new();
+    let mut whole_bands = head >= 1;
     for (r, band) in bands.iter_mut().enumerate() {
         let one_high = owner[r]
             .iter()
             .all(|o| o.0 == r && extent.get(o) == Some(&(1, 1)));
+        if r >= head && !band.is_empty() {
+            whole_bands &= one_high && !is_open[r];
+            lines_per_band.push(lines_per_column(band, cols));
+        }
         // An open row is cut by its own lines (see [`open_anchors`]).
         if band.len() < 2 || !one_high || is_open[r] {
             continue;
@@ -1338,6 +1411,14 @@ fn anchor_rows<R: LineRun>(
     // fills the band and starts in its first cell), the rules part the records: a band with
     // more such lines is a record whose cells wrap, and is not cut.
     if texted >= 2 && 2 * records < texted {
+        out.iter_mut().for_each(Vec::clear);
+    }
+    // When the titles have as many lines as each band holds (see [`titles_prove_records`]),
+    // a band is one record set in that many lines: it is not cut, its lines stay lines of
+    // its cells.
+    if whole_bands
+        && titles_prove_records(&lines_per_column(&titles, cols), &lines_per_band).is_some()
+    {
         out.iter_mut().for_each(Vec::clear);
     }
     out
