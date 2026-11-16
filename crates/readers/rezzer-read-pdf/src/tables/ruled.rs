@@ -777,6 +777,21 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     };
     let t = take.tables.len();
     claim_cells(&mut take.claimed, t, &table);
+    // Lines a drawn band keeps in its cells though the page does not prove that they belong
+    // to its record (see `ruled_cells`).
+    match table.unsure_lines {
+        0 => {}
+        1 => found.uncertain.push(format!(
+            "1 line of a table on page {} is kept as a line of the row above it: the page \
+             does not show whether it goes on that row or is a row of its own",
+            sh.page
+        )),
+        n => found.uncertain.push(format!(
+            "{n} lines of a table on page {} are kept as lines of the rows above them: the \
+             page does not show whether they go on those rows or are rows of their own",
+            sh.page
+        )),
+    }
     // A run the cells do not place keeps its text where it stands, and no detector after
     // this one takes it into a table.
     if !table.unplaced.is_empty() {

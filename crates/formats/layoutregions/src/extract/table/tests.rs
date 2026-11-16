@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use super::grid::{Piece, Shape, VALUE_EDGE, grid_cells, pieces_of, title_cut, value_cut};
 use super::ruled::{
-    GridPart, PROVING_TITLES, RuledIn, column_cuts, ruled_cells, titles_prove_records,
+    GridPart, PROVING_BANDS, PROVING_TITLES, RuledIn, column_cuts, ruled_cells,
+    titles_prove_records,
 };
 use super::*;
 use crate::input::{FontKind, GapIn, Shift, TextRun};
@@ -1350,15 +1351,15 @@ fn two_columns_of_evidence_hold_and_one_does_not() {
     let five = [vec![2, 2, 2, 2, 2], vec![2, 2, 2, 2, 2]];
     assert_eq!(titles_prove_records(&[1, 2, 2, 1, 1], &five), None);
     assert_eq!(titles_prove_records(&[1, 2, 2, 2, 1], &five), Some(2));
-    // A column of one title line holds 1 to k lines a band, so k + 1 or none breaks the
-    // support.
+    // A column of a one-line title may hold any count (a name that wraps, or none): the
+    // columns of the titles decide.
     assert_eq!(
         titles_prove_records(&[1, 2, 2], &[vec![2, 2, 2], vec![3, 2, 2]]),
-        None
+        Some(2)
     );
     assert_eq!(
         titles_prove_records(&[1, 2, 2], &[vec![2, 2, 2], vec![0, 2, 2]]),
-        None
+        Some(2)
     );
     // One band whose column of a two-line title holds one line breaks it.
     assert_eq!(
@@ -1493,9 +1494,9 @@ fn a_first_band_like_the_others_is_no_title_row() {
             vec!["Delta", "14,00", "24,00"],
         ]
     );
-    let rows = drawn_rows(&drawn(&["Name", "First\nfee", "Second\nfee"], &PAIRED[1..]));
+    let rows = drawn_rows(&drawn(&["Name", "First\nfee", "Second\nfee"], &PAIRED));
     assert_eq!(
-        rows[1],
+        rows[2],
         ["Cedar<br>Delta", "13,00<br>14,00", "23,00<br>24,00"]
     );
 }
@@ -1592,12 +1593,113 @@ fn a_merged_or_open_band_leaves_no_proof() {
     assert_eq!(rows[1][0], "Bolt small<br>Code 17");
 }
 
-/// One band that does not agree, a total row of one line in the amount columns, takes the
-/// proof from the whole table: every band keeps the cut (a known limit).
+/// The table of `g` with its count of lines kept in a band for want of evidence.
+fn drawn_unsure(g: &Grid) -> usize {
+    let Cells::Table(table) = read(g) else {
+        panic!("a table");
+    };
+    table.unsure_lines
+}
+
+/// A total band of one line in the amount columns has no second line to cut: it is left out
+/// of the proof and keeps its own row, and the item bands stay whole.
 #[test]
-fn a_total_band_of_one_line_keeps_the_cut_for_every_band() {
+fn a_total_band_of_one_line_keeps_its_row_and_the_items_stay_whole() {
     let total: [&[&[&str]]; 3] = [ITEMS[0], ITEMS[1], &[&["Total"], &[""], &["350,00"]]];
     let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &total));
+    assert_eq!(
+        rows,
+        [
+            vec!["Part", "Price plain<br>with fee", "Sum plain<br>with fee"],
+            vec![
+                "Bolt small<br>Code 17",
+                "100,00<br>119,00",
+                "200,00<br>238,00"
+            ],
+            vec!["Nut wide<br>Code 18", "50,00<br>59,50", "150,00<br>178,50"],
+            vec!["Total", "", "350,00"],
+        ]
+    );
+    // A total of two lines in the sum column, none in the price column, is a record of two
+    // lines too: one row.
+    let both: [&[&[&str]]; 3] = [
+        ITEMS[0],
+        ITEMS[1],
+        &[&["Total"], &[""], &["350,00", "416,50"]],
+    ];
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &both));
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[3], ["Total", "", "350,00<br>416,50"]);
+}
+
+/// An item name of three lines beside amounts of two lines is one record when its amount
+/// columns agree with the titles: one row, the name its three lines.
+#[test]
+fn a_name_of_three_lines_beside_agreeing_amounts_stays_one_record() {
+    let long: [&[&[&str]]; 2] = [
+        ITEMS[0],
+        &[
+            &["Nut wide", "and flat", "Code 18"],
+            &["50,00", "59,50"],
+            &["150,00", "178,50"],
+        ],
+    ];
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &long));
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(
+        rows[2],
+        [
+            "Nut wide<br>and flat<br>Code 18",
+            "50,00<br>59,50",
+            "150,00<br>178,50"
+        ]
+    );
+}
+
+/// [`PROVING_BANDS`] moved both ways: one band that agrees with the titles beside a total
+/// band proves nothing and keeps the cut; two prove the records.
+#[test]
+fn two_agreeing_bands_prove_the_records_and_one_does_not() {
+    assert_eq!(PROVING_BANDS, 2);
+    let heads = [1, 2, 2];
+    assert_eq!(
+        titles_prove_records(&heads, &[vec![2, 2, 2], vec![1, 0, 1]]),
+        None
+    );
+    assert_eq!(
+        titles_prove_records(&heads, &[vec![2, 2, 2], vec![2, 2, 2], vec![1, 0, 1]]),
+        Some(2)
+    );
+    let one: [&[&[&str]]; 2] = [ITEMS[0], &[&["Total"], &[""], &["350,00"]]];
+    let rows = drawn_rows(&drawn(&ONE_TWO_TWO, &one));
     assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
     assert_eq!(rows[2], ["Code 17", "119,00", "238,00"]);
+}
+
+/// A band that neither agrees with the titles nor is a total (an item whose sum holds one line
+/// beside a price of two) is kept whole when most bands prove the records: its lines stay in
+/// its cells, and the table says that it is not sure of them. When such bands are not fewer
+/// than the agreeing ones, nothing is proven and every band keeps the cut.
+#[test]
+fn a_band_that_does_not_agree_is_kept_whole_and_said() {
+    let odd: &[&[&str]] = &[&["Pin short", "Code 19"], &["7,00", "8,33"], &["7,00"]];
+    let three: [&[&[&str]]; 3] = [ITEMS[0], ITEMS[1], odd];
+    let g = drawn(&ONE_TWO_TWO, &three);
+    let rows = drawn_rows(&g);
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows[3], ["Pin short<br>Code 19", "7,00<br>8,33", "7,00"]);
+    assert_eq!(drawn_unsure(&g), 1);
+    // Two agreeing bands against two that do not: no proof.
+    assert_eq!(
+        titles_prove_records(
+            &[1, 2, 2],
+            &[vec![2, 2, 2], vec![2, 2, 2], vec![2, 2, 1], vec![2, 1, 2]]
+        ),
+        None
+    );
+    let four: [&[&[&str]]; 4] = [ITEMS[0], ITEMS[1], odd, odd];
+    let g = drawn(&ONE_TWO_TWO, &four);
+    let rows = drawn_rows(&g);
+    assert_eq!(rows[1], ["Bolt small", "100,00", "200,00"]);
+    assert_eq!(drawn_unsure(&g), 0);
 }

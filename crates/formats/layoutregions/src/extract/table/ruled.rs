@@ -501,7 +501,7 @@ pub fn ruled_cells<R: LineRun>(
     let cell_at = |x: f32, y: f32| cells.cell_at(x, y);
     // Rows of the body that only column rules part: the lines of a band that fill at
     // least half of its columns with text, the first of them included, each start a row.
-    let mut anchors = anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
+    let (mut anchors, unsure_lines) = anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
     // The lines under a header of hanging rules are rows by the header's columns.
     open_anchors(runs, within, (xs, ys), s.open, &row_at, &mut anchors);
     let bands = Bands { anchors };
@@ -637,7 +637,7 @@ pub fn ruled_cells<R: LineRun>(
         icons,
         cuts: Vec::new(),
         pictures: Vec::new(),
-        unsure_lines: 0,
+        unsure_lines,
     })
 }
 
@@ -1265,19 +1265,62 @@ fn open_bands<R: LineRun>(
 /// that count must also be more than half of the columns (see [`titles_prove_records`]).
 pub(super) const PROVING_TITLES: usize = 2;
 
+/// How many bands of the body must agree with the titles before they prove the records. One
+/// band of `k` lines may be one record whose cells wrap, or a pair of records; two bands that
+/// agree show the table's pattern. A total band is no evidence either way (see
+/// [`band_fit`]).
+pub(super) const PROVING_BANDS: usize = 2;
+
+/// How a band of the body stands to titles of `k` lines (see [`titles_prove_records`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BandFit {
+    /// Every column of a `k`-line title holds `k` lines or none: one record of `k` lines.
+    Agrees,
+    /// Every column of a `k`-line title holds one line or none (a total or a note): no
+    /// second line to cut, so no evidence; the band keeps its own rows.
+    Summary,
+    /// Anything else: a band the titles neither prove nor explain.
+    Other,
+}
+
+/// How the band `band` (lines of each column) stands to the titles `heads` of `k` lines. The
+/// columns of a one-line title may hold any count: a name that wraps to more lines than the
+/// titles is still one record when the columns of the titles agree.
+pub(super) fn band_fit(heads: &[usize], k: usize, band: &[usize]) -> BandFit {
+    if band.len() != heads.len() {
+        return BandFit::Other;
+    }
+    let proving = || {
+        heads
+            .iter()
+            .zip(band)
+            .filter(|(h, _)| **h == k)
+            .map(|p| *p.1)
+    };
+    if proving().all(|n| n <= 1) {
+        BandFit::Summary
+    } else if proving().all(|n| n == 0 || n == k) {
+        BandFit::Agrees
+    } else {
+        BandFit::Other
+    }
+}
+
 /// The count `k` of lines in a record when the titles prove that each drawn band of the body
-/// is one record. `heads` holds the lines of each column's title, `lines_per_band` the lines of
-/// each column in each band of the body that has text. The proof needs all of:
+/// that agrees with them is one record. `heads` holds the lines of each column's title,
+/// `lines_per_band` the lines of each column in each band of the body that has text. The
+/// proof needs all of:
 /// - at least [`PROVING_TITLES`] columns have a title of `k` lines (`k` 2 or more), and they
 ///   are more than half of the columns: in a wide table two titles that wrap in narrow columns
 ///   are no layout choice of the whole table;
 /// - every other column has a title of one line (a column without a title or with a title of
 ///   a third count is no evidence, and no proof);
-/// - every column of a `k`-line title holds `k` lines in every band, every column of a one-line
-///   title 1 to `k`;
+/// - at least [`PROVING_BANDS`] bands agree with the titles (see [`band_fit`]), and they are
+///   more than the bands of [`BandFit::Other`]; total bands count neither way;
 /// - the title row is no band like the others: at least one column holds another count of
-///   lines in every band than its title. A grid without a header takes its first band as the
-///   titles, and a band of two records over bands of two records proves nothing.
+///   lines in every full agreeing band (each column of a `k`-line title holds `k`) than its
+///   title. A grid without a header takes its first band
+///   as the titles, and a band of two records over bands of two records proves nothing.
 pub(super) fn titles_prove_records(
     heads: &[usize],
     lines_per_band: &[Vec<usize>],
@@ -1287,19 +1330,31 @@ pub(super) fn titles_prove_records(
     if k < 2 || support < PROVING_TITLES || 2 * support <= heads.len() {
         return None;
     }
-    if lines_per_band.is_empty() || heads.iter().any(|&h| h != 1 && h != k) {
+    if heads.iter().any(|&h| h != 1 && h != k) {
         return None;
     }
-    let holds = |band: &Vec<usize>| {
-        band.len() == heads.len()
-            && heads.iter().zip(band).all(
-                |(&h, &n)| {
-                    if h == k { n == k } else { (1..=k).contains(&n) }
-                },
-            )
-    };
-    let apart = (0..heads.len()).any(|c| lines_per_band.iter().all(|b| b[c] != heads[c]));
-    (lines_per_band.iter().all(holds) && apart).then_some(k)
+    let fits: Vec<BandFit> = lines_per_band
+        .iter()
+        .map(|b| band_fit(heads, k, b))
+        .collect();
+    let agree: Vec<&Vec<usize>> = lines_per_band
+        .iter()
+        .zip(&fits)
+        .filter(|p| *p.1 == BandFit::Agrees)
+        .map(|p| p.0)
+        .collect();
+    let other = fits.iter().filter(|f| **f == BandFit::Other).count();
+    if agree.len() < PROVING_BANDS || agree.len() <= other {
+        return None;
+    }
+    // Judged on the full bands (each column of a title of `k` lines holds `k`): a total with
+    // an empty cell says nothing of the title row.
+    let full: Vec<&&Vec<usize>> = agree
+        .iter()
+        .filter(|b| heads.iter().zip(b.iter()).all(|(&h, &n)| h != k || n == k))
+        .collect();
+    let apart = !full.is_empty() && (0..heads.len()).any(|c| full.iter().all(|b| b[c] != heads[c]));
+    apart.then_some(k)
 }
 
 /// The lines of each column's title among the runs of the header `titles` (baseline, size,
@@ -1345,8 +1400,9 @@ fn lines_per_column(runs: &[(f32, f32, usize)], cols: usize) -> Vec<usize> {
 /// is one row. A band of the body whose cells are each one square and of which at least two
 /// hold text is cut when at least two of its lines are anchors: lines with text in at least
 /// half of the cells that hold text in the band (an empty first cell included). No band is
-/// cut when the rules part most bands into one record each, or when the titles prove that each
-/// band is one record (see [`titles_prove_records`]).
+/// cut when the rules part most bands into one record each, nor when the titles prove that it
+/// is one record or leave it unexplained (see [`titles_prove_records`]); with it, the count of
+/// lines kept in such unexplained bands that the cut would have made rows (unsure lines).
 fn anchor_rows<R: LineRun>(
     runs: &[R],
     within: &[usize],
@@ -1354,7 +1410,7 @@ fn anchor_rows<R: LineRun>(
     cells: &Squares<'_>,
     row_at: &dyn Fn(f32) -> usize,
     cell_at: &dyn Fn(f32, f32) -> (usize, usize),
-) -> Vec<Vec<f32>> {
+) -> (Vec<Vec<f32>>, usize) {
     let (is_open, owner, extent) = (&cells.is_open, &cells.owner, &cells.extent);
     let rows = is_open.len();
     let mut out: Vec<Vec<f32>> = vec![Vec::new(); rows];
@@ -1381,6 +1437,7 @@ fn anchor_rows<R: LineRun>(
     // so it leaves no proof. Bands without text say nothing and are left out.
     let cols = owner.first().map_or(0, Vec::len);
     let mut lines_per_band: Vec<Vec<usize>> = Vec::new();
+    let mut band_rows: Vec<usize> = Vec::new();
     let mut whole_bands = head >= 1;
     for (r, band) in bands.iter_mut().enumerate() {
         let one_high = owner[r]
@@ -1389,6 +1446,7 @@ fn anchor_rows<R: LineRun>(
         if r >= head && !band.is_empty() {
             whole_bands &= one_high && !is_open[r];
             lines_per_band.push(lines_per_column(band, cols));
+            band_rows.push(r);
         }
         // An open row is cut by its own lines (see [`open_anchors`]).
         if band.len() < 2 || !one_high || is_open[r] {
@@ -1437,15 +1495,28 @@ fn anchor_rows<R: LineRun>(
     if texted >= 2 && 2 * records < texted {
         out.iter_mut().for_each(Vec::clear);
     }
-    // When the titles have as many lines as each band holds (see [`titles_prove_records`]),
-    // a band is one record set in that many lines: it is not cut, its lines stay lines of
-    // its cells.
-    if whole_bands
-        && title_lines(&titles, cols)
-            .and_then(|heads| titles_prove_records(&heads, &lines_per_band))
-            .is_some()
-    {
-        out.iter_mut().for_each(Vec::clear);
+    // When the titles have as many lines as the bands hold (see [`titles_prove_records`]), a
+    // band that agrees is one record set in that many lines: it is not cut, its lines stay
+    // lines of its cells. A total band keeps its own rows. A band the titles neither prove
+    // nor explain is not cut either (a cut would part a record on no evidence): its lines stay
+    // in its cells and are counted as unsure, so the table says so.
+    let mut unsure = 0usize;
+    let heads = title_lines(&titles, cols);
+    let proof = heads
+        .as_ref()
+        .filter(|_| whole_bands)
+        .and_then(|h| titles_prove_records(h, &lines_per_band).map(|k| (h, k)));
+    if let Some((heads, k)) = proof {
+        for (r, band) in band_rows.iter().zip(&lines_per_band) {
+            match band_fit(heads, k, band) {
+                BandFit::Agrees => out[*r].clear(),
+                BandFit::Summary => {}
+                BandFit::Other => {
+                    unsure += out[*r].len().saturating_sub(1);
+                    out[*r].clear();
+                }
+            }
+        }
     }
-    out
+    (out, unsure)
 }
