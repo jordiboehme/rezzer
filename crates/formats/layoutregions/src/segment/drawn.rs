@@ -34,6 +34,94 @@ use crate::work;
 /// date label joined its year at one and a half times the size.
 pub const SNAP: f32 = 2.0;
 
+/// A box no wider and no higher than this many body text sizes, with no text in it, is a box
+/// for one mark (a check box beside a choice): a shape in its cell, whose sides part no cell.
+/// Drawn beside the words of a cell, its sides would part the cell into rows and columns
+/// wherever the drawing brings it within [`SNAP`] of a rule (the same form at half its size).
+/// A box for a mark is drawn about as high as the text beside it, so the bound is a share of
+/// the text size; a box for a value or a cell holds a word or more and is wider.
+pub const GLYPH_BOX: f32 = 1.5;
+
+/// Which of `rules` draw a box for one mark (see [`GLYPH_BOX`]): a rectangle, or one of four
+/// lines that close one (two flat lines of the same ends and two upright lines at those ends,
+/// reaching from one to the other, ends within [`SNAP`]), no wider and no higher than
+/// [`GLYPH_BOX`] times the body size, with no point of `ink` (where a glyph of the page stands)
+/// inside. The body size is the median of `sizes`, the sizes of the page's glyphs: a page
+/// without text has no such box. The order of the rules plays no part.
+pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<bool> {
+    let mut out = vec![false; rules.len()];
+    let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
+    sorted.sort_by(f32::total_cmp);
+    let Some(&body) = sorted.get(sorted.len() / 2) else {
+        return out;
+    };
+    let most = GLYPH_BOX * body;
+    let mut ink: Vec<(f32, f32)> = ink.to_vec();
+    ink.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Whether the box x0, y0, x1, y1 is small and holds no ink.
+    let empty_mark = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        if x1 - x0 > most || y1 - y0 > most {
+            return false;
+        }
+        let from = ink.partition_point(|p| p.0 <= x0);
+        !ink[from..]
+            .iter()
+            .take_while(|p| p.0 < x1)
+            .any(|p| p.1 > y0 && p.1 < y1)
+    };
+    let flat = |r: &RuleIn| (r.y0 - r.y1).abs() <= SNAP / 2.0;
+    // The short flat lines (at, from, to, index) by their left end, and the short upright
+    // ones (at, from, to, index) by their place.
+    let mut hs: Vec<(f32, f32, f32, usize)> = Vec::new();
+    let mut vs: Vec<(f32, f32, f32, usize)> = Vec::new();
+    for (k, r) in rules.iter().enumerate() {
+        let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
+        let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
+        if r.rect {
+            out[k] = empty_mark(x0, y0, x1, y1);
+        } else if flat(r) && x1 - x0 <= most + SNAP {
+            hs.push(((y0 + y1) / 2.0, x0, x1, k));
+        } else if !flat(r) && y1 - y0 <= most + SNAP {
+            vs.push(((x0 + x1) / 2.0, y0, y1, k));
+        }
+    }
+    hs.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.total_cmp(&b.0)));
+    vs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let near = |a: f32, b: f32| (a - b).abs() <= SNAP;
+    // The upright line at `x` from `lo` to `hi`, its ends within the snap.
+    let side = |x: f32, lo: f32, hi: f32| {
+        let from = vs.partition_point(|v| v.0 < x - SNAP);
+        vs[from..]
+            .iter()
+            .take_while(|v| v.0 <= x + SNAP)
+            .find(|v| near(v.1, lo) && near(v.2, hi))
+            .map(|v| v.3)
+    };
+    for (a, low) in hs.iter().enumerate() {
+        for high in hs[a + 1..].iter().take_while(|h| h.1 <= low.1 + SNAP) {
+            let (bottom, top) = if low.0 < high.0 {
+                (low, high)
+            } else {
+                (high, low)
+            };
+            if !near(low.2, high.2) || top.0 - bottom.0 <= SNAP / 2.0 {
+                continue;
+            }
+            let (x0, x1) = (low.1.min(high.1), low.2.max(high.2));
+            let (Some(left), Some(right)) = (side(x0, bottom.0, top.0), side(x1, bottom.0, top.0))
+            else {
+                continue;
+            };
+            if empty_mark(x0, bottom.0, x1, top.0) {
+                for k in [low.3, high.3, left, right] {
+                    out[k] = true;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A grid or region that covers more of the page than this is the page's frame.
 pub const PAGE_SHARE: f32 = 0.6;
 
@@ -785,6 +873,33 @@ mod tests {
 
     fn seg(at: f32, from: f32, to: f32) -> Line {
         Line { at, from, to }
+    }
+
+    /// A box for one mark: a rectangle or four lines that close one, no wider and no higher
+    /// than `GLYPH_BOX` body sizes (here 7 points, so 10.5), with no ink inside, in any order
+    /// of its lines. A box over the bound, or one with a glyph inside, is none; nor is a page
+    /// without text.
+    #[test]
+    fn a_small_empty_box_is_a_box_for_one_mark() {
+        let sizes = [7.0f32; 5];
+        let ink = [(50.0f32, 52.0f32)];
+        let marks = |rules: &[RuleIn]| super::glyph_boxes(rules, &ink, &sizes);
+        assert_eq!(marks(&[rect(10.0, 10.0, 16.0, 16.0)]), [true]);
+        assert_eq!(marks(&[rect(10.0, 10.0, 20.0, 20.0)]), [true]);
+        assert_eq!(marks(&[rect(10.0, 10.0, 22.0, 22.0)]), [false]);
+        assert_eq!(marks(&[rect(48.0, 48.0, 54.0, 54.0)]), [false]);
+        let four = [
+            line(10.0, 16.0, 16.0, 16.0),
+            line(10.0, 10.0, 10.0, 16.0),
+            line(16.0, 10.0, 16.0, 16.0),
+            line(10.0, 10.0, 16.0, 10.0),
+        ];
+        assert_eq!(marks(&four), [true; 4]);
+        assert_eq!(marks(&four[..3]), [false; 3]);
+        assert_eq!(
+            super::glyph_boxes(&[rect(10.0, 10.0, 16.0, 16.0)], &[], &[]),
+            [false]
+        );
     }
 
     fn page(rules: Vec<RuleIn>, widgets: &[[f32; 4]]) -> PageIn {
