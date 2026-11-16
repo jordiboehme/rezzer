@@ -99,10 +99,30 @@ pub fn short_name(name: &str) -> String {
     norm(last)
 }
 
+/// A stack of pieces of a run of blocks kept as laid out in the same columns
+/// ([`rezzer_model::spatial_runs`]): a chain of pieces on consecutive lines of the run whose
+/// character columns overlap, top to bottom. A piece goes on the stack of the piece over it
+/// when that piece is the only one of its line over it and stands over no other piece of this
+/// line; else it starts a stack. So a cell of several lines laid out in its column is one
+/// stack, and two cells that merge or part under each other are not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stack {
+    /// The texts of the pieces, normalised, top to bottom.
+    pub pieces: Vec<String>,
+    /// For each piece, whether it is the top of a cell: a piece with no piece over it in its
+    /// column. The model keeps no vertical gap between the lines of a run, so a cell is known
+    /// to start only where its stack starts.
+    pub tops: Vec<bool>,
+}
+
 /// A document as the facts see it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub units: Vec<Unit>,
+    /// The stacks of the runs of blocks kept as laid out in the same columns (see [`Stack`]).
+    /// A text that stands down a stack stands in the read, though in no unit: it is not lost,
+    /// but it is no cell, row or pair either.
+    pub stacks: Vec<Stack>,
     pub tables: Vec<Table>,
     /// The texts of all units in reading order, each with its label, joined by spaces.
     pub stream: String,
@@ -185,6 +205,9 @@ impl View {
     fn blocks(&mut self, blocks: &[Block], around: &[String]) {
         for block in blocks {
             self.block(block, around);
+        }
+        for run in rezzer_model::spatial_runs(blocks) {
+            self.stacks.extend(stacks(run.iter().map(|&k| &blocks[k])));
         }
     }
 
@@ -395,6 +418,67 @@ impl View {
             region,
         });
     }
+}
+
+/// The stacks of a run of blocks kept as laid out (see [`Stack`]): its lines with text, top
+/// to bottom, each piece over the character columns it covers. Pieces without text are left
+/// out, as the Markdown leaves them out.
+fn stacks<'a>(run: impl Iterator<Item = &'a Block>) -> Vec<Stack> {
+    let lines: Vec<Vec<(u64, u64, String)>> = run
+        .filter_map(|b| match b {
+            Block::Spatial { lines, .. } => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .map(|l| {
+            l.pieces
+                .iter()
+                .map(|p| (p.col, norm(&p.text)))
+                .filter(|(_, t)| !t.is_empty())
+                .map(|(col, t)| {
+                    let from = u64::from(col);
+                    (from, from + t.chars().count() as u64, t)
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let over = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
+    let mut out: Vec<Stack> = Vec::new();
+    // The pieces of the line before: their columns and the stack each one is on.
+    let mut open: Vec<((u64, u64), usize)> = Vec::new();
+    for line in lines {
+        let mut next = Vec::with_capacity(line.len());
+        for (from, to, text) in &line {
+            let at = (*from, *to);
+            let mut above = open.iter().filter(|(o, _)| over(*o, at));
+            let goes_on = match (above.next(), above.next()) {
+                (Some(&(o, s)), None)
+                    if line.iter().filter(|(f, t, _)| over(o, (*f, *t))).count() == 1 =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            };
+            let s = match goes_on {
+                Some(s) => {
+                    out[s].pieces.push(text.clone());
+                    out[s].tops.push(false);
+                    s
+                }
+                None => {
+                    out.push(Stack {
+                        pieces: vec![text.clone()],
+                        tops: vec![true],
+                    });
+                    out.len() - 1
+                }
+            };
+            next.push((at, s));
+        }
+        open = next;
+    }
+    out
 }
 
 /// The text of `inlines` with a line feed at each line break, and the targets of its links.

@@ -59,6 +59,14 @@ of that row. A `text` fact on such a split text is missing. A structure fact (`r
 `same_row`, `not_row`, `cell_under`) names a cell by its whole text: for it a split counts
 only over blocks that are no table cells, since a read that has the text only cut over cells
 has no such cell. A `not_row` with a text that stands only split so is missing.
+
+A text is not lost either when it stands down one stack of a table kept as laid out: blocks
+kept as laid out that the reader wrote one under the other in the same columns, the Markdown
+writes them as one aligned block. A stack is a chain of pieces on consecutive lines whose
+columns overlap, each piece the only one under the piece over it. The text must be whole
+pieces of the stack, joined as lines join, from the first piece of the stack on (a `~` text
+may end inside its last piece). Such a text stands, but in no cell and no block: a fact on it
+is missing at best, never held.
 Otherwise:
 
 | Fact | Wrong when | Missing when |
@@ -66,10 +74,10 @@ Otherwise:
 | `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
 | `row`, `same_row` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
 | `cell_under` | the header and the value are cells of one table, not under the header | the texts stand, but not as cells of one table |
-| `not_row` | a row holds both | a text stands only split over blocks that are no table cells |
+| `not_row` | a row holds both | a text stands only split over blocks that are no table cells, or down a stack |
 | `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |
 | `order` | the second text stands first | never |
-| `text` | the text is lost | the text is split over adjacent blocks or cells |
+| `text` | the text is lost | the text is split over adjacent blocks or cells, or stands down a stack |
 | `link` | never | the link is not there |
 
 ### A pair in a line of text

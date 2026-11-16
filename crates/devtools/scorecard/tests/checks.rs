@@ -1209,3 +1209,81 @@ fn a_list_number_is_no_amount_and_no_text_of_its_own() {
     ]);
     judge(&d, &[("order: 3. << Brim [order]", Wrong)]);
 }
+
+// A table kept as laid out, aligned, one block a line: a cell of several lines stands down one
+// stack of pieces. All words are invented.
+
+/// A cell of three lines beside a cell of one line, and a short piece under that one.
+fn kept_grid() -> Document {
+    doc(laid_run(
+        "p1:b1",
+        &[
+            &[(0, "Mark if"), (20, "(a) Aye")],
+            &[(0, "kept by"), (20, "(b) Bee")],
+            &[(0, "you"), (40, "Brim")],
+        ],
+    ))
+}
+
+#[test]
+fn a_cell_text_down_one_stack_is_missing_not_lost() {
+    judge(
+        &kept_grid(),
+        &[("text: Mark if kept by you [text]", Missing)],
+    );
+}
+
+#[test]
+fn a_stack_never_makes_a_fact_held() {
+    judge(
+        &kept_grid(),
+        &[
+            ("text: Mark if kept by you [text]", Missing),
+            (
+                "row: Mark if kept by you | (a) Aye (b) Bee [table]",
+                Missing,
+            ),
+            ("cell_under: Mark if kept by you => Brim [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn a_term_must_start_at_the_top_of_a_cell() {
+    judge(
+        &kept_grid(),
+        &[
+            ("text: kept by you [text]", Wrong),
+            ("text: (b) Bee [text]", Held),
+            ("text: Mark if kept [text]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn a_row_over_a_laid_out_run_is_missing() {
+    judge(
+        &kept_grid(),
+        &[
+            (
+                "row: Mark if kept by you | (a) Aye (b) Bee [table]",
+                Missing,
+            ),
+            (
+                "same_row: (a) Aye (b) Bee | Mark if kept by you [table]",
+                Missing,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_stack_needs_a_run_of_blocks_in_one_grid() {
+    // The same lines as blocks that are no run (no grid): no stack, the cell's text is lost.
+    let lone = doc(vec![
+        spatial("p1:b1", &[&["Mark if", "(a) Aye"]], &[]),
+        spatial("p1:b2", &[&["kept by", "(b) Bee"]], &[]),
+        spatial("p1:b3", &[&["you", "", "Brim"]], &[]),
+    ]);
+    judge(&lone, &[("text: Mark if kept by you [text]", Wrong)]);
+}

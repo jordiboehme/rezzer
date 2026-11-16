@@ -37,10 +37,12 @@ use std::borrow::Cow;
 
 use rezzer_model::RegionKind;
 
-use crate::doc::{Placed, Table, Unit, View};
+use crate::doc::{Placed, Stack, Table, Unit, View};
 use crate::facts::{Fact, Kind, Mode, Term};
 use crate::generate::LEAD_WORDS;
-use crate::text::{Decimal, find_words, first_numbers, has_number, has_words, starts_with_words};
+use crate::text::{
+    Decimal, find_words, first_numbers, has_number, has_words, join_lines, starts_with_words,
+};
 
 /// What the read says about one fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -281,6 +283,41 @@ fn past<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
     (broken && rest.chars().next().is_some_and(char::is_alphabetic)).then_some(rest)
 }
 
+/// Whether the text of `term` stands down one stack of a run of blocks kept as laid out
+/// ([`crate::doc::Stack`]): as whole consecutive pieces of the stack, joined as lines join,
+/// from the top piece of a cell on. A text compared by its start (`~`) may end inside its
+/// last piece, at a word bound. Such a text stands in the read, but in no cell and no block:
+/// it is not lost, and no fact holds by it.
+fn in_stack(term: &Term, stacks: &[Stack]) -> bool {
+    let want = term.text.as_str();
+    let prefix = matches!(term.mode, Mode::Contains);
+    if !matches!(term.mode, Mode::Exact | Mode::Contains) || want.is_empty() {
+        return false;
+    }
+    stacks.iter().any(|s| {
+        (0..s.pieces.len()).filter(|&i| s.tops[i]).any(|i| {
+            let mut joined: Vec<&str> = Vec::new();
+            for piece in &s.pieces[i..] {
+                joined.push(piece);
+                let text = join_lines(&joined);
+                if text == want {
+                    return true;
+                }
+                if prefix
+                    && text.starts_with(want)
+                    && !text[want.len()..].starts_with(char::is_alphanumeric)
+                {
+                    return true;
+                }
+                if !want.starts_with(text.as_str()) {
+                    return false;
+                }
+            }
+            false
+        })
+    })
+}
+
 /// Whether the units, when they are all cells of one table row, are all the filled cells of
 /// that row; units that are not so are always fine.
 fn one_row(view: &View, units: &[usize]) -> bool {
@@ -309,7 +346,7 @@ fn lost(view: &View, term: &Term, structure: bool) -> bool {
     } else {
         split(view, term)
     };
-    if term.mode == Mode::Any || stands(view, term) || cut {
+    if term.mode == Mode::Any || stands(view, term) || cut || in_stack(term, &view.stacks) {
         return false;
     }
     match term.text.strip_suffix(':') {
@@ -676,11 +713,13 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
         }
         Kind::Link(_) => Verdict::Missing,
         // A text split over adjacent units stands, but not in one: the read does not say it.
-        Kind::Text(text) => wrong_if(!split(view, text)),
+        // A text down a stack of pieces stands, but in no unit: the read does not say it.
+        Kind::Text(text) => wrong_if(!split(view, text) && !in_stack(text, &view.stacks)),
         // A text split over adjacent units is not said as one text: whether a row holds it
         // with the other, the read does not say.
         Kind::NotRow(a, b) => {
-            let split_only = |t: &Term| !stands(view, t) && split_apart(view, t);
+            let split_only =
+                |t: &Term| !stands(view, t) && (split_apart(view, t) || in_stack(t, &view.stacks));
             wrong_if(!split_only(a) && !split_only(b))
         }
         // An order that does not hold: the read says otherwise.

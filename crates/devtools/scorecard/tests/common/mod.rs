@@ -109,6 +109,28 @@ pub fn spatial(anchor: &str, lines: &[&[&str]], links: &[&str]) -> Value {
     json!({ "type": "spatial", "lines": lines, "links": links, "anchor": anchor })
 }
 
+/// A run of blocks kept as laid out, one block a line, as a reader writes a table it keeps
+/// as laid out, aligned: each line its pieces at their character columns, every block after
+/// the first a further row of the one before at the same column of the page grid.
+pub fn laid_run(anchor: &str, lines: &[&[(u32, &str)]]) -> Vec<Value> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(n, l)| {
+            let pieces: Vec<Value> = l
+                .iter()
+                .map(|(col, t)| json!({ "col": col, "text": t }))
+                .collect();
+            json!({
+                "type": "spatial",
+                "lines": [{ "pieces": pieces }],
+                "grid": { "col": 2, "joins": n > 0 },
+                "anchor": format!("{anchor}.{n}"),
+            })
+        })
+        .collect()
+}
+
 /// A region at `anchor` of `kind`, found by the rule `id`.
 pub fn region(anchor: &str, kind: &str, certainty: &str, id: &str) -> Value {
     json!({
