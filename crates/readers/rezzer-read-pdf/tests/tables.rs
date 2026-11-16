@@ -5432,7 +5432,12 @@ fn a_refused_header_row_prints_the_same_moved() {
 /// with `third` (a small letter: it goes on from the second). Its Markdown and the cells of
 /// its tables.
 fn parted_label_page(third: &str) -> (String, Vec<Vec<Vec<String>>>) {
-    let mut c = String::from("0.5 w ");
+    parted_label_page_moved(third, "1 0 0 1 0 0")
+}
+
+/// [`parted_label_page`] with its content under the matrix `cm`.
+fn parted_label_page_moved(third: &str, cm: &str) -> (String, Vec<Vec<Vec<String>>>) {
+    let mut c = format!("q {cm} cm\n0.5 w ");
     for y in [700.0f32, 660.0, 620.0, 580.0] {
         c += &format!("72 {y} m 432 {y} l S ");
     }
@@ -5450,6 +5455,7 @@ fn parted_label_page(third: &str) -> (String, Vec<Vec<Vec<String>>>) {
         c += &show("F1", 9.0, 318.0, top, "Tolt");
         c += &show("F1", 9.0, 318.0, top - 20.0, "Dorn");
     }
+    c += "Q\n";
     let bytes = pdf(&[Page::text(c)], "");
     (markdown(&read(&bytes)), table_cells(&bytes))
 }
@@ -5495,6 +5501,38 @@ fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
             .any(|r| r[0] == "With the plim" && r[1] == "Nay"),
         "{cells:?}"
     );
+}
+
+/// A grid refused because its rows would part a drawn cell is refused quietly, so its runs go
+/// on to the reader without rules. That reader builds no table from them either: the label
+/// page, moved and scaled, has the refusal's note and no table, and its text is kept as laid
+/// out, each label's lines together in one fence.
+#[test]
+fn the_reader_without_rules_builds_no_table_from_a_grid_refused_for_a_parted_cell() {
+    for cm in [
+        "1 0 0 1 0 0",
+        "1 0 0 1 9 -13",
+        "0.75 0 0 0.75 76.5 99",
+        "0.5 0 0 0.5 153 198",
+        "1.2 0 0 1.2 -61.2 -79.2",
+    ] {
+        let (md, cells) = parted_label_page_moved("with", cm);
+        assert!(
+            md.contains("would part the lines of one drawn cell"),
+            "{cm}:\n{md}"
+        );
+        assert!(cells.is_empty(), "{cm}: {cells:?}\n{md}");
+        let fences = fences(&md);
+        let [fence] = &fences[..] else {
+            panic!("{cm}: one fence:\n{md}");
+        };
+        for word in ["for the gorm and", "with the plim", "Tolt", "Dorn"] {
+            assert!(
+                fence.iter().any(|l| l.contains(word)),
+                "{cm}: {word}:\n{md}"
+            );
+        }
+    }
 }
 
 /// A ruled table of options: rules over and under its header and under its body, and a rule
