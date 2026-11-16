@@ -1734,6 +1734,8 @@ fn page_blocks_until(
     } = reading;
     // The runs of blocks side by side that a wrapped paragraph shows: their lines stay lines.
     let mut own_lines: HashSet<u32> = today_own_lines.into_iter().collect();
+    // The runs the table readers keep as laid out, aligned (see `tables::Found::laid`).
+    let mut laid_runs: HashSet<u32> = today_laid.iter().copied().collect();
     // Each cell of a row of fields the ruled pass read apart is a block of its own, as a drawn
     // box is (keys past the boxes' indices): no paragraph goes on from one cell into another.
     let first_cell = u32::try_from(drawn.boxes.len()).unwrap_or(u32::MAX);
@@ -2124,6 +2126,7 @@ fn page_blocks_until(
                 unsure.extend(f.unsure);
                 doubts.extend(f.doubts);
                 own_lines.extend(f.own_lines);
+                laid_runs.extend(f.laid);
                 // A limit of the page as a whole (the shapes it keeps) is said once, however
                 // many table areas of the page say it. What a table says of itself is kept
                 // for each table, also in the same words: two tables that start alike with
@@ -2428,7 +2431,7 @@ fn page_blocks_until(
                         doubt_of.get(&id).copied(),
                     ),
                     limit: false,
-                    aligned: false,
+                    aligned: laid_runs.contains(&id),
                 });
             sp.at = sp.at.min(at);
             sp.top = sp.top.max(r.y);

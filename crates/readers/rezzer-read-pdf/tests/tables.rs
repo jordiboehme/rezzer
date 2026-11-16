@@ -4788,11 +4788,7 @@ fn a_grid_of_tall_cells_in_drawn_rows_is_rebuilt_by_its_drawn_rows() {
                 .collect()
         })
         .collect();
-    assert!(
-        found.contains(&want),
-        "{found:#?}\n{}",
-        markdown(&out)
-    );
+    assert!(found.contains(&want), "{found:#?}\n{}", markdown(&out));
     assert!(
         out.document
             .losses
@@ -4929,8 +4925,13 @@ enum TitleBand {
 /// lines at the right, over rows of values that start under the titles. Its Markdown and the
 /// page's losses.
 fn title_band_page(how: TitleBand) -> (String, Vec<String>) {
+    title_band_page_moved(how, "1 0 0 1 0 0")
+}
+
+/// The page of [`title_band_page`] with its content moved by the matrix `cm`.
+fn title_band_page_moved(how: TitleBand, cm: &str) -> (String, Vec<String>) {
     let xs: Vec<f32> = (0..6).map(|k| 140.0 + 55.0 * k as f32).collect();
-    let mut c = String::from("0.5 w 28 30 560 740 re S\n");
+    let mut c = format!("q {cm} cm\n0.5 w 28 30 560 740 re S\n");
     c += &show(
         "F1",
         8.0,
@@ -4979,6 +4980,7 @@ fn title_band_page(how: TitleBand) -> (String, Vec<String>) {
             c += &show("F1", 8.0, 480.0, y, "$");
         }
     }
+    c += "Q\n";
     let out = read(&pdf(&[Page::text(c)], ""));
     let losses = out.document.losses.iter().map(|l| l.what.clone()).collect();
     (markdown(&out), losses)
@@ -5112,5 +5114,100 @@ fn records_between_drawn_rules_are_not_joined_into_one_row() {
                 || (cell.contains("Not paid") && cell.contains("Refund"));
             assert!(!joined, "caption {caption}, groups {groups}: {tables:?}");
         }
+    }
+}
+
+/// The grid of tall cells in drawn rows read through the reader's own path (the reader without
+/// rules, the drawn rules across in points), the whole page shifted, and scaled a little about
+/// its middle: the same table. (A larger change of scale changes the path, not the rule: the
+/// frame of the form no longer covers most of the page at half size, and a grid scaled inside
+/// the frame no longer meets it and is a grid of its own; see the report of Task b3.)
+#[test]
+fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_moved() {
+    let plain = table_cells(&drawn_rows_page(DrawnRows::Rules));
+    assert!(!plain.is_empty());
+    for (k, dx, dy) in [
+        (1.0f32, 7.0f32, -11.0f32),
+        (0.9, 30.6, 39.6),
+        (1.05, -15.3, -19.8),
+    ] {
+        let grid = drawn_rows_grid(DrawnRows::Rules);
+        let c = format!("q {k} 0 0 {k} {dx} {dy} cm\n0.5 w 28 30 560 740 re S\n{grid}Q\n");
+        let moved = table_cells(&pdf(&[Page::text(c)], ""));
+        assert_eq!(moved, plain, "scale {k}, shift {dx} {dy}");
+    }
+}
+
+/// The band of a ruled table whose lines cannot be set for sure (b2's J1 band) is kept as laid
+/// out between the parts of its table, aligned: one fenced block in which each value stands in
+/// its column of characters. Written as plain lines, the values of a line stood one after the
+/// other, apart from their columns.
+#[test]
+fn a_band_kept_as_laid_out_prints_aligned() {
+    let bands: [[&[&str]; 3]; 4] = [
+        [
+            &["Bolt small", "Code 17"],
+            &["100,00", "119,00"],
+            &["200,00", "238,00"],
+        ],
+        [
+            &["Nut wide", "Code 18"],
+            &["50,00", "59,50"],
+            &["150,00", "178,50"],
+        ],
+        [&["Pin", "Nail"], &["", "8,00"], &[""]],
+        [
+            &["Peg tall", "Code 20"],
+            &["30,00", "35,70"],
+            &["90,00", "107,10"],
+        ],
+    ];
+    let extra = show("F1", 10.0, 198.0, 587.5, "7,00") + &show("F1", 10.0, 318.0, 585.5, "5,00");
+    let out = read(&lined_page_with(
+        ["Part", "Price plain\nwith fee", "Sum plain\nwith fee"],
+        &bands,
+        &extra,
+    ));
+    let md = markdown(&out);
+    let fences = fences(&md);
+    let [fence] = &fences[..] else {
+        panic!("one fence:\n{md}");
+    };
+    let col = |word: &str| {
+        fence
+            .iter()
+            .find_map(|l| l.find(word).map(|b| l[..b].chars().count()))
+    };
+    assert!(col("Pin").is_some() && col("Nail").is_some(), "{md}");
+    assert_eq!(col("Pin"), col("Nail"), "{md}");
+    // The price of the second line stands under the price of the first, the sum of the first
+    // in a column of its own.
+    assert!(col("8,00").is_some(), "{md}");
+    assert_eq!(col("8,00"), col("7,00"), "{md}");
+    assert!(col("5,00") > col("7,00"), "{md}");
+}
+
+/// The header row of the dol-wh347 page 2 shape, the page shifted, and scaled a little about
+/// its middle: the same aligned fence, line for line.
+#[test]
+fn a_refused_header_row_prints_the_same_moved() {
+    let fence = |cm: &str| {
+        let (md, _) = title_band_page_moved(TitleBand::Tall, cm);
+        let lines: Vec<String> = fences(&md)
+            .concat()
+            .iter()
+            .map(|l| l.trim_end().to_string())
+            .collect();
+        (lines, md)
+    };
+    let (plain, md) = fence("1 0 0 1 0 0");
+    assert!(!plain.is_empty(), "{md}");
+    for cm in [
+        "1 0 0 1 9 -13",
+        "0.95 0 0 0.95 15.3 19.8",
+        "1.05 0 0 1.05 -15.3 -19.8",
+    ] {
+        let (moved, md) = fence(cm);
+        assert_eq!(moved, plain, "{cm}:\n{md}");
     }
 }

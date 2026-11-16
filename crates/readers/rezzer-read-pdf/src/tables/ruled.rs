@@ -12,7 +12,7 @@ use layoutregions::extract::table::ruled::{
 };
 use layoutregions::extract::table::sections::{CUT_WORK, sections};
 use layoutregions::extract::table::{
-    Cells, SENTENCE_ACROSS, TITLE_WORK, column_across, title_over,
+    Cells, LINES_UNSURE, SENTENCE_ACROSS, TITLE_WORK, column_across, title_over,
 };
 use layoutregions::segment::drawn::{Grids, Line, Unsearched};
 
@@ -858,8 +858,13 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     // A run the cells do not place keeps its text where it stands, and no detector after
     // this one takes it into a table.
     if !table.unplaced.is_empty() {
-        for &(i, _) in &table.unplaced {
+        for &(i, why) in &table.unplaced {
             take.held[i] = true;
+            // The lines of a band that cannot be set on the rows for sure are kept as laid
+            // out between the parts of the table, aligned: each value in its column.
+            if why == LINES_UNSURE {
+                found.laid.push(flow.ids[i]);
+            }
         }
         // One note for each reason the cells leave runs out (see `ruled_cells`).
         let mut said: Vec<&str> = Vec::new();
