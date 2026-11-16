@@ -753,9 +753,9 @@ fn without_mark_edges(
 }
 
 /// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
-/// table, between the same two drawn row edges `ys` (top to bottom), stand in two rows, the
-/// first stands alone on its line (no other cell of its row has text there: a line the cell's
-/// text wrapped onto, no record's line), the text goes on from it into the second (it ends
+/// table (cells told by the column they start in), between the same two drawn row edges `ys`
+/// (top to bottom), stand in two rows, the first stands alone on its line (no other cell of its
+/// row has text there: a line the cell's text wrapped onto, no record's line), the text goes on from it into the second (it ends
 /// without a stop, the next opens with a small letter), and the second line holds no text left
 /// of it in its row (a record's key stands left of its description: a description that opens
 /// small under a wrapped one is a record of its own). The drawn rows say the lines are one
@@ -765,12 +765,16 @@ fn without_mark_edges(
 /// The lines of a row are looked up among the runs of that row only, by baseline, so the work
 /// grows with the runs, not with their square. The steps are counted.
 fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
-    // Each run of a cell: its drawn row, the cell's column, its row.
+    // Each run of a cell: its drawn row, the column the cell starts in, its row.
     let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
     // The runs of each row by baseline: (baseline, column).
     let mut lines: Vec<Vec<(f32, usize)>> = vec![Vec::new(); table.rows.len()];
     for (r, row) in table.rows.iter().enumerate() {
-        for (k, cell) in row.iter().enumerate() {
+        let mut k = 0usize;
+        for cell in row {
+            let start = k;
+            k += cell.col_span.max(1) as usize;
+            let k = start;
             for &i in &cell.runs {
                 crate::work::add(1);
                 let Some(run) = runs.get(i) else { continue };
@@ -2219,6 +2223,47 @@ mod tests {
             large < 5 * small,
             "{small} steps for 5,000 runs, {large} for 20,000"
         );
+    }
+
+    /// Whether the rows of a table of one drawn row part a drawn cell: a first row of a cell over
+    /// two columns and a cell in the third, `upper` in it alone on its line; a second row of a
+    /// cell in each column, the second holding `middle`, the third `lower`, on a line under it.
+    fn spans_part(upper: &str, middle: &str, lower: &str) -> bool {
+        let at = |text: &str, x: f32, y: f32| Run {
+            y,
+            ..spaced(text, x)
+        };
+        let runs = vec![
+            at(upper, 300.0, 200.0),
+            at(middle, 160.0, 188.0),
+            at(lower, 300.0, 188.0),
+        ];
+        let cell = |runs: Vec<usize>, col_span: u32| layoutregions::extract::table::CellOut {
+            runs,
+            row_span: 1,
+            col_span,
+            status: None,
+        };
+        let table = TableOut {
+            rows: vec![
+                vec![cell(vec![], 2), cell(vec![0], 1)],
+                vec![cell(vec![], 1), cell(vec![1], 1), cell(vec![2], 1)],
+            ],
+            ..TableOut::default()
+        };
+        parts_a_cell(&runs, &table, &[300.0, 0.0])
+    }
+
+    /// Cells are told apart by the column they start in, not by their place in their row: in a
+    /// row whose first cell spans two columns, its second cell stands in the third column. A
+    /// line there that goes on into the third column of the next row parts a cell; a line of the
+    /// second column of the next row (the second cell there) is another column's.
+    #[test]
+    fn a_parted_cell_is_found_by_the_column_a_cell_starts_in() {
+        assert!(spans_part("over the plim", "", "with the gorm"));
+        assert!(!spans_part("over the plim", "with the gorm", "Tolt"));
+        // A line that opens anew parts nothing.
+        assert!(!spans_part("over the plim", "", "With the gorm"));
     }
 
     /// Two titles on one line, each over the rule of its own
