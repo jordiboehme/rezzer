@@ -49,11 +49,13 @@ pub const GLYPH_BOX: f32 = 1.5;
 /// inside. The body size is the median of `sizes`, the sizes of the page's glyphs: a page
 /// without text has no such box. The order of the rules plays no part.
 ///
-/// The work grows with the rules and the ink, not with their square: a flat line pairs only
-/// with the flat lines of about its left end that stand above it by no more than the bound (so
-/// a hatch of many short lines costs a few looks a line), a side is looked up by its place and
-/// its lower end, and the ink by the square of the bound it stands in. The steps are counted
-/// (see [`work`]).
+/// The work grows with the rules and the ink, not with their square: a line drawn again on the
+/// same place is looked at once (its copies are lines of a box when it is), a flat line pairs
+/// only with the flat lines of about its left end that stand above it by no more than the bound
+/// (so a hatch of many short lines costs a few looks a line), a side is looked up by its place
+/// and its lower end, and the ink by the square of the bound it stands in. The steps are
+/// counted (see [`work`]). The search for the lines over a line goes on after a box is found:
+/// two boxes can share a line (a box parted by a line across it), and each marks its own.
 pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<bool> {
     let mut out = vec![false; rules.len()];
     let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
@@ -119,6 +121,28 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
                 .push(((x0 + x1) / 2.0, y0, y1, k));
         }
     }
+    // A line drawn again on the same place (the same at, from and to) is looked at once, by
+    // its first drawing: `copies` holds each later drawing with its first, which it follows.
+    let mut copies: Vec<(usize, usize)> = Vec::new();
+    for lines in hs.values_mut().chain(vs.values_mut()) {
+        lines.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.cmp(&b.3))
+        });
+        let mut first: Option<(f32, f32, f32, usize)> = None;
+        lines.retain(|l| {
+            match first {
+                Some(f) if (f.0, f.1, f.2) == (l.0, l.1, l.2) => {
+                    copies.push((l.3, f.3));
+                    return false;
+                }
+                _ => first = Some(*l),
+            }
+            true
+        });
+    }
     for lines in hs.values_mut() {
         lines.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.3.cmp(&b.3)));
     }
@@ -173,6 +197,9 @@ pub fn glyph_boxes(rules: &[RuleIn], ink: &[(f32, f32)], sizes: &[f32]) -> Vec<b
                 }
             }
         }
+    }
+    for (copy, first) in copies {
+        out[copy] = out[first];
     }
     out
 }
@@ -1031,6 +1058,16 @@ mod tests {
                 }
             }
         }
+        // A copy of a short line (the same at, from and to) is a line of a box when the line
+        // is: the bounded search looks at each place once.
+        for lines in [&hs, &vs] {
+            for a in lines.iter() {
+                if let Some(first) = lines.iter().find(|b| (b.0, b.1, b.2) == (a.0, a.1, a.2)) {
+                    out[a.3] = out[a.3] || out[first.3];
+                    out[first.3] = out[a.3];
+                }
+            }
+        }
         out
     }
 
@@ -1113,6 +1150,40 @@ mod tests {
         assert!(
             large < 5 * small,
             "{small} steps for 2,500 lines, {large} for 10,000"
+        );
+    }
+
+    /// The work steps of finding the boxes for marks among `n` copies of each of the four
+    /// strokes of one box for a mark (a stroke drawn over itself again and again, as some
+    /// writers of PDF do); every copy is a line of the box.
+    fn copies_work(n: usize) -> Option<u64> {
+        let strokes = [
+            line(10.0, 16.0, 16.0, 16.0),
+            line(10.0, 10.0, 10.0, 16.0),
+            line(16.0, 10.0, 16.0, 16.0),
+            line(10.0, 10.0, 16.0, 10.0),
+        ];
+        let rules: Vec<RuleIn> = (0..n).flat_map(|_| strokes.clone()).collect();
+        let before = work::work_steps()?;
+        let found = super::glyph_boxes(&rules, &[(50.0, 52.0)], &[7.0; 5]);
+        let after = work::work_steps()?;
+        assert!(found.iter().all(|b| *b));
+        Some(after - before)
+    }
+
+    /// Copies of the strokes of one box cost work in line with the copies: a stroke drawn again
+    /// on the same place is looked at once, and every copy is a line of the box. Measured 10,009
+    /// steps for 2,500 copies and 40,009 for 10,000; before, a side's copies past the first were
+    /// no lines of the box, and 10,000 copies took 82 seconds.
+    #[test]
+    fn copies_of_one_stroke_cost_work_in_line_with_the_copies() {
+        let (Some(small), Some(large)) = (copies_work(2_500), copies_work(10_000)) else {
+            // A release build does not count work.
+            return;
+        };
+        assert!(
+            large < 5 * small,
+            "{small} steps for 2,500 copies, {large} for 10,000"
         );
     }
 
