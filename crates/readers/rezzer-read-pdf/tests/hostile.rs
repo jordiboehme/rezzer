@@ -1759,19 +1759,20 @@ fn the_cells_of_36000_small_tables_are_charged() {
     not(debug_assertions),
     ignore = "work steps are counted in debug builds only"
 )]
-fn one_huge_glyph_does_not_widen_the_caption_search() {
-    // The caption band once came from the largest size on the page: one glyph as high as the
-    // page made every region look at every line.
+fn one_huge_glyph_beside_many_small_tables_costs_what_the_tables_cost() {
+    // One glyph as high as the page beside 36,000 small tables, against the same tables with
+    // the glyph at the size of their text. A size of the page once widened the caption search
+    // of every table to every line of the page; that search is held by its own count now
+    // (`a_page_high_size_does_not_widen_the_caption_search` in layoutregions, the red there
+    // is the clamp of the size). The tables of this page no longer pass through the caption
+    // search one by one (a band as wide as the page moves the count by a few steps), so this
+    // page has no known red path: it guards only as a twin ratio, against any look that the
+    // largest size on the page would widen (2026-11-16: 20,955,151 steps against a twin of
+    // 20,940,158).
     let (_, twin) = counted(|| read_untimed(&tiny_tables(36_000, false)));
     let start = Cpu::now();
     let (out, steps) = counted(|| read_untimed(&tiny_tables(36_000, true)));
     assert_runaway(start);
-    // In steps, against the same tables with the glyph at the size of their text: the huge
-    // glyph adds no work (2026-11-16: 20,955,151 steps against a twin of 20,940,158). A
-    // search that a size of the page widens to every line, for each table, takes thousands of
-    // times the twin. (The tables of this page are no longer typed one by one through the
-    // caption search, so a caption band as wide as the page costs one look here; the twin
-    // holds any other look that the largest size on the page would widen.)
     assert_steps_within(
         "36,000 tiny tables and one huge glyph",
         steps,
@@ -4802,8 +4803,8 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // 15,785,201,608 steps for 1,500 rows once it was, about 40 s of the 43 s this test
     // took. Now a box looks at the ends near its own and a pair at the lines that reach
     // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; 2026-11-16:
-    // 100,353,669 against 44,762,867, 2.24 times; this test takes about 8 s). What is left for
-    // each region is one pass over the page's boxes and lines, at most 4,096 boxes a page.
+    // 100,353,669 against 44,762,867, 2.24 times). What is left for each region is one pass
+    // over the page's boxes and lines, at most 4,096 boxes a page.
     let (_, twin_half) = counted(|| read_untimed(&rows_of_field_boxes_n(true, 750, 85_000)));
     assert_steps_within(
         "1,500 against 750 rows of boxes apart",
@@ -4898,12 +4899,10 @@ fn many_date_labels_on_page_1_cost_about_what_their_text_costs() {
     // 3,987,643). The count needs no larger page: the page of 50,000 labels this test once
     // read took 40 s for the same proof, and its CPU time against the twin's stood in for
     // the pieces after a label, which were not counted then.
-    let ((_, twin_peak), twin) =
-        counted(|| common::peak_of(|| read_untimed(&labels_over_dates(5_000, "Daten"))));
+    let (_, twin) = counted(|| read_untimed(&labels_over_dates(5_000, "Daten")));
     let (_, half) = counted(|| read_untimed(&labels_over_dates(2_500, "Datum")));
     let start = Cpu::now();
-    let ((out, peak), steps) =
-        counted(|| common::peak_of(|| read_untimed(&labels_over_dates(5_000, "Datum"))));
+    let (out, steps) = counted(|| read_untimed(&labels_over_dates(5_000, "Datum")));
     assert_runaway(start);
     assert_steps_within("5,000 date labels", steps, twin, 2, STEP_SLACK);
     assert_steps_within(
@@ -4913,13 +4912,10 @@ fn many_date_labels_on_page_1_cost_about_what_their_text_costs() {
         DOUBLE,
         STEP_SLACK,
     );
-    // The dates add no copy of the page: the heap peak stays within half again the twin's.
-    assert!(
-        peak <= twin_peak + twin_peak / 2,
-        "heap peak {} KiB against {} KiB of the twin",
-        peak >> 10,
-        twin_peak >> 10
-    );
+    // No heap bound: the heap peak of these reads is reached before the dates are looked at
+    // (2026-11-16: 58,004 KiB for the labels and for the twin, and the same with a copy of
+    // the page's runs kept through the date reader), so a peak cannot show a copy there. The
+    // date reader is held by its work alone.
     assert!(out.document.properties.document_date.is_none());
     assert!(text(page(&out, 1)).contains("Datum"));
 }

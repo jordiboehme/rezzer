@@ -1792,12 +1792,12 @@ fn the_code_cap_of_a_file_holds() {
         common::max_rss_bytes() >> 20
     );
     // In steps of work (pixels rendered and scanned, and decoder calls; see
-    // `common::counted`), against one page of 30 codes: the cap is reached on the page that
-    // brings the 500th code, page 17 (500 / 30 rounded up), and no page after it is scanned.
-    // So the 21 pages cost the scans of 17 pages and the layout of 4 more (2026-11-16:
-    // 1,553,263 steps against a twin of 92,087, 16.9 times). Without the cap all 21 pages
-    // are scanned, 21 times the twin.
-    let read_pages = 500u64.div_ceil(30);
+    // `common::counted`), against one page of 30 codes: 16 pages are scanned whole, page 17
+    // brings the 500th code (500 / 30 rounded up) and no page after it is scanned. So the 21
+    // pages cost at most 17 twins and the layout of the 4 pages left, which is less than one
+    // twin more: 18 twins (2026-11-16: 1,553,263 steps against a twin of 92,087, 16.9 times).
+    // Without the cap all 21 pages are scanned, 21 times the twin.
+    let read_pages = 500u64.div_ceil(30) + 1;
     common::assert_steps_within("630 codes", steps, twin_steps, read_pages, 10_000);
     let codes: usize = out.document.assets.iter().map(|a| a.codes.len()).sum();
     assert_eq!(codes, 500);

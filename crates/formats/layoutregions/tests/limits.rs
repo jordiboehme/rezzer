@@ -201,3 +201,59 @@ fn engine_work_is_bounded() {
         );
     }
 }
+
+/// The steps `captions_near` takes for the box `b` over `runs` (one run a line) with the text
+/// sizes `sizes`, and the line of the table caption it finds.
+fn caption_search(runs: &[TextRun], b: [f32; 4], sizes: &[f32]) -> (Option<u64>, Option<usize>) {
+    use layoutregions::extract::table::caption::{ByY, captions_near};
+    let lines = layoutregions::extract::table::run_ranges(runs);
+    let by_y = ByY::new(runs, &lines);
+    let before = layoutregions::work_steps();
+    let (table, _) = captions_near(runs, &lines, &by_y, b, sizes, &|_| false);
+    let steps = layoutregions::work_steps().zip(before).map(|(a, z)| a - z);
+    (steps, table)
+}
+
+/// The caption search of a table looks at the lines in a band around its box as wide as four
+/// times its text size, and that size is at most 36 points ([`MAX_CAPTION_SIZE`]): a size as
+/// high as the page (one huge glyph, a broken size) once made every table look at every line
+/// of the page. Over 400 lines a page-high size looks at no more lines than a size of 36
+/// points does, those within 144 points of the box (the band of a table set at 36 points:
+/// raising the constant widens it), and a caption 100 points over a table set at 36 points is
+/// still found (lowering the constant to under 25 points loses it).
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn a_page_high_size_does_not_widen_the_caption_search() {
+    use layoutregions::extract::table::caption::MAX_CAPTION_SIZE;
+    let runs: Vec<TextRun> = (0..400u32)
+        .map(|k| run("x", 50.0, 10.0 + 12.0 * k as f32, 5.0, 10.0, k))
+        .collect();
+    let b = [50.0, 2000.0, 300.0, 2036.0];
+    let (huge, _) = caption_search(&runs, b, &[1.0e6]);
+    let (largest, _) = caption_search(&runs, b, &[36.0]);
+    let near = runs
+        .iter()
+        .filter(|r| r.y >= b[1] - 144.0 && r.y <= b[3] + 144.0)
+        .count() as u64;
+    if let (Some(huge), Some(largest)) = (huge, largest) {
+        assert_eq!(huge, largest, "a page-high size is taken as the largest");
+        assert!(
+            huge <= 1 + near,
+            "{huge} steps, {near} lines in the band of 36 points"
+        );
+    }
+    // A table set at 36 points with its caption 100 points over it.
+    let page = vec![
+        run("Table 1 Quill rates", 50.0, 2136.0, 300.0, 36.0, 0),
+        run("x", 50.0, 2010.0, 5.0, 36.0, 1),
+    ];
+    let (_, found) = caption_search(&page, b, &[36.0]);
+    assert_eq!(
+        found,
+        Some(0),
+        "the caption over a table at {MAX_CAPTION_SIZE} points"
+    );
+}
