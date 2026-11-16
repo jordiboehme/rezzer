@@ -73,6 +73,14 @@ pub const TOTALS_LABELS: u16 = 100;
 /// `totals.end_rule`: a rule across the money columns stands between the table and them.
 pub const TOTALS_RULE: u16 = 50;
 
+/// A filled box wider than high and no higher than this many points is a rule drawn as a box
+/// (as a producer draws a thin line, or a host gives one): it states a drawn row as a line
+/// does. The PDF reader takes a rect so thin as a rule too (`hsegs` in its tables), with the
+/// same bound, the snap of drawn lines. A rule's thickness does not follow the size of the text
+/// beside it, so the bound is in points, not a share of the text size; a shaded band behind a
+/// row is as high as its line of text or more, and is no rule.
+const RULE_BAR: f32 = SNAP;
+
 /// Why a reading is refused because a paragraph set full (justified) stands in pieces.
 const SET_FULL: &str = "its lines are a paragraph set full";
 /// Why lines of a heading size that read as an address are no table.
@@ -975,10 +983,10 @@ fn lines(view: &PageView<'_>, seg: &Segment, given: bool) -> Find {
     let rows_needed = if table_caption { 2 } else { 3 };
     // The drawn rules across the whole width of the lines, top to bottom: the drawn rows a
     // grid of cut tall cells stands in. Ends meet within the snap of the drawn lines. A filled
-    // bar no higher than that snap is a rule drawn as a box: it states a row as a line does.
+    // bar no higher than [`RULE_BAR`] is a rule drawn as a box: it states a row as a line does.
     let bars = view.page.boxes.iter().filter_map(|x| {
         let (w, h) = (x.bounds.x1 - x.bounds.x0, x.bounds.y1 - x.bounds.y0);
-        (x.filled && !x.widget && h <= SNAP && w > h).then_some(Line {
+        (x.filled && !x.widget && h <= RULE_BAR && w > h).then_some(Line {
             at: (x.bounds.y0 + x.bounds.y1) / 2.0,
             from: x.bounds.x0,
             to: x.bounds.x1,

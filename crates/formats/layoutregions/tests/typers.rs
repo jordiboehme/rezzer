@@ -5001,3 +5001,55 @@ fn an_unsure_piece_beside_a_name_in_a_heading_face_is_glued_into_no_region() {
         assert!(!glued, "{what}: {r:?}");
     }
 }
+
+/// The lines of a grid of tall cells in three drawn rows (the f1040 shape in invented words):
+/// a label at 75 and a cell at 260, the lines of each cell going on in a small letter or under
+/// an empty label. The rows are drawn by `bars`: filled boxes `height` points high, centred on
+/// the rules between the drawn rows (a rule drawn as a box), or as bands behind the rows.
+fn drawn_bar_rows(height: f32) -> Tree {
+    let lines: [(&str, &str, f32); 6] = [
+        ("(5) Mark if kept with you", "(a) Aye in the town", 700.0),
+        ("over most of the plorn", "(b) Also in the town", 690.0),
+        ("(6) Mark if", "Fulltimer Lastingly pupil", 676.0),
+        ("", "and wholly unfitted", 666.0),
+        ("(7) Grants", "Small levy grant for the", 652.0),
+        ("", "other relatives", 642.0),
+    ];
+    let mut texts = Vec::new();
+    for (k, (label, cell, y)) in lines.iter().enumerate() {
+        if !label.is_empty() {
+            texts.push(run(label, 75.0, *y, 9.2, 100 + k as u32));
+        }
+        texts.push(run(cell, 260.0, *y, 9.2, 100 + k as u32));
+    }
+    // The frame of the form around the grid.
+    let mut page = sheet(texts, box_rules([68.0, 630.0, 425.0, 718.0]));
+    for y in [711.0f32, 685.0, 661.0, 637.0] {
+        page.boxes.push(BoxIn {
+            bounds: Bounds {
+                x0: 70.0,
+                y0: y - height / 2.0,
+                x1: 420.0,
+                y1: y + height / 2.0,
+            },
+            filled: true,
+            stroked: false,
+            widget: false,
+        });
+    }
+    Tree { page }
+}
+
+/// A filled bar no higher than a drawn rule's snap states a row as a rule does: the grid of
+/// tall cells is a table rebuilt by its drawn rows. Filled boxes as high as a row (shaded bands
+/// behind the rows) are no rules: the lines run on like prose and no table is typed.
+#[test]
+fn a_thin_filled_bar_is_a_row_rule_and_a_shaded_band_is_not() {
+    let lines = || text_of_lines((100..106).collect());
+    let typed = drawn_bar_rows(1.0).typed(&lines());
+    let table = find(&typed, Kind::Table);
+    assert!(table.is_some_and(|t| t.score.0 > 0), "{typed:#?}");
+    let typed = drawn_bar_rows(10.0).typed(&lines());
+    let table = find(&typed, Kind::Table);
+    assert!(table.is_none_or(|t| t.score.0 == 0), "{typed:#?}");
+}
