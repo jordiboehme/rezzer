@@ -782,6 +782,11 @@ pub fn out_of_face(face: Option<&PageFace>, texts: &[TextRun], running: &[u32]) 
 /// in the face; the judgement goes with the page ([`crate::FaceIn`]). This is what a host
 /// that judges the page itself does with its own runs. A page the host judged is handed on as
 /// it is.
+///
+/// Only `font_kind` is changed: a host must not put the face in a run's family key
+/// ([`crate::TextRun::font`]). The engine compares those keys (a line of text against the
+/// next, the cells of a grid), and a key with the face in it would still part a run that left
+/// the face from the runs of its family.
 pub fn judge_page<'a>(
     page: &'a crate::PageIn,
     edges: Edges,

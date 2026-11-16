@@ -49,7 +49,11 @@ pub struct TextRun {
     /// Rendered height.
     pub h: f32,
     pub size: f32,
-    /// Family key, 0 when not known.
+    /// Family key, 0 when not known. It names the family only: the face (monospaced or not)
+    /// is `font_kind` and nothing else. The engine compares the keys of runs to tell one family
+    /// from another, and it takes runs out of the monospaced face by `font_kind` alone (see
+    /// [`crate::segment::mono::judge_page`]); a key that carried the face would keep such a
+    /// run apart from the runs of its own family.
     pub font: u32,
     pub font_kind: FontKind,
     pub bold: bool,
