@@ -574,7 +574,7 @@ pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
 /// row is the cells of its rows in one column, in order. None when the grid shows no such
 /// drawn rows, or when the drawn rows may hold records of their own:
 /// - a row joined to the row over it with a cell that does not go on: every cell of it that
-///   holds text must open with a small letter or with a mark (`(b)`, a sign). Its own key or a
+///   holds text must open with a small letter, after any marks (`(b)`, a dash). Its own key or a
 ///   value that opens anew is a record, as `B2 | Not paid` under `A1 | Paid by the`; so is a
 ///   value under an empty key, as `| Zarn` under `Plim | Wex main office` (grouped records,
 ///   the group's label written once);
@@ -615,13 +615,13 @@ fn by_drawn_row<R: LineRun>(
     if 2 * sizes.iter().filter(|&&n| n >= 2).count() <= sizes.len() {
         return None;
     }
-    // A cell that goes on from the cell over it: a small letter, or a mark that is no letter
-    // or digit (`(b)` of a list of items, a dash). A capital or a digit opens anew.
+    // A cell that goes on from the cell over it: its first letter or digit, after any marks
+    // (the brackets of `(b)`, a dash), is a small letter. A capital or a digit opens anew, also
+    // as a key in brackets: `(2) Not paid` under `(1) Paid by the` is a record of its own.
     let goes_on_cell = |t: &String| {
-        t.trim_start()
-            .chars()
-            .next()
-            .is_none_or(|c| c.is_lowercase() || !c.is_alphanumeric())
+        t.chars()
+            .find(|c| c.is_alphanumeric())
+            .is_none_or(char::is_lowercase)
     };
     let shape = |row: &[GridCell]| row.iter().map(|c| c.span).collect::<Vec<_>>();
     let mut out: Vec<Vec<GridCell>> = Vec::new();

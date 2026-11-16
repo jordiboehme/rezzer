@@ -1847,8 +1847,9 @@ fn records_in_one_drawn_row_are_not_joined() {
 
 /// Grouped records between drawn rules, the group's label written once and no amounts: a
 /// value under an empty label that opens with a capital is a record of its own (`Zarn` is
-/// no line of `Wex main office of the gorm hall`), so the grid is refused. The same groups
-/// whose joined lines open with a small letter or with a mark are the lines of tall cells.
+/// no line of `Wex main office of the gorm hall`), nor is a key in brackets, so the grid is
+/// refused. The same groups whose joined lines open with a small letter, also after the marks
+/// of `(b)`, are the lines of tall cells.
 #[test]
 fn grouped_records_under_a_label_written_once_are_not_joined() {
     let grouped: [&[(&str, &str)]; 3] = [
@@ -1861,6 +1862,17 @@ fn grouped_records_under_a_label_written_once_are_not_joined() {
         &[("Glim", "Fesk"), ("", "Trov")],
     ];
     assert_eq!(by_drawn_rows(&grouped, 3, false), Err(RUNS_ON));
+    // A key in brackets opens anew too: `(B)` under `(A)` is a record of its own.
+    let keyed: [&[(&str, &str)]; 3] = [
+        &[
+            ("Plim", "(A) Wex main office of the"),
+            ("", "gorm hall"),
+            ("", "(B) Zarn"),
+        ],
+        &[("Tolt", "Dorn and its"), ("", "outer towns")],
+        &[("Glim", "Fesk with the"), ("", "border towns")],
+    ];
+    assert_eq!(by_drawn_rows(&keyed, 3, false), Err(RUNS_ON));
     let goes_on: [&[(&str, &str)]; 3] = [
         &[
             ("Plim", "Wex main office of the"),
