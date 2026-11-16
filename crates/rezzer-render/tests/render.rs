@@ -8226,3 +8226,41 @@ fn a_list_whose_last_number_passes_nine_digits_keeps_every_number() {
     assert_eq!(lists.len(), 1, "{md}");
     assert!(lists[0].2[0].starts_with("1000000000.zorp"), "{md}");
 }
+
+/// A refused grid kept as laid out, aligned, as the PDF reader writes it: one block a line,
+/// each after the first a further row of the one before on the page grid. The run prints as
+/// one fenced block: a header cell of three lines stands in one column of characters, the
+/// cell beside it in another, and each value under its title.
+#[test]
+fn a_kept_grid_prints_aligned() {
+    let lines: [&[(u32, &str)]; 4] = [
+        &[(0, "(5) Mark if kept"), (24, "Plim"), (36, "Total")],
+        &[(0, "with you over"), (24, "Kind")],
+        &[(0, "most of the plorn")],
+        &[(2, "Aye"), (24, "12,50"), (36, "3,00")],
+    ];
+    let blocks: Vec<Block> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, l)| on_grid(spatial(&[l]), 4, k > 0))
+        .collect();
+    let md = body_of(blocks);
+    let fences: Vec<&str> = md.split("```").collect();
+    assert_eq!(fences.len(), 3, "one fence:\n{md}");
+    let fence: Vec<&str> = fences[1]
+        .lines()
+        .filter(|l| !l.trim().is_empty() && *l != "text")
+        .collect();
+    assert_eq!(fence.len(), 4, "{md}");
+    let col = |line: &str, word: &str| {
+        line.find(word)
+            .map(|b| line[..b].chars().count())
+            .unwrap_or_else(|| panic!("{word} in {line:?}:\n{md}"))
+    };
+    assert_eq!(col(fence[0], "(5) Mark"), col(fence[1], "with you"));
+    assert_eq!(col(fence[1], "with you"), col(fence[2], "most of"));
+    assert_eq!(col(fence[0], "Plim"), col(fence[1], "Kind"));
+    assert_eq!(col(fence[0], "Plim"), col(fence[3], "12,50"));
+    assert_eq!(col(fence[0], "Total"), col(fence[3], "3,00"));
+    assert_eq!(col(fence[3], "Aye"), col(fence[0], "(5) Mark") + 2);
+}
