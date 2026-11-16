@@ -41,8 +41,8 @@ use crate::extract::table::ruled::{
 };
 use crate::extract::table::sections::sections;
 use crate::extract::table::{
-    CONTENTS, CROSSES_LINES, Cells, EMPTY_CELLS, LONG_TEXT, MAX_SQUARES, NO_ROWS_AND_COLUMNS,
-    ROWS_ALIKE, RUNS_ON, RunRange, SHORT_CELL, TableOut, header_of, middle,
+    CONTENTS, CROSSES_LINES, Cells, DRAWN_LINES_UNSURE, EMPTY_CELLS, LONG_TEXT, MAX_SQUARES,
+    NO_ROWS_AND_COLUMNS, ROWS_ALIKE, RUNS_ON, RunRange, SHORT_CELL, TableOut, header_of, middle,
 };
 use crate::input::{PrimId, TextRun};
 use crate::line::LineRun;
@@ -264,9 +264,8 @@ fn speaks_for(why: &'static str) -> Option<Speaks> {
         LONG_TEXT | RUNS_ON | SET_FULL | ADDRESS_TEXT | SENTENCE_TEXT => Some(Speaks::Paragraph),
         ON_PICTURE | TINY_TEXT | FIGURE_NEAR => Some(Speaks::Figure),
         PAGE_FRAME | MANY_COLUMNS | EMPTY_CELLS | NO_ROWS_AND_COLUMNS | CROSSES_LINES | COMB
-        | ROWS_ALIKE | CONTENTS | SIDE_BLOCKS | ALTERNATING | INTERLEAVED | STRIP_INSIDE => {
-            Some(Speaks::Spatial)
-        }
+        | ROWS_ALIKE | CONTENTS | SIDE_BLOCKS | ALTERNATING | INTERLEAVED | STRIP_INSIDE
+        | DRAWN_LINES_UNSURE => Some(Speaks::Spatial),
         _ => None,
     }
 }
@@ -1469,6 +1468,20 @@ fn lone_pair_of(mut runs: Vec<&crate::input::TextRun>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Drawn rows of tall cells whose lines cannot be set beside each other are kept as laid
+    /// out: the refusal speaks for the spatial reading, as the reader keeps the text.
+    #[test]
+    fn unsure_lines_of_tall_cells_speak_for_the_text_as_laid_out() {
+        assert_eq!(
+            super::speaks_for(super::DRAWN_LINES_UNSURE),
+            Some(super::Speaks::Spatial)
+        );
+        assert_eq!(
+            super::speaks_for(super::RUNS_ON),
+            Some(super::Speaks::Paragraph)
+        );
+    }
+
     /// The grids a line is tested against are all the grids the
     /// test of every grid accepted by their place across (`sentences_across` before the
     /// indexed search looked at every grid of two rows and two columns): 60 seeded pages of grids of
