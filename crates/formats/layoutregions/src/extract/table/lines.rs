@@ -278,47 +278,51 @@ pub struct CellLines {
 /// its own record: a value on the second line keeps an empty first line, never moving up
 /// beside the first record. Empty slots after a cell's last line are not written.
 pub fn slot_lines<R: LineRun>(cells: &[&[R]]) -> Vec<CellLines> {
-    let mut ys: Vec<(f32, f32)> = cells
+    // The runs with text, from the top: (baseline, size, cell, place in the cell).
+    let mut all: Vec<(f32, f32, usize, usize)> = cells
         .iter()
-        .flat_map(|c| c.iter())
-        .filter(|r| !r.text().trim().is_empty())
-        .map(|r| (r.y(), r.size().max(1.0)))
+        .enumerate()
+        .flat_map(|(c, cell)| {
+            cell.iter()
+                .enumerate()
+                .filter(|(_, r)| !r.text().trim().is_empty())
+                .map(move |(k, r)| (r.y(), r.size().max(1.0), c, k))
+        })
         .collect();
-    ys.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut slots: Vec<f32> = Vec::new();
-    for (y, size) in ys {
-        if slots.last().is_none_or(|f| f - y > 0.3 * size) {
-            slots.push(y);
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Each run keeps the slot it joins here: one rule builds the slots and places the runs, so
+    // a run the rule counts on a line never moves to a nearer slot opened after it.
+    let mut slot: Vec<Vec<Option<usize>>> = cells.iter().map(|c| vec![None; c.len()]).collect();
+    let mut first: Option<f32> = None;
+    let mut n = 0usize;
+    for (y, size, c, k) in all {
+        if first.is_some_and(|f| f - y > 0.3 * size) {
+            n += 1;
+            first = Some(y);
+        } else if first.is_none() {
+            first = Some(y);
         }
+        slot[c][k] = Some(n);
     }
-    let slot_of = |y: f32| {
-        slots
-            .iter()
-            .enumerate()
-            .min_by(|a, b| (a.1 - y).abs().total_cmp(&(b.1 - y).abs()))
-            .map_or(0, |p| p.0)
-    };
-    cells
-        .iter()
-        .map(|cell| {
+    slot.iter()
+        .map(|of| {
             let mut out = CellLines::default();
             let mut prev: Option<usize> = None;
-            for (k, r) in cell.iter().enumerate() {
-                if r.text().trim().is_empty() {
+            for (k, s) in of.iter().enumerate() {
+                let Some(s) = *s else {
                     continue;
-                }
-                let slot = slot_of(r.y());
+                };
                 match prev {
-                    None => out.lead = slot,
-                    Some(p) if slot > p => {
+                    None => out.lead = s,
+                    Some(p) if s > p => {
                         out.broken.push(k);
-                        if slot > p + 1 {
-                            out.gaps.push((k, slot - p - 1));
+                        if s > p + 1 {
+                            out.gaps.push((k, s - p - 1));
                         }
                     }
                     Some(_) => {}
                 }
-                prev = Some(prev.map_or(slot, |p| p.max(slot)));
+                prev = Some(prev.map_or(s, |p| p.max(s)));
             }
             out
         })
@@ -474,11 +478,7 @@ mod tests {
         let holed = [run("7,00", 300.0, 100.0), run("9,00", 300.0, 76.0)];
         let one = [run("Lorem", 400.0, 100.0), run("ipsum", 430.0, 100.4)];
         let cells: [&[TextRun]; 4] = [&names, &late, &holed, &one];
-        type Slotted = (usize, Vec<usize>, Vec<(usize, usize)>);
-        let got: Vec<Slotted> = slot_lines(&cells)
-            .into_iter()
-            .map(|c| (c.lead, c.broken, c.gaps))
-            .collect();
+        let got: Vec<Slotted> = slots_of(&cells);
         assert_eq!(
             got,
             [
@@ -488,6 +488,73 @@ mod tests {
                 (0, vec![], vec![]),
             ]
         );
+    }
+
+    /// A cell's lead, broken runs and gaps (see [`slot_lines`]).
+    type Slotted = (usize, Vec<usize>, Vec<(usize, usize)>);
+
+    /// The slots of the runs of `cells`, by cell, in [`slot_lines`]'s terms.
+    fn slots_of(cells: &[&[TextRun]]) -> Vec<Slotted> {
+        slot_lines(cells)
+            .into_iter()
+            .map(|c| (c.lead, c.broken, c.gaps))
+            .collect()
+    }
+
+    /// A price 2.5 points under its line counts on that line; a sum 4.5 points under the first
+    /// line opens a slot of its own. The price keeps the slot it joined, as without the jitter.
+    #[test]
+    fn a_run_keeps_the_slot_it_joined() {
+        let names = [run("Pin", 40.0, 100.0), run("Nail", 40.0, 88.0)];
+        let sum = [run("5,00", 300.0, 95.5)];
+        let plain = [run("7,00", 200.0, 100.0), run("8,00", 200.0, 88.0)];
+        let jittered = [run("7,00", 200.0, 97.5), run("8,00", 200.0, 88.0)];
+        let a = slots_of(&[&names, &plain, &sum]);
+        let b = slots_of(&[&names, &jittered, &sum]);
+        assert_eq!(a, b);
+        assert_eq!(a[1], (0, vec![1], vec![(1, 1)]));
+    }
+
+    /// Metamorphic: a small jitter of every baseline (up to a tenth of the size, each run its
+    /// own) never moves a run to another slot.
+    #[test]
+    fn small_jitter_keeps_every_slot() {
+        let rows: [[&str; 3]; 3] = [
+            ["Pin", "7,00", ""],
+            ["Nail", "", "8,00"],
+            ["Tack", "9,00", "9,00"],
+        ];
+        let build = |jitter: &dyn Fn(usize, usize) -> f32| -> Vec<Vec<TextRun>> {
+            (0..3)
+                .map(|c| {
+                    rows.iter()
+                        .enumerate()
+                        .filter(|(_, r)| !r[c].is_empty())
+                        .map(|(l, r)| {
+                            run(
+                                r[c],
+                                40.0 + 100.0 * c as f32,
+                                100.0 - 12.0 * l as f32 + jitter(l, c),
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        let still = build(&|_, _| 0.0);
+        let still: Vec<&[TextRun]> = still.iter().map(Vec::as_slice).collect();
+        let want = slots_of(&still);
+        for seed in 0..64u32 {
+            let shake = move |l: usize, c: usize| {
+                let h = (seed.wrapping_mul(2_654_435_761) ^ (l as u32 * 97 + c as u32 * 31))
+                    .wrapping_mul(40_503)
+                    % 2001;
+                (h as f32 / 1000.0 - 1.0) * 1.0
+            };
+            let moved = build(&shake);
+            let moved: Vec<&[TextRun]> = moved.iter().map(Vec::as_slice).collect();
+            assert_eq!(slots_of(&moved), want, "seed {seed}");
+        }
     }
 
     /// A timetable row: the stops and the times keep their lines; a platform on the second line
