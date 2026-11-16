@@ -376,14 +376,16 @@ fn section(
 const WIDE_GAP: f32 = 1.5;
 
 /// Why a ruled grid is no table: it has more than [`MAX_COLUMNS`] columns only by the sides of
-/// boxes for marks (check boxes beside the words of its cells), so its text is kept as laid out.
-pub(crate) const MARK_COLUMNS: &str =
-    "its many columns are the sides of check boxes, so its text is kept as laid out";
+/// boxes for marks (check boxes beside the words of its cells). The refusal is quiet (see
+/// [`Refusal::refuse_laid`]): its runs go on to the reader without rules, and what no table
+/// without rules takes is kept as laid out, aligned.
+pub(crate) const MARK_COLUMNS: &str = "its many columns are the sides of check boxes";
 
 /// Why a ruled grid is no table: the rows its cells were read in would part the lines of one
-/// drawn cell, so its text is kept as laid out (see [`parts_a_cell`]).
-pub(crate) const PARTS_A_CELL: &str =
-    "its rows would part the lines of one drawn cell, so its text is kept as laid out";
+/// drawn cell (see [`parts_a_cell`]). The refusal is quiet (see [`Refusal::refuse_laid`]): its
+/// runs go on to the reader without rules, and what no table without rules takes is kept as
+/// laid out, aligned.
+pub(crate) const PARTS_A_CELL: &str = "its rows would part the lines of one drawn cell";
 
 /// The usual white space between two words from ink to ink, as a share of the text's size, for
 /// a row with no word gap to measure: the space's advance and the side bearings of the letters
@@ -651,6 +653,25 @@ impl Refusal<'_> {
             take.held[i] = true;
         }
     }
+
+    /// Refuses the grid quietly, whether it looks like a table or not, and keeps its text as
+    /// laid out, aligned (see [`Found::laid`]): its runs are not held, so they go on to the
+    /// reader without rules, which may read them as a table of its own (the rows of a form
+    /// rebuilt by its drawn rows); the runs no table takes are kept as laid out. The loss says
+    /// both ([`Refused::Laid`]).
+    fn refuse_laid(&self, take: &mut Taking, found: &mut Found, why: &'static str) {
+        found.laid.extend(self.mine.iter().map(|&i| self.ids[i]));
+        if self.chart {
+            return;
+        }
+        take.quiet
+            .push((self.at, why, Refused::Laid, quiet_place(self.bounds)));
+        for &i in self.mine {
+            take.quietly[i] = true;
+        }
+        take.doubts
+            .push((self.mine.iter().map(|&i| self.ids[i]).collect(), why));
+    }
 }
 
 /// The lines and edges of the grid section `s` without those that only the sides of boxes for
@@ -896,13 +917,9 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     if cols > MAX_COLUMNS && refusal.noted && xs.len() - 1 <= MAX_COLUMNS {
         // Its many columns are the sides of boxes for marks: read as text with a note, the
         // lines of its cells would be interleaved, and its rows are no record of the cells.
-        // Its text is kept as laid out, aligned.
-        found.laid.extend(mine.iter().map(|&i| flow.ids[i]));
-        Refusal {
-            noted: false,
-            ..refusal
-        }
-        .refuse(take, MARK_COLUMNS);
+        // It is refused quietly: its runs go on to the reader without rules, and what that
+        // reader reads as no table is kept as laid out, aligned.
+        refusal.refuse_laid(take, found, MARK_COLUMNS);
         return Next::Section;
     }
     if cols > MAX_COLUMNS {
@@ -976,15 +993,11 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         }
     };
     // Rows that part the lines of one drawn cell are no rows of the drawing: the grid is
-    // refused quietly and its text kept as laid out, aligned, so no line of a cell stands in
-    // another row.
+    // refused quietly, so no line of a cell stands in another row. Its runs go on to the
+    // reader without rules, and what that reader reads as no table is kept as laid out,
+    // aligned.
     if parts_a_cell(&flow.runs, &table, ys) {
-        found.laid.extend(mine.iter().map(|&i| flow.ids[i]));
-        Refusal {
-            noted: false,
-            ..refusal
-        }
-        .refuse(take, PARTS_A_CELL);
+        refusal.refuse_laid(take, found, PARTS_A_CELL);
         return Next::Section;
     }
     let t = take.tables.len();

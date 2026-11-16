@@ -5652,6 +5652,15 @@ fn refused_quietly(page: u32, mut quiet: Vec<tables::Quiet>) -> Vec<String> {
             "their text is read without the grids",
         ),
         (
+            tables::Refused::Laid,
+            "a grid of drawn rules",
+            "grids of drawn rules",
+            "its text is read without the grid and kept as laid out where no table without \
+             rules takes it",
+            "their text is read without the grids and kept as laid out where no table without \
+             rules takes it",
+        ),
+        (
             tables::Refused::Band,
             "a header band",
             "header bands",

@@ -365,6 +365,9 @@ pub(crate) fn quiet_place(b: [f32; 4]) -> [i32; 4] {
 pub(crate) enum Refused {
     /// A grid of drawn rules.
     Grid,
+    /// A grid of drawn rules whose text is kept as laid out, aligned, where no table without
+    /// rules takes it (see `ruled::MARK_COLUMNS` and `ruled::PARTS_A_CELL`).
+    Laid,
     /// A header band and the lines below it.
     Band,
     /// A block of lines in columns without rules.
@@ -409,6 +412,8 @@ pub(crate) fn plural(why: &str) -> &str {
         "it is too tall for a header over lines" => "they are too tall for headers over lines",
         "its cells hold too few column titles" => "their cells hold too few column titles",
         RUNS_ON => "their text runs on from row to row like prose",
+        ruled::MARK_COLUMNS => "their many columns are the sides of check boxes",
+        ruled::PARTS_A_CELL => "their rows would part the lines of one drawn cell",
         "some of its text stands between its columns" => {
             "some of their text stands between their columns"
         }

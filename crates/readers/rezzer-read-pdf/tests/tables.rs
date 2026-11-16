@@ -5303,17 +5303,16 @@ fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_moved() {
     }
     // At half size the frame is no page frame: the ruled reader reads the grid. Its many
     // columns are the sides of check boxes and its rows would part a drawn cell, so it is
-    // refused quietly and kept as laid out, and the lines are rebuilt by the drawn rows: every
-    // cell's pieces in one row, no text lost.
+    // refused quietly; its runs go on to the reader without rules, which rebuilds the lines by
+    // the drawn rows: every cell's pieces in one row, no text lost.
     let grid = drawn_rows_grid(DrawnRows::Rules);
     let c = format!("q 0.5 0 0 0.5 153 198 cm\n0.5 w 28 30 560 740 re S\n{grid}Q\n");
     let out = read(&pdf(&[Page::text(c)], ""));
     let md = markdown(&out);
     assert!(
-        out.document
-            .losses
-            .iter()
-            .any(|l| l.what.contains("so its text is kept as laid out")),
+        out.document.losses.iter().any(|l| l
+            .what
+            .contains("kept as laid out where no table without rules takes it")),
         "{:?}",
         out.document.losses
     );
@@ -5458,7 +5457,8 @@ fn parted_label_page(third: &str) -> (String, Vec<Vec<Vec<String>>>) {
 /// A ruled grid whose rows the reader would cut at the lines that fill the drawn row (two
 /// records to a drawn row), where the label of each drawn row runs on from its second line into
 /// its third in a small letter: the cut would put the end of the label in another row, so the
-/// grid is refused quietly and its text kept as laid out, aligned, with a note. With the third
+/// grid is refused quietly; no table without rules takes its runs, so its text is kept as laid
+/// out, aligned, and the loss says so once. With the third
 /// line opening anew (a capital), each drawn row holds two records and is cut into its rows.
 #[test]
 fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
@@ -5466,10 +5466,15 @@ fn rows_that_part_a_drawn_cell_keep_the_grid_laid_out() {
     assert!(cells.is_empty(), "{cells:?}\n{md}");
     assert!(
         md.contains(
-            "its rows would part the lines of one drawn cell, so its text is kept as laid out"
+            "its rows would part the lines of one drawn cell; its text is read without the grid \
+             and kept as laid out where no table without rules takes it"
         ),
         "{md}"
     );
+    // Each loss says once that the text is kept as laid out.
+    for line in md.lines().filter(|l| l.contains("would part the lines")) {
+        assert_eq!(line.matches("kept as laid out").count(), 1, "{line}");
+    }
     let fences = fences(&md);
     let [fence] = &fences[..] else {
         panic!("one fence:\n{md}");
