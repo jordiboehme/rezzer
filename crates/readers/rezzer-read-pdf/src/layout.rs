@@ -4638,10 +4638,13 @@ impl Built {
                 .iter()
                 .any(|c| c.slotted)
                 .then(|| {
-                    // A drawn row kept whole for want of evidence is written by its line slots (the
-                    // engine kept it only when they are sure).
+                    // A drawn row kept whole for want of evidence, or joined by its drawn row, is
+                    // written by its line slots. The engine kept or joined it only when they are
+                    // sure, on the same runs: no shape is known where they are not sure here.
                     let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
-                    layoutregions::extract::table::lines::slot_lines(&runs)
+                    let slots = layoutregions::extract::table::lines::slot_lines(&runs);
+                    debug_assert!(slots.is_some(), "a slotted row has no sure slots: {runs:?}");
+                    slots
                 })
                 .flatten()
             {
