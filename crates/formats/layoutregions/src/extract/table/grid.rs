@@ -752,6 +752,159 @@ fn picture_column(
     })
 }
 
+/// A gap inside a piece (two runs closer than the piece gap) is a gutter between two cells when
+/// at least this share of the region's lines with text bound the same white stretch: a run ends
+/// at its left side and the next run starts at its right side. Most lines, so that one line set
+/// otherwise (a section head beside the first label, with nothing on the left) does not hide a
+/// gutter the other lines show; more than half, so that a word gap that lines up in some lines
+/// of a table of short words is no gutter.
+const GUTTER_SHARE: f32 = 0.75;
+
+/// A gutter inside the pieces is at least this many times as wide as its line's word gap (the
+/// median of the line's gaps, where it has enough of them, see [`median_word_gap`]): a cell gap
+/// holds a space on each side of the white stretch at least. A word gap that lines up in many
+/// lines (prose set in the same words line after line, words drawn one by one) is one word gap
+/// wide and no gutter. A line of a few gaps (a row of a form) says no word gap, and its gap is
+/// judged by the lines alone.
+const GUTTER_WORDS: f32 = 2.0;
+
+/// A gutter inside the pieces needs at least this many lines that bound it: two lines that
+/// line up are a coincidence of two short texts, three show a column the page keeps.
+pub(super) const GUTTER_LINES: usize = 3;
+
+/// The pieces of `pieces` (lines of a region, each its pieces left to right) cut at the gutters
+/// their own lines show inside them (see [`GUTTER_SHARE`]): a value set close before the next
+/// label (a gap under the piece gap) is joined into one piece with it when the lines are read,
+/// but when most lines of the region end a run at the same place and start the next run right
+/// after it, the white stretch between is a column bound. A line bounds the stretch of a gap
+/// `a..b` when it has a run ending and the next one starting with the middle of `a..b` between
+/// them, each end within the gap's own width of the stretch's end (right-aligned values end a
+/// little apart). Only lines that bound it are cut. The pieces as they are when no gutter is
+/// found. The steps are counted; a gap whose ends another gap's look already matched is
+/// decided with it, so aligned lines are looked at once, not once for each line.
+pub(super) fn cut_at_gutters<R: LineRun>(
+    runs: &[R],
+    pieces: &[Vec<Piece>],
+) -> Option<Vec<Vec<Piece>>> {
+    // Every gap between two runs of a line that follow each other: its line, its piece and the
+    // run after it (or none between pieces), its left end and its right end.
+    struct Gap {
+        line: usize,
+        inner: Option<(usize, usize)>,
+        a: f32,
+        b: f32,
+    }
+    let mut gaps: Vec<Gap> = Vec::new();
+    let mut texted = 0usize;
+    for (k, line) in pieces.iter().enumerate() {
+        let mut last: Option<f32> = None;
+        let mut any = false;
+        for (p, piece) in line.iter().enumerate() {
+            for (i, r) in runs.iter().enumerate().take(piece.end).skip(piece.start) {
+                crate::work::add(1);
+                if r.text().trim().is_empty() {
+                    continue;
+                }
+                any = true;
+                if let Some(e) = last
+                    && r.x() > e
+                {
+                    gaps.push(Gap {
+                        line: k,
+                        inner: (i > piece.start).then_some((p, i)),
+                        a: e,
+                        b: r.x(),
+                    });
+                }
+                last = Some(last.map_or(r.x() + r.w(), |e: f32| e.max(r.x() + r.w())));
+            }
+        }
+        texted += usize::from(any);
+    }
+    if texted < GUTTER_LINES || !gaps.iter().any(|g| g.inner.is_some()) {
+        return None;
+    }
+    // Each line's word gap, where its gaps tell it (see [`median_word_gap`]).
+    let word: Vec<Option<f32>> = pieces
+        .iter()
+        .map(|line| {
+            let start = line.iter().map(|p| p.start).min()?;
+            let end = line.iter().map(|p| p.end).max()?;
+            median_word_gap(runs, start, end)
+        })
+        .collect();
+    // The gaps by their left end, for a look at those near a stretch.
+    let mut by_a: Vec<usize> = (0..gaps.len()).collect();
+    by_a.sort_by(|&x, &y| gaps[x].a.total_cmp(&gaps[y].a));
+    let mut decided = vec![false; gaps.len()];
+    // The runs a piece is cut before.
+    let mut cuts: Vec<(usize, usize, usize)> = Vec::new();
+    for g in 0..gaps.len() {
+        if decided[g] || gaps[g].inner.is_none() {
+            continue;
+        }
+        let (a, b) = (gaps[g].a, gaps[g].b);
+        if word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w) {
+            decided[g] = true;
+            continue;
+        }
+        let (wide, mid) = (b - a, (a + b) / 2.0);
+        let from = by_a.partition_point(|&x| gaps[x].a < a - wide);
+        let mut bounding: Vec<usize> = Vec::new();
+        for &x in &by_a[from..] {
+            crate::work::add(1);
+            let o = &gaps[x];
+            if o.a > a + wide {
+                break;
+            }
+            if o.a <= mid && o.b >= mid && (o.b - b).abs() <= wide {
+                bounding.push(x);
+            }
+        }
+        let mut lines: Vec<usize> = bounding.iter().map(|&x| gaps[x].line).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        let gutter =
+            lines.len() >= GUTTER_LINES && lines.len() as f32 >= GUTTER_SHARE * texted as f32;
+        for &x in &bounding {
+            decided[x] = true;
+            if gutter && let Some((p, i)) = gaps[x].inner {
+                cuts.push((gaps[x].line, p, i));
+            }
+        }
+        decided[g] = true;
+    }
+    if cuts.is_empty() {
+        return None;
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut out: Vec<Vec<Piece>> = pieces.to_vec();
+    // From the last cut back, so the places of the cuts before stay.
+    for &(k, p, i) in cuts.iter().rev() {
+        let piece = out[k][p].clone();
+        let end_left = runs[piece.start..i]
+            .iter()
+            .map(|r| r.x() + r.w())
+            .fold(f32::MIN, f32::max);
+        let left = Piece {
+            x0: piece.x0,
+            x1: end_left.min(piece.x1),
+            start: piece.start,
+            end: i,
+        };
+        let right = Piece {
+            x0: runs[i].x().max(piece.x0),
+            x1: piece.x1,
+            start: i,
+            end: piece.end,
+        };
+        out[k][p] = right;
+        out[k].insert(p, left);
+    }
+    Some(out)
+}
+
 /// [`grid_cells`] with what stands `around` the lines. A picture stands in a cell
 /// (a picture in each row of an item table) only when it lies inside one
 /// column's bounds (the middle of the gutters on both sides, or a break of a rule across the
@@ -766,6 +919,8 @@ pub fn grid_cells_with<R: LineRun>(
     rows_needed: usize,
     table_caption: bool,
 ) -> Result<TableOut, &'static str> {
+    let cut = cut_at_gutters(runs, pieces);
+    let pieces = cut.as_deref().unwrap_or(pieces);
     let lines = pieces.len();
     let mut columns = with_sparse(columns_of(pieces), pieces);
     let header = pieces.first().and_then(|first| {

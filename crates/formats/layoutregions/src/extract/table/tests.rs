@@ -1991,3 +1991,89 @@ fn rules_across_take_ends_within_the_snap() {
         [500.0, 300.0]
     );
 }
+
+/// Lines of a label, a number and a second label of five words (word gaps of 6, enough for the
+/// line's word gap), the number and the second label in one piece; `numbers` holds each line's number at x 100, the second
+/// label starts at 126. A number of two digits ends at 112 (a gap of 14, over two word gaps),
+/// one of four at 124, right at the second label.
+fn close_pieces(numbers: &[&str]) -> (Vec<TextRun>, Vec<Vec<Piece>>) {
+    close_pieces_at(numbers, 126.0)
+}
+
+/// [`close_pieces`] with the second label at `second`.
+fn close_pieces_at(numbers: &[&str], second: f32) -> (Vec<TextRun>, Vec<Vec<Piece>>) {
+    let mut runs = Vec::new();
+    let mut pieces = Vec::new();
+    for (k, n) in numbers.iter().enumerate() {
+        let y = 700.0 - 14.0 * k as f32;
+        let start = runs.len();
+        runs.push(run_at("Plorn", 0.0, y, k as u32));
+        runs.push(run_at(n, 100.0, y, k as u32));
+        runs.push(run_at("Dorn kind of the wex", second, y, k as u32));
+        pieces.push(vec![
+            Piece {
+                x0: 0.0,
+                x1: 30.0,
+                start,
+                end: start + 1,
+            },
+            Piece {
+                x0: 100.0,
+                x1: second + 120.0,
+                start: start + 1,
+                end: start + 3,
+            },
+        ]);
+    }
+    (runs, pieces)
+}
+
+/// A gutter inside pieces needs [`super::grid::GUTTER_LINES`] lines that bound it: three
+/// lines cut, two do not; a share of the lines (see `GUTTER_SHARE`): three of six do not cut,
+/// five of six do; and a gap of two word gaps (see `GUTTER_WORDS`): 14 and 12 cut at a word
+/// gap of 6, 10 does not. A cut line has the number and the label in pieces of their own.
+#[test]
+fn a_gutter_inside_pieces_needs_three_lines_and_most_of_them() {
+    let cut_at = |numbers: &[&str], second: f32| {
+        let (runs, pieces) = close_pieces_at(numbers, second);
+        super::grid::cut_at_gutters(&runs, &pieces).map(|p| {
+            p.iter()
+                .map(|l| l.iter().map(|p| p.end - p.start).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
+    };
+    let cut = |numbers: &[&str]| cut_at(numbers, 126.0);
+    assert_eq!(cut(&["17", "42", "93"]), Some(vec![vec![1, 1, 1]; 3]));
+    assert_eq!(cut(&["17", "42"]), None);
+    assert_eq!(cut(&["17", "42", "93", "9300", "3050", "4440"]), None);
+    assert_eq!(
+        cut_at(&["17", "42", "93"], 124.0),
+        Some(vec![vec![1, 1, 1]; 3])
+    );
+    assert_eq!(cut_at(&["17", "42", "93"], 122.0), None);
+    let most = cut(&["17", "42", "93", "58", "61", "4440"]).expect("cut");
+    assert_eq!(most[0], [1, 1, 1]);
+    assert_eq!(most[5], [1, 2]);
+}
+
+/// The look for gutters inside pieces costs work in line with the lines: a gap whose lines
+/// another gap's look matched is decided with it, so a block of aligned lines is looked at
+/// once.
+#[test]
+fn the_look_for_gutters_costs_work_in_line_with_the_lines() {
+    let steps = |n: usize| {
+        let numbers = vec!["17"; n];
+        let (runs, pieces) = close_pieces(&numbers);
+        let before = crate::work::work_steps()?;
+        assert!(super::grid::cut_at_gutters(&runs, &pieces).is_some());
+        Some(crate::work::work_steps()? - before)
+    };
+    let (Some(small), Some(large)) = (steps(1_000), steps(4_000)) else {
+        // A release build does not count work.
+        return;
+    };
+    assert!(
+        large < 5 * small,
+        "{small} steps for 1,000 lines, {large} for 4,000"
+    );
+}

@@ -5705,3 +5705,128 @@ fn a_record_whose_description_opens_small_is_no_parted_cell() {
         "{md}"
     );
 }
+
+/// A block of lines without rules, each a label, a number set close before a second label (a
+/// gap under the piece gap) and the second label's number far right; `firsts` holds the first
+/// number of each line and its left end, drawn after the rest (filled in, so each is a run of
+/// its own), `cm` moves the page. The numbers of a line whose
+/// first number has the same width end at one place, and every second label starts at one
+/// place. Its cells.
+fn close_values_page(firsts: &[(&str, f32)], cm: &str) -> Vec<Vec<Vec<String>>> {
+    let mut c = format!("q {cm} cm\n");
+    let labels = ["Plorn", "Wexle", "Gormet", "Zarnby", "Tolvik", "Quiber"];
+    let seconds = [
+        "Dorn kind",
+        "Quib set",
+        "Vell rate",
+        "Lorn mark",
+        "Plim band",
+        "Gant row",
+    ];
+    for k in 0..firsts.len() {
+        let y = 700.0 - 14.0 * k as f32;
+        c += &show("F1", 8.0, 72.0, y, labels[k]);
+        c += &show("F1", 8.0, 194.4, y, seconds[k]);
+        c += &show("F1", 8.0, 300.0, y, &format!("{}", 3 + 2 * k));
+    }
+    // The first numbers are filled in after the printed form, as a form's values are.
+    for (k, (first, at)) in firsts.iter().enumerate() {
+        c += &show("F1", 8.0, *at, 700.0 - 14.0 * k as f32, first);
+    }
+    c += "Q\n";
+    table_cells(&pdf(&[Page::text(c)], ""))
+}
+
+/// Two digits at 180 end 8.9 points later (Helvetica digits are 0.556 of the size), 5.5
+/// points before the second labels at 194.4: under the piece gap of 6.4 at size 8.
+const CLOSE_TWO: (&str, f32) = ("17", 180.0);
+
+/// The lines of a block of labels and numbers bound one white stretch between each number and
+/// the label after it: the stretch is a column bound though the gap is under the piece gap, so
+/// each number is a cell of its own and not glued to the next label. Moved, scaled and jittered
+/// (each first number a little off its place, the ends of right-aligned numbers) it stays cut.
+#[test]
+fn numbers_set_close_before_labels_are_cut_at_the_gutter_the_lines_show() {
+    let firsts = [
+        CLOSE_TWO,
+        ("42", 180.0),
+        ("93", 180.0),
+        ("58", 180.0),
+        ("61", 180.0),
+    ];
+    let plain = close_values_page(&firsts, "1 0 0 1 0 0");
+    let [table] = &plain[..] else {
+        panic!("one table: {plain:?}");
+    };
+    assert!(
+        table
+            .iter()
+            .any(|r| r.len() == 4 && r[0] == "Plorn" && r[1] == "17" && r[2] == "Dorn kind"),
+        "{plain:?}"
+    );
+    assert!(
+        !table.iter().flatten().any(|c| c.contains("17 Dorn")),
+        "{plain:?}"
+    );
+    for cm in ["1 0 0 1 9 -13", "0.9 0 0 0.9 30 40", "1.1 0 0 1.1 -30 -40"] {
+        assert_eq!(close_values_page(&firsts, cm), plain, "{cm}");
+    }
+    // Right-aligned numbers end a little apart; a number of one digit stands right of the
+    // others' first digit.
+    let jittered = [
+        ("17", 180.4),
+        ("42", 179.7),
+        ("93", 180.2),
+        ("58", 179.9),
+        ("61", 180.0),
+    ];
+    assert_eq!(close_values_page(&jittered, "1 0 0 1 0 0"), plain);
+}
+
+/// Whether the gutter needs most lines: of four lines, three that bound the stretch cut the
+/// pieces (one line set otherwise does not hide it), two do not (numbers of three digits end
+/// later, so their gap does not line up).
+#[test]
+fn a_gutter_inside_pieces_needs_most_lines_of_the_block() {
+    let glued = |cells: &[Vec<Vec<String>>]| {
+        cells
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|c| c.contains("17 Dorn") || c.contains("42 Quib"))
+    };
+    let three = close_values_page(
+        &[CLOSE_TWO, ("42", 180.0), ("93", 180.0), ("305", 180.0)],
+        "1 0 0 1 0 0",
+    );
+    assert!(!glued(&three), "{three:?}");
+    let two = close_values_page(
+        &[CLOSE_TWO, ("42", 180.0), ("930", 180.0), ("305", 180.0)],
+        "1 0 0 1 0 0",
+    );
+    assert!(glued(&two), "{two:?}");
+}
+
+/// A table of short words whose word gaps line up in some lines only is no table of more
+/// columns: the first words have other widths, so the words of each cell stay together.
+#[test]
+fn a_word_gap_that_lines_up_in_some_lines_is_no_gutter() {
+    let cells = close_values_page(
+        &[
+            CLOSE_TWO,
+            ("4", 180.0),
+            ("305", 180.0),
+            ("17", 180.0),
+            ("9", 180.0),
+        ],
+        "1 0 0 1 0 0",
+    );
+    assert!(
+        cells
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|c| c.contains("305") && c.contains("Vell")),
+        "{cells:?}"
+    );
+}
