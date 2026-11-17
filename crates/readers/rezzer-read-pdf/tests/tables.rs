@@ -5830,3 +5830,66 @@ fn a_word_gap_that_lines_up_in_some_lines_is_no_gutter() {
         "{cells:?}"
     );
 }
+
+/// A form grid whose labels stand in an open column: a frame, the boxes of the line numbers and
+/// the amounts ruled row by row, but no rule across the labels, and a first row whose text runs
+/// over the place of the boxes (no box there). Its Markdown and the cells of its tables.
+fn open_label_column_page() -> (String, Vec<Vec<Vec<String>>>) {
+    let mut c = String::from("0.5 w ");
+    for y in [700.0f32, 600.0] {
+        c += &format!("72 {y} m 430 {y} l S ");
+    }
+    for y in [680.0f32, 660.0, 640.0, 620.0] {
+        c += &format!("300 {y} m 430 {y} l S ");
+    }
+    for (x, top) in [
+        (72.0f32, 700.0f32),
+        (300.0, 680.0),
+        (330.0, 680.0),
+        (430.0, 700.0),
+    ] {
+        c += &format!("{x} 600 m {x} {top} l S ");
+    }
+    c += "\n";
+    c += &show("F1", 9.0, 78.0, 688.0, "Wexle total of the plorn.");
+    for (k, (label, amount)) in [
+        ("Gorm.", "17"),
+        ("Zarn.", "42"),
+        ("Tolby.", "93"),
+        ("Quib.", "58"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 668.0 - 20.0 * k as f32;
+        c += &show("F1", 9.0, 78.0, y, label);
+        c += &show("F1", 9.0, 306.0, y, &format!("{}", k + 1));
+        c += &show("F1", 9.0, 340.0, y, amount);
+    }
+    let bytes = pdf(&[Page::text(c)], "");
+    (markdown(&read(&bytes)), table_cells(&bytes))
+}
+
+/// The labels of a form grid stand in one drawn area with no rule between them, while the
+/// grid's rows come from the boxes beside them: read by the grid, the labels would stand in
+/// one tall cell, apart from the line numbers of their rows. The drawn area holds text in rows
+/// of two grid rows, so the grid is refused quietly and its text kept as laid out: each label
+/// on the line of its number.
+#[test]
+fn labels_in_an_open_drawn_column_keep_the_grid_laid_out() {
+    let (md, cells) = open_label_column_page();
+    assert!(
+        !cells
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|c| c.contains("Gorm.") && c.contains("Zarn.")),
+        "{cells:?}\n{md}"
+    );
+    assert!(
+        md.contains("would part the lines of one drawn cell"),
+        "{md}"
+    );
+    let line = md.lines().find(|l| l.contains("Zarn.")).unwrap_or_default();
+    assert!(line.contains("42"), "{md}");
+}

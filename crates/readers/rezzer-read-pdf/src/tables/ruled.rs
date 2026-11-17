@@ -382,7 +382,8 @@ const WIDE_GAP: f32 = 1.5;
 pub(crate) const MARK_COLUMNS: &str = "its many columns are the sides of check boxes";
 
 /// Why a ruled grid is no table: the rows its cells were read in would part the lines of one
-/// drawn cell (see [`parts_a_cell`]). The refusal is quiet (see [`Refusal::refuse_laid`]): its
+/// drawn cell (see [`TableOut::parts_a_cell`], the drawn areas, and [`parts_a_cell`], a cut
+/// inside the band of one grid row). The refusal is quiet (see [`Refusal::refuse_laid`]): its
 /// runs go on to the reader without rules, and what no table without rules takes is kept as
 /// laid out, aligned.
 pub(crate) const PARTS_A_CELL: &str = "its rows would part the lines of one drawn cell";
@@ -998,10 +999,12 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         }
     };
     // Rows that part the lines of one drawn cell are no rows of the drawing: the grid is
-    // refused quietly, so no line of a cell stands in another row. Its runs go on to the
+    // refused quietly, so no line of a cell stands in another row. The engine tells it from
+    // the drawn areas (text of one area in rows of two grid rows); a cut inside one grid row's
+    // band is told by its lines. Its runs go on to the
     // reader without rules, and what that reader reads as no table is kept as laid out,
     // aligned.
-    if parts_a_cell(&flow.runs, &table, ys) {
+    if table.parts_a_cell || parts_a_cell(&flow.runs, &table, ys) {
         refusal.refuse_laid(take, found, PARTS_A_CELL);
         return Next::Section;
     }

@@ -1294,6 +1294,7 @@ pub fn grid_cells_with<R: LineRun>(
         unsure_lines,
         slotted,
         parts: Vec::new(),
+        parts_a_cell: false,
     })
 }
 

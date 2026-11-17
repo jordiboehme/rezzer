@@ -151,6 +151,9 @@ pub struct TableOut {
     /// [`LINES_UNSURE`]), from the top: the rows from each are a part of their own, read after
     /// the text of that row, under the table's header again.
     pub parts: Vec<usize>,
+    /// The rows of a ruled table part one cell of the drawing (see `ruled::parts_drawn_cell`):
+    /// a piece of the cell's text stands in another row. The reader refuses such a grid.
+    pub parts_a_cell: bool,
 }
 
 /// What an extractor makes of the lines or the grid it is given.

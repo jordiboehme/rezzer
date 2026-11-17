@@ -679,7 +679,9 @@ pub fn ruled_cells<R: LineRun>(
             .collect();
         parts.dedup();
     }
+    let parts_a_cell = parts_drawn_cell(runs, within, &planned_rows, &cells, &borders);
     Cells::Table(TableOut {
+        parts_a_cell,
         rows: planned_rows,
         header_rows,
         unplaced: why,
@@ -690,6 +692,81 @@ pub fn ruled_cells<R: LineRun>(
         slotted,
         parts,
     })
+}
+
+/// The drawn cells of a grid of column edges `xs` and row edges `ys` (from the top): for each
+/// square (row by row) the number of its drawn cell. Two squares side by side or one over the
+/// other are one cell when no rule is drawn between them (the test of [`cell_owners`]), so a
+/// drawn cell is the area the rules close, whatever rows and columns the other cells give the
+/// grid. The steps are counted.
+fn drawn_cells(borders: &Borders, xs: &[f32], ys: &[f32]) -> Vec<usize> {
+    let (cols, rows) = (xs.len() - 1, ys.len() - 1);
+    let mut up: Vec<usize> = (0..rows * cols).collect();
+    fn root(up: &mut [usize], mut k: usize) -> usize {
+        while up[k] != k {
+            up[k] = up[up[k]];
+            k = up[k];
+        }
+        k
+    }
+    fn join(up: &mut [usize], a: usize, b: usize) {
+        let (a, b) = (root(up, a), root(up, b));
+        if a != b {
+            up[a.max(b)] = a.min(b);
+        }
+    }
+    for r in 0..rows {
+        for c in 0..cols {
+            crate::work::add(1);
+            if c > 0 && !Borders::covered(&borders.on_x[c], ys[r + 1], ys[r]) {
+                join(&mut up, r * cols + c - 1, r * cols + c);
+            }
+            if r > 0 && !Borders::covered(&borders.on_y[r], xs[c], xs[c + 1]) {
+                join(&mut up, (r - 1) * cols + c, r * cols + c);
+            }
+        }
+    }
+    (0..rows * cols).map(|k| root(&mut up, k)).collect()
+}
+
+/// Whether the rows of a table part one cell of the drawing: two runs with text of one drawn
+/// cell (see [`drawn_cells`]) stand in `rows` (the table's rows as written) in the rows of two
+/// grid rows. The rows the text cuts one grid row in (the records of a band only column rules
+/// part, see [`anchor_rows`]) cut every cell of the band alike: they part no drawn cell. Rows
+/// of two grid rows hold one drawn cell's text only when the grid's row edges cross the cell
+/// where no rule is drawn: a piece of the cell then stands in another row. The steps are
+/// counted.
+fn parts_drawn_cell<R: LineRun>(
+    runs: &[R],
+    within: &[usize],
+    rows: &[Vec<CellOut>],
+    cells: &Squares<'_>,
+    borders: &Borders,
+) -> bool {
+    let cols = cells.cols();
+    let drawn = drawn_cells(borders, cells.xs, cells.ys);
+    // The grid row of the first run of each drawn cell met.
+    let mut row_of: HashMap<usize, usize> = HashMap::new();
+    for cell in rows.iter().flatten() {
+        for &i in &cell.runs {
+            crate::work::add(1);
+            if within.binary_search(&i).is_err() {
+                continue;
+            }
+            let (cx, cy) = middle(&runs[i]);
+            let r = cells.row_at(cy);
+            let c = cells
+                .xs
+                .partition_point(|e| *e < cx)
+                .saturating_sub(1)
+                .min(cols - 1);
+            let grid_row = cells.owner[r][c].0;
+            if *row_of.entry(drawn[r * cols + c]).or_insert(grid_row) != grid_row {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The runs of `within` (sorted) that reach over a side of their cell (by more than
