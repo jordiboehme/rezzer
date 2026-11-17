@@ -792,6 +792,83 @@ fn not_row_wrong() {
     );
 }
 
+/// A value glued to the label after it on its line, as a reader that joins two runs reads it.
+fn glued_pay() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            0,
+            &[
+                &["Brim", "Nay Quill", "", "3"],
+                &["Dorn", "1 Tarn", "", "101"],
+            ],
+        ),
+        paragraph("p1:b1", "Wick: 5,00 Moss"),
+    ])
+}
+
+/// The same lines read right: each text in a cell of its own, and a line `LABEL: VALUE`.
+fn apart_pay() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            0,
+            &[
+                &["Brim", "Nay", "Quill", "3"],
+                &["Dorn", "1", "Tarn", "101"],
+            ],
+        ),
+        paragraph("p1:b1", "Wick: 5,00"),
+        paragraph("p1:b2", "Moss"),
+    ])
+}
+
+#[test]
+fn not_cell_wrong_on_a_value_glued_to_the_next_label() {
+    judge(
+        &glued_pay(),
+        &[
+            ("not_cell: Nay | Quill [pair]", Wrong),
+            ("not_cell: Quill | Nay [pair]", Wrong),
+            ("not_cell: #1 | Tarn [pair]", Wrong),
+            // One pair value of a line `LABEL: VALUE` holds both.
+            ("not_cell: #5 | Moss [pair]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_held_when_both_texts_stand_apart() {
+    judge(
+        &apart_pay(),
+        &[
+            ("not_cell: Nay | Quill [pair]", Held),
+            ("not_cell: #1 | Tarn [pair]", Held),
+            ("not_cell: #5 | Moss [pair]", Held),
+            // One row holds both, in two cells: that is no glued cell.
+            ("not_cell: Brim | 3 [pair]", Held),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_missing_when_a_text_is_lost() {
+    judge(
+        &apart_pay(),
+        &[
+            ("not_cell: Nay | Fehlt [pair]", Missing),
+            ("not_cell: Fehlt | Quill [pair]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_reads_back_as_written() {
+    let facts = parse("not_cell: ~A b | #1.5 [pair]").unwrap();
+    assert_eq!(facts[0].fact.to_string(), "not_cell: ~A b | #1.5 [pair]");
+    assert!(facts[0].fact.is_negative());
+}
+
 /// A heading and a paragraph.
 fn headed() -> Document {
     doc(vec![

@@ -14,6 +14,7 @@ a comment. An assertion file `a/b.pdf.facts` belongs to the read `a/b.pdf.json`.
 row: A | B@2 | C [table]
 same_row: A | B [table]
 not_row: A | B [table]
+not_cell: A | B [pair]
 cell_under: HEADER => VALUE [table]
 pair: LABEL == VALUE [pair]
 heading: TEXT [heading]
@@ -30,6 +31,7 @@ link: URL [link]
 | `row: A \| B \| C` | one row of a table has a cell for each text, left to right in this order. Other cells may lie between them. A text is the whole text of its cell |
 | `same_row: A \| B` | one row of a table has a cell of its own for each text, in any order. For truth that does not state the order of the printed columns |
 | `not_row: A \| B` | both texts stand in the document, and no row of any table holds both, in two cells or glued in one. A text that is lost fails the fact |
+| `not_cell: A \| B` | both texts stand in the document, and no table cell and no pair value holds both. One row may hold both, in two cells. For a value that must not be glued to the label after it on its line |
 | `cell_under: HEADER => VALUE` | a cell of a header row holds the header, and a cell in a later row of the same table holds the value, and the columns of that cell all lie within the columns of the header cell. A table that marks no header row has its first row as one |
 | `pair: LABEL == VALUE` | a table row has two cells with text, the label then the value. Or a table read as label and value pairs or as totals has the two cells side by side. Or one line of text reads `LABEL: VALUE` (see below). A colon at the end of a label does not count. A pair holds only in the body: a form field listed beside the body is no pair |
 | `heading: TEXT` | a heading block has exactly this text. With `level N` at the end it also has this level |
@@ -49,7 +51,8 @@ Each fact gets one of three verdicts. Only a fact that is held passes.
 - **missing**: the read does not say it. The texts stand, but not in the structure the fact
   names.
 
-A fact with a text that the read lost is always wrong. `*` names no text and is never lost.
+A fact with a text that the read lost is always wrong, but for `not_cell`: there it is missing,
+since a lost text says nothing about one cell. `*` names no text and is never lost.
 A text is not lost when it stands split over adjacent blocks or cells: over consecutive
 blocks and cells with text, in reading order, the text starts at a word of the first one and
 runs to its end, every one after it is a whole part of the text, and the last one starts with
@@ -73,6 +76,7 @@ Otherwise:
 |---|---|---|
 | `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
 | `row`, `same_row` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
+| `not_cell` | one table cell or one pair value holds both | a text is lost, or a text stands only split over blocks or down a stack |
 | `cell_under` | the header and the value are cells of one table, not under the header | the texts stand, but not as cells of one table |
 | `not_row` | a row holds both | a text stands only split over blocks that are no table cells, or down a stack |
 | `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |
@@ -110,7 +114,7 @@ cell_under: TOTAL HT => #95 [pair]
 
 ### Separators
 
-- `row`, `same_row` and `not_row` part their texts with ` | `.
+- `row`, `same_row`, `not_row` and `not_cell` part their texts with ` | `.
 - `cell_under` parts header and value with ` => `.
 - `order` parts its two texts with ` << `.
 - `pair` parts label and value with ` == `.

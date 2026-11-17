@@ -10,6 +10,9 @@
 //! - `same_row`: one row of a table has a cell of its own for each text, in any order.
 //! - `not_row`: both texts stand in the document, and no row of any table holds both, in two
 //!   cells or glued in one. A text that is lost fails the fact.
+//! - `not_cell`: both texts stand in the document, and no table cell and no pair value holds
+//!   both: a value is not glued to the label after it. One row may hold both, in two cells. A
+//!   text that is lost leaves the fact missing: the read says nothing about the cell.
 //! - `cell_under`: a cell of a header row holds the header and a cell in a later row of the
 //!   same table, whose columns all lie within the columns of the header cell, holds the
 //!   value. A table that marks no header row has its first row as one.
@@ -425,6 +428,36 @@ fn shares_a_row(view: &View, a: &Term, b: &Term) -> bool {
     })
 }
 
+/// Whether one table cell, or the value of one line `LABEL: VALUE`, holds both texts. A pair
+/// read from a table has a cell as its value, so the cells cover it.
+fn shares_a_cell(view: &View, a: &Term, b: &Term) -> bool {
+    let in_span = |t: &Term, span: &str| match &t.mode {
+        Mode::Number(n) => has_number(span, n, view.decimal),
+        Mode::Exact | Mode::Contains => has_words(span, &t.text),
+        Mode::Any => false,
+    };
+    view.units
+        .iter()
+        .any(|u| u.table.is_some() && holds(view, a, u) && holds(view, b, u))
+        || line_pairs_of(view)
+            .iter()
+            .any(|(_, value)| in_span(a, value) && in_span(b, value))
+}
+
+/// The verdict on a `not_cell` fact: missing when a text is lost, wrong when a cell or a pair
+/// value holds both, held when both stand apart.
+fn not_cell(view: &View, a: &Term, b: &Term) -> Verdict {
+    if lost(view, a, false) || lost(view, b, false) {
+        Verdict::Missing
+    } else if shares_a_cell(view, a, b) {
+        Verdict::Wrong
+    } else if stands(view, a) && stands(view, b) {
+        Verdict::Held
+    } else {
+        Verdict::Missing
+    }
+}
+
 fn cell_under(view: &View, header: &Term, value: &Term) -> bool {
     let in_table = |table: &Table| {
         let head = table.header_rows.max(1).min(table.rows.len());
@@ -724,6 +757,7 @@ fn not_held(view: &View, fact: &Fact) -> Verdict {
         }
         // An order that does not hold: the read says otherwise.
         Kind::Order(..) => Verdict::Wrong,
+        Kind::NotCell(a, b) => not_cell(view, a, b),
     }
 }
 
@@ -733,6 +767,7 @@ fn holds_fact(view: &View, fact: &Fact) -> bool {
         Kind::Row(terms) => row(view, terms),
         Kind::SameRow(terms) => same_row(view, terms),
         Kind::NotRow(a, b) => stands(view, a) && stands(view, b) && !shares_a_row(view, a, b),
+        Kind::NotCell(a, b) => not_cell(view, a, b) == Verdict::Held,
         Kind::CellUnder { header, value } => cell_under(view, header, value),
         Kind::Pair { label, value } => pair(view, label, value),
         Kind::Heading { text, level } => heading(view, text, *level),
@@ -746,10 +781,17 @@ fn holds_fact(view: &View, fact: &Fact) -> bool {
 /// (`*` names no text) or the read says otherwise, and missing when the read does not say it.
 pub fn check(view: &View, fact: &Fact) -> Outcome {
     let held = holds_fact(view, fact);
+    let verdict = match &fact.kind {
+        // A lost text leaves it missing, not wrong: the read says nothing about one cell.
+        Kind::NotCell(a, b) => Some(not_cell(view, a, b)),
+        _ => None,
+    };
     // A fact that says something is so holds only where its texts stand, so it is held as
     // before. A fact that says something is not so would hold on a read that lost a text:
     // there the lost text decides.
-    let verdict = if held && !fact.is_negative() {
+    let verdict = if let Some(v) = verdict {
+        v
+    } else if held && !fact.is_negative() {
         Verdict::Held
     } else if fact.terms().into_iter().any(|t| {
         // A heading, an order or a link names no cell: only a structure fact does.
