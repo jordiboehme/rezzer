@@ -2353,15 +2353,17 @@ fn gutter_cut_in_order(seconds: &[f32], order: &[usize]) -> Vec<Vec<usize>> {
     out
 }
 
-/// Which gaps inside pieces are cut does not depend on the order of the lines: gaps of 1, 2
-/// and three of 3.5 points after numbers that end at one place (the reviewer's case). The line
-/// with the gap of 1 matches only the line with the gap of 2; the others match each other. In
-/// the given order, reversed, and shuffled (the line with the gap of 2 first), the cells are
-/// the same.
+/// Which gaps inside pieces are cut does not depend on the order of the lines: gaps of 5, 10
+/// and three of 17.5 points after numbers that end at one place (the reviewer's case of 1, 2
+/// and 3.5, five times as wide, so that every gap is wider than a word space at size 10). The
+/// line with the gap of 5 matches only the line with the gap of 10; the others match each
+/// other. In the given order, reversed, and shuffled (the line with the gap of 10 first), the
+/// cells are the same, and the lines of 17.5 are cut.
 #[test]
 fn the_gutters_inside_pieces_do_not_depend_on_the_order_of_the_lines() {
-    let seconds = [1.0, 2.0, 3.5, 3.5, 3.5];
+    let seconds = [5.0, 10.0, 17.5, 17.5, 17.5];
     let given = gutter_cut_in_order(&seconds, &[0, 1, 2, 3, 4]);
+    assert_eq!(given[2], [1, 1, 1], "{given:?}");
     for order in [[4, 3, 2, 1, 0], [1, 0, 2, 3, 4], [3, 1, 4, 0, 2]] {
         assert_eq!(gutter_cut_in_order(&seconds, &order), given, "{order:?}");
     }
@@ -2506,4 +2508,56 @@ fn a_line_with_no_text_at_a_stretch_says_nothing_of_it() {
     };
     assert_eq!(cut[0], [1, 1]);
     assert_eq!(read(20.0), Some(GutterRead::Unsure));
+}
+
+/// Lines of a table of places and counts at size 10, each word of a place a run of its own:
+/// `New` and the second word `gap` points apart (a word space), the count at 100.
+fn places_with_word_gap(gap: f32) -> Vec<Vec<String>> {
+    let second = 18.0 + gap;
+    grid_rows(&[
+        &[("Place", 0.0, 700.0, false), ("Count", 100.0, 700.0, false)],
+        &[
+            ("New", 0.0, 686.0, false),
+            ("York", second, 686.0, false),
+            ("12", 100.0, 686.0, false),
+        ],
+        &[
+            ("New", 0.0, 672.0, false),
+            ("Jersey", second, 672.0, false),
+            ("5", 100.0, 672.0, false),
+        ],
+        &[
+            ("New", 0.0, 658.0, false),
+            ("Mexico", second, 658.0, false),
+            ("7", 100.0, 658.0, false),
+        ],
+    ])
+}
+
+/// A gap no wider than a word space (see `WORD_SPACE`) is never a gutter, though every line
+/// that has text there bounds it and the lines have too few gaps to tell their word gap: two
+/// runs a word space apart stay one cell. At size 10, a gap of 3.5 (0.35 sizes) keeps
+/// `New York` whole; one of 4.5 (0.45 sizes) is wider than a word space, and the three lines
+/// that bound it cut it.
+#[test]
+fn a_word_space_between_runs_is_never_a_gutter() {
+    let rows = |second: &[&str], counts: &[&str]| -> Vec<Vec<String>> {
+        let mut out = vec![vec!["Place".to_string(), "Count".to_string()]];
+        for (s, c) in second.iter().zip(counts) {
+            out.push(vec![format!("New {s}"), c.to_string()]);
+        }
+        out
+    };
+    assert_eq!(
+        places_with_word_gap(3.0),
+        rows(&["York", "Jersey", "Mexico"], &["12", "5", "7"])
+    );
+    assert_eq!(
+        places_with_word_gap(3.5),
+        rows(&["York", "Jersey", "Mexico"], &["12", "5", "7"])
+    );
+    assert_ne!(
+        places_with_word_gap(4.5),
+        rows(&["York", "Jersey", "Mexico"], &["12", "5", "7"])
+    );
 }

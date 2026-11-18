@@ -870,6 +870,15 @@ const GUTTER_UNSURE: f32 = 0.5;
 /// not, so the factor lies above 1.83 and at most 2.
 const GUTTER_WORDS: f32 = 2.0;
 
+/// A gap no wider than this share of its line's text size (the largest size of the line's runs)
+/// is a word space and never a gutter, whatever the lines that bound it say: a word space in
+/// Latin text faces is about a quarter to a third of the size, a little more in a loose line.
+/// Lines with too few gaps to tell their word gap (see [`GUTTER_WORDS`]) have this bound at
+/// least, and a gutter a stretch matches cuts no gap this narrow. A value set close before the
+/// next label of a form is further apart (5.5 points at size 8, 0.69 sizes). Test: at size 10
+/// a gap of 3.5 stays one cell, one of 4.5 is cut, so the share lies in [0.35, 0.45).
+const WORD_SPACE: f32 = 0.4;
+
 /// A gutter inside the pieces needs at least this many lines that bound it: two lines that
 /// line up are a coincidence of two short texts, three show a column the page keeps.
 pub(super) const GUTTER_LINES: usize = 3;
@@ -1079,6 +1088,8 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     // The left and right ends of every run with text.
     let mut spans: Vec<(f32, f32)> = Vec::new();
     let mut texted = 0usize;
+    // The text size of each line: the largest size of its runs with text.
+    let mut size: Vec<f32> = vec![0.0; pieces.len()];
     for (k, line) in pieces.iter().enumerate() {
         let mut last: Option<f32> = None;
         let mut any = false;
@@ -1089,6 +1100,7 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
                     continue;
                 }
                 any = true;
+                size[k] = size[k].max(r.size());
                 spans.push((r.x(), r.x() + r.w()));
                 if let Some(e) = last
                     && r.x() > e
@@ -1145,6 +1157,8 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     crate::work::add(spans.len() as u64);
     let across = |x: f32| starts.partition_point(|s| *s <= x) - ends.partition_point(|e| *e < x);
     let groups = Groups::of(&stretches);
+    // A gap of line `k` no wider than a word space of its size (see [`WORD_SPACE`]).
+    let word_space_gap = |g: usize| gaps[g].b - gaps[g].a <= WORD_SPACE * size[gaps[g].line];
     let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
     let mut steps = 0u64;
     // Each stretch looked at (one with a gap inside a piece wide enough against its line's word
@@ -1166,7 +1180,9 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     for (s, (a, b, held)) in stretches.iter().enumerate() {
         let (a, b) = (*a, *b);
         let wide_enough = held.iter().any(|&g| {
-            gaps[g].inner.is_some() && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
+            gaps[g].inner.is_some()
+                && !word_space_gap(g)
+                && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
         });
         if !wide_enough {
             continue;
@@ -1236,6 +1252,9 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
         .filter(|(_, cut)| **cut)
         .flat_map(|((_, _, held), _)| held.iter())
         .filter_map(|&g| {
+            if word_space_gap(g) {
+                return None;
+            }
             let (p, i) = gaps[g].inner?;
             Some((gaps[g].line, p, i))
         })
