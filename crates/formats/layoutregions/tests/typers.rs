@@ -1820,6 +1820,21 @@ fn a_code_and_its_readable_line() {
         let picture = tree.typed(&holding(vec![PrimId::Picture(0)]));
         assert_eq!(ids(of(&picture, Kind::Figure)), ["figure.picture"]);
     }
+    // A code box handed in upside down (its edges swapped) reads as the box the right way
+    // round: the line under it is still its value.
+    for line in ["4 012345 678901", "Plimdorn"] {
+        let tree = code_page(line);
+        let want = tree.typed(&holding(vec![PrimId::Code(0)]));
+        let mut turned = code_page(line);
+        let b = &mut turned.page.codes[0].bounds;
+        (b.x0, b.x1, b.y0, b.y1) = (b.x1, b.x0, b.y1, b.y0);
+        let got = turned.typed(&holding(vec![PrimId::Code(0)]));
+        assert_eq!(
+            ids(of(&got, Kind::Code)),
+            ids(of(&want, Kind::Code)),
+            "{line}"
+        );
+    }
     // A segment of a code and a picture is neither: it is the parent of both.
     let mut tree = code_page("");
     tree.page.texts.clear();

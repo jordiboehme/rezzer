@@ -140,3 +140,43 @@ fn a_run_of_negative_size_does_not_overflow_the_body_size() {
         learn(&[FilePage::of(&p)], false, &none);
     }
 }
+
+/// The whole engine on `p`, as a reader runs it: the facts, the grids, the segments, the
+/// typers and one arbitration. Returns the segments' issues.
+fn read_page(p: &PageIn) -> Vec<Issue> {
+    use layoutregions::typers::{FileIndex, type_page};
+    let none = |_: &str| false;
+    let facts = learn(&[FilePage::of(p)], false, &none);
+    let index = FileIndex::new(&facts);
+    let limits = Limits::default();
+    let (segs, drawn) = segment_page_drawn(p, &grids(&p.rules), &limits, &|| false);
+    let (segs, typed) = match drawn {
+        Some(d) => type_page(p, &d, segs, &facts, &index, &none, &limits),
+        None => (segs, std::collections::BTreeMap::new()),
+    };
+    arbitrate(&segs, &typed, &Margins::of(&limits));
+    segs.issues
+}
+
+/// A code box with its edges the wrong way round (its top under its bottom): the search for
+/// the lines under and over it ended before it began and its count overflowed (a panic in a
+/// build with overflow checks).
+#[test]
+fn a_code_box_upside_down_reads() {
+    let mut p = page(
+        vec![
+            run("Vell gorm zarn", 50.0, 400.0, 10.0, 0),
+            run("12345678", 50.0, 380.0, 10.0, 1),
+        ],
+        Vec::new(),
+    );
+    p.codes.push(CodeIn {
+        bounds: Bounds {
+            x0: 40.0,
+            y0: 600.0,
+            x1: 200.0,
+            y1: 100.0,
+        },
+    });
+    read_page(&p);
+}
