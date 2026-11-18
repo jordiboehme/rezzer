@@ -5713,6 +5713,11 @@ fn a_record_whose_description_opens_small_is_no_parted_cell() {
 /// first number has the same width end at one place, and every second label starts at one
 /// place. Its cells.
 fn close_values_page(firsts: &[(&str, f32)], cm: &str) -> Vec<Vec<Vec<String>>> {
+    table_cells(&close_values_pdf(firsts, cm))
+}
+
+/// The file of [`close_values_page`].
+fn close_values_pdf(firsts: &[(&str, f32)], cm: &str) -> Vec<u8> {
     let mut c = format!("q {cm} cm\n");
     let labels = ["Plorn", "Wexle", "Gormet", "Zarnby", "Tolvik", "Quiber"];
     let seconds = [
@@ -5734,7 +5739,7 @@ fn close_values_page(firsts: &[(&str, f32)], cm: &str) -> Vec<Vec<Vec<String>>> 
         c += &show("F1", 8.0, *at, 700.0 - 14.0 * k as f32, first);
     }
     c += "Q\n";
-    table_cells(&pdf(&[Page::text(c)], ""))
+    pdf(&[Page::text(c)], "")
 }
 
 /// Two digits at 180 end 8.9 points later (Helvetica digits are 0.556 of the size), 5.5
@@ -5892,4 +5897,37 @@ fn labels_in_an_open_drawn_column_keep_the_grid_laid_out() {
     );
     let line = md.lines().find(|l| l.contains("Zarn.")).unwrap_or_default();
     assert!(line.contains("42"), "{md}");
+}
+
+/// A gutter that four of six lines show (more than half, fewer than most) is unsure: cut, the
+/// two lines whose numbers end later would part a number from its label wrongly; glued, the
+/// four would glue a number to the next label. The block is no table: its text is kept as laid
+/// out, aligned, with a note, and no cell glues a number to a label.
+#[test]
+fn a_gutter_that_some_lines_deny_keeps_the_block_laid_out() {
+    let firsts = [
+        CLOSE_TWO,
+        ("42", 180.0),
+        ("93", 180.0),
+        ("58", 180.0),
+        ("305", 180.0),
+        ("610", 180.0),
+    ];
+    let bytes = close_values_pdf(&firsts, "1 0 0 1 0 0");
+    let md = markdown(&read(&bytes));
+    let cells = table_cells(&bytes);
+    assert!(
+        !cells
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|c| c.contains("17 Dorn") || c.contains("42 Quib")),
+        "{cells:?}\n{md}"
+    );
+    assert!(
+        md.contains("show a column bound inside their text that other lines do not"),
+        "{md}"
+    );
+    let line = md.lines().find(|l| l.contains("Wexle")).unwrap_or_default();
+    assert!(line.contains("42") && line.contains("Quib set"), "{md}");
 }

@@ -97,6 +97,19 @@ pub const LONG_TEXT: &str = "its cells hold long text";
 pub const DRAWN_LINES_UNSURE: &str =
     "its drawn rows hold tall cells whose lines cannot be set beside each other for sure";
 
+/// Why lines without rules are no table: a white stretch inside their pieces is bound by more
+/// than half of the lines but not by most (see `grid::Gutters::Unsure`): it may be a column
+/// bound or a word gap, and a value could stand in the wrong cell either way. The reader keeps
+/// the text as laid out.
+pub const GUTTERS_UNSURE: &str =
+    "some lines show a column bound inside their text that other lines do not";
+
+/// Why lines without rules are no table: the look for column bounds inside their pieces passed
+/// its work bound (see `grid::GUTTER_WORK`). The reader keeps the text as laid out and notes the
+/// limit.
+pub const GUTTERS_STOPPED: &str =
+    "the look for column bounds inside its lines stopped at its work bound";
+
 /// Why cells are no table's. Cells whose text goes on into the cell below like prose.
 pub const RUNS_ON: &str = "its text runs on from row to row like prose";
 

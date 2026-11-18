@@ -430,7 +430,8 @@ pub(crate) enum Refused {
     /// A block of lines in columns without rules.
     Region,
     /// A block of lines in columns without rules kept as laid out, aligned (see
-    /// [`table::DRAWN_LINES_UNSURE`]).
+    /// [`table::DRAWN_LINES_UNSURE`], [`table::GUTTERS_UNSURE`] and
+    /// [`table::GUTTERS_STOPPED`]).
     LaidRegion,
 }
 
@@ -474,6 +475,12 @@ pub(crate) fn plural(why: &str) -> &str {
         RUNS_ON => "their text runs on from row to row like prose",
         table::DRAWN_LINES_UNSURE => {
             "their drawn rows hold tall cells whose lines cannot be set beside each other for sure"
+        }
+        table::GUTTERS_UNSURE => {
+            "some of their lines show a column bound inside their text that other lines do not"
+        }
+        table::GUTTERS_STOPPED => {
+            "the look for column bounds inside their lines stopped at its work bound"
         }
         ruled::MARK_COLUMNS => "their many columns are the sides of check boxes",
         ruled::PARTS_A_CELL => "their rows would part the lines of one drawn cell",

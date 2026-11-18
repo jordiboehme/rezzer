@@ -505,9 +505,10 @@ pub(super) fn borderless(
         let mut refused: Option<(&'static str, f32, usize)> = None;
         // Why a region without a caption is no table, when its refusal is a loss.
         let mut lost: Option<&'static str> = None;
-        // Whether the region is the lines of tall cells in drawn rows that cannot be set beside
-        // each other for sure: its text is kept as laid out, aligned.
-        let mut unsure_cells = false;
+        // Why the region's text is kept as laid out, aligned, if it is: the lines of tall cells
+        // in drawn rows that cannot be set beside each other for sure, or a column bound inside
+        // the lines' pieces that is unsure or whose look stopped.
+        let mut laid_why: Option<&'static str> = None;
         let mut taken = false;
         for pieces in &sets {
             let runs: Vec<usize> = pieces
@@ -650,7 +651,15 @@ pub(super) fn borderless(
                     claim.push(planned);
                 }
                 Err(why) => {
-                    unsure_cells |= why == table::DRAWN_LINES_UNSURE;
+                    if [
+                        table::DRAWN_LINES_UNSURE,
+                        table::GUTTERS_UNSURE,
+                        table::GUTTERS_STOPPED,
+                    ]
+                    .contains(&why)
+                    {
+                        laid_why = laid_why.or(Some(why));
+                    }
                     if let (Some(line), None) = (caption_line, refused) {
                         let why = if split { SIDE_BY_SIDE } else { why };
                         refused = Some((why, b[3], line));
@@ -683,13 +692,21 @@ pub(super) fn borderless(
         // A grid of rules over the same text may have said so already.
         let (lo, hi) = (flow.at[lines[a].start], flow.at[lines[z - 1].end - 1]);
         let said = found.unsure.iter().any(|u| (lo..=hi).contains(&u.at));
-        if !taken && unsure_cells {
+        if let (false, Some(laid)) = (taken, laid_why) {
             // The lines of tall cells in drawn rows that cannot be set beside each other: read
-            // as paragraphs, the lines of the cells would be interleaved. The region is kept as
-            // laid out, aligned (see `Found::laid`), and says so.
+            // as paragraphs, the lines of the cells would be interleaved. Lines whose column
+            // bounds inside their text are unsure: read as a table, a value could stand in the
+            // wrong cell. The region is kept as laid out, aligned (see `Found::laid`), and says
+            // so; a look that stopped at its work bound says that as a limit too.
             let ids = flow.ids[lines[a].start..lines[z - 1].end].to_vec();
             found.laid.extend(&ids);
-            found.doubts.push((ids, table::DRAWN_LINES_UNSURE));
+            found.doubts.push((ids, laid));
+            if laid == table::GUTTERS_STOPPED {
+                found.skipped.push(format!(
+                    "the look for column bounds inside the lines of a block on page {page} \
+                     stopped at its work bound: the block is kept as laid out"
+                ));
+            }
             if !said {
                 let place = flow.runs[lines[a].start..lines[z - 1].end].iter().fold(
                     [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
@@ -702,12 +719,9 @@ pub(super) fn borderless(
                         ]
                     },
                 );
-                found.quiet.push((
-                    lo,
-                    table::DRAWN_LINES_UNSURE,
-                    Refused::LaidRegion,
-                    quiet_place(place),
-                ));
+                found
+                    .quiet
+                    .push((lo, laid, Refused::LaidRegion, quiet_place(place)));
             }
         } else if let (false, Some(why)) = (taken, lost) {
             // A block of three lines or more in three columns or more looks like a table: its
@@ -741,7 +755,7 @@ pub(super) fn borderless(
                     .push((flow.ids[lines[a].start..lines[z - 1].end].to_vec(), why));
             }
         }
-        if let (false, false, Some((why, top, line))) = (taken, unsure_cells, refused) {
+        if let (false, None, Some((why, top, line))) = (taken, laid_why, refused) {
             // A caption gates one note: a region it gated before said so. A region kept as
             // laid out for its unsure drawn lines has said so above, with its doubt.
             if !said && !noted.contains(&line) {

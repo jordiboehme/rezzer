@@ -10,8 +10,9 @@ use std::collections::HashMap;
 
 use super::banded::{long_or_prose, run_on_rows};
 use super::{
-    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, DRAWN_LINES_UNSURE, ROWS_ALIKE, RUNS_ON,
-    RUNS_OVER_COLUMNS, RunRange, SHORT_CELL, TableOut, TitleCut,
+    CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, DRAWN_LINES_UNSURE, GUTTERS_STOPPED,
+    GUTTERS_UNSURE, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange, SHORT_CELL, TableOut,
+    TitleCut,
 };
 use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
@@ -756,36 +757,67 @@ fn picture_column(
 /// at least this share of the region's lines with text bound the same white stretch: a run ends
 /// at its left side and the next run starts at its right side. Most lines, so that one line set
 /// otherwise (a section head beside the first label, with nothing on the left) does not hide a
-/// gutter the other lines show; more than half, so that a word gap that lines up in some lines
-/// of a table of short words is no gutter.
+/// gutter the other lines show. Between [`GUTTER_UNSURE`] and this share the stretch is no sure
+/// gutter and no sure word gap (see [`Gutters::Unsure`]). Tests: 3 of 4 and 5 of 6 lines cut,
+/// 4 of 6 is unsure, so the share lies above 0.67 and at most 0.75.
 const GUTTER_SHARE: f32 = 0.75;
+
+/// A white stretch inside the pieces that more than this share of the lines bound, but fewer
+/// than [`GUTTER_SHARE`], is unsure: the page shows a column bound that some lines deny. Half
+/// the lines or fewer is what chance gives in a table of short words (first words of the same
+/// width in two lines of four), so such a stretch is a word gap, as before the gutters were
+/// looked for. Tests: 3 of 6 lines and 2 of 4 stay glued, 4 of 7 is unsure.
+const GUTTER_UNSURE: f32 = 0.5;
 
 /// A gutter inside the pieces is at least this many times as wide as its line's word gap (the
 /// median of the line's gaps, where it has enough of them, see [`median_word_gap`]): a cell gap
 /// holds a space on each side of the white stretch at least. A word gap that lines up in many
 /// lines (prose set in the same words line after line, words drawn one by one) is one word gap
 /// wide and no gutter. A line of a few gaps (a row of a form) says no word gap, and its gap is
-/// judged by the lines alone.
+/// judged by the lines alone. Tests: gaps of 12 and 14 cut at a word gap of 6, 11 and 10 do
+/// not, so the factor lies above 1.83 and at most 2.
 const GUTTER_WORDS: f32 = 2.0;
 
 /// A gutter inside the pieces needs at least this many lines that bound it: two lines that
 /// line up are a coincidence of two short texts, three show a column the page keeps.
 pub(super) const GUTTER_LINES: usize = 3;
 
+/// The most steps the look for gutters inside pieces may take for each gap of the region:
+/// sixty-four. A stretch is matched with the stretches whose middle lies in it; aligned lines
+/// share one stretch and are looked at once. A column of right-aligned values that end a little
+/// apart is a stretch for each line, each matching all the others: a hundred such lines take
+/// about fifty steps a gap and stay under the bound (test: thirty-two stops them). A region
+/// that takes more (thousands of lines with gaps of one left end and all other widths) is built
+/// against the look: it is kept as laid out and a note says the look stopped
+/// ([`Gutters::Stopped`]).
+pub const GUTTER_WORK: u64 = 64;
+
+/// What the look for gutters inside the pieces of a region found (see [`cut_at_gutters`]).
+#[derive(Debug, Clone)]
+pub enum Gutters {
+    /// The pieces cut at the gutters most lines show.
+    Cut(Vec<Vec<Piece>>),
+    /// A stretch that more than [`GUTTER_UNSURE`] and fewer than [`GUTTER_SHARE`] of the lines
+    /// bound: neither a sure gutter nor a sure word gap. Cut or glued, a value could stand in
+    /// the wrong cell; the region is no table, and its text is kept as laid out, aligned.
+    Unsure,
+    /// The look passed [`GUTTER_WORK`] steps a gap: the region is kept as laid out, aligned,
+    /// with a note of the limit.
+    Stopped,
+}
+
 /// The pieces of `pieces` (lines of a region, each its pieces left to right) cut at the gutters
 /// their own lines show inside them (see [`GUTTER_SHARE`]): a value set close before the next
 /// label (a gap under the piece gap) is joined into one piece with it when the lines are read,
 /// but when most lines of the region end a run at the same place and start the next run right
-/// after it, the white stretch between is a column bound. A line bounds the stretch of a gap
-/// `a..b` when it has a run ending and the next one starting with the middle of `a..b` between
-/// them, each end within the gap's own width of the stretch's end (right-aligned values end a
-/// little apart). Only lines that bound it are cut. The pieces as they are when no gutter is
-/// found. The steps are counted; a gap whose ends another gap's look already matched is
-/// decided with it, so aligned lines are looked at once, not once for each line.
-pub(super) fn cut_at_gutters<R: LineRun>(
-    runs: &[R],
-    pieces: &[Vec<Piece>],
-) -> Option<Vec<Vec<Piece>>> {
+/// after it, the white stretch between is a column bound. Two gaps of two lines bound the same
+/// stretch when each holds the other's middle and their right ends lie within the narrower
+/// gap's width (right-aligned values end a little apart): the match is the same both ways, and
+/// every gap inside a piece is judged by the lines its own stretch matches, so the order of the
+/// lines plays no part. Only lines that bound it are cut. None when no gutter is found (the
+/// pieces as they are), [`Gutters::Unsure`] or [`Gutters::Stopped`] when the region is no
+/// table. The steps are counted; gaps of the same ends are one stretch, looked at once.
+pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<Gutters> {
     // Every gap between two runs of a line that follow each other: its line, its piece and the
     // run after it (or none between pieces), its left end and its right end.
     struct Gap {
@@ -833,46 +865,74 @@ pub(super) fn cut_at_gutters<R: LineRun>(
             median_word_gap(runs, start, end)
         })
         .collect();
-    // The gaps by their left end, for a look at those near a stretch.
-    let mut by_a: Vec<usize> = (0..gaps.len()).collect();
-    by_a.sort_by(|&x, &y| gaps[x].a.total_cmp(&gaps[y].a));
-    let mut decided = vec![false; gaps.len()];
+    // The stretches: gaps of the same ends are one, with the number of lines that hold it (a
+    // line holds a stretch once: its gaps do not overlap). In order of their middle.
+    let mut order: Vec<usize> = (0..gaps.len()).collect();
+    order.sort_by(|&x, &y| {
+        gaps[x]
+            .a
+            .total_cmp(&gaps[y].a)
+            .then(gaps[x].b.total_cmp(&gaps[y].b))
+    });
+    crate::work::add(gaps.len() as u64);
+    // Each stretch: its ends and the gaps that hold it.
+    let mut stretches: Vec<(f32, f32, Vec<usize>)> = Vec::new();
+    for &g in &order {
+        match stretches.last_mut() {
+            Some(s) if s.0 == gaps[g].a && s.1 == gaps[g].b => s.2.push(g),
+            _ => stretches.push((gaps[g].a, gaps[g].b, vec![g])),
+        }
+    }
+    stretches.sort_by(|x, y| (x.0 + x.1).total_cmp(&(y.0 + y.1)));
+    let mids: Vec<f32> = stretches.iter().map(|s| (s.0 + s.1) / 2.0).collect();
+    let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
+    let mut steps = 0u64;
+    let mut unsure = false;
     // The runs a piece is cut before.
     let mut cuts: Vec<(usize, usize, usize)> = Vec::new();
-    for g in 0..gaps.len() {
-        if decided[g] || gaps[g].inner.is_none() {
-            continue;
-        }
-        let (a, b) = (gaps[g].a, gaps[g].b);
-        if word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w) {
-            decided[g] = true;
+    for (a, b, held) in &stretches {
+        let (a, b) = (*a, *b);
+        // The gaps of this stretch inside a piece that are wide enough against their line's
+        // word gap.
+        let inner: Vec<usize> = held
+            .iter()
+            .copied()
+            .filter(|&g| {
+                gaps[g].inner.is_some()
+                    && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
+            })
+            .collect();
+        if inner.is_empty() {
             continue;
         }
         let (wide, mid) = (b - a, (a + b) / 2.0);
-        let from = by_a.partition_point(|&x| gaps[x].a < a - wide);
-        let mut bounding: Vec<usize> = Vec::new();
-        for &x in &by_a[from..] {
+        let mut lines = 0usize;
+        for k in mids.partition_point(|m| *m < a)..mids.partition_point(|m| *m <= b) {
+            steps += 1;
             crate::work::add(1);
-            let o = &gaps[x];
-            if o.a > a + wide {
-                break;
+            if steps > budget {
+                return Some(Gutters::Stopped);
             }
-            if o.a <= mid && o.b >= mid && (o.b - b).abs() <= wide {
-                bounding.push(x);
-            }
-        }
-        let mut lines: Vec<usize> = bounding.iter().map(|&x| gaps[x].line).collect();
-        lines.sort_unstable();
-        lines.dedup();
-        let gutter =
-            lines.len() >= GUTTER_LINES && lines.len() as f32 >= GUTTER_SHARE * texted as f32;
-        for &x in &bounding {
-            decided[x] = true;
-            if gutter && let Some((p, i)) = gaps[x].inner {
-                cuts.push((gaps[x].line, p, i));
+            let (oa, ob, others) = &stretches[k];
+            if *oa <= mid && *ob >= mid && (ob - b).abs() <= wide.min(ob - oa) {
+                lines += others.len();
             }
         }
-        decided[g] = true;
+        if lines < GUTTER_LINES {
+            continue;
+        }
+        let share = lines as f32 / texted as f32;
+        if share >= GUTTER_SHARE {
+            cuts.extend(inner.iter().filter_map(|&g| {
+                let (p, i) = gaps[g].inner?;
+                Some((gaps[g].line, p, i))
+            }));
+        } else if share > GUTTER_UNSURE {
+            unsure = true;
+        }
+    }
+    if unsure {
+        return Some(Gutters::Unsure);
     }
     if cuts.is_empty() {
         return None;
@@ -902,7 +962,7 @@ pub(super) fn cut_at_gutters<R: LineRun>(
         out[k][p] = right;
         out[k].insert(p, left);
     }
-    Some(out)
+    Some(Gutters::Cut(out))
 }
 
 /// [`grid_cells`] with what stands `around` the lines. A picture stands in a cell
@@ -919,7 +979,12 @@ pub fn grid_cells_with<R: LineRun>(
     rows_needed: usize,
     table_caption: bool,
 ) -> Result<TableOut, &'static str> {
-    let cut = cut_at_gutters(runs, pieces);
+    let cut = match cut_at_gutters(runs, pieces) {
+        Some(Gutters::Cut(cut)) => Some(cut),
+        Some(Gutters::Unsure) => return Err(GUTTERS_UNSURE),
+        Some(Gutters::Stopped) => return Err(GUTTERS_STOPPED),
+        None => None,
+    };
     let pieces = cut.as_deref().unwrap_or(pieces);
     let lines = pieces.len();
     let mut columns = with_sparse(columns_of(pieces), pieces);
