@@ -679,7 +679,10 @@ pub fn ruled_cells<R: LineRun>(
             .collect();
         parts.dedup();
     }
-    let parts_a_cell = parts_drawn_cell(runs, within, &planned_rows, &cells, &borders);
+    let Some(parts_a_cell) = parts_drawn_cell(runs, within, &planned_rows, &cells, &borders, stop)
+    else {
+        return Cells::Stopped;
+    };
     Cells::Table(TableOut {
         parts_a_cell,
         rows: planned_rows,
@@ -698,8 +701,15 @@ pub fn ruled_cells<R: LineRun>(
 /// square (row by row) the number of its drawn cell. Two squares side by side or one over the
 /// other are one cell when no rule is drawn between them (the test of [`cell_owners`]), so a
 /// drawn cell is the area the rules close, whatever rows and columns the other cells give the
-/// grid. The steps are counted.
-fn drawn_cells(borders: &Borders, xs: &[f32], ys: &[f32]) -> Vec<usize> {
+/// grid. Each square and each segment its two sides are looked up in is a counted step (a
+/// column edge holds a segment for each row it is ruled in). None when the time limit (`stop`)
+/// was reached, as [`cell_owners`] says it.
+pub(super) fn drawn_cells(
+    borders: &Borders,
+    xs: &[f32],
+    ys: &[f32],
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<usize>> {
     let (cols, rows) = (xs.len() - 1, ys.len() - 1);
     let mut up: Vec<usize> = (0..rows * cols).collect();
     fn root(up: &mut [usize], mut k: usize) -> usize {
@@ -716,17 +726,26 @@ fn drawn_cells(borders: &Borders, xs: &[f32], ys: &[f32]) -> Vec<usize> {
         }
     }
     for r in 0..rows {
+        if r % 1024 == 1023 && stop() {
+            return None;
+        }
         for c in 0..cols {
             crate::work::add(1);
-            if c > 0 && !Borders::covered(&borders.on_x[c], ys[r + 1], ys[r]) {
-                join(&mut up, r * cols + c - 1, r * cols + c);
+            if c > 0 {
+                crate::work::add(borders.on_x[c].len() as u64);
+                if !Borders::covered(&borders.on_x[c], ys[r + 1], ys[r]) {
+                    join(&mut up, r * cols + c - 1, r * cols + c);
+                }
             }
-            if r > 0 && !Borders::covered(&borders.on_y[r], xs[c], xs[c + 1]) {
-                join(&mut up, (r - 1) * cols + c, r * cols + c);
+            if r > 0 {
+                crate::work::add(borders.on_y[r].len() as u64);
+                if !Borders::covered(&borders.on_y[r], xs[c], xs[c + 1]) {
+                    join(&mut up, (r - 1) * cols + c, r * cols + c);
+                }
             }
         }
     }
-    (0..rows * cols).map(|k| root(&mut up, k)).collect()
+    Some((0..rows * cols).map(|k| root(&mut up, k)).collect())
 }
 
 /// Whether the rows of a table part one cell of the drawing: two runs with text of one drawn
@@ -735,16 +754,17 @@ fn drawn_cells(borders: &Borders, xs: &[f32], ys: &[f32]) -> Vec<usize> {
 /// part, see [`anchor_rows`]) cut every cell of the band alike: they part no drawn cell. Rows
 /// of two grid rows hold one drawn cell's text only when the grid's row edges cross the cell
 /// where no rule is drawn: a piece of the cell then stands in another row. The steps are
-/// counted.
+/// counted. None when the time limit (`stop`) was reached.
 fn parts_drawn_cell<R: LineRun>(
     runs: &[R],
     within: &[usize],
     rows: &[Vec<CellOut>],
     cells: &Squares<'_>,
     borders: &Borders,
-) -> bool {
+    stop: &dyn Fn() -> bool,
+) -> Option<bool> {
     let cols = cells.cols();
-    let drawn = drawn_cells(borders, cells.xs, cells.ys);
+    let drawn = drawn_cells(borders, cells.xs, cells.ys, stop)?;
     // The grid row of the first run of each drawn cell met.
     let mut row_of: HashMap<usize, usize> = HashMap::new();
     for cell in rows.iter().flatten() {
@@ -762,11 +782,11 @@ fn parts_drawn_cell<R: LineRun>(
                 .min(cols - 1);
             let grid_row = cells.owner[r][c].0;
             if *row_of.entry(drawn[r * cols + c]).or_insert(grid_row) != grid_row {
-                return true;
+                return Some(true);
             }
         }
     }
-    false
+    Some(false)
 }
 
 /// The runs of `within` (sorted) that reach over a side of their cell (by more than
@@ -878,13 +898,13 @@ fn crosses<R: LineRun>(r: &R, cells: &Squares<'_>) -> Option<((usize, usize), f3
 /// The segments on each boundary of a section of column edges `xs` and row edges `ys` (from
 /// the top), found once: its vertical segments by column edge, its horizontal ones by row
 /// edge.
-struct Borders {
+pub(super) struct Borders {
     on_x: Vec<Vec<Line>>,
     on_y: Vec<Vec<Line>>,
 }
 
 impl Borders {
-    fn new(h: &[Line], v: &[Line], xs: &[f32], ys: &[f32]) -> Borders {
+    pub(super) fn new(h: &[Line], v: &[Line], xs: &[f32], ys: &[f32]) -> Borders {
         let nearest = |edges: &[f32], at: f32| -> Option<usize> {
             let k = edges.partition_point(|e| *e < at);
             [k.checked_sub(1), Some(k)]

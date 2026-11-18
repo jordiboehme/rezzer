@@ -2077,3 +2077,63 @@ fn the_look_for_gutters_costs_work_in_line_with_the_lines() {
         "{small} steps for 1,000 lines, {large} for 4,000"
     );
 }
+
+/// A grid of `rows` rows and `cols` columns ruled square by square: each column edge drawn as
+/// a segment for each row, each row edge as a segment for each column (a form whose boxes are
+/// drawn one by one). Its rules, row rules first, and its column and row edges (from the top).
+fn square_ruled(rows: usize, cols: usize) -> (Vec<Line>, Vec<Line>, Vec<f32>, Vec<f32>) {
+    let xs: Vec<f32> = (0..=cols).map(|c| 20.0 * c as f32).collect();
+    let ys: Vec<f32> = (0..=rows).map(|r| 10_000.0 - 10.0 * r as f32).collect();
+    let h = (0..=rows)
+        .flat_map(|r| (0..cols).map(move |c| (r, c)))
+        .map(|(r, c)| seg(ys[r], xs[c], xs[c + 1]))
+        .collect();
+    let v = (0..=cols)
+        .flat_map(|c| (0..rows).map(move |r| (c, r)))
+        .map(|(c, r)| seg(xs[c], ys[r + 1], ys[r]))
+        .collect();
+    (h, v, xs, ys)
+}
+
+/// The drawn cells of a grid count each segment they look at: a column edge drawn row by row
+/// holds a segment for each row, and each square scans its edge's segments. Bounds set before
+/// the run: at least the column edges' segments of the inner squares, at most every square
+/// with both its edges' segments.
+#[test]
+fn drawn_cells_count_each_segment_they_scan() {
+    let (rows, cols) = (40usize, 4usize);
+    let (h, v, xs, ys) = square_ruled(rows, cols);
+    let borders = super::ruled::Borders::new(&h, &v, &xs, &ys);
+    let before = crate::work::work_steps();
+    let cells = super::ruled::drawn_cells(&borders, &xs, &ys, &|| false).expect("not stopped");
+    let after = crate::work::work_steps();
+    let mut distinct = cells.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        rows * cols,
+        "every square is a cell of its own"
+    );
+    let (Some(before), Some(after)) = (before, after) else {
+        // A release build does not count work.
+        return;
+    };
+    let steps = (after - before) as usize;
+    assert!(
+        steps >= rows * (cols - 1) * rows,
+        "{steps} steps: the segments scanned are not counted"
+    );
+    assert!(steps <= rows * cols * (1 + rows + cols), "{steps} steps");
+}
+
+/// The drawn cells of a grid stop at the time limit, as the owners of its squares do: a grid
+/// of more rows than one look between two checks of the limit gives none when the limit is
+/// reached, and its cells when not.
+#[test]
+fn drawn_cells_stop_at_the_time_limit() {
+    let (h, v, xs, ys) = square_ruled(2_048, 2);
+    let borders = super::ruled::Borders::new(&h, &v, &xs, &ys);
+    assert!(super::ruled::drawn_cells(&borders, &xs, &ys, &|| true).is_none());
+    assert!(super::ruled::drawn_cells(&borders, &xs, &ys, &|| false).is_some());
+}
