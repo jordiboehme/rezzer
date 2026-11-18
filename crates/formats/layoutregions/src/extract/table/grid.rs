@@ -554,6 +554,11 @@ pub struct Around<'a> {
     /// The drawn boxes of the page (x0, y0, x1, y1, from the bottom of the page): a box under
     /// the lines can be the box their stacked lines are the head of (see [`head_band`]).
     pub boxes: &'a [[f32; 4]],
+    /// For each line, whether it holds code the page's face marks (see
+    /// [`crate::segment::mono::code_text`] without the exception for grids): such a line is
+    /// held out of the look for gutters inside pieces, as the gaps between the tokens of lines
+    /// of code line up from line to line. Empty when no line is.
+    pub code: &'a [bool],
 }
 
 /// A line's piece starts at a box's left edge when it lies within this share of the text size
@@ -1079,6 +1084,16 @@ impl Side {
 /// [`Gutters::Stopped`] when the region is no table. The steps are counted; gaps of the same
 /// ends are one stretch, looked at once.
 pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<Gutters> {
+    cut_at_gutters_besides(runs, pieces, &[])
+}
+
+/// [`cut_at_gutters`] with the lines `code` marks (see [`Around::code`]) held out: they bound
+/// no stretch, speak against none and are never cut.
+pub fn cut_at_gutters_besides<R: LineRun>(
+    runs: &[R],
+    pieces: &[Vec<Piece>],
+    code: &[bool],
+) -> Option<Gutters> {
     // Every gap between two runs of a line that follow each other: its line, its piece and the
     // run after it (or none between pieces), its left end and its right end.
     struct Gap {
@@ -1094,6 +1109,9 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     // The text size of each line: the largest size of its runs with text.
     let mut size: Vec<f32> = vec![0.0; pieces.len()];
     for (k, line) in pieces.iter().enumerate() {
+        if code.get(k).copied().unwrap_or(false) {
+            continue;
+        }
         let mut last: Option<f32> = None;
         let mut any = false;
         for (p, piece) in line.iter().enumerate() {
@@ -1307,7 +1325,7 @@ pub fn grid_cells_with<R: LineRun>(
     rows_needed: usize,
     table_caption: bool,
 ) -> Result<TableOut, &'static str> {
-    let cut = match cut_at_gutters(runs, pieces) {
+    let cut = match cut_at_gutters_besides(runs, pieces, around.code) {
         Some(Gutters::Cut(cut)) => Some(cut),
         Some(Gutters::Unsure) => return Err(GUTTERS_UNSURE),
         Some(Gutters::Stopped) => return Err(GUTTERS_STOPPED),

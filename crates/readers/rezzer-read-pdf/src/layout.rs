@@ -1728,6 +1728,7 @@ fn page_blocks_until(
         unsure: today_unsure,
         doubts: today_doubts,
         laid: today_laid,
+        code: today_code,
         issues: today_issues,
         cells: today_cells,
         own_lines: today_own_lines,
@@ -1803,15 +1804,25 @@ fn page_blocks_until(
     let mut pre_doubts: tables::Doubts = Vec::new();
     let mut today_laid = today_laid;
     today_laid.sort_unstable();
+    let mut today_code = today_code;
+    today_code.sort_unstable();
     for (f, ids, why) in today_doubts {
         let ids: Vec<u32> = ids.into_iter().filter(|i| !held.contains(i)).collect();
         // The runs a family keeps as laid out, aligned (cells of several lines beside cells of
         // one line), are given as a region of their own, kept as laid out; the rest stays
         // paragraphs.
-        let (laid, text): (Vec<u32>, Vec<u32>) = ids
+        // Code a grid refused quietly held is given as code (see `tables::Found::code`).
+        let (code, rest): (Vec<u32>, Vec<u32>) = ids
+            .iter()
+            .partition(|i| today_code.binary_search(i).is_ok());
+        let (laid, text): (Vec<u32>, Vec<u32>) = rest
             .iter()
             .partition(|i| today_laid.binary_search(i).is_ok());
-        for (kind, ids) in [(Kind::Paragraph, text), (Kind::Spatial, laid)] {
+        for (kind, ids) in [
+            (Kind::Paragraph, text),
+            (Kind::Spatial, laid),
+            (Kind::Preformatted, code),
+        ] {
             if !ids.is_empty() {
                 give(&mut given, kind, &ids, today::Part::Refused(f, why));
             }
@@ -2195,13 +2206,16 @@ fn page_blocks_until(
     // The text the pre-pass readers refused is laid out from their copy of the flow: a
     // refused row of fields was put there cell by cell, each cell on lines of its own.
     // Runs a reader refused and keeps as laid out, aligned, are a spatial region (see
-    // `Decided::class`): they are laid out once, in their columns, never from the copy too.
+    // `Decided::class`): they are laid out once, in their columns, never from the copy too. So
+    // is code a grid refused quietly held: it is written once, as code.
     let refused_run = |id: u32| {
         decided.of_run.get(id as usize).is_some_and(|&d| {
             d != decide::NONE
                 && matches!(decided.pre[d as usize], Some((_, true)))
-                && decided.source(d as usize)
-                    != layoutregions::segment::Source::Given(Kind::Spatial)
+                && !matches!(
+                    decided.source(d as usize),
+                    layoutregions::segment::Source::Given(Kind::Spatial | Kind::Preformatted)
+                )
         })
     };
     let pre_left = {

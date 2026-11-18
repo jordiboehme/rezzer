@@ -566,6 +566,9 @@ pub(super) fn borderless(
                 breaks: &breaks,
                 rules: &rules,
                 boxes,
+                // Code the face marks is out of the flow here, or held from a grid refused
+                // quietly (see `untagged_marked`): no line of these is code.
+                code: &[],
             };
             let cells = grid_cells_with(&flow.runs, pieces, around, rows_needed, table_caption);
             let verdict = cells.and_then(|grid| {

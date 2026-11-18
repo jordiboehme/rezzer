@@ -994,8 +994,19 @@ fn lines(view: &PageView<'_>, seg: &Segment, given: bool) -> Find {
     });
     let drawn = merged(view.hs().iter().copied().chain(bars).collect());
     let rules = rules_across(&drawn, b[0], b[2]);
+    // The lines that hold code the face marks: no look for gutters cuts them.
+    let face_code = view.face_code();
+    let code: Vec<bool> = pieces
+        .iter()
+        .map(|line| {
+            line.iter().any(|p| {
+                (p.start..p.end).any(|k| face_code.get(prim(k) as usize).copied().unwrap_or(false))
+            })
+        })
+        .collect();
     let around = Around {
         rules: &rules,
+        code: &code,
         ..Around::default()
     };
     match grid_cells_with(&runs, &pieces, around, rows_needed, table_caption) {

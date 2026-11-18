@@ -815,6 +815,9 @@ pub struct PageView<'a> {
     /// For each run, whether it is code no pair or table rule reads (see
     /// [`crate::segment::mono::code_text`]), worked out once.
     code_text: OnceCell<Vec<bool>>,
+    /// For each run of the page, whether the face marks it as code, in a grid or not (see
+    /// [`PageView::face_code`]), worked out once.
+    face_code: OnceCell<Vec<bool>>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -1009,6 +1012,7 @@ impl<'a> PageView<'a> {
             pair_lines: OnceCell::new(),
             table_lines: OnceCell::new(),
             code_text: OnceCell::new(),
+            face_code: OnceCell::new(),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1239,6 +1243,17 @@ impl<'a> PageView<'a> {
                 .map(|s| s.bounds)
                 .collect();
             crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &grids)
+        })
+    }
+
+    /// For each run of the page, by its id, whether the face the segmentation judged marks it
+    /// as code (see [`crate::segment::mono::code_text`]), also in a grid of drawn lines: the
+    /// reading of a grid keeps such text for its cells, but no look for column bounds inside
+    /// pieces cuts it at the gaps between its tokens.
+    pub(crate) fn face_code(&self) -> &[bool] {
+        self.face_code.get_or_init(|| {
+            crate::work::add(self.page.texts.len() as u64);
+            crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &[])
         })
     }
 

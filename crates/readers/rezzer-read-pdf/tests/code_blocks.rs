@@ -2822,7 +2822,8 @@ fn refused_grid_of_code_page() -> Vec<u8> {
 
 /// Code in a ruled grid that is refused quietly (its rows would part the lines of one drawn
 /// cell) keeps its code mark: its lines are code, never cut into cells at the gaps their
-/// tokens share, and every token stands once.
+/// tokens share, and every token stands once. They are written as code (a fence without the
+/// `text` of text kept as laid out).
 #[test]
 fn code_in_a_quietly_refused_grid_is_never_cut_at_its_token_gaps() {
     let md = markdown(&read(&refused_grid_of_code_page()));
@@ -2843,5 +2844,8 @@ fn code_in_a_quietly_refused_grid_is_never_cut_at_its_token_gaps() {
             before.contains("set") && !before[before.rfind("set").unwrap_or(0)..].contains('|'),
             "the code line of {name} is cut into cells: {line}\n{md}"
         );
+        let at = md.lines().position(|l| l.contains(name)).unwrap_or(0);
+        let fence = md.lines().take(at).filter(|l| l.starts_with("```")).last();
+        assert_eq!(fence, Some("```"), "{name} is not written as code:\n{md}");
     }
 }

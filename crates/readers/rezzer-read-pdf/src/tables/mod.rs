@@ -395,6 +395,10 @@ pub(crate) struct Found {
     /// kept as laid out, aligned, not as paragraphs (see
     /// `layoutregions::extract::table::lines::laid_out_runs`).
     pub laid: Vec<u32>,
+    /// The runs the page's face marks as code that a grid refused quietly held (see
+    /// [`untagged_marked`]), by their ids (see [`Flow::ids`]): written as code, not as text
+    /// laid out.
+    pub code: Vec<u32>,
     /// The runs of blocks side by side that a paragraph wrapped in one of them shows (see
     /// `paragraph_columns`), by their ids (see [`Flow::ids`]): each line of such a block
     /// stays a line of its own, never joined to the line over it. Sorted when read.
@@ -627,6 +631,7 @@ pub(crate) fn untagged_marked(
                     found.held.resize(flow.ids.len(), false);
                 }
                 found.held[i] = true;
+                found.code.push(flow.ids[i]);
             }
         }
     }
