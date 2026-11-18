@@ -6219,10 +6219,7 @@ fn heads_over_drawn_boxes_whose_lines_change_style_stay_one_cell() {
                 first[2]
             ),
         ] {
-            assert!(
-                cells.iter().any(|c| *c == head),
-                "{style} {head}: {cells:?}\n{md}"
-            );
+            assert!(cells.contains(&head), "{style} {head}: {cells:?}\n{md}");
         }
     }
 }
