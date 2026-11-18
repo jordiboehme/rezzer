@@ -2137,3 +2137,57 @@ fn drawn_cells_stop_at_the_time_limit() {
     assert!(super::ruled::drawn_cells(&borders, &xs, &ys, &|| true).is_none());
     assert!(super::ruled::drawn_cells(&borders, &xs, &ys, &|| false).is_some());
 }
+
+/// [`close_pieces`] with the second label of line `k` at `seconds[k]`.
+fn close_pieces_each(numbers: &[&str], seconds: &[f32]) -> (Vec<TextRun>, Vec<Vec<Piece>>) {
+    let mut runs = Vec::new();
+    let mut pieces = Vec::new();
+    for (k, (n, second)) in numbers.iter().zip(seconds).enumerate() {
+        let y = 700.0 - 14.0 * k as f32;
+        let start = runs.len();
+        runs.push(run_at("Plorn", 0.0, y, k as u32));
+        runs.push(run_at(n, 100.0, y, k as u32));
+        runs.push(run_at("Dorn kind of the wex", *second, y, k as u32));
+        pieces.push(vec![
+            Piece {
+                x0: 0.0,
+                x1: 30.0,
+                start,
+                end: start + 1,
+            },
+            Piece {
+                x0: 100.0,
+                x1: second + 120.0,
+                start: start + 1,
+                end: start + 3,
+            },
+        ]);
+    }
+    (runs, pieces)
+}
+
+/// The look for gutters inside pieces costs work in line with the lines in the worst case
+/// too: gaps of one left end (every number ends at 112) and each of another width (the second
+/// labels start anywhere from 113 to 125), so no two gaps are alike. Bound set before the
+/// run: four times the lines cost less than five times the work. A pin: the look was in line
+/// with the lines here before it was bounded (gaps that do not match fall in a few classes of
+/// width, each looked at once).
+#[test]
+fn the_look_for_gutters_costs_work_in_line_with_the_lines_of_mixed_widths() {
+    let steps = |n: usize| {
+        let numbers = vec!["17"; n];
+        let seconds: Vec<f32> = (0..n).map(|k| 113.0 + 12.0 * k as f32 / n as f32).collect();
+        let (runs, pieces) = close_pieces_each(&numbers, &seconds);
+        let before = crate::work::work_steps()?;
+        let _ = super::grid::cut_at_gutters(&runs, &pieces);
+        Some(crate::work::work_steps()? - before)
+    };
+    let (Some(small), Some(large)) = (steps(1_000), steps(4_000)) else {
+        // A release build does not count work.
+        return;
+    };
+    assert!(
+        large < 5 * small,
+        "{small} steps for 1,000 lines, {large} for 4,000"
+    );
+}
