@@ -1178,7 +1178,9 @@ fn body_size<'a>(runs: impl Iterator<Item = &'a TextRun>) -> Option<f32> {
         }
     }
     by.into_iter()
-        .max_by_key(|&(size, n)| (n, -size))
+        // `Reverse`, not a negation: a negative or infinite size has the least tenth of a
+        // point, which a negation would overflow.
+        .max_by_key(|&(size, n)| (n, std::cmp::Reverse(size)))
         .map(|(size, _)| size as f32 / 10.0)
 }
 

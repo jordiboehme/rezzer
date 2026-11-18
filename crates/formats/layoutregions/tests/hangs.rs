@@ -298,3 +298,24 @@ fn an_unusable_run_sets_no_grid_and_no_line() {
     let ranges: Vec<(usize, usize)> = run_ranges(&bad).iter().map(|r| (r.start, r.end)).collect();
     assert_eq!(ranges, vec![(0, 1), (2, 3)]);
 }
+
+/// A page with lines in a monospaced face and a run of a negative or infinite size: the face
+/// judgement chose the body size by a negated tenth of a point, which a size of the least
+/// `i64` overflowed (a panic in a build with overflow checks). Found by the page fuzz target.
+#[test]
+fn a_run_of_negative_size_does_not_overflow_the_face_judgement() {
+    for size in [-10.0, f32::NEG_INFINITY, -3.0e38] {
+        let mut texts = vec![run("Vell gorm zarn", 50.0, 500.0, size, 0)];
+        for (k, line) in ["let plim = 1;", "let gorm = 2;", "zarn(plim);"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = run(line, 50.0, 400.0 - 12.0 * k as f32, 10.0, 1 + k as u32);
+            r.font = 2;
+            r.font_kind = FontKind::Monospace;
+            texts.push(r);
+        }
+        let p = page(texts, Vec::new());
+        segment_page_drawn(&p, &grids(&p.rules), &Limits::default(), &|| false);
+    }
+}
