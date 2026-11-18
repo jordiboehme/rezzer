@@ -666,20 +666,39 @@ pub fn type_page_with(
             None => {
                 let typed = type_segments(&view);
                 let unparted = view.strips_unparted();
+                let stopped = view.gutters_stopped.get();
                 drop(view);
                 let mut segs = segs;
                 say_unparted(&mut segs, unparted);
+                say_gutters_stopped(&mut segs, stopped);
                 return (segs, typed);
             }
         }
     };
     let mut segs = cut;
-    let (typed, unparted) = {
+    let (typed, unparted, stopped) = {
         let view = PageView::with(page, drawn, &segs, facts, ends_in_amount);
-        (type_segments(&view), view.strips_unparted())
+        let typed = type_segments(&view);
+        (typed, view.strips_unparted(), view.gutters_stopped.get())
     };
     say_unparted(&mut segs, unparted);
+    say_gutters_stopped(&mut segs, stopped);
     (segs, typed)
+}
+
+/// Says in the issues of `segs` that the look for column bounds inside the lines of a segment
+/// stopped at its work bound (see [`crate::extract::table::GUTTERS_STOPPED`]), when it did: the
+/// segment is no table of those lines, and its text is read as laid out.
+fn say_gutters_stopped(segs: &mut Segments, stopped: bool) {
+    if stopped {
+        segs.issues.push(crate::region::Issue {
+            what: format!(
+                "a table without rules is not read: {}",
+                crate::extract::table::GUTTERS_STOPPED
+            ),
+            kind: crate::region::IssueKind::Limit,
+        });
+    }
 }
 
 /// Says in the issues of `segs` that the page's strips were read without their dividers
@@ -818,6 +837,9 @@ pub struct PageView<'a> {
     /// For each run of the page, whether the face marks it as code, in a grid or not (see
     /// [`PageView::face_code`]), worked out once.
     face_code: OnceCell<Vec<bool>>,
+    /// Whether the look for gutters inside the pieces of a segment stopped at its work bound
+    /// (see [`crate::extract::table::GUTTERS_STOPPED`]): the page's issues say so.
+    gutters_stopped: std::cell::Cell<bool>,
     /// Whether each segment's lines read as sentences across a ruled table, worked out once.
     across: Vec<OnceCell<bool>>,
     /// The segments read as tables, by the bottom of their tables, lowest first.
@@ -1013,6 +1035,7 @@ impl<'a> PageView<'a> {
             table_lines: OnceCell::new(),
             code_text: OnceCell::new(),
             face_code: OnceCell::new(),
+            gutters_stopped: std::cell::Cell::new(false),
             across: (0..n).map(|_| OnceCell::new()).collect(),
             tables: OnceCell::new(),
             touching: OnceCell::new(),
@@ -1255,6 +1278,11 @@ impl<'a> PageView<'a> {
             crate::work::add(self.page.texts.len() as u64);
             crate::segment::mono::code_text(self.segs.face.as_ref(), &self.page.texts, &[])
         })
+    }
+
+    /// Notes that the look for gutters inside the pieces of a segment stopped at its bound.
+    pub(crate) fn gutters_stopped(&self) {
+        self.gutters_stopped.set(true);
     }
 
     /// The preformatted candidate of `seg` (see [`preformatted::type_preformatted`]).

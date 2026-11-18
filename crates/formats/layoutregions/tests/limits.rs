@@ -257,3 +257,46 @@ fn a_page_high_size_does_not_widen_the_caption_search() {
         "the caption over a table at {MAX_CAPTION_SIZE} points"
     );
 }
+
+/// A page of `n` lines without rules, each a label, a number set close before a second label
+/// (half a size or so apart, in one piece), and a count far right: the numbers end anywhere
+/// from 112 to 113 and the second labels start anywhere from 118 to 119, in another order, so
+/// no two gaps after the numbers share an end and every one matches all the others.
+fn jittered_column_page(n: usize) -> PageIn {
+    let mut texts = Vec::with_capacity(4 * n);
+    let top = 60.0 + 14.0 * n as f32;
+    for k in 0..n {
+        let y = top - 14.0 * k as f32;
+        let (j1, j2) = (k as f32 / n as f32, ((k * 7919) % n) as f32 / n as f32);
+        let line = k as u32;
+        texts.push(run("Plorn", 40.0, y, 30.0, 10.0, line));
+        texts.push(run("17", 100.0 + j1, y, 12.0, 10.0, line));
+        texts.push(run("Dorn kind", 118.0 + j2, y, 50.0, 10.0, line));
+        texts.push(run("3", 300.0, y, 6.0, 10.0, line));
+    }
+    page([600.0, top + 60.0], texts, Vec::new())
+}
+
+/// The engine typer names it in the page's issues when the look for column bounds inside the
+/// lines of a segment stops at its work bound (`GUTTER_WORK` steps a gap): a column jittered at
+/// both ends meets every other gap in each look, and three hundred lines pass the bound. The
+/// segment is read as no table of those lines, and every run stands once.
+#[test]
+fn the_engine_names_the_stop_of_the_look_for_gutters() {
+    let p = jittered_column_page(300);
+    let read = engine(&p, &Limits::default());
+    assert_every_run_once(&p, &read);
+    let said: Vec<&Issue> = read
+        .issues
+        .iter()
+        .filter(|i| {
+            i.what
+                .contains(layoutregions::extract::table::GUTTERS_STOPPED)
+        })
+        .collect();
+    assert!(
+        said.iter().any(|i| i.kind == IssueKind::Limit),
+        "{:?}",
+        read.issues
+    );
+}

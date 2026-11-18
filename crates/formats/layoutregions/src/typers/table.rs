@@ -1009,7 +1009,11 @@ fn lines(view: &PageView<'_>, seg: &Segment, given: bool) -> Find {
         code: &code,
         ..Around::default()
     };
-    match grid_cells_with(&runs, &pieces, around, rows_needed, table_caption) {
+    let read = grid_cells_with(&runs, &pieces, around, rows_needed, table_caption);
+    if read.as_ref().err() == Some(&GUTTERS_STOPPED) {
+        view.gutters_stopped();
+    }
+    match read {
         Ok(t) => {
             if !given && let Some(why) = view.area().refuses(b, &sizes) {
                 return refused_for(why);
