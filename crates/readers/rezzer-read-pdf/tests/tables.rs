@@ -5968,3 +5968,116 @@ fn a_line_whose_own_gaps_call_the_gutter_a_word_gap_is_cut_with_the_others() {
         "{cells:?}\n{md}"
     );
 }
+
+/// The heads of a blank form's columns, each a stack of lines over its own drawn box (a white
+/// box ruled in four rows for the values, its left edge at the head's left edge), as a year-end
+/// certificate draws them, with a currency sign right over two boxes. All words invented;
+/// sizes and places as drawn there (size 9, lines 10.8 apart). `shift` moves each head's lines
+/// right of its box's edge, in sizes. Its file.
+fn heads_over_boxes_pdf(shift: f32) -> Vec<u8> {
+    let heads: [(f32, &[&str]); 3] = [
+        (90.7, &["QIC", "table", "letter"]),
+        (
+            127.6,
+            &[
+                "Eornings at the",
+                "Lower Eornings",
+                "Limit {LFL}",
+                "{where eornings",
+                "are equal to or",
+                "exceed the LFL}",
+            ],
+        ),
+        (
+            221.1,
+            &[
+                "Eornings above",
+                "the LFL, up to",
+                "and including the",
+                "Primary",
+                "Threshold {PT}",
+            ],
+        ),
+    ];
+    let boxes: [(f32, f32); 3] = [(90.8, 119.4), (127.7, 212.5), (221.2, 306.0)];
+    // The bar of the section over the heads, with its title, and the bar of the next section
+    // under the boxes, filled across the form.
+    let mut c = String::from("0.9 g 80.8 513.4 518.7 16 re f 80.8 314.1 518.7 16 re f 0 g\n");
+    c += &show(
+        "F1",
+        10.0,
+        85.0,
+        518.0,
+        "Quib dorn tolvings in this plimment",
+    );
+    c += "0.5 w ";
+    for (x0, x1) in boxes {
+        // Each box filled white and stroked, as the form draws it.
+        c += &format!(
+            "1 g {x0} 336.7 {w} 96.4 re f 0 g {x0} 336.7 {w} 96.4 re S ",
+            w = x1 - x0
+        );
+        for y in [409.2f32, 385.2, 361.2] {
+            c += &format!("{x0} {y} m {x1} {y} l S ");
+        }
+    }
+    c += "\n";
+    for (x, lines) in heads {
+        for (k, line) in lines.iter().enumerate() {
+            c += &show("F1", 9.0, x + shift * 9.0, 499.6 - 10.8 * k as f32, line);
+        }
+    }
+    for x in [164.5f32, 258.3] {
+        c += &show("F1", 9.0, x, 435.0, "$");
+    }
+    pdf(&[Page::text(c)], "")
+}
+
+/// Each head's lines joined into one text, by the head's first word, as the cells of the
+/// tables read them, and whether two heads share a cell.
+fn heads_read(bytes: &[u8]) -> (Vec<String>, bool) {
+    let cells: Vec<String> = table_cells(bytes).into_iter().flatten().flatten().collect();
+    let shared = cells.iter().any(|c| {
+        ["QIC", "Eornings at", "Eornings above"]
+            .iter()
+            .filter(|h| c.contains(*h))
+            .count()
+            >= 2
+    });
+    (cells, shared)
+}
+
+/// The heads of a blank form, each a stack of lines over its own drawn box, are read through
+/// the reader without rules (no rule stands between the heads). A stack over its own box is
+/// one cell, the head of that box: its lines are not rows of their own, and no two heads share
+/// a cell.
+#[test]
+fn a_stack_of_head_lines_over_its_own_drawn_box_is_one_cell() {
+    let bytes = heads_over_boxes_pdf(0.0);
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{}", markdown(&read(&bytes)));
+    }
+    let (_, pages) = common::read_engine_pages(&bytes);
+    let found: Vec<_> = pages[0]
+        .regions
+        .regions
+        .iter()
+        .map(|r| (r.kind, r.signals.first().map(|s| s.id.clone())))
+        .collect();
+    assert!(
+        found
+            .iter()
+            .any(|(_, s)| s.as_deref() == Some("pdf.borderless.grid")),
+        "{found:?}"
+    );
+    let md = markdown(&read(&bytes));
+    let (cells, shared) = heads_read(&bytes);
+    assert!(!shared, "{cells:?}\n{md}");
+    for head in [
+        "QIC table letter",
+        "Eornings at the Lower Eornings Limit {LFL} {where eornings are equal to or exceed the LFL}",
+        "Eornings above the LFL, up to and including the Primary Threshold {PT}",
+    ] {
+        assert!(cells.iter().any(|c| c == head), "{head}: {cells:?}\n{md}");
+    }
+}

@@ -654,10 +654,24 @@ pub(crate) fn untagged_marked(
         })
         .collect();
     hsegs.sort_by(|a, b| a.at.total_cmp(&b.at));
+    // The drawn rectangles of the page: the boxes a stack of head lines may stand over.
+    let boxes: Vec<[f32; 4]> = drawn
+        .rules
+        .iter()
+        .filter(|r| r.kind.rect())
+        .map(|r| {
+            [
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            ]
+        })
+        .collect();
     borderless::borderless(
         page,
         flow,
-        (&table_areas(segments), &hsegs),
+        (&table_areas(segments), &hsegs, &boxes),
         &area,
         stop,
         &mut found,

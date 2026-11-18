@@ -80,11 +80,13 @@ fn line_areas(flow: &Flow, lines: &[FlowLine], areas: &[&Segment]) -> Vec<Option
 /// reads (see `tables::table_areas`), each as the union of its runs: a region holds the
 /// lines of one area, and a line with runs of none or of two areas is in no region. `hsegs`
 /// are the page's horizontal segments as drawn, sorted by height: the breaks of a rule across
-/// a region are column bounds (see [`around_of`]).
+/// a region are column bounds (see [`around_of`]). `boxes` are the page's drawn rectangles
+/// (x0, y0, x1, y1): a stack of head lines over its own box is one cell (see
+/// `grid::head_band`).
 pub(super) fn borderless(
     page: u32,
     flow: &mut Flow,
-    (areas, hsegs): (&[&Segment], &[Line]),
+    (areas, hsegs, boxes): (&[&Segment], &[Line], &[[f32; 4]]),
     area: &Area<'_>,
     stop: &dyn Fn() -> bool,
     found: &mut Found,
@@ -563,6 +565,7 @@ pub(super) fn borderless(
                 pictures: &near,
                 breaks: &breaks,
                 rules: &rules,
+                boxes,
             };
             let cells = grid_cells_with(&flow.runs, pieces, around, rows_needed, table_caption);
             let verdict = cells.and_then(|grid| {
@@ -1983,7 +1986,14 @@ mod tests {
         let read = |areas: &[&Segment]| {
             let mut flow = flow_of(runs.clone());
             let mut found = Found::default();
-            borderless(1, &mut flow, (areas, &[]), &area, &|| false, &mut found);
+            borderless(
+                1,
+                &mut flow,
+                (areas, &[], &[]),
+                &area,
+                &|| false,
+                &mut found,
+            );
             (table_words(&found), flow.runs.len())
         };
         // One area that holds every run: one table of all rows, as the page's union reads.
@@ -2047,7 +2057,14 @@ mod tests {
         };
         let mut found = Found::default();
         let every = area_of(0, 0..n as u32);
-        borderless(1, &mut flow, (&[&every], &[]), &area, &|| false, &mut found);
+        borderless(
+            1,
+            &mut flow,
+            (&[&every], &[], &[]),
+            &area,
+            &|| false,
+            &mut found,
+        );
         let left = [
             "Guest", "Sample", "Room", "101", "Arrival", "2030", "Nights", "3",
         ];
@@ -2115,7 +2132,7 @@ mod tests {
             borderless(
                 1,
                 &mut flow,
-                (&[&every], &rule),
+                (&[&every], &rule, &[]),
                 &area,
                 &|| false,
                 &mut found,
@@ -2181,7 +2198,7 @@ mod tests {
             borderless(
                 1,
                 &mut flow,
-                (&[&every], rule),
+                (&[&every], rule, &[]),
                 &area,
                 &|| false,
                 &mut found,
@@ -2275,7 +2292,14 @@ mod tests {
             };
             let mut found = Found::default();
             let every = area_of(0, 0..n as u32);
-            borderless(1, &mut flow, (&[&every], &[]), &area, &|| false, &mut found);
+            borderless(
+                1,
+                &mut flow,
+                (&[&every], &[], &[]),
+                &area,
+                &|| false,
+                &mut found,
+            );
             assert!(
                 found.doubts.iter().all(|d| d.1 != BLOCK_BY_BLOCK),
                 "{}: {:?}",

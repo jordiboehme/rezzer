@@ -2299,3 +2299,72 @@ fn a_long_column_of_values_ending_a_little_apart_is_looked_at_whole() {
         Some(GutterRead::Cut(vec![vec![1, 1, 1]; n]))
     );
 }
+
+/// Heads of three columns over their own boxes (size 10): a head of three lines at 0, heads of
+/// two lines at 100 and 200, lines 12 apart from 700, and three boxes with their left edges
+/// `shift` sizes left of the heads and their tops `gap` sizes under the last line. The rows of
+/// the region read as a grid, each row's cells as text.
+fn heads_over_boxes(shift: f32, gap: f32) -> Result<Vec<Vec<String>>, &'static str> {
+    let lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![
+        vec![
+            ("Plim", 0.0, 700.0, false),
+            ("Wex dorn", 100.0, 700.0, false),
+            ("Vell", 200.0, 700.0, false),
+        ],
+        vec![
+            ("gorm", 0.0, 688.0, false),
+            ("of the tolt", 100.0, 688.0, false),
+            ("quib set", 200.0, 688.0, false),
+        ],
+        vec![("zarn", 0.0, 676.0, false)],
+    ];
+    let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
+    let (runs, pieces) = grid_input(&refs);
+    let (x, top) = (-shift * 10.0, 676.0 - gap * 10.0);
+    let boxes = [
+        [x, top - 96.0, x + 60.0, top],
+        [x + 100.0, top - 96.0, x + 180.0, top],
+        [x + 200.0, top - 96.0, x + 280.0, top],
+    ];
+    let around = super::grid::Around {
+        boxes: &boxes,
+        ..Default::default()
+    };
+    super::grid::grid_cells_with(&runs, &pieces, around, 3, false).map(|t| {
+        t.rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| {
+                        c.runs
+                            .iter()
+                            .map(|&i| runs[i].text.trim())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+/// A stack of head lines over its own drawn box is one cell, the head of that box: the band of
+/// stacks is one row. The head starts at its box's left edge within `HEAD_EDGE` sizes (0.2
+/// sizes off: a head; 0.3 off: no head, the lines are rows of their own and too few for a
+/// table), and the boxes start within `HEAD_GAP` sizes under the band (1.9: the heads' boxes,
+/// 2.1: no head).
+#[test]
+fn a_stack_of_heads_over_its_own_box_is_one_cell() {
+    let head = vec![vec![
+        "Plim gorm zarn".to_string(),
+        "Wex dorn of the tolt".to_string(),
+        "Vell quib set".to_string(),
+    ]];
+    assert_eq!(heads_over_boxes(0.0, 1.0), Ok(head.clone()));
+    assert_eq!(heads_over_boxes(0.2, 1.0), Ok(head.clone()));
+    assert_eq!(heads_over_boxes(-0.2, 1.0), Ok(head.clone()));
+    assert!(heads_over_boxes(0.3, 1.0).is_err());
+    assert!(heads_over_boxes(-0.3, 1.0).is_err());
+    assert_eq!(heads_over_boxes(0.0, 1.9), Ok(head));
+    assert!(heads_over_boxes(0.0, 2.1).is_err());
+}

@@ -551,6 +551,97 @@ pub struct Around<'a> {
     /// The heights of the drawn rules that run across the whole width of the lines, top to
     /// bottom: the drawn rows the lines stand in (see [`by_drawn_row`]).
     pub rules: &'a [f32],
+    /// The drawn boxes of the page (x0, y0, x1, y1, from the bottom of the page): a box under
+    /// the lines can be the box their stacked lines are the head of (see [`head_band`]).
+    pub boxes: &'a [[f32; 4]],
+}
+
+/// A line's piece starts at a box's left edge when it lies within this share of the text size
+/// of it. The ink of a head's first letter stands a side bearing right of where the head is
+/// set (up to about a tenth of the size), and the form draws the box edge where the head is
+/// set; the next box stands a gap of about a text size away, and the boxes are wider still. So
+/// a quarter of the size tells this box's edge from any other. A share of the size, not points:
+/// a form drawn at half the size keeps its reading. Tests: a head 0.2 sizes right of its box's
+/// edge is its head, 0.3 sizes right is not.
+const HEAD_EDGE: f32 = 0.25;
+
+/// The boxes of a band of head stacks start at most this many text sizes under the band's last
+/// line: right under the heads, with at most a line of signs between (a currency sign over the
+/// box's values). Boxes further down belong to no head of these lines. Tests: boxes 1.9 sizes
+/// under the last line are the heads' boxes, 2.1 sizes are not.
+const HEAD_GAP: f32 = 2.0;
+
+/// The number of lines at the top of `pieces` (lines of a region, top to bottom) that are the
+/// heads of drawn boxes under them, stacked: every piece of each of these lines starts at the
+/// left edge of a box of `boxes` (see [`HEAD_EDGE`]) whose top lies under the line, the boxes so
+/// met stand in one row (their tops at one height, within the same share of the size) at most
+/// [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met, and one of them
+/// holds a stack of two lines or more. The form states it: a stack of lines over its own box is
+/// one cell, the head of that box. 0 when the lines show no such band. The steps are counted.
+fn head_band<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>], boxes: &[[f32; 4]]) -> usize {
+    if boxes.len() < 2 {
+        return 0;
+    }
+    // For each line of the band: the box each of its pieces starts at.
+    let mut met: Vec<Vec<usize>> = Vec::new();
+    let mut last: Option<(f32, f32)> = None;
+    for line in pieces {
+        let texted: Vec<&Piece> = line
+            .iter()
+            .filter(|p| {
+                runs[p.start..p.end]
+                    .iter()
+                    .any(|r| !r.text().trim().is_empty())
+            })
+            .collect();
+        let Some(first) = texted.first() else {
+            break;
+        };
+        let (y, size) = (runs[first.start].y(), runs[first.start].size());
+        let tol = HEAD_EDGE * size;
+        let mut at: Vec<usize> = Vec::new();
+        for p in &texted {
+            let x = runs[p.start..p.end]
+                .iter()
+                .find(|r| !r.text().trim().is_empty())
+                .map_or(p.x0, |r| r.x());
+            crate::work::add(boxes.len() as u64);
+            // The nearest box under the line whose left edge the piece starts at.
+            let under = (0..boxes.len())
+                .filter(|&b| (boxes[b][0] - x).abs() <= tol && boxes[b][3] < y)
+                .max_by(|&a, &b| boxes[a][3].total_cmp(&boxes[b][3]));
+            match under {
+                Some(b) => at.push(b),
+                None => break,
+            }
+        }
+        if at.len() < texted.len() {
+            break;
+        }
+        met.push(at);
+        last = Some((y, size));
+    }
+    if std::env::var_os("TRACE_P60").is_some() {
+        eprintln!("TRACE_HB boxes {} met {:?}", boxes.len(), met);
+    }
+    let Some((y, size)) = last else {
+        return 0;
+    };
+    let mut all: Vec<usize> = met.iter().flatten().copied().collect();
+    all.sort_unstable();
+    let stacked = all.windows(2).any(|w| w[0] == w[1]);
+    all.dedup();
+    let tops: Vec<f32> = all.iter().map(|&b| boxes[b][3]).collect();
+    let (lo, hi) = tops
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), t| (l.min(*t), h.max(*t)));
+    let one_row = hi - lo <= HEAD_EDGE * size;
+    let right_under = y - hi <= HEAD_GAP * size;
+    if met.len() >= 2 && all.len() >= 2 && stacked && one_row && right_under {
+        met.len()
+    } else {
+        0
+    }
 }
 
 /// The heights of the drawn rules of `hs` (lines across the page with their collinear pieces
@@ -1000,6 +1091,8 @@ pub fn grid_cells_with<R: LineRun>(
         None => None,
     };
     let pieces = cut.as_deref().unwrap_or(pieces);
+    // Stacks of lines at the top, each over its own drawn box: one row, each stack a cell.
+    let head = head_band(runs, pieces, around.boxes);
     let lines = pieces.len();
     let mut columns = with_sparse(columns_of(pieces), pieces);
     let header = pieces.first().and_then(|first| {
@@ -1141,6 +1234,10 @@ pub fn grid_cells_with<R: LineRun>(
         let stacked = !anchors.is_empty()
             && !row.is_empty()
             && row.iter().all(|x| number(x) && above.contains(&x.0));
+        // A line of a band of head stacks goes on in the first row: the drawing states it.
+        if k > 0 && k < head {
+            continue;
+        }
         // A thin line that runs over the columns is no line of the cells (a note).
         let thin = if full[k] || stacked || k == 0 || row.iter().any(runs_over) {
             None
@@ -1155,6 +1252,9 @@ pub fn grid_cells_with<R: LineRun>(
         above.extend(row.iter().filter(|x| number(x)).map(|x| x.0));
     }
     // The rows are the lines that fill the columns: a thin line is none and makes no table.
+    // Heads stacked over their own drawn boxes are stated by the drawing: the boxes are the
+    // table's body (empty on a blank form), so the band alone makes the table.
+    let rows_needed = if head > 0 { 1 } else { rows_needed };
     if anchors.len() < rows_needed.max(1) {
         return Err("too few rows");
     }
