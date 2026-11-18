@@ -145,7 +145,9 @@ fn joints_of(rules: &[Line]) -> Vec<(f32, f32)> {
     while k < sorted.len() {
         // The pieces within a snap of the first one of this height.
         let y = sorted[k].at;
-        let end = k + sorted[k..].partition_point(|r| r.at - y <= SNAP);
+        // At least the first piece: a height that is no number is within a snap of nothing,
+        // not even of itself, and the search would not move on.
+        let end = (k + sorted[k..].partition_point(|r| r.at - y <= SNAP)).max(k + 1);
         if end - k > 1 {
             let breaks = rule_breaks(&sorted[k..end], wide, &[y]);
             out.extend(breaks.into_iter().map(|x| (y, x)));

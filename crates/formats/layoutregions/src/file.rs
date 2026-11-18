@@ -596,8 +596,11 @@ pub fn learn_until<R: LineRun>(
         let mut i = 0;
         while i < at.len() {
             let low = at[i].0;
-            let mut j = i;
-            let mut pages_at = BTreeSet::new();
+            // The group holds its first line even where the step is no number (a size that is
+            // no number or negative, a place that is not finite), so each group takes one line
+            // at least and the grouping ends.
+            let mut pages_at = BTreeSet::from([at[i].1]);
+            let mut j = i + 1;
             while j < at.len() && at[j].0 - low <= Y_STEP * at[i].2.max(at[j].2) {
                 pages_at.insert(at[j].1);
                 j += 1;

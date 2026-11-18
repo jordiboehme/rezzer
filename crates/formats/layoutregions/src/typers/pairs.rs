@@ -190,7 +190,9 @@ fn rule_frames_under(rules: &[crate::segment::drawn::Line]) -> Vec<(Place, usize
     let mut k = 0;
     while k < sorted.len() {
         let top = sorted[k].1.at;
-        let end = k + sorted[k..].partition_point(|l| top - l.1.at <= snap);
+        // At least the first line: a height that is no number is within a snap of nothing,
+        // not even of itself, and the walk would not move on.
+        let end = (k + sorted[k..].partition_point(|l| top - l.1.at <= snap)).max(k + 1);
         let level = &sorted[k..end];
         for (_, low) in level {
             for (_, &(a, b, at, piece)) in sky.range(first(&sky, low.from)..) {
@@ -2186,6 +2188,36 @@ mod tests {
     use crate::segment::drawn::drawn;
     use crate::segment::segment_page;
     use crate::typers::FileIndex;
+
+    /// Lines at a height that is no number: the walk over the levels of heights took no line a
+    /// turn and ran without end. On a thread, so a read that does not end fails the test.
+    #[test]
+    fn lines_at_no_height_end_the_frames() {
+        use crate::segment::drawn::Line;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lines = [
+                Line {
+                    at: f32::NAN,
+                    from: 0.0,
+                    to: 100.0,
+                },
+                Line {
+                    at: f32::NAN,
+                    from: 0.0,
+                    to: 100.0,
+                },
+                Line {
+                    at: 10.0,
+                    from: 0.0,
+                    to: 100.0,
+                },
+            ];
+            let _ = tx.send(rule_frames_under(&lines).len());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the frames end");
+    }
 
     /// The frames of [`rule_frames_under`] without their top pieces.
     fn rule_frames(rules: &[crate::segment::drawn::Line]) -> Vec<Place> {
