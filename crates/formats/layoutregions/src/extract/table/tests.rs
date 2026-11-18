@@ -2368,3 +2368,58 @@ fn a_stack_of_heads_over_its_own_box_is_one_cell() {
     assert_eq!(heads_over_boxes(0.0, 1.9), Ok(head));
     assert!(heads_over_boxes(0.0, 2.1).is_err());
 }
+
+/// An item table whose header holds the titles of the first two columns in one piece (`Pos.`
+/// and `Article` a little apart), three item lines with their number and their name in pieces
+/// of their own, and under each a detail line that starts at the name's column: the detail
+/// lines have no text at the white stretch between the titles and say nothing of it, so the
+/// four lines that bound it are all the lines that speak, and the header is cut there. A
+/// detail line that starts left of the stretch runs across it and speaks against it: with
+/// three such lines, four of seven bound it, and the stretch is unsure.
+#[test]
+fn a_line_with_no_text_at_a_stretch_says_nothing_of_it() {
+    let read = |detail_at: f32| {
+        let mut lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![vec![
+            ("Pos.", 0.0, 700.0, false),
+            ("Article", 40.0, 700.0, false),
+        ]];
+        for (k, (n, name)) in [("1", "Plorn"), ("2", "Wexle"), ("3", "Gormet")]
+            .into_iter()
+            .enumerate()
+        {
+            let y = 686.0 - 28.0 * k as f32;
+            lines.push(vec![(n, 10.0, y, false), (name, 40.0, y, false)]);
+            lines.push(vec![("AB12C / X12Y3", detail_at, y - 14.0, false)]);
+        }
+        let mut runs = Vec::new();
+        let mut pieces = Vec::new();
+        for (k, line) in lines.iter().enumerate() {
+            let start = runs.len();
+            runs.extend(line.iter().map(|&(t, x, y, _)| run_at(t, x, y, k as u32)));
+            // The header's titles are one piece; every other run is a piece of its own.
+            pieces.push(if k == 0 {
+                vec![Piece {
+                    x0: 0.0,
+                    x1: 82.0,
+                    start,
+                    end: start + 2,
+                }]
+            } else {
+                (start..runs.len())
+                    .map(|i| Piece {
+                        x0: runs[i].x,
+                        x1: runs[i].x + runs[i].w,
+                        start: i,
+                        end: i + 1,
+                    })
+                    .collect()
+            });
+        }
+        gutter_read(&runs, &pieces)
+    };
+    let Some(GutterRead::Cut(cut)) = read(40.0) else {
+        panic!("{:?}", read(40.0));
+    };
+    assert_eq!(cut[0], [1, 1]);
+    assert_eq!(read(20.0), Some(GutterRead::Unsure));
+}

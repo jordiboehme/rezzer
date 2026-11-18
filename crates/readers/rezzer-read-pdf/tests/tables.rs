@@ -6062,7 +6062,7 @@ fn a_stack_of_head_lines_over_its_own_drawn_box_is_one_cell() {
         .regions
         .regions
         .iter()
-        .map(|r| (r.kind, r.signals.first().map(|s| s.id.clone())))
+        .map(|r| (r.kind, r.signals.first().map(|s| s.id.to_string())))
         .collect();
     assert!(
         found

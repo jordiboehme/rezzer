@@ -845,10 +845,11 @@ fn picture_column(
 }
 
 /// A gap inside a piece (two runs closer than the piece gap) is a gutter between two cells when
-/// at least this share of the region's lines with text bound the same white stretch: a run ends
-/// at its left side and the next run starts at its right side. Most lines, so that one line set
-/// otherwise (a section head beside the first label, with nothing on the left) does not hide a
-/// gutter the other lines show. Between [`GUTTER_UNSURE`] and this share the stretch is no sure
+/// at least this share of the lines that speak of it bound the same white stretch: a run ends at
+/// its left side and the next run starts at its right side. A line whose text runs across the
+/// stretch speaks against it; a line with no text there (it starts right of the stretch, or
+/// ends left of it) says nothing. Most lines, so that one line set otherwise (a section head
+/// beside the first label) does not hide a gutter the other lines show. Between [`GUTTER_UNSURE`] and this share the stretch is no sure
 /// gutter and no sure word gap (see [`Gutters::Unsure`]). Tests: 3 of 4 and 5 of 6 lines cut,
 /// 4 of 6 is unsure, so the share lies above 0.67 and at most 0.75.
 const GUTTER_SHARE: f32 = 0.75;
@@ -920,6 +921,8 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
         b: f32,
     }
     let mut gaps: Vec<Gap> = Vec::new();
+    // The left and right ends of every run with text.
+    let mut spans: Vec<(f32, f32)> = Vec::new();
     let mut texted = 0usize;
     for (k, line) in pieces.iter().enumerate() {
         let mut last: Option<f32> = None;
@@ -931,6 +934,7 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
                     continue;
                 }
                 any = true;
+                spans.push((r.x(), r.x() + r.w()));
                 if let Some(e) = last
                     && r.x() > e
                 {
@@ -978,6 +982,14 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     }
     stretches.sort_by(|x, y| (x.0 + x.1).total_cmp(&(y.0 + y.1)));
     let mids: Vec<f32> = stretches.iter().map(|s| (s.0 + s.1) / 2.0).collect();
+    // The lines whose text runs across a place: the runs that start at it or before, less those
+    // that end before it (the runs of a line do not overlap, so each such run is a line).
+    let mut starts: Vec<f32> = spans.iter().map(|s| s.0).collect();
+    let mut ends: Vec<f32> = spans.iter().map(|s| s.1).collect();
+    starts.sort_by(f32::total_cmp);
+    ends.sort_by(f32::total_cmp);
+    crate::work::add(spans.len() as u64);
+    let across = |x: f32| starts.partition_point(|s| *s <= x) - ends.partition_point(|e| *e < x);
     let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
     let mut steps = 0u64;
     // Each stretch looked at (one with a gap inside a piece wide enough against its line's word
@@ -994,20 +1006,25 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
         let (wide, mid) = (b - a, (a + b) / 2.0);
         let mut matched: Vec<usize> = Vec::new();
         let mut lines = 0usize;
-        for k in mids.partition_point(|m| *m < a)..mids.partition_point(|m| *m <= b) {
+        let (from, to) = (
+            mids.partition_point(|m| *m < a),
+            mids.partition_point(|m| *m <= b),
+        );
+        for (k, (oa, ob, others)) in stretches.iter().enumerate().take(to).skip(from) {
             steps += 1;
             crate::work::add(1);
             if steps > budget {
                 return Some(Gutters::Stopped);
             }
-            let (oa, ob, others) = &stretches[k];
             if *oa <= mid && *ob >= mid && (ob - b).abs() <= wide.min(ob - oa) {
                 lines += others.len();
                 matched.push(k);
             }
         }
+        // The lines that bound the stretch speak for it, those whose text runs across its middle
+        // against it; a line with no text there (a line that starts right of it) says nothing.
         if lines >= GUTTER_LINES {
-            looks.push((s, matched, lines as f32 / texted as f32));
+            looks.push((s, matched, lines as f32 / (lines + across(mid)) as f32));
         }
     }
     // A stretch most lines bound is a gutter: every gap inside a piece of the stretches it
