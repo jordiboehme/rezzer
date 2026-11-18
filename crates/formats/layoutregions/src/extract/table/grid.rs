@@ -626,9 +626,6 @@ fn head_band<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>], boxes: &[[f32; 4]]) 
         met.push(at);
         last = Some((y, size));
     }
-    if std::env::var_os("TRACE_P60").is_some() {
-        eprintln!("TRACE_HB boxes {} met {:?}", boxes.len(), met);
-    }
     let Some((y, size)) = last else {
         return 0;
     };
