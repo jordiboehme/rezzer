@@ -2586,6 +2586,41 @@ fn a_word_space_between_runs_is_never_a_gutter() {
     );
 }
 
+/// The word space of a gap is told by the sizes of the two runs beside it (the larger), not by
+/// the largest size of its line: `New` and `York` at size 10, 4.5 apart (wider than a word
+/// space at size 10), are cut where the lines bound the gap, though each line ends in a count
+/// set at size 14 (a word space there would be 5.6); 3.5 apart they stay one cell.
+#[test]
+fn a_word_space_is_told_by_the_runs_beside_the_gap() {
+    let read = |gap: f32| {
+        let second = 18.0 + gap;
+        let lines: Vec<Vec<(&str, f32, f32, bool)>> = ["York", "Jersey", "Mexico"]
+            .iter()
+            .enumerate()
+            .map(|(k, w)| {
+                let y = 686.0 - 14.0 * k as f32;
+                vec![
+                    ("New", 0.0, y, false),
+                    (*w, second, y, false),
+                    ("12", 100.0, y, false),
+                ]
+            })
+            .collect();
+        let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
+        let (mut runs, pieces) = grid_input(&refs);
+        for r in runs.iter_mut().filter(|r| r.text == "12") {
+            r.size = 14.0;
+        }
+        gutter_read(&runs, &pieces)
+    };
+    assert!(
+        matches!(read(4.5), Some(GutterRead::Cut(_))),
+        "{:?}",
+        read(4.5)
+    );
+    assert_eq!(read(3.5), None);
+}
+
 /// A word space that lines up in a share of the lines between `GUTTER_UNSURE` and
 /// `GUTTER_SHARE` keeps the region unsure, though it is never cut: three lines `New York` and
 /// so on bound a gap of 3.0 at size 10 (a word space), and two lines run across it, three of
