@@ -2561,3 +2561,29 @@ fn a_word_space_between_runs_is_never_a_gutter() {
         rows(&["York", "Jersey", "Mexico"], &["12", "5", "7"])
     );
 }
+
+/// A line whose gap holds the middle of a stretch but ends far right of it (a second label
+/// set 48 points after its number, against 14 in the other lines) does not bound the
+/// stretch, and no text of it runs across the stretch's middle: it neither counts for the
+/// stretch nor against it (see `GUTTER_SHARE`). Three lines that bound it and two such lines
+/// are cut (counted against, three of five would be unsure); two lines that bound it and one
+/// such line are not (counted for, three lines would make a gutter). A pin: green before.
+#[test]
+fn a_line_with_a_gap_elsewhere_neither_counts_for_nor_against_a_stretch() {
+    let read = |bound: usize, elsewhere: usize| {
+        let mut places = vec![(100.0, 126.0); bound];
+        places.extend(vec![(100.0, 160.0); elsewhere]);
+        let numbers = vec!["17"; places.len()];
+        let (runs, pieces) = close_pieces_moved(&numbers, &places);
+        gutter_read(&runs, &pieces)
+    };
+    let Some(GutterRead::Cut(cut)) = read(3, 2) else {
+        panic!(
+            "three lines that bound the stretch and two elsewhere: {:?}",
+            read(3, 2)
+        );
+    };
+    assert_eq!(cut[..3], [vec![1, 1, 1], vec![1, 1, 1], vec![1, 1, 1]]);
+    assert_eq!(cut[3..], [vec![1, 2], vec![1, 2]]);
+    assert_eq!(read(2, 1), None);
+}

@@ -846,12 +846,15 @@ fn picture_column(
 
 /// A gap inside a piece (two runs closer than the piece gap) is a gutter between two cells when
 /// at least this share of the lines that speak of it bound the same white stretch: a run ends at
-/// its left side and the next run starts at its right side. A line whose text runs across the
-/// stretch speaks against it; a line with no text there (it starts right of the stretch, or
-/// ends left of it) says nothing. Most lines, so that one line set otherwise (a section head
-/// beside the first label) does not hide a gutter the other lines show. Between [`GUTTER_UNSURE`] and this share the stretch is no sure
-/// gutter and no sure word gap (see [`Gutters::Unsure`]). Tests: 3 of 4 and 5 of 6 lines cut,
-/// 4 of 6 is unsure, so the share lies above 0.67 and at most 0.75.
+/// its left side and the next run starts at its right side. Only the lines whose text is at the
+/// stretch speak of it: a line whose text runs across the stretch's middle speaks against it; a
+/// line with no text there says nothing, whether it starts right of the stretch, ends left of
+/// it, or has a gap there that does not match the stretch (its right end lies further off than
+/// the narrower width). Most lines, so that one line set otherwise (a section head beside the
+/// first label) does not hide a gutter the other lines show. Between [`GUTTER_UNSURE`] and this
+/// share the stretch is no sure gutter and no sure word gap (see [`Gutters::Unsure`]). Tests: 3
+/// of 4 and 5 of 6 lines cut, 4 of 6 is unsure, so the share lies above 0.67 and at most 0.75;
+/// a line with its gap elsewhere neither counts for nor against a stretch.
 const GUTTER_SHARE: f32 = 0.75;
 
 /// A white stretch inside the pieces that more than this share of the lines bound, but fewer
