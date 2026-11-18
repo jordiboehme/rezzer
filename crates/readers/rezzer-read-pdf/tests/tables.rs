@@ -5975,6 +5975,11 @@ fn a_line_whose_own_gaps_call_the_gutter_a_word_gap_is_cut_with_the_others() {
 /// sizes and places as drawn there (size 9, lines 10.8 apart). `shift` moves each head's lines
 /// right of its box's edge, in sizes. Its file.
 fn heads_over_boxes_pdf(shift: f32) -> Vec<u8> {
+    heads_over_boxes_drawn(shift, "1 0 0 1 0 0")
+}
+
+/// [`heads_over_boxes_pdf`] drawn through the matrix `cm`.
+fn heads_over_boxes_drawn(shift: f32, cm: &str) -> Vec<u8> {
     let heads: [(f32, &[&str]); 3] = [
         (90.7, &["QIC", "table", "letter"]),
         (
@@ -6002,7 +6007,7 @@ fn heads_over_boxes_pdf(shift: f32) -> Vec<u8> {
     let boxes: [(f32, f32); 3] = [(90.8, 119.4), (127.7, 212.5), (221.2, 306.0)];
     // The bar of the section over the heads, with its title, and the bar of the next section
     // under the boxes, filled across the form.
-    let mut c = String::from("0.9 g 80.8 513.4 518.7 16 re f 80.8 314.1 518.7 16 re f 0 g\n");
+    let mut c = format!("q {cm} cm\n0.9 g 80.8 513.4 518.7 16 re f 80.8 314.1 518.7 16 re f 0 g\n");
     c += &show(
         "F1",
         10.0,
@@ -6030,6 +6035,7 @@ fn heads_over_boxes_pdf(shift: f32) -> Vec<u8> {
     for x in [164.5f32, 258.3] {
         c += &show("F1", 9.0, x, 435.0, "$");
     }
+    c += "Q\n";
     pdf(&[Page::text(c)], "")
 }
 
@@ -6079,5 +6085,13 @@ fn a_stack_of_head_lines_over_its_own_drawn_box_is_one_cell() {
         "Eornings above the LFL, up to and including the Primary Threshold {PT}",
     ] {
         assert!(cells.iter().any(|c| c == head), "{head}: {cells:?}\n{md}");
+    }
+    // The same form at half and twice its size, and moved, reads the same.
+    for cm in ["0.5 0 0 0.5 0 0", "2 0 0 2 -300 -500", "1 0 0 1 9 -13"] {
+        assert_eq!(
+            heads_read(&heads_over_boxes_drawn(0.0, cm)),
+            (cells.clone(), shared),
+            "{cm}"
+        );
     }
 }
