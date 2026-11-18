@@ -2547,6 +2547,101 @@ fn the_look_for_head_stacks_stops_at_its_work_bound() {
     );
 }
 
+/// The heads of three columns over their own boxes (size 10, lines 12 apart, as in
+/// [`heads_over_boxes`]) with a change of style inside each head: `bold first` sets each
+/// head's first line in bold, `number` puts a bold box number (`1`, `2`, `3`) in front of the
+/// first line in the same piece, `small last` sets each head's last line at size 8, `italic
+/// last` sets it in italics. The rows of the region as text.
+fn styled_heads(style: &str) -> Result<Vec<Vec<String>>, &'static str> {
+    let heads: [(f32, &[&str]); 3] = [
+        (0.0, &["Plim", "gorm", "zarn"]),
+        (100.0, &["Wex dorn", "of the tolt"]),
+        (200.0, &["Vell", "quib set"]),
+    ];
+    let mut runs: Vec<TextRun> = Vec::new();
+    for k in 0..3usize {
+        let y = 700.0 - 12.0 * k as f32;
+        for (n, (x, lines)) in heads.iter().enumerate() {
+            let Some(text) = lines.get(k) else {
+                continue;
+            };
+            let last = k + 1 == lines.len();
+            let mut at = *x;
+            if style == "number" && k == 0 {
+                let mut r = run_at(&format!("{}", n + 1), at, y, k as u32);
+                r.bold = true;
+                runs.push(r);
+                at += 9.0;
+            }
+            let mut r = run_at(text, at, y, k as u32);
+            r.bold = style == "bold first" && k == 0;
+            if style == "small last" && last {
+                r.size = 8.0;
+            }
+            r.italic = style == "italic last" && last;
+            runs.push(r);
+        }
+    }
+    let mut pieces: Vec<Vec<Piece>> = Vec::new();
+    let mut start = 0;
+    while start < runs.len() {
+        let end = start
+            + runs[start..]
+                .iter()
+                .take_while(|r| r.line == runs[start].line)
+                .count();
+        pieces.push(pieces_of(&runs, start, end));
+        start = end;
+    }
+    let top = 666.0;
+    let boxes = [
+        [0.0, top - 96.0, 60.0, top],
+        [100.0, top - 96.0, 180.0, top],
+        [200.0, top - 96.0, 280.0, top],
+    ];
+    let around = super::grid::Around {
+        boxes: &boxes,
+        ..Default::default()
+    };
+    super::grid::grid_cells_with(&runs, &pieces, around, 3, false).map(|t| {
+        t.rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| {
+                        let mut ids = c.runs.clone();
+                        ids.sort_unstable();
+                        ids.iter()
+                            .map(|&i| runs[i].text.trim())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+/// A head whose lines change style (a bold first line, a bold box number in front, a smaller or
+/// italic last line) is still one head over its box: the band of head stacks reads one row,
+/// each head one cell.
+#[test]
+fn heads_whose_lines_change_style_stay_one_row() {
+    for (style, first) in [
+        ("bold first", ["Plim", "Wex dorn", "Vell"]),
+        ("number", ["1 Plim", "2 Wex dorn", "3 Vell"]),
+        ("small last", ["Plim", "Wex dorn", "Vell"]),
+        ("italic last", ["Plim", "Wex dorn", "Vell"]),
+    ] {
+        let head = vec![vec![
+            format!("{} gorm zarn", first[0]),
+            format!("{} of the tolt", first[1]),
+            format!("{} quib set", first[2]),
+        ]];
+        assert_eq!(styled_heads(style), Ok(head), "{style}");
+    }
+}
+
 /// The boxes under a band of head stacks are one row of boxes when their tops lie within
 /// `HEAD_TOPS` sizes of each other: a box 0.2 sizes lower than the others is in the row of the
 /// heads' boxes, one 0.3 sizes lower is not, and the lines are rows of their own, too few for

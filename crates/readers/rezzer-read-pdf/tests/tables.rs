@@ -6117,6 +6117,116 @@ fn a_row_far_over_head_stacks_over_drawn_boxes_stays_apart() {
     }
 }
 
+/// The heads of a blank form over their own drawn boxes, as [`heads_over_boxes_pdf`] draws
+/// them, with a change of style inside each head: `bold first` sets each head's first line in
+/// Helvetica-Bold, `number` puts a bold box number in front of the first line, `small last`
+/// sets each head's last line at size 7 against 9.
+fn styled_heads_pdf(style: &str) -> Vec<u8> {
+    let heads: [(f32, &[&str]); 3] = [
+        (90.7, &["QIC", "table", "letter"]),
+        (
+            127.6,
+            &[
+                "Eornings at the",
+                "Lower Eornings",
+                "Limit {LFL}",
+                "{where eornings",
+                "are equal to or",
+                "exceed the LFL}",
+            ],
+        ),
+        (
+            221.1,
+            &[
+                "Eornings above",
+                "the LFL, up to",
+                "and including the",
+                "Primary",
+                "Threshold {PT}",
+            ],
+        ),
+    ];
+    let boxes: [(f32, f32); 3] = [(90.8, 119.4), (127.7, 212.5), (221.2, 306.0)];
+    let mut c = String::from("0.9 g 80.8 513.4 518.7 16 re f 80.8 314.1 518.7 16 re f 0 g\n");
+    c += &show(
+        "F1",
+        10.0,
+        85.0,
+        518.0,
+        "Quib dorn tolvings in this plimment",
+    );
+    c += "0.5 w ";
+    for (x0, x1) in boxes {
+        c += &format!(
+            "1 g {x0} 336.7 {w} 96.4 re f 0 g {x0} 336.7 {w} 96.4 re S ",
+            w = x1 - x0
+        );
+        for y in [409.2f32, 385.2, 361.2] {
+            c += &format!("{x0} {y} m {x1} {y} l S ");
+        }
+    }
+    c += "\n";
+    for (n, (x, lines)) in heads.iter().enumerate() {
+        for (k, line) in lines.iter().enumerate() {
+            let y = 499.6 - 10.8 * k as f32;
+            let last = k + 1 == lines.len();
+            let mut at = *x;
+            if style == "number" && k == 0 {
+                let number = format!("{}", n + 1);
+                c += &show("F2", 9.0, at, y, &number);
+                at += bold_width(&number, 9.0) + 2.5;
+            }
+            let font = if style == "bold first" && k == 0 {
+                "F2"
+            } else {
+                "F1"
+            };
+            let size = if style == "small last" && last {
+                7.0
+            } else {
+                9.0
+            };
+            c += &show(font, size, at, y, line);
+        }
+    }
+    for x in [164.5f32, 258.3] {
+        c += &show("F1", 9.0, x, 435.0, "$");
+    }
+    pdf(&[Page::text(c)], "")
+}
+
+/// A head of a blank form whose lines change style (a bold first line, a bold box number in
+/// front, a smaller last line) is still one head over its box: each head is one cell, and no
+/// line of a head stands in another row.
+#[test]
+fn heads_over_drawn_boxes_whose_lines_change_style_stay_one_cell() {
+    for (style, first) in [
+        ("bold first", ["QIC", "Eornings at the", "Eornings above"]),
+        ("number", ["1 QIC", "2 Eornings at the", "3 Eornings above"]),
+        ("small last", ["QIC", "Eornings at the", "Eornings above"]),
+    ] {
+        let bytes = styled_heads_pdf(style);
+        let md = markdown(&read(&bytes));
+        let (cells, _) = heads_read(&bytes);
+        for head in [
+            format!("{} table letter", first[0]),
+            format!(
+                "{} Lower Eornings Limit {{LFL}} {{where eornings are equal to or exceed the LFL}}",
+                first[1]
+            ),
+            format!(
+                "{} the LFL, up to and including the Primary Threshold {{PT}}",
+                first[2]
+            ),
+        ] {
+            assert!(
+                cells.iter().any(|c| *c == head),
+                "{style} {head}: {cells:?}\n{md}"
+            );
+        }
+    }
+}
+
 /// The heads of a blank form, each a stack of lines over its own drawn box, are read through
 /// the reader without rules (no rule stands between the heads). A stack over its own box is
 /// one cell, the head of that box: its lines are not rows of their own, and no two heads share
