@@ -42,8 +42,8 @@ use crate::extract::table::ruled::{
 use crate::extract::table::sections::sections;
 use crate::extract::table::{
     CONTENTS, CROSSES_LINES, Cells, DRAWN_LINES_UNSURE, EMPTY_CELLS, GUTTERS_STOPPED,
-    GUTTERS_UNSURE, LONG_TEXT, MAX_SQUARES, NO_ROWS_AND_COLUMNS, ROWS_ALIKE, RUNS_ON, RunRange,
-    SHORT_CELL, TableOut, header_of, middle,
+    GUTTERS_UNSURE, HEADS_STOPPED, LONG_TEXT, MAX_SQUARES, NO_ROWS_AND_COLUMNS, ROWS_ALIKE,
+    RUNS_ON, RunRange, SHORT_CELL, TableOut, header_of, middle,
 };
 use crate::input::{PrimId, TextRun};
 use crate::line::LineRun;
@@ -266,7 +266,9 @@ fn speaks_for(why: &'static str) -> Option<Speaks> {
         ON_PICTURE | TINY_TEXT | FIGURE_NEAR => Some(Speaks::Figure),
         PAGE_FRAME | MANY_COLUMNS | EMPTY_CELLS | NO_ROWS_AND_COLUMNS | CROSSES_LINES | COMB
         | ROWS_ALIKE | CONTENTS | SIDE_BLOCKS | ALTERNATING | INTERLEAVED | STRIP_INSIDE
-        | DRAWN_LINES_UNSURE | GUTTERS_UNSURE | GUTTERS_STOPPED => Some(Speaks::Spatial),
+        | DRAWN_LINES_UNSURE | GUTTERS_UNSURE | GUTTERS_STOPPED | HEADS_STOPPED => {
+            Some(Speaks::Spatial)
+        }
         _ => None,
     }
 }

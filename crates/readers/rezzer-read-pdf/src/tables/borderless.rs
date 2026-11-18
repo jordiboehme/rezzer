@@ -661,6 +661,7 @@ pub(super) fn borderless(
                         table::DRAWN_LINES_UNSURE,
                         table::GUTTERS_UNSURE,
                         table::GUTTERS_STOPPED,
+                        table::HEADS_STOPPED,
                     ]
                     .contains(&why)
                     {
@@ -711,6 +712,12 @@ pub(super) fn borderless(
                 found.skipped.push(format!(
                     "the look for column bounds inside the lines of a block on page {page} \
                      stopped at its work bound: the block is kept as laid out"
+                ));
+            }
+            if laid == table::HEADS_STOPPED {
+                found.skipped.push(format!(
+                    "the look for heads over drawn boxes in a block on page {page} stopped at \
+                     its work bound: the block is kept as laid out"
                 ));
             }
             if !said {

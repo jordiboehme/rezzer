@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use super::banded::{long_or_prose, run_on_rows};
 use super::{
     CAPTIONED_CELL, CELL_GAP, CONTENTS, CellOut, DRAWN_LINES_UNSURE, GUTTERS_STOPPED,
-    GUTTERS_UNSURE, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange, SHORT_CELL, TableOut,
-    TitleCut,
+    GUTTERS_UNSURE, HEADS_STOPPED, ROWS_ALIKE, RUNS_ON, RUNS_OVER_COLUMNS, RunRange, SHORT_CELL,
+    TableOut, TitleCut,
 };
 use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
@@ -572,8 +572,11 @@ const HEAD_EDGE: f32 = 0.25;
 
 /// The boxes of a band of head stacks start at most this many text sizes under the band's last
 /// line: right under the heads, with at most a line of signs between (a currency sign over the
-/// box's values). Boxes further down belong to no head of these lines. Tests: boxes 1.9 sizes
-/// under the last line are the heads' boxes, 2.1 sizes are not.
+/// box's values). Boxes further down belong to no head of these lines. The lines of the band
+/// stand at most as far apart: the lines of a head follow each other a line pitch apart (about
+/// 1.2 sizes), and a row set further above, with a line of space or more between, is no line
+/// of the heads. Tests: boxes 1.9 sizes under the last line are the heads' boxes, 2.1 sizes are
+/// not; a row 1.9 sizes over the heads goes on in them, 2.1 sizes over them stands apart.
 const HEAD_GAP: f32 = 2.0;
 
 /// The boxes a band of head stacks stands over are one row of boxes when their tops lie within
@@ -585,20 +588,54 @@ const HEAD_GAP: f32 = 2.0;
 /// apart are one row of boxes under the heads, 0.3 sizes apart are not.
 const HEAD_TOPS: f32 = 0.25;
 
-/// The number of lines at the top of `pieces` (lines of a region, top to bottom) that are the
-/// heads of drawn boxes under them, stacked: every piece of each of these lines starts at the
-/// left edge of a box of `boxes` (see [`HEAD_EDGE`]) whose top lies under the line, the boxes so
-/// met stand in one row (their tops at one height, within [`HEAD_TOPS`] sizes) at most
-/// [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met, and one of them
-/// holds a stack of two lines or more. The form states it: a stack of lines over its own box is
-/// one cell, the head of that box. 0 when the lines show no such band. The steps are counted.
-fn head_band<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>], boxes: &[[f32; 4]]) -> usize {
+/// The most steps the look for a band of head stacks may take for each piece of the region:
+/// sixty-four. A piece's look is a binary search of the boxes by their left edge (one step)
+/// and a step for each box whose left edge lies within [`HEAD_EDGE`] sizes of the piece's start
+/// (a column of boxes drawn under each other is walked whole). The look ends at the first line
+/// that is no line of the band, and at the first line whose boxes leave the row of boxes under
+/// the lines before it (see [`HEAD_TOPS`]). So `p` pieces looked at over columns of `c` boxes
+/// take `p * (c + 1)` steps, against `64` for each piece of the region: a form's band meets a
+/// few boxes at each edge (P60: two, a box filled and stroked), and a table of drawn boxes
+/// looks at the pieces of one line or two over columns as long as its rows. Pieces that meet
+/// more than sixty-three boxes each at their edge, with the region's other pieces too few to
+/// pay for them, stand over stacks of boxes no form draws for its heads: the look stops with a
+/// note of the limit ([`HEADS_STOPPED`]). Tests: heads whose pieces (seven, all of the region)
+/// meet forty-one boxes each (`7 * 42` steps against `7 * 64`) are read, a hundred and one each
+/// (`7 * 102`) stop; a bound of thirty-two, or of a hundred and twenty-eight, turns them.
+pub const HEAD_WORK: u64 = 64;
+
+/// The band of head stacks at the top of `pieces` (lines of a region, top to bottom), as the
+/// range of its lines: lines that are the heads of drawn boxes under them, stacked. Every piece
+/// of each of these lines starts at the left edge of a box of `boxes` (see [`HEAD_EDGE`]) whose
+/// top lies under the line, the boxes so met stand in one row (their tops within [`HEAD_TOPS`]
+/// sizes), at most [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met,
+/// and one of them holds a stack of two lines or more. Going up from the boxes, the band ends at
+/// the first gap between its lines wider than [`HEAD_GAP`] sizes: a row set further above (a
+/// title row at the box edges) is no line of the heads, and its lines stay lines of their own
+/// before the band. The form states it: a stack of lines over its own box is one cell, the head
+/// of that box. An empty range when the lines show no such band. The steps are counted, and
+/// the look stops at [`HEAD_WORK`] steps a piece.
+fn head_band<R: LineRun>(
+    runs: &[R],
+    pieces: &[Vec<Piece>],
+    boxes: &[[f32; 4]],
+) -> Result<std::ops::Range<usize>, &'static str> {
     if boxes.len() < 2 {
-        return 0;
+        return Ok(0..0);
     }
-    // For each line of the band: the box each of its pieces starts at.
+    let all_pieces: usize = pieces.iter().map(Vec::len).sum();
+    let budget = HEAD_WORK.saturating_mul(all_pieces as u64);
+    let mut steps = 0u64;
+    // The boxes by their left edge.
+    let mut by_left: Vec<usize> = (0..boxes.len()).collect();
+    by_left.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]));
+    crate::work::add(boxes.len() as u64);
+    let lefts: Vec<f32> = by_left.iter().map(|&b| boxes[b][0]).collect();
+    // For each line of the band: the box each of its pieces starts at, and its baseline and size.
     let mut met: Vec<Vec<usize>> = Vec::new();
-    let mut last: Option<(f32, f32)> = None;
+    let mut at_line: Vec<(f32, f32)> = Vec::new();
+    // The lowest and highest top of the boxes met so far.
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for line in pieces {
         let texted: Vec<&Piece> = line
             .iter()
@@ -614,44 +651,73 @@ fn head_band<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>], boxes: &[[f32; 4]]) 
         let (y, size) = (runs[first.start].y(), runs[first.start].size());
         let tol = HEAD_EDGE * size;
         let mut at: Vec<usize> = Vec::new();
+        let (mut l, mut h) = (lo, hi);
         for p in &texted {
             let x = runs[p.start..p.end]
                 .iter()
                 .find(|r| !r.text().trim().is_empty())
                 .map_or(p.x0, |r| r.x());
-            crate::work::add(boxes.len() as u64);
             // The nearest box under the line whose left edge the piece starts at.
-            let under = (0..boxes.len())
-                .filter(|&b| (boxes[b][0] - x).abs() <= tol && boxes[b][3] < y)
-                .max_by(|&a, &b| boxes[a][3].total_cmp(&boxes[b][3]));
-            match under {
-                Some(b) => at.push(b),
-                None => break,
+            let from = lefts.partition_point(|e| *e < x - tol);
+            let mut under: Option<usize> = None;
+            steps += 1;
+            crate::work::add(1);
+            for &b in by_left[from..]
+                .iter()
+                .take_while(|&&b| boxes[b][0] <= x + tol)
+            {
+                steps += 1;
+                crate::work::add(1);
+                if steps > budget {
+                    return Err(HEADS_STOPPED);
+                }
+                if boxes[b][3] < y && under.is_none_or(|u| boxes[b][3] > boxes[u][3]) {
+                    under = Some(b);
+                }
             }
+            let Some(b) = under else {
+                break;
+            };
+            at.push(b);
+            l = l.min(boxes[b][3]);
+            h = h.max(boxes[b][3]);
         }
         if at.len() < texted.len() {
             break;
         }
+        // A line whose boxes leave the row of boxes under the lines before it: the lines stand
+        // over no one row of boxes, and the look ends.
+        if h - l > HEAD_TOPS * size {
+            return Ok(0..0);
+        }
+        (lo, hi) = (l, h);
         met.push(at);
-        last = Some((y, size));
+        at_line.push((y, size));
     }
-    let Some((y, size)) = last else {
-        return 0;
+    let Some(&(y, size)) = at_line.last() else {
+        return Ok(0..0);
     };
-    let mut all: Vec<usize> = met.iter().flatten().copied().collect();
+    if y - hi > HEAD_GAP * size {
+        return Ok(0..0);
+    }
+    // Going up from the boxes, the band ends at the first gap between its lines wider than
+    // `HEAD_GAP` sizes.
+    let end = met.len();
+    let mut start = end - 1;
+    while start > 0 && at_line[start - 1].0 - at_line[start].0 <= HEAD_GAP * at_line[start].1 {
+        start -= 1;
+    }
+    let mut all: Vec<usize> = met[start..].iter().flatten().copied().collect();
     all.sort_unstable();
     let stacked = all.windows(2).any(|w| w[0] == w[1]);
     all.dedup();
-    let tops: Vec<f32> = all.iter().map(|&b| boxes[b][3]).collect();
-    let (lo, hi) = tops
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(l, h), t| (l.min(*t), h.max(*t)));
-    let one_row = hi - lo <= HEAD_TOPS * size;
-    let right_under = y - hi <= HEAD_GAP * size;
-    if met.len() >= 2 && all.len() >= 2 && stacked && one_row && right_under {
-        met.len()
+    let (lo, hi) = all.iter().fold((f32::MAX, f32::MIN), |(l, h), &b| {
+        (l.min(boxes[b][3]), h.max(boxes[b][3]))
+    });
+    if end - start >= 2 && all.len() >= 2 && stacked && hi - lo <= HEAD_TOPS * size {
+        Ok(start..end)
     } else {
-        0
+        Ok(0..0)
     }
 }
 
@@ -1351,7 +1417,7 @@ pub fn grid_cells_with<R: LineRun>(
     };
     let pieces = cut.as_deref().unwrap_or(pieces);
     // Stacks of lines at the top, each over its own drawn box: one row, each stack a cell.
-    let head = head_band(runs, pieces, around.boxes);
+    let head = head_band(runs, pieces, around.boxes)?;
     let lines = pieces.len();
     let mut columns = with_sparse(columns_of(pieces), pieces);
     let header = pieces.first().and_then(|first| {
@@ -1493,8 +1559,9 @@ pub fn grid_cells_with<R: LineRun>(
         let stacked = !anchors.is_empty()
             && !row.is_empty()
             && row.iter().all(|x| number(x) && above.contains(&x.0));
-        // A line of a band of head stacks goes on in the first row: the drawing states it.
-        if k > 0 && k < head {
+        // A line of a band of head stacks goes on in the band's first row: the drawing states
+        // it.
+        if k > head.start && k < head.end {
             continue;
         }
         // A thin line that runs over the columns is no line of the cells (a note).
@@ -1513,7 +1580,7 @@ pub fn grid_cells_with<R: LineRun>(
     // The rows are the lines that fill the columns: a thin line is none and makes no table.
     // Heads stacked over their own drawn boxes are stated by the drawing: the boxes are the
     // table's body (empty on a blank form), so the band alone makes the table.
-    let rows_needed = if head > 0 { 1 } else { rows_needed };
+    let rows_needed = if head.is_empty() { rows_needed } else { 1 };
     if anchors.len() < rows_needed.max(1) {
         return Err("too few rows");
     }

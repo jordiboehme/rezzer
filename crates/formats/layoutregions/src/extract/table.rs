@@ -110,6 +110,12 @@ pub const GUTTERS_UNSURE: &str =
 pub const GUTTERS_STOPPED: &str =
     "the look for column bounds inside its lines stopped at its work bound";
 
+/// Why lines without rules are no table: the look for a band of head stacks over drawn boxes
+/// passed its work bound (see `grid::HEAD_WORK`). The reader keeps the text as laid out and notes
+/// the limit.
+pub const HEADS_STOPPED: &str =
+    "the look for heads over drawn boxes above its lines stopped at its work bound";
+
 /// Why cells are no table's. Cells whose text goes on into the cell below like prose.
 pub const RUNS_ON: &str = "its text runs on from row to row like prose";
 

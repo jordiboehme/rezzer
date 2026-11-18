@@ -5980,6 +5980,12 @@ fn heads_over_boxes_pdf(shift: f32) -> Vec<u8> {
 
 /// [`heads_over_boxes_pdf`] drawn through the matrix `cm`.
 fn heads_over_boxes_drawn(shift: f32, cm: &str) -> Vec<u8> {
+    heads_over_boxes_with_row(shift, cm, None)
+}
+
+/// [`heads_over_boxes_drawn`] with a row `Part | Year end | Code` at the boxes' left edges
+/// `above` line pitches over the heads' first line, if any.
+fn heads_over_boxes_with_row(shift: f32, cm: &str, above: Option<f32>) -> Vec<u8> {
     let heads: [(f32, &[&str]); 3] = [
         (90.7, &["QIC", "table", "letter"]),
         (
@@ -6035,6 +6041,11 @@ fn heads_over_boxes_drawn(shift: f32, cm: &str) -> Vec<u8> {
     for x in [164.5f32, 258.3] {
         c += &show("F1", 9.0, x, 435.0, "$");
     }
+    if let Some(d) = above {
+        for (x, word) in [(90.7f32, "Part"), (127.6, "Year end"), (221.1, "Code")] {
+            c += &show("F1", 9.0, x, 499.6 + 10.8 * d, word);
+        }
+    }
     c += "Q\n";
     pdf(&[Page::text(c)], "")
 }
@@ -6051,6 +6062,33 @@ fn heads_read(bytes: &[u8]) -> (Vec<String>, bool) {
             >= 2
     });
     (cells, shared)
+}
+
+/// A row at the boxes' left edges five line pitches over the heads of a blank form is not
+/// glued to the heads: the heads are read as without it, each a cell of its own. A pin: the
+/// reader puts such a row in a region of its own.
+#[test]
+fn a_row_far_over_head_stacks_over_drawn_boxes_stays_apart() {
+    let bytes = heads_over_boxes_with_row(0.0, "1 0 0 1 0 0", Some(5.0));
+    let md = markdown(&read(&bytes));
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{md}");
+    }
+    let (cells, shared) = heads_read(&bytes);
+    assert!(!shared, "{cells:?}\n{md}");
+    assert!(
+        !cells
+            .iter()
+            .any(|c| c.contains("Part one") && c.contains("QIC")),
+        "{cells:?}\n{md}"
+    );
+    for head in [
+        "QIC table letter",
+        "Eornings at the Lower Eornings Limit {LFL} {where eornings are equal to or exceed the LFL}",
+        "Eornings above the LFL, up to and including the Primary Threshold {PT}",
+    ] {
+        assert!(cells.iter().any(|c| c == head), "{head}: {cells:?}\n{md}");
+    }
 }
 
 /// The heads of a blank form, each a stack of lines over its own drawn box, are read through

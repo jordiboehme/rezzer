@@ -2400,7 +2400,29 @@ fn heads_over_boxes_stepped(
     gap: f32,
     step: f32,
 ) -> Result<Vec<Vec<String>>, &'static str> {
-    let lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![
+    heads_over_boxes_with(shift, gap, step, None, 0)
+}
+
+/// [`heads_over_boxes_stepped`] with a row `Part one | Year end | Code` at the boxes' left
+/// edges `above` sizes over the heads' first line, if any, and `more` boxes under each box at
+/// its left edge, each a point lower than the one before.
+fn heads_over_boxes_with(
+    shift: f32,
+    gap: f32,
+    step: f32,
+    above: Option<f32>,
+    more: usize,
+) -> Result<Vec<Vec<String>>, &'static str> {
+    let mut lines: Vec<Vec<(&str, f32, f32, bool)>> = Vec::new();
+    if let Some(d) = above {
+        let y = 700.0 + d * 10.0;
+        lines.push(vec![
+            ("Part one", 0.0, y, false),
+            ("Year end", 100.0, y, false),
+            ("Code", 200.0, y, false),
+        ]);
+    }
+    lines.extend(vec![
         vec![
             ("Plim", 0.0, 700.0, false),
             ("Wex dorn", 100.0, 700.0, false),
@@ -2412,15 +2434,21 @@ fn heads_over_boxes_stepped(
             ("quib set", 200.0, 688.0, false),
         ],
         vec![("zarn", 0.0, 676.0, false)],
-    ];
+    ]);
     let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
     let (runs, pieces) = grid_input(&refs);
     let (x, top) = (-shift * 10.0, 676.0 - gap * 10.0);
-    let boxes = [
+    let mut boxes = vec![
         [x, top - 96.0, x + 60.0, top],
         [x + 100.0, top - 96.0, x + 180.0, top],
         [x + 200.0, top - 96.0, x + 280.0, top - step * 10.0],
     ];
+    for k in 0..more {
+        let t = top - 97.0 - k as f32;
+        for e in [x, x + 100.0, x + 200.0] {
+            boxes.push([e, t - 10.0, e + 60.0, t]);
+        }
+    }
     let around = super::grid::Around {
         boxes: &boxes,
         ..Default::default()
@@ -2462,6 +2490,61 @@ fn a_stack_of_heads_over_its_own_box_is_one_cell() {
     assert!(heads_over_boxes(-0.3, 1.0).is_err());
     assert_eq!(heads_over_boxes(0.0, 1.9), Ok(head));
     assert!(heads_over_boxes(0.0, 2.1).is_err());
+}
+
+/// Going up from the boxes, the band of head stacks ends at the first gap between its lines
+/// wider than `HEAD_GAP` sizes: a row at the boxes' left edges five line pitches (6 sizes) or
+/// 2.1 sizes over the heads is a row of its own, not glued to the heads; 1.9 sizes over them,
+/// it goes on in them (the heads' own lines stand 1.2 sizes apart).
+#[test]
+fn a_row_far_over_head_stacks_is_no_line_of_the_heads() {
+    let row = || {
+        vec![
+            "Part one".to_string(),
+            "Year end".to_string(),
+            "Code".to_string(),
+        ]
+    };
+    let heads = || {
+        vec![
+            "Plim gorm zarn".to_string(),
+            "Wex dorn of the tolt".to_string(),
+            "Vell quib set".to_string(),
+        ]
+    };
+    for above in [6.0, 2.1] {
+        assert_eq!(
+            heads_over_boxes_with(0.0, 1.0, 0.0, Some(above), 0),
+            Ok(vec![row(), heads()]),
+            "{above}"
+        );
+    }
+    assert_eq!(
+        heads_over_boxes_with(0.0, 1.0, 0.0, Some(1.9), 0),
+        Ok(vec![vec![
+            "Part one Plim gorm zarn".to_string(),
+            "Year end Wex dorn of the tolt".to_string(),
+            "Code Vell quib set".to_string(),
+        ]])
+    );
+}
+
+/// The look for a band of head stacks takes a step for each piece and one for each box at its
+/// left edge, at most `HEAD_WORK` steps for each piece of the region: the seven pieces of the
+/// heads over columns of forty-one boxes each are read (`7 * 42` steps), over columns of a
+/// hundred and one each the look stops and says so (`7 * 102`, over `7 * 64`).
+#[test]
+fn the_look_for_head_stacks_stops_at_its_work_bound() {
+    let head = vec![vec![
+        "Plim gorm zarn".to_string(),
+        "Wex dorn of the tolt".to_string(),
+        "Vell quib set".to_string(),
+    ]];
+    assert_eq!(heads_over_boxes_with(0.0, 1.0, 0.0, None, 40), Ok(head));
+    assert_eq!(
+        heads_over_boxes_with(0.0, 1.0, 0.0, None, 100),
+        Err(super::HEADS_STOPPED)
+    );
 }
 
 /// The boxes under a band of head stacks are one row of boxes when their tops lie within
