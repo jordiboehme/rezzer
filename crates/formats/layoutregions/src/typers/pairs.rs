@@ -2574,7 +2574,7 @@ mod tests {
                 y: 683.0,
                 w: 20.0,
                 h: 0.0,
-                size: 0.0,
+                size: f32::MIN_POSITIVE,
                 font: 1,
                 font_kind: FontKind::Proportional,
                 bold: false,

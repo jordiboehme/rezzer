@@ -301,6 +301,16 @@ fn segment_edges(
     b.joined.sort_by(|a, c| a.at.total_cmp(&c.at));
     let every = all_prims(page);
     work::add(every.len() as u64);
+    let unusable = page.unusable().len();
+    if unusable > 0 {
+        b.issues.push(Issue {
+            what: format!(
+                "{unusable} pieces of the page have a size or a place that is no finite number, \
+                 or a size that is no normal number above 0; the region search leaves them out"
+            ),
+            kind: IssueKind::Damaged,
+        });
+    }
     let frame = Bounds {
         x0: 0.0,
         y0: 0.0,
@@ -780,8 +790,12 @@ impl Builder<'_> {
             self.short.push(root);
             return None;
         }
-        // Given regions first; their primitives are taken out of the rest.
+        // Given regions first; their primitives are taken out of the rest. A piece the engine
+        // cannot read (see `PageIn::usable`) is taken before them: it is in no segment.
         let mut taken = Taken::new(page);
+        for p in page.unusable() {
+            taken.take(p);
+        }
         let mut given: Vec<&GivenRegion> = page.given.iter().collect();
         given.sort_by_key(|g| g.order);
         let mut regions: Vec<(Kind, Vec<PrimId>)> = Vec::new();
@@ -1978,6 +1992,7 @@ fn page_joints(page: &PageIn) -> (Vec<Line>, Vec<(f32, f32)>) {
         .rules
         .iter()
         .map(|r| ([r.x0, r.y0, r.x1, r.y1], r.rect));
+    // `flat_and_upright` leaves out a stroke whose ends are no finite numbers.
     let (flat, upright) = cut::flat_and_upright(strokes);
     cut::joined(&flat, &upright)
 }
@@ -2077,7 +2092,7 @@ pub(crate) fn prim_bounds(page: &PageIn, p: PrimId) -> Option<Bounds> {
     })
 }
 
-/// Every primitive of the page, sorted.
+/// Every primitive of the page the engine can read (see `PageIn::usable`), sorted.
 fn all_prims(page: &PageIn) -> Vec<PrimId> {
     let mut out = Vec::with_capacity(
         page.texts.len() + page.rules.len() + page.boxes.len() + page.pictures.len(),
@@ -2087,6 +2102,7 @@ fn all_prims(page: &PageIn) -> Vec<PrimId> {
     out.extend((0..page.boxes.len() as u32).map(PrimId::Box));
     out.extend((0..page.pictures.len() as u32).map(PrimId::Picture));
     out.extend((0..page.codes.len() as u32).map(PrimId::Code));
+    out.retain(|p| page.usable(*p));
     out
 }
 

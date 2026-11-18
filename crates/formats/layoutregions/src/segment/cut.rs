@@ -196,6 +196,11 @@ pub fn flat_and_upright(
     let mut n = 0u64;
     for ([ax, ay, bx, by], rect) in strokes {
         n += 1;
+        // A stroke with an end that is no finite number has no place: it is left out (the
+        // segments of its page name it as damage).
+        if !crate::input::finite(&[ax, ay, bx, by]) {
+            continue;
+        }
         let (x0, x1) = (ax.min(bx), ax.max(bx));
         let (y0, y1) = (ay.min(by), ay.max(by));
         let across = |at: f32| Line {

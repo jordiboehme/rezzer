@@ -912,7 +912,9 @@ impl<'a> PageView<'a> {
         } = facts;
         let height = page.size[1];
         crate::work::add(page.texts.len() as u64);
-        let lines = text_lines(&page.texts);
+        // A line with a run the engine cannot read (see `TextRun::usable`) is no running line.
+        let mut lines = text_lines(&page.texts);
+        lines.retain(|l| l.runs.iter().all(TextRun::usable));
         let found = index.running.bands(&lines, height, &[]);
         let mut bands = HashMap::new();
         let mut two_page = HashSet::new();
@@ -944,7 +946,8 @@ impl<'a> PageView<'a> {
                 .iter()
                 .enumerate()
                 .filter(|(i, r)| {
-                    !legend.contains(&(*i as u32))
+                    r.usable()
+                        && !legend.contains(&(*i as u32))
                         && (!bands.contains_key(&r.line) || two_page.contains(&r.line))
                 })
                 .map(|(_, r)| r),
@@ -958,7 +961,7 @@ impl<'a> PageView<'a> {
                 .iter()
                 .enumerate()
                 .filter(body)
-                .filter(|(i, _)| !values.contains(&(*i as u32)))
+                .filter(|(i, r)| r.usable() && !values.contains(&(*i as u32)))
                 .map(|(_, r)| r)
                 .collect();
             let lines = text_lines(&runs);

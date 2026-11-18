@@ -158,6 +158,9 @@ pub enum IssueKind {
     Limit,
     /// The stop callback said stop.
     Stopped,
+    /// A host handed in something that cannot be: pieces whose size or place is no finite
+    /// number, or whose size is no normal number above 0 (see [`crate::PageIn::usable`]).
+    Damaged,
 }
 
 #[derive(Debug, Clone, PartialEq)]

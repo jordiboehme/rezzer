@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::input::{PageIn, TextRun};
 use crate::line::{
     LineRun, TextLine, in_place_order, ink, place_order, placed_text, size_key, text_lines,
+    usable_run,
 };
 
 mod legend;
@@ -498,7 +499,11 @@ fn placed<R: LineRun>(runs: &[R]) -> Vec<&R> {
 
 /// [`placed`] with the number each run has among `runs`.
 fn placed_with_ids<R: LineRun>(runs: &[R]) -> (Vec<&R>, Vec<u32>) {
-    let mut ids: Vec<u32> = (0..runs.len() as u32).collect();
+    // A run whose size or place is no finite number, or whose size is no normal number above
+    // 0, is left out (see `PageIn::usable`); the others keep their numbers.
+    let mut ids: Vec<u32> = (0..runs.len() as u32)
+        .filter(|&i| usable_run(&runs[i as usize]))
+        .collect();
     if !in_place_order(runs) {
         // A stable sort: runs equal by their places keep the order they came in.
         ids.sort_by(|&a, &b| place_order(&runs[a as usize], &runs[b as usize]));
@@ -661,7 +666,8 @@ pub fn learn_until<R: LineRun>(
             let mut starts = Vec::with_capacity(all.len());
             let mut at = 0;
             for (l, b) in all.into_iter().zip(&bands) {
-                if b.is_none() {
+                // A line with a run the engine cannot read is no line of a legend.
+                if b.is_none() && l.runs.iter().all(|r| usable_run(r)) {
                     starts.push(at);
                     at += l.runs.len();
                     lines.push(l);

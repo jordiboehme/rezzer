@@ -527,7 +527,7 @@ pub fn drawn_on(
             let widgets: Vec<[f32; 4]> = page
                 .boxes
                 .iter()
-                .filter(|b| b.widget)
+                .filter(|b| b.widget && b.bounds.usable())
                 .map(|b| [b.bounds.x0, b.bounds.y0, b.bounds.x1, b.bounds.y1])
                 .collect();
             match boxes(g, page.size[0], page.size[1], &widgets, inked) {
@@ -676,6 +676,15 @@ pub fn grid_frame(g: &Grids, (gh, gv): &(Vec<usize>, Vec<usize>)) -> Option<(Bou
 pub fn grids(rules: &[RuleIn]) -> Result<Grids, Unsearched> {
     #[cfg(debug_assertions)]
     SEARCHES.with(|n| n.set(n.get() + 1));
+    // A rule with an end that is no finite number has no place: it is left out (the segments
+    // of its page name it as damage). Nothing is copied when every rule is usable.
+    let kept: Vec<RuleIn>;
+    let rules = if rules.iter().all(RuleIn::usable) {
+        rules
+    } else {
+        kept = rules.iter().filter(|r| r.usable()).cloned().collect();
+        &kept
+    };
     let flat = |r: &RuleIn| (r.y0 - r.y1).abs() <= SNAP / 2.0;
     // Counted before anything is built: a page may keep many more lines than are searched.
     let (mut h, mut v) = (0usize, 0usize);

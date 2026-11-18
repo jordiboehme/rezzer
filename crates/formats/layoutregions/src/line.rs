@@ -91,6 +91,11 @@ pub trait LineRun {
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_;
 }
 
+/// Whether the engine can read `r` (as [`TextRun::usable`]).
+pub(crate) fn usable_run<R: LineRun>(r: &R) -> bool {
+    crate::input::text_size(r.size()) && crate::input::finite(&[r.x(), r.y(), r.w(), r.h()])
+}
+
 impl LineRun for TextRun {
     fn text(&self) -> &str {
         &self.text

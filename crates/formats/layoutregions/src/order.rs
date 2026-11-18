@@ -687,7 +687,7 @@ fn body_em(page: &PageIn) -> f32 {
         })
         // A text size is a normal number: a subnormal size would make an em in which every
         // gap is a gutter, and one step of `SIZE_STEP` above it would round back to it.
-        .filter(|(s, n)| s.is_normal() && *s > 0.0 && *n > 0)
+        .filter(|(s, n)| crate::input::text_size(*s) && *n > 0)
         .collect();
     sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut best: Option<(usize, f32)> = None;

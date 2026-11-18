@@ -180,3 +180,121 @@ fn a_code_box_upside_down_reads() {
     });
     read_page(&p);
 }
+
+/// Runs, rules and boxes with numbers that are not finite, a run of size 0 and a run of a
+/// subnormal size: the engine leaves them out and its segments say so in one `Damaged` issue
+/// with their count.
+#[test]
+fn unusable_pieces_are_left_out_with_one_damaged_issue() {
+    let mut p = page(
+        vec![
+            run("Vell gorm zarn", 50.0, 400.0, 10.0, 0),
+            run("Wexdorn", f32::NAN, 380.0, 10.0, 1),
+            run("Wexdorn", 50.0, 360.0, 0.0, 2),
+            run("Wexdorn", 50.0, 340.0, f32::INFINITY, 3),
+            run("Wexdorn", 50.0, 320.0, f32::from_bits(5), 4),
+        ],
+        vec![
+            rule(50.0, 300.0, 300.0, 300.0, false),
+            rule(50.0, f32::NAN, 300.0, 280.0, false),
+        ],
+    );
+    p.boxes.push(BoxIn {
+        bounds: Bounds {
+            x0: 0.0,
+            y0: f32::NEG_INFINITY,
+            x1: 10.0,
+            y1: 10.0,
+        },
+        filled: true,
+        stroked: false,
+        widget: false,
+    });
+    assert_eq!(
+        p.unusable(),
+        vec![
+            PrimId::Text(1),
+            PrimId::Text(2),
+            PrimId::Text(3),
+            PrimId::Text(4),
+            PrimId::Rule(1),
+            PrimId::Box(0)
+        ]
+    );
+    let issues = read_page(&p);
+    let damaged: Vec<&Issue> = issues
+        .iter()
+        .filter(|i| i.kind == IssueKind::Damaged)
+        .collect();
+    assert_eq!(damaged.len(), 1, "{issues:?}");
+    assert!(
+        damaged[0].what.starts_with("6 pieces"),
+        "{}",
+        damaged[0].what
+    );
+    // A clean page has no such issue.
+    let clean = page(vec![run("Vell gorm zarn", 50.0, 400.0, 10.0, 0)], Vec::new());
+    assert!(
+        read_page(&clean)
+            .iter()
+            .all(|i| i.kind != IssueKind::Damaged)
+    );
+}
+
+/// A host's candidate that holds a run the engine cannot read is refused: the run is named as
+/// damage by the segments, so no region may hold it too (that would read it twice).
+#[test]
+fn a_host_offer_with_an_unusable_run_is_refused() {
+    let p = page(
+        vec![
+            run("Vell gorm zarn", 50.0, 400.0, 10.0, 0),
+            run("Wexdorn", 50.0, 380.0, f32::NAN, 1),
+        ],
+        Vec::new(),
+    );
+    let mut arb = InOrder::new(&p, &Limits::default());
+    assert!(arb.is_taken(PrimId::Text(1)));
+    assert!(!arb.is_taken(PrimId::Text(0)));
+    let c = |prims: Vec<PrimId>| Candidate {
+        kind: Kind::Paragraph,
+        prims,
+        bounds: Bounds {
+            x0: 50.0,
+            y0: 380.0,
+            x1: 90.0,
+            y1: 410.0,
+        },
+        score: Score(500),
+        signals: Vec::new(),
+        host: 0,
+    };
+    assert_eq!(
+        arb.offer(c(vec![PrimId::Text(0), PrimId::Text(1)])),
+        Offer::Unusable
+    );
+    assert_eq!(
+        arb.offer(c(vec![PrimId::Text(0)])),
+        Offer::Accepted(RegionId(0))
+    );
+    let read = arb.finish();
+    assert_eq!(read.regions.len(), 1);
+}
+
+/// A run the engine cannot read sets no edge of the spatial grid and stands in no line range:
+/// the grid and the lines are those of the page without it.
+#[test]
+fn an_unusable_run_sets_no_grid_and_no_line() {
+    use layoutregions::extract::spatial::page_grid;
+    use layoutregions::extract::table::run_ranges;
+    let good = vec![
+        run("Vell gorm zarn", 50.0, 400.0, 10.0, 0),
+        run("plim", 100.0, 400.0, 10.0, 0),
+    ];
+    let mut bad = good.clone();
+    bad.insert(1, run("Wexdorn", f32::NEG_INFINITY, 400.0, 10.0, 0));
+    let want = page_grid(&page(good.clone(), Vec::new())).expect("a grid");
+    let got = page_grid(&page(bad.clone(), Vec::new())).expect("a grid");
+    assert_eq!((got.left, got.unit), (want.left, want.unit));
+    let ranges: Vec<(usize, usize)> = run_ranges(&bad).iter().map(|r| (r.start, r.end)).collect();
+    assert_eq!(ranges, vec![(0, 1), (2, 3)]);
+}

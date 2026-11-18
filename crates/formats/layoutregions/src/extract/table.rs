@@ -237,7 +237,11 @@ pub fn header_of<R: LineRun>(rows: &[Vec<&[R]>]) -> usize {
 /// For each line number of `runs`, how many of its runs hold text, wherever they stand.
 pub fn texted_per_line<R: LineRun>(runs: &[R]) -> HashMap<u32, u32> {
     let mut out: HashMap<u32, u32> = HashMap::new();
-    for r in runs.iter().filter(|r| !r.text().trim().is_empty()) {
+    // A run the engine cannot read (see `TextRun::usable`) is not counted.
+    for r in runs
+        .iter()
+        .filter(|r| !r.text().trim().is_empty() && crate::line::usable_run(*r))
+    {
         *out.entry(r.line()).or_default() += 1;
     }
     out
@@ -262,18 +266,28 @@ pub struct RunRange {
 pub fn run_ranges<R: LineRun>(runs: &[R]) -> Vec<RunRange> {
     crate::work::add(runs.len() as u64);
     let mut out: Vec<RunRange> = Vec::new();
+    // A run the engine cannot read (see `TextRun::usable`) is in no range: it ends the range
+    // it stands in, and the runs of its line after it start a new one.
+    let mut broken = false;
     for (i, r) in runs.iter().enumerate() {
+        if !crate::line::usable_run(r) {
+            broken = true;
+            continue;
+        }
         match out.last_mut() {
-            Some(l) if runs[l.start].line() == r.line() => {
+            Some(l) if !std::mem::take(&mut broken) && runs[l.start].line() == r.line() => {
                 l.end = i + 1;
                 l.size = l.size.max(r.size());
             }
-            _ => out.push(RunRange {
-                start: i,
-                end: i + 1,
-                y: r.y(),
-                size: r.size().max(1.0),
-            }),
+            _ => {
+                broken = false;
+                out.push(RunRange {
+                    start: i,
+                    end: i + 1,
+                    y: r.y(),
+                    size: r.size().max(1.0),
+                });
+            }
         }
     }
     out
