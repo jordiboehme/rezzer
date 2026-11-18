@@ -2413,24 +2413,13 @@ fn heads_over_boxes_with(
     above: Option<f32>,
     more: usize,
 ) -> Result<Vec<Vec<String>>, &'static str> {
-    heads_over_boxes_row_look(shift, gap, step, above.map(|d| (d, false, 10.0)), more)
-}
-
-/// [`heads_over_boxes_with`] with the row above set in bold or not, at a size of its own.
-fn heads_over_boxes_row_look(
-    shift: f32,
-    gap: f32,
-    step: f32,
-    above: Option<(f32, bool, f32)>,
-    more: usize,
-) -> Result<Vec<Vec<String>>, &'static str> {
     let mut lines: Vec<Vec<(&str, f32, f32, bool)>> = Vec::new();
-    if let Some((d, bold, _)) = above {
+    if let Some(d) = above {
         let y = 700.0 + d * 10.0;
         lines.push(vec![
-            ("Part one", 0.0, y, bold),
-            ("Year end", 100.0, y, bold),
-            ("Code", 200.0, y, bold),
+            ("Part one", 0.0, y, false),
+            ("Year end", 100.0, y, false),
+            ("Code", 200.0, y, false),
         ]);
     }
     lines.extend(vec![
@@ -2447,12 +2436,7 @@ fn heads_over_boxes_row_look(
         vec![("zarn", 0.0, 676.0, false)],
     ]);
     let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
-    let (mut runs, pieces) = grid_input(&refs);
-    if let Some((_, _, size)) = above {
-        for r in runs.iter_mut().filter(|r| r.line == 0) {
-            r.size = size;
-        }
-    }
+    let (runs, pieces) = grid_input(&refs);
     let (x, top) = (-shift * 10.0, 676.0 - gap * 10.0);
     let mut boxes = vec![
         [x, top - 96.0, x + 60.0, top],
@@ -2537,43 +2521,6 @@ fn a_row_far_over_head_stacks_is_no_line_of_the_heads() {
     }
     assert_eq!(
         heads_over_boxes_with(0.0, 1.0, 0.0, Some(1.9), 0),
-        Ok(vec![vec![
-            "Part one Plim gorm zarn".to_string(),
-            "Year end Wex dorn of the tolt".to_string(),
-            "Code Vell quib set".to_string(),
-        ]])
-    );
-}
-
-/// A head stack's lines share one look: a row one line pitch (1.2 sizes) over the heads, at the
-/// boxes' left edges, set in bold or a size step larger (size 11 against 10), is no line of
-/// the heads and stays a row of its own. In the same look it cannot be told from one more line
-/// of each head, and goes on in them.
-#[test]
-fn a_row_of_another_look_over_head_stacks_is_no_line_of_the_heads() {
-    let row = || {
-        vec![
-            "Part one".to_string(),
-            "Year end".to_string(),
-            "Code".to_string(),
-        ]
-    };
-    let heads = || {
-        vec![
-            "Plim gorm zarn".to_string(),
-            "Wex dorn of the tolt".to_string(),
-            "Vell quib set".to_string(),
-        ]
-    };
-    for (bold, size) in [(true, 10.0), (false, 11.0)] {
-        assert_eq!(
-            heads_over_boxes_row_look(0.0, 1.0, 0.0, Some((1.2, bold, size)), 0),
-            Ok(vec![row(), heads()]),
-            "{bold} {size}"
-        );
-    }
-    assert_eq!(
-        heads_over_boxes_row_look(0.0, 1.0, 0.0, Some((1.2, false, 10.5)), 0),
         Ok(vec![vec![
             "Part one Plim gorm zarn".to_string(),
             "Year end Wex dorn of the tolt".to_string(),

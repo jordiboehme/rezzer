@@ -6117,57 +6117,6 @@ fn a_row_far_over_head_stacks_over_drawn_boxes_stays_apart() {
     }
 }
 
-/// A row at the boxes' left edges one line pitch over the heads of a blank form, set in bold or
-/// a size step larger than the heads, is no line of the heads: each head is read as without it.
-#[test]
-fn a_row_of_another_look_over_head_stacks_over_drawn_boxes_stays_apart() {
-    for (font, size) in [("F2", 9.0), ("F1", 10.0)] {
-        let bytes = heads_over_boxes_row_in(0.0, "1 0 0 1 0 0", Some((1.0, font, size)));
-        let md = markdown(&read(&bytes));
-        let (cells, shared) = heads_read(&bytes);
-        assert!(!shared, "{font} {size}: {cells:?}\n{md}");
-        assert!(
-            !cells
-                .iter()
-                .any(|c| c.contains("Part") && c.contains("QIC")),
-            "{font} {size}: {cells:?}\n{md}"
-        );
-        for head in [
-            "QIC table letter",
-            "Eornings at the Lower Eornings Limit {LFL} {where eornings are equal to or exceed the LFL}",
-            "Eornings above the LFL, up to and including the Primary Threshold {PT}",
-        ] {
-            assert!(
-                cells.iter().any(|c| c == head),
-                "{font} {size} {head}: {cells:?}\n{md}"
-            );
-        }
-    }
-}
-
-/// The look for heads over drawn boxes stops at its work bound (`HEAD_WORK` steps for each
-/// piece of the region) and says so: the heads of a blank form over a hundred boxes drawn under
-/// each head's box, at its left edge, are kept as laid out with a note of the limit (fourteen
-/// head pieces over 102 boxes each take more than the 64 steps of each of the region's sixteen
-/// pieces).
-#[test]
-fn the_look_for_heads_over_many_boxes_stops_with_a_note() {
-    let bytes = heads_over_boxes_full(0.0, "1 0 0 1 0 0", None, 100);
-    let md = markdown(&read(&bytes));
-    if std::env::var_os("SHOW_MD").is_some() {
-        println!("{md}");
-    }
-    assert!(
-        md.contains(
-            "the look for heads over drawn boxes in a block on page 1 stopped at its work bound"
-        ),
-        "{md}"
-    );
-    for word in ["QIC", "Eornings at the", "Threshold {PT}"] {
-        assert_eq!(md.matches(word).count(), 1, "{word}:\n{md}");
-    }
-}
-
 /// The heads of a blank form, each a stack of lines over its own drawn box, are read through
 /// the reader without rules (no rule stands between the heads). A stack over its own box is
 /// one cell, the head of that box: its lines are not rows of their own, and no two heads share

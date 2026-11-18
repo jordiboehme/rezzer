@@ -18,7 +18,6 @@ use crate::extract::pairs::words;
 use crate::extract::text::signed_amount;
 use crate::file::CURRENCIES;
 use crate::line::LineRun;
-use crate::segment::cut::SIZE_STEP;
 use crate::segment::drawn::{Line, SNAP};
 
 /// Share of the rows of a table without rules whose pieces stay inside the columns.
@@ -611,10 +610,9 @@ pub const HEAD_WORK: u64 = 64;
 /// top lies under the line, the boxes so met stand in one row (their tops within [`HEAD_TOPS`]
 /// sizes), at most [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met,
 /// and one of them holds a stack of two lines or more. Going up from the boxes, the band ends at
-/// the first gap between its lines wider than [`HEAD_GAP`] sizes, and at the first line with a
-/// piece whose look is not the look of the stack over the same box (see [`same_look`]): a row
-/// set further above, or in another face (a title row at the box edges), is no line of the
-/// heads, and its lines stay lines of their own before the band. The form states it: a stack of lines over its own box is one cell, the head
+/// the first gap between its lines wider than [`HEAD_GAP`] sizes: a row set further above (a
+/// title row at the box edges) is no line of the heads, and its lines stay lines of their own
+/// before the band. The form states it: a stack of lines over its own box is one cell, the head
 /// of that box. An empty range when the lines show no such band. The steps are counted, and
 /// the look stops at [`HEAD_WORK`] steps a piece.
 fn head_band<R: LineRun>(
@@ -635,9 +633,6 @@ fn head_band<R: LineRun>(
     let lefts: Vec<f32> = by_left.iter().map(|&b| boxes[b][0]).collect();
     // For each line of the band: the box each of its pieces starts at, and its baseline and size.
     let mut met: Vec<Vec<usize>> = Vec::new();
-    // The look of each piece of each line of the band: the size, weight and slant of its first
-    // run with text.
-    let mut looks: Vec<Vec<(f32, bool, bool)>> = Vec::new();
     let mut at_line: Vec<(f32, f32)> = Vec::new();
     // The lowest and highest top of the boxes met so far.
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
@@ -656,14 +651,12 @@ fn head_band<R: LineRun>(
         let (y, size) = (runs[first.start].y(), runs[first.start].size());
         let tol = HEAD_EDGE * size;
         let mut at: Vec<usize> = Vec::new();
-        let mut look: Vec<(f32, bool, bool)> = Vec::new();
         let (mut l, mut h) = (lo, hi);
         for p in &texted {
-            let ink = runs[p.start..p.end]
+            let x = runs[p.start..p.end]
                 .iter()
-                .find(|r| !r.text().trim().is_empty());
-            let x = ink.map_or(p.x0, |r| r.x());
-            look.push(ink.map_or((size, false, false), |r| (r.size(), r.bold(), r.italic())));
+                .find(|r| !r.text().trim().is_empty())
+                .map_or(p.x0, |r| r.x());
             // The nearest box under the line whose left edge the piece starts at.
             let from = lefts.partition_point(|e| *e < x - tol);
             let mut under: Option<usize> = None;
@@ -699,7 +692,6 @@ fn head_band<R: LineRun>(
         }
         (lo, hi) = (l, h);
         met.push(at);
-        looks.push(look);
         at_line.push((y, size));
     }
     let Some(&(y, size)) = at_line.last() else {
@@ -709,35 +701,11 @@ fn head_band<R: LineRun>(
         return Ok(0..0);
     }
     // Going up from the boxes, the band ends at the first gap between its lines wider than
-    // `HEAD_GAP` sizes, and at the first line with a piece whose look differs from the look of
-    // the stack over the same box (see [`same_look`]).
+    // `HEAD_GAP` sizes.
     let end = met.len();
-    let mut stack_look: Vec<(usize, (f32, bool, bool))> = Vec::new();
-    let mut start = end;
-    while start > 0 {
-        let k = start - 1;
-        if k + 1 < end && at_line[k].0 - at_line[k + 1].0 > HEAD_GAP * at_line[k + 1].1 {
-            break;
-        }
-        crate::work::add((met[k].len() * stack_look.len().max(1)) as u64);
-        let differs = met[k].iter().zip(&looks[k]).any(|(&b, &look)| {
-            stack_look
-                .iter()
-                .find(|(s, _)| *s == b)
-                .is_some_and(|(_, first)| !same_look(*first, look))
-        });
-        if differs {
-            break;
-        }
-        for (&b, &look) in met[k].iter().zip(&looks[k]) {
-            if !stack_look.iter().any(|(s, _)| *s == b) {
-                stack_look.push((b, look));
-            }
-        }
-        start = k;
-    }
-    if start == end {
-        return Ok(0..0);
+    let mut start = end - 1;
+    while start > 0 && at_line[start - 1].0 - at_line[start].0 <= HEAD_GAP * at_line[start].1 {
+        start -= 1;
     }
     let mut all: Vec<usize> = met[start..].iter().flatten().copied().collect();
     all.sort_unstable();
@@ -751,16 +719,6 @@ fn head_band<R: LineRun>(
     } else {
         Ok(0..0)
     }
-}
-
-/// Two pieces of a head stack share one look: the same weight and slant, and sizes that differ
-/// by less than a size step ([`SIZE_STEP`]). The lines of a head are set in one face; a row set
-/// over the heads in another weight, slant or size (a title row in bold) is no line of them,
-/// however close it stands. A row of the same look one line pitch over the heads cannot be told
-/// from one more line of each head by the drawing or the look.
-fn same_look(a: (f32, bool, bool), b: (f32, bool, bool)) -> bool {
-    let (lo, hi) = (a.0.min(b.0), a.0.max(b.0));
-    a.1 == b.1 && a.2 == b.2 && hi < SIZE_STEP * lo
 }
 
 /// The heights of the drawn rules of `hs` (lines across the page with their collinear pieces
