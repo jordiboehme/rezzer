@@ -6095,3 +6095,130 @@ fn a_stack_of_head_lines_over_its_own_drawn_box_is_one_cell() {
         );
     }
 }
+
+/// The head of a list of members on a form, as a return draws it: a section label with its
+/// note at the left (`Members`, `(see the notes)`), the heads of four columns (`Member 1` to
+/// `Member 4`), a column of row heads, each a bold number and its label a word space after it
+/// (`(1) First word`), some of them stacks of lines, and between the label and the row heads a
+/// side note of its own, a stack of short lines (`If over / four members, / tick / here`) set
+/// on baselines between those of the row heads. All words invented; sizes and places as drawn
+/// there (top-down places turned to the page's).
+fn side_note_beside_head_stacks_pdf() -> Vec<u8> {
+    let y = |top: f32| 792.0 - top;
+    // The drawn rows of the row heads and the columns, the top and bottom rules of the label's
+    // cell, the check box of the side note and those of row (5).
+    let mut c = String::from("0.5 w ");
+    for r in [274.7f32, 285.2, 295.8, 306.3, 322.2, 332.7, 364.4, 385.5] {
+        c += &format!("110 {} m 534.7 {} l S ", y(r), y(r));
+    }
+    for r in [274.7f32, 385.5] {
+        c += &format!("59.4 {} m 110.5 {} l S ", y(r), y(r));
+    }
+    for x in [110.3f32, 154.6, 249.6, 344.5, 439.5, 534.7] {
+        c += &format!("{x} {} m {x} {} l S ", y(274.4), y(385.8));
+    }
+    // Row (6) parts each column in two, a check box in each part, drawn as four lines.
+    for x in [198.9f32, 293.9, 388.9, 483.9] {
+        c += &format!("{x} {} m {x} {} l S ", y(364.2), y(385.8));
+    }
+    for x in [158.1f32, 202.4, 253.1, 297.4, 348.1, 392.4, 443.0, 487.4] {
+        let (y0, y1, x1) = (y(373.2), y(366.1), x + 7.0);
+        c += &format!(
+            "{x} {y0} m {x1} {y0} l S {x1} {y0} m {x1} {y1} l S {x1} {y1} m {x} {y1} l S \
+             {x} {y1} m {x} {y0} l S "
+        );
+    }
+    c += "\n";
+    c += &show("F2", 9.0, 59.6, y(284.4), "Members");
+    c += &show("F1", 6.6, 59.6, y(294.0), "(see the notes)");
+    for (k, line) in [
+        "If over",
+        "four of",
+        "members,",
+        "see the notes",
+        "and tick",
+        "here",
+    ]
+    .iter()
+    .enumerate()
+    {
+        c += &show("F1", 6.6, 59.6, y(315.4 + 7.3 * k as f32), line);
+    }
+    for (k, x) in [183.4f32, 278.4, 373.4, 468.4].iter().enumerate() {
+        c += &show("F2", 6.6, *x, y(282.0), &format!("Member {}", k + 1));
+    }
+    // Each row head: its number in bold, its label a word space after it, and the lines under.
+    let heads: [(f32, &str, &str, &[(f32, &str)]); 6] = [
+        (292.6, "(1)", "First word", &[]),
+        (303.1, "(2)", "Last word", &[]),
+        (312.9, "(3)", "Plimming", &[(319.8, "number")]),
+        (329.4, "(4)", "Kinship", &[]),
+        (
+            340.4,
+            "(5)",
+            "Tick if",
+            &[
+                (347.5, "dwelt with you"),
+                (354.6, "more than"),
+                (361.6, "half of the year"),
+            ],
+        ),
+        (371.3, "(6)", "Gains", &[]),
+    ];
+    for (top, num, label, under) in heads {
+        c += &show("F2", 6.6, 112.0, y(top), num);
+        let at = 112.0 + bold_width(num, 6.6) + 1.7;
+        c += &show("F1", 6.2, at, y(top), label);
+        for (t, line) in under {
+            c += &show("F1", 6.2, 112.0, y(*t), line);
+        }
+    }
+    for x in [202.4f32, 297.4, 392.4, 487.4] {
+        c += &show("F1", 6.2, x, y(351.0), "Yes");
+    }
+    // The book the form is printed in: its body text is set much larger than the form's.
+    for k in 0..24 {
+        c += &show(
+            "F1",
+            11.0,
+            59.6,
+            y(420.0 + 14.0 * k as f32),
+            "The plim of the wex is told in the notes of the dorn, line by line.",
+        );
+    }
+    for x in [167.8f32, 262.8, 357.8, 452.8] {
+        c += &show("F1", 6.2, x, y(371.3), "Kid gain");
+        c += &show("F1", 6.2, x + 44.3, y(371.3), "Gain for");
+        c += &show("F1", 6.2, x + 44.3, y(377.0), "other");
+        c += &show("F1", 6.2, x + 44.3, y(382.7), "members");
+    }
+    pdf(&[Page::text(c)], "")
+}
+
+/// A side note beside a column of row heads whose numbers stand a word space before their
+/// labels: the word space lines up in most of the lines (six of the ten that have text there),
+/// a share that is no sure gutter and no sure word gap. The region is kept as laid out,
+/// aligned: the side note never stands in a paragraph with a row head, its lines interleaved
+/// with theirs.
+#[test]
+fn a_side_note_beside_head_stacks_is_never_read_into_their_paragraph() {
+    let md = markdown(&read(&side_note_beside_head_stacks_pdf()));
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{md}");
+    }
+    let lines: Vec<&str> = md.lines().collect();
+    let in_fence = |at: usize| {
+        lines[..at]
+            .iter()
+            .filter(|l| l.starts_with("```"))
+            .last()
+            .is_some_and(|l| *l == "```text")
+    };
+    for note in ["If over", "four of", "and tick"] {
+        let at = lines
+            .iter()
+            .position(|l| l.contains(note))
+            .unwrap_or_else(|| panic!("{note} is lost:\n{md}"));
+        assert!(in_fence(at), "{note} stands in a paragraph:\n{md}");
+    }
+}

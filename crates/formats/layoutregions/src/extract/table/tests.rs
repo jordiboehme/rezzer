@@ -2586,6 +2586,42 @@ fn a_word_space_between_runs_is_never_a_gutter() {
     );
 }
 
+/// A word space that lines up in a share of the lines between `GUTTER_UNSURE` and
+/// `GUTTER_SHARE` keeps the region unsure, though it is never cut: three lines `New York` and
+/// so on bound a gap of 3.0 at size 10 (a word space), and two lines run across it, three of
+/// five. With the two lines left out the three lines bound it alone (with `Place` across it,
+/// three of four): a sure word gap, one cell (see `a_word_space_between_runs_is_never_a_gutter`).
+#[test]
+fn a_word_space_some_lines_deny_keeps_the_region_unsure() {
+    let lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![
+        vec![("Place", 0.0, 700.0, false), ("Count", 100.0, 700.0, false)],
+        vec![
+            ("New", 0.0, 686.0, false),
+            ("York", 21.0, 686.0, false),
+            ("12", 100.0, 686.0, false),
+        ],
+        vec![
+            ("New", 0.0, 672.0, false),
+            ("Jersey", 21.0, 672.0, false),
+            ("5", 100.0, 672.0, false),
+        ],
+        vec![
+            ("New", 0.0, 658.0, false),
+            ("Mexico", 21.0, 658.0, false),
+            ("7", 100.0, 658.0, false),
+        ],
+        vec![
+            ("Old Harbourtown", 0.0, 644.0, false),
+            ("3", 100.0, 644.0, false),
+        ],
+    ];
+    let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
+    let (runs, pieces) = grid_input(&refs);
+    assert_eq!(gutter_read(&runs, &pieces), Some(GutterRead::Unsure));
+    let (runs, pieces) = grid_input(&refs[..4]);
+    assert_eq!(gutter_read(&runs, &pieces), None);
+}
+
 /// A line whose gap holds the middle of a stretch but ends far right of it (a second label
 /// set 48 points after its number, against 14 in the other lines) does not bound the
 /// stretch, and no text of it runs across the stretch's middle: it neither counts for the

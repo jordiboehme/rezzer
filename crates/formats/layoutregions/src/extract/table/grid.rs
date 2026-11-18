@@ -888,7 +888,11 @@ const GUTTER_WORDS: f32 = 2.0;
 /// is a word space and never a gutter, whatever the lines that bound it say: a word space in
 /// Latin text faces is about a quarter to a third of the size, a little more in a loose line.
 /// Lines with too few gaps to tell their word gap (see [`GUTTER_WORDS`]) have this bound at
-/// least, and a gutter a stretch matches cuts no gap this narrow. A value set close before the
+/// least, and a gutter a stretch matches cuts no gap this narrow. Such gaps still speak for the
+/// ramp: a stretch they line up in that more than [`GUTTER_UNSURE`] and fewer than
+/// [`GUTTER_SHARE`] of the lines bound keeps the region unsure (see [`Gutters::Unsure`]), as a
+/// side note beside a column of numbered heads, whose numbers stand a word space before their
+/// labels, shows. A value set close before the
 /// next label of a form is further apart (5.5 points at size 8, 0.69 sizes). Test: at size 10
 /// a gap of 3.5 stays one cell, one of 4.5 is cut, so the share lies in [0.35, 0.45).
 const WORD_SPACE: f32 = 0.4;
@@ -1206,14 +1210,16 @@ pub fn cut_at_gutters_besides<R: LineRun>(
     let mut parts: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (s, (a, b, held)) in stretches.iter().enumerate() {
         let (a, b) = (*a, *b);
-        let wide_enough = held.iter().any(|&g| {
-            gaps[g].inner.is_some()
-                && !word_space_gap(g)
-                && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
-        });
-        if !wide_enough {
+        let wide_enough = |g: usize| {
+            gaps[g].inner.is_some() && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
+        };
+        if !held.iter().any(|&g| wide_enough(g)) {
             continue;
         }
+        // A stretch only word spaces hold (see [`WORD_SPACE`]) is never a gutter, but it stays
+        // evidence for the ramp: lined up in a share of the lines between [`GUTTER_UNSURE`] and
+        // [`GUTTER_SHARE`], it keeps the region unsure.
+        let word_spaces = !held.iter().any(|&g| wide_enough(g) && !word_space_gap(g));
         parts.clear();
         let mut lines = 0usize;
         for (d, side) in groups.sides.iter().enumerate() {
@@ -1236,7 +1242,7 @@ pub fn cut_at_gutters_besides<R: LineRun>(
         }
         let share = lines as f32 / (lines + across((a + b) / 2.0)) as f32;
         looks.push((s, share));
-        if share >= GUTTER_SHARE {
+        if share >= GUTTER_SHARE && !word_spaces {
             // At most one mark for each group looked at: the marks are bounded by the looks.
             crate::work::add(parts.len() as u64);
             for &(d, k, from, to) in &parts {
