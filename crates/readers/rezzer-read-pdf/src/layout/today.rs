@@ -137,6 +137,9 @@ pub(super) fn read(
     // grid of drawn lines is the text of its cells, and a value in the face a cell gap from its
     // label is data: both stay (see `layoutregions::segment::mono::code_text`).
     let code = code_text(page_in, &grid_frames(drawn));
+    // The code that stays for the cells of a grid: the reader of drawn grids may refuse it.
+    let grid_code: std::collections::HashSet<u32> =
+        code_text(page_in, &[]).difference(&code).copied().collect();
     if !code.is_empty() {
         let ids = copy.ids.clone();
         let _ = copy.take(|i, _| code.contains(&ids[i]));
@@ -204,7 +207,8 @@ pub(super) fn read(
         &rezzer_layout::pdf::engine_limits(cx.budget),
         stop,
     );
-    let (found, mark) = tables::untagged_marked(page, &mut copy, drawn, &segments, height, stop);
+    let (found, mark) =
+        tables::untagged_marked(page, &mut copy, drawn, &segments, height, &grid_code, stop);
     out.issues = segments.issues;
     let by = |k: usize, ruled: usize| {
         if k < ruled {

@@ -844,6 +844,11 @@ fn two_pages(contents: &[String]) -> Vec<u8> {
 /// [`two_pages`] with each glyph of the monospaced face `width` thousandths of its size wide,
 /// on pages of the media box `media`.
 fn pages_of(contents: &[String], width: u32, media: &str) -> Vec<u8> {
+    pages_with(contents, width, media, false)
+}
+
+/// [`pages_of`], with the bold of the monospaced face as `/F4` when `heavy`.
+fn pages_with(contents: &[String], width: u32, media: &str, heavy: bool) -> Vec<u8> {
     let mut b = Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
@@ -860,13 +865,29 @@ fn pages_of(contents: &[String], width: u32, media: &str) -> Vec<u8> {
          /LastChar 126 /Widths [{}] /FontDescriptor {desc} 0 R /Encoding /WinAnsiEncoding >>",
         widths.join(" ")
     ));
+    let heavy_font = heavy.then(|| {
+        let heavy_desc = b.add(format!(
+            "<< /Type /FontDescriptor /FontName /QWERTY+CodeFaceHeavy /Flags {} \
+             /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+             /CapHeight 700 /StemV 140 /FontWeight 700 >>",
+            flags | (1 << 18)
+        ));
+        let heavy_mono = b.add(format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFaceHeavy /FirstChar 32 \
+             /LastChar 126 /Widths [{}] /FontDescriptor {heavy_desc} 0 R \
+             /Encoding /WinAnsiEncoding >>",
+            widths.join(" ")
+        ));
+        format!(" /F4 {heavy_mono} 0 R")
+    });
     let mut kids = Vec::new();
     for c in contents {
         let content = b.stream("", c.as_bytes());
         let kid = b.add(format!(
             "<< /Type /Page /Parent {tree} 0 R /MediaBox [{media}] \
-             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> \
-             /Contents {content} 0 R >>"
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R{} >> >> \
+             /Contents {content} 0 R >>",
+            heavy_font.as_deref().unwrap_or("")
         ));
         kids.push(format!("{kid} 0 R"));
     }
@@ -2717,5 +2738,110 @@ fn a_running_footer_in_the_face_is_left_out_of_the_judgement_on_both_paths() {
             );
             assert_eq!(of_engine, of_read, "page {}, listing {listing}", n + 1);
         }
+    }
+}
+
+/// A page with a listing and, under it, a ruled grid of examples: a frame with a head row
+/// `Rule | Gives | Kind`, the boxes of the last two columns ruled row by row and the first
+/// column open (no rule across it). Each example is a word and a line of code after it, set
+/// token by token, the keyword in the bold face (a highlighted listing: one run per colour),
+/// so the page's face marks the lines as code. The lines of the open column stand in rows of
+/// two grid rows, so the grid parts one drawn cell and is refused quietly.
+fn refused_grid_of_code_page() -> Vec<u8> {
+    let step = ADVANCE * CODE;
+    let mut c = String::new();
+    let mut y = 760.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    y -= 10.0;
+    for (indent, line) in [
+        (0, "pipe:"),
+        (2, "name: load_events"),
+        (2, "source:"),
+        (4, "stage: gamma_stage"),
+        (4, "format: plain"),
+        (2, "mode: append"),
+    ] {
+        c += &show("F3", CODE, LEFT + indent as f32 * step, y, line);
+        y -= 12.0;
+    }
+    y -= 20.0;
+    let (left, mid, far, right) = (LEFT, LEFT + 200.0, LEFT + 290.0, LEFT + 380.0);
+    let top = y;
+    let rows = 5;
+    let pitch = 18.0;
+    let bottom = top - pitch * rows as f32;
+    c += "0.5 w ";
+    for ry in [top, top - pitch, bottom] {
+        c += &format!("{left} {ry} m {right} {ry} l S ");
+    }
+    for k in 2..rows {
+        let ry = top - pitch * k as f32;
+        c += &format!("{mid} {ry} m {right} {ry} l S ");
+    }
+    for x in [left, mid, far, right] {
+        c += &format!("{x} {bottom} m {x} {top} l S ");
+    }
+    c += "\n";
+    let base = |k: usize| top - pitch * k as f32 - 12.0;
+    c += &show("F1", BODY, left + 6.0, base(0), "Rule");
+    c += &show("F1", BODY, mid + 6.0, base(0), "Gives");
+    c += &show("F1", BODY, far + 6.0, base(0), "Kind");
+    for (k, (name, value, gives)) in [
+        ("alpha", "1", "one"),
+        ("gamma", "2", "two"),
+        ("delta", "3", "three"),
+        ("theta", "4", "four"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let yy = base(k + 1);
+        c += &show("F1", BODY, left + 6.0, yy, "Write");
+        let at = left + 6.0 + helvetica_width("Write ", BODY);
+        c += &show("F4", CODE, at, yy, "set");
+        c += &show(
+            "F3",
+            CODE,
+            at + 4.0 * step,
+            yy,
+            &format!("{name} = {value}"),
+        );
+        c += &show("F1", BODY, mid + 6.0, yy, gives);
+        c += &show("F1", BODY, far + 6.0, yy, "plain");
+    }
+    y = bottom - 24.0;
+    for line in RUNNING {
+        c += &show("F1", BODY, LEFT, y, line);
+        y -= 14.0;
+    }
+    pages_with(&[c], 600, "0 0 595 842", true)
+}
+
+/// Code in a ruled grid that is refused quietly (its rows would part the lines of one drawn
+/// cell) keeps its code mark: its lines are code, never cut into cells at the gaps their
+/// tokens share, and every token stands once.
+#[test]
+fn code_in_a_quietly_refused_grid_is_never_cut_at_its_token_gaps() {
+    let md = markdown(&read(&refused_grid_of_code_page()));
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{md}");
+    }
+    assert!(
+        md.contains("would part the lines of one drawn cell"),
+        "the grid is not refused as parting a drawn cell:\n{md}"
+    );
+    for name in ["alpha = 1", "gamma = 2", "delta = 3", "theta = 4"] {
+        let lines: Vec<&str> = md.lines().filter(|l| l.contains(name)).collect();
+        let [line] = lines[..] else {
+            panic!("{name} stands {} times:\n{md}", lines.len());
+        };
+        let before = &line[..line.find(name).unwrap_or(0)];
+        assert!(
+            before.contains("set") && !before[before.rfind("set").unwrap_or(0)..].contains('|'),
+            "the code line of {name} is cut into cells: {line}\n{md}"
+        );
     }
 }

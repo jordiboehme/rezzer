@@ -14,7 +14,7 @@ mod ruled;
 mod side;
 mod tagged;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use layoutregions::Bounds;
 use layoutregions::segment::drawn::{self, Grids};
@@ -559,7 +559,7 @@ pub(crate) fn untagged(
     height: f32,
     stop: &dyn Fn() -> bool,
 ) -> Found {
-    untagged_marked(page, flow, drawn, segments, height, stop).0
+    untagged_marked(page, flow, drawn, segments, height, &HashSet::new(), stop).0
 }
 
 /// How much of each list of a [`Found`] the readers on drawn rules made: what follows is the
@@ -573,13 +573,16 @@ pub(crate) struct Ruled {
     pub doubts: usize,
 }
 
-/// [`untagged`], with how much of each list the readers on drawn rules made.
+/// [`untagged`], with how much of each list the readers on drawn rules made. `grid_code` are
+/// the ids of the runs the page's face marks as code that stand in a grid of drawn lines (and
+/// so stay for the grid's cells, see `layoutregions::segment::mono::code_text`).
 pub(crate) fn untagged_marked(
     page: u32,
     flow: &mut Flow,
     drawn: &Drawn<'_>,
     segments: &Segments,
     height: f32,
+    grid_code: &HashSet<u32>,
     stop: &dyn Fn() -> bool,
 ) -> (Found, Ruled) {
     let mut found = Found::default();
@@ -604,6 +607,21 @@ pub(crate) fn untagged_marked(
             stop,
             &mut found,
         );
+    }
+    // Code in a grid refused quietly keeps its code mark: the grid's cells are not read, so
+    // the exception that kept its lines for the cells (see `code_text`) no longer holds, and
+    // no reader without rules reads them as a table (the gaps between the tokens of lines of
+    // code line up from line to line and would read as columns). Their lines are held, as the
+    // lines of a grid refused with a note are, and kept as laid out with the grid's text.
+    if !grid_code.is_empty() && found.quietly.iter().any(|q| *q) {
+        for i in 0..flow.ids.len() {
+            if found.quietly.get(i).copied().unwrap_or(false) && grid_code.contains(&flow.ids[i]) {
+                if found.held.len() < flow.ids.len() {
+                    found.held.resize(flow.ids.len(), false);
+                }
+                found.held[i] = true;
+            }
+        }
     }
     let mark = Ruled {
         unsure: found.unsure.len(),
