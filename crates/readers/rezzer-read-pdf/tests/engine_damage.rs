@@ -64,3 +64,66 @@ fn boxes_at_an_infinite_height_end_the_read() {
     let text = common::all_text(&out);
     assert!(text.contains("Vell gorm zarn plim"), "{text}");
 }
+
+/// The losses of the read that say the region search left damaged pieces out.
+fn damaged_pieces(out: &ReadOutcome) -> Vec<&rezzer_model::Loss> {
+    out.document
+        .losses
+        .iter()
+        .filter(|l| l.why == rezzer_model::LossReason::Damaged && l.what.contains("pieces"))
+        .collect()
+}
+
+/// Text placed at infinity is a piece the region engine cannot read: the page names it once
+/// as a damaged loss with the count, and its text is written once, where the page's flow puts
+/// it. A clean page has no such loss.
+#[test]
+fn text_at_an_infinite_place_is_a_named_loss() {
+    let twice = format!("{BIG} 0 0 {BIG} 0 0 cm ").repeat(2);
+    let out = read_ends(
+        "infinite",
+        format!("{BODY}q {twice}BT /F1 10 Tf 1 1 Td (Wexdorn) Tj ET Q\n"),
+    );
+    let damaged = damaged_pieces(&out);
+    assert_eq!(damaged.len(), 1, "{:?}", out.document.losses);
+    // The reader hands the word over in pieces of its glyphs; the count is theirs.
+    assert!(
+        damaged[0].what.starts_with("page 1: ")
+            && damaged[0].what.contains(" pieces of the page have a size or a place"),
+        "{}",
+        damaged[0].what
+    );
+    // The glyphs at infinity have no order the page can tell: each is written once, wherever
+    // the flow puts it, and the body line stays whole.
+    let text = common::all_text(&out);
+    assert_eq!(text.matches("Vell gorm zarn plim").count(), 1, "{text}");
+    let mut rest: Vec<char> = text
+        .replacen("Page 1", "", 1)
+        .replacen("Vell gorm zarn plim", "", 1)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    rest.sort_unstable();
+    let mut want: Vec<char> = "Wexdorn".chars().collect();
+    want.sort_unstable();
+    assert_eq!(rest, want, "{text}");
+    let clean = read_ends("clean", BODY.to_string());
+    assert!(damaged_pieces(&clean).is_empty(), "{:?}", clean.document.losses);
+}
+
+/// Rules drawn under a matrix that overflows reach the engine with ends at infinity: they are
+/// left out of the region search and named once as a damaged loss.
+#[test]
+fn rules_at_infinity_are_a_named_loss() {
+    let twice = format!("{BIG} 0 0 {BIG} 0 0 cm ").repeat(2);
+    let out = read_ends(
+        "rules",
+        format!(
+            "{BODY}q {twice}0.5 w 0 1 m 1 1 l S 1 1 2 2 re S Q 0.5 w 50 380 m 300 380 l S\n"
+        ),
+    );
+    let damaged = damaged_pieces(&out);
+    assert_eq!(damaged.len(), 1, "{:?}", out.document.losses);
+    let text = common::all_text(&out);
+    assert_eq!(text.matches("Vell gorm zarn plim").count(), 1, "{text}");
+}

@@ -2865,6 +2865,22 @@ fn page_blocks_until(
             Severity::Info,
         ));
     }
+    // Pieces the engine cannot read (a size or a place that is no finite number, a size that
+    // is no normal number above 0) are left out of its regions, and their text stands where
+    // the page's flow puts it; the page names them once, with their count.
+    for i in segment_issues
+        .iter()
+        .filter(|i| i.kind == layoutregions::IssueKind::Damaged)
+    {
+        notes.push((
+            format!(
+                "page {page}: {}; their text stands where the page's flow puts it",
+                i.what
+            ),
+            LossReason::Damaged,
+            Severity::Warning,
+        ));
+    }
     segment_issues.dedup_by(|a, b| a.kind == b.kind);
     // Each decision says what the page wrote of it, then stands at the block it became.
     let demoted = std::mem::take(&mut built.demoted);
@@ -7264,6 +7280,42 @@ mod tests {
             }
         }
         runs
+    }
+
+    /// A run whose size is no number is left out of the engine's regions; the page names it as
+    /// a damaged loss with the count, and its text is written once, where the flow puts it.
+    #[test]
+    fn a_run_the_engine_cannot_read_is_a_named_loss() {
+        let runs = vec![
+            run("Vell gorm zarn plim wex dorn tal", 0, 700.0, 10.0),
+            run("Wexdorn", 1, 688.0, f32::NAN),
+        ];
+        let laid = laid_page(runs, &NOTHING_DRAWN);
+        let damaged: Vec<&(String, LossReason, Severity)> = laid
+            .notes
+            .iter()
+            .filter(|n| n.1 == LossReason::Damaged)
+            .collect();
+        assert_eq!(damaged.len(), 1, "{:?}", laid.notes);
+        assert!(
+            damaged[0].0.starts_with("page 1: 1 pieces of the page"),
+            "{}",
+            damaged[0].0
+        );
+        let lost = laid
+            .blocks
+            .iter()
+            .filter(|b| match b {
+                Block::Paragraph { inlines, .. } => rezzer_model::plain_text(inlines) == "Wexdorn",
+                _ => false,
+            })
+            .count();
+        assert_eq!(lost, 1, "{:?}", laid.blocks);
+        let clean = laid_page(
+            vec![run("Vell gorm zarn plim", 0, 700.0, 10.0)],
+            &NOTHING_DRAWN,
+        );
+        assert!(clean.notes.iter().all(|n| n.1 != LossReason::Damaged));
     }
 
     /// The page laid out from `runs` and `drawn`, with nothing stopping it.
