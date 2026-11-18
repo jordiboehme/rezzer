@@ -2642,6 +2642,76 @@ fn heads_whose_lines_change_style_stay_one_row() {
     }
 }
 
+/// A line over the heads whose boxes leave the row of the heads' boxes (its first piece over a
+/// small box drawn between it and the heads) ends the band above it instead of voiding it: the
+/// line is a row of its own, and the heads under it are still one head row.
+#[test]
+fn a_line_over_another_row_of_boxes_ends_the_band_above_it() {
+    let lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![
+        vec![
+            ("Part one", 0.0, 712.0, false),
+            ("Year end", 100.0, 712.0, false),
+            ("Code", 200.0, 712.0, false),
+        ],
+        vec![
+            ("Plim", 0.0, 700.0, false),
+            ("Wex dorn", 100.0, 700.0, false),
+            ("Vell", 200.0, 700.0, false),
+        ],
+        vec![
+            ("gorm", 0.0, 688.0, false),
+            ("of the tolt", 100.0, 688.0, false),
+            ("quib set", 200.0, 688.0, false),
+        ],
+        vec![("zarn", 0.0, 676.0, false)],
+    ];
+    let refs: Vec<&[(&str, f32, f32, bool)]> = lines.iter().map(Vec::as_slice).collect();
+    let (runs, pieces) = grid_input(&refs);
+    let top = 666.0;
+    // A small box under `Part one`, over the heads' first line.
+    let boxes = [
+        [0.0, top - 96.0, 60.0, top],
+        [100.0, top - 96.0, 180.0, top],
+        [200.0, top - 96.0, 280.0, top],
+        [0.0, 706.0, 60.0, 708.0],
+    ];
+    let around = super::grid::Around {
+        boxes: &boxes,
+        ..Default::default()
+    };
+    let read = super::grid::grid_cells_with(&runs, &pieces, around, 3, false).map(|t| {
+        t.rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| {
+                        c.runs
+                            .iter()
+                            .map(|&i| runs[i].text.trim())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        read,
+        Ok(vec![
+            vec![
+                "Part one".to_string(),
+                "Year end".to_string(),
+                "Code".to_string()
+            ],
+            vec![
+                "Plim gorm zarn".to_string(),
+                "Wex dorn of the tolt".to_string(),
+                "Vell quib set".to_string()
+            ],
+        ])
+    );
+}
+
 /// The boxes under a band of head stacks are one row of boxes when their tops lie within
 /// `HEAD_TOPS` sizes of each other: a box 0.2 sizes lower than the others is in the row of the
 /// heads' boxes, one 0.3 sizes lower is not, and the lines are rows of their own, too few for

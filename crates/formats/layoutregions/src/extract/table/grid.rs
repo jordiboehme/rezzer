@@ -591,12 +591,13 @@ const HEAD_TOPS: f32 = 0.25;
 /// The most steps the look for a band of head stacks may take for each piece of the region:
 /// sixty-four. A piece's look is a binary search of the boxes by their left edge (one step)
 /// and a step for each box whose left edge lies within [`HEAD_EDGE`] sizes of the piece's start
-/// (a column of boxes drawn under each other is walked whole). The look ends at the first line
-/// that is no line of the band, and at the first line whose boxes leave the row of boxes under
-/// the lines before it (see [`HEAD_TOPS`]). So `p` pieces looked at over columns of `c` boxes
-/// take `p * (c + 1)` steps, against `64` for each piece of the region: a form's band meets a
-/// few boxes at each edge (P60: two, a box filled and stroked), and a table of drawn boxes
-/// looks at the pieces of one line or two over columns as long as its rows. Pieces that meet
+/// (a column of boxes drawn under each other is walked whole), and a step for each line of the
+/// band when it is trimmed from below. The look ends at the first line that is no line of the
+/// band; a line whose boxes leave the row of boxes under the lines before it (see
+/// [`HEAD_TOPS`]) starts the band again. So `p` pieces looked at over columns of `c` boxes take
+/// `p * (c + 1)` steps and at most `p` more, against `64` for each piece of the region: a form's
+/// band meets a few boxes at each edge (P60: two, a box filled and stroked), and a table of
+/// drawn boxes looks at its lines over columns as long as its rows. Pieces that meet
 /// more than sixty-three boxes each at their edge, with the region's other pieces too few to
 /// pay for them, stand over stacks of boxes no form draws for its heads: the look stops with a
 /// note of the limit ([`HEADS_STOPPED`]). Tests: heads whose pieces (seven, all of the region)
@@ -612,7 +613,9 @@ pub const HEAD_WORK: u64 = 64;
 /// and one of them holds a stack of two lines or more. Going up from the boxes, the band ends at
 /// the first gap between its lines wider than [`HEAD_GAP`] sizes: a row set further above (a
 /// title row at the box edges) is no line of the heads, and its lines stay lines of their own
-/// before the band. The form states it: a stack of lines over its own box is one cell, the head
+/// before the band. So do the lines over a line whose boxes leave the row of the boxes under
+/// them: the band starts again at that line (after it, when its own boxes stand in two rows).
+/// The form states it: a stack of lines over its own box is one cell, the head
 /// of that box. An empty range when the lines show no such band. The steps are counted, and
 /// the look stops at [`HEAD_WORK`] steps a piece.
 fn head_band<R: LineRun>(
@@ -634,9 +637,10 @@ fn head_band<R: LineRun>(
     // For each line of the band: the box each of its pieces starts at, and its baseline and size.
     let mut met: Vec<Vec<usize>> = Vec::new();
     let mut at_line: Vec<(f32, f32)> = Vec::new();
-    // The lowest and highest top of the boxes met so far.
+    // The lowest and highest top of the boxes met so far, and the line `met` starts at.
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-    for line in pieces {
+    let mut first_line = 0usize;
+    for (k, line) in pieces.iter().enumerate() {
         let texted: Vec<&Piece> = line
             .iter()
             .filter(|p| {
@@ -685,10 +689,21 @@ fn head_band<R: LineRun>(
         if at.len() < texted.len() {
             break;
         }
-        // A line whose boxes leave the row of boxes under the lines before it: the lines stand
-        // over no one row of boxes, and the look ends.
+        // A line whose boxes leave the row of boxes under the lines before it ends the band above
+        // it: the lines before stand over another row of boxes and are lines of their own. The
+        // band starts again at this line, or after it when its own boxes stand in two rows.
         if h - l > HEAD_TOPS * size {
-            return Ok(0..0);
+            met.clear();
+            at_line.clear();
+            (l, h) = at.iter().fold((f32::MAX, f32::MIN), |(l, h), &b| {
+                (l.min(boxes[b][3]), h.max(boxes[b][3]))
+            });
+            if h - l > HEAD_TOPS * size {
+                (lo, hi) = (f32::MAX, f32::MIN);
+                first_line = k + 1;
+                continue;
+            }
+            first_line = k;
         }
         (lo, hi) = (l, h);
         met.push(at);
@@ -701,10 +716,15 @@ fn head_band<R: LineRun>(
         return Ok(0..0);
     }
     // Going up from the boxes, the band ends at the first gap between its lines wider than
-    // `HEAD_GAP` sizes.
+    // `HEAD_GAP` sizes. A step for each line, counted against the look's bound.
     let end = met.len();
     let mut start = end - 1;
     while start > 0 && at_line[start - 1].0 - at_line[start].0 <= HEAD_GAP * at_line[start].1 {
+        steps += 1;
+        crate::work::add(1);
+        if steps > budget {
+            return Err(HEADS_STOPPED);
+        }
         start -= 1;
     }
     let mut all: Vec<usize> = met[start..].iter().flatten().copied().collect();
@@ -715,16 +735,16 @@ fn head_band<R: LineRun>(
         (l.min(boxes[b][3]), h.max(boxes[b][3]))
     });
     if end - start >= 2 && all.len() >= 2 && stacked && hi - lo <= HEAD_TOPS * size {
-        Ok(start..end)
+        Ok(first_line + start..first_line + end)
     } else {
         Ok(0..0)
     }
 }
 
 /// The heights of the drawn rules of `hs` (lines across the page with their collinear pieces
-/// joined, as `segment::drawn::merged` gives them, any order) that run across `x0..x1` whole, top to bottom:
-/// the drawn rows lines between `x0` and `x1` stand in (see [`Around::rules`]). An end may fall
-/// short by the snap of drawn lines.
+/// joined, as `segment::drawn::merged` gives them, any order) that run across `x0..x1` whole,
+/// top to bottom: the drawn rows lines between `x0` and `x1` stand in (see [`Around::rules`]).
+/// An end may fall short by the snap of drawn lines.
 pub fn rules_across(hs: &[Line], x0: f32, x1: f32) -> Vec<f32> {
     let mut rules: Vec<f32> = hs
         .iter()
