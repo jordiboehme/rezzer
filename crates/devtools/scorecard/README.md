@@ -31,7 +31,7 @@ link: URL [link]
 | `row: A \| B \| C` | one row of a table has a cell for each text, left to right in this order. Other cells may lie between them. A text is the whole text of its cell |
 | `same_row: A \| B` | one row of a table has a cell of its own for each text, in any order. For truth that does not state the order of the printed columns |
 | `not_row: A \| B` | both texts stand in the document, and no row of any table holds both, in two cells or glued in one. A text that is lost fails the fact |
-| `not_cell: A \| B` | both texts stand in the document, and no table cell and no pair value holds both. One row may hold both, in two cells. For a value that must not be glued to the label after it on its line |
+| `not_cell: A \| B` | both texts stand in the document, and no table cell, no paragraph and no pair value holds both. One row may hold both, in two cells, and one line kept as laid out in two pieces. For a value that must not be glued to the label after it on its line, or a side note that must not be mixed into the text beside it |
 | `cell_under: HEADER => VALUE` | a cell of a header row holds the header, and a cell in a later row of the same table holds the value, and the columns of that cell all lie within the columns of the header cell. A table that marks no header row has its first row as one |
 | `pair: LABEL == VALUE` | a table row has two cells with text, the label then the value. Or a table read as label and value pairs or as totals has the two cells side by side. Or one line of text reads `LABEL: VALUE` (see below). A colon at the end of a label does not count. A pair holds only in the body: a form field listed beside the body is no pair |
 | `heading: TEXT` | a heading block has exactly this text. With `level N` at the end it also has this level |
@@ -65,10 +65,11 @@ has no such cell. A `not_row` with a text that stands only split so is missing.
 
 A text is not lost either when it stands down one stack of a table kept as laid out: blocks
 kept as laid out that the reader wrote one under the other in the same columns, the Markdown
-writes them as one aligned block. A stack is a chain of pieces on consecutive lines whose
-columns overlap, each piece the only one under the piece over it. The text must be whole
-pieces of the stack, joined as lines join, from the first piece of the stack on (a `~` text
-may end inside its last piece). Such a text stands, but in no cell and no block: a fact on it
+writes them as one aligned block. A stack is a chain of pieces whose columns overlap, each
+piece the only one under the piece over it. A line with text only in other columns does not
+part a stack (the lines of a side note and of the heads beside it interleave). The text must
+be whole consecutive pieces of the stack, joined as lines join, from any piece of the stack on
+(a `~` text may end inside its last piece). Such a text stands, but in no cell and no block: a fact on it
 is missing at best, never held.
 Otherwise:
 
@@ -76,7 +77,7 @@ Otherwise:
 |---|---|---|
 | `pair` | the label is paired with another value, or the value with another label | both texts stand, and no pair holds them |
 | `row`, `same_row` | the texts are cells of one table, in other rows or columns | the texts stand, but not as cells of one table |
-| `not_cell` | one table cell or one pair value holds both | a text is lost, or a text stands only split over blocks or down a stack |
+| `not_cell` | one table cell, one paragraph or one pair value holds both | a text is lost, or a text stands only split over blocks or down a stack |
 | `cell_under` | the header and the value are cells of one table, not under the header | the texts stand, but not as cells of one table |
 | `not_row` | a row holds both | a text stands only split over blocks that are no table cells, or down a stack |
 | `heading` | a level is given, and the text is a heading of another level | the text stands, but not as a heading |

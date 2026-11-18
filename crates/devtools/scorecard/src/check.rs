@@ -10,8 +10,9 @@
 //! - `same_row`: one row of a table has a cell of its own for each text, in any order.
 //! - `not_row`: both texts stand in the document, and no row of any table holds both, in two
 //!   cells or glued in one. A text that is lost fails the fact.
-//! - `not_cell`: both texts stand in the document, and no table cell and no pair value holds
-//!   both: a value is not glued to the label after it. One row may hold both, in two cells. A
+//! - `not_cell`: both texts stand in the document, and no table cell, no paragraph and no pair
+//!   value holds both: a value is not glued to the label after it, a side note is not mixed
+//!   into the text beside it. One row may hold both, in two cells. A
 //!   text that is lost leaves the fact missing: the read says nothing about the cell.
 //! - `cell_under`: a cell of a header row holds the header and a cell in a later row of the
 //!   same table, whose columns all lie within the columns of the header cell, holds the
@@ -288,7 +289,8 @@ fn past<'a>(text: &'a str, piece: &str) -> Option<&'a str> {
 
 /// Whether the text of `term` stands down one stack of a run of blocks kept as laid out
 /// ([`crate::doc::Stack`]): as whole consecutive pieces of the stack, joined as lines join,
-/// from the top piece of a cell on. A text compared by its start (`~`) may end inside its
+/// from any piece on (the model keeps no vertical gap between the lines of a run, so where
+/// one cell ends and the next starts down a column is not known). A text compared by its start (`~`) may end inside its
 /// last piece, at a word bound. Such a text stands in the read, but in no cell and no block:
 /// it is not lost, and no fact holds by it.
 fn in_stack(term: &Term, stacks: &[Stack]) -> bool {
@@ -298,7 +300,7 @@ fn in_stack(term: &Term, stacks: &[Stack]) -> bool {
         return false;
     }
     stacks.iter().any(|s| {
-        (0..s.pieces.len()).filter(|&i| s.tops[i]).any(|i| {
+        (0..s.pieces.len()).any(|i| {
             let mut joined: Vec<&str> = Vec::new();
             for piece in &s.pieces[i..] {
                 joined.push(piece);
@@ -428,8 +430,9 @@ fn shares_a_row(view: &View, a: &Term, b: &Term) -> bool {
     })
 }
 
-/// Whether one table cell, or the value of one line `LABEL: VALUE`, holds both texts. A pair
-/// read from a table has a cell as its value, so the cells cover it.
+/// Whether one table cell, one paragraph, or the value of one line `LABEL: VALUE`, holds both
+/// texts. A pair read from a table has a cell as its value, so the cells cover it. A line kept
+/// as laid out is no paragraph: its pieces stand in their columns.
 fn shares_a_cell(view: &View, a: &Term, b: &Term) -> bool {
     let in_span = |t: &Term, span: &str| match &t.mode {
         Mode::Number(n) => has_number(span, n, view.decimal),
@@ -438,14 +441,14 @@ fn shares_a_cell(view: &View, a: &Term, b: &Term) -> bool {
     };
     view.units
         .iter()
-        .any(|u| u.table.is_some() && holds(view, a, u) && holds(view, b, u))
+        .any(|u| (u.table.is_some() || u.paragraph) && holds(view, a, u) && holds(view, b, u))
         || line_pairs_of(view)
             .iter()
             .any(|(_, value)| in_span(a, value) && in_span(b, value))
 }
 
-/// The verdict on a `not_cell` fact: missing when a text is lost, wrong when a cell or a pair
-/// value holds both, held when both stand apart.
+/// The verdict on a `not_cell` fact: missing when a text is lost, wrong when a cell, a
+/// paragraph or a pair value holds both, held when both stand apart.
 fn not_cell(view: &View, a: &Term, b: &Term) -> Verdict {
     if lost(view, a, false) || lost(view, b, false) {
         Verdict::Missing

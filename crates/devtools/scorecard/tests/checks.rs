@@ -1326,13 +1326,91 @@ fn a_stack_never_makes_a_fact_held() {
 }
 
 #[test]
-fn a_term_must_start_at_the_top_of_a_cell() {
+fn a_term_may_start_at_a_later_piece_of_its_stack() {
     judge(
         &kept_grid(),
         &[
-            ("text: kept by you [text]", Wrong),
+            ("text: kept by you [text]", Missing),
             ("text: (b) Bee [text]", Held),
+            // A whole text still ends where a piece ends.
             ("text: Mark if kept [text]", Wrong),
+            ("text: ~Mark if kept [text]", Missing),
+        ],
+    );
+}
+
+/// A side note laid out in its column beside a column of heads, each head of one or more
+/// lines; the lines of the two columns interleave, so some lines have text in one column only.
+fn noted_heads() -> Document {
+    doc(laid_run(
+        "p1:b1",
+        &[
+            &[(0, "Brood"), (30, "Kin 1")],
+            &[(0, "(see notes)"), (14, "(1) First tag")],
+            &[(14, "(2) Last tag")],
+            &[(0, "Should many"), (14, "(3) Mark")],
+            &[(0, "wards appear,"), (14, "sign")],
+            &[(0, "see notes")],
+            &[(14, "(5) Tick if")],
+            &[(0, "and tick"), (14, "dwelt here")],
+            &[(0, "there")],
+            &[(14, "half year")],
+        ],
+    ))
+}
+
+#[test]
+fn a_line_with_text_only_in_another_column_does_not_break_a_stack() {
+    judge(
+        &noted_heads(),
+        &[
+            (
+                "text: ~Should many wards appear, see notes and tick there [text]",
+                Missing,
+            ),
+            ("text: (3) Mark sign [text]", Missing),
+            ("text: (5) Tick if dwelt here half year [text]", Missing),
+            ("text: ~Brood (see notes) [text]", Missing),
+        ],
+    );
+}
+
+/// The lines of `noted_heads` read as paragraphs, line by line: the side note mixed into the
+/// heads.
+fn mixed_heads() -> Document {
+    doc(vec![
+        paragraph(
+            "p1:b1",
+            "Brood Kin 1 (see notes) (1) First tag (2) Last tag Should many (3) Mark",
+        ),
+        paragraph("p1:b2", "wards appear, sign"),
+        paragraph("p1:b3", "and tick dwelt here"),
+    ])
+}
+
+#[test]
+fn not_cell_wrong_when_one_paragraph_holds_both() {
+    judge(
+        &mixed_heads(),
+        &[
+            ("not_cell: ~Should many | ~(3) Mark [table]", Wrong),
+            ("not_cell: ~and tick | ~dwelt here [table]", Wrong),
+            ("not_cell: ~Brood | ~Kin 1 [table]", Wrong),
+            // Two paragraphs: apart.
+            ("not_cell: ~Should many | ~dwelt here [table]", Held),
+            ("not_cell: ~Should many | ~Fehlt [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_sees_no_paragraph_in_a_laid_out_line() {
+    // A line kept as laid out holds both in two columns: no paragraph, no cell.
+    judge(
+        &noted_heads(),
+        &[
+            ("not_cell: ~Should many | ~(3) Mark [table]", Held),
+            ("not_cell: ~and tick | ~dwelt here [table]", Held),
         ],
     );
 }

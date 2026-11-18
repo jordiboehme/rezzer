@@ -41,6 +41,9 @@ pub struct Unit {
     /// The number of the list item this unit opens (`16.`), for the first unit of an item of an
     /// ordered list. It is not in [`Unit::lines`] or [`Unit::text`].
     pub label: Option<String>,
+    /// Whether the unit is a paragraph: running text, where two texts side by side are read as
+    /// one (unlike two pieces of a line kept as laid out).
+    pub paragraph: bool,
 }
 
 impl Unit {
@@ -100,19 +103,17 @@ pub fn short_name(name: &str) -> String {
 }
 
 /// A stack of pieces of a run of blocks kept as laid out in the same columns
-/// ([`rezzer_model::spatial_runs`]): a chain of pieces on consecutive lines of the run whose
-/// character columns overlap, top to bottom. A piece goes on the stack of the piece over it
-/// when that piece is the only one of its line over it and stands over no other piece of this
-/// line; else it starts a stack. So a cell of several lines laid out in its column is one
-/// stack, and two cells that merge or part under each other are not.
+/// ([`rezzer_model::spatial_runs`]): a chain of pieces of the run whose character columns
+/// overlap, top to bottom. A piece goes on the stack of the last piece over it in its columns
+/// when that piece is the only one there and stands over no other piece of this line; else it
+/// starts a stack. A line with text only in other columns does not part a stack: the lines of
+/// two columns side by side interleave, as a side note beside a column of heads. So a cell of
+/// several lines laid out in its column is one stack, and two cells that merge or part under
+/// each other are not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stack {
     /// The texts of the pieces, normalised, top to bottom.
     pub pieces: Vec<String>,
-    /// For each piece, whether it is the top of a cell: a piece with no piece over it in its
-    /// column. The model keeps no vertical gap between the lines of a run, so a cell is known
-    /// to start only where its stack starts.
-    pub tops: Vec<bool>,
 }
 
 /// A document as the facts see it.
@@ -243,7 +244,8 @@ impl View {
                     return;
                 }
                 let chain = View::chain(anchor.as_ref(), around);
-                self.inlines(inlines, chain, None, None);
+                let unit = self.inlines(inlines, chain, None, None);
+                self.units[unit].paragraph = true;
             }
             Block::Task {
                 inlines, anchor, ..
@@ -349,6 +351,7 @@ impl View {
             heading,
             table,
             label: None,
+            paragraph: false,
         });
         self.units.len() - 1
     }
@@ -445,7 +448,8 @@ fn stacks<'a>(run: impl Iterator<Item = &'a Block>) -> Vec<Stack> {
         .collect();
     let over = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
     let mut out: Vec<Stack> = Vec::new();
-    // The pieces of the line before: their columns and the stack each one is on.
+    // The last piece in each column so far: its columns and the stack it is on. They never
+    // overlap each other.
     let mut open: Vec<((u64, u64), usize)> = Vec::new();
     for line in lines {
         let mut next = Vec::with_capacity(line.len());
@@ -463,19 +467,22 @@ fn stacks<'a>(run: impl Iterator<Item = &'a Block>) -> Vec<Stack> {
             let s = match goes_on {
                 Some(s) => {
                     out[s].pieces.push(text.clone());
-                    out[s].tops.push(false);
                     s
                 }
                 None => {
                     out.push(Stack {
                         pieces: vec![text.clone()],
-                        tops: vec![true],
                     });
                     out.len() - 1
                 }
             };
             next.push((at, s));
         }
+        // A column this line has no text in stays open below it.
+        next.extend(
+            open.iter()
+                .filter(|(o, _)| !line.iter().any(|(f, t, _)| over(*o, (*f, *t)))),
+        );
         open = next;
     }
     out
