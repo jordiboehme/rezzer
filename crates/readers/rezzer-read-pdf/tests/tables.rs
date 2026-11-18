@@ -6148,7 +6148,8 @@ fn side_note_beside_head_stacks_pdf() -> Vec<u8> {
         c += &show("F2", 6.6, *x, y(282.0), &format!("Member {}", k + 1));
     }
     // Each row head: its number in bold, its label a word space after it, and the lines under.
-    let heads: [(f32, &str, &str, &[(f32, &str)]); 6] = [
+    type Head<'a> = (f32, &'a str, &'a str, &'a [(f32, &'a str)]);
+    let heads: [Head; 6] = [
         (292.6, "(1)", "First word", &[]),
         (303.1, "(2)", "Last word", &[]),
         (312.9, "(3)", "Plimming", &[(319.8, "number")]),
@@ -6210,8 +6211,7 @@ fn a_side_note_beside_head_stacks_is_never_read_into_their_paragraph() {
     let in_fence = |at: usize| {
         lines[..at]
             .iter()
-            .filter(|l| l.starts_with("```"))
-            .last()
+            .rfind(|l| l.starts_with("```"))
             .is_some_and(|l| *l == "```text")
     };
     for note in ["If over", "four of", "and tick"] {
