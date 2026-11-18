@@ -5991,6 +5991,17 @@ fn heads_over_boxes_with_row(shift: f32, cm: &str, above: Option<f32>) -> Vec<u8
 
 /// [`heads_over_boxes_with_row`] with the row in the font `font` at the size `size`.
 fn heads_over_boxes_row_in(shift: f32, cm: &str, above: Option<(f32, &str, f32)>) -> Vec<u8> {
+    heads_over_boxes_full(shift, cm, above, 0)
+}
+
+/// [`heads_over_boxes_row_in`] with `more` white boxes under each box at its left edge, each ten
+/// points tall and three points lower than the one before.
+fn heads_over_boxes_full(
+    shift: f32,
+    cm: &str,
+    above: Option<(f32, &str, f32)>,
+    more: usize,
+) -> Vec<u8> {
     let heads: [(f32, &[&str]); 3] = [
         (90.7, &["QIC", "table", "letter"]),
         (
@@ -6046,6 +6057,16 @@ fn heads_over_boxes_row_in(shift: f32, cm: &str, above: Option<(f32, &str, f32)>
     for x in [164.5f32, 258.3] {
         c += &show("F1", 9.0, x, 435.0, "$");
     }
+    for (x0, x1) in boxes {
+        for k in 0..more {
+            c += &format!(
+                "1 g {x0} {} {} 10 re f 0 g ",
+                320.0 - 3.0 * k as f32,
+                x1 - x0
+            );
+        }
+    }
+    c += "\n";
     if let Some((d, font, size)) = above {
         for (x, word) in [(90.7f32, "Part"), (127.6, "Year end"), (221.1, "Code")] {
             c += &show(font, size, x, 499.6 + 10.8 * d, word);
@@ -6121,6 +6142,29 @@ fn a_row_of_another_look_over_head_stacks_over_drawn_boxes_stays_apart() {
                 "{font} {size} {head}: {cells:?}\n{md}"
             );
         }
+    }
+}
+
+/// The look for heads over drawn boxes stops at its work bound (`HEAD_WORK` steps for each
+/// piece of the region) and says so: the heads of a blank form over a hundred boxes drawn under
+/// each head's box, at its left edge, are kept as laid out with a note of the limit (fourteen
+/// head pieces over 102 boxes each take more than the 64 steps of each of the region's sixteen
+/// pieces).
+#[test]
+fn the_look_for_heads_over_many_boxes_stops_with_a_note() {
+    let bytes = heads_over_boxes_full(0.0, "1 0 0 1 0 0", None, 100);
+    let md = markdown(&read(&bytes));
+    if std::env::var_os("SHOW_MD").is_some() {
+        println!("{md}");
+    }
+    assert!(
+        md.contains(
+            "the look for heads over drawn boxes in a block on page 1 stopped at its work bound"
+        ),
+        "{md}"
+    );
+    for word in ["QIC", "Eornings at the", "Threshold {PT}"] {
+        assert_eq!(md.matches(word).count(), 1, "{word}:\n{md}");
     }
 }
 
