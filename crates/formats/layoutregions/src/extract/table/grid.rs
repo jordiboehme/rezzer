@@ -812,11 +812,13 @@ pub enum Gutters {
 /// but when most lines of the region end a run at the same place and start the next run right
 /// after it, the white stretch between is a column bound. Two gaps of two lines bound the same
 /// stretch when each holds the other's middle and their right ends lie within the narrower
-/// gap's width (right-aligned values end a little apart): the match is the same both ways, and
-/// every gap inside a piece is judged by the lines its own stretch matches, so the order of the
-/// lines plays no part. Only lines that bound it are cut. None when no gutter is found (the
-/// pieces as they are), [`Gutters::Unsure`] or [`Gutters::Stopped`] when the region is no
-/// table. The steps are counted; gaps of the same ends are one stretch, looked at once.
+/// gap's width (right-aligned values end a little apart): the match is the same both ways.
+/// Every stretch with a gap inside a piece (wide enough against its line's word gap, see
+/// [`GUTTER_WORDS`]) is looked at, and one that most lines bound is a gutter: the gaps inside
+/// pieces of every stretch it matches are cut, and only those. So the order of the lines plays
+/// no part. None when no gutter is found (the pieces as they are), [`Gutters::Unsure`] or
+/// [`Gutters::Stopped`] when the region is no table. The steps are counted; gaps of the same
+/// ends are one stretch, looked at once.
 pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<Gutters> {
     // Every gap between two runs of a line that follow each other: its line, its piece and the
     // run after it (or none between pieces), its left end and its right end.
@@ -887,25 +889,19 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     let mids: Vec<f32> = stretches.iter().map(|s| (s.0 + s.1) / 2.0).collect();
     let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
     let mut steps = 0u64;
-    let mut unsure = false;
-    // The runs a piece is cut before.
-    let mut cuts: Vec<(usize, usize, usize)> = Vec::new();
-    for (a, b, held) in &stretches {
+    // Each stretch looked at (one with a gap inside a piece wide enough against its line's word
+    // gap): the stretches it matches, and the share of the lines they hold.
+    let mut looks: Vec<(usize, Vec<usize>, f32)> = Vec::new();
+    for (s, (a, b, held)) in stretches.iter().enumerate() {
         let (a, b) = (*a, *b);
-        // The gaps of this stretch inside a piece that are wide enough against their line's
-        // word gap.
-        let inner: Vec<usize> = held
-            .iter()
-            .copied()
-            .filter(|&g| {
-                gaps[g].inner.is_some()
-                    && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
-            })
-            .collect();
-        if inner.is_empty() {
+        let wide_enough = held.iter().any(|&g| {
+            gaps[g].inner.is_some() && !word[gaps[g].line].is_some_and(|w| b - a < GUTTER_WORDS * w)
+        });
+        if !wide_enough {
             continue;
         }
         let (wide, mid) = (b - a, (a + b) / 2.0);
+        let mut matched: Vec<usize> = Vec::new();
         let mut lines = 0usize;
         for k in mids.partition_point(|m| *m < a)..mids.partition_point(|m| *m <= b) {
             steps += 1;
@@ -916,24 +912,42 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
             let (oa, ob, others) = &stretches[k];
             if *oa <= mid && *ob >= mid && (ob - b).abs() <= wide.min(ob - oa) {
                 lines += others.len();
+                matched.push(k);
             }
         }
-        if lines < GUTTER_LINES {
-            continue;
-        }
-        let share = lines as f32 / texted as f32;
-        if share >= GUTTER_SHARE {
-            cuts.extend(inner.iter().filter_map(|&g| {
-                let (p, i) = gaps[g].inner?;
-                Some((gaps[g].line, p, i))
-            }));
-        } else if share > GUTTER_UNSURE {
-            unsure = true;
+        if lines >= GUTTER_LINES {
+            looks.push((s, matched, lines as f32 / texted as f32));
         }
     }
-    if unsure {
+    // A stretch most lines bound is a gutter: every gap inside a piece of the stretches it
+    // matches is cut (a line's gap that its own word gap would call a word gap too: the lines
+    // of the stretch show the column).
+    let mut cut_stretch = vec![false; stretches.len()];
+    for (_, matched, share) in &looks {
+        if *share >= GUTTER_SHARE {
+            for &k in matched {
+                cut_stretch[k] = true;
+            }
+        }
+    }
+    // A stretch more than half of the lines bound, that no gutter cuts, is unsure.
+    if looks
+        .iter()
+        .any(|(s, _, share)| *share > GUTTER_UNSURE && *share < GUTTER_SHARE && !cut_stretch[*s])
+    {
         return Some(Gutters::Unsure);
     }
+    // The runs a piece is cut before.
+    let mut cuts: Vec<(usize, usize, usize)> = stretches
+        .iter()
+        .zip(&cut_stretch)
+        .filter(|(_, cut)| **cut)
+        .flat_map(|((_, _, held), _)| held.iter())
+        .filter_map(|&g| {
+            let (p, i) = gaps[g].inner?;
+            Some((gaps[g].line, p, i))
+        })
+        .collect();
     if cuts.is_empty() {
         return None;
     }

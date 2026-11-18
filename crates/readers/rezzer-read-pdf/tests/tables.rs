@@ -5718,7 +5718,12 @@ fn close_values_page(firsts: &[(&str, f32)], cm: &str) -> Vec<Vec<Vec<String>>> 
 
 /// The file of [`close_values_page`].
 fn close_values_pdf(firsts: &[(&str, f32)], cm: &str) -> Vec<u8> {
-    let mut c = format!("q {cm} cm\n");
+    close_values_with(firsts, cm, "")
+}
+
+/// [`close_values_pdf`] with `more` drawn on the page too.
+fn close_values_with(firsts: &[(&str, f32)], cm: &str, more: &str) -> Vec<u8> {
+    let mut c = format!("q {cm} cm\n{more}");
     let labels = ["Plorn", "Wexle", "Gormet", "Zarnby", "Tolvik", "Quiber"];
     let seconds = [
         "Dorn kind",
@@ -5930,4 +5935,36 @@ fn a_gutter_that_some_lines_deny_keeps_the_block_laid_out() {
     );
     let line = md.lines().find(|l| l.contains("Wexle")).unwrap_or_default();
     assert!(line.contains("42") && line.contains("Quib set"), "{md}");
+}
+
+/// A line of the block with two more cells than the others (flags between the second label and
+/// its number) has gaps enough to tell a word gap, and its cell gaps make that word gap wide:
+/// by its own gaps alone, the gap before its second label would be a word gap. The other lines
+/// show the gutter there, and the line bounds the same white stretch, so it is cut with them:
+/// no number is glued to the next label.
+#[test]
+fn a_line_whose_own_gaps_call_the_gutter_a_word_gap_is_cut_with_the_others() {
+    let firsts = [
+        CLOSE_TWO,
+        ("42", 180.0),
+        ("93", 180.0),
+        ("58", 180.0),
+        ("61", 180.0),
+    ];
+    let more = show("F1", 8.0, 240.0, 700.0 - 28.0, "nein") + &show("F1", 8.0, 268.0, 672.0, "ja");
+    let bytes = close_values_with(&firsts, "1 0 0 1 0 0", &more);
+    let cells = table_cells(&bytes);
+    let md = markdown(&read(&bytes));
+    assert!(
+        !cells
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|c| c.contains("93 Vell") || c.contains("17 Dorn")),
+        "{cells:?}\n{md}"
+    );
+    assert!(
+        cells.iter().flatten().flatten().any(|c| c == "Vell rate"),
+        "{cells:?}\n{md}"
+    );
 }
