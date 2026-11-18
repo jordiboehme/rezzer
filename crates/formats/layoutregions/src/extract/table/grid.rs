@@ -576,10 +576,19 @@ const HEAD_EDGE: f32 = 0.25;
 /// under the last line are the heads' boxes, 2.1 sizes are not.
 const HEAD_GAP: f32 = 2.0;
 
+/// The boxes a band of head stacks stands over are one row of boxes when their tops lie within
+/// this share of the text size of each other. A form draws the boxes of one row from one height
+/// (the tops differ by the width of a stroke and the rounding of the drawing, a few hundredths
+/// of the size); the boxes of the next row stand at least a line of text lower, more than a
+/// size. A quarter of the size keeps the jitter of one row and parts two rows. A share of the
+/// size, not points: a form drawn at half the size keeps its reading. Tests: tops 0.2 sizes
+/// apart are one row of boxes under the heads, 0.3 sizes apart are not.
+const HEAD_TOPS: f32 = 0.25;
+
 /// The number of lines at the top of `pieces` (lines of a region, top to bottom) that are the
 /// heads of drawn boxes under them, stacked: every piece of each of these lines starts at the
 /// left edge of a box of `boxes` (see [`HEAD_EDGE`]) whose top lies under the line, the boxes so
-/// met stand in one row (their tops at one height, within the same share of the size) at most
+/// met stand in one row (their tops at one height, within [`HEAD_TOPS`] sizes) at most
 /// [`HEAD_GAP`] sizes under the band's last line, two boxes or more are met, and one of them
 /// holds a stack of two lines or more. The form states it: a stack of lines over its own box is
 /// one cell, the head of that box. 0 when the lines show no such band. The steps are counted.
@@ -637,7 +646,7 @@ fn head_band<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>], boxes: &[[f32; 4]]) 
     let (lo, hi) = tops
         .iter()
         .fold((f32::MAX, f32::MIN), |(l, h), t| (l.min(*t), h.max(*t)));
-    let one_row = hi - lo <= HEAD_EDGE * size;
+    let one_row = hi - lo <= HEAD_TOPS * size;
     let right_under = y - hi <= HEAD_GAP * size;
     if met.len() >= 2 && all.len() >= 2 && stacked && one_row && right_under {
         met.len()

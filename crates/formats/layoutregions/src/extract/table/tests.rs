@@ -2391,6 +2391,15 @@ fn a_long_column_of_values_ending_a_little_apart_is_looked_at_whole() {
 /// `shift` sizes left of the heads and their tops `gap` sizes under the last line. The rows of
 /// the region read as a grid, each row's cells as text.
 fn heads_over_boxes(shift: f32, gap: f32) -> Result<Vec<Vec<String>>, &'static str> {
+    heads_over_boxes_stepped(shift, gap, 0.0)
+}
+
+/// [`heads_over_boxes`] with the top of the last box `step` sizes lower than the others.
+fn heads_over_boxes_stepped(
+    shift: f32,
+    gap: f32,
+    step: f32,
+) -> Result<Vec<Vec<String>>, &'static str> {
     let lines: Vec<Vec<(&str, f32, f32, bool)>> = vec![
         vec![
             ("Plim", 0.0, 700.0, false),
@@ -2410,7 +2419,7 @@ fn heads_over_boxes(shift: f32, gap: f32) -> Result<Vec<Vec<String>>, &'static s
     let boxes = [
         [x, top - 96.0, x + 60.0, top],
         [x + 100.0, top - 96.0, x + 180.0, top],
-        [x + 200.0, top - 96.0, x + 280.0, top],
+        [x + 200.0, top - 96.0, x + 280.0, top - step * 10.0],
     ];
     let around = super::grid::Around {
         boxes: &boxes,
@@ -2453,6 +2462,21 @@ fn a_stack_of_heads_over_its_own_box_is_one_cell() {
     assert!(heads_over_boxes(-0.3, 1.0).is_err());
     assert_eq!(heads_over_boxes(0.0, 1.9), Ok(head));
     assert!(heads_over_boxes(0.0, 2.1).is_err());
+}
+
+/// The boxes under a band of head stacks are one row of boxes when their tops lie within
+/// `HEAD_TOPS` sizes of each other: a box 0.2 sizes lower than the others is in the row of the
+/// heads' boxes, one 0.3 sizes lower is not, and the lines are rows of their own, too few for
+/// a table.
+#[test]
+fn the_boxes_under_head_stacks_are_one_row_within_a_share_of_the_size() {
+    let head = vec![vec![
+        "Plim gorm zarn".to_string(),
+        "Wex dorn of the tolt".to_string(),
+        "Vell quib set".to_string(),
+    ]];
+    assert_eq!(heads_over_boxes_stepped(0.0, 1.0, 0.2), Ok(head));
+    assert!(heads_over_boxes_stepped(0.0, 1.0, 0.3).is_err());
 }
 
 /// An item table whose header holds the titles of the first two columns in one piece (`Pos.`
