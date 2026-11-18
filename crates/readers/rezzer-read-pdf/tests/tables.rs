@@ -5986,6 +5986,11 @@ fn heads_over_boxes_drawn(shift: f32, cm: &str) -> Vec<u8> {
 /// [`heads_over_boxes_drawn`] with a row `Part | Year end | Code` at the boxes' left edges
 /// `above` line pitches over the heads' first line, if any.
 fn heads_over_boxes_with_row(shift: f32, cm: &str, above: Option<f32>) -> Vec<u8> {
+    heads_over_boxes_row_in(shift, cm, above.map(|d| (d, "F1", 9.0)))
+}
+
+/// [`heads_over_boxes_with_row`] with the row in the font `font` at the size `size`.
+fn heads_over_boxes_row_in(shift: f32, cm: &str, above: Option<(f32, &str, f32)>) -> Vec<u8> {
     let heads: [(f32, &[&str]); 3] = [
         (90.7, &["QIC", "table", "letter"]),
         (
@@ -6041,9 +6046,9 @@ fn heads_over_boxes_with_row(shift: f32, cm: &str, above: Option<f32>) -> Vec<u8
     for x in [164.5f32, 258.3] {
         c += &show("F1", 9.0, x, 435.0, "$");
     }
-    if let Some(d) = above {
+    if let Some((d, font, size)) = above {
         for (x, word) in [(90.7f32, "Part"), (127.6, "Year end"), (221.1, "Code")] {
-            c += &show("F1", 9.0, x, 499.6 + 10.8 * d, word);
+            c += &show(font, size, x, 499.6 + 10.8 * d, word);
         }
     }
     c += "Q\n";
@@ -6088,6 +6093,34 @@ fn a_row_far_over_head_stacks_over_drawn_boxes_stays_apart() {
         "Eornings above the LFL, up to and including the Primary Threshold {PT}",
     ] {
         assert!(cells.iter().any(|c| c == head), "{head}: {cells:?}\n{md}");
+    }
+}
+
+/// A row at the boxes' left edges one line pitch over the heads of a blank form, set in bold or
+/// a size step larger than the heads, is no line of the heads: each head is read as without it.
+#[test]
+fn a_row_of_another_look_over_head_stacks_over_drawn_boxes_stays_apart() {
+    for (font, size) in [("F2", 9.0), ("F1", 10.0)] {
+        let bytes = heads_over_boxes_row_in(0.0, "1 0 0 1 0 0", Some((1.0, font, size)));
+        let md = markdown(&read(&bytes));
+        let (cells, shared) = heads_read(&bytes);
+        assert!(!shared, "{font} {size}: {cells:?}\n{md}");
+        assert!(
+            !cells
+                .iter()
+                .any(|c| c.contains("Part") && c.contains("QIC")),
+            "{font} {size}: {cells:?}\n{md}"
+        );
+        for head in [
+            "QIC table letter",
+            "Eornings at the Lower Eornings Limit {LFL} {where eornings are equal to or exceed the LFL}",
+            "Eornings above the LFL, up to and including the Primary Threshold {PT}",
+        ] {
+            assert!(
+                cells.iter().any(|c| c == head),
+                "{font} {size} {head}: {cells:?}\n{md}"
+            );
+        }
     }
 }
 
