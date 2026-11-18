@@ -129,3 +129,14 @@ fn a_rule_at_no_height_ends_the_segments() {
         });
     }
 }
+
+/// A run of a negative or infinite size: its half point is the least `i32`, which the choice of
+/// the body size negated and overflowed (a panic in a build with overflow checks).
+#[test]
+fn a_run_of_negative_size_does_not_overflow_the_body_size() {
+    for size in [-10.0, f32::NEG_INFINITY, -3.0e38] {
+        let p = page(vec![run("Vell gorm zarn", 50.0, 400.0, size, 0)], Vec::new());
+        let none = |_: &str| false;
+        learn(&[FilePage::of(&p)], false, &none);
+    }
+}

@@ -708,7 +708,9 @@ pub fn learn_until<R: LineRun>(
     // page printed at any scale.
     let body_size = chars
         .iter()
-        .max_by_key(|(size, (n, _))| (*n, -**size))
+        // `Reverse`, not a negation: a negative or infinite size has the least half point,
+        // which a negation would overflow.
+        .max_by_key(|(size, (n, _))| (*n, std::cmp::Reverse(**size)))
         .map(|(size, (n, sum))| match *n {
             0 => *size as f32 / 2.0,
             n => (sum / n as f64) as f32,
