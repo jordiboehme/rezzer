@@ -191,9 +191,7 @@ pub fn page_grid(page: &PageIn) -> Option<PageGrid> {
     crate::work::add(1 + page.texts.len() as u64);
     // A run the engine cannot read (see `TextRun::usable`) sets no edge or column of the grid.
     let usable = page.texts.iter().filter(|r| r.usable());
-    if usable.clone().next().is_none() {
-        return None;
-    }
+    usable.clone().next()?;
     let (left, unit) = origin(usable);
     Some(PageGrid {
         left,

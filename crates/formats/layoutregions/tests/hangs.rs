@@ -135,7 +135,10 @@ fn a_rule_at_no_height_ends_the_segments() {
 #[test]
 fn a_run_of_negative_size_does_not_overflow_the_body_size() {
     for size in [-10.0, f32::NEG_INFINITY, -3.0e38] {
-        let p = page(vec![run("Vell gorm zarn", 50.0, 400.0, size, 0)], Vec::new());
+        let p = page(
+            vec![run("Vell gorm zarn", 50.0, 400.0, size, 0)],
+            Vec::new(),
+        );
         let none = |_: &str| false;
         learn(&[FilePage::of(&p)], false, &none);
     }
@@ -233,7 +236,10 @@ fn unusable_pieces_are_left_out_with_one_damaged_issue() {
         damaged[0].what
     );
     // A clean page has no such issue.
-    let clean = page(vec![run("Vell gorm zarn", 50.0, 400.0, 10.0, 0)], Vec::new());
+    let clean = page(
+        vec![run("Vell gorm zarn", 50.0, 400.0, 10.0, 0)],
+        Vec::new(),
+    );
     assert!(
         read_page(&clean)
             .iter()

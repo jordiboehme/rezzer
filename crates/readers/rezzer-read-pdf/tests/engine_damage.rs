@@ -89,7 +89,9 @@ fn text_at_an_infinite_place_is_a_named_loss() {
     // The reader hands the word over in pieces of its glyphs; the count is theirs.
     assert!(
         damaged[0].what.starts_with("page 1: ")
-            && damaged[0].what.contains(" pieces of the page have a size or a place"),
+            && damaged[0]
+                .what
+                .contains(" pieces of the page have a size or a place"),
         "{}",
         damaged[0].what
     );
@@ -108,7 +110,11 @@ fn text_at_an_infinite_place_is_a_named_loss() {
     want.sort_unstable();
     assert_eq!(rest, want, "{text}");
     let clean = read_ends("clean", BODY.to_string());
-    assert!(damaged_pieces(&clean).is_empty(), "{:?}", clean.document.losses);
+    assert!(
+        damaged_pieces(&clean).is_empty(),
+        "{:?}",
+        clean.document.losses
+    );
 }
 
 /// Rules drawn under a matrix that overflows reach the engine with ends at infinity: they are
@@ -118,9 +124,7 @@ fn rules_at_infinity_are_a_named_loss() {
     let twice = format!("{BIG} 0 0 {BIG} 0 0 cm ").repeat(2);
     let out = read_ends(
         "rules",
-        format!(
-            "{BODY}q {twice}0.5 w 0 1 m 1 1 l S 1 1 2 2 re S Q 0.5 w 50 380 m 300 380 l S\n"
-        ),
+        format!("{BODY}q {twice}0.5 w 0 1 m 1 1 l S 1 1 2 2 re S Q 0.5 w 50 380 m 300 380 l S\n"),
     );
     let damaged = damaged_pieces(&out);
     assert_eq!(damaged.len(), 1, "{:?}", out.document.losses);
