@@ -875,13 +875,15 @@ const GUTTER_WORDS: f32 = 2.0;
 pub(super) const GUTTER_LINES: usize = 3;
 
 /// The most steps the look for gutters inside pieces may take for each gap of the region:
-/// sixty-four. A stretch is matched with the stretches whose middle lies in it; aligned lines
-/// share one stretch and are looked at once. A column of right-aligned values that end a little
-/// apart is a stretch for each line, each matching all the others: a hundred such lines take
-/// about fifty steps a gap and stay under the bound (test: thirty-two stops them). A region
-/// that takes more (thousands of lines with gaps of one left end and all other widths) is built
-/// against the look: it is kept as laid out and a note says the look stopped
-/// ([`Gutters::Stopped`]).
+/// sixty-four. A look at a stretch takes a step for each group of stretches near it (see
+/// [`Groups`]): one or two where the gaps share an end, however many lines there are. Gaps
+/// that share neither end (a column jittered at both ends) are each a group, and every look
+/// meets them all: `n` lines take `n * n` steps against `2n` gaps, so such a column of more than
+/// twice the bound in lines (a hundred and twenty-eight) is built against the look and is kept
+/// as laid out, with a note that the look stopped ([`Gutters::Stopped`]). The marks a gutter
+/// sets are at most the steps of its look, so the whole look stays within twice the bound.
+/// Tests: a jittered column of a hundred lines is cut, one of a hundred and forty stops (a
+/// bound under fifty, or of seventy or more, turns them).
 pub const GUTTER_WORK: u64 = 64;
 
 /// What the look for gutters inside the pieces of a region found (see [`cut_at_gutters`]).
@@ -896,6 +898,159 @@ pub enum Gutters {
     /// The look passed [`GUTTER_WORK`] steps a gap: the region is kept as laid out, aligned,
     /// with a note of the limit.
     Stopped,
+}
+
+/// The stretches of a look for gutters in groups that share one end, for the matches of a
+/// stretch to be counted without a walk of every other stretch (see [`cut_at_gutters`]). A
+/// stretch that shares its left end with another is in the group of that end (a column of
+/// values set flush left after labels, or the gaps after labels that end at one place); every
+/// other stretch is in the group of its right end (values set flush right before labels at one
+/// place). Inside a group every part of the match is a bound that holds from some place of the
+/// other end on, or up to some place, so the stretches of a group that match a stretch are one
+/// part of it, found by binary search; their lines are a difference of running sums. The work
+/// of a look is the groups near the stretch, not the stretches: one or two for a column whose
+/// gaps share an end, every group when no two gaps share either end (a column jittered at both
+/// ends, then bounded by [`GUTTER_WORK`]).
+struct Groups {
+    /// The groups of a shared left end, then those of a shared right end.
+    sides: [Side; 2],
+}
+
+/// The groups of one shared end (see [`Groups`]).
+struct Side {
+    /// The groups share their left end (else their right end).
+    left: bool,
+    /// The shared end of each group, rising.
+    keys: Vec<f32>,
+    /// The stretches of each group, by their other end, rising.
+    list: Vec<Vec<usize>>,
+    /// The other end of each stretch of each group.
+    other: Vec<Vec<f32>>,
+    /// The lines of the stretches of each group before each place (running sums).
+    held: Vec<Vec<usize>>,
+}
+
+impl Groups {
+    /// `stretches` (left end, right end, the gaps that hold it; in order of the left end, then
+    /// the right end) in groups of one end. Its steps are counted: one for each stretch, and two
+    /// more for each that shares its left end with none (put in order of its right end).
+    fn of(stretches: &[(f32, f32, Vec<usize>)]) -> Groups {
+        let empty = |left: bool| Side {
+            left,
+            keys: Vec::new(),
+            list: Vec::new(),
+            other: Vec::new(),
+            held: Vec::new(),
+        };
+        let (mut lefts, mut rights) = (empty(true), empty(false));
+        let mut alone: Vec<usize> = Vec::new();
+        let mut at = 0;
+        while at < stretches.len() {
+            let a = stretches[at].0;
+            let len = stretches[at..].iter().take_while(|s| s.0 == a).count();
+            if len == 1 {
+                alone.push(at);
+            } else {
+                lefts.push(
+                    a,
+                    (at..at + len).map(|s| (s, stretches[s].1, stretches[s].2.len())),
+                );
+            }
+            at += len;
+        }
+        alone.sort_by(|&x, &y| {
+            stretches[x]
+                .1
+                .total_cmp(&stretches[y].1)
+                .then(stretches[x].0.total_cmp(&stretches[y].0))
+        });
+        crate::work::add((stretches.len() + 2 * alone.len()) as u64);
+        let mut at = 0;
+        while at < alone.len() {
+            let b = stretches[alone[at]].1;
+            let len = alone[at..]
+                .iter()
+                .take_while(|&&s| stretches[s].1 == b)
+                .count();
+            rights.push(
+                b,
+                alone[at..at + len]
+                    .iter()
+                    .map(|&s| (s, stretches[s].0, stretches[s].2.len())),
+            );
+            at += len;
+        }
+        Groups {
+            sides: [lefts, rights],
+        }
+    }
+}
+
+impl Side {
+    /// A group of the shared end `key`: its stretches (the stretch, its other end, its lines)
+    /// in order of their other end.
+    fn push(&mut self, key: f32, group: impl Iterator<Item = (usize, f32, usize)>) {
+        let (mut list, mut other, mut held) = (Vec::new(), Vec::new(), vec![0]);
+        for (s, end, lines) in group {
+            list.push(s);
+            other.push(end);
+            held.push(held[held.len() - 1] + lines);
+        }
+        self.keys.push(key);
+        self.list.push(list);
+        self.other.push(other);
+        self.held.push(held);
+    }
+
+    /// The groups whose shared end may let a stretch of them match the stretch `a..b`: a
+    /// stretch it matches holds its middle and ends on its right within its width, and its
+    /// middle lies in it, so its left end lies within twice the width left of `a` and its right
+    /// end within the width right of `b`. The bounds are taken a little wide (a thousandth of
+    /// the places, for the rounding of the sums); each group is then judged exactly.
+    fn near(&self, a: f32, b: f32) -> std::ops::Range<usize> {
+        let (mid, wide) = ((a + b) / 2.0, b - a);
+        let slack = 1e-3 * (1.0 + a.abs() + b.abs());
+        let (lo, hi) = if self.left {
+            (a - 2.0 * wide - slack, mid)
+        } else {
+            (mid, b + wide + slack)
+        };
+        self.keys.partition_point(|k| *k < lo)..self.keys.partition_point(|k| *k <= hi)
+    }
+
+    /// The part of group `k` that the stretch `a..b` matches (see [`cut_at_gutters`]): each
+    /// holds the other's middle and their right ends lie within the narrower width. The same
+    /// comparisons as one stretch against another, each split into a bound that holds from some
+    /// place of the other end on (`from`) or up to some place (`to`).
+    fn matched(&self, k: usize, a: f32, b: f32) -> Option<(usize, usize)> {
+        let (mid, wide) = ((a + b) / 2.0, b - a);
+        let other = &self.other[k];
+        let key = self.keys[k];
+        let (from, to) = if self.left {
+            // The left end `u` is shared; `v` is the right end of a stretch of the group.
+            let u = key;
+            if u > mid {
+                return None;
+            }
+            let from = other.partition_point(|&v| {
+                !((u + v) / 2.0 >= a && v >= mid && b - v <= wide && b - v <= v - u)
+            });
+            let to =
+                other.partition_point(|&v| (u + v) / 2.0 <= b && v - b <= wide && v - b <= v - u);
+            (from, to)
+        } else {
+            // The right end `v` is shared; `u` is the left end of a stretch of the group.
+            let v = key;
+            if v < mid || (v - b).abs() > wide {
+                return None;
+            }
+            let from = other.partition_point(|&u| (u + v) / 2.0 < a);
+            let to = other
+                .partition_point(|&u| u <= mid && (u + v) / 2.0 <= b && (v - b).abs() <= v - u);
+            (from, to)
+        };
+        (from < to).then_some((from, to))
+    }
 }
 
 /// The pieces of `pieces` (lines of a region, each its pieces left to right) cut at the gutters
@@ -963,7 +1118,8 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
         })
         .collect();
     // The stretches: gaps of the same ends are one, with the number of lines that hold it (a
-    // line holds a stretch once: its gaps do not overlap). In order of their middle.
+    // line holds a stretch once: its gaps do not overlap). In order of their left end, then
+    // their right end.
     let mut order: Vec<usize> = (0..gaps.len()).collect();
     order.sort_by(|&x, &y| {
         gaps[x]
@@ -980,8 +1136,6 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
             _ => stretches.push((gaps[g].a, gaps[g].b, vec![g])),
         }
     }
-    stretches.sort_by(|x, y| (x.0 + x.1).total_cmp(&(y.0 + y.1)));
-    let mids: Vec<f32> = stretches.iter().map(|s| (s.0 + s.1) / 2.0).collect();
     // The lines whose text runs across a place: the runs that start at it or before, less those
     // that end before it (the runs of a line do not overlap, so each such run is a line).
     let mut starts: Vec<f32> = spans.iter().map(|s| s.0).collect();
@@ -990,11 +1144,25 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
     ends.sort_by(f32::total_cmp);
     crate::work::add(spans.len() as u64);
     let across = |x: f32| starts.partition_point(|s| *s <= x) - ends.partition_point(|e| *e < x);
+    let groups = Groups::of(&stretches);
     let budget = GUTTER_WORK.saturating_mul(gaps.len() as u64);
     let mut steps = 0u64;
     // Each stretch looked at (one with a gap inside a piece wide enough against its line's word
-    // gap): the stretches it matches, and the share of the lines they hold.
-    let mut looks: Vec<(usize, Vec<usize>, f32)> = Vec::new();
+    // gap): the share of the lines the stretches it matches hold. A stretch most lines bound is
+    // a gutter, and the stretches it matches are marked to be cut (`marks`: for each group, a
+    // count that goes up at the first stretch of a matched part and down after its last).
+    let mut marks: Vec<Vec<Vec<i32>>> = groups
+        .sides
+        .iter()
+        .map(|side| side.list.iter().map(|g| vec![0; g.len() + 1]).collect())
+        .collect();
+    let mut marked: Vec<Vec<bool>> = groups
+        .sides
+        .iter()
+        .map(|side| vec![false; side.list.len()])
+        .collect();
+    let mut looks: Vec<(usize, f32)> = Vec::new();
+    let mut parts: Vec<(usize, usize, usize, usize)> = Vec::new();
     for (s, (a, b, held)) in stretches.iter().enumerate() {
         let (a, b) = (*a, *b);
         let wide_enough = held.iter().any(|&g| {
@@ -1003,45 +1171,61 @@ pub fn cut_at_gutters<R: LineRun>(runs: &[R], pieces: &[Vec<Piece>]) -> Option<G
         if !wide_enough {
             continue;
         }
-        let (wide, mid) = (b - a, (a + b) / 2.0);
-        let mut matched: Vec<usize> = Vec::new();
+        parts.clear();
         let mut lines = 0usize;
-        let (from, to) = (
-            mids.partition_point(|m| *m < a),
-            mids.partition_point(|m| *m <= b),
-        );
-        for (k, (oa, ob, others)) in stretches.iter().enumerate().take(to).skip(from) {
-            steps += 1;
-            crate::work::add(1);
-            if steps > budget {
-                return Some(Gutters::Stopped);
-            }
-            if *oa <= mid && *ob >= mid && (ob - b).abs() <= wide.min(ob - oa) {
-                lines += others.len();
-                matched.push(k);
+        for (d, side) in groups.sides.iter().enumerate() {
+            for k in side.near(a, b) {
+                steps += 1;
+                crate::work::add(1);
+                if steps > budget {
+                    return Some(Gutters::Stopped);
+                }
+                if let Some((from, to)) = side.matched(k, a, b) {
+                    lines += side.held[k][to] - side.held[k][from];
+                    parts.push((d, k, from, to));
+                }
             }
         }
         // The lines that bound the stretch speak for it, those whose text runs across its middle
         // against it; a line with no text there (a line that starts right of it) says nothing.
-        if lines >= GUTTER_LINES {
-            looks.push((s, matched, lines as f32 / (lines + across(mid)) as f32));
+        if lines < GUTTER_LINES {
+            continue;
+        }
+        let share = lines as f32 / (lines + across((a + b) / 2.0)) as f32;
+        looks.push((s, share));
+        if share >= GUTTER_SHARE {
+            // At most one mark for each group looked at: the marks are bounded by the looks.
+            crate::work::add(parts.len() as u64);
+            for &(d, k, from, to) in &parts {
+                marked[d][k] = true;
+                marks[d][k][from] += 1;
+                marks[d][k][to] -= 1;
+            }
         }
     }
     // A stretch most lines bound is a gutter: every gap inside a piece of the stretches it
     // matches is cut (a line's gap that its own word gap would call a word gap too: the lines
     // of the stretch show the column).
     let mut cut_stretch = vec![false; stretches.len()];
-    for (_, matched, share) in &looks {
-        if *share >= GUTTER_SHARE {
-            for &k in matched {
-                cut_stretch[k] = true;
+    for (d, side) in groups.sides.iter().enumerate() {
+        // A step for each group, and one for each stretch of a marked group.
+        crate::work::add(side.list.len() as u64);
+        for (k, list) in side.list.iter().enumerate() {
+            if !marked[d][k] {
+                continue;
+            }
+            crate::work::add(list.len() as u64);
+            let mut on = 0i32;
+            for (at, &s) in list.iter().enumerate() {
+                on += marks[d][k][at];
+                cut_stretch[s] = on > 0;
             }
         }
     }
     // A stretch more than half of the lines bound, that no gutter cuts, is unsure.
     if looks
         .iter()
-        .any(|(s, _, share)| *share > GUTTER_UNSURE && *share < GUTTER_SHARE && !cut_stretch[*s])
+        .any(|(s, share)| *share > GUTTER_UNSURE && *share < GUTTER_SHARE && !cut_stretch[*s])
     {
         return Some(Gutters::Unsure);
     }

@@ -2174,14 +2174,20 @@ fn drawn_cells_stop_at_the_time_limit() {
 
 /// [`close_pieces`] with the second label of line `k` at `seconds[k]`.
 fn close_pieces_each(numbers: &[&str], seconds: &[f32]) -> (Vec<TextRun>, Vec<Vec<Piece>>) {
+    let at: Vec<(f32, f32)> = seconds.iter().map(|&s| (100.0, s)).collect();
+    close_pieces_moved(numbers, &at)
+}
+
+/// [`close_pieces`] with the number of line `k` at `at[k].0` and its second label at `at[k].1`.
+fn close_pieces_moved(numbers: &[&str], at: &[(f32, f32)]) -> (Vec<TextRun>, Vec<Vec<Piece>>) {
     let mut runs = Vec::new();
     let mut pieces = Vec::new();
-    for (k, (n, second)) in numbers.iter().zip(seconds).enumerate() {
+    for (k, (n, &(number, second))) in numbers.iter().zip(at).enumerate() {
         let y = 700.0 - 14.0 * k as f32;
         let start = runs.len();
         runs.push(run_at("Plorn", 0.0, y, k as u32));
-        runs.push(run_at(n, 100.0, y, k as u32));
-        runs.push(run_at("Dorn kind of the wex", *second, y, k as u32));
+        runs.push(run_at(n, number, y, k as u32));
+        runs.push(run_at("Dorn kind of the wex", second, y, k as u32));
         pieces.push(vec![
             Piece {
                 x0: 0.0,
@@ -2190,7 +2196,7 @@ fn close_pieces_each(numbers: &[&str], seconds: &[f32]) -> (Vec<TextRun>, Vec<Ve
                 end: start + 1,
             },
             Piece {
-                x0: 100.0,
+                x0: number,
                 x1: second + 120.0,
                 start: start + 1,
                 end: start + 3,
@@ -2200,33 +2206,112 @@ fn close_pieces_each(numbers: &[&str], seconds: &[f32]) -> (Vec<TextRun>, Vec<Ve
     (runs, pieces)
 }
 
-/// The look for gutters inside pieces costs work in line with the lines in the worst case
-/// too: gaps of one left end (every number ends at 112) and each of another width (the second
-/// labels start anywhere from 113 to 125), so no two gaps are alike. Each stretch is matched
-/// with the stretches whose middle lies in it, so the look is bounded by
-/// [`super::grid::GUTTER_WORK`] steps a gap and stops there. Bound set before the run: at most
-/// the bound and sixteen steps more for each of the two gaps of a line; four thousand lines
-/// pass the bound and stop, and are kept as laid out.
+/// The steps of the look for gutters inside the pieces of [`close_pieces_moved`] for `n` lines
+/// of the number `17` and the places `at(k, n)`, and what it read. `None` in a release build,
+/// which does not count work.
+fn gutter_steps(
+    n: usize,
+    at: impl Fn(usize, usize) -> (f32, f32),
+) -> Option<(u64, Option<GutterRead>)> {
+    let numbers = vec!["17"; n];
+    let places: Vec<(f32, f32)> = (0..n).map(|k| at(k, n)).collect();
+    let (runs, pieces) = close_pieces_moved(&numbers, &places);
+    let before = crate::work::work_steps()?;
+    let read = gutter_read(&runs, &pieces);
+    Some((crate::work::work_steps()? - before, read))
+}
+
+/// The steps of the look for gutters on the region of [`close_pieces_moved`] at `BASE`
+/// (1cb19baa, a look from each gap at the gaps of a near left end, with no look at a gap a look
+/// before had matched): thirteen a line for one thousand and four thousand lines, in each shape
+/// below. The look is bounded by twice that.
+const GUTTER_BASE_STEPS: u64 = 13;
+
+/// The look for gutters inside pieces costs work in line with the lines when the gaps share
+/// one end, though each is of another width, so no two gaps are one stretch. Bounds derived
+/// from the code before the run, for `n` lines of a label, a number and a label of five words:
+/// each run is a step (3 a line); the word gap of a line takes its gaps, two between the runs
+/// and four inside the label, and its runs (9); the gaps are put in order (2) and so are the
+/// ends of the runs (3). The stretches are put in groups, a step each and two more for each
+/// stretch alone at its left end. A look at a stretch takes a step for each group near it, and
+/// as many marks when it is a gutter; the cut then takes a step for each group and for each
+/// stretch of a marked group.
+/// - Values set flush left (each number ends at 112) before labels that start anywhere from
+///   113 to 125: the gaps after the first labels are one stretch, each gap after a number is a
+///   stretch of the group of 112. Groups `n + 1` steps and 2 for the first stretch, alone at its
+///   left end; a look meets the one group of 112 (a step and a mark at most, `2n`); the cut
+///   takes the two groups and at most the `n` stretches of 112. At most `21n + 6` steps.
+/// - Values set flush right with ends a little apart (each number ends at 112 + k / n) before
+///   labels at 126: the gaps after the first labels share their left end, each gap after a
+///   number is alone at its left end and shares its right end with the others. Groups `n` steps
+///   for the first gaps, `3n` for the others; each look meets the one group of 126 (a step and a
+///   mark, `2n`); the cut takes the two groups and the `n` stretches of 126. `24n + 2` steps.
+///
+/// Both are within twice the work of the look at `BASE` ([`GUTTER_BASE_STEPS`]), and both are
+/// read whole at four thousand lines.
 #[test]
 fn the_look_for_gutters_costs_work_in_line_with_the_lines_of_mixed_widths() {
-    let read = |n: usize| {
-        let numbers = vec!["17"; n];
-        let seconds: Vec<f32> = (0..n).map(|k| 113.0 + 12.0 * k as f32 / n as f32).collect();
-        let (runs, pieces) = close_pieces_each(&numbers, &seconds);
-        let before = crate::work::work_steps();
-        let read = gutter_read(&runs, &pieces);
-        let steps = crate::work::work_steps().zip(before).map(|(a, b)| a - b);
-        (read, steps)
-    };
-    for n in [1_000, 4_000] {
-        let (_, Some(steps)) = read(n) else {
+    let flush_left = |k: usize, n: usize| (100.0, 113.0 + 12.0 * k as f32 / n as f32);
+    let flush_right = |k: usize, n: usize| (100.0 + k as f32 / n as f32, 126.0);
+    for n in [1_000usize, 4_000] {
+        let nn = n as u64;
+        let Some((left, left_read)) = gutter_steps(n, flush_left) else {
             // A release build does not count work.
             return;
         };
-        let bound = (super::grid::GUTTER_WORK + 16) * 2 * n as u64;
-        assert!(steps <= bound, "{steps} steps for {n} lines, bound {bound}");
+        assert!(
+            left <= 21 * nn + 6,
+            "flush left: {left} steps for {n} lines"
+        );
+        assert_ne!(
+            left_read,
+            Some(GutterRead::Stopped),
+            "flush left, {n} lines"
+        );
+        let Some((right, right_read)) = gutter_steps(n, flush_right) else {
+            return;
+        };
+        assert!(
+            right <= 24 * nn + 2,
+            "flush right: {right} steps for {n} lines"
+        );
+        assert_eq!(
+            right_read,
+            Some(GutterRead::Cut(vec![vec![1, 1, 1]; n])),
+            "flush right, {n} lines"
+        );
+        for steps in [left, right] {
+            assert!(
+                steps <= 2 * GUTTER_BASE_STEPS * nn,
+                "{steps} steps for {n} lines"
+            );
+        }
     }
-    assert_eq!(read(4_000).0, Some(GutterRead::Stopped));
+}
+
+/// A column jittered at both ends (numbers that end anywhere from 112 to 113 before labels
+/// that start anywhere from 126 to 127, in another order): no two gaps after the numbers share
+/// an end, so each look meets every group, `n` steps, and the looks take `n * n` steps. The
+/// bound of [`super::grid::GUTTER_WORK`] steps a gap (two gaps a line) holds them while
+/// `n * n <= 2n * GUTTER_WORK`: a hundred lines (10,000 steps against 12,800) are cut, a
+/// hundred and forty (19,600 against 17,920) stop and are kept as laid out, and so do four
+/// thousand. A bound under fifty stops the hundred lines, one of seventy or more reads the
+/// hundred and forty.
+#[test]
+fn a_column_jittered_at_both_ends_is_looked_at_up_to_the_bound() {
+    let jittered = |k: usize, n: usize| {
+        let second = ((k * 7919) % n) as f32 / n as f32;
+        (100.0 + k as f32 / n as f32, 126.0 + second)
+    };
+    let read = |n: usize| {
+        let numbers = vec!["17"; n];
+        let places: Vec<(f32, f32)> = (0..n).map(|k| jittered(k, n)).collect();
+        let (runs, pieces) = close_pieces_moved(&numbers, &places);
+        gutter_read(&runs, &pieces)
+    };
+    assert_eq!(read(100), Some(GutterRead::Cut(vec![vec![1, 1, 1]; 100])));
+    assert_eq!(read(140), Some(GutterRead::Stopped));
+    assert_eq!(read(4_000), Some(GutterRead::Stopped));
 }
 
 /// Lines of a label, a number ending at 100 and a word starting `seconds[k]` after it (the
@@ -2282,11 +2367,10 @@ fn the_gutters_inside_pieces_do_not_depend_on_the_order_of_the_lines() {
     }
 }
 
-/// A long column of numbers that end a little apart (right-aligned values drawn with a small
-/// jitter) before labels at one place: each gap is a stretch of its own, and every stretch
-/// matches all the others, so each look takes a step for each line. A hundred lines stay
-/// under the bound of [`super::grid::GUTTER_WORK`] steps a gap and are cut; four thousand
-/// lines of gaps of all widths stop (see the test of mixed widths).
+/// A long column of numbers before labels that start a little apart (labels drawn with a small
+/// jitter) after numbers that end at one place: each gap is a stretch of its own, and every
+/// stretch matches all the others. The stretches share their left end, so they are one group,
+/// and a hundred lines are looked at whole and cut.
 #[test]
 fn a_long_column_of_values_ending_a_little_apart_is_looked_at_whole() {
     let n = 100;
