@@ -2822,8 +2822,9 @@ fn refused_grid_of_code_page() -> Vec<u8> {
 
 /// Code in a ruled grid that is refused quietly (its rows would part the lines of one drawn
 /// cell) keeps its code mark: its lines are code, never cut into cells at the gaps their
-/// tokens share, and every token stands once. They are written as code (a fence without the
-/// `text` of text kept as laid out).
+/// tokens share, and every token stands once. The grid is kept as one laid-out fence, its head
+/// row and its rows together, aligned: each head stands over its column, and the plain cells
+/// of the rows are no code.
 #[test]
 fn code_in_a_quietly_refused_grid_is_never_cut_at_its_token_gaps() {
     let md = markdown(&read(&refused_grid_of_code_page()));
@@ -2846,6 +2847,45 @@ fn code_in_a_quietly_refused_grid_is_never_cut_at_its_token_gaps() {
         );
         let at = md.lines().position(|l| l.contains(name)).unwrap_or(0);
         let fence = md.lines().take(at).filter(|l| l.starts_with("```")).last();
-        assert_eq!(fence, Some("```"), "{name} is not written as code:\n{md}");
+        assert_eq!(
+            fence,
+            Some("```text"),
+            "the row of {name} is not kept as laid out with the grid:\n{md}"
+        );
+    }
+    // The head row stands in the same fence, each head over its column.
+    let lines: Vec<&str> = md.lines().collect();
+    let head = lines
+        .iter()
+        .position(|l| l.contains("Rule") && l.contains("Gives") && l.contains("Kind"))
+        .unwrap_or_else(|| panic!("the head row is not one line:\n{md}"));
+    let first = lines
+        .iter()
+        .position(|l| l.contains("alpha = 1"))
+        .unwrap_or(0);
+    assert!(
+        head < first && !lines[head..first].iter().any(|l| l.starts_with("```")),
+        "the head row stands apart from its rows:\n{md}"
+    );
+    let column = |line: &str, word: &str| line.find(word).map(|b| line[..b].chars().count());
+    for (k, (gives, kind)) in [("one", "plain"), ("two", "plain"), ("three", "plain")]
+        .iter()
+        .enumerate()
+    {
+        let row = lines
+            .iter()
+            .find(|l| l.contains(["alpha = 1", "gamma = 2", "delta = 3"][k]))
+            .copied()
+            .unwrap_or_default();
+        assert_eq!(
+            column(row, gives),
+            column(lines[head], "Gives"),
+            "{gives} does not stand under Gives:\n{md}"
+        );
+        assert_eq!(
+            column(row, kind),
+            column(lines[head], "Kind"),
+            "{kind} does not stand under Kind:\n{md}"
+        );
     }
 }

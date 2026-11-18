@@ -143,10 +143,6 @@ impl Decided {
             Some((_, true)) if matches!(self.source(k), Source::Given(Kind::Spatial)) => {
                 return Class::Spatial;
             }
-            // Code a grid refused quietly held is written as code.
-            Some((_, true)) if matches!(self.source(k), Source::Given(Kind::Preformatted)) => {
-                return Class::Code;
-            }
             Some((_, true)) => return Class::Text,
             Some((_, false)) => return Class::Table,
             None => {}
