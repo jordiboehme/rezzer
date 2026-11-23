@@ -108,9 +108,9 @@ pub struct Walked {
     /// folder too deep, an unreadable folder) are listed in `losses` and do not clear it; an
     /// unreadable one is also in `unknown_levels`.
     pub complete: bool,
-    /// Addresses (of levels, or of entries that would have been) whose contents are unknown
-    /// because a folder could not be opened or listed, or an entry could not be read. A re-run
-    /// keeps old outputs under these addresses instead of treating them as deleted. Sorted.
+    /// Addresses of levels whose contents are unknown because a folder could not be opened or
+    /// listed, or an entry in it could not be read (then the level's own address is listed). A
+    /// re-run keeps old outputs under these addresses instead of treating them as deleted. Sorted.
     pub unknown_levels: Vec<String>,
 }
 

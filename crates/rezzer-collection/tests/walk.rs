@@ -92,8 +92,7 @@ fn symlinks_fifos_and_sockets_are_not_read_and_not_followed() {
     put(dir.path(), "keep.txt");
     std::os::unix::fs::symlink(target.path(), dir.path().join("link")).unwrap();
     std::os::unix::fs::symlink(target.path().join("inside.txt"), dir.path().join("flink")).unwrap();
-    // rustix has no `mknodat` on Apple systems (it is `#[cfg(not(apple))]`), so the test runs
-    // the system `mkfifo`; no `mknod` on macOS in rustix; the test helper runs the system tool (a test, not Rezzer).
+    // rustix has no `mknodat` on Apple systems, so the test runs the system `mkfifo` (a test helper, not Rezzer).
     let made = std::process::Command::new("mkfifo")
         .arg(dir.path().join("pipe"))
         .status()
@@ -296,7 +295,7 @@ fn entry_limit_names_folders_not_opened_yet() {
     );
     assert!(
         why.iter()
-            .any(|w| w.starts_with("Folder b was not opened, and more entries are not walked")),
+            .any(|w| w.starts_with("folder b not opened, and more entries not walked")),
         "{why:?}"
     );
     assert_eq!(unit_addresses(&w), ["run/z.txt"]);
@@ -372,4 +371,33 @@ fn a_level_named_overview_is_not_given_a_reserved_leaf() {
     let w = walk(dir.path());
     assert_ne!(w.levels[1].address, "run/overview");
     assert!(w.levels[1].address.starts_with("run/overview-"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_entry_whose_meta_fails_marks_its_level_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "a b.txt");
+    // Open first, then take the search permission away: the names list, the stat of each fails.
+    let folder = Folder::open(dir.path()).unwrap().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o444)).unwrap();
+    let statable = std::fs::metadata(dir.path().join("a b.txt")).is_ok();
+    let walked = walk_folder(&folder, "run", &Limits::default(), &WalkOptions::default());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if statable {
+        eprintln!("SKIP: the entry can be read without search permission (running as root?)");
+        return;
+    }
+    let Ok(w) = walked else {
+        // macOS lists a folder through a search too; Linux lists and fails at the stat.
+        eprintln!("SKIP: this system cannot list a folder without search permission");
+        return;
+    };
+    assert!(w.units.is_empty());
+    assert_eq!(w.losses.len(), 1);
+    assert_eq!(w.losses[0].why, "permission denied");
+    // The level's address, which a journal can match; never the slugged-away raw name.
+    assert_eq!(w.unknown_levels, ["run"]);
+    assert!(w.complete);
 }

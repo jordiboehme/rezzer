@@ -184,7 +184,7 @@ pub fn walk_folder(
                 };
                 if st.hit {
                     let why = format!(
-                        "Folder {rel} was not opened, and more entries are not walked: {}.",
+                        "folder {rel} not opened, and more entries not walked; {}",
                         limit_hint(limits.max_container_entries)
                     );
                     st.walked.losses.push(loss("folder", why));
@@ -290,7 +290,7 @@ impl State<'_> {
                 source_rel: rel_of(dirs, None),
                 what: "entries".to_string(),
                 why: format!(
-                    "{more} more {} in {where_} not walked: {}.",
+                    "{more} more {} in {where_} not walked; {}",
                     if more == 1 { "entry" } else { "entries" },
                     limit_hint(self.max_entries)
                 ),
@@ -346,7 +346,8 @@ impl State<'_> {
                 }
                 Err(e) => {
                     lose(label, &reason(&e));
-                    self.unknown.push(join(address, &name.to_string_lossy()));
+                    // The level, not the entry: the entry's planned leaf is not known yet.
+                    self.unknown.push(address.to_string());
                     continue;
                 }
             };
