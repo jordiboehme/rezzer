@@ -56,14 +56,14 @@ csv = "=1.4.0"
 whatlang = "=0.18.0"
 tokio = "=1.54.1"
 schemars = "=1.2.3"
-toml = "=1.2.1"
+toml = "=1.2.2"
 saphyr-parser = "=0.3.4"
-anyhow = "=1.0.104"
+anyhow = "=1.0.105"
 insta = "=1.49.0"
 tempfile = "=3.27.0"
 assert_cmd = "=2.2.2"
 predicates = "=3.1.4"
-zip = { version = "=9.6.0", default-features = false }
+zip = { version = "=9.6.1", default-features = false }
 cfb = "=0.16.0"
 libc = "=0.2.191"
 # Writes and removals relative to an open folder, without following a symlink (Unix only).

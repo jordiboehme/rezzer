@@ -31,7 +31,7 @@ rezzer-read-pdf = { path = "../crates/readers/rezzer-read-pdf" }
 layoutregions = { path = "../crates/formats/layoutregions" }
 fileattrs = { path = "../crates/formats/fileattrs" }
 # Builds the small packages of the part reader targets (stored entries only).
-zip = { version = "=9.6.0", default-features = false }
+zip = { version = "=9.6.1", default-features = false }
 
 # Not part of the workspace: cargo-fuzz needs nightly.
 [workspace]
