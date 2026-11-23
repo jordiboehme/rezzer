@@ -86,21 +86,21 @@ fn text_at_an_infinite_place_is_a_named_loss() {
     );
     let damaged = damaged_pieces(&out);
     assert_eq!(damaged.len(), 1, "{:?}", out.document.losses);
-    // The reader hands the word over in pieces of its glyphs; the count is theirs.
+    // The reader hands the word over in pieces of its glyphs, the first one too (it has a place
+    // of its own at infinity, not the place of the show before it); the count is theirs.
     assert!(
-        damaged[0].what.starts_with("page 1: ")
-            && damaged[0]
-                .what
-                .contains(" pieces of the page have a size or a place"),
+        damaged[0]
+            .what
+            .starts_with("page 1: 7 pieces of the page have a size or a place"),
         "{}",
         damaged[0].what
     );
     // The glyphs at infinity have no place to tell their order from: they are written once, in
-    // the order the file gives them. The first glyph still goes on the show before it (it has
-    // the place of that show), so the body line ends in it.
+    // the order the file gives them, and no glyph of them stands on the line before.
     let text = common::all_text(&out);
-    assert_eq!(text.matches("Vell gorm zarn plimW").count(), 1, "{text}");
-    assert_eq!(text.matches("exdorn").count(), 1, "{text}");
+    assert_eq!(text.matches("Vell gorm zarn plim").count(), 1, "{text}");
+    assert!(!text.contains("plimW"), "{text}");
+    assert_eq!(text.matches("Wexdorn").count(), 1, "{text}");
     let clean = read_ends("clean", BODY.to_string());
     assert!(
         damaged_pieces(&clean).is_empty(),

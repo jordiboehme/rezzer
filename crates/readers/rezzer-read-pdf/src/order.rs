@@ -330,7 +330,10 @@ fn fragments(glyphs: &[Gl], text: &Texts<'_>, turn: Turn, page: Turn) -> Vec<Fra
             let pad = !t.is_empty() && t.chars().all(is_pad);
             let gap = x - if pad || !f.inked { f.pen } else { f.free };
             let on_line = (y - f.y).abs() <= 0.25 * f.size.max(size);
-            if same_style && on_line && gap >= -0.5 * size && gap <= PIECE_GAP * size {
+            // A glyph with no finite place goes on no run: at infinity every distance is within
+            // every bound (`inf <= inf`), and it would take the place of the run before it.
+            let placed = [x, y, size, adv].iter().all(|v| v.is_finite());
+            if placed && same_style && on_line && gap >= -0.5 * size && gap <= PIECE_GAP * size {
                 let glued = g.joined
                     || f.text.ends_with(char::is_whitespace)
                     || t.starts_with(char::is_whitespace);
@@ -459,8 +462,6 @@ fn gap(free: f32, padded: bool, f: &Frag) -> f32 {
     f.x - free - if padded { 0.0 } else { f.lead }
 }
 
-/// The vertical extent of a fragment: a quarter of its size below the baseline, three
-/// quarters above.
 /// Whether the place of `f` is no finite number: a damaged file's text has no place to order
 /// it by, so [`pieces_in`] keeps such fragments together at the end, in the order the file
 /// gives them.
@@ -468,6 +469,8 @@ fn placeless(f: &Frag) -> bool {
     !(f.x.is_finite() && f.y.is_finite() && f.size.is_finite())
 }
 
+/// The vertical extent of a fragment: a quarter of its size below the baseline, three
+/// quarters above.
 fn extent(f: &Frag) -> (f32, f32) {
     (f.y - 0.25 * f.size, f.y + 0.75 * f.size)
 }
