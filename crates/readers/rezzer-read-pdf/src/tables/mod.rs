@@ -525,11 +525,16 @@ pub(crate) fn table_areas(segments: &Segments) -> Vec<&Segment> {
 /// For each group of `grids`, whether the ruled detector reads it: a grid of two cells or
 /// more that the page's segments hold as a grid ([`Source::Grid`]), and every group of one
 /// cell. A box is no grid to the segmentation, but a column of totals or a strip beside it
-/// joins it as a section. Where a bound or the stop cut the segmentation short (an issue says
-/// so), every group is read, as the ruled detector has its own bounds: no grid is lost to the
-/// segmentation's.
+/// joins it as a section. Where a bound or the stop cut the segmentation short (a `Limit` or
+/// `Stopped` issue says so), every group is read, as the ruled detector has its own bounds: no
+/// grid is lost to the segmentation's. A `Damaged` issue does not cut it short: the segments
+/// are whole without the damaged pieces.
 fn ruled_groups(grids: &Grids, segments: &Segments) -> Vec<bool> {
-    if !segments.issues.is_empty() {
+    if segments
+        .issues
+        .iter()
+        .any(|i| i.kind != layoutregions::IssueKind::Damaged)
+    {
         return vec![true; grids.groups.len()];
     }
     let mut frames: Vec<(Bounds, u32, u32)> = segments
@@ -1131,5 +1136,12 @@ mod tests {
             });
             assert_eq!(ruled_groups(&grids, &cut), want(true, true), "{kind:?}");
         }
+        // Damaged pieces cut nothing short: the groups follow the segments as without them.
+        let mut damaged = segments.clone();
+        damaged.issues.push(layoutregions::Issue {
+            what: "1 pieces of the page have a size or a place that is no finite number".into(),
+            kind: layoutregions::IssueKind::Damaged,
+        });
+        assert_eq!(ruled_groups(&grids, &damaged), want(true, false));
     }
 }

@@ -517,7 +517,12 @@ fn part_pictures(
     own: &mut Vec<Own>,
     (limit, apart): (&mut Vec<bool>, &mut Vec<bool>),
 ) {
-    if segs.issues.is_empty() {
+    // A `Damaged` issue cut nothing short: the segments are whole without the damaged pieces.
+    if segs
+        .issues
+        .iter()
+        .all(|i| i.kind == layoutregions::IssueKind::Damaged)
+    {
         return;
     }
     for k in 0..decisions.len() {
@@ -1730,6 +1735,84 @@ mod tests {
             shared > 20 && between > 20,
             "{shared} share rows, {between} interleave"
         );
+    }
+
+    /// Pictures beside text are parted only where a bound or the stop cut the segmentation
+    /// short; damaged pieces cut nothing short, so they give no `PICTURES_UNPARTED` figure.
+    #[test]
+    fn damaged_pieces_do_not_part_pictures_as_a_cut_short_segmentation_does() {
+        use layoutregions::{Bounds, Issue, IssueKind};
+        let at = |x0: f32, y0: f32, x1: f32, y1: f32| Bounds { x0, y0, x1, y1 };
+        let page = PageIn {
+            page: 1,
+            size: [612.0, 792.0],
+            turn: 0,
+            texts: vec![layoutregions::TextRun {
+                text: "Muster".into(),
+                x: 60.0,
+                y: 700.0,
+                w: 30.0,
+                h: 9.0,
+                size: 9.0,
+                font: 1,
+                font_kind: layoutregions::FontKind::Proportional,
+                bold: false,
+                italic: false,
+                color: None,
+                shift: layoutregions::Shift::Base,
+                line: 0,
+                off_axis: false,
+                gaps: Vec::new(),
+            }],
+            rules: Vec::new(),
+            boxes: Vec::new(),
+            pictures: vec![layoutregions::PictureIn {
+                bounds: at(200.0, 600.0, 300.0, 700.0),
+            }],
+            codes: Vec::new(),
+            given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
+        };
+        let mut segs =
+            layoutregions::segment::segment_page(&page, &layoutregions::Limits::default(), &|| {
+                false
+            });
+        // One segment holds the text and the picture, whatever the segmentation made of them.
+        let root = segs.root.0 as usize;
+        segs.all[root].prims = vec![PrimId::Text(0), PrimId::Picture(0)];
+        let decision = Decision {
+            seg: segs.root,
+            kind: Kind::Paragraph,
+            certainty: Certainty::Rule,
+            score: Score(600),
+            signals: Vec::new(),
+            alternatives: Vec::new(),
+        };
+        let mut parted = |issue: Option<IssueKind>| {
+            segs.issues = issue
+                .map(|kind| Issue {
+                    what: "an issue".into(),
+                    kind,
+                })
+                .into_iter()
+                .collect();
+            let mut decisions = vec![decision.clone()];
+            let (mut pre, mut own) = (vec![None], vec![None]);
+            let (mut limit, mut apart) = (vec![false], vec![false]);
+            part_pictures(
+                &page,
+                &segs,
+                &mut decisions,
+                &mut pre,
+                &mut own,
+                (&mut limit, &mut apart),
+            );
+            decisions.len()
+        };
+        assert_eq!(parted(Some(IssueKind::Limit)), 2);
+        assert_eq!(parted(Some(IssueKind::Stopped)), 2);
+        assert_eq!(parted(Some(IssueKind::Damaged)), 1);
+        assert_eq!(parted(None), 1);
     }
 
     fn typed(kind: Kind, score: u16) -> Typed {
