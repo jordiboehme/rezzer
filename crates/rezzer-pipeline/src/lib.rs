@@ -35,13 +35,16 @@ pub use config::{
     CacheOs, Config, ConfigError, DEFAULT_CACHE_MAX_BYTES, ReadDefaults, cache_dir_from,
     config_path_from,
 };
-pub use files::{bundle_name, folder_stem, main_name, parts_folder};
+pub use files::{
+    bundle_name, folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash,
+    with_name_hash_bytes,
+};
+pub use folder::{EntryKind, Folder, Meta, file_meta, is_plain_component};
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
 
 use crate::cache::Cache;
 use crate::config::one_line;
-use crate::folder::Folder;
 
 /// The Rezzer version written into the output and the cache key.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

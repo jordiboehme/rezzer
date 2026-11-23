@@ -113,6 +113,28 @@ fn name_hash(name: &str) -> String {
     rezzer_model::text::hex(&Sha256::digest(name.as_bytes())[..4])
 }
 
+/// `<leaf>-<first 8 hex of the SHA-256 of the NFC `original`>`: the hash [`main_name`] adds.
+pub fn with_name_hash(leaf: &str, original: &str) -> String {
+    format!("{leaf}-{}", name_hash(original))
+}
+
+/// `<leaf>-<first 8 hex of the SHA-256 of the raw bytes of `original`>`, with no NFC, for a
+/// name that is not UTF-8.
+pub fn with_name_hash_bytes(leaf: &str, original: &[u8]) -> String {
+    format!(
+        "{leaf}-{}",
+        rezzer_model::text::hex(&Sha256::digest(original)[..4])
+    )
+}
+
+/// Whether `name` ends in `.md`, `.json`, `.assets` or `.parts` in any ASCII case: a name a
+/// bundle file or folder could take, so [`folder_stem`] adds the name hash.
+pub fn has_bundle_suffix(name: &str) -> bool {
+    [".md", ".json", ".assets", ".parts"]
+        .iter()
+        .any(|suffix| ends_with_ignore_case(name, suffix))
+}
+
 /// The directory name stem for the assets of `source_name`: the last path component (split at
 /// `/` and a backslash), every char outside `[A-Za-z0-9._-]` replaced by `_`, a leading `.`
 /// replaced by `_`, `file` when empty, at most 120 bytes. It never holds a separator, so the bundle
@@ -175,9 +197,7 @@ pub fn folder_stem(source_name: &str) -> String {
 pub(crate) fn folder_stem_on(source_name: &str, os: CacheOs) -> String {
     let name = last_component(source_name);
     let stem = legal_name(&bundle_name(&name), os).into_owned();
-    let clash = [".md", ".json", ".assets", ".parts"]
-        .iter()
-        .any(|suffix| ends_with_ignore_case(&name, suffix));
+    let clash = has_bundle_suffix(&name);
     if stem != name || clash || looks_hashed(&name) {
         format!("{stem}-{}", name_hash(&name))
     } else {
