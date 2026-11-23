@@ -33,29 +33,6 @@ pub(crate) const FINISH_STEPS_PER_NODE: u64 = 3;
 /// `data:` pictures stays near 8 steps per byte, well under the work cap).
 pub(crate) const COPY_STEPS_PER_BYTE: u64 = 8;
 
-/// The classes of HTML elements for which html5ever pushes a marker on its list of active
-/// formatting elements: cells (`td`, `th`), `caption`, `template`, and `applet`, `marquee`,
-/// `object`.
-pub(crate) const MARKER_CLASSES: usize = 4;
-pub(crate) const CELL: usize = 0;
-pub(crate) const CAPTION: usize = 1;
-pub(crate) const TEMPLATE: usize = 2;
-pub(crate) const OBJECT: usize = 3;
-
-/// The marker class of an element name, if it has one (HTML namespace only).
-pub(crate) fn marker_class_of(name: &QualName) -> Option<usize> {
-    if name.ns != ns!(html) {
-        return None;
-    }
-    match &*name.local {
-        "td" | "th" => Some(CELL),
-        "caption" => Some(CAPTION),
-        "template" => Some(TEMPLATE),
-        "applet" | "marquee" | "object" => Some(OBJECT),
-        _ => None,
-    }
-}
-
 /// A handle html5ever holds on a node.
 #[derive(Clone)]
 pub(crate) enum Handle {
@@ -134,8 +111,6 @@ pub(crate) struct Sink {
     inner: RefCell<Inner>,
     /// Sink calls and attribute steps; counted in every build, as the work cap needs them.
     steps: Cell<u64>,
-    /// Elements made per marker class, kept or dead (html5ever pushes both).
-    markers_made: Cell<[u64; MARKER_CLASSES]>,
 }
 
 /// Attributes whose value may be a `data:` URL with an inline picture or media file.
@@ -189,7 +164,6 @@ impl Sink {
                 scans: Cell::new(0),
             }),
             steps: Cell::new(0),
-            markers_made: Cell::new([0; MARKER_CLASSES]),
         }
     }
 
@@ -210,34 +184,9 @@ impl Sink {
             .saturating_add(reserve)
     }
 
-    /// Elements made so far per marker class.
-    pub(crate) fn markers_made(&self) -> [u64; MARKER_CLASSES] {
-        self.markers_made.get()
-    }
-
-    /// The marker class of the element behind a handle.
-    pub(crate) fn marker_class(&self, handle: &Handle) -> Option<usize> {
-        match handle {
-            Handle::Live(id) => {
-                let inner = self.inner.borrow();
-                inner.meta[id.0 as usize]
-                    .as_ref()
-                    .and_then(|m| marker_class_of(&m.name))
-            }
-            Handle::Dead(d) => marker_class_of(&d.name),
-            Handle::Comment => None,
-        }
-    }
-
     /// Records a cap hit found outside the sink (the parse driver and its token gate).
     pub(crate) fn cut(&self, cap: &'static str, value: u64, max: u64) {
         record(&mut self.inner.borrow_mut().facts.cut, cap, value, max);
-    }
-
-    /// Adds work done outside the sink (attribute checks of the tokenizer, walks of the
-    /// formatting list) to the count the work cap compares.
-    pub(crate) fn charge(&self, n: u64) {
-        self.step(n);
     }
 
     /// The work cap was reached: the tree is frozen as it is and the hit recorded with the
@@ -428,11 +377,6 @@ impl TreeSink for Sink {
 
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> Handle {
         self.step(1);
-        if let Some(class) = marker_class_of(&name) {
-            let mut made = self.markers_made.get();
-            made[class] += 1;
-            self.markers_made.set(made);
-        }
         let mut inner = self.inner.borrow_mut();
         let template = flags.template;
         let integration_point = flags.mathml_annotation_xml_integration_point;

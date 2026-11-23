@@ -6,7 +6,8 @@
 //! holds on both sides of its value.
 
 use htmlparts::{
-    CapHit, Caps, NodeId, NodeKind, Ns, Parsed, Tree, WORK_ALLOWANCE, parse_html, probe, work_steps,
+    CapHit, Caps, NodeId, NodeKind, Ns, Parsed, Tree, WORK_ALLOWANCE, parse_html, parser_steps,
+    probe, work_steps,
 };
 
 fn parse_with(html: &str, caps: &Caps) -> Parsed {
@@ -884,13 +885,14 @@ fn depth_cap_keeps_shadow_text_and_breaks_lines_between_blocks() {
     }
 }
 
-/// The hostile shapes of spec section 21 and of the review, at two sizes ten times apart.
-/// Before the work cap, nested divs and misnested `<a><b>` took work growing with the square
-/// of the input (100,000 divs: 1.0e10 steps, 41 s in a debug build). Now the counted steps
-/// stay at most `max_work_per_byte` per byte plus the allowance at both sizes, and so do the
-/// proxies for work html5ever does outside the sink (attribute checks, list handles walked,
-/// attribute bytes copied), so the work grows linearly. Work steps and the proxies are
-/// counted in debug builds only.
+/// The hostile shapes of spec section 21 and every probe of the three reviews, at two sizes
+/// ten times apart. Before the work cap, nested divs and misnested `<a><b>` took work growing
+/// with the square of the input (100,000 divs: 1.0e10 steps, 41 s in a debug build); the
+/// review probes took up to 47 s in a release build with no cap hit. Now each one closes its
+/// cap at both sizes, and the counted work (the sink's steps plus html5ever's own counter)
+/// and the attribute bytes copied stay at most `max_work_per_byte` per byte plus the
+/// allowance, so the work grows linearly. The sink's steps and the byte proxy are counted in
+/// debug builds only.
 #[test]
 #[cfg_attr(
     not(debug_assertions),
@@ -900,17 +902,24 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
     let caps = Caps::default();
     for n in [2_000usize, 20_000] {
         let mut distinct_b = String::from("<body>");
+        let mut distinct_b8 = String::from("<body>");
         for i in 0..n {
             distinct_b.push_str(&format!("<b a={i}>"));
+            distinct_b8.push_str(&format!("<b a={i} b c d e f g h>"));
         }
         let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
         let shapes = [
-            ("nested div", "<div>".repeat(5 * n)),
-            ("nested table", "<table><tr><td>".repeat(5 * n)),
-            ("misnested a b", misnested(5 * n)),
-            ("distinct b", distinct_b),
-            ("attribute tag", format!("<p {}>", names.join(" "))),
-            ("leaked markers", leaked_markers(n)),
+            ("nested div", "<div>".repeat(5 * n), Some("work")),
+            ("nested table", "<table><tr><td>".repeat(5 * n), None),
+            ("misnested a b", misnested(5 * n), Some("work")),
+            ("distinct b", distinct_b, Some("work")),
+            ("distinct b with 8 attributes", distinct_b8, Some("work")),
+            (
+                "attribute tag",
+                format!("<p {}>", names.join(" ")),
+                Some("tag_attrs"),
+            ),
+            ("leaked markers", leaked_markers(n), Some("work")),
             (
                 "reopened b",
                 format!(
@@ -918,22 +927,49 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
                     "v".repeat(4000),
                     "<p>x</p>".repeat(5 * n)
                 ),
+                Some("work"),
+            ),
+            (
+                "reopened b with 1 MiB",
+                format!(
+                    "<body><p><b x=\"{}\"></p>{}",
+                    "v".repeat((1 << 20) - 1),
+                    "<p>x</p>".repeat(n / 10)
+                ),
+                Some("formatting_attr_bytes"),
             ),
         ];
-        for (name, page) in shapes {
+        for (name, page, cap) in shapes {
             let before = probe().unwrap();
+            let parser_before = parser_steps();
             let (steps, p) = steps_of(&page, &caps).unwrap();
+            let parser = parser_steps() - parser_before;
             let after = probe().unwrap();
             let bound = allowed(&caps, page.len());
-            assert!(steps <= bound, "{name} {n}: {steps} steps over {bound}");
-            let proxies = [
-                ("marker walks", after.markers - before.markers),
-                ("attribute checks", after.dup_checks - before.dup_checks),
-                ("list handles", after.list_handles - before.list_handles),
-                ("attribute bytes", after.attr_bytes - before.attr_bytes),
-            ];
-            for (what, v) in proxies {
-                assert!(v <= bound, "{name} {n}: {what} {v} over {bound}");
+            // The token in progress when the gate closes may finish its walks; for these
+            // shapes the gate closes in the first piece, where the stack and list hold a few
+            // thousand entries, so one eighth of the bound is room for it.
+            assert!(
+                steps + parser <= bound + bound / 8,
+                "{name} {n}: {steps} + {parser} steps over {bound}"
+            );
+            let bytes = after.attr_bytes - before.attr_bytes;
+            assert!(
+                bytes <= bound,
+                "{name} {n}: attribute bytes {bytes} over {bound}"
+            );
+            match cap {
+                Some(cap) => assert_eq!(
+                    hits(&p.facts.cut, cap).len(),
+                    1,
+                    "{name} {n}: {:?}",
+                    p.facts.cut
+                ),
+                None => assert!(
+                    hits(&p.facts.cut, "work").is_empty(),
+                    "{name} {n}: {:?}",
+                    p.facts.cut
+                ),
             }
             for (id, depth) in walk(&p.tree) {
                 assert!(
@@ -942,6 +978,159 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
                 );
             }
         }
+    }
+}
+
+/// Counted work per byte of one parse (sink steps plus html5ever's counter) and its facts.
+fn work_per_byte(page: &str, caps: &Caps) -> Option<(f64, Parsed)> {
+    let parser_before = parser_steps();
+    let (steps, p) = steps_of(page, caps)?;
+    let parser = parser_steps() - parser_before;
+    Some(((steps + parser) as f64 / page.len() as f64, p))
+}
+
+/// A Hacker News like front page: 2,000 stories, each a title row and a subtext row with
+/// five links, in `depth` nested layout tables.
+fn hn_page(depth: usize) -> String {
+    let mut s = String::from("<!doctype html><html><body>");
+    s.push_str(&"<table><tr><td>".repeat(depth));
+    s.push_str("<table class=\"itemlist\">");
+    for i in 0..2_000 {
+        s.push_str(&format!(
+            "<tr class=\"athing\"><td class=\"title\"><span class=\"rank\">{i}.</span></td>\
+             <td class=\"title\"><a href=\"https://example.org/{i}\">Story {i}</a> \
+             <span class=\"sitebit\">(<a href=\"from?site=example.org\">example.org</a>)</span></td></tr>\
+             <tr><td colspan=\"2\"></td><td class=\"subtext\"><span class=\"score\">{i} points</span> by \
+             <a href=\"user?id=u{i}\">u{i}</a> <a href=\"item?id={i}\">1 hour ago</a> | \
+             <a href=\"hide?id={i}\">hide</a> | <a href=\"item?id={i}\">{i} comments</a></td></tr>"
+        ));
+    }
+    s.push_str("</table>");
+    s.push_str(&"</td></tr></table>".repeat(depth));
+    s
+}
+
+/// Pages from real life that the outside estimates of earlier rounds froze (re-review 2):
+/// with html5ever's own counter they read whole, well under the cap. The ratios are measured
+/// and printed; the cap's reason in `Caps::max_work_per_byte` cites them.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn realistic_deep_pages_read_whole_in_debug_builds() {
+    let caps = Caps::default();
+    let under = |divs: usize, inner: &str| {
+        format!(
+            "<!doctype html><body>{}{inner}{}",
+            "<div>".repeat(divs),
+            "</div>".repeat(divs)
+        )
+    };
+    let mut data = String::from("<table>");
+    let mut cells = String::from("<table>");
+    for _ in 0..2_000 {
+        data.push_str(&format!("<tr>{}</tr>", "<td>1</td>".repeat(10)));
+        cells.push_str("<tr><td><a href=\"#\">A</a></td><td><b>1</b></td></tr>");
+    }
+    data.push_str("</table>");
+    cells.push_str("</table>");
+    let mut links = String::from("<ul>");
+    for i in 0..5_000 {
+        links.push_str(&format!("<li><a href=\"/wiki/Page_{i}\">Page {i}</a></li>"));
+    }
+    links.push_str("</ul>");
+    let pages = [
+        ("HN page in 4 nested tables", hn_page(4)),
+        ("HN page in 6 nested tables", hn_page(6)),
+        ("HN page in 8 nested tables", hn_page(8)),
+        ("data table under 100 divs", under(100, &data)),
+        ("data table under 150 divs", under(150, &data)),
+        ("links in cells under 60 divs", under(60, &cells)),
+        ("links in cells under 100 divs", under(100, &cells)),
+        ("link list under 200 divs", under(200, &links)),
+        ("link list under 250 divs", under(250, &links)),
+    ];
+    for (name, page) in pages {
+        let (ratio, p) = work_per_byte(&page, &caps).unwrap();
+        println!("{name}: {ratio:.2} steps per byte");
+        assert!(
+            p.facts.cut.iter().all(|h| h.cap == "depth"),
+            "{name}: {:?}",
+            p.facts.cut
+        );
+        assert!(
+            ratio < caps.max_work_per_byte as f64 / 2.0,
+            "{name}: {ratio:.2} steps per byte"
+        );
+    }
+}
+
+/// The counter patch changes no parse: these trees were hashed with the unpatched html5ever
+/// 0.40.1 (vendored unchanged, commit 88fb2a0a) and must hash the same with the patch.
+#[test]
+fn the_counter_patch_does_not_change_trees() {
+    fn fnv(s: &str) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in s.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+    fn dump(tree: &Tree) -> String {
+        let mut out = String::new();
+        let mut stack = vec![(tree.document(), 0usize)];
+        while let Some((id, d)) = stack.pop() {
+            out.push_str(&" ".repeat(d));
+            match tree.kind(id) {
+                NodeKind::Element(e) => {
+                    out.push_str(&format!("<{:?} {} {:?}>", e.ns, e.local, e.attrs))
+                }
+                k => out.push_str(&format!("{k:?}")),
+            }
+            out.push('\n');
+            let mut kids: Vec<NodeId> = tree.children(id).to_vec();
+            if let Some(e) = tree.element(id) {
+                kids.extend(e.template);
+                kids.extend(e.shadow);
+            }
+            for k in kids.into_iter().rev() {
+                stack.push((k, d + 1));
+            }
+        }
+        out
+    }
+    let open = Caps {
+        max_work_per_byte: u64::MAX / 4,
+        max_nodes: usize::MAX,
+        ..Caps::default()
+    };
+    let mut a = String::from("<body>");
+    for i in 0..3000 {
+        a.push_str(&format!("<a>a{i}<b>b{i}<p>p{i}<i>q</a>"));
+    }
+    let mut b = String::from("<body><table>");
+    for i in 0..500 {
+        b.push_str(&format!(
+            "<tr><td><b>x{i}<td><object>o</table><table><caption>c<td>z<template><td>t</template>"
+        ));
+    }
+    let mut c = String::from("<body><svg><foreignObject><p>x</svg><math><mi><b>y</math>");
+    for i in 0..300 {
+        c.push_str(&format!(
+            "<select><option>o{i}<optgroup><option>p</select><nobr>n<nobr>m</nobr>"
+        ));
+    }
+    let pinned = [
+        (a, 0x013b_89db_8928_ab79u64, 50_990),
+        (b, 0xd7cc_77eb_2947_b1a8, 9_006),
+        (c, 0xf7ff_47f7_6131_c726, 3_012),
+    ];
+    for (page, hash, nodes) in pinned {
+        let p = parse_with(&page, &open);
+        assert_eq!(p.tree.len(), nodes);
+        assert_eq!(fnv(&dump(&p.tree)), hash);
     }
 }
 

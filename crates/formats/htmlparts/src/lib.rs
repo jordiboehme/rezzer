@@ -14,7 +14,7 @@ mod tree;
 mod work;
 
 pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html};
-pub use probe::{Probe, probe};
+pub use probe::{Probe, parser_steps, probe};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use work::work_steps;
 
@@ -84,16 +84,19 @@ pub struct Caps {
     /// 4 KiB (long tracking addresses are about 1 to 2 KiB). Other elements keep the general
     /// caps, so an `img` with a large `data:` picture is read whole.
     pub max_formatting_attr_bytes: usize,
-    /// Work steps per byte fed, on top of [`WORK_ALLOWANCE`]: sink calls and child scans
-    /// (see [`work_steps`]), the tokenizer's attribute checks, the formatting list walks and
-    /// 8 steps per attribute byte copied (see [`parse_html`]). Reason: measured 2026-11-23
-    /// on the ten real pages of the web-text spike corpus (GOV.UK, MDN, W3C, WHATWG,
-    /// schema.org and three Wikipedia articles, 3 KB to 2.2 MB), the highest was 7.1 steps
-    /// per byte (Wikipedia, where attributes are three quarters of the bytes and their copy
-    /// charge is most of the count); the others are 3 to 5.5. 64 is about 9 times that. The
-    /// margin is wide on purpose: a valid page nested to the full depth cap (256) with a tag
-    /// every 4 bytes walks a 256-deep stack per tag, which is 64 steps per byte, and a wrong
-    /// freeze loses content, while a higher cap only costs linear time.
+    /// Work steps per byte fed, on top of [`WORK_ALLOWANCE`]: the sink's calls and child
+    /// scans (see [`work_steps`]), 8 steps per attribute byte it copies, and html5ever's own
+    /// counter of elements visited in its list walks and attributes compared (see
+    /// [`parser_steps`] and [`parse_html`]). Reason, measured 2026-11-24: the ten real pages
+    /// of the web-text spike corpus (GOV.UK, MDN, W3C, WHATWG, schema.org and three Wikipedia
+    /// articles, 3 KB to 2.2 MB) peak at 6.3 steps per byte (Wikipedia, mostly the attribute
+    /// copy charge). Deep pages from real life cost more, because html5ever walks the open
+    /// elements for every list item and paragraph: a Hacker News like page in 8 nested tables
+    /// takes 4.2, a data table under 150 divs 1.9, links in table cells under 100 divs 2.7, a
+    /// list of 5,000 links under 200 divs 16.9 and under 250 divs 20.2 (the depth cap is 256).
+    /// 64 is three times the deepest of these, so only pages whose work grows faster than
+    /// their bytes reach it; a wrong freeze loses content, while a higher cap only costs
+    /// linear time.
     pub max_work_per_byte: u64,
 }
 

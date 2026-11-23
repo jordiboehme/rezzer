@@ -7,8 +7,10 @@
 //!
 //! Why: the tokenizer checks each new attribute name against all earlier ones of the same
 //! tag, so one tag with k attributes costs about k * k / 2 steps inside html5ever, before any
-//! token reaches Rezzer. The scan charges that work in advance and stops the page at a tag
-//! with more than `max_tag_attrs` attributes, so it never reaches the tokenizer.
+//! token reaches Rezzer. html5ever's work counter counts these checks, but the gate can only
+//! act between tokens, so it could not stop one huge tag in time. The scan stops the page
+//! before a tag with more than `max_tag_attrs` attributes, so it never reaches the
+//! tokenizer.
 //!
 //! How it stays exact: it follows the tokenizer states of the WHATWG HTML standard (data,
 //! tags and attributes, comments, doctype, bogus comments, RCDATA, RAWTEXT, script data with
@@ -20,12 +22,10 @@
 //!
 //! What it may count differently: duplicate attribute names are counted (the tokenizer drops
 //! them, but it still pays the check for each), so a count may be higher than the token's
-//! attributes. That is safe: the work is real. The scan never counts fewer attributes than
+//! attributes. That is safe: the checks are real work. The scan never counts fewer attributes than
 //! the tokenizer sees; a debug assertion in the parse driver checks every tag against it.
 //! At the end of the input an unfinished tag is counted like a finished one; the tokenizer
 //! drops it, which costs no more.
-
-use crate::probe;
 
 /// The tokenizer states that matter for finding tags; text states collapse to a few.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,9 +151,6 @@ pub(crate) struct Scan {
     temp: [u8; NAME_BUF],
     temp_len: usize,
     temp_fits: bool,
-    /// Steps the tokenizer will spend on attribute checks for the bytes scanned and not yet
-    /// taken by [`Scan::take_charge`].
-    charge: u64,
 }
 
 impl Scan {
@@ -173,12 +170,7 @@ impl Scan {
             temp: [0; NAME_BUF],
             temp_len: 0,
             temp_fits: true,
-            charge: 0,
         }
-    }
-
-    pub(crate) fn take_charge(&mut self) -> u64 {
-        std::mem::take(&mut self.charge)
     }
 
     /// Sets the state the tree builder chose after the start tag of the last [`Stop::Switch`].
@@ -251,11 +243,8 @@ impl Scan {
                 .any(|n| *n == &self.name[..self.name_len])
     }
 
-    /// A new attribute starts: the tokenizer compares its name with all earlier ones.
-    /// Returns false when the tag goes over the cap.
+    /// A new attribute starts. Returns false when the tag goes over the cap.
     fn new_attr(&mut self) -> bool {
-        self.charge = self.charge.saturating_add(self.attrs + 1);
-        probe::dup_checks(self.attrs + 1);
         self.attrs += 1;
         self.attrs <= self.max_tag_attrs
     }
@@ -723,9 +712,6 @@ impl Scan {
     }
 
     fn too_many(&mut self) -> Stop {
-        // This tag is never fed: its checks are not charged.
-        let tag_checks = self.attrs * (self.attrs + 1) / 2;
-        self.charge = self.charge.saturating_sub(tag_checks);
         // The scan is done: nothing after this tag is fed.
         self.st = St::Plaintext;
         Stop::TooMany { attrs: self.attrs }
