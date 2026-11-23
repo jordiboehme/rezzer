@@ -14,18 +14,21 @@
 //! of a unit that changed after the walk uses the unit's address, because it replaces what
 //! the journal said about that unit.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use rezzer_detect::OpenError;
 use rezzer_limits::Clock;
 use rezzer_model::{Completeness, FormatId, Registry};
 use rezzer_pipeline::{
-    EntryKind, Folder, Pipeline, Request, file_meta, folder_stem, is_plain_component, parts_folder,
+    EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
+    is_plain_component, parts_folder,
 };
 use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
@@ -35,6 +38,7 @@ use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
+use crate::pool::{self, Feed};
 use crate::progress::ProgressCell;
 use crate::state::{
     RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, is_run_state, settings_fingerprint,
@@ -71,11 +75,13 @@ pub type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 #[doc(hidden)]
 #[derive(Clone, Default)]
 pub struct TestHooks {
-    /// Called with a unit's address right before its file is opened.
+    /// Called with a unit's address right before its file is opened, on the worker that
+    /// reads it.
     pub before_read: Option<Hook>,
     /// The largest archive member read into memory (Task 9b).
     pub member_in_memory_max: Option<u64>,
-    /// Called with `sync <folder path>` after each folder sync of a unit's outputs and
+    /// Called with `sync <folder path>` after each folder sync of a unit's outputs,
+    /// `synced <address>` once a unit's outputs are all synced (on the worker that read it) and
     /// `append <address>` after each journal line of a unit, so a test sees their order.
     pub events: Option<Hook>,
     /// Called with the planned run leaf after the plan and before the lock, so a test can
@@ -97,8 +103,8 @@ pub struct ConvertOptions {
     pub output: PathBuf,
     /// How to read. `cancel` stops the run; `output_dir` is ignored.
     pub request: Request,
-    /// How many units are read at once. Read but not used yet: units run one at a time on the
-    /// calling thread (Task 6b adds the pool).
+    /// How many units are read at once, each on its own worker thread; 0 counts as 1. See
+    /// [`default_workers`](crate::default_workers). The output does not depend on it.
     pub workers: usize,
     /// Walk entries whose name starts with `.` too.
     pub include_hidden: bool,
@@ -323,17 +329,25 @@ fn reason(e: &io::Error) -> String {
     }
 }
 
-/// The run while it works: the handles, the journal and the counts.
-struct Run<'a> {
+/// What every worker of a run shares. Only the stop flag changes while the run works.
+struct Ctx<'a> {
     pipeline: &'a Pipeline,
     opts: &'a ConvertOptions,
     request: Request,
     settings: String,
     source: PathBuf,
     src_root: Folder,
+    tmp: Folder,
+    /// Set when a write error stops the run: the workers start no more units.
+    halt: AtomicBool,
+}
+
+/// The run on the calling thread: the journal, the counts and the level folders made. Only
+/// this thread appends to the journal, so its lines stay whole and in one order per unit.
+struct Run<'a> {
+    ctx: &'a Ctx<'a>,
     out_root: Folder,
     leaf: String,
-    tmp: Folder,
     journal: Option<Journal>,
     entries: BTreeMap<String, Entry>,
     /// Level folders opened or made in this run, by address; the parent of each one made was
@@ -346,12 +360,30 @@ struct Run<'a> {
     skip: Option<(u64, u64)>,
 }
 
-/// What became of one unit.
-enum Outcome {
-    /// Journalled: read (any completeness) or not read.
-    Journalled,
-    /// Stopped by a cancel: not journalled, read again on resume.
-    Cancelled,
+/// One unit for a worker: its walk item, its level folder (made and synced by the calling
+/// thread, so no worker journals a file in a folder whose name is not durable yet) and the
+/// level's title.
+struct Job<'w> {
+    item: &'w UnitItem,
+    out: Folder,
+    title: String,
+}
+
+/// What became of one unit on its worker.
+enum Done<'w> {
+    /// Read (any completeness), its files synced: the line to journal.
+    Read(Box<Entry>, Completeness),
+    /// Not read, with the reason: the calling thread makes the line (it keeps the outputs of
+    /// the unit's last line).
+    NotRead(&'w UnitItem, String),
+    /// Cut by a cancel: not journalled, the files its read made are removed, read again on
+    /// resume.
+    Cut,
+    /// Not started, because the run stops.
+    Skipped,
+    /// A write failed (or a sync): the run stops with this message. Not journalled; the files
+    /// its read made are removed and the unit is read again on resume.
+    Stop(String),
 }
 
 /// How often the run folder is planned before the run gives up: the plan is made before the
@@ -560,16 +592,20 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         Err(e) => return Err(stopped(&state, &mut run_file, write_error(&state_path, e))),
     };
 
-    let mut r = Run {
+    let ctx = Ctx {
         pipeline,
         opts,
         request,
         settings,
         source: plan.source,
         src_root,
+        tmp,
+        halt: AtomicBool::new(false),
+    };
+    let mut r = Run {
+        ctx: &ctx,
         out_root,
         leaf: plan.leaf.clone(),
-        tmp,
         journal: Some(journal),
         entries: loaded.entries,
         made: BTreeSet::from([plan.leaf.clone()]),
@@ -668,41 +704,12 @@ fn sub_made(parent: &Folder, name: &str) -> io::Result<(Folder, bool)> {
     Ok((parent.sub(name, true)?, !existed))
 }
 
-impl Run<'_> {
+impl Ctx<'_> {
     /// Tells the events hook, if one is set; the text is made only then.
     fn event(&self, what: impl FnOnce() -> String) {
         if let Some(hook) = &self.opts.hooks.events {
             hook(&what());
         }
-    }
-
-    /// Journals `e` as a failed read with `why`.
-    fn failed(&mut self, mut e: Entry, why: String) -> Result<Outcome, String> {
-        e.completeness = Some(completeness_name(Completeness::Failed).to_string());
-        e.why = Some(why);
-        self.summary.read += 1;
-        self.summary.failed += 1;
-        self.record(e)?;
-        Ok(Outcome::Journalled)
-    }
-
-    /// Appends `e` unless the journal already says the same, and keeps it in the map.
-    fn record(&mut self, e: Entry) -> Result<(), String> {
-        if self.entries.get(&e.address) == Some(&e) {
-            return Ok(());
-        }
-        let journal = self
-            .journal
-            .as_mut()
-            .expect("the journal is open while working");
-        journal
-            .append(&e)
-            .map_err(|err| format!("cannot write the journal: {err}"))?;
-        if e.kind == JournalKind::Unit {
-            self.event(|| format!("append {}", e.address));
-        }
-        self.entries.insert(e.address.clone(), e);
-        Ok(())
     }
 
     fn entry(&self, kind: JournalKind, address: String, parent: String, source: String) -> Entry {
@@ -729,105 +736,46 @@ impl Run<'_> {
         }
     }
 
-    /// Walks, journals levels and losses, then reads every unit that is not unchanged. Gives
-    /// whether a cancel stopped it; an error is a write failure, which stops the run.
-    fn work(&mut self) -> Result<bool, String> {
-        self.opts.progress.update(|p| p.phase = "walk".to_string());
-        let walk_opts = WalkOptions {
-            include_hidden: self.opts.include_hidden,
-            skip: self.skip,
-        };
-        let walked = walk_folder(
-            &self.src_root,
-            &self.leaf,
-            &self.pipeline.config().limits,
-            &walk_opts,
-        )
-        .map_err(|e| format!("cannot list {}: {e}", self.source.display()))?;
-
-        for level in &walked.levels {
-            self.titles
-                .insert(level.address.clone(), level.title.clone());
-            let mut e = self.entry(
-                JournalKind::Level,
-                level.address.clone(),
-                level.parent.clone(),
-                level.source_rel.clone(),
-            );
-            e.title = Some(level.title.clone());
-            self.record(e)?;
-        }
-        let mut keys = BTreeSet::new();
-        for loss in &walked.losses {
-            let name = loss
-                .address
-                .strip_prefix(&format!("{}/", loss.parent))
-                .unwrap_or(if loss.address == loss.parent {
-                    ""
-                } else {
-                    &loss.address
-                });
-            let base = format!("{}//{name}", loss.parent);
-            // Two losses of one name (the walk gives at most one, but a key is never shared).
-            let mut key = base.clone();
-            let mut n = 2;
-            while !keys.insert(key.clone()) {
-                key = format!("{base}#{n}");
-                n += 1;
-            }
-            let mut e = self.entry(
-                JournalKind::NotRead,
-                key,
-                loss.parent.clone(),
-                loss.source_rel.clone(),
-            );
-            e.what = Some(loss.what.clone());
-            e.why = Some(loss.why.clone());
-            self.record(e)?;
-            self.summary.not_read += 1;
-        }
-
-        let total = walked.units.len() as u64;
-        self.summary.units = total;
-        self.opts.progress.update(|p| {
-            p.phase = "read".to_string();
-            p.total = Some(total);
-        });
-        for item in &walked.units {
-            if self.request.cancel.is_cancelled() {
-                return Ok(true);
-            }
-            let registry = self.pipeline.registry();
-            if unchanged(
-                self.entries.get(&item.address),
-                item,
-                &self.settings,
-                registry,
-            ) {
-                self.summary.unchanged += 1;
-            } else {
-                if let Some(hook) = &self.opts.hooks.before_read {
-                    hook(&item.address);
-                }
-                if let Outcome::Cancelled = self.unit(item)? {
-                    return Ok(true);
-                }
-            }
-            self.opts.progress.update(|p| p.done += 1);
-        }
-        Ok(false)
+    fn sync(&self, folder: &Folder) -> Result<(), String> {
+        folder
+            .sync()
+            .map_err(|err| format!("cannot sync {}: {err}", folder.path().display()))?;
+        self.event(|| format!("sync {}", folder.path().display()));
+        Ok(())
     }
 
-    /// Reads one unit into its level folder and journals it.
-    fn unit(&mut self, item: &UnitItem) -> Result<Outcome, String> {
+    /// Stops the run: no worker starts another unit.
+    fn stop<'w>(&self, message: String) -> Done<'w> {
+        self.halt.store(true, Ordering::SeqCst);
+        Done::Stop(message)
+    }
+
+    /// A worker's whole work on one unit. A panic outside the guarded read stops the run.
+    fn read<'w>(&self, job: Job<'w>) -> Done<'w> {
+        if self.halt.load(Ordering::SeqCst) || self.request.cancel.is_cancelled() {
+            return Done::Skipped;
+        }
+        let address = job.item.address.clone();
+        catch_unwind(AssertUnwindSafe(|| self.unit(job))).unwrap_or_else(|_| {
+            self.stop(format!(
+                "the read of {address} stopped with an internal error"
+            ))
+        })
+    }
+
+    /// Reads one unit into its level folder and makes its files durable; the calling thread
+    /// journals it.
+    fn unit<'w>(&self, job: Job<'w>) -> Done<'w> {
+        let Job { item, out, title } = job;
+        if let Some(hook) = &self.opts.hooks.before_read {
+            hook(&item.address);
+        }
         let At::File { dirs, name } = &item.at else {
-            return self
-                .not_read(item, "not a file of this folder".to_string())
-                .map(|()| Outcome::Journalled);
+            return Done::NotRead(item, "not a file of this folder".to_string());
         };
         let file = match self.open_source(dirs, name, item) {
             Ok(file) => file,
-            Err(why) => return self.not_read(item, why).map(|()| Outcome::Journalled),
+            Err(why) => return Done::NotRead(item, why),
         };
         let mut path = self.source.clone();
         path.extend(dirs);
@@ -842,19 +790,18 @@ impl Run<'_> {
         e.stamp = item.stamp.clone();
         let opened = match self.pipeline.open_file(file, &path, None) {
             Ok(opened) => opened,
-            Err(err) => return self.failed(e, err.to_string()),
+            // Reading the open file failed (it grew while read, an I/O error): that is no
+            // failed read of the file, it is read again on the next run.
+            Err(OpenError::Io(why)) => {
+                return Done::NotRead(item, format!("could not be read: {why}"));
+            }
+            Err(err) => return failed(e, err.to_string()),
         };
         let format = opened.source().format;
         e.sha256 = Some(opened.source().sha256.clone());
         e.format = Some(format);
         e.reader = reader_of(self.pipeline.registry(), format);
 
-        let out = self.level_folder(&item.parent)?;
-        let title = self
-            .titles
-            .get(&item.parent)
-            .cloned()
-            .unwrap_or_else(|| item.parent.clone());
         let unit = UnitMeta {
             address: item.address.clone(),
             parent_address: item.parent.clone(),
@@ -867,17 +814,18 @@ impl Run<'_> {
                 href: OVERVIEW_FILE.to_string(),
             }),
         };
-        let pipeline = self.pipeline;
-        let request = &self.request;
-        let tmp = &self.tmp;
         let after = self.opts.hooks.after_run_into.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let result = pipeline.run_into(opened, request, &out, Some(tmp), Some(unit));
+            let result =
+                self.pipeline
+                    .run_into(opened, &self.request, &out, Some(&self.tmp), Some(unit));
             if let Some(hook) = &after {
                 hook(&item.address);
             }
             result
         }));
+        // Read right when the read ended: a unit that finished before a cancel is kept.
+        let cut = self.request.cancel.is_cancelled();
         let (written, result) = match result {
             Ok(result) => {
                 let written: Vec<(String, String)> = result
@@ -891,9 +839,17 @@ impl Run<'_> {
             // holds a file is named, so a later removal can clean it.
             Err(_) => (slots_on_disk(&out, &item.leaf), None),
         };
-        if self.request.cancel.is_cancelled() {
+        if let Some(error) = result.as_ref().and_then(|r| r.write_error.clone()) {
+            // Not a failed read: the run stops and the next one reads this unit again.
+            remove_created(&out, result.as_ref().map_or(&[], |r| &r.written));
+            return self.stop(error);
+        }
+        if cut {
             // Cut by the stop: read again on resume.
-            return Ok(Outcome::Cancelled);
+            if let Some(result) = &result {
+                remove_created(&out, &result.written);
+            }
+            return Done::Cut;
         }
         let mut completeness = result
             .as_ref()
@@ -924,22 +880,10 @@ impl Run<'_> {
         // Make every written file durable before a journal line claims it: the folders it
         // and its assets and parts went into, then the level folder, then tmp (the renames
         // came out of it).
-        for dirs in folders.iter().rev() {
-            let mut folder: Option<Folder> = None;
-            for d in dirs {
-                let next = folder
-                    .as_ref()
-                    .unwrap_or(&out)
-                    .sub(d, false)
-                    .map_err(|err| format!("cannot open {}: {err}", out.path().display()))?;
-                folder = Some(next);
-            }
-            if let Some(folder) = folder {
-                self.sync(&folder)?;
-            }
+        if let Err(error) = self.sync_unit(&out, &folders) {
+            return self.stop(error);
         }
-        self.sync(&out)?;
-        self.sync(&self.tmp)?;
+        self.event(|| format!("synced {}", item.address));
 
         if let Some(result) = &result {
             if let Some(document) = &result.document {
@@ -953,22 +897,27 @@ impl Run<'_> {
             e.time_cut = result.time_cut;
         }
         e.completeness = Some(completeness_name(completeness).to_string());
-        self.summary.read += 1;
-        match completeness {
-            Completeness::Complete => {}
-            Completeness::Partial => self.summary.partial += 1,
-            Completeness::Failed => self.summary.failed += 1,
-        }
-        self.record(e)?;
-        Ok(Outcome::Journalled)
+        Done::Read(Box::new(e), completeness)
     }
 
-    fn sync(&self, folder: &Folder) -> Result<(), String> {
-        folder
-            .sync()
-            .map_err(|err| format!("cannot sync {}: {err}", folder.path().display()))?;
-        self.event(|| format!("sync {}", folder.path().display()));
-        Ok(())
+    /// Syncs the sub folders a unit wrote into (deepest first), its level folder and tmp.
+    fn sync_unit(&self, out: &Folder, folders: &BTreeSet<Vec<&str>>) -> Result<(), String> {
+        for dirs in folders.iter().rev() {
+            let mut folder: Option<Folder> = None;
+            for d in dirs {
+                let next = folder
+                    .as_ref()
+                    .unwrap_or(out)
+                    .sub(d, false)
+                    .map_err(|err| format!("cannot open {}: {err}", out.path().display()))?;
+                folder = Some(next);
+            }
+            if let Some(folder) = folder {
+                self.sync(&folder)?;
+            }
+        }
+        self.sync(out)?;
+        self.sync(&self.tmp)
     }
 
     /// Opens the unit's file again from the source root, never through a link, and checks it
@@ -1008,10 +957,182 @@ impl Run<'_> {
         }
         Ok(file)
     }
+}
+
+/// `e` as a failed read with `why`.
+fn failed<'w>(mut e: Entry, why: String) -> Done<'w> {
+    e.completeness = Some(completeness_name(Completeness::Failed).to_string());
+    e.why = Some(why);
+    Done::Read(Box::new(e), Completeness::Failed)
+}
+
+/// Removes the files a read made new in `out` (never one it replaced or kept: those are
+/// written again on resume), then the folders they were in when that leaves them empty.
+/// Best effort: a file left behind is written again by the next read of the unit.
+fn remove_created(out: &Folder, written: &[WrittenFile]) {
+    let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
+    for file in written.iter().filter(|w| w.written == Written::Created) {
+        let parts: Vec<&str> = file.path.split('/').collect();
+        if !parts.iter().all(|p| is_plain_component(OsStr::new(p))) {
+            continue;
+        }
+        let Some((name, dirs)) = parts.split_last() else {
+            continue;
+        };
+        in_folder(out, dirs, |folder| {
+            let _ = folder.remove_file(OsStr::new(name));
+        });
+        for depth in 1..=dirs.len() {
+            folders.insert(dirs[..depth].to_vec());
+        }
+    }
+    // Deepest first; `remove_dir` leaves a folder with entries alone.
+    for dirs in folders.iter().rev() {
+        if let Some((name, parent)) = dirs.split_last() {
+            in_folder(out, parent, |folder| {
+                let _ = folder.remove_dir(name);
+            });
+        }
+    }
+}
+
+/// Calls `f` with the folder at `dirs` under `out`, opened never through a link; not when it
+/// is not there.
+fn in_folder(out: &Folder, dirs: &[&str], f: impl FnOnce(&Folder)) {
+    let mut folder: Option<Folder> = None;
+    for d in dirs {
+        match folder.as_ref().unwrap_or(out).sub(d, false) {
+            Ok(next) => folder = Some(next),
+            Err(_) => return,
+        }
+    }
+    f(folder.as_ref().unwrap_or(out));
+}
+
+impl Run<'_> {
+    /// Appends `e` unless the journal already says the same, and keeps it in the map.
+    fn record(&mut self, e: Entry) -> Result<(), String> {
+        if self.entries.get(&e.address) == Some(&e) {
+            return Ok(());
+        }
+        let journal = self
+            .journal
+            .as_mut()
+            .expect("the journal is open while working");
+        journal
+            .append(&e)
+            .map_err(|err| format!("cannot write the journal: {err}"))?;
+        if e.kind == JournalKind::Unit {
+            self.ctx.event(|| format!("append {}", e.address));
+        }
+        self.entries.insert(e.address.clone(), e);
+        Ok(())
+    }
+
+    /// Walks, journals levels and losses, then reads every unit that is not unchanged on the
+    /// worker pool. Gives whether a cancel stopped it; an error is a write failure, which
+    /// stops the run.
+    fn work(&mut self) -> Result<bool, String> {
+        let ctx = self.ctx;
+        ctx.opts.progress.update(|p| p.phase = "walk".to_string());
+        let walk_opts = WalkOptions {
+            include_hidden: ctx.opts.include_hidden,
+            skip: self.skip,
+        };
+        let walked = walk_folder(
+            &ctx.src_root,
+            &self.leaf,
+            &ctx.pipeline.config().limits,
+            &walk_opts,
+        )
+        .map_err(|e| format!("cannot list {}: {e}", ctx.source.display()))?;
+
+        for level in &walked.levels {
+            self.titles
+                .insert(level.address.clone(), level.title.clone());
+            let mut e = ctx.entry(
+                JournalKind::Level,
+                level.address.clone(),
+                level.parent.clone(),
+                level.source_rel.clone(),
+            );
+            e.title = Some(level.title.clone());
+            self.record(e)?;
+        }
+        let mut keys = BTreeSet::new();
+        for loss in &walked.losses {
+            let name = loss
+                .address
+                .strip_prefix(&format!("{}/", loss.parent))
+                .unwrap_or(if loss.address == loss.parent {
+                    ""
+                } else {
+                    &loss.address
+                });
+            let base = format!("{}//{name}", loss.parent);
+            // Two losses of one name (the walk gives at most one, but a key is never shared).
+            let mut key = base.clone();
+            let mut n = 2;
+            while !keys.insert(key.clone()) {
+                key = format!("{base}#{n}");
+                n += 1;
+            }
+            let mut e = ctx.entry(
+                JournalKind::NotRead,
+                key,
+                loss.parent.clone(),
+                loss.source_rel.clone(),
+            );
+            e.what = Some(loss.what.clone());
+            e.why = Some(loss.why.clone());
+            self.record(e)?;
+            self.summary.not_read += 1;
+        }
+
+        let total = walked.units.len() as u64;
+        self.summary.units = total;
+        ctx.opts.progress.update(|p| {
+            p.phase = "read".to_string();
+            p.total = Some(total);
+        });
+        let registry = ctx.pipeline.registry();
+        let mut todo = Vec::new();
+        for item in &walked.units {
+            if unchanged(
+                self.entries.get(&item.address),
+                item,
+                &ctx.settings,
+                registry,
+            ) {
+                self.summary.unchanged += 1;
+                ctx.opts.progress.update(|p| p.done += 1);
+            } else {
+                todo.push(item);
+            }
+        }
+        if todo.is_empty() {
+            return Ok(false);
+        }
+        // No more workers than units to read.
+        let workers = ctx.opts.workers.clamp(1, todo.len());
+        let mut feed = Feeder {
+            run: self,
+            todo: todo.into_iter(),
+            slots: HashSet::new(),
+            error: None,
+            journal_broken: false,
+            stopped: false,
+        };
+        pool::run(workers, &mut feed, &|job| ctx.read(job));
+        match feed.error {
+            Some(error) => Err(error),
+            None => Ok(feed.stopped),
+        }
+    }
 
     /// Journals a unit that was walked but not read.
     fn not_read(&mut self, item: &UnitItem, why: String) -> Result<(), String> {
-        let mut e = self.entry(
+        let mut e = self.ctx.entry(
             JournalKind::NotRead,
             item.address.clone(),
             item.parent.clone(),
@@ -1024,8 +1145,9 @@ impl Run<'_> {
         if let Some(previous) = self.entries.get(&item.address) {
             e.outputs = previous.outputs.clone();
         }
+        self.record(e)?;
         self.summary.not_read += 1;
-        self.record(e)
+        Ok(())
     }
 
     /// The output folder of the level at `address`, opened from the output root by leaf.
@@ -1050,7 +1172,7 @@ impl Run<'_> {
             }
             let (next, made) = sub_made(&folder, seg).map_err(|e| cannot(folder.path(), e))?;
             if made {
-                self.sync(&folder)?;
+                self.ctx.sync(&folder)?;
             }
             self.made.insert(at.clone());
             folder = next;
@@ -1070,5 +1192,119 @@ impl Run<'_> {
             .map_err(|e| format!("cannot write the journal: {e}"))?;
         drop(journal);
         Ok(())
+    }
+}
+
+/// The calling thread's side of the pool: gives the units to read one by one and journals
+/// what the workers give back.
+struct Feeder<'r, 'a, 'w> {
+    run: &'r mut Run<'a>,
+    todo: std::vec::IntoIter<&'w UnitItem>,
+    /// Every output slot given to a worker in this run: two workers never write one name.
+    slots: HashSet<(String, &'static str, String)>,
+    /// The first error that stops the run.
+    error: Option<String>,
+    /// A journal write failed: no more lines are appended (one might be glued to a torn
+    /// one); the units are read again on resume.
+    journal_broken: bool,
+    /// A cancel left units unread or cut one.
+    stopped: bool,
+}
+
+impl Feeder<'_, '_, '_> {
+    fn fail(&mut self, error: String) {
+        self.run.ctx.halt.store(true, Ordering::SeqCst);
+        self.error.get_or_insert(error);
+    }
+
+    fn journal(&mut self, result: Result<(), String>) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.journal_broken = true;
+                self.fail(error);
+                false
+            }
+        }
+    }
+}
+
+impl<'w> Feed for Feeder<'_, '_, 'w> {
+    type Job = Job<'w>;
+    type Done = Done<'w>;
+
+    fn next(&mut self) -> Option<Job<'w>> {
+        if self.error.is_some() {
+            return None;
+        }
+        if self.run.ctx.request.cancel.is_cancelled() {
+            if self.todo.len() > 0 {
+                self.stopped = true;
+            }
+            return None;
+        }
+        let item = self.todo.next()?;
+        // `plan_names` gives distinct leaves and stems per level; a clash here is a bug, and
+        // the run stops before two workers write one file.
+        let stem = folder_stem(&item.leaf);
+        if !self
+            .slots
+            .insert((item.parent.clone(), "file", item.leaf.clone()))
+            || !self.slots.insert((item.parent.clone(), "folder", stem))
+        {
+            self.fail(format!(
+                "two units of this run would write to the output of {}; the run stopped \
+                 before either was written",
+                item.address
+            ));
+            return None;
+        }
+        let out = match self.run.level_folder(&item.parent) {
+            Ok(out) => out,
+            Err(error) => {
+                self.fail(error);
+                return None;
+            }
+        };
+        let title = self
+            .run
+            .titles
+            .get(&item.parent)
+            .cloned()
+            .unwrap_or_else(|| item.parent.clone());
+        Some(Job { item, out, title })
+    }
+
+    fn take(&mut self, done: Done<'w>) {
+        match done {
+            Done::Read(e, completeness) => {
+                if self.journal_broken {
+                    return;
+                }
+                let recorded = self.run.record(*e);
+                if !self.journal(recorded) {
+                    return;
+                }
+                let summary = &mut self.run.summary;
+                summary.read += 1;
+                match completeness {
+                    Completeness::Complete => {}
+                    Completeness::Partial => summary.partial += 1,
+                    Completeness::Failed => summary.failed += 1,
+                }
+                self.run.ctx.opts.progress.update(|p| p.done += 1);
+            }
+            Done::NotRead(item, why) => {
+                if self.journal_broken {
+                    return;
+                }
+                let recorded = self.run.not_read(item, why);
+                if self.journal(recorded) {
+                    self.run.ctx.opts.progress.update(|p| p.done += 1);
+                }
+            }
+            Done::Cut | Done::Skipped => self.stopped = true,
+            Done::Stop(error) => self.fail(error),
+        }
     }
 }

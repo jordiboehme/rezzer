@@ -10,6 +10,7 @@ publish = false
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }
 rezzer-model = { path = "../rezzer-model" }
+rezzer-detect = { path = "../rezzer-detect" }
 rezzer-enrich = { path = "../rezzer-enrich" }
 rezzer-limits = { path = "../rezzer-limits" }
 serde = { workspace = true, features = ["derive"] }

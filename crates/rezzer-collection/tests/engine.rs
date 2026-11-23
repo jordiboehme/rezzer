@@ -7,12 +7,12 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use common::{counting_pipeline, counting_pipeline_with};
 use rezzer_collection::{
     ConvertError, ConvertOptions, ConvertSource, JournalKind, ProgressCell, RunFile, RunStatus,
-    TestHooks, convert, load, plan_run,
+    Summary, TestHooks, convert, default_workers, load, plan_run,
 };
 use rezzer_pipeline::{Config, Folder, Pipeline, Request};
 
@@ -939,4 +939,273 @@ fn a_source_folder_with_a_stray_state_folder_is_still_source() {
         assert!(matches!(err, ConvertError::OutputName(_)), "{extra}: {err}");
         assert_eq!(snapshot(&src), before);
     }
+}
+
+/// [`tree`] with two more files: src/d.txt and src/sub/e.txt. In walk order the units are
+/// src/a.txt, src/d.txt, src/sub/b.txt, src/sub/c.txt and src/sub/e.txt.
+fn five() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (dir, src, out) = tree();
+    std::fs::write(src.join("d.txt"), "delta\n").unwrap();
+    std::fs::write(src.join("sub/e.txt"), "echo\n").unwrap();
+    (dir, src, out)
+}
+
+/// The addresses of the journal's lines, in file order.
+fn journal_addresses(run: &Path) -> Vec<String> {
+    read(journal_path(run))
+        .lines()
+        .map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            v["address"].as_str().unwrap().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn resume_after_a_stop_reads_only_the_rest_and_keeps_no_cut_unit() {
+    let (_dir, src, out) = five();
+    let (p, _) = counting_pipeline("1");
+    let req = request();
+    let cancel = req.cancel.clone();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let hooks = TestHooks {
+        before_read: Some(Arc::new(move |address: &str| {
+            let mut log = log.lock().unwrap();
+            log.push(address.to_string());
+            if log.len() == 3 {
+                cancel.cancel();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let first = convert(
+        &p,
+        &ConvertOptions {
+            request: req,
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!(first.status, RunStatus::Stopped);
+    assert_eq!(first.summary.read, 2);
+    let cut = seen.lock().unwrap()[2].clone();
+    assert_eq!(cut, "src/sub/b.txt");
+    // The cut unit is not journalled and the file its read made is gone.
+    let loaded = load(&state(&first.run_dir)).unwrap();
+    assert!(!loaded.entries.contains_key(&cut));
+    assert!(!out.join("src/sub/b.txt.md").exists());
+    assert_eq!(
+        names(&first.run_dir.join(".rezzer/tmp")),
+        Vec::<String>::new()
+    );
+    let run = RunFile::load(&state(&first.run_dir)).unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Stopped);
+
+    let second = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(second.status, RunStatus::Done);
+    assert_eq!(first.summary.read + second.summary.read, 5);
+    assert_eq!(second.summary.unchanged, first.summary.read);
+    let addresses = journal_addresses(&second.run_dir);
+    let unique: std::collections::BTreeSet<&String> = addresses.iter().collect();
+    assert_eq!(unique.len(), addresses.len(), "{addresses:?}");
+    for unit in [
+        "src/a.txt",
+        "src/d.txt",
+        "src/sub/b.txt",
+        "src/sub/c.txt",
+        "src/sub/e.txt",
+    ] {
+        assert!(addresses.iter().any(|a| a == unit), "{unit}");
+        let md = read(out.join(format!("{unit}.md")));
+        assert!(md.contains("completeness: complete\n"), "{unit}: {md}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_swapped_for_a_symlink_after_the_walk_is_not_read() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    let b = src.join("sub/b.txt");
+    let target = src.join("a.txt");
+    let hooks = TestHooks {
+        before_read: Some(Arc::new(move |address: &str| {
+            if address == "src/sub/b.txt" {
+                std::fs::remove_file(&b).unwrap();
+                std::os::unix::fs::symlink(&target, &b).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, RunStatus::Done);
+    assert_eq!((r.summary.read, r.summary.not_read), (2, 1));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let b = &loaded.entries["src/sub/b.txt"];
+    assert_eq!(b.kind, JournalKind::NotRead);
+    assert_eq!(
+        b.why.as_deref(),
+        Some("changed while Rezzer was reading: now a symbolic link")
+    );
+    assert!(!out.join("src/sub/b.txt.md").exists());
+    assert!(out.join("src/a.txt.md").is_file());
+    assert!(out.join("src/sub/c.txt.md").is_file());
+}
+
+/// Gives a folder its write permission back when dropped, so a failed assert still lets the
+/// temporary folder go.
+#[cfg(unix)]
+struct Writable(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Writable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_error_stops_cleanly_and_resume_finishes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, src, out) = tree();
+    let sub = out.join("src/sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let guard = Writable(sub.clone());
+    // Root (or a file system that ignores modes) writes anyway: the test cannot bind there.
+    if std::fs::File::create(sub.join("probe")).is_ok() {
+        eprintln!(
+            "a_write_error_stops_cleanly_and_resume_finishes: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    let (p, _) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.status, RunStatus::Stopped);
+    let run = RunFile::load(&state(&r.run_dir)).unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Stopped);
+    let message = run.message.unwrap();
+    assert!(message.contains("b.txt.md"), "{message}");
+    // The operating system's own text of the error.
+    assert!(message.contains("Permission denied"), "{message}");
+    assert_eq!(names(&r.run_dir.join(".rezzer/tmp")), Vec::<String>::new());
+    // The unit that could not be written is no failed line: it has no line at all.
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    assert!(!loaded.entries.contains_key("src/sub/b.txt"));
+    assert!(!loaded.entries.contains_key("src/sub/c.txt"));
+    assert_eq!(r.summary.read, 1);
+    assert_eq!(r.summary.failed, 0);
+
+    drop(guard);
+    let again = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(again.status, RunStatus::Done);
+    assert_eq!((again.summary.read, again.summary.unchanged), (2, 1));
+    assert!(out.join("src/sub/b.txt.md").is_file());
+    assert!(out.join("src/sub/c.txt.md").is_file());
+}
+
+#[test]
+fn workers_do_not_change_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    for (path, text) in [
+        ("a.txt", "alpha\n"),
+        ("b.txt", "bravo PIC\n"),
+        ("sub/a.txt", "alpha in sub\n"),
+        ("sub/c.txt", "charlie PIC\n"),
+        ("sub/deep/e.txt", "echo\n"),
+        ("x/a.txt", "alpha in x\n"),
+        (".hidden", "not read\n"),
+    ] {
+        let path = src.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    const WORKERS: usize = 4;
+    let (p, _) = counting_pipeline("1");
+    let one = dir.path().join("one");
+    let r1 = convert(&p, &opts(&src, &one)).unwrap();
+
+    // The first WORKERS reads wait for each other, so they provably run at once.
+    let barrier = Arc::new(Barrier::new(WORKERS));
+    let started = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = events.clone();
+    let hooks = TestHooks {
+        before_read: Some(Arc::new(move |_: &str| {
+            if started.fetch_add(1, Ordering::SeqCst) < WORKERS {
+                barrier.wait();
+            }
+        })),
+        events: Some(Arc::new(move |e: &str| {
+            sink.lock().unwrap().push(e.to_string());
+        })),
+        ..TestHooks::default()
+    };
+    let many = dir.path().join("many");
+    let r4 = convert(
+        &p,
+        &ConvertOptions {
+            workers: WORKERS,
+            hooks,
+            ..opts(&src, &many)
+        },
+    )
+    .unwrap();
+    assert_eq!(r1.status, RunStatus::Done);
+    assert_eq!(r4.status, RunStatus::Done);
+    assert_eq!(r1.summary.read, 6);
+    assert_eq!(
+        r1.summary,
+        Summary {
+            seconds: r1.summary.seconds,
+            ..r4.summary
+        }
+    );
+    let without_run_file = |root: &Path| {
+        let mut files = snapshot(root);
+        assert!(files.remove(Path::new("src/.rezzer/run.json")).is_some());
+        files
+    };
+    let a = without_run_file(&one);
+    let b = without_run_file(&many);
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (path, bytes) in &a {
+        assert!(b[path] == *bytes, "{} differs", path.display());
+    }
+    // The pictures are part of what is compared.
+    assert!(
+        a.keys().any(|k| k.starts_with("src/sub/c.txt.assets")),
+        "{:?}",
+        a.keys()
+    );
+
+    // Each unit's files were synced on its worker before the calling thread journalled it.
+    let events = events.lock().unwrap().clone();
+    let mut appended = 0;
+    for (i, e) in events.iter().enumerate() {
+        if let Some(address) = e.strip_prefix("append ") {
+            let synced = format!("synced {address}");
+            assert!(events[..i].contains(&synced), "{address} in {events:?}");
+            appended += 1;
+        }
+    }
+    assert_eq!(appended, 6);
+}
+
+#[test]
+fn default_workers_is_at_least_one() {
+    assert!(default_workers() >= 1);
 }

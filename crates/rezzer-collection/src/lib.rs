@@ -11,6 +11,7 @@ mod engine;
 mod error;
 mod journal;
 mod names;
+mod pool;
 mod progress;
 mod state;
 mod walk;
@@ -26,6 +27,7 @@ pub use names::{
     NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,
     level_name, plan_names,
 };
+pub use pool::default_workers;
 pub use progress::{Progress, ProgressCell};
 pub use state::{
     FINGERPRINT_LIMITS, FINGERPRINT_SKIPPED_LIMITS, RunFile, RunLock, RunStatus, STATE_DIR,
