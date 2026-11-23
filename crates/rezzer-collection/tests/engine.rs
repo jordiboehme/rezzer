@@ -400,10 +400,13 @@ fn written_files_are_synced_before_their_journal_line() {
     let events = events.lock().unwrap().clone();
     let sync = |p: PathBuf| format!("sync {}", p.display());
     let tmp = sync(r.run_dir.join(".rezzer/tmp"));
-    let mut since_append: Vec<&String> = Vec::new();
+    // With one worker its own events are in order: a unit's folder syncs lie between the
+    // previous unit's `synced` marker and its own. The calling thread appends the line after
+    // the marker, at a time the test does not fix.
+    let mut since_synced: Vec<&String> = Vec::new();
     let mut appended = 0;
-    for e in &events {
-        if let Some(address) = e.strip_prefix("append ") {
+    for (i, e) in events.iter().enumerate() {
+        if let Some(address) = e.strip_prefix("synced ") {
             let (level, folders) = match address {
                 "src/a.txt" => (r.run_dir.clone(), vec![]),
                 "src/sub/b.txt" => (
@@ -415,15 +418,18 @@ fn written_files_are_synced_before_their_journal_line() {
             };
             for folder in folders.into_iter().chain([level]) {
                 assert!(
-                    since_append.contains(&&sync(folder.clone())),
+                    since_synced.contains(&&sync(folder.clone())),
                     "{folder:?} in {events:?}"
                 );
             }
-            assert!(since_append.contains(&&tmp), "{events:?}");
+            assert!(since_synced.contains(&&tmp), "{events:?}");
+            since_synced.clear();
+        } else if let Some(address) = e.strip_prefix("append ") {
+            let marker = format!("synced {address}");
+            assert!(events[..i].contains(&marker), "{address} in {events:?}");
             appended += 1;
-            since_append.clear();
         } else {
-            since_append.push(e);
+            since_synced.push(e);
         }
     }
     assert_eq!(appended, 3);

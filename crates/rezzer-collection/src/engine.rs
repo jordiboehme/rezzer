@@ -381,7 +381,8 @@ enum Done<'w> {
     Cut,
     /// Not started, because the run stops.
     Skipped,
-    /// A write failed (or a sync): the run stops with this message. Not journalled; the files
+    /// A write or a sync failed, or reading the source file failed with an I/O error: the run
+    /// stops with this message. Not journalled; the files
     /// its read made are removed and the unit is read again on resume.
     Stop(String),
 }
@@ -773,7 +774,12 @@ impl Ctx<'_> {
         let At::File { dirs, name } = &item.at else {
             return Done::NotRead(item, "not a file of this folder".to_string());
         };
-        let file = match self.open_source(dirs, name, item) {
+        let dir = match self.source_dir(dirs) {
+            Ok(dir) => dir,
+            Err(why) => return Done::NotRead(item, why),
+        };
+        let folder = dir.as_ref().unwrap_or(&self.src_root);
+        let file = match self.open_source(folder, name, item) {
             Ok(file) => file,
             Err(why) => return Done::NotRead(item, why),
         };
@@ -790,10 +796,14 @@ impl Ctx<'_> {
         e.stamp = item.stamp.clone();
         let opened = match self.pipeline.open_file(file, &path, None) {
             Ok(opened) => opened,
-            // Reading the open file failed (it grew while read, an I/O error): that is no
-            // failed read of the file, it is read again on the next run.
-            Err(OpenError::Io(why)) => {
-                return Done::NotRead(item, format!("could not be read: {why}"));
+            // Reading the open file failed. A file that changed meanwhile (it grew while it was
+            // read) is not read and the run goes on; else it is an I/O error, which is no
+            // failed read: the run stops and the next one reads the file again.
+            Err(err @ OpenError::Io(_)) => {
+                return match self.swapped(folder, name, item) {
+                    Some(why) => Done::NotRead(item, why),
+                    None => self.stop(err.to_string()),
+                };
             }
             Err(err) => return failed(e, err.to_string()),
         };
@@ -920,15 +930,9 @@ impl Ctx<'_> {
         self.sync(&self.tmp)
     }
 
-    /// Opens the unit's file again from the source root, never through a link, and checks it
-    /// is the file the walk saw. The error is the not-read reason.
-    fn open_source(
-        &self,
-        dirs: &[OsString],
-        name: &OsStr,
-        item: &UnitItem,
-    ) -> Result<std::fs::File, String> {
-        let changed = |what: &str| format!("changed while Rezzer was reading: {what}");
+    /// Opens the folder of a unit's file from the source root, never through a link; `None`
+    /// for the source root itself. The error is the not-read reason.
+    fn source_dir(&self, dirs: &[OsString]) -> Result<Option<Folder>, String> {
         let mut folder: Option<Folder> = None;
         for d in dirs {
             let next = folder
@@ -938,7 +942,17 @@ impl Ctx<'_> {
                 .map_err(|e| changed(&format!("folder {}", reason(&e))))?;
             folder = Some(next);
         }
-        let folder = folder.as_ref().unwrap_or(&self.src_root);
+        Ok(folder)
+    }
+
+    /// Opens the unit's file `name` in `folder` (from [`Ctx::source_dir`]), never through a
+    /// link, and checks it is the file the walk saw. The error is the not-read reason.
+    fn open_source(
+        &self,
+        folder: &Folder,
+        name: &OsStr,
+        item: &UnitItem,
+    ) -> Result<std::fs::File, String> {
         let file = match folder.open_file(name) {
             Ok(Some(file)) => file,
             Ok(None) => {
@@ -957,6 +971,24 @@ impl Ctx<'_> {
         }
         Ok(file)
     }
+
+    /// Why the unit's file `name` in `folder` is no longer the file the walk saw (looked at
+    /// again, never through a link); `None` when it still is.
+    fn swapped(&self, folder: &Folder, name: &OsStr, item: &UnitItem) -> Option<String> {
+        match folder.meta(name) {
+            Ok(None) => Some(changed("gone")),
+            Err(e) => Some(changed(&reason(&e))),
+            Ok(Some(m)) if m.symlink => Some(changed("now a symbolic link")),
+            Ok(Some(m)) if m.kind != EntryKind::File => Some(changed("now not a regular file")),
+            Ok(Some(m)) if file_stamp(&m) != item.stamp => Some(changed("size or time changed")),
+            Ok(Some(_)) => None,
+        }
+    }
+}
+
+/// The not-read reason of a unit's file that changed after the walk.
+fn changed(what: &str) -> String {
+    format!("changed while Rezzer was reading: {what}")
 }
 
 /// `e` as a failed read with `why`.
