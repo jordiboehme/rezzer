@@ -8,6 +8,7 @@ members = [
     "crates/rezzer-render",
     "crates/rezzer-layout",
     "crates/rezzer-pipeline",
+    "crates/rezzer-collection",
     "crates/rezzer-cli",
     "crates/rezzer-mcp",
     "crates/formats/textenc",
