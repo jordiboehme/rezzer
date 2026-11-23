@@ -12,6 +12,31 @@ use super::MCP_FILE_NOT_SUPPORTED;
 /// The file name used for a data: URI without `;name=`.
 pub(super) const DEFAULT_NAME: &str = "file";
 
+/// The longest declared type kept, as in `rezzer_detect::MAX_MIME_BYTES`: the type, the
+/// subtype and a charset fit; a header of megabytes is not a type.
+const MAX_MIME_BYTES: usize = 256;
+
+/// Splits a data: header at `;`, but not inside a quoted string (RFC 2045): a backslash
+/// escapes the next character inside quotes. The pieces are kept as written.
+fn split_parameters(header: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (at, c) in header.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quoted && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            quoted = !quoted;
+        } else if c == ';' && !quoted {
+            parts.push(&header[start..at]);
+            start = at + 1;
+        }
+    }
+    parts.push(&header[start..]);
+    parts
+}
+
 /// A file sent inline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileData {
@@ -42,8 +67,13 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
     let Some((header, data)) = trimmed["data:".len()..].split_once(',') else {
         return Err("the data: URI has no comma before the data".to_string());
     };
-    let tokens: Vec<&str> = header.split(';').map(str::trim).collect();
+    let tokens: Vec<&str> = split_parameters(header)
+        .into_iter()
+        .map(str::trim)
+        .collect();
     let mut mime: Option<String> = None;
+    // Set once the type has grown past the cap: the rest of a huge header is not copied.
+    let mut too_long = false;
     let mut name = None;
     let mut base64 = false;
     for (i, token) in tokens.iter().enumerate() {
@@ -54,17 +84,27 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
                 mime = Some(token.to_ascii_lowercase());
             }
         } else if let Some((key, value)) = token.split_once('=') {
+            if key.trim().is_empty() {
+                continue;
+            }
             if key.trim().eq_ignore_ascii_case("name") {
                 let decoded = percent_encoding::percent_decode_str(value.trim())
                     .decode_utf8()
                     .map_err(|_| "the name in the data: URI is not valid UTF-8".to_string())?;
                 name = Some(file_name(&decoded));
             } else if let Some(m) = mime.as_mut() {
-                m.push(';');
-                m.push_str(token);
+                if m.len() + token.len() < MAX_MIME_BYTES {
+                    m.push(';');
+                    m.push_str(token);
+                } else {
+                    too_long = true;
+                }
             }
         }
     }
+    // The detector applies the same cap and shape check again for every caller; here the
+    // value is dropped early so that it is never longer than the cap.
+    let mime = mime.filter(|m| !too_long && m.len() <= MAX_MIME_BYTES);
     let size = if base64 {
         base64_decoded_len(data.as_bytes())
     } else {
@@ -223,5 +263,49 @@ mod tests {
         );
         // A data: URI without a type has no MIME, whatever the parameters.
         assert_eq!(parse("data:;charset=utf-8,abc").mime, None);
+    }
+
+    #[test]
+    fn a_quoted_semicolon_does_not_split_a_parameter() {
+        let f = parse("data:text/html;charset=\"a;b\";name=x.html,abc");
+        assert_eq!(f.mime.as_deref(), Some("text/html;charset=\"a;b\""));
+        assert_eq!(f.name, "x.html");
+        // A quoted name that holds `;base64` is not the encoding flag.
+        let g = parse("data:text/plain;name=\"x;base64\",abc");
+        assert_eq!(g.bytes, b"abc");
+        // A backslash escapes a quote inside a quoted string.
+        let h = parse("data:text/plain;a=\"x\\\";y\";charset=utf-8,abc");
+        assert_eq!(
+            h.mime.as_deref(),
+            Some("text/plain;a=\"x\\\";y\";charset=utf-8")
+        );
+    }
+
+    #[test]
+    fn a_token_with_an_empty_key_is_dropped() {
+        let f = parse("data:text/html;=x;charset=utf-8,abc");
+        assert_eq!(f.mime.as_deref(), Some("text/html;charset=utf-8"));
+    }
+
+    #[test]
+    fn a_huge_header_is_cut_by_the_cap_and_the_data_still_reads() {
+        let long = "a".repeat(2 * 1024 * 1024);
+        let f = parse(&format!("data:text/html;charset={long};name=a.html,abc"));
+        assert_eq!(f.mime, None);
+        assert_eq!(f.name, "a.html");
+        assert_eq!(f.bytes, b"abc");
+        // Many small parameters add up to the same cap.
+        let many = "x=1;".repeat(200_000);
+        assert_eq!(
+            parse(&format!("data:text/html;{many}charset=a,abc")).mime,
+            None
+        );
+        // The cap moves both ways: 256 bytes are kept, 257 are not.
+        let at = |n: usize| {
+            let head = "text/html;charset=";
+            format!("data:{head}{},abc", "a".repeat(n - head.len()))
+        };
+        assert_eq!(parse(&at(256)).mime.map(|m| m.len()), Some(256));
+        assert_eq!(parse(&at(257)).mime, None);
     }
 }

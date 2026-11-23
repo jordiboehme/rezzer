@@ -2355,3 +2355,43 @@ fn a_pdf_sent_as_text_html_stays_a_pdf() {
     assert_eq!(src.format, FormatId::Pdf);
     assert_eq!(src.mime.as_deref(), Some("text/html;charset=utf-8"));
 }
+
+#[test]
+fn a_hostile_declared_mime_is_dropped_and_detection_goes_by_content() {
+    use rezzer_detect::{MAX_MIME_BYTES, declared_mime};
+    let at = |n: usize| {
+        let head = "text/html;charset=";
+        format!("{head}{}", "a".repeat(n - head.len()))
+    };
+    assert_eq!(MAX_MIME_BYTES, 256);
+    assert_eq!(declared_mime(&at(256)).map(|m| m.len()), Some(256));
+    assert_eq!(declared_mime(&at(257)), None);
+    for bad in [
+        "text/html;charset=a\nb",
+        "text/html;charset=a\rb",
+        "text/html;charset=a\0b",
+        "text/html;charset=a\u{7f}b",
+        "text/html;charset=a\u{202e}b",
+        "garbage",
+        " ;charset=x",
+        "/html",
+        "text/",
+        "te xt/html",
+        "text/html/x",
+    ] {
+        assert_eq!(declared_mime(bad), None, "{bad:?}");
+    }
+    assert_eq!(
+        declared_mime(" Text/Vnd.A+B ; charset=\"a;b\" ").as_deref(),
+        Some("text/vnd.a+b;charset=\"a;b\"")
+    );
+    let src = from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=a\nb"),
+        b"<!doctype html><p>x".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime, None);
+    assert_eq!(src.format, FormatId::Html);
+}
