@@ -124,7 +124,7 @@ fn without_name_hash<'a>(leaf: &'a str, lossy_name: &str) -> (&'a str, bool) {
 
 /// The slugs of `leaf` as NFC and as NFD. Crystalline does not normalise, so the permalink of a
 /// file depends on how its file system stores the name; both forms are keys.
-fn keys(leaf: &str) -> Vec<String> {
+pub(crate) fn keys(leaf: &str) -> Vec<String> {
     let nfc: String = leaf.nfc().collect();
     let nfd: String = leaf.nfd().collect();
     let mut keys = vec![crystalline_slug(&nfc)];
@@ -355,6 +355,59 @@ fn plan_names_with(
     Ok(plans.into_iter().map(|p| p.leaf).collect())
 }
 
+/// The run folder leaf for `leaf` (planned by [`plan_names`] from the source name `name`) next
+/// to the entries already in the output root, `existing`.
+///
+/// Two run folders must never share a Crystalline permalink, and on a file system that folds
+/// case or Unicode forms they would even share a folder. So an entry whose NFC form differs
+/// from the leaf's but that shares a slug key with it (see [`keys`]: case, NFC and NFD, and
+/// punctuation) is a clash, and the leaf gets the name hash, then re-hashes with `\0` like
+/// [`plan_names`]. An entry with the leaf's own NFC form is this run's folder (or another
+/// source's, which the run file tells). Dot entries are left out: Crystalline skips them.
+/// The result depends on the set of existing names, never on their order.
+pub(crate) fn settle_run_leaf(
+    leaf: String,
+    name: &std::ffi::OsStr,
+    existing: &[OsString],
+) -> Result<String, NameError> {
+    let others: Vec<(String, Vec<String>)> = existing
+        .iter()
+        .filter(|e| e.as_encoded_bytes().first() != Some(&b'.'))
+        .map(|e| {
+            let nfc: String = e.to_string_lossy().nfc().collect();
+            let k = keys(&nfc);
+            (nfc, k)
+        })
+        .collect();
+    let clashes = |candidate: &str| {
+        let nfc: String = candidate.nfc().collect();
+        let mine = keys(&nfc);
+        others
+            .iter()
+            .any(|(other, k)| *other != nfc && k.iter().any(|key| mine.contains(key)))
+    };
+    if !clashes(&leaf) {
+        return Ok(leaf);
+    }
+    let plan = Plan {
+        kind: SiblingKind::Level,
+        base: without_name_hash(&leaf, &name.to_string_lossy())
+            .0
+            .to_string(),
+        raw: name.as_encoded_bytes().to_vec(),
+        text: name.to_str().map(str::to_owned),
+        leaf: leaf.clone(),
+        hashed: true,
+    };
+    for round in 0..=MAX_REHASH_ROUNDS {
+        let candidate = plan.hashed_leaf(round);
+        if !clashes(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(NameError::Unsettled(vec![name.to_os_string()]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +427,36 @@ mod tests {
         ));
         let ok = plan_names_with(&names, RESERVED_IN_LEVEL, 1).unwrap();
         assert_ne!(ok[0], ok[1]);
+    }
+
+    fn os(names: &[&str]) -> Vec<OsString> {
+        names.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_run_leaf_that_clashes_with_an_existing_folder_gets_the_hash() {
+        let name = OsString::from("docs");
+        let settled = settle_run_leaf("docs".into(), &name, &os(&["Docs"])).unwrap();
+        assert!(settled.starts_with("docs-"), "{settled}");
+        // The hashed folder is there too on the next run: the same leaf again.
+        let again =
+            settle_run_leaf("docs".into(), &name, &os(&["Docs", settled.as_str()])).unwrap();
+        assert_eq!(again, settled);
+        // Its own folder is no clash, in either Unicode form, and dot entries never are.
+        let m = OsString::from("M\u{fc}ller");
+        assert_eq!(
+            settle_run_leaf("M\u{fc}ller".into(), &m, &os(&["Mu\u{308}ller", ".docs"])).unwrap(),
+            "M\u{fc}ller"
+        );
+        assert_eq!(
+            settle_run_leaf("docs".into(), &name, &os(&[".Docs", "other"])).unwrap(),
+            "docs"
+        );
+        // Punctuation that gives one permalink clashes too.
+        assert!(
+            settle_run_leaf("a b".into(), &OsString::from("a b"), &os(&["a_b"]))
+                .unwrap()
+                .starts_with("a b-")
+        );
     }
 }

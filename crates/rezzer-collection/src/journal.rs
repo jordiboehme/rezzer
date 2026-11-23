@@ -90,6 +90,12 @@ pub struct Entry {
     pub what: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The last read of a unit was cut by a stop that depends on time (the time limit, a
+    /// reader's own share of it, a cancel). Its result depends on the machine's load, so the
+    /// unit is read again on every run until a read is not cut. Written only when set, so the
+    /// other lines keep their bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub time_cut: bool,
 }
 
 impl Entry {

@@ -38,6 +38,7 @@ fn e(address: &str) -> Entry {
         outputs: vec![],
         what: None,
         why: None,
+        time_cut: false,
     }
 }
 
@@ -51,6 +52,18 @@ fn with_outputs(address: &str, paths: &[&str]) -> Entry {
         })
         .collect();
     entry
+}
+
+#[test]
+fn a_time_cut_is_written_only_when_set() {
+    let plain = serde_json::to_string(&e("a")).unwrap();
+    assert!(!plain.contains("time_cut"), "{plain}");
+    let mut cut = e("a");
+    cut.time_cut = true;
+    let line = serde_json::to_string(&cut).unwrap();
+    assert!(line.ends_with(",\"time_cut\":true}"), "{line}");
+    let back: Entry = serde_json::from_str(&plain).unwrap();
+    assert!(!back.time_cut);
 }
 
 fn journal_bytes(state: &Folder) -> Vec<u8> {

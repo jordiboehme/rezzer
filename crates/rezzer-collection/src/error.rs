@@ -19,4 +19,28 @@ pub enum ConvertError {
     /// the line.
     #[error("{0}")]
     State(String),
+    /// The source cannot be opened or listed.
+    #[error("{0}")]
+    Source(String),
+    /// The source is one file, not a folder (or, from Task 9b, a ZIP archive).
+    #[error("{} is one file: read it with rezzer read {} -o <dir>", .0.display(), .0.display())]
+    NotAContainer(PathBuf),
+    /// The output folder or the run folder cannot have this name.
+    #[error("{0}")]
+    OutputName(String),
+    /// The run folder holds the run of another source.
+    #[error(
+        "{} holds the converted files of {theirs}; give another output folder for this source",
+        run.display()
+    )]
+    OtherSource {
+        /// The run folder.
+        run: PathBuf,
+        /// The source the run folder belongs to.
+        theirs: String,
+    },
+    /// The output root, the run folder or its state folder cannot be made or written, before
+    /// the walk.
+    #[error("{0}")]
+    Write(String),
 }

@@ -1,0 +1,482 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::{counting_pipeline, counting_pipeline_with};
+use rezzer_collection::{
+    ConvertError, ConvertOptions, ConvertSource, JournalKind, ProgressCell, RunFile, RunStatus,
+    TestHooks, convert, load, plan_run,
+};
+use rezzer_pipeline::{Config, Folder, Pipeline, Request};
+
+const AT: &str = "2026-01-01T00:00:00Z";
+
+/// A source folder `src` with a.txt, sub/b.txt and sub/c.txt, and an output folder path.
+fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(src.join("sub/b.txt"), "bravo\n").unwrap();
+    std::fs::write(src.join("sub/c.txt"), "charlie\n").unwrap();
+    let out = dir.path().join("out");
+    (dir, src, out)
+}
+
+fn request() -> Request {
+    Request {
+        generated_at: Some(AT.to_string()),
+        ..Request::default()
+    }
+}
+
+fn opts(src: &Path, out: &Path) -> ConvertOptions {
+    ConvertOptions {
+        source: ConvertSource::Path(src.to_path_buf()),
+        output: out.to_path_buf(),
+        request: request(),
+        workers: 1,
+        include_hidden: false,
+        progress: Arc::new(ProgressCell::new()),
+        hooks: TestHooks::default(),
+    }
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn state(run: &Path) -> Folder {
+    Folder::open(&run.join(".rezzer")).unwrap().unwrap()
+}
+
+fn journal_path(run: &Path) -> PathBuf {
+    run.join(".rezzer/journal.jsonl")
+}
+
+/// Every file under `root` with its bytes, by path relative to `root`.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path.strip_prefix(root).unwrap().to_path_buf();
+                files.insert(rel, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn a_folder_becomes_one_unit_file_per_source_file() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    let progress = Arc::new(ProgressCell::new());
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            progress: progress.clone(),
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!(r.status, RunStatus::Done);
+    assert_eq!(r.address, "src");
+    assert_eq!(r.run_dir, out.join("src"));
+    assert_eq!(r.summary.units, 3);
+    assert_eq!(r.summary.read, 3);
+    assert_eq!(r.summary.unchanged, 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert!(out.join("src/a.txt.md").is_file());
+    let md = read(out.join("src/sub/b.txt.md"));
+    assert!(
+        md.contains("address: \"src/sub/b.txt\"\nparent_address: \"src/sub\"\n"),
+        "{md}"
+    );
+    assert!(md.contains("- member_of [sub](_overview.md)"), "{md}");
+    let a = read(out.join("src/a.txt.md"));
+    assert!(a.contains("- member_of [src](_overview.md)"), "{a}");
+
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    assert!(!loaded.torn);
+    let b = &loaded.entries["src/sub/b.txt"];
+    assert_eq!(b.kind, JournalKind::Unit);
+    assert_eq!(b.outputs.len(), 1);
+    assert_eq!(b.outputs[0].path, "src/sub/b.txt.md");
+    assert_eq!(b.reader.as_deref(), Some("counting@1"));
+    assert_eq!(b.completeness.as_deref(), Some("complete"));
+    assert_eq!(b.source, "sub/b.txt");
+    assert!(!b.time_cut);
+    // Levels are journalled with their titles, so a stopped run shows its folders.
+    assert_eq!(loaded.entries["src/sub"].kind, JournalKind::Level);
+    assert_eq!(loaded.entries["src/sub"].title.as_deref(), Some("sub"));
+    assert_eq!(loaded.entries["src"].parent, "");
+    // Nothing a run writes points outside its own run folder.
+    for e in loaded.entries.values() {
+        for o in &e.outputs {
+            assert!(o.path.starts_with("src/"), "{}", o.path);
+            assert!(!o.path.split('/').any(|s| s == ".." || s.is_empty()));
+        }
+    }
+    let run = RunFile::load(&state(&r.run_dir)).unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Done);
+    assert_eq!(run.last.unwrap().read, 3);
+    let snap = progress.snapshot();
+    assert_eq!((snap.done, snap.total), (3, Some(3)));
+    assert_eq!(snap.phase, "done");
+    // No temporary file is left.
+    assert_eq!(
+        std::fs::read_dir(r.run_dir.join(".rezzer/tmp"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn plan_run_writes_nothing() {
+    let (_dir, src, out) = tree();
+    assert_eq!(
+        plan_run(&ConvertSource::Path(src.clone()), &out).unwrap(),
+        "src"
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_rerun_with_nothing_changed_reads_nothing() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    convert(&p, &opts(&src, &out)).unwrap();
+    let journal = std::fs::read(journal_path(&out.join("src"))).unwrap();
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.unchanged), (0, 3));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert_eq!(std::fs::read(journal_path(&r.run_dir)).unwrap(), journal);
+}
+
+#[test]
+fn a_shortened_journal_reads_only_what_it_lacks() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    // Compacted and sorted: src, src/a.txt, src/sub, src/sub/b.txt, src/sub/c.txt.
+    let path = journal_path(&r.run_dir);
+    let text = read(&path);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[3].contains("\"src/sub/b.txt\"") && lines[4].contains("\"src/sub/c.txt\""));
+    std::fs::write(&path, format!("{}\n", lines[..3].join("\n"))).unwrap();
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.unchanged), (2, 1));
+    assert_eq!(reads.load(Ordering::SeqCst), 5);
+}
+
+#[test]
+fn a_torn_journal_line_converts_that_unit_again_without_changing_bytes() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let before = snapshot(&r.run_dir.join("sub"));
+    let path = journal_path(&r.run_dir);
+    let text = read(&path);
+    let cut = text.trim_end().rfind('\n').unwrap() + 1;
+    let last_len = text.len() - cut;
+    std::fs::write(&path, &text[..cut + last_len / 2]).unwrap();
+    assert!(load(&state(&r.run_dir)).unwrap().torn);
+
+    // Right after the new line is appended (before the end of the run compacts the journal),
+    // every line of the file parses: the new line was not glued to the torn one.
+    let checked = Arc::new(AtomicUsize::new(0));
+    let (seen, journal) = (checked.clone(), path.clone());
+    let hooks = TestHooks {
+        events: Some(Arc::new(move |e: &str| {
+            if e.starts_with("append ") {
+                let text = std::fs::read_to_string(&journal).unwrap();
+                for line in text.lines() {
+                    serde_json::from_str::<serde_json::Value>(line)
+                        .unwrap_or_else(|err| panic!("{err}: {line}"));
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!(checked.load(Ordering::SeqCst), 1);
+    assert_eq!((r.summary.read, r.summary.unchanged), (1, 2));
+    assert_eq!(snapshot(&r.run_dir.join("sub")), before);
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    assert!(!loaded.torn);
+    // No line was glued to the torn one: every line parses.
+    assert_eq!(read(&path).lines().count(), 5);
+
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.summary.read, 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn a_new_reader_version_reads_its_units_again() {
+    let (_dir, src, out) = tree();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let one = counting_pipeline_with("1", reads.clone(), Config::default());
+    convert(&one, &opts(&src, &out)).unwrap();
+    let two = counting_pipeline_with("2", reads.clone(), Config::default());
+    let r = convert(&two, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.unchanged), (3, 0));
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    assert_eq!(
+        loaded.entries["src/a.txt"].reader.as_deref(),
+        Some("counting@2")
+    );
+}
+
+#[test]
+fn a_unit_cut_by_a_time_stop_is_read_on_every_run() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join("slow.txt"), "SLOW\n").unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.summary.read, 4);
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    assert!(loaded.entries["src/slow.txt"].time_cut);
+    assert!(!loaded.entries["src/a.txt"].time_cut);
+    for run in 2..=3 {
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!((r.summary.read, r.summary.unchanged), (1, 3), "run {run}");
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+    // Without the time stop the unit settles: the time cut line is replaced by a plain one.
+    std::fs::write(src.join("slow.txt"), "fast now\n").unwrap();
+    assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 1);
+    assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 0);
+}
+
+#[test]
+fn another_source_with_the_same_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a/docs");
+    let b = dir.path().join("b/docs");
+    for s in [&a, &b] {
+        std::fs::create_dir_all(s).unwrap();
+        std::fs::write(s.join("x.txt"), "x\n").unwrap();
+    }
+    let out = dir.path().join("out");
+    let (p, reads) = counting_pipeline("1");
+    convert(&p, &opts(&a, &out)).unwrap();
+    let before = snapshot(&out);
+    let err = convert(&p, &opts(&b, &out)).unwrap_err();
+    let ConvertError::OtherSource { run, theirs } = &err else {
+        panic!("{err}");
+    };
+    let a_real = std::fs::canonicalize(&a).unwrap();
+    assert_eq!(theirs, &a_real.to_string_lossy());
+    assert_eq!(run, &out.join("docs"));
+    let message = err.to_string();
+    assert!(message.contains(&*a_real.to_string_lossy()), "{message}");
+    assert!(
+        message.contains(&*out.join("docs").to_string_lossy()),
+        "{message}"
+    );
+    assert_eq!(snapshot(&out), before);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_run_folder_that_differs_only_in_case_gets_the_name_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let upper = dir.path().join("a/Docs");
+    let lower = dir.path().join("b/docs");
+    for s in [&upper, &lower] {
+        std::fs::create_dir_all(s).unwrap();
+        std::fs::write(s.join("x.txt"), "x\n").unwrap();
+    }
+    let out = dir.path().join("out");
+    let (p, _) = counting_pipeline("1");
+    let first = convert(&p, &opts(&upper, &out)).unwrap();
+    assert_eq!(first.address, "Docs");
+    let planned = plan_run(&ConvertSource::Path(lower.clone()), &out).unwrap();
+    let second = convert(&p, &opts(&lower, &out)).unwrap();
+    assert_eq!(second.address, planned);
+    assert!(second.address.starts_with("docs-"), "{}", second.address);
+    assert_eq!(second.summary.read, 1);
+    // Both runs again: each finds its own folder and reads nothing.
+    let again = convert(&p, &opts(&lower, &out)).unwrap();
+    assert_eq!(again.address, second.address);
+    assert_eq!((again.summary.read, again.summary.unchanged), (0, 1));
+    let again = convert(&p, &opts(&upper, &out)).unwrap();
+    assert_eq!(again.address, "Docs");
+    assert_eq!(again.summary.read, 0);
+}
+
+#[test]
+fn an_output_folder_named_mail_is_refused() {
+    let (dir, src, _) = tree();
+    for name in ["Mail", "attachment", "MAIL"] {
+        let out = dir.path().join(name);
+        let err = plan_run(&ConvertSource::Path(src.clone()), &out).unwrap_err();
+        assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+        let (p, _) = counting_pipeline("1");
+        let err = convert(&p, &opts(&src, &out)).unwrap_err();
+        assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+        assert!(!out.exists());
+    }
+    // A name that only starts with it is fine.
+    plan_run(&ConvertSource::Path(src), &dir.path().join("mailbox")).unwrap();
+}
+
+#[test]
+fn a_plain_file_is_not_a_container() {
+    let (_dir, src, out) = tree();
+    let file = src.join("a.txt");
+    let err = plan_run(&ConvertSource::Path(file.clone()), &out).unwrap_err();
+    assert!(
+        matches!(&err, ConvertError::NotAContainer(p) if *p == file),
+        "{err}"
+    );
+    let message = err.to_string();
+    assert!(
+        message.contains("is one file: read it with rezzer read"),
+        "{message}"
+    );
+    let bytes = ConvertSource::Bytes {
+        name: "a.zip".to_string(),
+        bytes: b"PK\x05\x06".to_vec(),
+    };
+    assert!(matches!(
+        plan_run(&bytes, &out),
+        Err(ConvertError::NotAContainer(_))
+    ));
+    let missing = plan_run(&ConvertSource::Path(src.join("nope")), &out).unwrap_err();
+    assert!(matches!(missing, ConvertError::Source(_)), "{missing}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn written_files_are_synced_before_their_journal_line() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join("sub/b.txt"), "bravo PIC\n").unwrap();
+    let (p, _) = counting_pipeline("1");
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = events.clone();
+    let hooks = TestHooks {
+        events: Some(Arc::new(move |e: &str| {
+            sink.lock().unwrap().push(e.to_string());
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert!(r.run_dir.join("sub/b.txt.assets").is_dir());
+    let events = events.lock().unwrap().clone();
+    let sync = |p: PathBuf| format!("sync {}", p.display());
+    let tmp = sync(r.run_dir.join(".rezzer/tmp"));
+    let mut since_append: Vec<&String> = Vec::new();
+    let mut appended = 0;
+    for e in &events {
+        if let Some(address) = e.strip_prefix("append ") {
+            let (level, folders) = match address {
+                "src/a.txt" => (r.run_dir.clone(), vec![]),
+                "src/sub/b.txt" => (
+                    r.run_dir.join("sub"),
+                    vec![r.run_dir.join("sub/b.txt.assets")],
+                ),
+                "src/sub/c.txt" => (r.run_dir.join("sub"), vec![]),
+                other => panic!("{other}"),
+            };
+            for folder in folders.into_iter().chain([level]) {
+                assert!(
+                    since_append.contains(&&sync(folder.clone())),
+                    "{folder:?} in {events:?}"
+                );
+            }
+            assert!(since_append.contains(&&tmp), "{events:?}");
+            appended += 1;
+            since_append.clear();
+        } else {
+            since_append.push(e);
+        }
+    }
+    assert_eq!(appended, 3);
+    // The level folder `sub` was made in this run: its parent was synced before a file in it
+    // was claimed.
+    let first_b = events
+        .iter()
+        .position(|e| e == "append src/sub/b.txt")
+        .unwrap();
+    assert!(events[..first_b].contains(&sync(r.run_dir.clone())));
+}
+
+#[test]
+fn a_password_leaves_no_trace_in_the_output() {
+    let (_dir, src, out) = tree();
+    let (p, _) = counting_pipeline("1");
+    let secret = "pw-9d41-do-not-store";
+    let mut o = opts(&src, &out);
+    o.request.password = Some(secret.to_string());
+    let r = convert(&p, &o).unwrap();
+    assert_eq!(r.summary.read, 3);
+    let files = snapshot(&out);
+    assert!(files.keys().any(|k| k.ends_with(".rezzer/journal.jsonl")));
+    assert!(files.keys().any(|k| k.ends_with(".rezzer/run.json")));
+    for (path, bytes) in &files {
+        let hit = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+        assert!(!hit, "{} holds the password", path.display());
+    }
+}
+
+#[test]
+fn an_entry_limit_loss_keeps_the_level_line() {
+    let (_dir, src, out) = tree();
+    let config = Config {
+        limits: rezzer_limits::Limits {
+            max_container_entries: 2,
+            ..rezzer_limits::Limits::default()
+        },
+        ..Config::default()
+    };
+    let p: Pipeline = counting_pipeline_with("1", Arc::new(AtomicUsize::new(0)), config);
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    // The root lists 2 entries; `sub` hits the limit with its 2 files. The loss of its rest
+    // and the level itself are two lines.
+    assert_eq!(loaded.entries["src/sub"].kind, JournalKind::Level);
+    let rest = &loaded.entries["src/sub//"];
+    assert_eq!(rest.kind, JournalKind::NotRead);
+    assert_eq!(rest.parent, "src/sub");
+    assert!(
+        rest.why.as_deref().unwrap().contains("2 more entries"),
+        "{rest:?}"
+    );
+    assert_eq!(r.summary.not_read, 1);
+    assert_eq!(r.summary.read, 1);
+}
