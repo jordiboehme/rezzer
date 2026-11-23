@@ -57,7 +57,7 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
 ];
 const LOCK: &str = include_str!("../../../Cargo.lock");
 /// Crates that open sockets or run an async network stack.
-const NETWORK: [&str; 12] = [
+const NETWORK: &[&str] = &[
     "tokio",
     "mio",
     "socket2",
@@ -70,6 +70,16 @@ const NETWORK: [&str; 12] = [
     "attohttpc",
     "surf",
     "async-std",
+    "rustls",
+    "native-tls",
+    "openssl",
+    "openssl-sys",
+    "tungstenite",
+    "tokio-tungstenite",
+    "hickory-resolver",
+    "hickory-proto",
+    "trust-dns-resolver",
+    "quinn",
 ];
 
 /// The dependency names a manifest declares for the build (dev-dependencies are left out):
@@ -166,25 +176,84 @@ fn the_manifest_reader_sees_dependencies() {
     assert_eq!(got, ["a", "b", "d", "e"]);
 }
 
+/// The first network crate reachable from `root`, or `None`.
+fn network_below(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![root.to_string()];
+    while let Some(pkg) = todo.pop() {
+        if !seen.insert(pkg.clone()) {
+            continue;
+        }
+        if NETWORK.contains(&pkg.as_str()) {
+            return Some(pkg);
+        }
+        if let Some(deps) = graph.get(&pkg) {
+            todo.extend(deps.iter().cloned());
+        }
+    }
+    None
+}
+
+/// How many packages the walk from `root` sees; a graph that lost its edges cannot pass by accident.
+fn reached(graph: &BTreeMap<String, BTreeSet<String>>, root: &str) -> usize {
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![root.to_string()];
+    while let Some(pkg) = todo.pop() {
+        if seen.insert(pkg.clone())
+            && let Some(deps) = graph.get(&pkg)
+        {
+            todo.extend(deps.iter().cloned());
+        }
+    }
+    seen.len()
+}
+
+fn graph_of(edges: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
+    edges
+        .iter()
+        .map(|(n, d)| (n.to_string(), d.iter().map(|d| d.to_string()).collect()))
+        .collect()
+}
+
+#[test]
+fn the_walk_finds_a_network_crate_two_levels_down() {
+    let bad = graph_of(&[("htmlparts", &["a"]), ("a", &["tokio"]), ("tokio", &[])]);
+    assert_eq!(network_below(&bad, "htmlparts").as_deref(), Some("tokio"));
+    let clean = graph_of(&[("htmlparts", &["a"]), ("a", &["b"]), ("b", &[])]);
+    assert_eq!(network_below(&clean, "htmlparts"), None);
+}
+
 #[test]
 fn no_network_crate_below_the_html_crates() {
     let graph = lock_graph();
     for (name, _, _) in MANIFESTS {
         assert!(graph.contains_key(name), "{name} is not in Cargo.lock");
-        let mut seen = BTreeSet::new();
-        let mut todo = vec![name.to_string()];
-        while let Some(pkg) = todo.pop() {
-            if !seen.insert(pkg.clone()) {
-                continue;
-            }
-            assert!(
-                !NETWORK.contains(&pkg.as_str()),
-                "{name} reaches the network crate {pkg}"
-            );
-            if let Some(deps) = graph.get(&pkg) {
-                todo.extend(deps.iter().cloned());
-            }
-        }
-        assert!(seen.len() > 1, "{name} walked no dependency");
+        assert_eq!(
+            network_below(&graph, name),
+            None,
+            "{name} reaches a network crate"
+        );
+        assert!(reached(&graph, name) > 1, "{name} walked no dependency");
     }
+}
+
+#[test]
+fn the_lint_and_work_files_of_the_four_crates_are_identical() {
+    const CLIPPY: [&str; 4] = [
+        include_str!("../../formats/htmlparts/clippy.toml"),
+        include_str!("../../formats/mimeparts/clippy.toml"),
+        include_str!("../../rezzer-html/clippy.toml"),
+        include_str!("../../readers/rezzer-read-html/clippy.toml"),
+    ];
+    const WORK: [&str; 4] = [
+        include_str!("../../formats/htmlparts/src/work.rs"),
+        include_str!("../../formats/mimeparts/src/work.rs"),
+        include_str!("../../rezzer-html/src/work.rs"),
+        include_str!("../../readers/rezzer-read-html/src/work.rs"),
+    ];
+    assert!(
+        CLIPPY.iter().all(|c| *c == CLIPPY[0]),
+        "clippy.toml files differ"
+    );
+    assert!(WORK.iter().all(|w| *w == WORK[0]), "work.rs files differ");
 }
