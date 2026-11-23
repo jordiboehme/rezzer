@@ -546,10 +546,9 @@ impl<Sink: TokenSink> Tokenizer<Sink> {
         // Check for a duplicate attribute.
         // FIXME: the spec says we should error as soon as the name is finished.
         let dup = {
-            self.current_tag_attrs
-                .borrow()
-                .iter()
-                .any(|a| a.name.local == name)
+            let attrs = self.current_tag_attrs.borrow();
+            crate::work::add(attrs.len());
+            attrs.iter().any(|a| a.name.local == name)
         };
 
         if dup {

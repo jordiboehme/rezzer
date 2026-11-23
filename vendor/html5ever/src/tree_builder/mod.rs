@@ -269,10 +269,12 @@ where
     pub fn trace_handles(&self, tracer: &dyn Tracer<Handle = Handle>) {
         tracer.trace_handle(&self.doc_handle);
         for e in &*self.open_elems.borrow() {
+            crate::work::add(1);
             tracer.trace_handle(e);
         }
 
         for e in &*self.active_formatting.borrow() {
+            crate::work::add(1);
             if let FormatEntry::Element(handle, _) = e {
                 tracer.trace_handle(handle);
             }
@@ -437,6 +439,7 @@ where
         let open_elems = self.open_elems.borrow();
         let mut iter = open_elems.iter().rev().peekable();
         while let Some(elem) = iter.next() {
+            crate::work::add(1);
             if self.html_elem_named(elem, local_name!("template")) {
                 let contents = self.sink.get_template_contents(elem);
                 return InsertionPoint::LastChild(contents);
@@ -545,6 +548,7 @@ where
 
     fn end(&self) {
         for elem in self.open_elems.borrow_mut().drain(..).rev() {
+            crate::work::add(1);
             self.sink.pop(&elem);
         }
     }
@@ -578,6 +582,7 @@ pub struct ActiveFormattingIter<'a, Handle: 'a> {
 impl<'a, Handle> Iterator for ActiveFormattingIter<'a, Handle> {
     type Item = (usize, &'a Handle, &'a Tag);
     fn next(&mut self) -> Option<(usize, &'a Handle, &'a Tag)> {
+        crate::work::add(1);
         match self.iter.next() {
             None | Some((_, &FormatEntry::Marker)) => None,
             Some((i, FormatEntry::Element(h, t))) => Some((i, h, t)),
@@ -647,9 +652,12 @@ where
         self.active_formatting
             .borrow()
             .iter()
-            .position(|n| match n {
-                FormatEntry::Marker => false,
-                FormatEntry::Element(ref handle, _) => self.sink.same_node(handle, element),
+            .position(|n| {
+                crate::work::add(1);
+                match n {
+                    FormatEntry::Marker => false,
+                    FormatEntry::Element(ref handle, _) => self.sink.same_node(handle, element),
+                }
             })
     }
 
@@ -745,10 +753,14 @@ where
                 .open_elems
                 .borrow()
                 .iter()
-                .rposition(|n| self.sink.same_node(n, &fmt_elem))
+                .rposition(|n| {
+                    crate::work::add(1);
+                    self.sink.same_node(n, &fmt_elem)
+                })
             else {
                 self.sink
                     .parse_error(Borrowed("Formatting element not open"));
+                crate::work::shift(self.active_formatting.borrow().len(), fmt_elem_index);
                 self.active_formatting.borrow_mut().remove(fmt_elem_index);
                 return;
             };
@@ -773,12 +785,16 @@ where
                 .iter()
                 .enumerate()
                 .skip(fmt_elem_stack_index)
-                .find(|&(_, open_element)| self.elem_in(open_element, special_tag))
+                .find(|&(_, open_element)| {
+                    crate::work::add(1);
+                    self.elem_in(open_element, special_tag)
+                })
                 .map(|(i, h)| (i, h.clone()));
 
             let Some((furthest_block_index, furthest_block)) = maybe_furthest_block else {
                 // 10.
                 self.open_elems.borrow_mut().truncate(fmt_elem_stack_index);
+                crate::work::shift(self.active_formatting.borrow().len(), fmt_elem_index);
                 self.active_formatting.borrow_mut().remove(fmt_elem_index);
                 return;
             };
@@ -798,6 +814,7 @@ where
             let mut inner_counter = 0;
             loop {
                 // 13.2.
+                crate::work::add(1);
                 inner_counter += 1;
 
                 // 13.3.
@@ -811,14 +828,18 @@ where
 
                 // 13.5.
                 if inner_counter > 3 {
-                    self.position_in_active_formatting(&node)
-                        .map(|position| self.active_formatting.borrow_mut().remove(position));
+                    self.position_in_active_formatting(&node).map(|position| {
+                        crate::work::shift(self.active_formatting.borrow().len(), position);
+                        self.active_formatting.borrow_mut().remove(position)
+                    });
+                    crate::work::shift(self.open_elems.borrow().len(), node_index);
                     self.open_elems.borrow_mut().remove(node_index);
                     continue;
                 }
 
                 let Some(node_formatting_index) = self.position_in_active_formatting(&node) else {
                     // 13.6.
+                    crate::work::shift(self.open_elems.borrow().len(), node_index);
                     self.open_elems.borrow_mut().remove(node_index);
                     continue;
                 };
@@ -896,10 +917,12 @@ where
                         .position_in_active_formatting(&previous)
                         .expect("bookmark not found in active formatting elements")
                         + 1;
+                    crate::work::shift(self.active_formatting.borrow().len(), index);
                     self.active_formatting.borrow_mut().insert(index, new_entry);
                     let old_index = self
                         .position_in_active_formatting(&fmt_elem)
                         .expect("formatting element not found in active formatting elements");
+                    crate::work::shift(self.active_formatting.borrow().len(), old_index);
                     self.active_formatting.borrow_mut().remove(old_index);
                 },
             }
@@ -910,8 +933,12 @@ where
                 .open_elems
                 .borrow()
                 .iter()
-                .position(|n| self.sink.same_node(n, &furthest_block))
+                .position(|n| {
+                    crate::work::add(1);
+                    self.sink.same_node(n, &furthest_block)
+                })
                 .expect("furthest block missing from open element stack");
+            crate::work::shift(self.open_elems.borrow().len(), new_furthest_block_index + 1);
             self.open_elems
                 .borrow_mut()
                 .insert(new_furthest_block_index + 1, new_element);
@@ -940,8 +967,12 @@ where
             .open_elems
             .borrow()
             .iter()
-            .rposition(|x| self.sink.same_node(elem, x));
+            .rposition(|x| {
+                crate::work::add(1);
+                self.sink.same_node(elem, x)
+            });
         if let Some(position) = position {
+            crate::work::shift(self.open_elems.borrow().len(), position);
             self.open_elems.borrow_mut().remove(position);
             self.sink.pop(elem);
         }
@@ -955,7 +986,10 @@ where
                 .borrow()
                 .iter()
                 .rev()
-                .any(|n| self.sink.same_node(n, node)),
+                .any(|n| {
+                    crate::work::add(1);
+                    self.sink.same_node(n, node)
+                }),
         }
     }
 
@@ -982,6 +1016,7 @@ where
         // NOTE: We track the index of the element instead
         let mut entry_index = self.active_formatting.borrow().len() - 1;
         loop {
+            crate::work::add(1);
             // Step 4. Rewind: If there are no entries before entry in the list of active formatting elements,
             // then jump to the step labeled create.
             if entry_index == 0 {
@@ -1002,6 +1037,7 @@ where
         }
 
         loop {
+            crate::work::add(1);
             // Step 8. Create: Insert an HTML element for the token for which the element entry was created,
             // to obtain new element.
             let tag = match self.active_formatting.borrow()[entry_index] {
@@ -1061,6 +1097,7 @@ where
             "thead" "tr" "body" "html");
 
         for elem in self.open_elems.borrow().iter() {
+            crate::work::add(1);
             let error = {
                 let elem_name = self.sink.elem_name(elem);
                 let name = elem_name.expanded();
@@ -1087,6 +1124,7 @@ where
         Pred: Fn(Handle) -> bool,
     {
         for node in self.open_elems.borrow().iter().rev() {
+            crate::work::add(1);
             if pred(node.clone()) {
                 return true;
             }
@@ -1116,7 +1154,10 @@ where
         self.open_elems
             .borrow()
             .iter()
-            .any(|elem| self.html_elem_named(elem, name.clone()))
+            .any(|elem| {
+                crate::work::add(1);
+                self.html_elem_named(elem, name.clone())
+            })
     }
 
     fn current_node_named(&self, name: LocalName) -> bool {
@@ -1136,6 +1177,7 @@ where
         TagSet: Fn(ExpandedName) -> bool,
     {
         loop {
+            crate::work::add(1);
             {
                 let open_elems = self.open_elems.borrow();
                 let Some(elem) = open_elems.last() else {
@@ -1167,6 +1209,7 @@ where
         TagSet: Fn(ExpandedName) -> bool,
     {
         while !self.current_node_in(&tag_set) {
+            crate::work::add(1);
             self.open_elems.borrow_mut().pop();
         }
     }
@@ -1179,6 +1222,7 @@ where
     {
         let mut n = 0;
         loop {
+            crate::work::add(1);
             n += 1;
             match self.open_elems.borrow_mut().pop() {
                 None => break,
@@ -1265,6 +1309,7 @@ where
     fn reset_insertion_mode(&self) -> InsertionMode {
         let open_elems = self.open_elems.borrow();
         for (i, mut node) in open_elems.iter().enumerate().rev() {
+            crate::work::add(1);
             let last = i == 0usize;
             let context_elem = self.context_elem.borrow();
             if let (true, Some(ctx)) = (last, context_elem.as_ref()) {
@@ -1525,9 +1570,9 @@ where
         }
 
         if matches >= 3 {
-            self.active_formatting
-                .borrow_mut()
-                .remove(first_match.expect("matches with no index"));
+            let first_match = first_match.expect("matches with no index");
+            crate::work::shift(self.active_formatting.borrow().len(), first_match);
+            self.active_formatting.borrow_mut().remove(first_match);
         }
 
         let elem = self.insert_element(
@@ -1545,6 +1590,7 @@ where
 
     fn clear_active_formatting_to_marker(&self) {
         loop {
+            crate::work::add(1);
             match self.active_formatting.borrow_mut().pop() {
                 None | Some(FormatEntry::Marker) => break,
                 _ => (),
@@ -1556,6 +1602,7 @@ where
         // Look back for a matching open element.
         let mut match_idx = None;
         for (i, elem) in self.open_elems.borrow().iter().enumerate().rev() {
+            crate::work::add(1);
             if self.html_elem_named(elem, tag.name.clone()) {
                 match_idx = Some(i);
                 break;
@@ -1596,8 +1643,10 @@ where
 
         self.unexpected(tag);
         self.adoption_agency(local_name!("a"));
-        self.position_in_active_formatting(&node)
-            .map(|index| self.active_formatting.borrow_mut().remove(index));
+        self.position_in_active_formatting(&node).map(|index| {
+            crate::work::shift(self.active_formatting.borrow().len(), index);
+            self.active_formatting.borrow_mut().remove(index)
+        });
         self.remove_from_stack(&node);
     }
 
@@ -1876,6 +1925,7 @@ where
         while !self.current_node_in(|n| {
             *n.ns == ns!(html) || mathml_text_integration_point(n) || svg_html_integration_point(n)
         }) {
+            crate::work::add(1);
             self.pop();
         }
         self.step(self.mode.get(), Token::Tag(tag))

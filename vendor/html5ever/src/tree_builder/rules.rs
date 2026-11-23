@@ -569,6 +569,7 @@ where
 
                     let mut to_close = None;
                     for node in self.open_elems.borrow().iter().rev() {
+                        crate::work::add(1);
                         let elem_name = self.sink.elem_name(node);
                         let name = elem_name.expanded();
                         let can_close = if list {
@@ -670,7 +671,10 @@ where
                         .open_elems
                         .borrow()
                         .iter()
-                        .find(|elem| self.html_elem_named(elem, local_name!("option")))
+                        .find(|elem| {
+                            crate::work::add(1);
+                            self.html_elem_named(elem, local_name!("option"))
+                        })
                         .cloned();
 
                     self.process_end_tag_in_body(tag);
@@ -680,7 +684,10 @@ where
                             .open_elems
                             .borrow()
                             .iter()
-                            .any(|elem| self.sink.same_node(elem, &option))
+                            .any(|elem| {
+                                crate::work::add(1);
+                                self.sink.same_node(elem, &option)
+                            })
                         {
                             self.sink
                                 .maybe_clone_an_option_into_selectedcontent(&option);
@@ -1653,6 +1660,7 @@ where
                 let mut first = true;
                 let mut stack_idx = self.open_elems.borrow().len() - 1;
                 loop {
+                    crate::work::add(1);
                     if stack_idx == 0 {
                         return ProcessResult::Done;
                     }
