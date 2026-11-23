@@ -247,6 +247,42 @@ fn unusable_pieces_are_left_out_with_one_damaged_issue() {
     );
 }
 
+/// The issue says "1 piece ... has" for one piece and "n pieces ... have" for more.
+#[test]
+fn the_damaged_issue_counts_in_singular_and_plural() {
+    let said = |n: usize| {
+        let mut runs = vec![run("Vell gorm zarn", 50.0, 400.0, 10.0, 0)];
+        for k in 0..n {
+            runs.push(run(
+                "Wexdorn",
+                f32::NAN,
+                380.0 - 20.0 * k as f32,
+                10.0,
+                1 + k as u32,
+            ));
+        }
+        let issues = read_page(&page(runs, Vec::new()));
+        let damaged: Vec<&Issue> = issues
+            .iter()
+            .filter(|i| i.kind == IssueKind::Damaged)
+            .collect();
+        assert_eq!(damaged.len(), 1, "{issues:?}");
+        damaged[0].what.clone()
+    };
+    assert!(
+        said(1).starts_with("1 piece of the page has "),
+        "{}",
+        said(1)
+    );
+    assert!(said(1).ends_with("leaves it out"), "{}", said(1));
+    assert!(
+        said(2).starts_with("2 pieces of the page have "),
+        "{}",
+        said(2)
+    );
+    assert!(said(2).ends_with("leaves them out"), "{}", said(2));
+}
+
 /// A host's candidate that holds a run the engine cannot read is refused: the run is named as
 /// damage by the segments, so no region may hold it too (that would read it twice).
 #[test]

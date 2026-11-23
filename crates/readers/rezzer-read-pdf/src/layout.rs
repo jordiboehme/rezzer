@@ -2874,7 +2874,8 @@ fn page_blocks_until(
     {
         notes.push((
             format!(
-                "page {page}: {}; their text stands where the page's flow puts it",
+                "page {page}: {}; the text of such pieces, if they have any, stands where the \
+                 page's flow puts it",
                 i.what
             ),
             LossReason::Damaged,
@@ -7298,7 +7299,7 @@ mod tests {
             .collect();
         assert_eq!(damaged.len(), 1, "{:?}", laid.notes);
         assert!(
-            damaged[0].0.starts_with("page 1: 1 pieces of the page"),
+            damaged[0].0.starts_with("page 1: 1 piece of the page has "),
             "{}",
             damaged[0].0
         );

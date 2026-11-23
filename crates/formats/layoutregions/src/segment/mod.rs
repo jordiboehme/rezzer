@@ -305,8 +305,11 @@ fn segment_edges(
     if unusable > 0 {
         b.issues.push(Issue {
             what: format!(
-                "{unusable} pieces of the page have a size or a place that is no finite number, \
-                 or a size that is no normal number above 0; the region search leaves them out"
+                "{unusable} {} of the page {} a size or a place that is no finite number, or a \
+                 size that is no normal number above 0; the region search leaves {} out",
+                if unusable == 1 { "piece" } else { "pieces" },
+                if unusable == 1 { "has" } else { "have" },
+                if unusable == 1 { "it" } else { "them" },
             ),
             kind: IssueKind::Damaged,
         });
