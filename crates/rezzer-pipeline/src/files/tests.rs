@@ -496,3 +496,63 @@ fn parts_a_later_write_removes_are_not_listed() {
     let main = list.iter().find(|f| f.path == "notes.txt.md").unwrap();
     assert_eq!(main.written, crate::Written::Created);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_assets_folder_the_system_refuses_to_make_is_an_os_error() {
+    use rezzer_model::{Asset, Blob, Confidence, Detection, Document, FormatId, SourceInfo};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("out");
+    std::fs::create_dir(&dir).unwrap();
+    let out = Folder::open(&dir).unwrap().unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::create_dir(dir.join("probe")).is_err();
+    let mut document = Document::new(SourceInfo {
+        path: None,
+        name: "x.txt".into(),
+        sha256: "0".repeat(64),
+        size: 0,
+        format: FormatId::Text,
+        detection: Detection {
+            confidence: Confidence::Likely,
+            evidence: "test".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+        encoding: None,
+        reader: None,
+    });
+    document.assets.push(Asset {
+        id: "page-1".into(),
+        path: None,
+        sha256: String::new(),
+        mime: "image/png".into(),
+        caption: None,
+        alt: None,
+        needs_vision: true,
+        codes: Vec::new(),
+        code_unread: false,
+        shows: None,
+    });
+    let blobs = vec![Blob {
+        asset: "page-1".into(),
+        bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+    }];
+    let planned = super::plan_assets(&mut document, blobs, "x.txt");
+    let (_, lost, handle, os) =
+        super::write_assets(&mut document, planned, &out, "x.txt", None, &mut Vec::new());
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "an_assets_folder_the_system_refuses_to_make_is_an_os_error: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    assert!(lost);
+    assert!(handle.is_none());
+    let os = os.expect("an error of the operating system");
+    assert!(os.contains("x.txt.assets"), "{os}");
+}

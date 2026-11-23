@@ -437,7 +437,11 @@ pub(crate) fn write_assets(
         let result = match &assets {
             // Pictures are replaced by name.
             Ok(assets) => write_new(assets, &p.file, &p.bytes, true, tmp),
-            Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
+            // The error number stays, so a folder the system refuses to make is a write error.
+            Err(e) => Err(e.raw_os_error().map_or_else(
+                || std::io::Error::new(e.kind(), e.to_string()),
+                std::io::Error::from_raw_os_error,
+            )),
         };
         match result {
             Ok((how, hash)) => {
