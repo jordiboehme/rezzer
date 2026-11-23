@@ -40,12 +40,12 @@ pub const STEPS_FLOOR: u64 = 10_000;
 pub const STEPS_PER_PIECE: u64 = 4_000;
 
 /// The most steps one search for a band of white space takes on a set of few pieces: its
-/// histogram is at most 20,000 steps wide plus 2 (`BAND_STEPS` of the cut), looked at for
+/// histogram is at most `BAND_STEPS` (20,000) steps wide plus 2, looked at for
 /// the histogram and at least one level. A set spread wide against its text size (the
 /// fuzzer's sizes of a few points on places of hundreds) takes all of it. The first bound,
 /// without it, failed at 102,441 steps for 21 pieces; such a search can start for each piece
 /// the cut parts off, so this is charged per piece.
-pub const BAND_SEARCH: u64 = 2 * 20_002;
+pub const BAND_SEARCH: u64 = 2 * (layoutregions::segment::cut::BAND_STEPS as u64 + 2);
 
 /// The most steps a read of a page of `pieces` pieces may take.
 pub fn steps_bound(pieces: usize) -> u64 {

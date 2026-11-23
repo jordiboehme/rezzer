@@ -2552,8 +2552,10 @@ mod tests {
         );
     }
 
-    /// Boxes whose runs have no size have a reach of 0: the touch search keeps finite cell
-    /// keys and does not overflow them (a panic in a debug build).
+    /// Boxes whose runs have the least size have a reach of about 0: the touch search keeps
+    /// finite cell keys and does not overflow them (a panic in a debug build). A size of 0 is
+    /// no usable size (the engine leaves such a run out), so the runs here have the least
+    /// positive size.
     #[test]
     fn boxes_of_text_without_size_do_not_overflow_the_touch_search() {
         let side = |x0: f32, y0: f32, x1: f32, y1: f32| RuleIn {

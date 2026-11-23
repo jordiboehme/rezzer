@@ -3182,7 +3182,8 @@ fn gutter(p: &[Piece], ids: &[usize], rows: bool) -> Option<(Sides, Why)> {
 const BAND_STEP: f32 = 1.0 / 8.0;
 
 /// The most steps a region is measured in.
-const BAND_STEPS: usize = 20_000;
+#[doc(hidden)]
+pub const BAND_STEPS: usize = 20_000;
 
 /// The best band of white space between the pieces `inked` (of median text size `size`) at
 /// least [`GUTTER`] sizes wide with text on both sides: of those covered by the fewest pieces
