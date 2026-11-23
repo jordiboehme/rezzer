@@ -202,7 +202,7 @@ fn found_date(doc: &Document) -> Option<&rezzer_model::FoundDate> {
 /// The date of the source with how sure it is: the document's own date is `explicit`, a
 /// file system date (modified, else created) `inferred`. Only a real calendar date counts
 /// (Crystalline's T003); without one there is no date.
-fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
+pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
     if let Some(date) = own_date(doc) {
         return Some((date, "explicit"));
     }
@@ -229,7 +229,12 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
         "description: {}\n",
         quote(&shown_description(doc, opts))
     ));
-    let resource = s.path.as_deref().unwrap_or(&s.name);
+    let resource = opts
+        .unit
+        .as_ref()
+        .and_then(|u| u.resource.as_deref())
+        .or(s.path.as_deref())
+        .unwrap_or(&s.name);
     out.push_str(&format!("resource: {}\n", quote(resource)));
     out.push_str(&format!(
         "tags: {}\n",
@@ -291,6 +296,19 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
             if let Some(n) = opts.parts {
                 out.push_str(&format!("parts: {n}\n"));
             }
+        }
+    }
+    if let Some(unit) = &opts.unit {
+        out.push_str(&format!("address: {}\n", quote(&unit.address)));
+        out.push_str(&format!(
+            "parent_address: {}\n",
+            quote(&unit.parent_address)
+        ));
+        if let Some(c) = &unit.container {
+            out.push_str(&format!("container: {}\n", quote(c)));
+        }
+        if let Some(m) = &unit.member_path {
+            out.push_str(&format!("container_member: {}\n", quote(m)));
         }
     }
     facts(&p.facts, &mut out);

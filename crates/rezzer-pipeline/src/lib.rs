@@ -388,6 +388,7 @@ impl Pipeline {
             notes: req.notes.unwrap_or(self.config.read.notes),
             sheets,
             part: None,
+            unit: None,
             parts: None,
         };
         let page_tokens = self.config.limits.page_tokens;

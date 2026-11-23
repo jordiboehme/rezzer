@@ -9,7 +9,9 @@ use rezzer_model::{
     Graph, Inline, Loss, LossReason, Node, OutlineEntry, Overview, OverviewPart, Parameter,
     ReaderInfo, Role, Rule, SectionKind, Severity, SourceInfo, StatusColor, TaskState, Value,
 };
-use rezzer_render::{OutputSection, RenderOptions, paginate, render, render_overview};
+use rezzer_render::{
+    Link, OutputSection, RenderOptions, UnitMeta, paginate, render, render_overview, source_date,
+};
 
 fn source() -> SourceInfo {
     SourceInfo {
@@ -8263,4 +8265,114 @@ fn a_kept_grid_prints_aligned() {
     assert_eq!(col(fence[0], "Plim"), col(fence[3], "12,50"));
     assert_eq!(col(fence[0], "Total"), col(fence[3], "3,00"));
     assert_eq!(col(fence[3], "Aye"), col(fence[0], "(5) Mark") + 2);
+}
+
+fn unit_opts() -> RenderOptions {
+    RenderOptions {
+        unit: Some(UnitMeta {
+            address: "docs/specs/pump.pdf".into(),
+            parent_address: "docs/specs".into(),
+            leaf: "pump.pdf".into(),
+            resource: Some("/src/a.zip#specs/pump.pdf".into()),
+            container: Some("/src/a.zip".into()),
+            member_path: Some("specs/pump.pdf".into()),
+            member_of: Some(Link {
+                title: "specs".into(),
+                href: "_overview.md".into(),
+            }),
+        }),
+        ..opts()
+    }
+}
+
+fn key_positions(md: &str, keys: &[&str]) -> Vec<usize> {
+    let front = md.split("\n---\n").next().unwrap();
+    keys.iter()
+        .map(|k| {
+            front
+                .lines()
+                .position(|l| l.starts_with(&format!("{k}:")))
+                .unwrap_or_else(|| panic!("key {k} missing"))
+        })
+        .collect()
+}
+
+#[test]
+fn unit_keys_follow_the_part_keys_and_member_of_closes_the_document() {
+    let md = render(&doc(), Completeness::Complete, &unit_opts());
+    assert!(md.contains("resource: \"/src/a.zip#specs/pump.pdf\"\n"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+    assert!(md.contains("parent_address: \"docs/specs\"\n"));
+    assert!(md.contains("container: \"/src/a.zip\"\n"));
+    assert!(md.contains("container_member: \"specs/pump.pdf\"\n"));
+    let pos = key_positions(
+        &md,
+        &[
+            "losses",
+            "address",
+            "parent_address",
+            "container",
+            "container_member",
+        ],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    assert!(md.ends_with("## Relations\n\n- member_of [specs](_overview.md)\n"));
+}
+
+#[test]
+fn unit_without_optional_keys_and_without_unit() {
+    let mut o = unit_opts();
+    let u = o.unit.as_mut().unwrap();
+    u.resource = None;
+    u.container = None;
+    u.member_path = None;
+    u.member_of = None;
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(md.contains("resource: \"/data/report.md\"\n"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+    assert!(!md.contains("container"));
+    assert!(!md.contains("member_of"));
+    assert!(!md.contains("## Relations"));
+    let plain = render(&doc(), Completeness::Complete, &opts());
+    assert!(!plain.contains("address:") && !plain.contains("member_of"));
+}
+
+#[test]
+fn member_of_title_is_escaped() {
+    let mut o = unit_opts();
+    o.unit.as_mut().unwrap().member_of = Some(Link {
+        title: "a [b] *c*".into(),
+        href: "x y/_overview.md".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(
+        md.ends_with("- member_of [a \\[b\\] \\*c\\*](<x y/_overview.md>)\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn a_part_carries_no_member_of() {
+    let mut o = unit_opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(!md.contains("member_of"));
+    assert!(!md.contains("## Relations"));
+    assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
+}
+
+#[test]
+fn source_date_is_public_and_unchanged() {
+    let mut d = doc();
+    d.properties.created = Some(Value::Date {
+        value: "2024-02-29".into(),
+    });
+    assert_eq!(source_date(&d), Some(("2024-02-29", "explicit")));
+    let d2 = doc();
+    assert_eq!(source_date(&d2), Some(("2026-01-05", "inferred")));
 }

@@ -64,6 +64,7 @@ use rezzer_model::{Block, Completeness, Document, Inline, SectionKind, plain_tex
 
 use crate::blocks::{Ctx, MAX_DEPTH, Notes};
 
+pub use crate::frontmatter::source_date;
 pub use crate::parts::{Output, PartFile, render_output};
 pub use crate::split::{MAIN_NAME_MAX, Unit, split};
 
@@ -342,6 +343,37 @@ pub struct RenderOptions {
     pub part: Option<PartMeta>,
     /// Set on the main document of a split document: how many parts it has.
     pub parts: Option<usize>,
+    /// Set when this output is one unit of a converted folder or archive: its address in the
+    /// collection and the keys and relation that go with it. `None` writes nothing of it.
+    pub unit: Option<UnitMeta>,
+}
+
+/// A link: a title and a relative destination.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub title: String,
+    pub href: String,
+}
+
+/// Where a converted file stands in a collection (a folder or an archive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitMeta {
+    /// The unit's address in the collection, for example `docs/specs/pump.pdf`.
+    pub address: String,
+    /// The address of the folder the unit lies in; empty for the root.
+    pub parent_address: String,
+    /// The last part of the address, for example `pump.pdf`.
+    pub leaf: String,
+    /// When set, the frontmatter's `resource` (the file's own place, for a member of an
+    /// archive `<archive>#<member path>`) instead of the source's path.
+    pub resource: Option<String>,
+    /// The archive that holds the unit, as `container`.
+    pub container: Option<String>,
+    /// The unit's path inside the archive, as `container_member`.
+    pub member_path: Option<String>,
+    /// The overview this unit is a member of; written as the `member_of` relation of a
+    /// document that is not a part.
+    pub member_of: Option<Link>,
 }
 
 /// Where a part file stands in a split document.
@@ -370,6 +402,7 @@ impl Default for RenderOptions {
             sheets: None,
             part: None,
             parts: None,
+            unit: None,
         }
     }
 }
@@ -486,6 +519,15 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
         out.push('\n');
         out.push_str(&bullets::guard(part));
         out.push('\n');
+    }
+    if opts.part.is_none()
+        && let Some(link) = opts.unit.as_ref().and_then(|u| u.member_of.as_ref())
+    {
+        out.push_str(&format!(
+            "\n## Relations\n\n- member_of [{}]({})\n",
+            parts::label(&link.title, false),
+            parts::destination(&link.href)
+        ));
     }
     out
 }

@@ -733,7 +733,7 @@ fn item(text: &str) -> String {
 ///
 /// A `(` and `)` are escaped too, so `](` never stands inside the text: Crystalline ends a
 /// link text at a `](` that opens a link to a note, escaped or not.
-fn label(text: &str, bracket_entity: bool) -> String {
+pub(crate) fn label(text: &str, bracket_entity: bool) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {
@@ -755,7 +755,7 @@ fn label(text: &str, bracket_entity: bool) -> String {
 /// Crystalline reads a link text up to a `](`, and a raw one would end it there. A path with
 /// an ASCII space (a bare destination ends at one), `(`, `)` or `<` stands in angle
 /// brackets. Other spaces, such as U+3000 and U+00A0, are part of a bare path.
-fn destination(path: &str) -> String {
+pub(crate) fn destination(path: &str) -> String {
     let mut out = String::with_capacity(path.len() + 8);
     for c in path.chars() {
         match c {
