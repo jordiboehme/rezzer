@@ -157,6 +157,7 @@ fn settings_fingerprint_is_the_hash_of_the_documented_input() {
     for skipped in FINGERPRINT_SKIPPED_LIMITS {
         limits.as_object_mut().unwrap().remove(skipped);
     }
+    limits.as_object_mut().unwrap().remove("part_size");
     let input = format!(
         "rezzer/{}\npart_size={}\ntable_style=table\nnotes=brief\nsections=all\nmath=true\nsheets=\noutput=markdown\nenrich=\npassword=no\ngeometry=false\nlimits={}\n",
         VERSION,
@@ -337,4 +338,15 @@ fn the_temp_file_of_a_state_write_is_cleaned_by_open_tmp() {
     let lock = RunLock::acquire(&state).unwrap();
     lock.open_tmp(&state).unwrap();
     assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
+}
+
+/// The `limits=` keys are sorted (serde_json without `preserve_order`); if that feature is
+/// ever turned on, the order would follow the struct and every stored fingerprint would change.
+#[test]
+fn the_limits_keys_in_the_fingerprint_input_are_sorted() {
+    let value = serde_json::to_value(Limits::default()).unwrap();
+    let keys: Vec<&String> = value.as_object().unwrap().keys().collect();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(keys, sorted);
 }

@@ -209,35 +209,37 @@ fn empty(folder: &Folder, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// The \`Limits\` fields in the fingerprint: each can change what a read writes (a file or
+/// The `Limits` fields in the fingerprint: each can change what a read writes (a file or
 /// member too large is not read, a deeper or slower read is cut, a bigger part size splits
-/// differently). \`max_time\` is in, because a read cut by time is partial.
-pub const FINGERPRINT_LIMITS: [&str; 8] = [
+/// differently). `max_time` is in, because a read cut by time is partial. `max_memory_bytes` is
+/// in, because the PDF reader sizes its budgets from it, so a raise can turn a cut or refused
+/// read into a full one. `part_size` is in the list but not in the `limits=` JSON: the resolved
+/// `part_size=` line carries it (request value, else the config's).
+pub const FINGERPRINT_LIMITS: [&str; 9] = [
     "max_file_bytes",
     "max_unpacked_bytes",
     "max_ratio",
     "max_depth",
     "max_time",
+    "max_memory_bytes",
     "part_size",
     "max_elements",
     "max_text_bytes",
 ];
 
-/// The \`Limits\` fields left out: \`max_inline_bytes\` only bounds a \`data:\` URI over MCP (a
-/// folder has files by path), \`page_tokens\` only bounds the pages of a navigation answer,
-/// and \`max_memory_bytes\` is a cap on memory that does not change what a read that fits
-/// writes. Changing them must not convert every unit again. A new \`Limits\` field must be
+/// The `Limits` fields left out: `max_inline_bytes` only bounds a `data:` URI over MCP (a
+/// folder has files by path) and `page_tokens` only bounds the pages of a navigation answer.
+/// Neither changes a file a run writes, so changing them must not convert every unit again. A new `Limits` field must be
 /// put in one of the two lists (a test fails until it is).
-pub const FINGERPRINT_SKIPPED_LIMITS: [&str; 3] =
-    ["max_inline_bytes", "max_memory_bytes", "page_tokens"];
+pub const FINGERPRINT_SKIPPED_LIMITS: [&str; 2] = ["max_inline_bytes", "page_tokens"];
 
 /// The fingerprint of everything in the settings that changes the output: the SHA-256 (lower
-/// case hex) of \`rezzer/<VERSION>\` and one \`key=value\` line each for the resolved part
+/// case hex) of `rezzer/<VERSION>` and one `key=value` line each for the resolved part
 /// size, table style, notes, sections, math, sheets, output kind, the disabled enrich passes
-/// (\`enrich\`, known names sorted), whether a password is given (\`password=yes|no\`, never
-/// the password), \`geometry\`, and \`limits\`: the JSON of the [\`FINGERPRINT_LIMITS\`] fields
-/// (keys sorted). \`BUILD_ID\` is not an input, so a dev build does not convert everything
-/// again. Sections are listed in output order (\`all\` when none are asked for); sheet names
+/// (`enrich`, known names sorted), whether a password is given (`password=yes|no`, never
+/// the password), `geometry`, and `limits`: the JSON of the [`FINGERPRINT_LIMITS`] fields
+/// (keys sorted). `BUILD_ID` is not an input, so a dev build does not convert everything
+/// again. Sections are listed in output order (`all` when none are asked for); sheet names
 /// are joined with a comma, and a comma or backslash in a name gets a backslash. A
 /// serialisation failure is an error, never an empty value.
 pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String, ConvertError> {
@@ -277,7 +279,12 @@ pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String
         for skipped in FINGERPRINT_SKIPPED_LIMITS {
             map.remove(skipped);
         }
+        // Carried by the resolved `part_size=` line, so a request value equal to the config's
+        // gives the same fingerprint as none.
+        map.remove("part_size");
     }
+    // The keys come out sorted because the workspace's serde_json has no `preserve_order`
+    // feature (a Value object is a BTreeMap); a test pins the order, so turning it on is noticed.
     let limits = serde_json::to_string(&limits)
         .map_err(|e| ConvertError::State(format!("the limits cannot be serialised: {e}")))?;
     let input = format!(
