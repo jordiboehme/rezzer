@@ -318,10 +318,12 @@ fn regions_only(f: &Fingerprint) -> bool {
 ///
 /// - Every engine: the candle version in `cargo_lock` (candle-core and candle-nn), the detector
 ///   SHA-256s of LAYOUT_V3 and TEXT_DET_V6, RULES_VERSION and INK_VERSION.
-/// - Every engine but a regions-only one (no model hashes, see `regions_only`): also the crate
-///   version (the workspace version, as `pagevision::llama` writes it with `CARGO_PKG_VERSION`),
-///   the llama-cpp-2 version in `cargo_lock`, the model SHA-256s of QWEN35_4B (model, then
-///   mmproj), the SHA-256 of the build's prompts (`prompts::joined`) and PREPROCESS_VERSION.
+/// - Every engine but a regions-only one (no model hashes, see `regions_only`): also the
+///   llama-cpp-2 version in `cargo_lock`, the model SHA-256s of QWEN35_4B (model, then mmproj),
+///   the SHA-256 of the build's prompts (`prompts::joined`) and PREPROCESS_VERSION.
+///
+/// The crate version is recorded for information only and never compared: it is the workspace
+/// version, which changes with every release and says nothing about what the read does.
 ///
 /// Baselines are skipped, except that one using the QWEN35_4B hashes or a preprocess other than
 /// "none" is an error. Each error names the expected and the found value.
@@ -388,20 +390,13 @@ fn check_detectors(name: &str, f: &Fingerprint, cargo_lock: &str, errors: &mut V
     }
 }
 
-/// The vision model part of the fingerprint: the crate, llama-cpp-2, the model files and the
+/// The vision model part of the fingerprint: llama-cpp-2, the model files and the
 /// preprocessing.
 fn check_model(name: &str, f: &Fingerprint, cargo_lock: &str, errors: &mut Vec<String>) {
     let locked = locked_version(cargo_lock, "llama-cpp-2");
     let locked_sys = locked_version(cargo_lock, "llama-cpp-sys-2");
-    let crate_version = env!("CARGO_PKG_VERSION");
     let preprocess = PREPROCESS_VERSION.to_string();
     let hashes = [QWEN35_4B.model.sha256, QWEN35_4B.mmproj.sha256];
-    if f.crate_version != crate_version {
-        errors.push(format!(
-            "{name}: crate version is {} but the build is {crate_version}",
-            f.crate_version
-        ));
-    }
     match &locked {
         Some(v) if *v == f.llama_cpp_2 => {}
         Some(v) => errors.push(format!(
@@ -813,6 +808,17 @@ mod tests {
     }
 
     /// A changed prompt needs a new run: the prompt hash is checked against the build's prompts.
+    #[test]
+    fn another_crate_version_does_not_fail_the_check() {
+        let mut f = fingerprint("0.1.158");
+        f.crate_version = "0.0.1".into();
+        let card = Scorecard {
+            format: FORMAT.into(),
+            engines: vec![engine("pagevision-c", false, f)],
+        };
+        assert_eq!(check_fingerprints(&card, LOCK), Ok(()));
+    }
+
     #[test]
     fn fingerprint_check_names_a_changed_prompt() {
         let mut f = fingerprint("0.1.158");
