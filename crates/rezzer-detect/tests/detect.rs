@@ -2358,7 +2358,8 @@ fn a_pdf_sent_as_text_html_stays_a_pdf() {
 
 #[test]
 fn a_hostile_declared_mime_is_dropped_and_detection_goes_by_content() {
-    use rezzer_detect::{MAX_MIME_BYTES, declared_mime};
+    use rezzer_detect::declared_mime;
+    use rezzer_limits::MAX_MIME_BYTES;
     let at = |n: usize| {
         let head = "text/html;charset=";
         format!("{head}{}", "a".repeat(n - head.len()))

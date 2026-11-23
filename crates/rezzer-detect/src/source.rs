@@ -303,20 +303,14 @@ fn build(
     }
 }
 
-/// The longest declared MIME type kept, in bytes. RFC 6838 limits the type and the subtype to
-/// 127 characters each; the rest of the 256 leaves room for a charset and a boundary. A
-/// longer value is not a real type and is dropped, so a header of megabytes never reaches the
-/// source, the cache key or the output.
-pub const MAX_MIME_BYTES: usize = 256;
-
 /// The declared type as kept on the source: trimmed, type and subtype lowercased, the
 /// parameters (`charset=Shift_JIS`) as written. Consumers compare charset labels ASCII
-/// case-insensitively. None for a value that is longer than [`MAX_MIME_BYTES`], has a
+/// case-insensitively. None for a value that is longer than [`rezzer_limits::MAX_MIME_BYTES`], has a
 /// control or bidi character, or is not shaped `type/subtype` with the token characters of
 /// RFC 6838: detection then goes by content alone.
 pub fn declared_mime(mime: &str) -> Option<String> {
     let mime = mime.trim();
-    if mime.len() > MAX_MIME_BYTES || mime.chars().any(is_unsafe_char) {
+    if mime.len() > rezzer_limits::MAX_MIME_BYTES || mime.chars().any(is_unsafe_char) {
         return None;
     }
     let (essence, params) = match mime.split_once(';') {

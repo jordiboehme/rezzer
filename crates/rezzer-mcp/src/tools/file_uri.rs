@@ -6,19 +6,18 @@
 
 use base64::Engine as _;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use rezzer_limits::MAX_MIME_BYTES;
 
 use super::MCP_FILE_NOT_SUPPORTED;
 
 /// The file name used for a data: URI without `;name=`.
 pub(super) const DEFAULT_NAME: &str = "file";
 
-/// The longest declared type kept, as in `rezzer_detect::MAX_MIME_BYTES`: the type, the
-/// subtype and a charset fit; a header of megabytes is not a type.
-const MAX_MIME_BYTES: usize = 256;
-
 /// Splits a data: header at `;`, but not inside a quoted string (RFC 2045): a backslash
-/// escapes the next character inside quotes. The pieces are kept as written.
-fn split_parameters(header: &str) -> Vec<&str> {
+/// escapes the next character inside quotes. The pieces are kept as written. The flag is
+/// false when a quote is never closed: the header is then split at every `;` instead, so a
+/// later `;base64` or `;name=` is still seen, and the declared type is not valid.
+fn split_parameters(header: &str) -> (Vec<&str>, bool) {
     let mut parts = Vec::new();
     let (mut start, mut quoted, mut escaped) = (0, false, false);
     for (at, c) in header.char_indices() {
@@ -33,8 +32,11 @@ fn split_parameters(header: &str) -> Vec<&str> {
             start = at + 1;
         }
     }
+    if quoted {
+        return (header.split(';').collect(), false);
+    }
     parts.push(&header[start..]);
-    parts
+    (parts, true)
 }
 
 /// A file sent inline.
@@ -67,12 +69,10 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
     let Some((header, data)) = trimmed["data:".len()..].split_once(',') else {
         return Err("the data: URI has no comma before the data".to_string());
     };
-    let tokens: Vec<&str> = split_parameters(header)
-        .into_iter()
-        .map(str::trim)
-        .collect();
+    let (pieces, balanced) = split_parameters(header);
+    let tokens: Vec<&str> = pieces.into_iter().map(str::trim).collect();
     let mut mime: Option<String> = None;
-    // Set once the type has grown past the cap: the rest of a huge header is not copied.
+    // Set once the type is past the cap: the rest of a huge header is not copied.
     let mut too_long = false;
     let mut name = None;
     let mut base64 = false;
@@ -80,7 +80,10 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
         if i + 1 == tokens.len() && i > 0 && token.eq_ignore_ascii_case("base64") {
             base64 = true;
         } else if i == 0 {
-            if token.contains('/') {
+            // The length is checked before the token is copied.
+            if token.len() > MAX_MIME_BYTES {
+                too_long = true;
+            } else if token.contains('/') {
                 mime = Some(token.to_ascii_lowercase());
             }
         } else if let Some((key, value)) = token.split_once('=') {
@@ -103,8 +106,9 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
         }
     }
     // The detector applies the same cap and shape check again for every caller; here the
-    // value is dropped early so that it is never longer than the cap.
-    let mime = mime.filter(|m| !too_long && m.len() <= MAX_MIME_BYTES);
+    // value is dropped early so that it never grows past the cap: a long type token is not
+    // copied and later parameters stop being added.
+    let mime = mime.filter(|m| balanced && !too_long && m.len() <= MAX_MIME_BYTES);
     let size = if base64 {
         base64_decoded_len(data.as_bytes())
     } else {
@@ -307,5 +311,22 @@ mod tests {
         };
         assert_eq!(parse(&at(256)).mime.map(|m| m.len()), Some(256));
         assert_eq!(parse(&at(257)).mime, None);
+    }
+
+    #[test]
+    fn an_unbalanced_quote_drops_the_type_but_not_the_encoding() {
+        let f = parse("data:text/html;charset=\"x;name=a.html;base64,PGh0bWw+");
+        assert_eq!(f.mime, None);
+        assert_eq!(f.name, "a.html");
+        assert_eq!(f.bytes, b"<html>");
+        let g = parse("data:text/html;charset=\"x;base64,PGh0bWw+");
+        assert_eq!(g.mime, None);
+        assert_eq!(g.bytes, b"<html>");
+    }
+
+    #[test]
+    fn a_huge_type_token_gives_no_type() {
+        let long = "a".repeat(2 * 1024 * 1024);
+        assert_eq!(parse(&format!("data:{long}/html,abc")).mime, None);
     }
 }

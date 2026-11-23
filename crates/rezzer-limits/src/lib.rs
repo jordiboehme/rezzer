@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+/// The longest declared MIME type kept, in bytes. RFC 6838 limits the type and the subtype
+/// to 127 characters each; the rest of the 256 leaves room for a charset and a boundary. A
+/// longer value is not a real type and is dropped, so a header of megabytes never reaches
+/// the source, the cache key or the output.
+pub const MAX_MIME_BYTES: usize = 256;
+
 /// Configurable limits. Missing fields in a config file fall back to the defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

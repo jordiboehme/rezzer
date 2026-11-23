@@ -320,3 +320,9 @@ fn time_kept_back_ends_a_step_early_and_leaves_the_limit_as_it_is() {
     assert!(budget.check_time_ahead().is_ok(), "90 ms of 90");
     assert!(budget.check_time_ahead().is_err(), "100 ms of 90");
 }
+
+#[test]
+fn the_declared_mime_cap_is_pinned() {
+    // RFC 6838: 127 characters for the type, 127 for the subtype, the rest for parameters.
+    assert_eq!(rezzer_limits::MAX_MIME_BYTES, 256);
+}

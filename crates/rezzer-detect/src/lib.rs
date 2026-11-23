@@ -14,7 +14,7 @@
 mod container;
 mod magic;
 mod source;
-pub use source::{MAX_MIME_BYTES, declared_mime};
+pub use source::declared_mime;
 mod text;
 mod zipwalk;
 
