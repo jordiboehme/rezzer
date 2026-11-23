@@ -340,7 +340,14 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
         };
         // Bytes of `rest` the token takes; None when it never ends inside the cap.
         let consumed = if let Some(c) = after.strip_prefix("!--") {
-            c.find("-->").map(|i| 4 + i + 3)
+            // `<!-->` and `<!--->` are empty comments in the HTML tokenizer.
+            if c.starts_with('>') {
+                Some(5)
+            } else if c.starts_with("->") {
+                Some(6)
+            } else {
+                c.find("-->").map(|i| 4 + i + 3)
+            }
         } else if let Some(c) = after.strip_prefix('?') {
             c.find("?>").map(|i| 2 + i + 2)
         } else if let Some(c) = after.strip_prefix('!') {
@@ -350,6 +357,7 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
             seen_doctype = true;
             let decl = &c[7..];
             let Some(n) = doctype_end(decl) else {
+                work += decl.len();
                 break None;
             };
             if let Some(evidence) = doctype_verdict(&decl[..n]) {
@@ -359,7 +367,7 @@ pub(crate) fn prolog_walk(t: &str) -> Prolog {
             Some(1 + 1 + 7 + n + 1)
         } else {
             work += 1;
-            break element_verdict(after);
+            break element_verdict(after, &mut work);
         };
         let Some(n) = consumed else {
             break None;
@@ -406,8 +414,23 @@ fn doctype_verdict(decl: &str) -> Option<&'static str> {
     if !decl[..name_end].eq_ignore_ascii_case("html") {
         return None;
     }
-    let lower = decl.to_ascii_lowercase();
-    Some(if lower.contains("xhtml") {
+    // Only the quoted public and system identifiers count, not an internal subset.
+    let mut ids = String::new();
+    let (mut quote, mut start) = (None, 0);
+    for (i, b) in decl.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => {
+                ids.push_str(&decl[start..i]);
+                ids.push(' ');
+                quote = None;
+            }
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => (quote, start) = (Some(b), i + 1),
+            (None, b'[') => break,
+            _ => {}
+        }
+    }
+    Some(if ids.to_ascii_lowercase().contains("xhtml") {
         "xhtml doctype"
     } else {
         "html doctype"
@@ -416,17 +439,18 @@ fn doctype_verdict(decl: &str) -> Option<&'static str> {
 
 /// The first element decides: `html` (with an XHTML prefix if it has one) is certain,
 /// `head` or `body` first is likely, any other element is not HTML. `after` follows the `<`.
-fn element_verdict(after: &str) -> Option<(Confidence, &'static str)> {
+fn element_verdict(after: &str, work: &mut usize) -> Option<(Confidence, &'static str)> {
     let name_end = after
         .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
         .unwrap_or(after.len());
+    *work += name_end;
     let name = &after[..name_end];
     let (prefix, local) = match name.rsplit_once(':') {
         Some((p, l)) => (Some(p), l),
         None => (None, name),
     };
     if local.eq_ignore_ascii_case("html") {
-        let ok = prefix.is_none_or(|p| declares_xhtml(&after[name_end..], p));
+        let ok = prefix.is_none_or(|p| declares_xhtml(&after[name_end..], p, work));
         return ok.then_some((Confidence::Certain, "html root element"));
     }
     if prefix.is_none()
@@ -438,10 +462,12 @@ fn element_verdict(after: &str) -> Option<(Confidence, &'static str)> {
 }
 
 /// True when the start tag (text after the element name) holds `xmlns:prefix="<XHTML>"`.
-fn declares_xhtml(tag: &str, prefix: &str) -> bool {
+fn declares_xhtml(tag: &str, prefix: &str, work: &mut usize) -> bool {
     let Some(len) = doctype_end(tag) else {
+        *work += tag.len();
         return false;
     };
+    *work += len;
     let tag = &tag[..len];
     let key = format!("xmlns:{prefix}");
     let mut from = 0;
@@ -1221,6 +1247,34 @@ mod prolog_tests {
             let p = prolog_walk(h);
             assert!(p.work <= 3 * PROLOG_BYTES, "work {} for {:.20}", p.work, h);
         }
+    }
+
+    #[test]
+    fn work_counts_the_scan_of_an_element_tag() {
+        let tag = format!("<h:html {}", "a=\"b\" ".repeat(1000));
+        let p = prolog_walk(&tag);
+        assert!(
+            p.work >= tag.len(),
+            "work {} for {} bytes",
+            p.work,
+            tag.len()
+        );
+    }
+
+    #[test]
+    fn empty_comments_and_internal_subset_xhtml() {
+        let v = |t: &str| prolog_walk(t).verdict;
+        let html = Some((Confidence::Certain, "html root element"));
+        assert_eq!(v("<!--><html>"), html);
+        assert_eq!(v("<!---><html>"), html);
+        assert_eq!(
+            v("<!DOCTYPE html [ <!ENTITY x \"xhtml\"> ]>"),
+            Some((Confidence::Certain, "html doctype"))
+        );
+        assert_eq!(
+            v("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0//EN\" \"x.dtd\">"),
+            Some((Confidence::Certain, "xhtml doctype"))
+        );
     }
 
     #[test]
