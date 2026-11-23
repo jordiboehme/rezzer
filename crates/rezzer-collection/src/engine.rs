@@ -19,8 +19,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use rezzer_detect::OpenError;
@@ -71,6 +71,10 @@ pub enum ConvertSource {
 #[doc(hidden)]
 pub type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// A test hook that is given a unit address and may give an error text back.
+#[doc(hidden)]
+pub type ErrorHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// Hooks for tests. Not a stable interface.
 #[doc(hidden)]
 #[derive(Clone, Default)]
@@ -93,6 +97,11 @@ pub struct TestHooks {
     /// Called with a unit's address inside the guarded read, right after `run_into` returned,
     /// so a test can make a read panic after it placed its files.
     pub after_run_into: Option<Hook>,
+    /// Called with a unit's address after its file was opened and checked, in place of
+    /// reading it: `Some(error)` makes the read of the open file fail with that I/O error
+    /// (`OpenError::Io`), as a bad sector or a file that grew while read would. The hook may
+    /// change the file first.
+    pub open_error: Option<ErrorHook>,
 }
 
 /// The options of one run.
@@ -338,21 +347,23 @@ struct Ctx<'a> {
     source: PathBuf,
     src_root: Folder,
     tmp: Folder,
-    /// Set when a write error stops the run: the workers start no more units.
+    out_root: Folder,
+    /// Level folders opened or made in this run, by address; the parent of each one made was
+    /// synced. A worker makes a level folder when its first unit writes into it; the lock
+    /// keeps the make and the parent sync together, so no worker uses a folder whose name is
+    /// not durable yet.
+    made: Mutex<BTreeSet<String>>,
+    /// Set when an output write error stops the run: the workers start no more units.
     halt: AtomicBool,
 }
 
-/// The run on the calling thread: the journal, the counts and the level folders made. Only
-/// this thread appends to the journal, so its lines stay whole and in one order per unit.
+/// The run on the calling thread: the journal and the counts. Only this thread appends to the
+/// journal, so its lines stay whole and in one order per unit.
 struct Run<'a> {
     ctx: &'a Ctx<'a>,
-    out_root: Folder,
     leaf: String,
     journal: Option<Journal>,
     entries: BTreeMap<String, Entry>,
-    /// Level folders opened or made in this run, by address; the parent of each one made was
-    /// synced.
-    made: BTreeSet<String>,
     titles: BTreeMap<String, String>,
     summary: Summary,
     /// The folder the walk leaves out (device, inode): the output root, or the run folder
@@ -360,19 +371,27 @@ struct Run<'a> {
     skip: Option<(u64, u64)>,
 }
 
-/// One unit for a worker: its walk item, its level folder (made and synced by the calling
-/// thread, so no worker journals a file in a folder whose name is not durable yet) and the
-/// level's title.
+/// One unit for a worker: its walk item and its level's title.
 struct Job<'w> {
     item: &'w UnitItem,
-    out: Folder,
     title: String,
+}
+
+/// A unit read on its worker, its files synced.
+struct ReadUnit {
+    /// The line to journal.
+    entry: Entry,
+    completeness: Completeness,
+    /// The level folder and the files the read made new in it, removed again when the line
+    /// cannot be journalled.
+    out: Option<Folder>,
+    created: Vec<WrittenFile>,
 }
 
 /// What became of one unit on its worker.
 enum Done<'w> {
     /// Read (any completeness), its files synced: the line to journal.
-    Read(Box<Entry>, Completeness),
+    Read(Box<ReadUnit>),
     /// Not read, with the reason: the calling thread makes the line (it keeps the outputs of
     /// the unit's last line).
     NotRead(&'w UnitItem, String),
@@ -381,9 +400,9 @@ enum Done<'w> {
     Cut,
     /// Not started, because the run stops.
     Skipped,
-    /// A write or a sync failed, or reading the source file failed with an I/O error: the run
-    /// stops with this message. Not journalled; the files
-    /// its read made are removed and the unit is read again on resume.
+    /// Writing or syncing the output failed: the run stops with this message. Not journalled;
+    /// the files its read made are removed and the unit is read again on resume. A source
+    /// file that cannot be read is a not-read line instead: one bad file never stops a run.
     Stop(String),
 }
 
@@ -601,15 +620,15 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         source: plan.source,
         src_root,
         tmp,
+        out_root,
+        made: Mutex::new(BTreeSet::from([plan.leaf.clone()])),
         halt: AtomicBool::new(false),
     };
     let mut r = Run {
         ctx: &ctx,
-        out_root,
         leaf: plan.leaf.clone(),
         journal: Some(journal),
         entries: loaded.entries,
-        made: BTreeSet::from([plan.leaf.clone()]),
         titles: BTreeMap::new(),
         summary: Summary::default(),
         skip,
@@ -767,7 +786,7 @@ impl Ctx<'_> {
     /// Reads one unit into its level folder and makes its files durable; the calling thread
     /// journals it.
     fn unit<'w>(&self, job: Job<'w>) -> Done<'w> {
-        let Job { item, out, title } = job;
+        let Job { item, title } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
         }
@@ -794,18 +813,39 @@ impl Ctx<'_> {
         );
         e.size = item.size;
         e.stamp = item.stamp.clone();
-        let opened = match self.pipeline.open_file(file, &path, None) {
+        let injected = self
+            .opts
+            .hooks
+            .open_error
+            .as_ref()
+            .and_then(|hook| hook(&item.address));
+        let opened = match injected {
+            Some(error) => Err(OpenError::Io(format!("{}: {error}", path.display()))),
+            None => self.pipeline.open_file(file, &path, None),
+        };
+        let opened = match opened {
             Ok(opened) => opened,
-            // Reading the open file failed. A file that changed meanwhile (it grew while it was
-            // read) is not read and the run goes on; else it is an I/O error, which is no
-            // failed read: the run stops and the next one reads the file again.
-            Err(err @ OpenError::Io(_)) => {
-                return match self.swapped(folder, name, item) {
-                    Some(why) => Done::NotRead(item, why),
-                    None => self.stop(err.to_string()),
-                };
+            // Reading the open file failed: no failed read, a not-read line, and the run goes
+            // on (one bad source file never stops a run). A file that changed meanwhile (it
+            // grew while it was read) says so; else the I/O error is named. Either way the
+            // line is no unit line, so every later run reads the file again.
+            Err(OpenError::Io(error)) => {
+                let why = self.swapped(folder, name, item).unwrap_or_else(|| {
+                    let shown = format!("{}: ", path.display());
+                    format!(
+                        "could not be read: {}",
+                        error.strip_prefix(&shown).unwrap_or(&error)
+                    )
+                });
+                return Done::NotRead(item, why);
             }
             Err(err) => return failed(e, err.to_string()),
+        };
+        // Made only now that the unit writes into it: a level whose units are all not read
+        // gets no empty output folder.
+        let out = match self.level_folder(&item.parent) {
+            Ok(out) => out,
+            Err(error) => return self.stop(error),
         };
         let format = opened.source().format;
         e.sha256 = Some(opened.source().sha256.clone());
@@ -891,6 +931,9 @@ impl Ctx<'_> {
         // and its assets and parts went into, then the level folder, then tmp (the renames
         // came out of it).
         if let Err(error) = self.sync_unit(&out, &folders) {
+            if let Some(result) = &result {
+                remove_created(&out, &result.written);
+            }
             return self.stop(error);
         }
         self.event(|| format!("synced {}", item.address));
@@ -907,7 +950,49 @@ impl Ctx<'_> {
             e.time_cut = result.time_cut;
         }
         e.completeness = Some(completeness_name(completeness).to_string());
-        Done::Read(Box::new(e), completeness)
+        let created = result.map_or_else(Vec::new, |r| {
+            r.written
+                .into_iter()
+                .filter(|w| w.written == Written::Created)
+                .collect()
+        });
+        Done::Read(Box::new(ReadUnit {
+            entry: e,
+            completeness,
+            out: Some(out),
+            created,
+        }))
+    }
+
+    /// The output folder of the level at `address`, opened from the output root by leaf.
+    /// Folders made here have their parent synced (under the lock), so their names survive a
+    /// crash before a journal line names a file in them.
+    fn level_folder(&self, address: &str) -> Result<Folder, String> {
+        let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut segments = address.split('/');
+        let first = segments.next().unwrap_or_default();
+        let cannot = |path: &Path, e: io::Error| format!("cannot write {}: {e}", path.display());
+        let mut folder = self
+            .out_root
+            .sub(first, false)
+            .map_err(|e| cannot(self.out_root.path(), e))?;
+        let mut at = first.to_string();
+        for seg in segments {
+            at = format!("{at}/{seg}");
+            if made.contains(&at) {
+                folder = folder
+                    .sub(seg, false)
+                    .map_err(|e| cannot(folder.path(), e))?;
+                continue;
+            }
+            let (next, was_made) = sub_made(&folder, seg).map_err(|e| cannot(folder.path(), e))?;
+            if was_made {
+                self.sync(&folder)?;
+            }
+            made.insert(at.clone());
+            folder = next;
+        }
+        Ok(folder)
     }
 
     /// Syncs the sub folders a unit wrote into (deepest first), its level folder and tmp.
@@ -995,7 +1080,12 @@ fn changed(what: &str) -> String {
 fn failed<'w>(mut e: Entry, why: String) -> Done<'w> {
     e.completeness = Some(completeness_name(Completeness::Failed).to_string());
     e.why = Some(why);
-    Done::Read(Box::new(e), Completeness::Failed)
+    Done::Read(Box::new(ReadUnit {
+        entry: e,
+        completeness: Completeness::Failed,
+        out: None,
+        created: Vec::new(),
+    }))
 }
 
 /// Removes the files a read made new in `out` (never one it replaced or kept: those are
@@ -1182,36 +1272,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// The output folder of the level at `address`, opened from the output root by leaf.
-    /// Folders made here have their parent synced, so their names survive a crash before a
-    /// journal line names a file in them.
-    fn level_folder(&mut self, address: &str) -> Result<Folder, String> {
-        let mut segments = address.split('/');
-        let first = segments.next().unwrap_or_default();
-        let cannot = |path: &Path, e: io::Error| format!("cannot write {}: {e}", path.display());
-        let mut folder = self
-            .out_root
-            .sub(first, false)
-            .map_err(|e| cannot(self.out_root.path(), e))?;
-        let mut at = first.to_string();
-        for seg in segments {
-            at = format!("{at}/{seg}");
-            if self.made.contains(&at) {
-                folder = folder
-                    .sub(seg, false)
-                    .map_err(|e| cannot(folder.path(), e))?;
-                continue;
-            }
-            let (next, made) = sub_made(&folder, seg).map_err(|e| cannot(folder.path(), e))?;
-            if made {
-                self.ctx.sync(&folder)?;
-            }
-            self.made.insert(at.clone());
-            folder = next;
-        }
-        Ok(folder)
-    }
-
     /// Ends the run: a last journal sync and the compaction.
     fn end(&mut self, state: &Folder) -> Result<(), String> {
         let Some(mut journal) = self.journal.take() else {
@@ -1291,30 +1351,37 @@ impl<'w> Feed for Feeder<'_, '_, 'w> {
             ));
             return None;
         }
-        let out = match self.run.level_folder(&item.parent) {
-            Ok(out) => out,
-            Err(error) => {
-                self.fail(error);
-                return None;
-            }
-        };
         let title = self
             .run
             .titles
             .get(&item.parent)
             .cloned()
             .unwrap_or_else(|| item.parent.clone());
-        Some(Job { item, out, title })
+        Some(Job { item, title })
     }
 
     fn take(&mut self, done: Done<'w>) {
         match done {
-            Done::Read(e, completeness) => {
+            Done::Read(read) => {
+                let ReadUnit {
+                    entry,
+                    completeness,
+                    out,
+                    created,
+                } = *read;
+                // A line that cannot be journalled leaves no file that no line names.
+                let unclaimed = |out: Option<Folder>| {
+                    if let Some(out) = &out {
+                        remove_created(out, &created);
+                    }
+                };
                 if self.journal_broken {
+                    unclaimed(out);
                     return;
                 }
-                let recorded = self.run.record(*e);
+                let recorded = self.run.record(entry);
                 if !self.journal(recorded) {
+                    unclaimed(out);
                     return;
                 }
                 let summary = &mut self.run.summary;
