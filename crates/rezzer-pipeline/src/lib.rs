@@ -39,9 +39,6 @@ pub use files::{
     bundle_name, folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash,
     with_name_hash_bytes,
 };
-#[cfg(unix)]
-#[doc(hidden)]
-pub use folder::force_link_error_for_tests;
 pub use folder::{
     EntryKind, Folder, Meta, WriteMode, Written, file_meta, is_plain_component, same_but_generated,
 };

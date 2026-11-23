@@ -269,6 +269,15 @@ fn a_generated_line_in_the_body_is_compared() {
     assert!(!same_but_generated(b"generated: 1\n", b"generated: 2\n"));
     assert!(!same_but_generated(b"---\ngenerated: 1\n---\n", b"x"));
     assert!(same_but_generated(b"same", b"same"));
+    // A generated line that moved inside the block is a change.
+    assert!(!same_but_generated(
+        b"---\ngenerated: 1\nb: 1\n---\n",
+        b"---\nb: 1\ngenerated: 1\n---\n"
+    ));
+    assert!(!same_but_generated(
+        b"---\ngenerated: 1\nb: 1\n---\n",
+        b"---\nb: 1\n---\n"
+    ));
     // CRLF fences work.
     assert!(same_but_generated(
         b"---\r\ngenerated: 1\r\n---\r\nx",
@@ -302,34 +311,6 @@ fn write_atomic_uses_the_tmp_folder_and_leaves_nothing_there() {
     );
     assert!(names(&dir.path().join(".t")).is_empty());
     assert!(f.write_atomic("a/b", b"y", WriteMode::New, None).is_err());
-}
-
-#[cfg(unix)]
-#[test]
-fn new_falls_back_to_rename_where_hard_links_fail() {
-    let dir = tempfile::tempdir().unwrap();
-    let f = Folder::create(dir.path()).unwrap();
-    for errno in [libc::ENOTSUP, libc::EPERM, libc::EMLINK] {
-        rezzer_pipeline::force_link_error_for_tests(Some(errno));
-        let name = format!("{errno}.md");
-        assert_eq!(
-            f.write_atomic(&name, b"one", WriteMode::New, None).unwrap(),
-            Written::Created
-        );
-        assert!(f.write_atomic(&name, b"two", WriteMode::New, None).is_err());
-        // A symlink there is an entry too, and stays.
-        std::os::unix::fs::symlink("nowhere", dir.path().join("l")).unwrap();
-        assert!(f.write_atomic("l", b"two", WriteMode::New, None).is_err());
-        std::fs::remove_file(dir.path().join("l")).unwrap();
-        assert_eq!(std::fs::read(dir.path().join(&name)).unwrap(), b"one");
-    }
-    // Another error is not a reason to fall back.
-    rezzer_pipeline::force_link_error_for_tests(Some(libc::EIO));
-    assert!(f.write_atomic("io.md", b"x", WriteMode::New, None).is_err());
-    rezzer_pipeline::force_link_error_for_tests(None);
-    let mut expected = [libc::ENOTSUP, libc::EPERM, libc::EMLINK].map(|e| format!("{e}.md"));
-    expected.sort();
-    assert_eq!(names(dir.path()), expected);
 }
 
 #[cfg(unix)]
@@ -378,4 +359,28 @@ fn open_append_and_create_file_never_follow_a_symlink() {
     assert!(f.create_file("new").is_err());
     assert_eq!(std::fs::read(dir.path().join("new")).unwrap(), b"n");
     assert!(f.create_file("a/b").is_err());
+}
+
+#[test]
+fn an_old_file_much_longer_than_the_new_one_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Folder::create(dir.path()).unwrap();
+    let new = b"---\ngenerated: 2\n---\nx\n";
+    let mut old = b"---\ngenerated: 1\n---\nx\n".to_vec();
+    f.write_atomic("a.md", &old, WriteMode::New, None).unwrap();
+    assert_eq!(
+        f.write_atomic("a.md", new, WriteMode::ReplaceIfChanged, None)
+            .unwrap(),
+        Written::Unchanged
+    );
+    // The same head with a long tail is another file.
+    old.extend(std::iter::repeat_n(b'y', 10_000));
+    f.write_atomic("a.md", &old, WriteMode::Replace, None)
+        .unwrap();
+    assert_eq!(
+        f.write_atomic("a.md", new, WriteMode::ReplaceIfChanged, None)
+            .unwrap(),
+        Written::Replaced
+    );
+    assert_eq!(std::fs::read(dir.path().join("a.md")).unwrap(), new);
 }

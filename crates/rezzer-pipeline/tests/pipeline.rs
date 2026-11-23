@@ -3188,11 +3188,16 @@ fn a_second_identical_run_with_output_dir_keeps_the_file_untouched() {
     let md = out.path().join("note.txt.md");
     let first = std::fs::read(&md).unwrap();
     assert!(String::from_utf8_lossy(&first).contains("2026-01-01T00:00:00Z"));
-    let mtime = std::fs::metadata(&md).unwrap().modified().unwrap();
-    std::thread::sleep(Duration::from_millis(30));
+    // A rewrite always gives a new inode, which no file system timestamp can hide.
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&md).unwrap());
     run("2026-02-02T00:00:00Z");
     assert_eq!(std::fs::read(&md).unwrap(), first);
-    assert_eq!(std::fs::metadata(&md).unwrap().modified().unwrap(), mtime);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&md).unwrap()),
+        ino
+    );
     let names: Vec<_> = std::fs::read_dir(out.path()).unwrap().collect();
     assert!(names.iter().all(|e| {
         !e.as_ref()

@@ -32,7 +32,11 @@
 //! included) and then unlinked. Where the file system has no hard links (`ENOTSUP`, `EPERM`
 //! or `EMLINK`: exFAT, FAT, many SMB shares) it checks without following a symlink that the
 //! name is free and then renames; that fallback has the small race the old exclusive create
-//! also had (an entry made between the check and the rename is replaced).
+//! also had (an entry made between the check and the rename is replaced). [`Folder::rename_into`]
+//! has the same fallback, with the same race, where the file system does not know
+//! `RENAME_NOREPLACE` (`EINVAL`, `ENOSYS`, `ENOTSUP`, `EOPNOTSUPP`) and on Unix systems
+//! without that flag. `write_atomic` syncs the file, not the folder: the caller calls
+//! [`Folder::sync`] for the new name to survive a power loss.
 //! [`WriteMode::ReplaceIfChanged`] keeps an existing file whose content is the same (for a
 //! `.md` file [`same_but_generated`]: the `generated:` line of the frontmatter is ignored), so
 //! a second identical run leaves the file, its time and its old `generated.at` untouched.
@@ -75,7 +79,8 @@ pub enum Written {
 }
 
 /// Whether two Markdown files are the same but for the `generated:` line in the leading `---`
-/// block (the time a run wrote it). Only the first such line inside that block is ignored; a
+/// block (the time a run wrote it). Only the first such line inside that block is ignored, and
+/// only when it sits at the same line index in both files (a line that moved is a change); a
 /// `generated:` line in the body is compared like any other. Without a leading block on both
 /// sides the bytes are compared.
 pub fn same_but_generated(old: &[u8], new: &[u8]) -> bool {
@@ -85,9 +90,10 @@ pub fn same_but_generated(old: &[u8], new: &[u8]) -> bool {
     }
 }
 
-/// The text without the first `generated: ` line of the leading `---` block; `None` when it has
-/// no such block (opened and closed by a line `---`).
-fn without_generated(text: &[u8]) -> Option<Vec<u8>> {
+/// The text without the first `generated: ` line of the leading `---` block, with the index of
+/// that line in the block (`None` when it has none); `None` when the text has no such block
+/// (opened and closed by a line `---`).
+fn without_generated(text: &[u8]) -> Option<(Vec<u8>, Option<usize>)> {
     let fence = |line: &[u8]| {
         let line = line.strip_suffix(b"\n").unwrap_or(line);
         line.strip_suffix(b"\r").unwrap_or(line) == b"---"
@@ -96,15 +102,15 @@ fn without_generated(text: &[u8]) -> Option<Vec<u8>> {
     let opener = lines.next().filter(|line| fence(line))?;
     let mut out = Vec::with_capacity(text.len());
     out.extend_from_slice(opener);
-    let mut dropped = false;
-    for line in lines.by_ref() {
+    let mut dropped = None;
+    for (index, line) in lines.by_ref().enumerate() {
         if fence(line) {
             out.extend_from_slice(line);
             out.extend(lines.flatten());
-            return Some(out);
+            return Some((out, dropped));
         }
-        if !dropped && line.starts_with(b"generated: ") {
-            dropped = true;
+        if dropped.is_none() && line.starts_with(b"generated: ") {
+            dropped = Some(index);
         } else {
             out.extend_from_slice(line);
         }
@@ -112,18 +118,55 @@ fn without_generated(text: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// A counter for temporary names (with the process id, so two runs never meet).
+/// How much longer an old Markdown file may be than the new content and still be read for
+/// the comparison: its `generated: { by: rezzer/x.y.z, at: <time> }` line is under 100 bytes,
+/// so 256 leaves room. A longer old file differs from the new one anyway or is not ours.
+const GENERATED_SLACK: usize = 256;
+
+/// The most random-named temporary files [`Folder::write_atomic`] tries: a name is 64 random
+/// bits plus the process id and a counter, so a collision means a planted or foreign file with
+/// that very name, and more tries would not find a free one a second time.
+const TMP_ATTEMPTS: usize = 8;
+
+/// A counter for temporary names.
 static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    /// Test switch: the temporary names the next calls of this thread take, in order.
+    static FORCED_TMP_NAMES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 64 random bits from the operating system (the keys of the standard library's `RandomState`
+/// come from its random source, on every system).
+fn random_part() -> u64 {
+    use std::hash::BuildHasher;
+    std::collections::hash_map::RandomState::new().hash_one(0u8)
+}
+
 /// The temporary name for `name`: a hidden file Crystalline skips, with the name cut to
-/// 100 bytes (at a character) so the whole stays under the 255 byte limit of file names.
+/// 100 bytes (at a character) so the whole stays under the 255 byte limit of file names. The
+/// process id, a counter and a random part keep it apart from the leftover of a crashed run
+/// (a container starts at the same process id every time) and from other processes.
 fn tmp_name(name: &str) -> String {
+    #[cfg(test)]
+    if let Some(forced) = FORCED_TMP_NAMES.with(|q| {
+        let mut q = q.borrow_mut();
+        (!q.is_empty()).then(|| q.remove(0))
+    }) {
+        return forced;
+    }
     let mut end = name.len().min(100);
     while !name.is_char_boundary(end) {
         end -= 1;
     }
     let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    format!(".{}.rezzer-{}-{n}", &name[..end], std::process::id())
+    format!(
+        ".{}.rezzer-{}-{n}-{:016x}",
+        &name[..end],
+        std::process::id(),
+        random_part()
+    )
 }
 
 /// A folder opened once (see the module docs).
@@ -230,6 +273,13 @@ impl Folder {
     /// temporary file in `tmp` (default: this folder) is written, synced and then moved to the
     /// name, so a reader sees the old file or the whole new one. `mode` says what an existing
     /// name means. The temporary file is removed on every error.
+    ///
+    /// The file is synced, the folder is not: the new name survives a power loss only after
+    /// the caller has called [`Folder::sync`] on the folder (and on `tmp` when it is another
+    /// one).
+    ///
+    /// With [`WriteMode::ReplaceIfChanged`] the old file is compared first and a same one
+    /// costs no temporary file and no sync.
     pub fn write_atomic(
         &self,
         name: &str,
@@ -238,9 +288,44 @@ impl Folder {
         tmp: Option<&Folder>,
     ) -> io::Result<Written> {
         let os = component(OsStr::new(name))?;
+        let mut existed = false;
+        if mode == WriteMode::ReplaceIfChanged {
+            let old = match self.open_file(os) {
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                other => other?,
+            };
+            if let Some(old) = old {
+                let md = name.ends_with(".md");
+                let cap = bytes.len() + if md { GENERATED_SLACK } else { 0 };
+                let mut old_bytes = Vec::new();
+                // One byte more than the cap shows that the old file is longer.
+                io::Read::read_to_end(&mut io::Read::take(old, cap as u64 + 1), &mut old_bytes)?;
+                let same = old_bytes.len() <= cap
+                    && if md {
+                        same_but_generated(&old_bytes, bytes)
+                    } else {
+                        old_bytes == bytes
+                    };
+                if same {
+                    return Ok(Written::Unchanged);
+                }
+                existed = true;
+            }
+        }
         let tmp_dir = tmp.unwrap_or(self);
-        let temp = tmp_name(name);
-        let mut file = tmp_dir.create_file(&temp)?;
+        let (temp, mut file) = (|| {
+            let mut last = None;
+            for _ in 0..TMP_ATTEMPTS {
+                let temp = tmp_name(name);
+                match tmp_dir.create_file(&temp) {
+                    Ok(file) => return Ok((temp, file)),
+                    // Not ours: never removed, and a new name is tried.
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => last = Some(e),
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(last.unwrap_or_else(|| io::Error::from(ErrorKind::AlreadyExists)))
+        })()?;
         let result = (|| {
             use std::io::Write;
             file.write_all(bytes)?;
@@ -251,36 +336,9 @@ impl Folder {
                     tmp_dir.link_new(&temp, self, name)?;
                     Ok(Written::Created)
                 }
-                WriteMode::Replace => {
-                    let existed = self.kind(os)?.is_some();
-                    tmp_dir.rename_over(&temp, self, name)?;
-                    Ok(if existed {
-                        Written::Replaced
-                    } else {
-                        Written::Created
-                    })
-                }
-                WriteMode::ReplaceIfChanged => {
-                    let old = match self.open_file(os) {
-                        Err(e) if e.kind() == ErrorKind::NotFound => None,
-                        other => other?,
-                    };
-                    let existed = match old {
-                        Some(mut old) => {
-                            let mut old_bytes = Vec::new();
-                            io::Read::read_to_end(&mut old, &mut old_bytes)?;
-                            let same = if name.ends_with(".md") {
-                                same_but_generated(&old_bytes, bytes)
-                            } else {
-                                old_bytes == bytes
-                            };
-                            if same {
-                                return Ok(Written::Unchanged);
-                            }
-                            true
-                        }
-                        None => self.kind(os)?.is_some(),
-                    };
+                WriteMode::Replace | WriteMode::ReplaceIfChanged => {
+                    // Also a symlink or the like at the name, which the rename replaces.
+                    existed = existed || self.kind(os)?.is_some();
                     tmp_dir.rename_over(&temp, self, name)?;
                     Ok(if existed {
                         Written::Replaced
@@ -291,7 +349,7 @@ impl Folder {
             }
         })();
         // After a rename the temporary name is gone and this fails with NotFound, which is
-        // fine; after a link, or an error, or `Unchanged`, it removes the leftover.
+        // fine; after a link or an error it removes the leftover.
         let _ = tmp_dir.remove_file(OsStr::new(&temp));
         result
     }
@@ -304,7 +362,7 @@ impl Folder {
 }
 
 #[cfg(unix)]
-pub use unix::{file_meta, force_link_error_for_tests};
+pub use unix::file_meta;
 
 #[cfg(unix)]
 mod unix {
@@ -319,23 +377,26 @@ mod unix {
 
     use super::{EntryKind, Folder, Meta, appeared, component, not_plain};
 
+    #[cfg(test)]
     thread_local! {
-        /// Test switch: the error the next hard-link steps of this thread fail with.
-        static FORCED_LINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+        /// Test switch: the error the hard-link steps of this thread fail with.
+        pub(super) static FORCED_LINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     }
 
-    /// Makes every hard-link step of the calling thread fail with the OS error `errno` (so a
-    /// test reaches the rename fallback of [`Folder::write_atomic`] on a file system that has
-    /// links); `None` switches it off again. For tests only.
-    #[doc(hidden)]
-    pub fn force_link_error_for_tests(errno: Option<i32>) {
-        FORCED_LINK_ERRNO.with(|cell| cell.set(errno));
-    }
-
+    /// The error a test forced for the hard-link step; none in a release build.
     fn forced_link_errno() -> Option<Errno> {
-        FORCED_LINK_ERRNO
+        #[cfg(test)]
+        return FORCED_LINK_ERRNO
             .with(std::cell::Cell::get)
-            .map(Errno::from_raw_os_error)
+            .map(Errno::from_raw_os_error);
+        #[cfg(not(test))]
+        None
+    }
+
+    /// Whether the system says "not supported" (`ENOTSUP` and `EOPNOTSUPP` are two values on
+    /// macOS and the BSDs, one on Linux).
+    fn unsupported(e: Errno) -> bool {
+        e == Errno::NOTSUP || e == Errno::OPNOTSUPP
     }
 
     /// The kind of a file type, a symlink as [`EntryKind::Other`].
@@ -506,7 +567,7 @@ mod unix {
             match linked {
                 Ok(()) => Ok(()),
                 Err(Errno::EXIST) => Err(appeared()),
-                Err(Errno::NOTSUP | Errno::PERM | Errno::MLINK) => {
+                Err(e) if unsupported(e) || e == Errno::PERM || e == Errno::MLINK => {
                     match rustix::fs::statat(&to.fd, target, AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(_) => Err(appeared()),
                         Err(Errno::NOENT) => {
@@ -547,7 +608,7 @@ mod unix {
                     RenameFlags::NOREPLACE,
                 ) {
                     Ok(()) => return Ok(()),
-                    Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {}
+                    Err(e) if e == Errno::INVAL || e == Errno::NOSYS || unsupported(e) => {}
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -847,6 +908,62 @@ mod rule_tests {
     }
 }
 
+/// The temporary names: random, and a taken one is never removed.
+#[cfg(test)]
+mod tmp_tests {
+    use std::io::ErrorKind;
+
+    use super::{FORCED_TMP_NAMES, Folder, TMP_ATTEMPTS, WriteMode, Written, tmp_name};
+
+    fn names(dir: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn two_names_differ_in_the_random_part() {
+        let (a, b) = (tmp_name("x.md"), tmp_name("x.md"));
+        assert_ne!(a, b);
+        assert!(a.starts_with(".x.md.rezzer-"), "{a}");
+    }
+
+    /// Plants files at the names the next write asks for: it goes on to a free name while it
+    /// has tries left, and fails (leaving the planted files) when it has none.
+    #[test]
+    fn a_taken_temporary_name_gets_a_retry_within_the_bound() {
+        for planted in [0, 1, TMP_ATTEMPTS - 1, TMP_ATTEMPTS] {
+            let dir = tempfile::tempdir().unwrap();
+            let f = Folder::create(dir.path()).unwrap();
+            let forced: Vec<String> = (0..=TMP_ATTEMPTS).map(|i| format!(".t{i}")).collect();
+            for name in &forced[..planted] {
+                std::fs::write(dir.path().join(name), "foreign").unwrap();
+            }
+            FORCED_TMP_NAMES.with(|q| *q.borrow_mut() = forced);
+            let result = f.write_atomic("a.md", b"x", WriteMode::New, None);
+            FORCED_TMP_NAMES.with(|q| q.borrow_mut().clear());
+            if planted < TMP_ATTEMPTS {
+                assert_eq!(result.unwrap(), Written::Created, "{planted}");
+                assert_eq!(std::fs::read(dir.path().join("a.md")).unwrap(), b"x");
+            } else {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::AlreadyExists);
+                assert!(!dir.path().join("a.md").exists());
+            }
+            // The planted files are never removed and nothing else is left.
+            let left = names(dir.path());
+            assert_eq!(
+                left.iter().filter(|n| n.starts_with(".t")).count(),
+                planted,
+                "{left:?}"
+            );
+            assert_eq!(left.len(), planted + usize::from(planted < TMP_ATTEMPTS));
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::ffi::OsStr;
@@ -982,6 +1099,46 @@ mod tests {
         assert_eq!(std::fs::read(root.path().join("a/b/c")).unwrap(), b"keep");
         let names: Vec<_> = out.entries().unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["a"]);
+    }
+
+    /// Where hard links fail, `New` renames after a no-follow check, and still never replaces.
+    #[test]
+    fn new_falls_back_to_rename_where_hard_links_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = Folder::create(dir.path()).unwrap();
+        let force = |errno| super::unix::FORCED_LINK_ERRNO.with(|c| c.set(errno));
+        let mut expected = Vec::new();
+        for errno in [libc::ENOTSUP, libc::EPERM, libc::EMLINK, libc::EOPNOTSUPP] {
+            force(Some(errno));
+            let name = format!("{errno}.md");
+            assert_eq!(
+                f.write_atomic(&name, b"one", WriteMode::New, None).unwrap(),
+                super::Written::Created
+            );
+            assert!(f.write_atomic(&name, b"two", WriteMode::New, None).is_err());
+            // A symlink there is an entry too, and stays.
+            symlink("nowhere", root_path(&dir, "l")).unwrap();
+            assert!(f.write_atomic("l", b"two", WriteMode::New, None).is_err());
+            std::fs::remove_file(root_path(&dir, "l")).unwrap();
+            assert_eq!(std::fs::read(root_path(&dir, &name)).unwrap(), b"one");
+            expected.push(name);
+        }
+        // Another error is not a reason to fall back.
+        force(Some(libc::EIO));
+        assert!(f.write_atomic("io.md", b"x", WriteMode::New, None).is_err());
+        force(None);
+        expected.sort();
+        expected.dedup();
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, expected);
+    }
+
+    fn root_path(dir: &tempfile::TempDir, name: &str) -> std::path::PathBuf {
+        dir.path().join(name)
     }
 
     /// A FIFO swapped in for a file is not opened in a way that waits for a writer.
