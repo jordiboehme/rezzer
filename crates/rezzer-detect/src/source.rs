@@ -27,13 +27,26 @@ pub(crate) fn open(
     detector: &Detector<'_>,
 ) -> Result<Source, OpenError> {
     let shown = path.display().to_string();
-    let file = open_file(path).map_err(|e| {
+    let file = open_by_path(path).map_err(|e| {
         if path.is_dir() {
             OpenError::NotAFile(shown.clone())
         } else {
             io_error(&shown, &e)
         }
     })?;
+    open_file(file, path, None, limits, detector)
+}
+
+/// Reads and detects the already open `file`. `path` names it for messages and the source's
+/// path; `name` replaces the name taken from `path`.
+pub(crate) fn open_file(
+    file: File,
+    path: &Path,
+    name: Option<&str>,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    let shown = path.display().to_string();
     // Type and size come from the open handle only, so a path swapped between two calls
     // cannot slip a device, a FIFO or a larger file past the checks.
     let handle_meta = file.metadata().map_err(|e| io_error(&shown, &e))?;
@@ -67,10 +80,13 @@ pub(crate) fn open(
         check_size(map.len() as u64, limits)?;
         Bytes::Mapped(Arc::new(map))
     };
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| shown.clone());
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shown.clone()),
+    };
     let facts = FsFacts {
         modified: handle_meta.modified().ok().and_then(rfc3339),
         created: handle_meta.created().ok().and_then(rfc3339),
@@ -246,7 +262,7 @@ fn is_format_char(c: char) -> bool {
 
 /// Opens for reading. On Unix with `O_NONBLOCK`, so opening a FIFO returns at once instead of
 /// waiting for a writer; regular files ignore the flag.
-fn open_file(path: &Path) -> std::io::Result<File> {
+fn open_by_path(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]

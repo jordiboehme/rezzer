@@ -68,11 +68,11 @@ fn a_free_path_is_never_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let folder = Folder::create(dir.path()).unwrap();
     let path = dir.path().join("a.md");
-    write_new(&folder, "a.md", b"first", false).unwrap();
-    let err = write_new(&folder, "a.md", b"second", false).unwrap_err();
+    write_new(&folder, "a.md", b"first", false, None).unwrap();
+    let err = write_new(&folder, "a.md", b"second", false, None).unwrap_err();
     assert!(err.to_string().contains("appeared"), "{err}");
     assert_eq!(std::fs::read(&path).unwrap(), b"first");
-    write_new(&folder, "a.md", b"third", true).unwrap();
+    write_new(&folder, "a.md", b"third", true, None).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"third");
 }
 
@@ -89,13 +89,13 @@ fn a_file_that_appears_after_the_check_stays() {
     let other = "---\ntype: source\nresource: \"/other/notes.txt\"\ngenerated: { by: rezzer/0.1.0, at: 2026-10-26T00:00:00Z }\nsource_sha256: \"11\"\n---\n\nother\n";
     for appeared in ["# mine\n", other] {
         std::fs::write(&main, appeared).unwrap();
-        let err = write_files(&folder, &f).unwrap_err();
+        let err = write_files(&folder, &f, None, &mut Vec::new()).unwrap_err();
         assert!(err.contains("notes.txt.md"), "{err}");
         assert_eq!(std::fs::read_to_string(&main).unwrap(), appeared);
     }
     // Rezzer's own output for this source is replaced.
     std::fs::write(&main, ours.replace("new", "old")).unwrap();
-    write_files(&folder, &f).unwrap();
+    write_files(&folder, &f, None, &mut Vec::new()).unwrap();
     assert_eq!(std::fs::read_to_string(&main).unwrap(), ours);
 }
 
@@ -160,7 +160,7 @@ fn a_symlinked_file_is_never_opened() {
     let source = super::SourceId::of(&f);
     let found = super::holder(&out, OsStr::new("x.txt.md"), &source, super::Kind::Main);
     assert_eq!(found, super::Holder::Foreign);
-    write_new(&out, "x.txt.md", b"new", true).unwrap();
+    write_new(&out, "x.txt.md", b"new", true, None).unwrap();
     assert!(!std::fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_eq!(std::fs::read(&link).unwrap(), b"new");
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), ours(false));
@@ -216,7 +216,8 @@ fn a_swap_between_pictures_and_cleaning_is_caught() {
         bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
     }];
     let planned = super::plan_assets(&mut document, blobs, "x.txt");
-    let (written, lost, handle) = super::write_assets(&mut document, planned, &out, "x.txt");
+    let (written, lost, handle) =
+        super::write_assets(&mut document, planned, &out, "x.txt", None, &mut Vec::new());
     assert!(!lost);
     assert!(handle.is_some());
     let moved = root.path().join("out/moved");

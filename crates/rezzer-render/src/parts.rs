@@ -437,6 +437,12 @@ impl Writer<'_> {
             out.push_str(&bullets::guard(section));
             out.push('\n');
         }
+        // The main document of a split unit is the unit's document: it keeps the one
+        // `## Relations` section of the renderer. The parts have their own (`part_of`).
+        if let Some(line) = crate::member_of_line(&opts) {
+            out.push_str("\n## Relations\n\n");
+            out.push_str(&line);
+        }
         out
     }
 

@@ -5,7 +5,7 @@
 use std::io::{Cursor, Write};
 
 use rezzer_detect::{
-    OpenError, detect, detect_with_hints, from_bytes, from_bytes_with_hints, open,
+    OpenError, detect, detect_with_hints, from_bytes, from_bytes_with_hints, open, open_file,
 };
 use rezzer_limits::Limits;
 use rezzer_model::{Confidence, FormatId};
@@ -2315,4 +2315,54 @@ Content-Type: text/html\n\
         let (f, d) = detect("x", page(&format!("{header}\n")).as_bytes());
         assert_eq!(f, FormatId::Eml, "{header}: {}", d.evidence);
     }
+}
+
+#[test]
+fn open_file_takes_type_and_size_from_the_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "hello\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    // The path is swapped after the open: a larger file, and then a directory.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&path, vec![b'x'; 10 * 1024 * 1024]).unwrap();
+    let src = open_file(file, &path, None, &Limits::default(), &detect_with_hints).unwrap();
+    assert_eq!(src.size, 6);
+    assert_eq!(src.name, "a.txt");
+    assert_eq!(src.path.as_deref(), Some(path.as_path()));
+    let dir_handle = std::fs::File::open(dir.path());
+    if let Ok(handle) = dir_handle {
+        let err = open_file(
+            handle,
+            dir.path(),
+            None,
+            &Limits::default(),
+            &detect_with_hints,
+        )
+        .unwrap_err();
+        assert!(matches!(err, OpenError::NotAFile(_)), "{err:?}");
+    }
+    // By path it is still the by-path open.
+    assert_eq!(
+        open(&path, &Limits::default()).unwrap().size,
+        10 * 1024 * 1024
+    );
+}
+
+#[test]
+fn open_file_with_a_name_detects_under_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.rezzer-1-1");
+    std::fs::write(&path, "a,b\n1,2\n3,4\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let src = open_file(
+        file,
+        &path,
+        Some("data.csv"),
+        &Limits::default(),
+        &detect_with_hints,
+    )
+    .unwrap();
+    assert_eq!(src.name, "data.csv");
+    assert_eq!(src.format, FormatId::Csv);
 }

@@ -523,20 +523,25 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
     // The renderer's own relations share one section; a `## Relations` heading that comes
     // from the source text is content and stays where it is.
     let mut relations: Vec<String> = Vec::new();
-    if opts.part.is_none()
-        && let Some(link) = opts.unit.as_ref().and_then(|u| u.member_of.as_ref())
-    {
-        relations.push(format!(
-            "- member_of [{}]({})\n",
-            parts::label(&link.title, false),
-            parts::destination(&link.href)
-        ));
-    }
+    relations.extend(member_of_line(opts));
     if !relations.is_empty() {
         out.push_str("\n## Relations\n\n");
         out.extend(relations);
     }
     out
+}
+
+/// The `member_of` relation of a unit that is not a part, as a bullet line.
+pub(crate) fn member_of_line(opts: &RenderOptions) -> Option<String> {
+    let link = opts.unit.as_ref().and_then(|u| u.member_of.as_ref())?;
+    if opts.part.is_some() {
+        return None;
+    }
+    Some(format!(
+        "- member_of [{}]({})\n",
+        parts::label(&link.title, false),
+        parts::destination(&link.href)
+    ))
 }
 
 /// Crystalline's least number of content lines in a body (its rule Q001).

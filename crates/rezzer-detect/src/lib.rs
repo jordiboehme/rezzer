@@ -60,6 +60,20 @@ pub fn open_with_detector(
     source::open(path, limits, detector)
 }
 
+/// Like [`open_with_detector`], for a file the caller already opened (read-only, by a folder
+/// handle for example), so the path is not opened again and cannot be swapped. Type and size
+/// come from the handle. `path` is the source's path; `name` replaces the name taken from
+/// `path` (the detection tie-break and the title).
+pub fn open_file(
+    file: std::fs::File,
+    path: &Path,
+    name: Option<&str>,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    source::open_file(file, path, name, limits, detector)
+}
+
 /// Like [`from_bytes_with_hints`], with another detector. See [`open_with_detector`].
 pub fn from_bytes_with_detector(
     name: &str,

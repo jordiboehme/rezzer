@@ -14,7 +14,8 @@ use rezzer_model::{
     ReadOutcome, Reader, Registry, Source, source_info,
 };
 use rezzer_pipeline::{
-    CacheOs, Config, NoteLevel, OutputKind, OutputSection, Pipeline, Request, TableStyle,
+    CacheOs, Config, Folder, NoteLevel, OutputKind, OutputSection, Pipeline, Request, TableStyle,
+    Written, WrittenFile,
 };
 
 const AT: &str = "2026-10-19T08:30:00Z";
@@ -3206,4 +3207,255 @@ fn a_second_identical_run_with_output_dir_keeps_the_file_untouched() {
             .to_string_lossy()
             .contains(".rezzer-")
     }));
+}
+
+// Task 2b: open by handle and run into a folder.
+
+fn text_pipeline() -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    Pipeline::new(config(None), registry)
+}
+
+fn unit_of(leaf: &str) -> rezzer_render::UnitMeta {
+    rezzer_render::UnitMeta {
+        address: leaf.to_string(),
+        parent_address: String::new(),
+        leaf: leaf.to_string(),
+        resource: None,
+        container: None,
+        member_path: None,
+        member_of: None,
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn open_bytes_passes_the_declared_mime_to_detection() {
+    let pipeline = text_pipeline();
+    let csv = || b"a,b\n1,2\n".to_vec();
+    let with = pipeline
+        .open_bytes("data", csv(), Some("text/csv"))
+        .unwrap();
+    let hint = pipeline.run_bytes("data", csv(), Some("text/csv"), &request());
+    assert_eq!(with.source().format, FormatId::Csv);
+    assert_eq!(
+        with.source().format,
+        hint.document.unwrap().source.format,
+        "the same as run_bytes with the hint"
+    );
+    let without = pipeline.open_bytes("data", csv(), None).unwrap();
+    let plain = pipeline.run_bytes("data", csv(), None, &request());
+    assert_eq!(without.source().format, FormatId::Text);
+    assert_eq!(
+        without.source().format,
+        plain.document.unwrap().source.format
+    );
+}
+
+#[test]
+fn open_file_reads_the_handle_under_the_given_name() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.rezzer-1-1");
+    std::fs::write(&path, "a,b\n1,2\n").unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let opened = pipeline.open_file(file, &path, Some("data.csv")).unwrap();
+    assert_eq!(opened.source().name, "data.csv");
+    assert_eq!(opened.source().format, FormatId::Csv);
+}
+
+#[test]
+fn run_into_writes_under_the_given_handle_with_the_leaf_as_name() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("a")).unwrap();
+    let opened = pipeline
+        .open_bytes("Report.pdf", b"hello\n".to_vec(), None)
+        .unwrap();
+    let unit = unit_of("report.pdf-1a2b3c4d");
+    let res = pipeline.run_into(opened, &request(), &out, None, Some(unit));
+    assert_eq!(res.message, None);
+    let path = dir.path().join("a/report.pdf-1a2b3c4d.md");
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(res.main_file, Some(path));
+    assert_eq!(
+        res.written,
+        [WrittenFile {
+            path: "report.pdf-1a2b3c4d.md".to_string(),
+            sha256: sha256_hex(&bytes),
+            written: Written::Created,
+        }]
+    );
+    let md = String::from_utf8(bytes).unwrap();
+    assert!(md.contains("report.pdf-1a2b3c4d"), "{md}");
+    // The same read again keeps the file and says so.
+    let again = pipeline
+        .open_bytes("Report.pdf", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(
+        again,
+        &request(),
+        &out,
+        None,
+        Some(unit_of("report.pdf-1a2b3c4d")),
+    );
+    assert_eq!(res.written[0].written, Written::Unchanged);
+}
+
+#[test]
+fn run_into_uses_the_unit_resource_for_the_same_source_check() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let run = |resource: &str, bytes: &[u8]| {
+        let opened = pipeline.open_bytes("m.txt", bytes.to_vec(), None).unwrap();
+        let mut unit = unit_of("m.txt");
+        unit.resource = Some(resource.to_string());
+        pipeline.run_into(opened, &request(), &out, None, Some(unit))
+    };
+    assert_eq!(run("a.zip#m.txt", b"one\n").message, None);
+    assert_eq!(run("a.zip#m.txt", b"two\n").message, None);
+    let other = run("b.zip#m.txt", b"three\n");
+    assert_eq!(other.completeness, Completeness::Failed);
+    assert!(other.message.unwrap().contains("a.zip#m.txt"));
+}
+
+#[test]
+fn run_into_reads_as_with_an_output_dir() {
+    let cache = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let (registry, extract) = pictures(&["page-1", "page-2"]);
+    let pipeline = Pipeline::new(config(Some(cache.path())), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    // `output_dir` is None: the handle alone makes this a writing run.
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(extract.load(Ordering::SeqCst), 1);
+    let paths: Vec<_> = res.written.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "scan.txt.assets/page-1.png",
+            "scan.txt.assets/page-2.png",
+            "scan.txt.md"
+        ]
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("o/scan.txt.assets/page-1.png")).unwrap(),
+        PNG
+    );
+    assert_eq!(res.written[0].sha256, sha256_hex(PNG));
+    assert!(cache_files(cache.path()).is_empty());
+    // A second run reads again: no cache lookup.
+    let again = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    pipeline.run_into(again, &request(), &out, None, None);
+    assert_eq!(extract.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn run_into_splits_by_the_part_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let pipeline = chapters_pipeline(config(None));
+    let opened = pipeline
+        .open_bytes("book.txt", LARGE.to_vec(), None)
+        .unwrap();
+    let req = Request {
+        part_size: Some(2_500),
+        ..request()
+    };
+    let res = pipeline.run_into(opened, &req, &out, None, None);
+    assert!(res.parts.len() > 3, "{}", res.parts.len());
+    assert!(dir.path().join("o/book.txt.parts").is_dir());
+    let listed = res
+        .written
+        .iter()
+        .filter(|f| f.path.starts_with("book.txt.parts/"))
+        .count();
+    assert_eq!(listed, res.parts.len());
+    assert!(res.written.iter().any(|f| f.path == "book.txt.md"));
+}
+
+#[test]
+fn a_split_unit_has_one_relations_section_in_its_main_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let pipeline = chapters_pipeline(config(None));
+    let opened = pipeline
+        .open_bytes("book.txt", LARGE.to_vec(), None)
+        .unwrap();
+    let mut unit = unit_of("book.txt");
+    unit.member_of = Some(rezzer_render::Link {
+        title: "Overview".to_string(),
+        href: "../index.md".to_string(),
+    });
+    let req = Request {
+        part_size: Some(2_500),
+        ..request()
+    };
+    let res = pipeline.run_into(opened, &req, &out, None, Some(unit));
+    assert!(res.parts.len() > 3, "{}", res.parts.len());
+    let main = std::fs::read_to_string(dir.path().join("o/book.txt.md")).unwrap();
+    assert_eq!(main.matches("\n## Relations\n").count(), 1, "{main}");
+    assert_eq!(main.matches("- member_of [Overview]").count(), 1, "{main}");
+    for part in &res.parts {
+        let text = std::fs::read_to_string(dir.path().join("o").join(&part.path)).unwrap();
+        assert!(!text.contains("member_of"), "{}", part.path);
+    }
+}
+
+#[test]
+fn run_into_stages_in_tmp() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let tmp = Folder::create(&dir.path().join("t")).unwrap();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, Some(&tmp), None);
+    assert_eq!(res.message, None);
+    assert!(!res.written.is_empty());
+    assert_eq!(names_in(&dir.path().join("t")), Vec::<String>::new());
+    assert_eq!(
+        names_in(&dir.path().join("o")),
+        ["scan.txt.assets", "scan.txt.md"]
+    );
+    assert_eq!(
+        names_in(&dir.path().join("o/scan.txt.assets")),
+        ["page-1.png"]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_into_never_writes_through_a_swapped_folder() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("a")).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::rename(dir.path().join("a"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("a")).unwrap();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.message, None);
+    assert_eq!(names_in(&elsewhere), Vec::<String>::new());
+    assert_eq!(names_in(&dir.path().join("moved")), ["n.txt.md"]);
 }

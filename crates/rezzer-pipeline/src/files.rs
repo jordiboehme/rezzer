@@ -93,8 +93,9 @@ use rezzer_render::MAIN_NAME_MAX;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::WrittenFile;
 use crate::config::{CacheOs, one_line};
-use crate::folder::{EntryKind, Folder, WriteMode};
+use crate::folder::{EntryKind, Folder, WriteMode, Written};
 use crate::names::legal_name;
 
 /// The longest bundle name, in bytes.
@@ -421,6 +422,8 @@ pub(crate) fn write_assets(
     planned: Vec<Planned>,
     dir: &Folder,
     stem: &str,
+    tmp: Option<&Folder>,
+    list: &mut Vec<WrittenFile>,
 ) -> (HashSet<OsString>, bool, Option<Folder>) {
     let mut written = HashSet::new();
     let mut lost = false;
@@ -431,11 +434,12 @@ pub(crate) fn write_assets(
     for p in planned {
         let result = match &assets {
             // Pictures are replaced by name.
-            Ok(assets) => write_new(assets, &p.file, &p.bytes, true),
+            Ok(assets) => write_new(assets, &p.file, &p.bytes, true, tmp),
             Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
         };
         match result {
-            Ok(()) => {
+            Ok(how) => {
+                record(list, format!("{stem}.assets/{}", p.file), &p.bytes, how);
                 written.insert(OsString::from(&p.file));
             }
             Err(e) => {
@@ -534,7 +538,12 @@ fn part_file<'a>(files: &Files<'_>, path: &'a str) -> Result<&'a str, String> {
 /// does not write are removed, and the parts folder too when it is empty then. A symlink is
 /// never written through. Before anything is written, every path is checked
 /// ([`check_paths`]).
-pub(crate) fn write_files(dir: &Folder, files: &Files<'_>) -> Result<(), String> {
+pub(crate) fn write_files(
+    dir: &Folder,
+    files: &Files<'_>,
+    tmp: Option<&Folder>,
+    list: &mut Vec<WrittenFile>,
+) -> Result<(), String> {
     let shown = |path: &Path, e: std::io::Error| {
         format!(
             "cannot write {}: {}",
@@ -558,28 +567,50 @@ pub(crate) fn write_files(dir: &Folder, files: &Files<'_>) -> Result<(), String>
     // Each path is looked at again right before its write: only Rezzer's own output for
     // this source is replaced. A file that appeared since the check (another run at the same
     // time, a file of the user's) makes the exclusive create fail instead of being replaced.
-    let put = |at: &Folder, name: &str, bytes: &[u8], what: Target| -> Result<(), String> {
+    let mut put = |at: &Folder,
+                   shown_path: String,
+                   name: &str,
+                   bytes: &[u8],
+                   what: Target|
+     -> Result<(), String> {
         let replace = decide(at, OsStr::new(name), &source, what)?;
-        write_new(at, name, bytes, replace).map_err(|e| shown(&at.path().join(name), e))
+        let how = write_new(at, name, bytes, replace, tmp)
+            .map_err(|e| shown(&at.path().join(name), e))?;
+        record(list, shown_path, bytes, how);
+        Ok(())
     };
     let mut keep: HashSet<OsString> = HashSet::new();
     if let Some(parts) = &parts {
         for (path, markdown) in &files.parts {
             let name = part_file(files, path)?;
-            put(parts, name, markdown.as_bytes(), Target::Part)?;
+            put(
+                parts,
+                format!("{}/{name}", files.folder),
+                name,
+                markdown.as_bytes(),
+                Target::Part,
+            )?;
             keep.insert(OsString::from(name));
         }
     }
     let main = format!("{}.md", files.main);
-    put(dir, &main, files.main_markdown.as_bytes(), Target::Main)?;
+    put(
+        dir,
+        main.clone(),
+        &main,
+        files.main_markdown.as_bytes(),
+        Target::Main,
+    )?;
     if let Some(json) = files.json {
         let mut text = json.to_string();
         if !text.ends_with('\n') {
             text.push('\n');
         }
+        let json_name = format!("{}.json", files.main);
         put(
             dir,
-            &format!("{}.json", files.main),
+            json_name.clone(),
+            &json_name,
             text.as_bytes(),
             Target::Json,
         )?;
@@ -919,7 +950,13 @@ fn remove_stale(folder: &Folder, keep: &HashSet<OsString>, which: Stale) -> std:
 /// and one with the same content stays untouched ([`WriteMode::ReplaceIfChanged`]); without it
 /// nothing is replaced, and an entry that is there makes the write fail ("it appeared while
 /// Rezzer was writing"). A directory in the way fails both.
-fn write_new(folder: &Folder, name: &str, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+fn write_new(
+    folder: &Folder,
+    name: &str,
+    bytes: &[u8],
+    replace: bool,
+    tmp: Option<&Folder>,
+) -> std::io::Result<Written> {
     match folder.kind(OsStr::new(name))? {
         Some(EntryKind::Dir) => {
             return Err(std::io::Error::other("a directory is in the way"));
@@ -936,7 +973,22 @@ fn write_new(folder: &Folder, name: &str, bytes: &[u8], replace: bool) -> std::i
     } else {
         WriteMode::New
     };
-    folder.write_atomic(name, bytes, mode, None).map(drop)
+    folder.write_atomic(name, bytes, mode, tmp)
+}
+
+/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 of
+/// `bytes`. A file written again in the same run (the Markdown after a late loss) replaces
+/// its first entry, so every path is listed once.
+fn record(list: &mut Vec<WrittenFile>, path: String, bytes: &[u8], written: Written) {
+    let entry = WrittenFile {
+        path,
+        sha256: rezzer_model::text::hex(&Sha256::digest(bytes)),
+        written,
+    };
+    match list.iter_mut().find(|f| f.path == entry.path) {
+        Some(old) => *old = entry,
+        None => list.push(entry),
+    }
 }
 
 #[cfg(test)]
