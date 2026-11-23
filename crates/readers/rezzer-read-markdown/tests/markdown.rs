@@ -1286,6 +1286,12 @@ fn block_scalar_in_a_nested_map_and_a_list_reads_its_value() {
     assert_eq!(p.custom["outer.inner"], text("first\nsecond\n"));
     assert_eq!(p.custom["outer.note"], text("a b"));
     assert_eq!(p.custom["outer.after"], text("x"));
+    assert_eq!(
+        p.custom["items"],
+        Value::List {
+            value: vec![text("li\nne\n"), text("plain")]
+        }
+    );
     assert_eq!(out.completeness, Completeness::Complete);
 }
 

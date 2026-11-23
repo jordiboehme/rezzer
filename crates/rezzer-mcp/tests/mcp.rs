@@ -1368,6 +1368,12 @@ impl Raw {
             .as_str()
             .unwrap_or_else(|| panic!("a protocol version: {answer}"))
             .to_string();
+        let expected = if version == "2026-07-28" {
+            "2025-11-25"
+        } else {
+            version
+        };
+        assert_eq!(raw.negotiated, expected, "asked for {version}");
         raw.capabilities = answer["result"]["capabilities"].clone();
         raw.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
             .await;
@@ -1511,11 +1517,21 @@ async fn tool_results_keep_their_shape_in_every_version() {
                 assert_eq!(tool["outputSchema"]["type"], "object", "{version} {name}");
             }
         }
-        for (tool, args, key) in [
-            ("rez", json!({ "path": path }), "status"),
-            ("inspect", json!({ "path": path }), "sha256"),
-            ("formats", json!({}), "formats"),
-        ] {
+        let names: Vec<String> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        for tool in &names {
+            // The key every answer of a known tool has; a new tool is still checked for the
+            // shape (and needs a line here for its key).
+            let (args, key) = match tool.as_str() {
+                "rez" => (json!({ "path": path }), Some("status")),
+                "inspect" => (json!({ "path": path }), Some("sha256")),
+                "formats" => (json!({}), Some("formats")),
+                _ => (json!({}), None),
+            };
             let answer = raw
                 .request("tools/call", json!({ "name": tool, "arguments": args }))
                 .await;
@@ -1529,10 +1545,12 @@ async fn tool_results_keep_their_shape_in_every_version() {
                 result["structuredContent"].is_object(),
                 "{version} {tool}: {answer}"
             );
-            assert!(
-                result["structuredContent"].get(key).is_some(),
-                "{version} {tool} lacks {key}: {answer}"
-            );
+            if let Some(key) = key {
+                assert!(
+                    result["structuredContent"].get(key).is_some(),
+                    "{version} {tool} lacks {key}: {answer}"
+                );
+            }
         }
         // A failed result keeps its structured object too.
         let failed = raw
