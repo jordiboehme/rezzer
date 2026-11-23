@@ -35,6 +35,7 @@ skip = [
     # markup5ever (html5ever family 0.40) brings phf 0.14; hayro-interpret 0.8.0 keeps phf 0.13.
     { crate = "phf@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
     { crate = "phf_shared@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
+    { crate = "phf_generator@0.13.1", reason = "2026-11-23: hayro-interpret 0.8.0 is held (font_cache_key); markup5ever brings phf 0.14; goes with the hayro 0.9 move" },
 ]
 
 [advisories]
