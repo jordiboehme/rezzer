@@ -20,6 +20,71 @@ days old on 2026-11-23 (the dependabot cooldown), so released on 2026-11-16 or e
 
 ## Summary
 
+The dependency update for 0.2.0, as it stands on `chore/deps-0.2.0` at the close. Rust stays at 1.99.1.
+
+### Bumped
+
+| Crate | Old | New | Commit |
+|---|---|---|---|
+| toml | 1.2.1 | 1.2.2 | ed2c9716 |
+| toml_parser (transitive) | 1.1.5 | 1.1.6 | ed2c9716 |
+| anyhow | 1.0.104 | 1.0.105 | ed2c9716 |
+| zip (workspace and fuzz) | 9.6.0 | 9.6.1 | ed2c9716 |
+| brotli-decompressor | 6.3.1 | 6.3.2 | 05f12452 |
+| saphyr-parser | 0.3.4 | 0.4.0 | 140c32c2 (test first in f1f35b73) |
+| rmcp and rmcp-macros | 3.10.0 | 3.11.0 | 200686db (tests in b8ec77c2 and f4726959) |
+
+- toml 1.2.2, anyhow 1.0.105, saphyr-parser 0.4.0 and rmcp 3.11.0 were taken ahead of the 7-day rule on Jordi's word of 2026-11-23. zip 9.6.1 carries a security fix in `ZipArchive::new`, which zipguard reaches.
+- saphyr-parser 0.4.0 changes spans; a test pins the values of block scalars in frontmatter (f1f35b73).
+- rmcp 3.11.0: methods for prompts, resources and completion that Rezzer does not advertise now answer -32601, as the specification says. The change that drops non-object tool output (#1340) drops no Rezzer output. The tests pin the served methods, the negotiated version and the result shape of every tool. It adds one transitive crate, unicode-general-category 1.1.0.
+- The PDF scorecard after all bumps is identical to the baseline (below).
+
+### Held
+
+- hayro, hayro-interpret and hayro-syntax stay at 0.8.0. 0.9.0 drops `OutlineGlyph::font_cache_key`, which Rezzer uses (upstream issue #1620 is open); see "hayro". A dependabot ignore for the three crates is in PR #56.
+- No crate is held for the Rust floor.
+
+### Deferred
+
+- clap 4.6.7 to 4.6.8 reaches 7 full days at 2026-11-23 23:54 UTC.
+- zip 9.6.1 to 9.8.x is old enough from 2026-11-26 to 2026-11-30.
+- Both go into one small bump on the integration branch before the 0.2.0 close, with their gate.
+
+### CI and tool pins (PR #56, merged to main, not on this branch)
+
+- EmbarkStudios/cargo-deny-action v2.1.1 to v2.1.2 (70f81531115945ba6eb6b941ec9d39d063438eb9, cargo-deny 0.21.0).
+- taiki-e/install-action v2.90.3 to v2.90.5 (ab49d3c64680143e184118bed66a46419fc15519).
+- cargo-nextest 0.9.151 to 0.9.152, cargo-cyclonedx 0.5.9 to 0.5.10, zizmor 1.31.1 to 1.32.0.
+- A dependabot ignore for the hayro family. The other action pins are current or too young.
+
+### Fuzz lock
+
+`fuzz/Cargo.lock` was resolved again (474aedca). brotli-decompressor, saphyr-parser, toml, toml_parser and zip equal the workspace versions; only libfuzzer-sys and arbitrary are extra.
+
+### Gate on 474aedca
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --workspace --all-targets -- -D warnings`: clean on the host, x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc.
+- `cargo +1.99.1 check --workspace --all-targets --locked`: passes.
+- `cargo deny --all-features --locked check`: advisories ok, bans ok, licenses ok, sources ok.
+- `cargo nextest run --workspace` in 4 parts: 1262 of 1263, 1228 of 1228, 1195 of 1195, 1163 of 1163 (the corpus tests are part of it). The one failure is pagevision-eval `scorecard::tests::scorecard_matches_build`: it compares the pagevision-c version in scorecard.json with the build and was already red on the integration branch. da7361ad fixes it there (the version is no longer compared), so it goes away at the merge.
+
+### Duplicates
+
+`cargo tree -d --workspace -e normal` against the baseline: the same 22 duplicate crates, two versions each. No duplicate is added or removed. Only version lines moved (brotli-decompressor, rmcp, rmcp-macros, saphyr-parser, toml, zip). unicode-general-category 1.1.0 is a new single version, not a duplicate.
+
+### Release binary
+
+`cargo build --release -p rezzer`: 21,634,896 bytes against 21,551,392 at the baseline, 83,504 bytes more (+0.39%).
+
+### PDF scorecard
+
+`scorecard.sh` on 474aedca and `rescore.sh 7e360dc0` with the truth copy, MEASURE_FORMS set, against sc/before and sc/before-rescore: the scorecard and regions tables, the summary, all check files, the reads (dump) and the truth are identical. Both runs exit 4 with "1 assertion files have no read" as before. Total wrong stays 46.
+
+## Findings on 2026-11-23
+
+This is the audit as written before the bumps. The summary of the finished update is at the top of the document.
+
 - 51 crates are pinned exactly (52 pin lines: the fuzz crate pins zip again, at the same
   version as the workspace). Only `fuzz/Cargo.toml` pins crates outside the workspace table
   (libfuzzer-sys and zip); every member crate takes its versions from the workspace.
@@ -310,20 +375,20 @@ A pin counts as movable when the newest release is at least 7 days old on 2026-1
 
 ### CI action pins
 
-| Action | Pin (hash, comment) | Newest release | Date | 7 days old | Newest that qualifies |
-|---|---|---|---|---|---|
-| actions/checkout | 3d3c42e5 v7.0.1 | v7.0.1 | 2026-07-20 | yes | current |
-| actions/upload-artifact | cf430e03 v7.0.2 | v7.0.2 | 2026-10-07 | yes | current |
-| actions/download-artifact | 9000827c v8.0.2 | v8.0.2 | 2026-10-07 | yes | current |
-| actions/attest | 1e69f48a v4.2.2 | v4.2.2 | 2026-08-04 | yes | current |
-| Swatinem/rust-cache | d1527c8f v2.9.3 | v2.9.3 | 2026-10-20 | yes | current |
-| sigstore/cosign-installer | 756fe2d2 v4.1.3 | v4.1.3 | 2026-11-04 | yes | current |
-| EmbarkStudios/cargo-deny-action | 3c634983 v2.1.1 | v2.1.3 (cargo-deny 0.22.0) | 2026-11-19 | no (4 days) | v2.1.2 (cargo-deny 0.21.0, 2026-11-16) 70f81531115945ba6eb6b941ec9d39d063438eb9 |
-| taiki-e/install-action | cfdb7ed4 v2.90.3 | v2.90.8 | 2026-11-21 | no (2 days) | v2.90.5 (2026-11-15) ab49d3c64680143e184118bed66a46419fc15519; knows nextest 0.9.152 and cargo-cyclonedx 0.5.10 |
-| github/codeql-action (init, analyze, upload-sarif) | 33d7b85d v4.39.3 | v4.39.4 | 2026-11-20 | no (3 days) | v4.39.3, current |
-| ossf/scorecard-action | fa7117db v2.5.0 | v2.6.0 | 2026-11-19 | no (4 days) | v2.5.0, current |
-| zizmorcore/zizmor-action | 45d7276c v0.8.1 | v0.9.0 | 2026-11-22 | no (1 day) | v0.8.1, current |
-| devops-actions/actionlint | ec02b366 v0.1.13 | v1.0.0 | 2026-11-19 | no (4 days) | v0.1.13, current (v1.0.0 still ships actionlint 1.7.12) |
+| Action | Pin (hash, comment) | Newest release | Date | Newest hash | 7 days old | Newest that qualifies |
+|---|---|---|---|---|---|---|
+| actions/checkout | 3d3c42e5 v7.0.1 | v7.0.1 | 2026-07-20 | same | yes | current |
+| actions/upload-artifact | cf430e03 v7.0.2 | v7.0.2 | 2026-10-07 | same | yes | current |
+| actions/download-artifact | 9000827c v8.0.2 | v8.0.2 | 2026-10-07 | same | yes | current |
+| actions/attest | 1e69f48a v4.2.2 | v4.2.2 | 2026-08-04 | same | yes | current |
+| Swatinem/rust-cache | d1527c8f v2.9.3 | v2.9.3 | 2026-10-20 | same | yes | current |
+| sigstore/cosign-installer | 756fe2d2 v4.1.3 | v4.1.3 | 2026-11-04 | same | yes | current |
+| EmbarkStudios/cargo-deny-action | 3c634983 v2.1.1 | v2.1.3 (cargo-deny 0.22.0) | 2026-11-19 | 17aeb3c8 | no (4 days) | v2.1.2 (cargo-deny 0.21.0, 2026-11-16) 70f81531115945ba6eb6b941ec9d39d063438eb9 |
+| taiki-e/install-action | cfdb7ed4 v2.90.3 | v2.90.8 | 2026-11-21 | fe3acb53a98b62c772db35de75ce0e4595e7ca8c | no (2 days) | v2.90.5 (2026-11-15) ab49d3c64680143e184118bed66a46419fc15519; knows nextest 0.9.152 and cargo-cyclonedx 0.5.10 |
+| github/codeql-action (init, analyze, upload-sarif) | 33d7b85d v4.39.3 | v4.39.4 | 2026-11-20 | 1bd86f2fdb4b86187fa4059f16f31a3202acc9ea | no (3 days) | v4.39.3, current |
+| ossf/scorecard-action | fa7117db v2.5.0 | v2.6.0 | 2026-11-19 | 23f22cd43608bae7a1f1fa2603d7314dee9538a5 | no (4 days) | v2.5.0, current |
+| zizmorcore/zizmor-action | 45d7276c v0.8.1 | v0.9.0 | 2026-11-22 | bd12b495c90993a4301c73398142281a61499af3 | no (1 day) | v0.8.1, current |
+| devops-actions/actionlint | ec02b366 v0.1.13 | v1.0.0 | 2026-11-19 | 216abcda9203ffeaeb953db1b151c94e1927c5bf | no (4 days) | v0.1.13, current (v1.0.0 still ships actionlint 1.7.12) |
 
 Pins that move under the 7-day rule: cargo-deny-action to v2.1.2 and install-action to v2.90.5.
 
