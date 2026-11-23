@@ -18,6 +18,9 @@ fuzz_target!(|data: &[u8]| {
         max_attr_bytes: 32,
         max_data_url_bytes: 64,
         chunk_bytes: 17,
+        max_tag_attrs: 8,
+        max_formatting_attrs: 2,
+        max_formatting_attr_bytes: 16,
         max_work_per_byte: 8,
     };
     let mut ticks = 0u32;

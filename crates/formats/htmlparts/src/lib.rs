@@ -7,11 +7,14 @@
 #![forbid(unsafe_code)]
 
 mod parse;
+mod probe;
+mod scan;
 mod sink;
 mod tree;
 mod work;
 
 pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html};
+pub use probe::{Probe, probe};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use work::work_steps;
 
@@ -52,16 +55,45 @@ pub struct Caps {
     /// boundary. Reason: the parser's own work can grow faster than the input on hostile
     /// nesting; at 64 KiB the caller checks its time budget and stop flag often enough while
     /// the cost per call stays negligible. A value below 1 is read as 1, a value above 1 GiB
-    /// as 1 GiB (html5ever's text buffers hold at most 4 GiB).
+    /// as 1 GiB (html5ever's text buffers hold at most 4 GiB). Pieces also end where the
+    /// tree builder decides the tokenizer's state (after a `script`, `style`, `title` or
+    /// similar start tag, before `<![CDATA[`). The work allowance for a piece is granted
+    /// when it is fed, so for a page near [`Caps::max_work_per_byte`] the point where the
+    /// work cap freezes the tree depends on this size; a page under every cap reads the same
+    /// with any size.
     pub chunk_bytes: usize,
-    /// Work steps (sink calls and child scans, see [`work_steps`]) per byte fed, on top of
-    /// [`WORK_ALLOWANCE`]. Reason: measured 2026-11-23 on the ten real pages of the web-text
-    /// spike corpus (GOV.UK, MDN, W3C, WHATWG, schema.org and three Wikipedia articles, 3 KB
-    /// to 2.2 MB), the highest was 0.60 steps per byte (WHATWG tables); most are 0.2 to 0.4.
-    /// 64 is about 100 times that. The margin is wide on purpose: a valid page nested to the
-    /// full depth cap (256) with a tag every 4 bytes walks a 256-deep stack per tag, which is
-    /// 64 steps per byte, and a wrong freeze loses content, while a higher cap only costs
-    /// linear time. Hostile nesting passes it within a few thousand open elements.
+    /// Attributes in one tag, counted by a byte pre-scan before html5ever's tokenizer sees
+    /// the tag. The tokenizer compares each attribute name with all earlier ones, so a tag
+    /// with k attributes costs about k * k / 2 steps before any token reaches Rezzer. Over
+    /// the cap, nothing from that tag on is fed (`CapHit "tag_attrs"`). Reason: an attribute
+    /// takes at least 2 bytes, so a tag at the cap of 256 costs at most 32,896 checks for at
+    /// least 512 bytes, about the 64 steps per byte of the work cap: even a page of such tags
+    /// stays within it. Real tags have a few dozen attributes at most; the value equals
+    /// `max_attrs`.
+    pub max_tag_attrs: usize,
+    /// Attributes passed on per formatting start tag (`a`, `b`, `big`, `code`, `em`, `font`,
+    /// `i`, `nobr`, `s`, `small`, `strike`, `strong`, `tt`, `u`), the first ones kept
+    /// (`CapHit "formatting_attrs"`). Reason: html5ever keeps these tags in its list of
+    /// active formatting elements, copies their attributes each time it reopens one and
+    /// clones and sorts them when it compares two; real formatting tags carry a few
+    /// (`href`, `title`, `class`, `style`, `rel`), 16 keeps them all.
+    pub max_formatting_attrs: usize,
+    /// Total attribute bytes passed on per formatting start tag; attributes that would go
+    /// over are dropped (`CapHit "formatting_attr_bytes"`). Reason: bounds the cost of each
+    /// reopening and comparison to a constant; real links and their titles stay well below
+    /// 4 KiB (long tracking addresses are about 1 to 2 KiB). Other elements keep the general
+    /// caps, so an `img` with a large `data:` picture is read whole.
+    pub max_formatting_attr_bytes: usize,
+    /// Work steps per byte fed, on top of [`WORK_ALLOWANCE`]: sink calls and child scans
+    /// (see [`work_steps`]), the tokenizer's attribute checks, the formatting list walks and
+    /// 8 steps per attribute byte copied (see [`parse_html`]). Reason: measured 2026-11-23
+    /// on the ten real pages of the web-text spike corpus (GOV.UK, MDN, W3C, WHATWG,
+    /// schema.org and three Wikipedia articles, 3 KB to 2.2 MB), the highest was 7.1 steps
+    /// per byte (Wikipedia, where attributes are three quarters of the bytes and their copy
+    /// charge is most of the count); the others are 3 to 5.5. 64 is about 9 times that. The
+    /// margin is wide on purpose: a valid page nested to the full depth cap (256) with a tag
+    /// every 4 bytes walks a 256-deep stack per tag, which is 64 steps per byte, and a wrong
+    /// freeze loses content, while a higher cap only costs linear time.
     pub max_work_per_byte: u64,
 }
 
@@ -74,6 +106,9 @@ impl Default for Caps {
             max_attr_bytes: 1 << 20,
             max_data_url_bytes: 64 << 20,
             chunk_bytes: 64 << 10,
+            max_tag_attrs: 256,
+            max_formatting_attrs: 16,
+            max_formatting_attr_bytes: 4 << 10,
             max_work_per_byte: 64,
         }
     }
@@ -82,13 +117,13 @@ impl Default for Caps {
 /// A cap that was reached while reading one page. Each cap is recorded once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapHit {
-    /// The cap: `"nodes"`, `"depth"`, `"attrs"`, `"attr_bytes"`, `"data_url_bytes"` or
-    /// `"work"`.
+    /// The cap: `"nodes"`, `"depth"`, `"attrs"`, `"attr_bytes"`, `"data_url_bytes"`,
+    /// `"tag_attrs"`, `"formatting_attrs"`, `"formatting_attr_bytes"` or `"work"`.
     pub cap: &'static str,
     /// What the page asked for. For `"nodes"` the number of nodes the whole page would have
     /// made (text after the cap counted once per run of text); for `"depth"` the deepest
-    /// depth; for the attribute caps the largest count or length seen; for `"work"` the steps
-    /// spent when the gate closed.
+    /// depth; for the attribute caps the largest count or length seen (for `"tag_attrs"` the
+    /// count where the scan stopped); for `"work"` the steps spent when the gate closed.
     pub value: u64,
     /// The cap's value; for `"work"` the steps allowed for the bytes fed at that point.
     pub max: u64,

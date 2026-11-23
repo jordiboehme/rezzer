@@ -17,12 +17,21 @@ use html5ever::{Attribute, LocalName, Namespace, QualName, local_name, ns};
 
 use crate::parse::ParseFacts;
 use crate::tree::{Element, NodeId, NodeKind, Ns, Tree};
-use crate::{Caps, record, work};
+use crate::{Caps, probe, record, work};
 
 /// Steps the depth pass in `finish` may take per node: one visit in the walk, one when the
 /// node is flattened, one when it is dropped below a fragment. Reserved before the work cap
 /// lets a token through, so the cap holds for the whole parse.
 pub(crate) const FINISH_STEPS_PER_NODE: u64 = 3;
+
+/// Steps charged per attribute byte copied into the tree. Reason: html5ever makes a new
+/// element with the same attributes every time it reopens a formatting element (`<b>` left
+/// open across paragraphs), so the copies are not bounded by the input; charging them as
+/// work keeps the bytes held in the tree at most 1/8 of the work allowed, which is linear in
+/// the input (8 times the input at 64 steps per byte). Real pages copy each attribute about
+/// once, so this adds at most 8 steps per byte of attribute text (a page that is all inline
+/// `data:` pictures stays near 8 steps per byte, well under the work cap).
+pub(crate) const COPY_STEPS_PER_BYTE: u64 = 8;
 
 /// A handle html5ever holds on a node.
 #[derive(Clone)]
@@ -175,6 +184,17 @@ impl Sink {
             .saturating_add(reserve)
     }
 
+    /// Records a cap hit found outside the sink (the parse driver and its token gate).
+    pub(crate) fn cut(&self, cap: &'static str, value: u64, max: u64) {
+        record(&mut self.inner.borrow_mut().facts.cut, cap, value, max);
+    }
+
+    /// Adds work done outside the sink (attribute checks of the tokenizer, walks of the
+    /// formatting list) to the count the work cap compares.
+    pub(crate) fn charge(&self, n: u64) {
+        self.step(n);
+    }
+
     /// The work cap was reached: the tree is frozen as it is and the hit recorded with the
     /// work spent and the work allowed for the bytes fed so far.
     pub(crate) fn stop_for_work(&self, spent: u64, allowed: u64) {
@@ -223,7 +243,11 @@ impl Sink {
                 );
                 break;
             }
-            out.push((attr_name(&a.name), a.value.to_string()));
+            let name = attr_name(&a.name);
+            let bytes = (name.len() + a.value.len()) as u64;
+            self.step(COPY_STEPS_PER_BYTE.saturating_mul(bytes));
+            probe::attr_bytes(bytes);
+            out.push((name, a.value.to_string()));
         }
         out
     }

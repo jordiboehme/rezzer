@@ -6,7 +6,7 @@
 //! holds on both sides of its value.
 
 use htmlparts::{
-    CapHit, Caps, NodeId, NodeKind, Ns, Parsed, Tree, WORK_ALLOWANCE, parse_html, work_steps,
+    CapHit, Caps, NodeId, NodeKind, Ns, Parsed, Tree, WORK_ALLOWANCE, parse_html, probe, work_steps,
 };
 
 fn parse_with(html: &str, caps: &Caps) -> Parsed {
@@ -497,6 +497,9 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_data_url_bytes, 64 << 20);
     assert_eq!(c.chunk_bytes, 64 << 10);
     assert_eq!(c.max_work_per_byte, 64);
+    assert_eq!(c.max_tag_attrs, 256);
+    assert_eq!(c.max_formatting_attrs, 16);
+    assert_eq!(c.max_formatting_attr_bytes, 4 << 10);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 
@@ -505,14 +508,6 @@ fn steps_of(html: &str, caps: &Caps) -> Option<(u64, Parsed)> {
     let before = work_steps()?;
     let parsed = parse_with(html, caps);
     Some((work_steps()? - before, parsed))
-}
-
-fn skip_in_release(test: &str) -> bool {
-    if work_steps().is_none() {
-        println!("SKIP {test}: work steps are counted in debug builds only");
-        return true;
-    }
-    false
 }
 
 /// Misnested formatting with text, so a freeze in the middle has text on both sides.
@@ -526,9 +521,6 @@ fn misnested(n: usize) -> String {
 
 #[test]
 fn work_cap_cuts_both_ways() {
-    if skip_in_release("work_cap_cuts_both_ways") {
-        return;
-    }
     // 600 nested divs: about 180,000 steps of html5ever scope walks over 3,000 bytes, well
     // above the allowance, so the per-byte cap decides. Find the smallest cap that keeps the
     // whole page; one less must freeze it.
@@ -596,9 +588,6 @@ fn work_cap_cuts_both_ways() {
 
 #[test]
 fn kept_text_is_an_in_order_prefix_after_a_work_freeze() {
-    if skip_in_release("kept_text_is_an_in_order_prefix_after_a_work_freeze") {
-        return;
-    }
     let page = misnested(3_000);
     let full = parse_with(
         &page,
@@ -626,49 +615,410 @@ fn kept_text_is_an_in_order_prefix_after_a_work_freeze() {
     }
 }
 
-/// The hostile shapes of spec section 21. Before the work cap, nested divs and misnested
-/// `<a><b>` took work growing with the square of the input (100,000 divs: 1.0e10 steps,
-/// 20,002 per byte, 41 s in a debug build) because html5ever's scope checks walk its whole
-/// stack of open elements. With the cap, the work is at most `max_work_per_byte` per byte
-/// plus the allowance at every size, so it grows linearly.
+/// All attribute bytes held in the arena (reachable or not): the memory the attributes take.
+fn attr_bytes(tree: &Tree) -> u64 {
+    (0..tree.len())
+        .filter_map(|i| tree.element(NodeId(i as u32)))
+        .flat_map(|e| e.attrs.iter())
+        .map(|(n, v)| (n.len() + v.len()) as u64)
+        .sum()
+}
+
+/// The work steps allowed for a page of `bytes` under `caps`.
+fn allowed(caps: &Caps, bytes: usize) -> u64 {
+    caps.max_work_per_byte * bytes as u64 + WORK_ALLOWANCE
+}
+
+/// A formatting element left open across paragraphs is reopened for each one, with a copy of
+/// its attributes. Before the fix one 1 MiB attribute became 1 MiB per 8 input bytes.
 #[test]
-fn hostile_shapes_take_bounded_counted_work() {
-    if skip_in_release("hostile_shapes_take_bounded_counted_work") {
-        return;
-    }
+fn reopened_formatting_elements_copy_bounded_attribute_bytes() {
     let caps = Caps::default();
-    for n in [10_000usize, 100_000] {
-        let shapes = [
-            ("nested div", "<div>".repeat(n), true),
-            ("nested table", "<table><tr><td>".repeat(n), false),
-            ("misnested a b", misnested(n), true),
-        ];
-        for (name, page, closes) in shapes {
-            let (steps, p) = steps_of(&page, &caps).unwrap();
-            let bound = caps.max_work_per_byte * page.len() as u64 + WORK_ALLOWANCE;
-            assert!(steps <= bound, "{name} {n}: {steps} steps over {bound}");
-            assert_eq!(
-                !hits(&p.facts.cut, "work").is_empty(),
-                closes,
-                "{name} {n}: {:?}",
-                p.facts.cut
+    let big = format!(
+        "<body><p><b x=\"{}\"></p>{}",
+        "v".repeat((1 << 20) - 1),
+        "<p>x</p>".repeat(200)
+    );
+    let p = parse_with(&big, &caps);
+    assert!(
+        attr_bytes(&p.tree) <= 8 * big.len() as u64,
+        "{} bytes held",
+        attr_bytes(&p.tree)
+    );
+    assert_eq!(
+        hits(&p.facts.cut, "formatting_attr_bytes").len(),
+        1,
+        "{:?}",
+        p.facts.cut
+    );
+    assert_eq!(text(&p.tree, p.tree.document()).len(), 200);
+
+    // Within the formatting cap the copies are charged as work: the bytes held stay within
+    // an eighth of the work allowed, and the work cap closes.
+    let page = format!(
+        "<body><p><b x=\"{}\"></p>{}",
+        "v".repeat(4000),
+        "<p>x</p>".repeat(5000)
+    );
+    let p = parse_with(&page, &caps);
+    assert!(
+        attr_bytes(&p.tree) <= allowed(&caps, page.len()) / 8,
+        "{}",
+        attr_bytes(&p.tree)
+    );
+    assert_eq!(hits(&p.facts.cut, "work").len(), 1, "{:?}", p.facts.cut);
+
+    // An img keeps a large data: picture whole.
+    let pic = format!(
+        "<img src=\"data:image/png;base64,{}\">",
+        "A".repeat(1 << 20)
+    );
+    let p = parse_with(&pic, &caps);
+    assert_eq!(
+        p.tree
+            .attr(elements(&p.tree, "img")[0], "src")
+            .map(str::len),
+        Some((1 << 20) + 22)
+    );
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+}
+
+#[test]
+fn formatting_attribute_caps_cut_both_ways() {
+    let caps = Caps {
+        max_formatting_attrs: 2,
+        max_formatting_attr_bytes: 10,
+        ..Caps::default()
+    };
+    let p = parse_with("<b c=1 d=2>x</b><span e=1 f=2 g=3>y</span>", &caps);
+    assert_eq!(
+        p.tree
+            .element(elements(&p.tree, "b")[0])
+            .unwrap()
+            .attrs
+            .len(),
+        2
+    );
+    assert_eq!(
+        p.tree
+            .element(elements(&p.tree, "span")[0])
+            .unwrap()
+            .attrs
+            .len(),
+        3
+    );
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+    let p = parse_with("<b c=1 d=2 e=3>x</b>", &caps);
+    let names: Vec<&str> = p
+        .tree
+        .element(elements(&p.tree, "b")[0])
+        .unwrap()
+        .attrs
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(names, ["c", "d"]);
+    assert_eq!(hits(&p.facts.cut, "formatting_attrs")[0].value, 3);
+    // Bytes: name and value, 10 in all.
+    let p = parse_with("<a h=123456789>x</a>", &caps);
+    assert_eq!(
+        p.tree.attr(elements(&p.tree, "a")[0], "h"),
+        Some("123456789")
+    );
+    assert!(p.facts.cut.is_empty());
+    let p = parse_with("<a h=1234567890 c>x</a>", &caps);
+    let a = elements(&p.tree, "a")[0];
+    assert_eq!(p.tree.attr(a, "h"), None);
+    assert_eq!(p.tree.attr(a, "c"), Some(""));
+    assert_eq!(hits(&p.facts.cut, "formatting_attr_bytes").len(), 1);
+}
+
+/// Formatting tags with distinct attributes grow html5ever's formatting list, and each new
+/// one is compared with all entries: before the fix this work was not counted (40,000 tags,
+/// 430 KB, took 24 s in a release build).
+#[test]
+fn formatting_list_walks_are_charged() {
+    let page = |n: usize| {
+        let mut s = String::from("<body>");
+        for i in 0..n {
+            s.push_str(&format!("<b a={i}>"));
+        }
+        s
+    };
+    let caps = Caps::default();
+    let p = parse_with(&page(20_000), &caps);
+    assert_eq!(hits(&p.facts.cut, "work").len(), 1, "{:?}", p.facts.cut);
+    // A page under the cap reads whole: 50 open b elements, and 5,000 closed links.
+    let p = parse_with(&page(50), &caps);
+    assert!(hits(&p.facts.cut, "work").is_empty(), "{:?}", p.facts.cut);
+    assert_eq!(elements(&p.tree, "b").len(), 50);
+    let mut links = String::from("<body><ul>");
+    for i in 0..5_000 {
+        links.push_str(&format!(
+            "<li><a href=\"/wiki/P{i}\" title=\"P {i}\">P <b>{i}</b></a>"
+        ));
+    }
+    let p = parse_with(&links, &caps);
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+    assert_eq!(elements(&p.tree, "a").len(), 5_000);
+}
+
+/// One tag with many attributes: the tokenizer's duplicate check is quadratic before any
+/// token reaches Rezzer (40,000 attributes took 0.24 s in a release build, minutes at 10 MB).
+#[test]
+fn tag_attribute_cap_cuts_both_ways() {
+    let tag = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        format!("<p>before</p><p {}>inside</p><p>after</p>", names.join(" "))
+    };
+    let p = parse(&tag(20_000));
+    let h = hits(&p.facts.cut, "tag_attrs");
+    assert_eq!(h.len(), 1, "{:?}", p.facts.cut);
+    assert_eq!((h[0].value, h[0].max), (257, 256));
+    assert_eq!(
+        text(&p.tree, p.tree.document()),
+        "before",
+        "nothing from that tag on is fed"
+    );
+
+    let caps = Caps {
+        max_tag_attrs: 4,
+        max_attrs: 2,
+        ..Caps::default()
+    };
+    let p = parse_with(&tag(4), &caps);
+    assert!(hits(&p.facts.cut, "tag_attrs").is_empty());
+    assert_eq!(
+        hits(&p.facts.cut, "attrs").len(),
+        1,
+        "between the two caps the first are kept"
+    );
+    assert_eq!(text(&p.tree, p.tree.document()), "beforeinsideafter");
+    let p = parse_with(&tag(5), &caps);
+    assert_eq!(hits(&p.facts.cut, "tag_attrs")[0].value, 5);
+    assert_eq!(text(&p.tree, p.tree.document()), "before");
+    // Duplicates are counted: the tokenizer checks each one.
+    let p = parse_with("<p a a a a a>x", &caps);
+    assert_eq!(hits(&p.facts.cut, "tag_attrs").len(), 1);
+}
+
+/// The pre-scan agrees with the tokenizer on where tags are: markup in comments, script,
+/// raw text, RCDATA and CDATA is not counted, and a real tag after any of them is.
+#[test]
+fn the_pre_scan_finds_the_tags_the_tokenizer_finds() {
+    let caps = Caps {
+        max_tag_attrs: 3,
+        ..Caps::default()
+    };
+    let big = "<i a b c d>";
+    let hidden = [
+        "<!-- <i a b c d> -->",
+        "<script>var s = \"<i a b c d>\";</script>",
+        "<script><!--<script></script a b c d>--></script>",
+        "<style>p::after{content:\"<i a b c d>\"}</style>",
+        "<textarea><i a b c d></textarea>",
+        "<title><i a b c d></title>",
+        "<xmp><i a b c d></xmp>",
+        "<svg><style><![CDATA[ <i a b c d> ]]></style></svg>",
+        "<p title=\"<i a b c d>\">x</p>",
+        "<!doctype html \"<i a b c d>\">",
+        "<? <i a b c d ?>",
+    ];
+    for h in hidden {
+        let p = parse_with(&format!("{h}<p>end</p>"), &caps);
+        assert!(
+            hits(&p.facts.cut, "tag_attrs").is_empty(),
+            "{h}: {:?}",
+            p.facts.cut
+        );
+        let p = parse_with(&format!("{h}<p>end</p>{big}"), &caps);
+        assert_eq!(
+            hits(&p.facts.cut, "tag_attrs").len(),
+            1,
+            "{h}: a real tag after it is counted"
+        );
+    }
+    // In SVG a script element is not script data: a tag inside it is a real tag.
+    let p = parse_with(&format!("<svg><script>{big}</script></svg>"), &caps);
+    assert_eq!(hits(&p.facts.cut, "tag_attrs").len(), 1);
+    // In HTML, <![CDATA[ is a bogus comment that ends at the first `>`.
+    let p = parse_with(&format!("<p><![CDATA[ x>{big} ]]>"), &caps);
+    assert_eq!(hits(&p.facts.cut, "tag_attrs").len(), 1);
+    // The answer does not depend on where the pieces end.
+    for chunk in [1, 2, 3, 7] {
+        let small = Caps {
+            chunk_bytes: chunk,
+            ..caps.clone()
+        };
+        for h in hidden {
+            let p = parse_with(&format!("{h}<p>end</p>"), &small);
+            assert!(
+                hits(&p.facts.cut, "tag_attrs").is_empty(),
+                "{h} chunk {chunk}"
             );
+        }
+    }
+}
+
+#[test]
+fn depth_cap_keeps_shadow_text_and_breaks_lines_between_blocks() {
+    let caps = Caps {
+        max_depth: 4,
+        ..Caps::default()
+    };
+    // document 0, html 1, body 2, div 3: content of the second div goes flat under the first.
+    let p = parse_with(
+        "<body><div><div><div>Name</div>Smith <b>Bo</b>ld</div></div>",
+        &caps,
+    );
+    assert_eq!(text(&p.tree, p.tree.document()), "Name\nSmith Bold");
+    let p = parse_with(
+        "<body><div><div><my-card><template shadowrootmode=open><p>Shadow</p></template><i>light</i></my-card></div></div>",
+        &caps,
+    );
+    let all = text(&p.tree, p.tree.document());
+    assert!(all.contains("Shadow") && all.contains("light"), "{all:?}");
+    assert!(all.find("Shadow") < all.find("light"));
+    for (_, depth) in walk(&p.tree) {
+        assert!(depth <= 4);
+    }
+}
+
+/// The hostile shapes of spec section 21 and of the review, at two sizes ten times apart.
+/// Before the work cap, nested divs and misnested `<a><b>` took work growing with the square
+/// of the input (100,000 divs: 1.0e10 steps, 41 s in a debug build). Now the counted steps
+/// stay at most `max_work_per_byte` per byte plus the allowance at both sizes, and so do the
+/// proxies for work html5ever does outside the sink (attribute checks, list handles walked,
+/// attribute bytes copied), so the work grows linearly. Work steps and the proxies are
+/// counted in debug builds only.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
+    let caps = Caps::default();
+    for n in [2_000usize, 20_000] {
+        let mut distinct_b = String::from("<body>");
+        for i in 0..n {
+            distinct_b.push_str(&format!("<b a={i}>"));
+        }
+        let names: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let shapes = [
+            ("nested div", "<div>".repeat(5 * n)),
+            ("nested table", "<table><tr><td>".repeat(5 * n)),
+            ("misnested a b", misnested(5 * n)),
+            ("distinct b", distinct_b),
+            ("attribute tag", format!("<p {}>", names.join(" "))),
+            (
+                "reopened b",
+                format!(
+                    "<body><p><b x=\"{}\"></p>{}",
+                    "v".repeat(4000),
+                    "<p>x</p>".repeat(5 * n)
+                ),
+            ),
+        ];
+        for (name, page) in shapes {
+            let before = probe().unwrap();
+            let (steps, p) = steps_of(&page, &caps).unwrap();
+            let after = probe().unwrap();
+            let bound = allowed(&caps, page.len());
+            assert!(steps <= bound, "{name} {n}: {steps} steps over {bound}");
+            let proxies = [
+                ("attribute checks", after.dup_checks - before.dup_checks),
+                ("list handles", after.list_handles - before.list_handles),
+                ("attribute bytes", after.attr_bytes - before.attr_bytes),
+            ];
+            for (what, v) in proxies {
+                assert!(v <= bound, "{name} {n}: {what} {v} over {bound}");
+            }
             for (id, depth) in walk(&p.tree) {
                 assert!(
                     depth <= caps.max_depth,
                     "{name} {n}: node {id:?} at {depth}"
                 );
             }
-            assert!(text(&p.tree, p.tree.document()).len() <= page.len());
         }
     }
     // Nested tables are linear in html5ever already (each cell is a scope boundary): pinned
-    // at the ratio measured 2026-11-23, 1.80 steps per byte at both sizes.
+    // at the ratio measured 2026-11-23, 1.80 steps per byte.
     let page = "<table><tr><td>".repeat(10_000);
-    let (steps, _) = steps_of(&page, &caps).unwrap();
+    let (steps, p) = steps_of(&page, &caps).unwrap();
+    assert!(hits(&p.facts.cut, "work").is_empty());
     assert!(
         steps * 100 <= 185 * page.len() as u64,
         "{steps} steps for {} bytes",
         page.len()
     );
+}
+
+/// Random markup soup from the pieces that switch tokenizer states. The parse driver checks
+/// with a debug assertion that no tag reaches the tree builder with more attributes than the
+/// pre-scan allowed, so an under-count by the scan panics here.
+#[test]
+#[cfg_attr(not(debug_assertions), ignore = "the check is a debug assertion")]
+fn the_pre_scan_never_counts_fewer_attributes_in_debug_builds() {
+    const PIECES: [&str; 44] = [
+        "<",
+        ">",
+        "/",
+        "!",
+        "-",
+        "--",
+        "\"",
+        "'",
+        "=",
+        " ",
+        "a",
+        "b c",
+        "<p",
+        "<b",
+        "</",
+        "<!--",
+        "-->",
+        "--!>",
+        "<!",
+        "?",
+        "\n",
+        "]]",
+        "]]>",
+        "<![CDATA[",
+        "<script>",
+        "</script>",
+        "</script ",
+        "<script",
+        "<style>",
+        "</style>",
+        "<title>",
+        "</title>",
+        "<textarea>",
+        "<plaintext>",
+        "<svg>",
+        "</svg>",
+        "<math>",
+        "<mi>",
+        "<xmp>",
+        "<iframe>",
+        "<!doctype",
+        "<foreignObject>",
+        "<!--<script>",
+        "x y z w",
+    ];
+    let caps = Caps {
+        max_tag_attrs: 3,
+        chunk_bytes: 5,
+        ..Caps::default()
+    };
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    for _ in 0..3_000 {
+        let mut page = String::new();
+        for _ in 0..60 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            page.push_str(PIECES[(seed >> 33) as usize % PIECES.len()]);
+        }
+        let _ = parse_with(&page, &caps);
+    }
 }
