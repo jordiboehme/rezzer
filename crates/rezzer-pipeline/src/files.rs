@@ -27,6 +27,11 @@
 //! the original name, so `a:b.txt` and `a?b.txt` never share a file. On Unix and macOS the
 //! names stay as they are. The frontmatter's `resource` keeps the original name either way.
 //!
+//! Every file is written atomically (a temporary file, then a rename; see `folder.rs`), and a
+//! file Rezzer replaces whose content is the same stays untouched: for a Markdown file the
+//! `generated:` line of the frontmatter is ignored in that comparison, so a second identical
+//! run keeps the old `generated.at` and the old modification time (Q6).
+//!
 //! Rezzer replaces a Markdown file or JSON only when it wrote it for the same source:
 //! its frontmatter has `generated: { by: rezzer/` (a part also its `part:` key), or
 //! the JSON starts with `model_version`; and it names the same source. The same source is the
@@ -89,7 +94,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::config::{CacheOs, one_line};
-use crate::folder::{EntryKind, Folder};
+use crate::folder::{EntryKind, Folder, WriteMode};
 use crate::names::legal_name;
 
 /// The longest bundle name, in bytes.
@@ -909,24 +914,29 @@ fn remove_stale(folder: &Folder, keep: &HashSet<OsString>, which: Stale) -> std:
     Ok(())
 }
 
-/// Writes a new file `name` in `folder`, created exclusively, so a symlink is never written
-/// through. With `replace` an existing entry (also a symlink) is removed first without being
-/// followed; without it nothing is removed, and an entry that is there makes the write fail
-/// ("it appeared while Rezzer was writing").
+/// Writes the file `name` in `folder` atomically ([`Folder::write_atomic`]), so a symlink is
+/// never written through. With `replace` an existing file (or a symlink itself) is replaced,
+/// and one with the same content stays untouched ([`WriteMode::ReplaceIfChanged`]); without it
+/// nothing is replaced, and an entry that is there makes the write fail ("it appeared while
+/// Rezzer was writing"). A directory in the way fails both.
 fn write_new(folder: &Folder, name: &str, bytes: &[u8], replace: bool) -> std::io::Result<()> {
     match folder.kind(OsStr::new(name))? {
         Some(EntryKind::Dir) => {
             return Err(std::io::Error::other("a directory is in the way"));
         }
-        Some(_) if replace => folder.remove_file(OsStr::new(name))?,
-        Some(_) => {
+        Some(_) if !replace => {
             return Err(std::io::Error::other(
                 "it appeared while Rezzer was writing and is not replaced",
             ));
         }
-        None => {}
+        _ => {}
     }
-    folder.create_new(name, bytes)
+    let mode = if replace {
+        WriteMode::ReplaceIfChanged
+    } else {
+        WriteMode::New
+    };
+    folder.write_atomic(name, bytes, mode, None).map(drop)
 }
 
 #[cfg(test)]

@@ -23,6 +23,19 @@
 //! under the output folder that someone swaps for a link between that check and the call can
 //! still redirect a write or a removal there. Handle-relative calls on Windows need
 //! `NtCreateFile` with a root handle, which this code does not use yet.
+//!
+//! Writes are atomic ([`Folder::write_atomic`]): the bytes go to a temporary file
+//! `.<name>.rezzer-<pid>-<n>` (in the folder or in a given temporary folder on the same file
+//! system), are synced, and only then take the name by `rename`. A reader never sees half a
+//! file, and the temporary file is removed on every error. [`WriteMode::New`] never replaces:
+//! the temporary file is hard-linked to the name (which fails on an existing entry, a symlink
+//! included) and then unlinked. Where the file system has no hard links (`ENOTSUP`, `EPERM`
+//! or `EMLINK`: exFAT, FAT, many SMB shares) it checks without following a symlink that the
+//! name is free and then renames; that fallback has the small race the old exclusive create
+//! also had (an entry made between the check and the rename is replaced).
+//! [`WriteMode::ReplaceIfChanged`] keeps an existing file whose content is the same (for a
+//! `.md` file [`same_but_generated`]: the `generated:` line of the frontmatter is ignored), so
+//! a second identical run leaves the file, its time and its old `generated.at` untouched.
 
 use std::ffi::OsStr;
 use std::io::{self, ErrorKind};
@@ -37,6 +50,80 @@ pub enum EntryKind {
     Dir,
     /// Anything else: a symlink, a FIFO, a socket, a device.
     Other,
+}
+
+/// How [`Folder::write_atomic`] treats a name that is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// Never replace: an existing entry (also a symlink) makes the write fail.
+    New,
+    /// Replace an existing file, or a symlink itself, never its target.
+    Replace,
+    /// As `Replace`, but an existing file with the same content stays as it is.
+    ReplaceIfChanged,
+}
+
+/// What [`Folder::write_atomic`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Written {
+    /// The name was free and now holds the bytes.
+    Created,
+    /// The name held something else and now holds the bytes.
+    Replaced,
+    /// The name already held the same content and was not touched.
+    Unchanged,
+}
+
+/// Whether two Markdown files are the same but for the `generated:` line in the leading `---`
+/// block (the time a run wrote it). Only the first such line inside that block is ignored; a
+/// `generated:` line in the body is compared like any other. Without a leading block on both
+/// sides the bytes are compared.
+pub fn same_but_generated(old: &[u8], new: &[u8]) -> bool {
+    match (without_generated(old), without_generated(new)) {
+        (Some(a), Some(b)) => a == b,
+        _ => old == new,
+    }
+}
+
+/// The text without the first `generated: ` line of the leading `---` block; `None` when it has
+/// no such block (opened and closed by a line `---`).
+fn without_generated(text: &[u8]) -> Option<Vec<u8>> {
+    let fence = |line: &[u8]| {
+        let line = line.strip_suffix(b"\n").unwrap_or(line);
+        line.strip_suffix(b"\r").unwrap_or(line) == b"---"
+    };
+    let mut lines = text.split_inclusive(|b| *b == b'\n');
+    let opener = lines.next().filter(|line| fence(line))?;
+    let mut out = Vec::with_capacity(text.len());
+    out.extend_from_slice(opener);
+    let mut dropped = false;
+    for line in lines.by_ref() {
+        if fence(line) {
+            out.extend_from_slice(line);
+            out.extend(lines.flatten());
+            return Some(out);
+        }
+        if !dropped && line.starts_with(b"generated: ") {
+            dropped = true;
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    None
+}
+
+/// A counter for temporary names (with the process id, so two runs never meet).
+static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The temporary name for `name`: a hidden file Crystalline skips, with the name cut to
+/// 100 bytes (at a character) so the whole stays under the 255 byte limit of file names.
+fn tmp_name(name: &str) -> String {
+    let mut end = name.len().min(100);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let n = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(".{}.rezzer-{}-{n}", &name[..end], std::process::id())
 }
 
 /// A folder opened once (see the module docs).
@@ -138,10 +225,86 @@ impl Folder {
         std::fs::create_dir_all(path)?;
         Folder::open(path)?.ok_or_else(|| io::Error::from(ErrorKind::NotFound))
     }
+
+    /// Writes `bytes` as the file `name` in one atomic step (see the module docs): a
+    /// temporary file in `tmp` (default: this folder) is written, synced and then moved to the
+    /// name, so a reader sees the old file or the whole new one. `mode` says what an existing
+    /// name means. The temporary file is removed on every error.
+    pub fn write_atomic(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        mode: WriteMode,
+        tmp: Option<&Folder>,
+    ) -> io::Result<Written> {
+        let os = component(OsStr::new(name))?;
+        let tmp_dir = tmp.unwrap_or(self);
+        let temp = tmp_name(name);
+        let mut file = tmp_dir.create_file(&temp)?;
+        let result = (|| {
+            use std::io::Write;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            drop(file);
+            match mode {
+                WriteMode::New => {
+                    tmp_dir.link_new(&temp, self, name)?;
+                    Ok(Written::Created)
+                }
+                WriteMode::Replace => {
+                    let existed = self.kind(os)?.is_some();
+                    tmp_dir.rename_over(&temp, self, name)?;
+                    Ok(if existed {
+                        Written::Replaced
+                    } else {
+                        Written::Created
+                    })
+                }
+                WriteMode::ReplaceIfChanged => {
+                    let old = match self.open_file(os) {
+                        Err(e) if e.kind() == ErrorKind::NotFound => None,
+                        other => other?,
+                    };
+                    let existed = match old {
+                        Some(mut old) => {
+                            let mut old_bytes = Vec::new();
+                            io::Read::read_to_end(&mut old, &mut old_bytes)?;
+                            let same = if name.ends_with(".md") {
+                                same_but_generated(&old_bytes, bytes)
+                            } else {
+                                old_bytes == bytes
+                            };
+                            if same {
+                                return Ok(Written::Unchanged);
+                            }
+                            true
+                        }
+                        None => self.kind(os)?.is_some(),
+                    };
+                    tmp_dir.rename_over(&temp, self, name)?;
+                    Ok(if existed {
+                        Written::Replaced
+                    } else {
+                        Written::Created
+                    })
+                }
+            }
+        })();
+        // After a rename the temporary name is gone and this fails with NotFound, which is
+        // fine; after a link, or an error, or `Unchanged`, it removes the leftover.
+        let _ = tmp_dir.remove_file(OsStr::new(&temp));
+        result
+    }
+
+    /// Creates the file `name` exclusively for writing, never through a symlink; an existing
+    /// entry fails it.
+    pub fn create_file(&self, name: &str) -> io::Result<std::fs::File> {
+        self.create_file_impl(component(OsStr::new(name))?)
+    }
 }
 
 #[cfg(unix)]
-pub use unix::file_meta;
+pub use unix::{file_meta, force_link_error_for_tests};
 
 #[cfg(unix)]
 mod unix {
@@ -155,6 +318,25 @@ mod unix {
     use rustix::io::Errno;
 
     use super::{EntryKind, Folder, Meta, appeared, component, not_plain};
+
+    thread_local! {
+        /// Test switch: the error the next hard-link steps of this thread fail with.
+        static FORCED_LINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Makes every hard-link step of the calling thread fail with the OS error `errno` (so a
+    /// test reaches the rename fallback of [`Folder::write_atomic`] on a file system that has
+    /// links); `None` switches it off again. For tests only.
+    #[doc(hidden)]
+    pub fn force_link_error_for_tests(errno: Option<i32>) {
+        FORCED_LINK_ERRNO.with(|cell| cell.set(errno));
+    }
+
+    fn forced_link_errno() -> Option<Errno> {
+        FORCED_LINK_ERRNO
+            .with(std::cell::Cell::get)
+            .map(Errno::from_raw_os_error)
+    }
 
     /// The kind of a file type, a symlink as [`EntryKind::Other`].
     fn kind_of(file_type: FileType) -> EntryKind {
@@ -286,19 +468,100 @@ mod unix {
             Ok(Some(File::from(fd)))
         }
 
-        /// Creates the file `name` exclusively, never through a symlink, and writes `bytes`.
-        /// An entry that is there fails it ("it appeared while Rezzer was writing").
-        pub(crate) fn create_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-            use std::io::Write;
-            let os = component(OsStr::new(name))?;
+        /// `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW` (see [`Folder::create_file`]).
+        pub(super) fn create_file_impl(&self, name: &OsStr) -> io::Result<File> {
             let flags =
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let fd = match rustix::fs::openat(&self.fd, os, flags, Mode::from_raw_mode(0o666)) {
-                Ok(fd) => fd,
-                Err(Errno::EXIST) => return Err(appeared()),
-                Err(e) => return Err(e.into()),
+            let fd = rustix::fs::openat(&self.fd, name, flags, Mode::from_raw_mode(0o666))?;
+            Ok(File::from(fd))
+        }
+
+        /// Opens the file `name` for appending, made when missing, never through a symlink
+        /// (`O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW`).
+        pub fn open_append(&self, name: &str) -> io::Result<File> {
+            let name = component(OsStr::new(name))?;
+            let flags = OFlags::WRONLY
+                | OFlags::CREATE
+                | OFlags::APPEND
+                | OFlags::NOFOLLOW
+                | OFlags::CLOEXEC;
+            let fd = rustix::fs::openat(&self.fd, name, flags, Mode::from_raw_mode(0o666))?;
+            Ok(File::from(fd))
+        }
+
+        /// Gives the file `name` of this folder the name `to_name` in `to` as a second hard
+        /// link, which fails on an existing entry; then the old name is unlinked by the
+        /// caller. Where hard links are not possible (`ENOTSUP`, `EPERM`, `EMLINK`) it checks
+        /// without following that `to_name` is free and renames (the small race in the
+        /// module docs).
+        pub(super) fn link_new(&self, name: &str, to: &Folder, to_name: &str) -> io::Result<()> {
+            let (from, target) = (
+                component(OsStr::new(name))?,
+                component(OsStr::new(to_name))?,
+            );
+            let linked = match forced_link_errno() {
+                Some(errno) => Err(errno),
+                None => rustix::fs::linkat(&self.fd, from, &to.fd, target, AtFlags::empty()),
             };
-            File::from(fd).write_all(bytes)
+            match linked {
+                Ok(()) => Ok(()),
+                Err(Errno::EXIST) => Err(appeared()),
+                Err(Errno::NOTSUP | Errno::PERM | Errno::MLINK) => {
+                    match rustix::fs::statat(&to.fd, target, AtFlags::SYMLINK_NOFOLLOW) {
+                        Ok(_) => Err(appeared()),
+                        Err(Errno::NOENT) => {
+                            Ok(rustix::fs::renameat(&self.fd, from, &to.fd, target)?)
+                        }
+                        Err(e) => Err(e.into()),
+                    }
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+
+        /// Renames the file `name` onto `to_name` in `to`, replacing what is there (a symlink
+        /// itself, never its target).
+        pub(super) fn rename_over(&self, name: &str, to: &Folder, to_name: &str) -> io::Result<()> {
+            let (from, target) = (
+                component(OsStr::new(name))?,
+                component(OsStr::new(to_name))?,
+            );
+            Ok(rustix::fs::renameat(&self.fd, from, &to.fd, target)?)
+        }
+
+        /// Moves the entry `name` to `to_name` in `to` and never replaces a target (an
+        /// existing entry, a symlink included, fails it and both stay): `renameat2` with
+        /// `RENAME_NOREPLACE` on Linux, `renameatx_np` with `RENAME_EXCL` on macOS. A file
+        /// system that does not know the flag gets a no-follow existence check and a rename
+        /// (the small race in the module docs).
+        pub fn rename_into(&self, name: &OsStr, to: &Folder, to_name: &str) -> io::Result<()> {
+            let (from, target) = (component(name)?, component(OsStr::new(to_name))?);
+            #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+            {
+                use rustix::fs::RenameFlags;
+                match rustix::fs::renameat_with(
+                    &self.fd,
+                    from,
+                    &to.fd,
+                    target,
+                    RenameFlags::NOREPLACE,
+                ) {
+                    Ok(()) => return Ok(()),
+                    Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            match rustix::fs::statat(&to.fd, target, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                Err(Errno::NOENT) => Ok(rustix::fs::renameat(&self.fd, from, &to.fd, target)?),
+                Err(e) => Err(e.into()),
+            }
+        }
+
+        /// Flushes the folder's entries to disk (`fsync` of the handle), so a rename or a new
+        /// file survives a crash.
+        pub fn sync(&self) -> io::Result<()> {
+            Ok(rustix::fs::fsync(&self.fd)?)
         }
 
         /// Removes the file `name`; a symlink itself is removed, never its target.
@@ -468,19 +731,64 @@ mod by_path {
             Ok(file.metadata()?.is_file().then_some(file))
         }
 
-        /// Creates the file `name` exclusively and writes `bytes`.
-        pub(crate) fn create_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-            use std::io::Write;
-            let path = self.path.join(component(OsStr::new(name))?);
-            let mut file = std::fs::OpenOptions::new()
+        /// Creates the file `name` exclusively for writing.
+        pub(super) fn create_file_impl(&self, name: &OsStr) -> io::Result<File> {
+            std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(path)
-                .map_err(|e| match e.kind() {
-                    ErrorKind::AlreadyExists => appeared(),
-                    _ => e,
-                })?;
-            file.write_all(bytes)
+                .open(self.path.join(name))
+        }
+
+        /// Opens the file `name` for appending, made when missing; a symlink is refused (by
+        /// a check first, the known limit in the module docs).
+        pub fn open_append(&self, name: &str) -> io::Result<File> {
+            let os = component(OsStr::new(name))?;
+            if matches!(self.kind(os)?, Some(kind) if kind != EntryKind::File) {
+                return Err(io::Error::other("it is not a regular file"));
+            }
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(self.path.join(os))
+        }
+
+        /// Gives the file `name` the name `to_name` in `to` as a hard link, never replacing;
+        /// without links, a check and a rename.
+        pub(super) fn link_new(&self, name: &str, to: &Folder, to_name: &str) -> io::Result<()> {
+            let from = self.path.join(component(OsStr::new(name))?);
+            let target = to.path.join(component(OsStr::new(to_name))?);
+            match std::fs::hard_link(&from, &target) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(appeared()),
+                Err(_) => {
+                    if to.kind(OsStr::new(to_name))?.is_some() {
+                        return Err(appeared());
+                    }
+                    std::fs::rename(from, target)
+                }
+            }
+        }
+
+        /// Renames the file `name` onto `to_name` in `to`, replacing what is there.
+        pub(super) fn rename_over(&self, name: &str, to: &Folder, to_name: &str) -> io::Result<()> {
+            let from = self.path.join(component(OsStr::new(name))?);
+            std::fs::rename(from, to.path.join(component(OsStr::new(to_name))?))
+        }
+
+        /// Moves the entry `name` to `to_name` in `to` and never replaces a target (a check
+        /// first, the known limit in the module docs).
+        pub fn rename_into(&self, name: &OsStr, to: &Folder, to_name: &str) -> io::Result<()> {
+            let from = self.path.join(component(name)?);
+            let target = to.path.join(component(OsStr::new(to_name))?);
+            if to.kind(OsStr::new(to_name))?.is_some() {
+                return Err(io::Error::from(ErrorKind::AlreadyExists));
+            }
+            std::fs::rename(from, target)
+        }
+
+        /// Nothing to flush by handle here.
+        pub fn sync(&self) -> io::Result<()> {
+            Ok(())
         }
 
         /// Removes the file `name`; a symlink itself is removed, never its target.
@@ -545,7 +853,7 @@ mod tests {
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
 
-    use super::{EntryKind, Folder};
+    use super::{EntryKind, Folder, WriteMode};
 
     /// A handle keeps pointing at the folder it opened: a swap of its name for a symlink
     /// redirects no write.
@@ -558,7 +866,9 @@ mod tests {
         let parts = out.sub("x.parts", true).unwrap();
         std::fs::rename(root.path().join("x.parts"), root.path().join("moved")).unwrap();
         symlink(&victim, root.path().join("x.parts")).unwrap();
-        parts.create_new("a.md", b"part").unwrap();
+        parts
+            .write_atomic("a.md", b"part", WriteMode::New, None)
+            .unwrap();
         assert_eq!(
             std::fs::read(root.path().join("moved/a.md")).unwrap(),
             b"part"
@@ -623,12 +933,13 @@ mod tests {
         symlink(&real, &link).unwrap();
         let out = Folder::open(&link).unwrap().unwrap();
         assert_eq!(out.path(), link);
-        out.create_new("a.md", b"a").unwrap();
+        out.write_atomic("a.md", b"a", WriteMode::New, None)
+            .unwrap();
         assert_eq!(std::fs::read(real.join("a.md")).unwrap(), b"a");
         let out = Folder::create(&link).unwrap();
         out.sub("a.parts", true)
             .unwrap()
-            .create_new("b.md", b"b")
+            .write_atomic("b.md", b"b", WriteMode::New, None)
             .unwrap();
         assert_eq!(std::fs::read(real.join("a.parts/b.md")).unwrap(), b"b");
         // A missing folder is no handle; one under a file is an error, not a missing one.
@@ -660,7 +971,11 @@ mod tests {
             refused(out.sub(name, false).map(drop), name, "sub");
             refused(out.sub(name, true).map(drop), name, "sub create");
             refused(out.open_file(os).map(drop), name, "open_file");
-            refused(out.create_new(name, b"x"), name, "create_new");
+            refused(
+                out.write_atomic(name, b"x", WriteMode::New, None).map(drop),
+                name,
+                "write_atomic",
+            );
             refused(out.remove_file(os), name, "remove_file");
             refused(out.remove_dir(name), name, "remove_dir");
         }
@@ -689,7 +1004,8 @@ mod tests {
     fn entries_give_each_kind_without_following() {
         let root = tempfile::tempdir().unwrap();
         let out = Folder::create(root.path()).unwrap();
-        out.create_new("file.md", b"x").unwrap();
+        out.write_atomic("file.md", b"x", WriteMode::New, None)
+            .unwrap();
         out.sub("dir", true).unwrap();
         symlink(root.path().join("dir"), root.path().join("link")).unwrap();
         let mut entries = out.entries().unwrap();
@@ -707,9 +1023,12 @@ mod tests {
         out.remove_dir("dir").unwrap();
         out.remove_file(OsStr::new("file.md")).unwrap();
         assert!(out.entries().unwrap().is_empty());
-        // `create_new` never replaces.
-        out.create_new("a.md", b"first").unwrap();
-        let err = out.create_new("a.md", b"second").unwrap_err();
+        // A `New` write never replaces.
+        out.write_atomic("a.md", b"first", WriteMode::New, None)
+            .unwrap();
+        let err = out
+            .write_atomic("a.md", b"second", WriteMode::New, None)
+            .unwrap_err();
         assert_eq!(
             err.to_string(),
             "it appeared while Rezzer was writing and is not replaced"

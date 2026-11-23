@@ -3166,3 +3166,39 @@ fn geometry_request_skips_cache() {
     assert!(paragraphs(&later.document.unwrap()).is_empty());
     assert_eq!(cache_files(dir.path()).len(), 1);
 }
+
+#[test]
+fn a_second_identical_run_with_output_dir_keeps_the_file_untouched() {
+    let (registry, _) = pictures(&[]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("note.txt");
+    std::fs::write(&file, "hello\n").unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let run = |at: &str| {
+        let req = Request {
+            output_dir: Some(out.path().to_path_buf()),
+            generated_at: Some(at.to_string()),
+            ..request()
+        };
+        let res = pipeline.run_path(&file, &req);
+        assert!(res.document.is_some());
+    };
+    run("2026-01-01T00:00:00Z");
+    let md = out.path().join("note.txt.md");
+    let first = std::fs::read(&md).unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("2026-01-01T00:00:00Z"));
+    let mtime = std::fs::metadata(&md).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    run("2026-02-02T00:00:00Z");
+    assert_eq!(std::fs::read(&md).unwrap(), first);
+    assert_eq!(std::fs::metadata(&md).unwrap().modified().unwrap(), mtime);
+    let names: Vec<_> = std::fs::read_dir(out.path()).unwrap().collect();
+    assert!(names.iter().all(|e| {
+        !e.as_ref()
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".rezzer-")
+    }));
+}
