@@ -184,10 +184,41 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
     };
     let leaf = settle_run_leaf(leaf, &name, &existing)
         .map_err(|e| ConvertError::OutputName(e.to_string()))?;
+    check_run_folder(&canonical, output, &leaf)?;
     Ok(Plan {
         source: canonical,
         leaf,
     })
+}
+
+/// Refuses a run folder that is the source itself (`rezzer convert docs -o .`) or a folder of
+/// the source that is not a run folder yet (`rezzer convert . -o .` with a source folder named
+/// like the run leaf): Rezzer never writes into its source. A run folder inside the source that
+/// Rezzer made (it holds `.rezzer/`) is fine, the walk skips it. [`convert`] checks the first
+/// case again by identity, after the folder is open.
+fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), ConvertError> {
+    let Ok(run) = std::fs::canonicalize(output.join(leaf)).map(rezzer_pipeline::strip_verbatim)
+    else {
+        return Ok(());
+    };
+    if run == source {
+        return Err(same_as_source(&run));
+    }
+    if run.starts_with(source) && !run.join(STATE_DIR).is_dir() {
+        return Err(ConvertError::OutputName(format!(
+            "the run folder {} is a folder of the source {}; Rezzer does not write into its              source, give another output folder",
+            run.display(),
+            source.display()
+        )));
+    }
+    Ok(())
+}
+
+fn same_as_source(run: &Path) -> ConvertError {
+    ConvertError::OutputName(format!(
+        "the run folder {} would be the source folder itself; Rezzer does not write into its          source, give an output folder outside it",
+        run.display()
+    ))
 }
 
 /// Whether the file starts like a ZIP archive (a local header or an empty archive's end
@@ -282,6 +313,9 @@ struct Run<'a> {
     made: BTreeSet<String>,
     titles: BTreeMap<String, String>,
     summary: Summary,
+    /// The folder the walk leaves out (device, inode): the output root, or the run folder
+    /// when the output root is the source root.
+    skip: Option<(u64, u64)>,
 }
 
 /// What became of one unit.
@@ -323,6 +357,19 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     if made {
         out_root.sync().map_err(|e| write(&opts.output, e))?;
     }
+    let src_id = src_root.self_meta().ok().map(|m| (m.dev, m.ino));
+    let run_id = run.self_meta().ok().map(|m| (m.dev, m.ino));
+    if run_id.is_some_and(|id| id.1 != 0) && run_id == src_id {
+        return Err(same_as_source(&run_path));
+    }
+    // The walk leaves the output root out; when the output root is the source root, only the
+    // run folder in it.
+    let out_id = out_root.self_meta().ok().map(|m| (m.dev, m.ino));
+    let skip = if out_id.is_some_and(|id| id.1 != 0) && out_id == src_id {
+        run_id
+    } else {
+        out_id
+    };
     let state_path = run.path().join(STATE_DIR);
     let (state, made) = sub_made(&run, STATE_DIR).map_err(|e| write(&state_path, e))?;
     if made {
@@ -373,6 +420,7 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         made: BTreeSet::from([plan.leaf.clone()]),
         titles: BTreeMap::new(),
         summary: Summary::default(),
+        skip,
     };
     let ended = r.work();
     let (status, message) = match ended {
@@ -460,10 +508,9 @@ impl Run<'_> {
     /// whether a cancel stopped it; an error is a write failure, which stops the run.
     fn work(&mut self) -> Result<bool, String> {
         self.opts.progress.update(|p| p.phase = "walk".to_string());
-        let skip = self.out_root.self_meta().ok().map(|m| (m.dev, m.ino));
         let walk_opts = WalkOptions {
             include_hidden: self.opts.include_hidden,
-            skip,
+            skip: self.skip,
         };
         let walked = walk_folder(
             &self.src_root,
@@ -744,6 +791,11 @@ impl Run<'_> {
         );
         e.what = Some("file".to_string());
         e.why = Some(why);
+        // The outputs of the last read stay named: a file being written during the run must
+        // not lose them. The unit is read again on the next run (the line is no unit line).
+        if let Some(previous) = self.entries.get(&item.address) {
+            e.outputs = previous.outputs.clone();
+        }
         self.summary.not_read += 1;
         self.record(e)
     }

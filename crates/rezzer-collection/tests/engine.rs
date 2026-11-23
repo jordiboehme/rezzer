@@ -480,3 +480,101 @@ fn an_entry_limit_loss_keeps_the_level_line() {
     assert_eq!(r.summary.not_read, 1);
     assert_eq!(r.summary.read, 1);
 }
+
+#[test]
+fn a_run_folder_that_is_the_source_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let docs = a.join("docs");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(docs.join("x.txt"), "x\n").unwrap();
+    let before = snapshot(&a);
+    let err = plan_run(&ConvertSource::Path(docs.clone()), &a).unwrap_err();
+    assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+    let (p, reads) = counting_pipeline("1");
+    let err = convert(&p, &opts(&docs, &a)).unwrap_err();
+    assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+    assert!(err.to_string().contains("source folder itself"), "{err}");
+    assert_eq!(snapshot(&a), before);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_source_folder_named_like_the_run_folder_is_never_written() {
+    // `convert src -o src` would plan src/src, which is a folder of the source.
+    let (_dir, src, _) = tree();
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(src.join("src/inner.txt"), "inner\n").unwrap();
+    let before = snapshot(&src);
+    let (p, _) = counting_pipeline("1");
+    let err = convert(&p, &opts(&src, &src)).unwrap_err();
+    assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+    assert!(
+        err.to_string().contains("is a folder of the source"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&src), before);
+}
+
+#[test]
+fn an_output_that_is_the_source_skips_its_run_folder() {
+    let (_dir, src, _) = tree();
+    let (p, _) = counting_pipeline("1");
+    let first = convert(&p, &opts(&src, &src)).unwrap();
+    assert_eq!(first.run_dir, src.join("src"));
+    assert_eq!(first.summary.units, 3);
+    let second = convert(&p, &opts(&src, &src)).unwrap();
+    assert_eq!((second.summary.units, second.summary.read), (3, 0));
+    let loaded = load(&state(&second.run_dir)).unwrap();
+    assert!(!loaded.entries.keys().any(|k| k.starts_with("src/src")));
+}
+
+#[test]
+fn an_output_inside_the_source_is_not_converted_again() {
+    let (_dir, src, _) = tree();
+    let out = src.join("out");
+    let (p, _) = counting_pipeline("1");
+    let first = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(first.summary.units, 3);
+    let second = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((second.summary.units, second.summary.read), (3, 0));
+    let loaded = load(&state(&second.run_dir)).unwrap();
+    assert!(!loaded.entries.keys().any(|k| k.starts_with("src/out")));
+}
+
+#[test]
+fn a_file_changed_during_the_run_keeps_its_old_outputs_named() {
+    let (_dir, src, out) = tree();
+    let (p, _) = counting_pipeline("1");
+    convert(&p, &opts(&src, &out)).unwrap();
+    std::fs::write(src.join("a.txt"), "alpha two\n").unwrap();
+    let file = src.join("a.txt");
+    let hooks = TestHooks {
+        before_read: Some(Arc::new(move |address: &str| {
+            if address == "src/a.txt" {
+                std::fs::write(&file, "alpha three, longer\n").unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!((r.summary.read, r.summary.not_read), (0, 1));
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let a = &loaded.entries["src/a.txt"];
+    assert_eq!(a.kind, JournalKind::NotRead);
+    assert_eq!(
+        a.why.as_deref(),
+        Some("changed while Rezzer was reading: size or time changed")
+    );
+    assert_eq!(a.outputs.len(), 1);
+    assert_eq!(a.outputs[0].path, "src/a.txt.md");
+    // The next run reads it.
+    assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 1);
+}
