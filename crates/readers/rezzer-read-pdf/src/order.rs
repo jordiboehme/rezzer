@@ -461,6 +461,13 @@ fn gap(free: f32, padded: bool, f: &Frag) -> f32 {
 
 /// The vertical extent of a fragment: a quarter of its size below the baseline, three
 /// quarters above.
+/// Whether the place of `f` is no finite number: a damaged file's text has no place to order
+/// it by, so [`pieces_in`] keeps such fragments together at the end, in the order the file
+/// gives them.
+fn placeless(f: &Frag) -> bool {
+    !(f.x.is_finite() && f.y.is_finite() && f.size.is_finite())
+}
+
 fn extent(f: &Frag) -> (f32, f32) {
     (f.y - 0.25 * f.size, f.y + 0.75 * f.size)
 }
@@ -500,15 +507,32 @@ fn pieces(frags: &[Frag]) -> Vec<Piece> {
 /// [`pieces`] of the fragments `ids`, rows numbered from `base`, with the number of rows.
 fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec<Piece>, usize) {
     let mut order: Vec<usize> = ids.to_vec();
+    // The fragments with no place come last, in the order they were given (a stable sort).
     order.sort_by(|&a, &b| {
-        frags[b]
-            .y
-            .total_cmp(&frags[a].y)
-            .then(frags[a].x.total_cmp(&frags[b].x))
+        placeless(&frags[a])
+            .cmp(&placeless(&frags[b]))
+            .then_with(|| {
+                if placeless(&frags[a]) {
+                    std::cmp::Ordering::Equal
+                } else {
+                    frags[b]
+                        .y
+                        .total_cmp(&frags[a].y)
+                        .then(frags[a].x.total_cmp(&frags[b].x))
+                }
+            })
     });
     let mut rows: Vec<Vec<usize>> = Vec::new();
     let mut core = (0.0f32, 0.0f32);
     for i in order {
+        if placeless(&frags[i]) {
+            // All of them stand in one row of their own, in the order given.
+            match rows.last_mut() {
+                Some(row) if placeless(&frags[row[0]]) => row.push(i),
+                _ => rows.push(vec![i]),
+            }
+            continue;
+        }
         let (lo, hi) = extent(&frags[i]);
         if let Some(row) = rows.last_mut() {
             let overlap = hi.min(core.1) - lo.max(core.0);
@@ -524,7 +548,9 @@ fn pieces_in(frags: &[Frag], ids: &[usize], head: &[usize], base: usize) -> (Vec
     let count = rows.len();
     let mut out = Vec::new();
     for (r, mut row) in rows.into_iter().enumerate() {
-        row.sort_by(|&a, &b| frags[a].x.total_cmp(&frags[b].x));
+        if !placeless(&frags[row[0]]) {
+            row.sort_by(|&a, &b| frags[a].x.total_cmp(&frags[b].x));
+        }
         // The same text drawn again on top of itself (a fake bold) is read once: in x order
         // its copies stand next to each other.
         let mut kept: Vec<usize> = Vec::with_capacity(row.len());

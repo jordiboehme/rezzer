@@ -95,20 +95,12 @@ fn text_at_an_infinite_place_is_a_named_loss() {
         "{}",
         damaged[0].what
     );
-    // The glyphs at infinity have no order the page can tell: each is written once, wherever
-    // the flow puts it, and the body line stays whole.
+    // The glyphs at infinity have no place to tell their order from: they are written once, in
+    // the order the file gives them. The first glyph still goes on the show before it (it has
+    // the place of that show), so the body line ends in it.
     let text = common::all_text(&out);
-    assert_eq!(text.matches("Vell gorm zarn plim").count(), 1, "{text}");
-    let mut rest: Vec<char> = text
-        .replacen("Page 1", "", 1)
-        .replacen("Vell gorm zarn plim", "", 1)
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    rest.sort_unstable();
-    let mut want: Vec<char> = "Wexdorn".chars().collect();
-    want.sort_unstable();
-    assert_eq!(rest, want, "{text}");
+    assert_eq!(text.matches("Vell gorm zarn plimW").count(), 1, "{text}");
+    assert_eq!(text.matches("exdorn").count(), 1, "{text}");
     let clean = read_ends("clean", BODY.to_string());
     assert!(
         damaged_pieces(&clean).is_empty(),
