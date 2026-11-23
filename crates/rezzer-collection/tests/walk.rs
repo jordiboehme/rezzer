@@ -206,6 +206,10 @@ fn a_folder_that_holds_a_run_is_not_walked() {
     // A `.rezzer/` without a run file is no run: walked as source (its dot folder is hidden).
     put(dir.path(), "plain/.rezzer/notes");
     put(dir.path(), "plain/y.txt");
+    // A first run that stopped before its run file: only `lock` and an empty `tmp/`.
+    put(dir.path(), "half/.rezzer/lock");
+    std::fs::create_dir_all(dir.path().join("half/.rezzer/tmp")).unwrap();
+    put(dir.path(), "half/z.txt.md");
     let w = walk(dir.path());
     assert_eq!(unit_addresses(&w), ["run/a.txt", "run/plain/y.txt"]);
     let why: Vec<(&str, &str)> = w
@@ -215,6 +219,10 @@ fn a_folder_that_holds_a_run_is_not_walked() {
         .collect();
     assert!(
         why.contains(&("run/other", "a Rezzer run folder, not read as source")),
+        "{why:?}"
+    );
+    assert!(
+        why.contains(&("run/half", "a Rezzer run folder, not read as source")),
         "{why:?}"
     );
 }

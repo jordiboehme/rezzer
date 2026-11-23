@@ -12,7 +12,7 @@ use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 
 use super::{At, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp};
 use crate::names::{NameError, RESERVED_IN_LEVEL, Sibling, SiblingKind, plan_names};
-use crate::state::{RUN_FILE, STATE_DIR};
+use crate::state::{STATE_DIR, is_run_state};
 
 /// A folder being walked: its handle (held while its subfolders are opened, so at most
 /// `max_walk_depth + 1` are open), its address and what is left of it.
@@ -93,14 +93,15 @@ pub(crate) const WHY_OUTPUT: &str = "the output folder, not read as source";
 /// The reason on the line of a folder that holds a Rezzer run.
 pub(crate) const WHY_RUN_FOLDER: &str = "a Rezzer run folder, not read as source";
 
-/// Whether `folder` holds a Rezzer run: a `.rezzer/` folder with a `run.json` file. Such a folder
-/// is another run's output, never source.
+/// Whether `folder` holds a Rezzer run: a `.rezzer/` folder that is Rezzer's (see
+/// [`is_run_state`]: with `run.json`, or a first run's that stopped before storing it). Such a
+/// folder is a run's output, never source.
 fn holds_run(folder: &Folder) -> bool {
     let has_state = matches!(folder.kind(OsStr::new(STATE_DIR)), Ok(Some(EntryKind::Dir)));
     has_state
-        && folder.sub(STATE_DIR, false).is_ok_and(|state| {
-            matches!(state.kind(OsStr::new(RUN_FILE)), Ok(Some(EntryKind::File)))
-        })
+        && folder
+            .sub(STATE_DIR, false)
+            .is_ok_and(|state| is_run_state(&state))
 }
 
 /// The sentence that names the entry limit and how to raise it.

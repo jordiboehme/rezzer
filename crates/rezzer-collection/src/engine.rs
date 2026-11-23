@@ -37,7 +37,7 @@ use crate::names::{
 };
 use crate::progress::ProgressCell;
 use crate::state::{
-    RUN_FILE, RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, settings_fingerprint,
+    RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, is_run_state, settings_fingerprint,
 };
 use crate::walk::{At, UnitItem, WalkOptions, file_stamp, walk_folder};
 
@@ -81,6 +81,9 @@ pub struct TestHooks {
     /// Called with the planned run leaf after the plan and before the lock, so a test can
     /// change the output in between.
     pub after_plan: Option<Hook>,
+    /// Called with the leaf after a moved run folder's lock was released and before the
+    /// attempt's empty run folder is removed, so a test can try to take that lock.
+    pub after_unlock: Option<Hook>,
     /// Called with a unit's address inside the guarded read, right after `run_into` returned,
     /// so a test can make a read panic after it placed its files.
     pub after_run_into: Option<Hook>,
@@ -209,7 +212,8 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
 /// Refuses a run folder that is the source itself (`rezzer convert docs -o .`) or a folder of
 /// the source that is not a run folder yet (`rezzer convert . -o .` with a source folder named
 /// like the run leaf): Rezzer never writes into its source. A run folder inside the source that
-/// Rezzer made (it holds `.rezzer/run.json`) is fine, the walk skips it. [`convert`] checks the first
+/// Rezzer made (its `.rezzer/` is Rezzer's, see [`is_run_state`]; also a first run that stopped
+/// before it stored `run.json`) is fine, the walk skips it. [`convert`] checks the first
 /// case again by identity, after the folder is open.
 fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), ConvertError> {
     let Ok(run) = std::fs::canonicalize(output.join(leaf)).map(rezzer_pipeline::strip_verbatim)
@@ -219,7 +223,14 @@ fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), Conv
     if run == source {
         return Err(same_as_source(&run));
     }
-    if run.starts_with(source) && !run.join(STATE_DIR).join(RUN_FILE).is_file() {
+    let ours = || {
+        Folder::open(&run)
+            .ok()
+            .flatten()
+            .and_then(|folder| folder.sub(STATE_DIR, false).ok())
+            .is_some_and(|state| is_run_state(&state))
+    };
+    if run.starts_with(source) && !ours() {
         return Err(ConvertError::OutputName(format!(
             "the run folder {} is a folder of the source {}; Rezzer does not write into its \
              source, give another output folder",
@@ -423,12 +434,22 @@ fn lock_run(opts: &ConvertOptions) -> Result<Start, ConvertError> {
     let now = settle_run_leaf(plan.planned.clone(), &plan.name, &existing)
         .map_err(|e| ConvertError::OutputName(e.to_string()))?;
     if now != plan.leaf {
-        drop(lock);
         // Only what this attempt made, and only when empty again: never another run's files.
+        // On Unix the lock file and `.rezzer/` go while the lock is still held, so no other run
+        // can take this lock in between and then lose its lock file. Windows cannot remove an
+        // open file: there the lock file stays, and the next run counts the folder as an
+        // unfinished run folder of Rezzer's (see `is_run_state`).
+        #[cfg(not(unix))]
+        let _ = state_made;
+        #[cfg(unix)]
         if state_made {
             let _ = state.remove_file(OsStr::new("lock"));
-            drop(state);
             let _ = run.remove_dir(STATE_DIR);
+        }
+        drop(state);
+        drop(lock);
+        if let Some(hook) = &opts.hooks.after_unlock {
+            hook(&plan.leaf);
         }
         drop(run);
         if run_made {

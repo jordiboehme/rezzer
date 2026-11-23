@@ -119,6 +119,41 @@ impl RunFile {
     }
 }
 
+/// Whether `state` (a `.rezzer/` folder) is Rezzer's: it holds `run.json`, or it is the state
+/// folder of a first run that stopped before it stored `run.json`: only `lock` (a file) and at
+/// most an empty `tmp/` folder, no journal. Anything else (another file, a `tmp/` with entries,
+/// a link) is not counted as Rezzer's, so a source folder is never taken for a run folder by a
+/// stray `.rezzer/` of its own.
+pub(crate) fn is_run_state(state: &Folder) -> bool {
+    use rezzer_pipeline::EntryKind;
+    let Ok(entries) = state.entries() else {
+        return false;
+    };
+    if entries
+        .iter()
+        .any(|(name, kind)| name == RUN_FILE && *kind == EntryKind::File)
+    {
+        return true;
+    }
+    let mut lock = false;
+    for (name, kind) in &entries {
+        match (name.to_str(), kind) {
+            (Some(LOCK_FILE), EntryKind::File) => lock = true,
+            (Some(TMP_DIR), EntryKind::Dir) => {
+                let empty = state
+                    .sub(TMP_DIR, false)
+                    .and_then(|tmp| tmp.entries())
+                    .is_ok_and(|e| e.is_empty());
+                if !empty {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    lock
+}
+
 /// The `tmp/` folder of a state folder, made when missing: the temporary files of state
 /// writes (run file, journal compaction) live there, so `open_tmp` removes their leftovers.
 pub(crate) fn tmp_folder(state: &Folder) -> io::Result<Folder> {

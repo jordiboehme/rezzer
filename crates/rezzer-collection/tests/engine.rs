@@ -864,3 +864,79 @@ fn a_source_moved_into_the_run_folder_after_planning_is_refused() {
     assert_eq!(names(&out.join("docs")), ["y.txt".to_string()]);
     assert_eq!(reads.load(Ordering::SeqCst), 0);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_moved_run_folder_loses_its_lock_file_before_the_lock_is_free() {
+    let (_dir, src, out) = docs_tree();
+    let (p, _) = counting_pipeline("1");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (seen, root) = (calls.clone(), out.clone());
+    type Seen = Vec<(bool, Option<rezzer_collection::RunLock>)>;
+    let free = Arc::new(Mutex::new(Seen::new()));
+    let (taken, root2) = (free.clone(), out.clone());
+    let hooks = TestHooks {
+        after_plan: Some(Arc::new(move |leaf: &str| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::create_dir(root.join(leaf.to_lowercase())).unwrap();
+            }
+        })),
+        // The lock of the first attempt was just released: another run tries to take it.
+        after_unlock: Some(Arc::new(move |leaf: &str| {
+            let state = root2.join(leaf).join(".rezzer");
+            let lock = Folder::open(&state)
+                .ok()
+                .flatten()
+                .and_then(|f| rezzer_collection::RunLock::acquire(&f).ok());
+            taken
+                .lock()
+                .unwrap()
+                .push((state.join("lock").exists(), lock));
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert!(r.address.starts_with("Docs-"), "{}", r.address);
+    let free = free.lock().unwrap();
+    assert_eq!(free.len(), 1);
+    // When the lock was free, its file and folder were already gone: nobody could take it.
+    assert!(!free[0].0);
+    assert!(free[0].1.is_none());
+}
+
+#[test]
+fn a_first_run_that_stopped_before_its_run_file_is_taken_up_again() {
+    // `convert src -o src` stopped between making src/src/.rezzer/ and storing run.json.
+    let (_dir, src, _) = tree();
+    std::fs::create_dir_all(src.join("src/.rezzer/tmp")).unwrap();
+    std::fs::write(src.join("src/.rezzer/lock"), "").unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &src)).unwrap();
+    assert_eq!(r.run_dir, src.join("src"));
+    assert_eq!((r.summary.units, r.summary.read), (3, 3));
+    assert!(src.join("src/.rezzer/run.json").is_file());
+}
+
+#[test]
+fn a_source_folder_with_a_stray_state_folder_is_still_source() {
+    let (_dir, src, _) = tree();
+    for extra in ["notes", "tmp/left.bin"] {
+        let state = src.join("src/.rezzer");
+        let _ = std::fs::remove_dir_all(src.join("src"));
+        std::fs::create_dir_all(state.join("tmp")).unwrap();
+        std::fs::write(state.join("lock"), "").unwrap();
+        std::fs::write(state.join(extra), "x").unwrap();
+        let before = snapshot(&src);
+        let (p, _) = counting_pipeline("1");
+        let err = convert(&p, &opts(&src, &src)).unwrap_err();
+        assert!(matches!(err, ConvertError::OutputName(_)), "{extra}: {err}");
+        assert_eq!(snapshot(&src), before);
+    }
+}
