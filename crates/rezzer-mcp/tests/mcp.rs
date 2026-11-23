@@ -1324,3 +1324,196 @@ async fn a_message_over_the_bound_gets_an_error_answer() {
     let result = call(&client, "rez", json!({ "file": "data:,ok" })).await;
     assert_eq!(structured(&result)["status"], "complete");
 }
+
+/// A client that speaks raw JSON-RPC lines, so a test chooses the protocol version of the
+/// handshake and sees exactly what is on the wire.
+struct Raw {
+    write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    read: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    next_id: u64,
+    /// The protocol version the server answered to `initialize` with.
+    negotiated: String,
+    /// The capabilities the server advertised.
+    capabilities: Value,
+}
+
+impl Raw {
+    /// Connects and runs the handshake asking for `version`.
+    async fn connect(version: &str) -> Raw {
+        let pipeline = Arc::new(Pipeline::new(config(), registry()));
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        tokio::spawn(async move {
+            let _ = rezzer_mcp::serve_io(pipeline, server_read, server_write).await;
+        });
+        let (read, write) = tokio::io::split(client_io);
+        let mut raw = Raw {
+            write,
+            read: tokio::io::BufReader::new(read),
+            next_id: 0,
+            negotiated: String::new(),
+            capabilities: Value::Null,
+        };
+        let answer = raw
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": {},
+                    "clientInfo": { "name": "raw", "version": "0" }
+                }),
+            )
+            .await;
+        raw.negotiated = answer["result"]["protocolVersion"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a protocol version: {answer}"))
+            .to_string();
+        raw.capabilities = answer["result"]["capabilities"].clone();
+        raw.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .await;
+        raw
+    }
+
+    async fn send(&mut self, message: Value) {
+        use tokio::io::AsyncWriteExt;
+        let mut line = message.to_string();
+        line.push('\n');
+        self.write.write_all(line.as_bytes()).await.unwrap();
+    }
+
+    /// Sends a request and returns the whole JSON-RPC answer (`result` or `error`).
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        use tokio::io::AsyncBufReadExt;
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            .await;
+        loop {
+            let mut line = String::new();
+            let n = tokio::time::timeout(ANSWER_WITHIN, self.read.read_line(&mut line))
+                .await
+                .expect("an answer, not silence")
+                .unwrap();
+            assert!(n > 0, "the server closed the connection");
+            let message: Value = serde_json::from_str(&line).expect("a JSON line");
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+    }
+}
+
+/// The versions a client may negotiate over stdio. `2026-07-28` has no `initialize`, so a
+/// client that asks for it in the handshake gets the newest version that has one.
+const HANDSHAKE_VERSIONS: [&str; 5] = [
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+    "2026-07-28",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_served_method_answers_after_initialize_in_every_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "a.txt", "hello\n");
+    for version in HANDSHAKE_VERSIONS {
+        let mut raw = Raw::connect(version).await;
+        let ping = raw.request("ping", json!({})).await;
+        assert_eq!(ping["result"], json!({}), "{version}: {ping}");
+        let list = raw.request("tools/list", json!({})).await;
+        let mut names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{version}: {list}"))
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["formats", "inspect", "rez"], "{version}");
+        for (tool, args) in [
+            ("rez", json!({ "path": path })),
+            ("inspect", json!({ "path": path })),
+            ("formats", json!({})),
+        ] {
+            let answer = raw
+                .request("tools/call", json!({ "name": tool, "arguments": args }))
+                .await;
+            assert!(answer["result"].is_object(), "{version} {tool}: {answer}");
+            assert_eq!(
+                answer["result"]["isError"],
+                json!(false),
+                "{version} {tool}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_tools_capability_is_advertised() {
+    for version in HANDSHAKE_VERSIONS {
+        let raw = Raw::connect(version).await;
+        let keys: Vec<&String> = raw
+            .capabilities
+            .as_object()
+            .unwrap_or_else(|| panic!("{version}: {}", raw.capabilities))
+            .keys()
+            .collect();
+        assert_eq!(keys, ["tools"], "{version}: {}", raw.capabilities);
+    }
+}
+
+/// What a client of each protocol version receives for each tool: one text block, a
+/// structured content that is a JSON object (rmcp 3.11.0 omits a non-object one for
+/// versions before 2026-07-28, so an object must pass), and for `rez` an output schema
+/// whose root type is `object`.
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_results_keep_their_shape_in_every_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "a.txt", "hello\n");
+    for version in HANDSHAKE_VERSIONS {
+        let mut raw = Raw::connect(version).await;
+        let list = raw.request("tools/list", json!({})).await;
+        for tool in list["result"]["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            assert_eq!(tool["inputSchema"]["type"], "object", "{version} {name}");
+            if name == "rez" {
+                assert_eq!(tool["outputSchema"]["type"], "object", "{version} {name}");
+            }
+        }
+        for (tool, args, key) in [
+            ("rez", json!({ "path": path }), "status"),
+            ("inspect", json!({ "path": path }), "sha256"),
+            ("formats", json!({}), "formats"),
+        ] {
+            let answer = raw
+                .request("tools/call", json!({ "name": tool, "arguments": args }))
+                .await;
+            let result = &answer["result"];
+            let content = result["content"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{answer}"));
+            assert_eq!(content.len(), 1, "{version} {tool}: {answer}");
+            assert_eq!(content[0]["type"], "text", "{version} {tool}");
+            assert!(
+                result["structuredContent"].is_object(),
+                "{version} {tool}: {answer}"
+            );
+            assert!(
+                result["structuredContent"].get(key).is_some(),
+                "{version} {tool} lacks {key}: {answer}"
+            );
+        }
+        // A failed result keeps its structured object too.
+        let failed = raw
+            .request(
+                "tools/call",
+                json!({ "name": "rez", "arguments": { "path": "/nonexistent/none.txt" } }),
+            )
+            .await;
+        assert_eq!(failed["result"]["isError"], json!(true), "{version}");
+        assert_eq!(
+            failed["result"]["structuredContent"]["status"], "failed",
+            "{version}: {failed}"
+        );
+    }
+}
