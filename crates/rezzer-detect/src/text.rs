@@ -298,30 +298,167 @@ fn json_like(t: &str) -> bool {
     }
 }
 
+/// How far the prolog walk reads. A licence comment before the doctype is rarely over a few
+/// KiB; the sniff sample is 1 MiB, so the walk stays far below it.
+pub(crate) const PROLOG_BYTES: usize = 64 * 1024;
+
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// What the prolog walk found: the result (None means "not HTML by this rule") and the work
+/// it did (bytes consumed plus tokens), which a test bounds.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Prolog {
+    pub verdict: Option<(Confidence, &'static str)>,
+    pub work: usize,
+}
+
 fn html(t: &str) -> Option<Found> {
-    let head: String = t
-        .chars()
-        .take(1024)
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if head.starts_with("<!doctype html") {
-        return Some(found(FormatId::Html, Confidence::Certain, "html doctype"));
+    prolog_walk(t)
+        .verdict
+        .map(|(confidence, evidence)| found(FormatId::Html, confidence, evidence))
+}
+
+/// Walks the prolog of decoded text (spec 4.2): white space, a BOM, comments, processing
+/// instructions (an XML declaration is one) and one DOCTYPE, then the first element. Reads at
+/// most [`PROLOG_BYTES`]; every step moves forward, so the work is linear in that cap.
+pub(crate) fn prolog_walk(t: &str) -> Prolog {
+    let mut end = t.len().min(PROLOG_BYTES);
+    while !t.is_char_boundary(end) {
+        end -= 1;
     }
-    if head.starts_with("<html") {
-        return Some(found(
-            FormatId::Html,
-            Confidence::Certain,
-            "html root element <html",
-        ));
-    }
-    if head.starts_with('<') && (head.contains("<html") || head.contains("<!doctype html")) {
-        return Some(found(
-            FormatId::Html,
-            Confidence::Likely,
-            "markup with an <html element near the start",
-        ));
+    let s = &t[..end];
+    let mut work = 0usize;
+    let mut pos = 0usize;
+    let mut seen_doctype = false;
+    let verdict = loop {
+        work += 1;
+        let rest = s[pos..].trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
+        work += s.len() - pos - rest.len();
+        pos = s.len() - rest.len();
+        let Some(after) = rest.strip_prefix('<') else {
+            break None;
+        };
+        // Bytes of `rest` the token takes; None when it never ends inside the cap.
+        let consumed = if let Some(c) = after.strip_prefix("!--") {
+            c.find("-->").map(|i| 4 + i + 3)
+        } else if let Some(c) = after.strip_prefix('?') {
+            c.find("?>").map(|i| 2 + i + 2)
+        } else if let Some(c) = after.strip_prefix('!') {
+            if seen_doctype || !starts_with_ci(c, "doctype") {
+                break None;
+            }
+            seen_doctype = true;
+            let decl = &c[7..];
+            let Some(n) = doctype_end(decl) else {
+                break None;
+            };
+            if let Some(evidence) = doctype_verdict(&decl[..n]) {
+                work += n;
+                break Some((Confidence::Certain, evidence));
+            }
+            Some(1 + 1 + 7 + n + 1)
+        } else {
+            work += 1;
+            break element_verdict(after);
+        };
+        let Some(n) = consumed else {
+            break None;
+        };
+        work += n;
+        pos += n;
+    };
+    Prolog { verdict, work }
+}
+
+fn starts_with_ci(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// Offset of the `>` that ends a DOCTYPE declaration (text after `<!DOCTYPE`), skipping
+/// quoted ids and an internal subset in brackets. None when it never ends.
+fn doctype_end(s: &str) -> Option<usize> {
+    let (mut quote, mut depth) = (None, 0usize);
+    for (i, b) in s.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) => {
+                if b == q {
+                    quote = None;
+                }
+            }
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'[') => depth += 1,
+            (None, b']') => depth = depth.saturating_sub(1),
+            (None, b'>') if depth == 0 => return Some(i),
+            _ => {}
+        }
     }
     None
+}
+
+/// The evidence when the DOCTYPE names `html`: "xhtml doctype" when an id names XHTML.
+fn doctype_verdict(decl: &str) -> Option<&'static str> {
+    let decl = decl.trim_start();
+    let name_end = decl
+        .find(|c: char| c.is_whitespace() || c == '[')
+        .unwrap_or(decl.len());
+    if !decl[..name_end].eq_ignore_ascii_case("html") {
+        return None;
+    }
+    let lower = decl.to_ascii_lowercase();
+    Some(if lower.contains("xhtml") {
+        "xhtml doctype"
+    } else {
+        "html doctype"
+    })
+}
+
+/// The first element decides: `html` (with an XHTML prefix if it has one) is certain,
+/// `head` or `body` first is likely, any other element is not HTML. `after` follows the `<`.
+fn element_verdict(after: &str) -> Option<(Confidence, &'static str)> {
+    let name_end = after
+        .find(|c: char| c.is_whitespace() || matches!(c, '>' | '/'))
+        .unwrap_or(after.len());
+    let name = &after[..name_end];
+    let (prefix, local) = match name.rsplit_once(':') {
+        Some((p, l)) => (Some(p), l),
+        None => (None, name),
+    };
+    if local.eq_ignore_ascii_case("html") {
+        let ok = prefix.is_none_or(|p| declares_xhtml(&after[name_end..], p));
+        return ok.then_some((Confidence::Certain, "html root element"));
+    }
+    if prefix.is_none()
+        && (local.eq_ignore_ascii_case("head") || local.eq_ignore_ascii_case("body"))
+    {
+        return Some((Confidence::Likely, "html document without html element"));
+    }
+    None
+}
+
+/// True when the start tag (text after the element name) holds `xmlns:prefix="<XHTML>"`.
+fn declares_xhtml(tag: &str, prefix: &str) -> bool {
+    let Some(len) = doctype_end(tag) else {
+        return false;
+    };
+    let tag = &tag[..len];
+    let key = format!("xmlns:{prefix}");
+    let mut from = 0;
+    while let Some(i) = tag[from..].find(&key) {
+        let after = tag[from + i + key.len()..].trim_start();
+        if let Some(v) = after.strip_prefix('=') {
+            let v = v.trim_start();
+            if let Some(q) = v.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+                let val = &v[1..];
+                if val.find(q).is_some_and(|e| &val[..e] == XHTML_NS) {
+                    return true;
+                }
+            }
+        }
+        from += i + key.len();
+    }
+    false
 }
 
 /// `Name:` with a printable ASCII name and no space before the colon (RFC 5322 field).
@@ -1063,4 +1200,41 @@ fn uniform_width(body: &str, delimiter: u8) -> Option<usize> {
         }
     }
     width
+}
+
+#[cfg(test)]
+mod prolog_tests {
+    use super::*;
+
+    #[test]
+    fn work_is_bounded_by_the_cap_for_hostile_prologs() {
+        let hostile = [
+            "<!--".repeat(100_000),
+            "<?".repeat(100_000),
+            format!("<!DOCTYPE {}", "[\"'".repeat(100_000)),
+            "<!---->".repeat(50_000),
+            " ".repeat(300_000) + "<html>",
+            format!("<h:html {}", "xmlns:h=\"".repeat(50_000)),
+            format!("\u{FEFF}{}", "\u{0}".repeat(300_000)),
+        ];
+        for h in &hostile {
+            let p = prolog_walk(h);
+            assert!(p.work <= 3 * PROLOG_BYTES, "work {} for {:.20}", p.work, h);
+        }
+    }
+
+    #[test]
+    fn work_does_not_grow_with_input_beyond_the_cap() {
+        let small = prolog_walk(&"<!--x-->".repeat(PROLOG_BYTES));
+        let large = prolog_walk(&"<!--x-->".repeat(PROLOG_BYTES * 8));
+        assert_eq!(small, large);
+    }
+
+    #[test]
+    fn work_is_linear_below_the_cap() {
+        let a = prolog_walk(&format!("{}<html>", "<!--x-->".repeat(1000)));
+        let b = prolog_walk(&format!("{}<html>", "<!--x-->".repeat(2000)));
+        assert!(b.work <= 2 * a.work + 8, "{} vs {}", a.work, b.work);
+        assert_eq!(a.verdict, Some((Confidence::Certain, "html root element")));
+    }
 }

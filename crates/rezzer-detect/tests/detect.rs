@@ -2396,3 +2396,124 @@ fn a_hostile_declared_mime_is_dropped_and_detection_goes_by_content() {
     assert_eq!(src.mime, None);
     assert_eq!(src.format, FormatId::Html);
 }
+
+fn html_of(bytes: &[u8]) -> (FormatId, Confidence, String) {
+    let (f, d) = detect("x", bytes);
+    (f, d.confidence, d.evidence)
+}
+
+#[test]
+fn a_long_licence_comment_before_the_doctype_is_html() {
+    let mut s = String::from("<!--\n");
+    s.push_str(&"Licensed under some licence, line of text.\n".repeat(400));
+    s.push_str("-->\n<!DOCTYPE html>\n<html><body>Hi</body></html>\n");
+    let (f, c, e) = html_of(s.as_bytes());
+    assert_eq!((f, c), (FormatId::Html, Confidence::Certain), "{e}");
+    assert_eq!(e, "html doctype");
+}
+
+#[test]
+fn xhtml_doctype_names_xhtml() {
+    let s = "<?xml version=\"1.0\"?>\n<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\"\n \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body/></html>";
+    let (f, c, e) = html_of(s.as_bytes());
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "xhtml doctype")
+    );
+    let (_, _, e) = html_of(b"\xEF\xBB\xBF  <!doctype HTML>\n<p>x</p>");
+    assert_eq!(e, "html doctype");
+}
+
+#[test]
+fn prefixed_xhtml_root_is_html() {
+    let ok = "<?xml version=\"1.0\"?>\n<h:html xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:body/></h:html>";
+    let (f, c, e) = html_of(ok.as_bytes());
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "html root element")
+    );
+    let bare = "<?xml version=\"1.0\"?>\n<h:html><h:body/></h:html>";
+    assert_ne!(html_of(bare.as_bytes()).0, FormatId::Html);
+    let other = "<x:html xmlns:x=\"urn:other\"><x:body/></x:html>";
+    assert_ne!(html_of(other.as_bytes()).0, FormatId::Html);
+    let (f, c, e) = html_of(b"<!-- c -->\n<HTML lang=en>");
+    assert_eq!(
+        (f, c, e.as_str()),
+        (FormatId::Html, Confidence::Certain, "html root element")
+    );
+    assert_ne!(html_of(b"<htmlx>text</htmlx>").0, FormatId::Html);
+}
+
+#[test]
+fn head_or_body_first_is_likely_html() {
+    for s in [
+        "<head><title>t</title></head><body>x</body>",
+        "<!-- a -->\n<body>x</body>",
+    ] {
+        let (f, c, e) = html_of(s.as_bytes());
+        assert_eq!(
+            (f, c, e.as_str()),
+            (
+                FormatId::Html,
+                Confidence::Likely,
+                "html document without html element"
+            )
+        );
+    }
+}
+
+#[test]
+fn svg_with_foreign_object_html_is_not_html() {
+    let s = "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\"><foreignObject><html xmlns=\"http://www.w3.org/1999/xhtml\"><body>x</body></html></foreignObject></svg>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn xslt_with_an_html_template_is_not_html() {
+    let s = "<?xml version=\"1.0\"?>\n<xsl:stylesheet version=\"1.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\n<xsl:output method=\"html\"/>\n<xsl:template match=\"/\"><html><body/></html></xsl:template>\n</xsl:stylesheet>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn markdown_starting_with_p_align_center_stays_markdown() {
+    let s = "<p align=\"center\">\n  <img src=\"logo.png\" width=\"120\">\n</p>\n\n# Project\n\nSome text with <html> in a code span.\n\n- one\n- two\n";
+    assert_eq!(html_of(s.as_bytes()).0, FormatId::Markdown);
+}
+
+#[test]
+fn an_unclosed_comment_ends_the_walk_with_no_result() {
+    let s = "<!-- never closed\n<!DOCTYPE html>\n<html><body>x</body></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let s = "<?xml version=\"1.0\"\n<!DOCTYPE html>\n<html></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let s = "<!DOCTYPE html PUBLIC \"-//x\n<html></html>\n";
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn prolog_walk_stops_at_64_kib() {
+    let doctype = "<!DOCTYPE html>";
+    let pad = |n: usize| format!("<!--{}-->", "a".repeat(n - 7));
+    let n = 64 * 1024;
+    let late = format!("{}{}<html></html>", pad(n + 1), doctype);
+    assert_ne!(html_of(late.as_bytes()).0, FormatId::Html);
+    let at_edge = format!("{}{}<html></html>", pad(n - 20), doctype);
+    assert_eq!(html_of(at_edge.as_bytes()).0, FormatId::Html);
+}
+
+#[test]
+fn nested_comment_openers_and_a_bom_then_binary_are_no_html() {
+    let s = format!("{}<!DOCTYPE html>", "<!--".repeat(20_000));
+    assert_ne!(html_of(s.as_bytes()).0, FormatId::Html);
+    let mut b = vec![0xEF, 0xBB, 0xBF];
+    b.extend((0u8..=255).cycle().take(5000));
+    assert_ne!(html_of(&b).0, FormatId::Html);
+}
+
+#[test]
+fn mhtml_and_mail_still_win_over_the_html_walk() {
+    let mht = "From: <Saved by Blink>\nSubject: t\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nMIME-Version: 1.0\nContent-Type: multipart/related;\n\ttype=\"text/html\";\n\tboundary=\"b1\"\n\n--b1\nContent-Type: text/html\n\n<!DOCTYPE html><html></html>\n--b1--\n";
+    assert_eq!(html_of(mht.as_bytes()).0, FormatId::Mhtml);
+    let eml = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\n<!DOCTYPE html><html></html>\n";
+    assert_eq!(html_of(eml.as_bytes()).0, FormatId::Eml);
+}
