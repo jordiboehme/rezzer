@@ -265,7 +265,10 @@ pub fn run(data: &[u8]) -> Option<u64> {
     } else {
         assert_eq!(damaged.len(), 1, "{damaged:?}");
         assert!(
-            damaged[0].starts_with(&format!("{unusable} pieces ")),
+            damaged[0].starts_with(&format!(
+                "{unusable} {} ",
+                if unusable == 1 { "piece" } else { "pieces" }
+            )),
             "{} unusable: {}",
             unusable,
             damaged[0]
