@@ -270,3 +270,33 @@ fn a_long_non_utf8_name_holds_one_hash_within_the_bound() {
     assert!(out[0].len() <= rezzer_render::MAIN_NAME_MAX);
     assert_eq!(count_hash_suffixes(&out[0]), 1);
 }
+
+#[test]
+fn assets_and_reflections_are_reserved_at_the_output_root_in_any_case() {
+    let out = plan(
+        &levels(&["assets", "ASSETS", "reflections", "Reflections", "other"]),
+        RESERVED_AT_OUTPUT_ROOT,
+    );
+    // Four names, four distinct hashed leaves (the case pairs share a slug too).
+    for leaf in &out[..4] {
+        assert_eq!(count_hash_suffixes(leaf), 1, "{leaf}");
+    }
+    let mut seen: Vec<&String> = out[..4].iter().collect();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(out[4], "other");
+}
+
+#[test]
+fn a_hash_that_makes_a_reserved_slug_is_replaced() {
+    // `+not read#` slugs to the reserved `not-read`; its first hash, `-30204365`, makes the slug
+    // `not-read-30204365`, which is reserved too (`not-read-<digits>`), so the settle loop re-hashes.
+    let out = plan(&units(&["+not read#"]), RESERVED_IN_LEVEL);
+    assert_eq!(count_hash_suffixes(&out[0]), 1);
+    assert!(out[0].starts_with("+not read#-"));
+    assert_ne!(out[0], "+not read#-30204365");
+    let slug = crystalline_slug(&out[0]);
+    let tail = slug.strip_prefix("not-read-").unwrap_or("x");
+    assert!(!tail.bytes().all(|b| b.is_ascii_digit()), "{slug}");
+}
