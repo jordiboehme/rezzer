@@ -459,3 +459,37 @@ fn windows_names_keep_the_length_bounds() {
         }
     }
 }
+
+/// A second write of one run with fewer parts removes the extra parts, and they leave the
+/// list too; the main document stays `Created`.
+#[cfg(unix)]
+#[test]
+fn parts_a_later_write_removes_are_not_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let part = ours(true);
+    let main = ours(false);
+    let mut list = Vec::new();
+    let both = Files {
+        source: "/src/x.txt",
+        parts: vec![
+            ("notes.txt.parts/a.md", part.as_str()),
+            ("notes.txt.parts/b.md", part.as_str()),
+        ],
+        ..files(&main)
+    };
+    write_files(&out, &both, None, &mut list).unwrap();
+    let changed = ours(false).replace("\nx\n", "\nchanged\n");
+    let one = Files {
+        source: "/src/x.txt",
+        parts: vec![("notes.txt.parts/a.md", part.as_str())],
+        main_markdown: changed.as_str(),
+        ..files(&part)
+    };
+    write_files(&out, &one, None, &mut list).unwrap();
+    let paths: Vec<_> = list.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["notes.txt.parts/a.md", "notes.txt.md"]);
+    assert!(!dir.path().join("notes.txt.parts/b.md").exists());
+    let main = list.iter().find(|f| f.path == "notes.txt.md").unwrap();
+    assert_eq!(main.written, crate::Written::Created);
+}

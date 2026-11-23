@@ -174,7 +174,8 @@ pub struct RunResult {
     /// The main document written to the output directory.
     pub main_file: Option<PathBuf>,
     /// Every Markdown, JSON and asset file of this read that is in the output folder,
-    /// written or kept, in the order written. Filled by [`Pipeline::run_into`] and by a run
+    /// written or kept, in the order written. Also set on a failed run: it then lists what
+    /// the read had placed in the folder before it failed. Filled by [`Pipeline::run_into`] and by a run
     /// with an output directory.
     pub written: Vec<WrittenFile>,
 }
@@ -192,6 +193,7 @@ pub struct WrittenFile {
 
 /// A source that is open and detected, ready for [`Pipeline::run_into`]. It holds the
 /// [`Source`] and the message of a detection that panicked.
+#[derive(Debug)]
 pub struct Opened {
     source: Source,
     detect_panic: Option<String>,
@@ -636,7 +638,8 @@ impl Pipeline {
                     message: Some(message),
                     parts: Vec::new(),
                     main_file: None,
-                    written: Vec::new(),
+                    // What this read already placed in the folder.
+                    written: std::mem::take(&mut list),
                 };
             }
             main_file = Some(dir.join(format!("{main}.md")));
@@ -652,7 +655,7 @@ impl Pipeline {
                     message: Some(message),
                     parts: Vec::new(),
                     main_file: None,
-                    written: Vec::new(),
+                    written: list,
                 };
             }
         };

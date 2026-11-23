@@ -3336,6 +3336,11 @@ fn run_into_reads_as_with_an_output_dir() {
     let out = Folder::create(&dir.path().join("o")).unwrap();
     let (registry, extract) = pictures(&["page-1", "page-2"]);
     let pipeline = Pipeline::new(config(Some(cache.path())), registry);
+    // A read without files fills the cache with a matching entry.
+    pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &request());
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(extract.load(Ordering::SeqCst), 0);
+    let before = std::fs::read(&cache_files(cache.path())[0]).unwrap();
     let opened = pipeline
         .open_bytes("scan.txt", b"x".to_vec(), None)
         .unwrap();
@@ -3356,7 +3361,12 @@ fn run_into_reads_as_with_an_output_dir() {
         PNG
     );
     assert_eq!(res.written[0].sha256, sha256_hex(PNG));
-    assert!(cache_files(cache.path()).is_empty());
+    // The entry was not used (the reader ran and extracted) and not rewritten.
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(
+        std::fs::read(&cache_files(cache.path())[0]).unwrap(),
+        before
+    );
     // A second run reads again: no cache lookup.
     let again = pipeline
         .open_bytes("scan.txt", b"x".to_vec(), None)
@@ -3458,4 +3468,103 @@ fn run_into_never_writes_through_a_swapped_folder() {
     assert_eq!(res.message, None);
     assert_eq!(names_in(&elsewhere), Vec::<String>::new());
     assert_eq!(names_in(&dir.path().join("moved")), ["n.txt.md"]);
+}
+
+#[test]
+fn a_kept_markdown_file_is_hashed_as_it_is_on_disk() {
+    let pipeline = text_pipeline();
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let run = |at: &str| {
+        let opened = pipeline
+            .open_bytes("n.txt", b"hello\n".to_vec(), None)
+            .unwrap();
+        let req = Request {
+            generated_at: Some(at.to_string()),
+            ..Request::default()
+        };
+        pipeline.run_into(opened, &req, &out, None, None)
+    };
+    let first = run("2026-10-19T08:30:00Z");
+    let second = run("2026-10-20T09:00:00Z");
+    assert_eq!(second.written[0].written, Written::Unchanged);
+    let disk = std::fs::read(dir.path().join("n.txt.md")).unwrap();
+    assert!(String::from_utf8_lossy(&disk).contains("2026-10-19T08:30:00Z"));
+    assert_eq!(second.written[0].sha256, sha256_hex(&disk));
+    assert_eq!(first.written[0].sha256, second.written[0].sha256);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_run_reports_the_files_it_already_placed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    // The assets folder is there and writable; the output folder itself is not, so the
+    // pictures land and the Markdown cannot be staged.
+    std::fs::create_dir(dir.path().join("scan.txt.assets")).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(dir.path().join("probe")).is_err();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        return;
+    }
+    assert_eq!(res.completeness, Completeness::Failed);
+    let paths: Vec<_> = res.written.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["scan.txt.assets/page-1.png"]);
+    assert!(dir.path().join("scan.txt.assets/page-1.png").is_file());
+}
+
+#[test]
+fn a_file_written_twice_stays_created_and_removed_parts_are_not_listed() {
+    // A picture that cannot be written is a late loss: the Markdown is written twice.
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    std::fs::create_dir(dir.path().join("scan.txt.assets")).unwrap();
+    // A directory where the picture goes makes its write fail.
+    std::fs::create_dir(dir.path().join("scan.txt.assets/page-1.png")).unwrap();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.completeness, Completeness::Partial, "{:?}", res.message);
+    let md: Vec<_> = res
+        .written
+        .iter()
+        .filter(|f| f.path == "scan.txt.md")
+        .collect();
+    assert_eq!(md.len(), 1);
+    assert_eq!(md[0].written, Written::Created);
+}
+
+#[cfg(unix)]
+#[test]
+fn run_into_stages_in_the_tmp_folder_not_in_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    let tmp = Folder::create(&dir.path().join("t")).unwrap();
+    std::fs::set_permissions(dir.path().join("t"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = std::fs::File::create(dir.path().join("t/probe"));
+    if probe.is_ok() {
+        // Running as a user who ignores permissions: the check cannot work.
+        return;
+    }
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, Some(&tmp), None);
+    std::fs::set_permissions(dir.path().join("t"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The temporary file could not be made in tmp, so nothing was staged in out instead.
+    assert_eq!(res.completeness, Completeness::Failed, "{:?}", res.message);
+    assert_eq!(names_in(&dir.path().join("o")), Vec::<String>::new());
 }

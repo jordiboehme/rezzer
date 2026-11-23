@@ -438,8 +438,8 @@ pub(crate) fn write_assets(
             Err(e) => Err(std::io::Error::new(e.kind(), e.to_string())),
         };
         match result {
-            Ok(how) => {
-                record(list, format!("{stem}.assets/{}", p.file), &p.bytes, how);
+            Ok((how, hash)) => {
+                record(list, format!("{stem}.assets/{}", p.file), hash, how);
                 written.insert(OsString::from(&p.file));
             }
             Err(e) => {
@@ -574,9 +574,9 @@ pub(crate) fn write_files(
                    what: Target|
      -> Result<(), String> {
         let replace = decide(at, OsStr::new(name), &source, what)?;
-        let how = write_new(at, name, bytes, replace, tmp)
+        let (how, hash) = write_new(at, name, bytes, replace, tmp)
             .map_err(|e| shown(&at.path().join(name), e))?;
-        record(list, shown_path, bytes, how);
+        record(list, shown_path, hash, how);
         Ok(())
     };
     let mut keep: HashSet<OsString> = HashSet::new();
@@ -624,6 +624,13 @@ pub(crate) fn write_files(
             )
         })?;
     }
+    // Parts a first write of this run listed and this one removed are gone.
+    let prefix = format!("{}/", files.folder);
+    list.retain(|f| {
+        f.path
+            .strip_prefix(&prefix)
+            .is_none_or(|name| keep.contains(OsStr::new(name)))
+    });
     if keep.is_empty() {
         remove_if_empty(dir, files.folder);
     }
@@ -956,7 +963,7 @@ fn write_new(
     bytes: &[u8],
     replace: bool,
     tmp: Option<&Folder>,
-) -> std::io::Result<Written> {
+) -> std::io::Result<(Written, String)> {
     match folder.kind(OsStr::new(name))? {
         Some(EntryKind::Dir) => {
             return Err(std::io::Error::other("a directory is in the way"));
@@ -973,20 +980,46 @@ fn write_new(
     } else {
         WriteMode::New
     };
-    folder.write_atomic(name, bytes, mode, tmp)
+    let how = folder.write_atomic(name, bytes, mode, tmp)?;
+    // A Markdown file kept for a changed `generated:` line holds the old bytes: the hash
+    // is of what is on disk.
+    let hash = if how == Written::Unchanged && name.ends_with(".md") {
+        let mut kept = folder
+            .open_file(OsStr::new(name))?
+            .ok_or_else(|| std::io::Error::other("the kept file is gone"))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = kept.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        rezzer_model::text::hex(&hasher.finalize())
+    } else {
+        rezzer_model::text::hex(&Sha256::digest(bytes))
+    };
+    Ok((how, hash))
 }
 
-/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 of
-/// `bytes`. A file written again in the same run (the Markdown after a late loss) replaces
-/// its first entry, so every path is listed once.
-fn record(list: &mut Vec<WrittenFile>, path: String, bytes: &[u8], written: Written) {
-    let entry = WrittenFile {
+/// Notes a file of this run: `path` relative to the output folder, with the SHA-256 of the
+/// bytes the file holds now. A file written again in the same run (the Markdown after a
+/// late loss) replaces its first entry, so every path is listed once; a file this run made
+/// stays `Created`.
+fn record(list: &mut Vec<WrittenFile>, path: String, sha256: String, written: Written) {
+    let mut entry = WrittenFile {
         path,
-        sha256: rezzer_model::text::hex(&Sha256::digest(bytes)),
+        sha256,
         written,
     };
     match list.iter_mut().find(|f| f.path == entry.path) {
-        Some(old) => *old = entry,
+        Some(old) => {
+            if old.written == Written::Created {
+                entry.written = Written::Created;
+            }
+            *old = entry;
+        }
         None => list.push(entry),
     }
 }
