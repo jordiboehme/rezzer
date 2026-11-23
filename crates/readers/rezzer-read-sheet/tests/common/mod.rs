@@ -214,6 +214,7 @@ pub fn source(bytes: Vec<u8>, name: &str, format: FormatId) -> Source {
         path: None,
         name: name.into(),
         size: bytes.len() as u64,
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes)),
         sha256: String::new(),
         format,

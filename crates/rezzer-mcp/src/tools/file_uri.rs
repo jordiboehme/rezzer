@@ -16,7 +16,9 @@ pub(super) const DEFAULT_NAME: &str = "file";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileData {
     pub name: String,
-    /// The type the sender declared, a detection hint only.
+    /// The type the sender declared, a detection hint and the transport charset: the first
+    /// token (type and subtype lowercased) plus every parameter except `name` and `base64`,
+    /// as written, in order, joined by `;`.
     pub mime: Option<String>,
     pub bytes: Vec<u8>,
 }
@@ -41,7 +43,7 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
         return Err("the data: URI has no comma before the data".to_string());
     };
     let tokens: Vec<&str> = header.split(';').map(str::trim).collect();
-    let mut mime = None;
+    let mut mime: Option<String> = None;
     let mut name = None;
     let mut base64 = false;
     for (i, token) in tokens.iter().enumerate() {
@@ -51,13 +53,16 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
             if token.contains('/') {
                 mime = Some(token.to_ascii_lowercase());
             }
-        } else if let Some((key, value)) = token.split_once('=')
-            && key.trim().eq_ignore_ascii_case("name")
-        {
-            let decoded = percent_encoding::percent_decode_str(value.trim())
-                .decode_utf8()
-                .map_err(|_| "the name in the data: URI is not valid UTF-8".to_string())?;
-            name = Some(file_name(&decoded));
+        } else if let Some((key, value)) = token.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("name") {
+                let decoded = percent_encoding::percent_decode_str(value.trim())
+                    .decode_utf8()
+                    .map_err(|_| "the name in the data: URI is not valid UTF-8".to_string())?;
+                name = Some(file_name(&decoded));
+            } else if let Some(m) = mime.as_mut() {
+                m.push(';');
+                m.push_str(token);
+            }
         }
     }
     let size = if base64 {
@@ -189,4 +194,34 @@ fn file_name(name: &str) -> String {
 fn starts_with_ignore_case(s: &str, prefix: &str) -> bool {
     s.get(..prefix.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(uri: &str) -> FileData {
+        parse_file_uri(uri.to_string(), 1 << 20).unwrap()
+    }
+
+    #[test]
+    fn charset_parameter_is_kept() {
+        let f = parse("data:text/html;charset=windows-1252;name=a.html;base64,PGh0bWw+");
+        assert_eq!(f.mime.as_deref(), Some("text/html;charset=windows-1252"));
+        assert_eq!(f.name, "a.html");
+        assert_eq!(f.bytes, b"<html>");
+    }
+
+    #[test]
+    fn the_name_and_base64_parameters_are_not_part_of_the_mime() {
+        let f = parse("data:Text/CSV;name=a.csv;base64,YSxi");
+        assert_eq!(f.mime.as_deref(), Some("text/csv"));
+        let g = parse("data:text/html;name=a.html;charset=Shift_JIS;format=x,%3Chtml%3E");
+        assert_eq!(
+            g.mime.as_deref(),
+            Some("text/html;charset=Shift_JIS;format=x")
+        );
+        // A data: URI without a type has no MIME, whatever the parameters.
+        assert_eq!(parse("data:;charset=utf-8,abc").mime, None);
+    }
 }

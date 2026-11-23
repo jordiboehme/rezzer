@@ -290,6 +290,7 @@ fn build(
     Source {
         path: path.map(Path::to_path_buf),
         name,
+        mime: mime.map(declared_mime).filter(|m| !m.is_empty()),
         bytes,
         sha256,
         size,
@@ -299,6 +300,22 @@ fn build(
         created: facts.created,
         downloaded_from: facts.downloaded_from,
         file_tags: facts.file_tags,
+    }
+}
+
+/// The declared type as kept on the source: trimmed, type and subtype lowercased, the
+/// parameters (`charset=Shift_JIS`) as written.
+fn declared_mime(mime: &str) -> String {
+    let mime = mime.trim();
+    match mime.split_once(';') {
+        Some((essence, params)) => {
+            format!(
+                "{};{}",
+                essence.trim().to_ascii_lowercase(),
+                params.trim_start()
+            )
+        }
+        None => mime.to_ascii_lowercase(),
     }
 }
 

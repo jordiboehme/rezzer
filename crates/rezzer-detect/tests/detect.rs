@@ -2316,3 +2316,42 @@ Content-Type: text/html\n\
         assert_eq!(f, FormatId::Eml, "{header}: {}", d.evidence);
     }
 }
+
+#[test]
+fn data_uri_charset_reaches_source_mime() {
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=windows-1252"),
+        b"<!doctype html><title>x</title>".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=windows-1252"));
+    assert_eq!(src.format, FormatId::Html);
+    // Type and subtype are lowercased and the text is trimmed; parameters stay as written.
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some(" Text/HTML ; charset=Shift_JIS "),
+        b"<html></html>".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=Shift_JIS"));
+    let src =
+        rezzer_detect::from_bytes_with_hints("a.txt", None, b"x".to_vec(), &Limits::default())
+            .unwrap();
+    assert_eq!(src.mime, None);
+}
+
+#[test]
+fn a_pdf_sent_as_text_html_stays_a_pdf() {
+    let src = rezzer_detect::from_bytes_with_hints(
+        "a.html",
+        Some("text/html;charset=utf-8"),
+        b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n1 0 obj\n<<>>\nendobj\n".to_vec(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(src.format, FormatId::Pdf);
+    assert_eq!(src.mime.as_deref(), Some("text/html;charset=utf-8"));
+}

@@ -1146,6 +1146,7 @@ fn read_markdown(text: &str) -> Document {
     let src = Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(text.as_bytes().to_vec())),
         sha256: "00".repeat(32),
         size: text.len() as u64,

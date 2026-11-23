@@ -611,6 +611,7 @@ fn read_csv(bytes: &[u8]) -> Document {
     let source = Source {
         path: None,
         name: "data.csv".into(),
+        mime: None,
         bytes: Bytes::Owned(std::sync::Arc::new(bytes.to_vec())),
         sha256: "00".repeat(32),
         size: bytes.len() as u64,

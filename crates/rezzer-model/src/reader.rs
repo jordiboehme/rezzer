@@ -94,6 +94,9 @@ impl fmt::Debug for Bytes {
 pub struct Source {
     pub path: Option<PathBuf>,
     pub name: String,
+    /// The declared MIME type as sent, with its parameters (`text/html;charset=Shift_JIS`):
+    /// trimmed, type and subtype lowercased. None for a file read by path.
+    pub mime: Option<String>,
     pub bytes: Bytes,
     /// Lowercase hex.
     pub sha256: String,

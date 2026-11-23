@@ -599,6 +599,7 @@ fn source_exposes_bytes() {
     let src = Source {
         path: None,
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: String::new(),
         size: 5,
@@ -785,6 +786,7 @@ fn source_info_copies_the_source_fields() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.txt")),
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: "abc".into(),
         size: 5,
@@ -1077,6 +1079,7 @@ fn source_info_roundtrip_with_file_facts() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.pdf")),
         name: "a.pdf".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"%PDF-1.4\n".to_vec())),
         sha256: "abc".into(),
         size: 9,

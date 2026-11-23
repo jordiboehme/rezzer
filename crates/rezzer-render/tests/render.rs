@@ -8107,6 +8107,7 @@ fn read_back_starts(md: &str) -> Vec<Option<u32>> {
     let src = Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(std::sync::Arc::new(md.as_bytes().to_vec())),
         sha256: "00".repeat(32),
         size: md.len() as u64,

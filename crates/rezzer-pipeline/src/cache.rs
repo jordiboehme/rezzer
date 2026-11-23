@@ -176,6 +176,7 @@ pub(crate) fn key(src: &Source, reader: Option<(&str, &str)>, config: &Config) -
     let material = json!({
         "sha256": src.sha256,
         "name": src.name,
+        "mime": src.mime,
         "rezzer": VERSION,
         "build": BUILD_ID,
         "model_version": MODEL_VERSION,
@@ -223,6 +224,30 @@ mod tests {
             .collect();
         files.sort();
         files
+    }
+
+    #[test]
+    fn cache_key_changes_with_the_declared_charset() {
+        let config = Config::default();
+        let key_of = |mime: Option<&str>| {
+            let src = rezzer_detect::from_bytes_with_hints(
+                "a.html",
+                mime,
+                b"<!doctype html><p>x".to_vec(),
+                &config.limits,
+            )
+            .unwrap();
+            key(&src, None, &config)
+        };
+        let keys = [
+            key_of(None),
+            key_of(Some("text/html;charset=utf-8")),
+            key_of(Some("text/html;charset=shift_jis")),
+        ];
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_ne!(keys[0], keys[2]);
+        assert_eq!(keys[1], key_of(Some("text/html;charset=utf-8")));
     }
 
     #[test]
