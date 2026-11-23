@@ -4,9 +4,11 @@
 
 //! Collections of files: the names a folder run gives its units and levels.
 
+#![forbid(unsafe_code)]
+
 mod names;
 
 pub use names::{
-    RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug, level_name,
-    plan_names,
+    NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,
+    level_name, plan_names,
 };

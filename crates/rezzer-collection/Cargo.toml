@@ -8,3 +8,5 @@ publish = false
 
 [dependencies]
 rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-render = { path = "../rezzer-render" }
+unicode-normalization.workspace = true

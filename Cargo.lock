@@ -2921,6 +2921,8 @@ name = "rezzer-collection"
 version = "0.1.1"
 dependencies = [
  "rezzer-pipeline",
+ "rezzer-render",
+ "unicode-normalization",
 ]
 
 [[package]]
