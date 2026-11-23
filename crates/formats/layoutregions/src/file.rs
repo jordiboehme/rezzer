@@ -488,6 +488,25 @@ impl<'a> FilePage<'a, TextRun> {
 /// [`page_numbers`]).
 type Seen = (f32, u32, f32, Option<(u32, Option<u32>)>);
 
+/// The groups of `at` (sorted by height) that stand at one height, as ranges: heights within
+/// `Y_STEP` of the lowest one of a group are one height. A group holds its first line even
+/// where the step is no number (a size that is no number or negative, a place that is not
+/// finite), so each group takes one line at least and the grouping ends.
+fn height_groups(at: &[Seen]) -> Vec<(usize, usize)> {
+    let mut groups = Vec::new();
+    let mut i = 0;
+    while i < at.len() {
+        let low = at[i].0;
+        let mut j = i + 1;
+        while j < at.len() && at[j].0 - low <= Y_STEP * at[i].2.max(at[j].2) {
+            j += 1;
+        }
+        groups.push((i, j));
+        i = j;
+    }
+    groups
+}
+
 /// The runs of a page in the order of their places ([`place_order`]). [`learn`] reads the
 /// lines of every page in this order, so what it learns from them is the same in every order
 /// the runs are handed in: the runs of a line stand together, and its text reads from left
@@ -597,19 +616,9 @@ pub fn learn_until<R: LineRun>(
             continue;
         }
         at.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // Heights within Y_STEP of the lowest one of a group are one height.
-        let mut i = 0;
-        while i < at.len() {
+        for (i, j) in height_groups(&at) {
             let low = at[i].0;
-            // The group holds its first line even where the step is no number (a size that is
-            // no number or negative, a place that is not finite), so each group takes one line
-            // at least and the grouping ends.
-            let mut pages_at = BTreeSet::from([at[i].1]);
-            let mut j = i + 1;
-            while j < at.len() && at[j].0 - low <= Y_STEP * at[i].2.max(at[j].2) {
-                pages_at.insert(at[j].1);
-                j += 1;
-            }
+            let pages_at: BTreeSet<u32> = at[i..j].iter().map(|s| s.1).collect();
             let both = pages.len() == 2 && band == Band::Bottom && pages_at.len() == 2;
             if both && pages_at.len() < REPEATS {
                 two_page.insert(key.clone());
@@ -623,7 +632,6 @@ pub fn learn_until<R: LineRun>(
                     counts: counts_pages(at[i..j].iter().map(|s| (s.1, s.3))),
                 });
             }
-            i = j;
         }
     }
     running.sort_by(|a, b| {
@@ -751,6 +759,37 @@ pub fn learn_until<R: LineRun>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The height grouping takes one line at least a turn whatever the heights and sizes are
+    /// (a NaN or negative size, a height that is no number): the reader's gate leaves such
+    /// lines out before it, so this feeds them to it directly. Run on a thread, so a grouping
+    /// that does not end fails the test instead of holding the run.
+    #[test]
+    fn the_height_grouping_ends_on_lines_the_gate_leaves_out() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let line = |at: f32, size: f32| -> Seen { (at, 1, size, None) };
+            let nan = f32::NAN;
+            let _ = tx.send((
+                height_groups(&[line(nan, 9.0), line(nan, 9.0), line(5.0, 9.0)]),
+                height_groups(&[line(100.0, nan), line(100.0, nan)]),
+                height_groups(&[line(100.0, -9.0), line(100.0, -9.0)]),
+                height_groups(&[line(f32::INFINITY, 9.0), line(f32::INFINITY, 9.0)]),
+                height_groups(&[line(100.0, 9.0), line(101.0, 9.0), line(300.0, 9.0)]),
+            ));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the grouping ends");
+        // Every line is in exactly one group, and each group holds a line.
+        assert_eq!(got.0, [(0, 1), (1, 2), (2, 3)]);
+        assert_eq!(got.1, [(0, 1), (1, 2)]);
+        assert_eq!(got.2, [(0, 1), (1, 2)]);
+        // The infinite heights differ by NaN: no group takes the next.
+        assert_eq!(got.3, [(0, 1), (1, 2)]);
+        // Sound heights still group within a step.
+        assert_eq!(got.4, [(0, 2), (2, 3)]);
+    }
 
     /// The numbers of a line that may count the pages, and the lines that do: each condition
     /// moved both ways.

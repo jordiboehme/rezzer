@@ -3742,6 +3742,33 @@ fn unsupported(ys: &[f32], met: &mut [bool]) -> usize {
 mod tests {
     use super::*;
 
+    /// The joint search takes one piece at least a turn whatever the heights are: the page
+    /// gate leaves non-finite rules out before it, so this feeds them to it directly. Run on
+    /// a thread, so a search that does not end fails the test instead of holding the run.
+    #[test]
+    fn the_joint_search_ends_on_heights_the_gate_leaves_out() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rule = |at: f32| Line {
+                at,
+                from: 0.0,
+                to: 100.0,
+            };
+            let _ = tx.send((
+                joints_of(&[rule(f32::NAN), rule(f32::NAN), rule(f32::NAN)]),
+                joints_of(&[rule(f32::INFINITY), rule(f32::INFINITY)]),
+                joints_of(&[rule(f32::NEG_INFINITY), rule(f32::INFINITY), rule(f32::NAN)]),
+            ));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the joint search ends");
+        assert!(
+            got.0.is_empty() && got.1.is_empty() && got.2.is_empty(),
+            "{got:?}"
+        );
+    }
+
     /// A piece of ink from `x0` to `x1` in row `row`, of 6 points.
     fn ink_piece(x0: f32, x1: f32, row: usize) -> Piece {
         Piece {

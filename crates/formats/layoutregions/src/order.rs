@@ -674,28 +674,44 @@ impl Frames {
 
 /// The body em of a page: the text size most ink characters are set in (sizes less than
 /// [`SIZE_STEP`] above the smallest of a group count as one), or a share of the page height on
-/// a page with no text. Sizes that are no normal number (0, subnormal or not finite) are left
-/// out, as are sizes of no ink.
+/// a page with no text. Runs the engine leaves out ([`TextRun::usable`]: a size that is no
+/// normal number above 0, a place or extent that is no finite number) are not counted, as are
+/// runs of no ink.
 fn body_em(page: &PageIn) -> f32 {
     work::add(page.texts.len() as u64);
     let mut sizes: Vec<(f32, usize)> = page
         .texts
         .iter()
+        .filter(|t| t.usable())
         .map(|t| {
             let ink = t.text.chars().filter(|c| !c.is_whitespace()).count();
-            (t.size.abs(), ink)
+            (t.size, ink)
         })
-        // A text size is a normal number: a subnormal size would make an em in which every
-        // gap is a gutter, and one step of `SIZE_STEP` above it would round back to it.
-        .filter(|(s, n)| crate::input::text_size(*s) && *n > 0)
+        .filter(|(_, n)| *n > 0)
         .collect();
     sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    match most_ink_size(&sizes) {
+        Some(s) => s,
+        None => {
+            let h = page.size[1].abs();
+            if h.is_finite() && h > 0.0 {
+                NO_TEXT_EM * h
+            } else {
+                1.0
+            }
+        }
+    }
+}
+
+/// The size of the class of `sizes` (ascending, with their ink) that holds the most ink; the
+/// first of two equal ones. A class takes the sizes less than [`SIZE_STEP`] above its first.
+fn most_ink_size(sizes: &[(f32, usize)]) -> Option<f32> {
     let mut best: Option<(usize, f32)> = None;
     let mut k = 0;
     while k < sizes.len() {
         let first = sizes[k].0;
-        // The class holds its first size even where one step above it would round back to it,
-        // so each class takes one size at least and the search ends.
+        // The class holds its first size even where one step above it would round back to it
+        // (a subnormal size), so each class takes one size at least and the search ends.
         let mut n = sizes[k].1;
         let mut j = k + 1;
         while j < sizes.len() && sizes[j].0 < first * SIZE_STEP {
@@ -707,17 +723,7 @@ fn body_em(page: &PageIn) -> f32 {
         }
         k = j;
     }
-    match best {
-        Some((_, s)) => s,
-        None => {
-            let h = page.size[1].abs();
-            if h.is_finite() && h > 0.0 {
-                NO_TEXT_EM * h
-            } else {
-                1.0
-            }
-        }
-    }
+    best.map(|(_, s)| s)
 }
 
 /// The order the file gives each region it states: the smallest `order` of a given region that
@@ -1598,6 +1604,51 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(60))
             .expect("body_em ends");
         assert_eq!(got, (12.0, 12.0, f32::MIN_POSITIVE, 12.0, 10.0));
+    }
+
+    /// The class search takes one size at least a turn whatever the sizes are: the page gate
+    /// leaves such sizes out before it, so this feeds them to it directly (a subnormal size, a
+    /// size that rounds back to itself under one step, NaN, infinities). Run on a thread, so a
+    /// search that does not end fails the test instead of holding the run.
+    #[test]
+    fn the_class_search_ends_on_sizes_the_gate_leaves_out() {
+        let tiny = f32::from_bits(5);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((
+                most_ink_size(&[(tiny, 4), (tiny, 2), (12.0, 1)]),
+                most_ink_size(&[(0.0, 3), (0.0, 3)]),
+                most_ink_size(&[(f32::INFINITY, 1), (f32::INFINITY, 2)]),
+                most_ink_size(&[(f32::NAN, 1), (f32::NAN, 2)]),
+                most_ink_size(&[]),
+            ));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the class search ends");
+        assert_eq!(got.0, Some(tiny));
+        assert_eq!(got.1, Some(0.0));
+        assert_eq!(got.2, Some(f32::INFINITY));
+        assert!(got.3.is_some_and(f32::is_nan));
+        assert_eq!(got.4, None);
+    }
+
+    /// A run the engine leaves out adds no ink to the body em: one at an infinite place, one
+    /// of a negative size, one of a NaN extent, each with many more characters than the body.
+    #[test]
+    fn body_em_does_not_count_runs_the_engine_leaves_out() {
+        let mut page = sized_page(&[(10.0, 5), (12.0, 3)]);
+        assert_eq!(body_em(&page), 10.0);
+        let mut run = page.texts[1].clone();
+        run.text = "x".repeat(50);
+        let mut at_infinity = run.clone();
+        at_infinity.x = f32::INFINITY;
+        let mut negative = run.clone();
+        negative.size = -12.0;
+        let mut no_extent = run;
+        no_extent.w = f32::NAN;
+        page.texts.extend([at_infinity, negative, no_extent]);
+        assert_eq!(body_em(&page), 10.0);
     }
 
     /// Whether a drawn box, or four rules, frame `b`, as it was asked by a plain scan: every
