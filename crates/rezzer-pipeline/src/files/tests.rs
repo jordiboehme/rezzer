@@ -90,7 +90,9 @@ fn a_file_that_appears_after_the_check_stays() {
     for appeared in ["# mine\n", other] {
         std::fs::write(&main, appeared).unwrap();
         let err = write_files(&folder, &f, None, &mut Vec::new()).unwrap_err();
-        assert!(err.contains("notes.txt.md"), "{err}");
+        assert!(err.message.contains("notes.txt.md"), "{err:?}");
+        // A path held by another file is no error of the operating system.
+        assert!(!err.os, "{err:?}");
         assert_eq!(std::fs::read_to_string(&main).unwrap(), appeared);
     }
     // Rezzer's own output for this source is replaced.
@@ -216,9 +218,10 @@ fn a_swap_between_pictures_and_cleaning_is_caught() {
         bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
     }];
     let planned = super::plan_assets(&mut document, blobs, "x.txt");
-    let (written, lost, handle) =
+    let (written, lost, handle, os) =
         super::write_assets(&mut document, planned, &out, "x.txt", None, &mut Vec::new());
     assert!(!lost);
+    assert_eq!(os, None);
     assert!(handle.is_some());
     let moved = root.path().join("out/moved");
     std::fs::rename(&assets, &moved).unwrap();

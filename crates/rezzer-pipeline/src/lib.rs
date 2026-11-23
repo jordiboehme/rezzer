@@ -183,6 +183,12 @@ pub struct RunResult {
     /// it, a timeout of one call or a cancel. Such a result depends on the machine's load, so
     /// it is not cached, and a folder run reads the file again on its next run.
     pub time_cut: bool,
+    /// Writing a file of this read into the output folder failed with an error of the operating
+    /// system (a full disk, a folder without write permission), so the same write may work
+    /// later: the first such error. A path held by another file is not such an error. The
+    /// read itself may have worked; a picture that could not be written is also a loss in the
+    /// document. Always `None` for a read without an output folder.
+    pub write_error: Option<String>,
 }
 
 /// One file a run put in, or found already in, the output folder.
@@ -233,6 +239,7 @@ impl RunResult {
             main_file: None,
             written: Vec::new(),
             time_cut: false,
+            write_error: None,
         }
     }
 }
@@ -543,6 +550,7 @@ impl Pipeline {
         let mut rendered = render(&document, completeness);
         let mut main_file = None;
         let mut list = Vec::new();
+        let mut write_error = None;
         if let (Some((main, folder)), Ok(first)) = (&names, &rendered) {
             // The source as the frontmatter's `resource` names it.
             let source = unit
@@ -608,10 +616,14 @@ impl Pipeline {
                         (opened_here.as_ref().map_err(String::clone), dir, None)
                     }
                 };
-            let mut outcome = output.as_ref().map(drop).map_err(String::clone);
+            let mut outcome = output
+                .as_ref()
+                .map(drop)
+                .map_err(|e| files::WriteFail::from(e.clone()));
             if let Ok(output) = output {
-                let (written, lost, assets) =
+                let (written, lost, assets, os) =
                     files::write_assets(&mut document, planned, output, &stem, tmp, &mut list);
+                write_error = os;
                 if lost {
                     // A picture without a file: the Markdown says so.
                     completeness = at_most_partial(completeness);
@@ -619,16 +631,19 @@ impl Pipeline {
                 }
                 outcome = match &rendered {
                     Ok(r) => write(output, r, json_of(&document).as_deref(), tmp, &mut list),
-                    Err(e) => Err(e.clone()),
+                    Err(e) => Err(e.clone().into()),
                 };
                 // A failed read keeps the old pictures.
                 if outcome.is_ok()
                     && completeness != Completeness::Failed
-                    && let Err(what) = files::clean_assets(output, assets.as_ref(), &stem, &written)
+                    && let Err(fail) = files::clean_assets(output, assets.as_ref(), &stem, &written)
                 {
+                    if fail.os && write_error.is_none() {
+                        write_error = Some(fail.message.clone());
+                    }
                     document.losses.push(Loss {
                         location: "assets".into(),
-                        what,
+                        what: fail.message,
                         why: LossReason::Internal,
                         severity: Severity::Warning,
                     });
@@ -636,11 +651,15 @@ impl Pipeline {
                     rendered = render(&document, completeness);
                     outcome = match &rendered {
                         Ok(r) => write(output, r, json_of(&document).as_deref(), tmp, &mut list),
-                        Err(e) => Err(e.clone()),
+                        Err(e) => Err(e.clone().into()),
                     };
                 }
             }
-            if let Err(message) = outcome {
+            if let Err(fail) = outcome {
+                if fail.os && write_error.is_none() {
+                    write_error = Some(fail.message.clone());
+                }
+                let message = fail.message;
                 // The read worked: its document (losses, pictures) stays in the result.
                 return RunResult {
                     completeness: Completeness::Failed,
@@ -653,6 +672,7 @@ impl Pipeline {
                     // What this read already placed in the folder.
                     written: std::mem::take(&mut list),
                     time_cut,
+                    write_error,
                 };
             }
             main_file = Some(dir.join(format!("{main}.md")));
@@ -670,6 +690,7 @@ impl Pipeline {
                     main_file: None,
                     written: list,
                     time_cut,
+                    write_error,
                 };
             }
         };
@@ -692,6 +713,7 @@ impl Pipeline {
             main_file,
             written: list,
             time_cut,
+            write_error,
         }
     }
 

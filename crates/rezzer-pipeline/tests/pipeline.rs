@@ -3562,6 +3562,78 @@ fn a_lost_picture_makes_the_run_partial_with_one_created_main_entry() {
         .collect();
     assert_eq!(md.len(), 1);
     assert_eq!(md[0].written, Written::Created);
+    // A directory in the way is no error of the operating system: no write error.
+    assert_eq!(res.write_error, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_the_system_refuses_is_a_write_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(&dir.path().join("o")).unwrap();
+    std::fs::set_permissions(dir.path().join("o"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(dir.path().join("o/probe")).is_err();
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(dir.path().join("o"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "a_write_the_system_refuses_is_a_write_error: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    assert_eq!(res.completeness, Completeness::Failed);
+    let error = res.write_error.expect("a write error");
+    assert!(error.contains("n.txt.md"), "{error}");
+    assert_eq!(res.message.as_deref(), Some(error.as_str()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picture_the_system_refuses_is_a_write_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    let assets = dir.path().join("scan.txt.assets");
+    std::fs::create_dir(&assets).unwrap();
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let blocked = std::fs::File::create(assets.join("probe")).is_err();
+    let (registry, _) = pictures(&["page-1"]);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("scan.txt", b"x".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !blocked {
+        eprintln!(
+            "a_picture_the_system_refuses_is_a_write_error: skipped, permissions are ignored for this user"
+        );
+        return;
+    }
+    // The Markdown is written and says the picture is lost; the write error says why.
+    assert_eq!(res.completeness, Completeness::Partial, "{:?}", res.message);
+    let error = res.write_error.expect("a write error");
+    assert!(error.contains("page-1.png"), "{error}");
+}
+
+#[test]
+fn a_path_held_by_another_file_is_no_write_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::create(dir.path()).unwrap();
+    std::fs::write(dir.path().join("n.txt.md"), "# mine\n").unwrap();
+    let pipeline = text_pipeline();
+    let opened = pipeline
+        .open_bytes("n.txt", b"hello\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into(opened, &request(), &out, None, None);
+    assert_eq!(res.completeness, Completeness::Failed);
+    assert!(res.message.is_some());
+    assert_eq!(res.write_error, None);
 }
 
 #[cfg(unix)]

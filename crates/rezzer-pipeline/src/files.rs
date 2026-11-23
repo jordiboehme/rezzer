@@ -416,7 +416,8 @@ pub(crate) fn plan_assets(document: &mut Document, blobs: Vec<Blob>, stem: &str)
 /// Writes the planned pictures to `<dir>/<stem>.assets/`, made when missing (a symlink or a
 /// file there is refused). A picture that cannot be written loses its path and is a loss,
 /// never a failed read. Returns the names written and the assets folder it opened, for
-/// [`clean_assets`], and whether a loss was added (the Markdown must then be rendered again).
+/// [`clean_assets`], whether a loss was added (the Markdown must then be rendered again) and
+/// the first picture write that failed with an error of the operating system ([`from_os`]).
 pub(crate) fn write_assets(
     document: &mut Document,
     planned: Vec<Planned>,
@@ -424,11 +425,12 @@ pub(crate) fn write_assets(
     stem: &str,
     tmp: Option<&Folder>,
     list: &mut Vec<WrittenFile>,
-) -> (HashSet<OsString>, bool, Option<Folder>) {
+) -> (HashSet<OsString>, bool, Option<Folder>, Option<String>) {
     let mut written = HashSet::new();
     let mut lost = false;
+    let mut os = None;
     if planned.is_empty() {
-        return (written, lost, None);
+        return (written, lost, None, os);
     }
     let assets = dir.sub(&format!("{stem}.assets"), true);
     for p in planned {
@@ -443,6 +445,16 @@ pub(crate) fn write_assets(
                 written.insert(OsString::from(&p.file));
             }
             Err(e) => {
+                if os.is_none() && from_os(&e) {
+                    os = Some(format!(
+                        "cannot write {}: {}",
+                        dir.path()
+                            .join(format!("{stem}.assets"))
+                            .join(&p.file)
+                            .display(),
+                        one_line(&e.to_string())
+                    ));
+                }
                 let asset = &mut document.assets[p.asset];
                 asset.path = None;
                 let location = format!("asset {}", one_line(&asset.id));
@@ -456,7 +468,29 @@ pub(crate) fn write_assets(
             }
         }
     }
-    (written, lost, assets.ok())
+    (written, lost, assets.ok(), os)
+}
+
+/// Why writing the files of a run stopped: the message, and whether the operating system
+/// refused the write ([`from_os`]: a full disk, a folder without write permission), so the
+/// same write may work later. A path held by another file, or a check of Rezzer's own, is not
+/// such an error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WriteFail {
+    pub message: String,
+    pub os: bool,
+}
+
+impl From<String> for WriteFail {
+    fn from(message: String) -> WriteFail {
+        WriteFail { message, os: false }
+    }
+}
+
+/// Whether `e` came from the operating system (it carries an error number) rather than from
+/// a check of Rezzer's own, such as a directory in the way of a file.
+pub(crate) fn from_os(e: &std::io::Error) -> bool {
+    e.raw_os_error().is_some()
 }
 
 /// Removes the pictures an earlier run left in `<dir>/<stem>.assets/` that this run did not
@@ -469,14 +503,15 @@ pub(crate) fn clean_assets(
     assets: Option<&Folder>,
     stem: &str,
     written: &HashSet<OsString>,
-) -> Result<(), String> {
+) -> Result<(), WriteFail> {
     let folder = format!("{stem}.assets");
-    let shown = |e: std::io::Error| {
-        format!(
+    let shown = |e: std::io::Error| WriteFail {
+        message: format!(
             "files of an earlier run in {} were not all removed: {}",
             one_line(&folder),
             one_line(&e.to_string())
-        )
+        ),
+        os: from_os(&e),
     };
     let opened;
     let assets = match assets {
@@ -543,13 +578,14 @@ pub(crate) fn write_files(
     files: &Files<'_>,
     tmp: Option<&Folder>,
     list: &mut Vec<WrittenFile>,
-) -> Result<(), String> {
-    let shown = |path: &Path, e: std::io::Error| {
-        format!(
+) -> Result<(), WriteFail> {
+    let shown = |path: &Path, e: std::io::Error| WriteFail {
+        message: format!(
             "cannot write {}: {}",
             path.display(),
             one_line(&e.to_string())
-        )
+        ),
+        os: from_os(&e),
     };
     let folder = dir.path().join(files.folder);
     check_paths(Some(dir), files)?;
@@ -572,7 +608,7 @@ pub(crate) fn write_files(
                    name: &str,
                    bytes: &[u8],
                    what: Target|
-     -> Result<(), String> {
+     -> Result<(), WriteFail> {
         let replace = decide(at, OsStr::new(name), &source, what)?;
         let (how, hash) = write_new(at, name, bytes, replace, tmp)
             .map_err(|e| shown(&at.path().join(name), e))?;
@@ -616,12 +652,13 @@ pub(crate) fn write_files(
         )?;
     }
     if let Some(parts) = &parts {
-        remove_stale(parts, &keep, Stale::Parts(&source)).map_err(|e| {
-            format!(
+        remove_stale(parts, &keep, Stale::Parts(&source)).map_err(|e| WriteFail {
+            message: format!(
                 "cannot remove the parts of an earlier run in {}: {}",
                 folder.display(),
                 one_line(&e.to_string())
-            )
+            ),
+            os: from_os(&e),
         })?;
     }
     // Parts a first write of this run listed and this one removed are gone.
