@@ -7,7 +7,7 @@ use std::io::Write;
 use std::time::Duration;
 
 use rezzer_collection::{
-    ConvertError, Entry, Journal, JournalKind, Output, compact, load, removals,
+    ConvertError, Entry, Journal, JournalKind, Output, compact, load, removals, rewrite,
 };
 use rezzer_pipeline::{Clock, Folder};
 
@@ -108,6 +108,11 @@ fn a_bad_middle_line_names_its_line() {
     let err = load(&state).unwrap_err();
     assert!(matches!(err, ConvertError::State(_)));
     assert!(err.to_string().contains("line 2"), "{err}");
+    assert!(err.to_string().contains("journal.jsonl"), "{err}");
+    assert!(
+        err.to_string().contains("convert everything again"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -150,11 +155,11 @@ fn compaction_is_byte_stable() {
         }
         j.finish().unwrap();
         let loaded = load(state).unwrap();
-        compact(state, &loaded.entries).unwrap();
+        rewrite(state, &loaded.entries).unwrap();
         // A second compaction of the loaded result changes nothing.
         let again = load(state).unwrap();
         let first = journal_bytes(state);
-        compact(state, &again.entries).unwrap();
+        rewrite(state, &again.entries).unwrap();
         assert_eq!(first, journal_bytes(state));
     }
     assert_eq!(journal_bytes(&one), journal_bytes(&two));
@@ -181,7 +186,7 @@ fn a_compacted_torn_journal_takes_a_new_line_cleanly() {
     std::fs::write(state.path().join("journal.jsonl"), bytes).unwrap();
     let loaded = load(&state).unwrap();
     assert!(loaded.torn);
-    compact(&state, &loaded.entries).unwrap();
+    rewrite(&state, &loaded.entries).unwrap();
     let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
     j.append(&e("b")).unwrap();
     j.finish().unwrap();
@@ -242,10 +247,62 @@ fn the_clock_is_read_once_per_append() {
 }
 
 #[test]
-fn a_handle_that_was_written_to_stays_a_plain_file() {
-    // The journal accepts a run's own handle appended to by hand (the engine never does).
+fn a_hand_appended_line_through_open_append_loads() {
     let (_dir, state) = state();
     let mut f = state.open_append("journal.jsonl").unwrap();
     f.write_all(&lines_of(&[e("x")])).unwrap();
     assert_eq!(load(&state).unwrap().entries.len(), 1);
+}
+
+#[test]
+fn a_name_with_newline_quote_and_control_stays_one_line_and_loads_back() {
+    let (_dir, state) = state();
+    let mut entry = e("run/a\nb\"c\u{1}d\r\u{7f}");
+    entry.source = "x\ny\"z\u{0}\u{1b}[31m".to_string();
+    entry.title = Some("t\u{2028}\n".to_string());
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    j.append(&entry).unwrap();
+    j.append(&e("b")).unwrap();
+    j.finish().unwrap();
+    let bytes = journal_bytes(&state);
+    assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 2);
+    assert!(bytes.iter().all(|b| *b == b'\n' || *b >= 0x20));
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries[&entry.address], entry);
+    assert!(!loaded.torn);
+}
+
+#[test]
+fn opening_a_journal_syncs_the_state_folder() {
+    let (_dir, state) = state();
+    let j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    assert_eq!(j.folder_syncs(), 1);
+    assert_eq!(j.syncs(), 0);
+}
+
+#[test]
+fn compacting_gives_a_new_handle_that_appends_to_the_new_file() {
+    let (_dir, state) = state();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    j.append(&e("b")).unwrap();
+    j.append(&e("a")).unwrap();
+    let loaded = load(&state).unwrap();
+    let mut j = compact(&state, &loaded.entries, j).unwrap();
+    j.append(&e("c")).unwrap();
+    j.finish().unwrap();
+    assert_eq!(load(&state).unwrap().entries.len(), 3);
+    assert_eq!(j.folder_syncs(), 2);
+}
+
+#[test]
+fn a_leftover_compaction_temp_file_lands_in_tmp() {
+    let (_dir, state) = state();
+    rewrite(&state, &BTreeMap::new()).unwrap();
+    // Nothing is left beside the journal in the state folder, only tmp/ was made.
+    let mut names: Vec<String> = std::fs::read_dir(state.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["journal.jsonl", "tmp"]);
 }

@@ -111,9 +111,17 @@ impl RunFile {
     pub fn store(&self, state: &Folder) -> io::Result<()> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         bytes.push(b'\n');
-        state.write_atomic(RUN_FILE, &bytes, WriteMode::Replace, None)?;
+        // The temporary file goes to tmp/, so a crash leaves it where `open_tmp` cleans.
+        let tmp = tmp_folder(state)?;
+        state.write_atomic(RUN_FILE, &bytes, WriteMode::Replace, Some(&tmp))?;
         state.sync()
     }
+}
+
+/// The `tmp/` folder of a state folder, made when missing: the temporary files of state
+/// writes (run file, journal compaction) live there, so `open_tmp` removes their leftovers.
+pub(crate) fn tmp_folder(state: &Folder) -> io::Result<Folder> {
+    state.sub(TMP_DIR, true)
 }
 
 fn read_all(mut file: File) -> io::Result<Vec<u8>> {
@@ -149,7 +157,10 @@ impl RunLock {
                     .parent()
                     .map_or_else(|| state.path().to_path_buf(), PathBuf::from),
             }),
-            Err(TryLockError::Error(e)) => Err(ConvertError::State(format!("{LOCK_FILE}: {e}"))),
+            Err(TryLockError::Error(e)) => Err(ConvertError::State(format!(
+                "{LOCK_FILE}: {e}; the file system of the output folder may not support \
+                 locks, and without locks two runs (or two hosts) are not kept apart"
+            ))),
         }
     }
 
@@ -198,13 +209,38 @@ fn empty(folder: &Folder, depth: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// The \`Limits\` fields in the fingerprint: each can change what a read writes (a file or
+/// member too large is not read, a deeper or slower read is cut, a bigger part size splits
+/// differently). \`max_time\` is in, because a read cut by time is partial.
+pub const FINGERPRINT_LIMITS: [&str; 8] = [
+    "max_file_bytes",
+    "max_unpacked_bytes",
+    "max_ratio",
+    "max_depth",
+    "max_time",
+    "part_size",
+    "max_elements",
+    "max_text_bytes",
+];
+
+/// The \`Limits\` fields left out: \`max_inline_bytes\` only bounds a \`data:\` URI over MCP (a
+/// folder has files by path), \`page_tokens\` only bounds the pages of a navigation answer,
+/// and \`max_memory_bytes\` is a cap on memory that does not change what a read that fits
+/// writes. Changing them must not convert every unit again. A new \`Limits\` field must be
+/// put in one of the two lists (a test fails until it is).
+pub const FINGERPRINT_SKIPPED_LIMITS: [&str; 3] =
+    ["max_inline_bytes", "max_memory_bytes", "page_tokens"];
+
 /// The fingerprint of everything in the settings that changes the output: the SHA-256 (lower
-/// case hex) of `rezzer/<VERSION>` and one `key=value` line each for the resolved part
-/// size, table style, notes, sections, math, sheets and output kind, and the serialized
-/// limits. `BUILD_ID` is not an input, so a dev build does not convert everything again.
-/// Sections are listed in output order (`all` when none are asked for); sheet names are
-/// joined with a comma, and a comma or backslash in a name gets a backslash.
-pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> String {
+/// case hex) of \`rezzer/<VERSION>\` and one \`key=value\` line each for the resolved part
+/// size, table style, notes, sections, math, sheets, output kind, the disabled enrich passes
+/// (\`enrich\`, known names sorted), whether a password is given (\`password=yes|no\`, never
+/// the password), \`geometry\`, and \`limits\`: the JSON of the [\`FINGERPRINT_LIMITS\`] fields
+/// (keys sorted). \`BUILD_ID\` is not an input, so a dev build does not convert everything
+/// again. Sections are listed in output order (\`all\` when none are asked for); sheet names
+/// are joined with a comma, and a comma or backslash in a name gets a backslash. A
+/// serialisation failure is an error, never an empty value.
+pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String, ConvertError> {
     let config = pipeline.config();
     let part_size = req.part_size.unwrap_or(config.limits.part_size);
     let table_style = req.table_style.unwrap_or(config.read.table_style);
@@ -228,14 +264,32 @@ pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> String {
         OutputKind::Markdown => "markdown",
         OutputKind::Json => "json",
     };
-    let limits = serde_json::to_string(&config.limits).unwrap_or_default();
+    let mut enrich: Vec<&str> = rezzer_enrich::passes()
+        .iter()
+        .map(|p| p.name())
+        .filter(|name| config.enrich.disabled.iter().any(|d| d == name))
+        .collect();
+    enrich.sort_unstable();
+    let password = if req.password.is_some() { "yes" } else { "no" };
+    let mut limits = serde_json::to_value(&config.limits)
+        .map_err(|e| ConvertError::State(format!("the limits cannot be serialised: {e}")))?;
+    if let Some(map) = limits.as_object_mut() {
+        for skipped in FINGERPRINT_SKIPPED_LIMITS {
+            map.remove(skipped);
+        }
+    }
+    let limits = serde_json::to_string(&limits)
+        .map_err(|e| ConvertError::State(format!("the limits cannot be serialised: {e}")))?;
     let input = format!(
         "rezzer/{VERSION}\npart_size={part_size}\ntable_style={}\nnotes={}\nsections={sections}\n\
-         math={}\nsheets={sheets}\noutput={output}\nlimits={limits}\n",
+         math={}\nsheets={sheets}\noutput={output}\nenrich={}\npassword={password}\n\
+         geometry={}\nlimits={limits}\n",
         table_style.name(),
         notes.name(),
         req.math,
+        enrich.join(","),
+        req.geometry,
     );
     let digest = Sha256::digest(input.as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }

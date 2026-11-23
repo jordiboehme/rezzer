@@ -9,8 +9,9 @@
 //! give the same bytes. A crash can leave a torn last line; [`load`] drops it and says so, and
 //! the unit of that line is converted again.
 //!
-//! A [`Journal`] appends through a handle opened before [`compact`] replaces the file; open a
-//! new one after a compaction.
+//! A [`Journal`] appends through a handle on the file; [`compact`] replaces the file, so it
+//! takes the handle and gives back a new one (an old handle would append to the unlinked
+//! file and lose the lines). [`rewrite`] is for the time when no handle is open.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -23,6 +24,7 @@ use rezzer_pipeline::{Folder, WriteMode};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConvertError;
+use crate::state::{STATE_DIR, tmp_folder};
 
 const JOURNAL_FILE: &str = "journal.jsonl";
 /// The version of a journal line.
@@ -107,6 +109,7 @@ pub struct Journal {
     file: File,
     clock: Clock,
     start: Instant,
+    folder_syncs: u64,
     /// The clock reading at the last sync (or at the start).
     last_sync: Duration,
     unsynced: u64,
@@ -114,10 +117,15 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Opens `journal.jsonl` for appending, made when missing.
+    /// Opens `journal.jsonl` for appending, made when missing, and syncs the state folder so
+    /// that the new file's name survives a crash (the loss bound of the sync rule holds from
+    /// the first line).
     pub fn open(state: &Folder, clock: Clock) -> io::Result<Journal> {
+        let file = state.open_append(JOURNAL_FILE)?;
+        state.sync()?;
         Ok(Journal {
-            file: state.open_append(JOURNAL_FILE)?,
+            file,
+            folder_syncs: 1,
             clock,
             start: Instant::now(),
             last_sync: Duration::ZERO,
@@ -142,10 +150,15 @@ impl Journal {
 
     /// A last sync of the file (always one, also with nothing unsynced). A journal that was
     /// just made is in its folder for good after the caller's `Folder::sync` of the state folder
-    /// (which [`compact`] does).
+    /// (which [`Journal::open`] does).
     pub fn finish(&mut self) -> io::Result<()> {
         let now = self.last_sync;
         self.sync(now)
+    }
+
+    /// How many times the state folder was synced by opening (one per open).
+    pub fn folder_syncs(&self) -> u64 {
+        self.folder_syncs
     }
 
     /// How many times the journal was synced.
@@ -221,20 +234,47 @@ pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
                 loaded.entries.insert(entry.address.clone(), entry);
             }
             Err(_) if last => loaded.torn = true,
-            Err(why) => return Err(state_err(format!("line {}: {why}", index + 1))),
+            Err(why) => {
+                return Err(state_err(format!(
+                    "line {}: {why}. The journal cannot be read past this line. Deleting \
+                     {STATE_DIR}/{JOURNAL_FILE} makes the next run convert everything again",
+                    index + 1
+                )));
+            }
         }
     }
     Ok(loaded)
 }
 
 /// Rewrites the journal sorted by address, one line per address, atomically, and syncs the
-/// folder. The same entries give the same bytes whatever order they were appended in.
-pub fn compact(state: &Folder, entries: &BTreeMap<String, Entry>) -> io::Result<()> {
+/// folder; then opens a new handle on the new file, on the same clock. The old handle is
+/// finished and dropped (taken by value, so it cannot be used after the file was replaced).
+/// The same entries give the same bytes whatever order they were appended in.
+pub fn compact(
+    state: &Folder,
+    entries: &BTreeMap<String, Entry>,
+    mut journal: Journal,
+) -> io::Result<Journal> {
+    journal.finish()?;
+    rewrite(state, entries)?;
+    let (clock, syncs, folder_syncs) = (journal.clock.clone(), journal.syncs, journal.folder_syncs);
+    drop(journal);
+    let mut next = Journal::open(state, clock)?;
+    next.syncs = syncs;
+    next.folder_syncs += folder_syncs;
+    Ok(next)
+}
+
+/// As [`compact`], for the time when no [`Journal`] is open (after [`load`], before
+/// [`Journal::open`]). Do not call it while a handle is open: use [`compact`].
+pub fn rewrite(state: &Folder, entries: &BTreeMap<String, Entry>) -> io::Result<()> {
     let mut bytes = Vec::new();
     for e in entries.values() {
         bytes.extend_from_slice(&line_of(e)?);
     }
-    state.write_atomic(JOURNAL_FILE, &bytes, WriteMode::Replace, None)?;
+    // The temporary file goes to tmp/, so a crash leaves it where `open_tmp` cleans.
+    let tmp = tmp_folder(state)?;
+    state.write_atomic(JOURNAL_FILE, &bytes, WriteMode::Replace, Some(&tmp))?;
     state.sync()
 }
 

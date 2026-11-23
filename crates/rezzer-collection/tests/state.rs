@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 use rezzer_collection::{
-    ConvertError, RunFile, RunLock, RunStatus, SourceKind, Summary, settings_fingerprint,
+    ConvertError, FINGERPRINT_LIMITS, FINGERPRINT_SKIPPED_LIMITS, RunFile, RunLock, RunStatus,
+    SourceKind, Summary, settings_fingerprint,
 };
 use rezzer_limits::Limits;
 use rezzer_model::Registry;
@@ -31,7 +32,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn fp(p: &Pipeline, req: &Request) -> String {
-    settings_fingerprint(p, req)
+    settings_fingerprint(p, req).unwrap()
 }
 
 #[test]
@@ -152,11 +153,15 @@ fn a_broken_run_file_is_a_state_error_naming_the_file() {
 #[test]
 fn settings_fingerprint_is_the_hash_of_the_documented_input() {
     let p = pipeline(Config::default());
+    let mut limits = serde_json::to_value(Limits::default()).unwrap();
+    for skipped in FINGERPRINT_SKIPPED_LIMITS {
+        limits.as_object_mut().unwrap().remove(skipped);
+    }
     let input = format!(
-        "rezzer/{}\npart_size={}\ntable_style=table\nnotes=brief\nsections=all\nmath=true\nsheets=\noutput=markdown\nlimits={}\n",
+        "rezzer/{}\npart_size={}\ntable_style=table\nnotes=brief\nsections=all\nmath=true\nsheets=\noutput=markdown\nenrich=\npassword=no\ngeometry=false\nlimits={}\n",
         VERSION,
         Limits::default().part_size,
-        serde_json::to_string(&Limits::default()).unwrap()
+        serde_json::to_string(&limits).unwrap()
     );
     assert_eq!(fp(&p, &Request::default()), sha256_hex(input.as_bytes()));
 }
@@ -180,6 +185,13 @@ fn settings_fingerprint_moves_with_request_and_config_values() {
     assert_ne!(with(|r| r.math = false), base);
     assert_ne!(with(|r| r.sheets = vec!["a".to_string()]), base);
     assert_ne!(with(|r| r.output = OutputKind::Json), base);
+    assert_ne!(with(|r| r.password = Some("secret".to_string())), base);
+    assert_ne!(with(|r| r.geometry = true), base);
+    // The password itself is never an input: two passwords give the same fingerprint.
+    assert_eq!(
+        with(|r| r.password = Some("one".to_string())),
+        with(|r| r.password = Some("two".to_string())),
+    );
     // The same sections in another order are the same output.
     assert_eq!(
         with(|r| r.sections = Some(vec![OutputSection::Content, OutputSection::Logic])),
@@ -223,4 +235,106 @@ fn settings_fingerprint_moves_with_request_and_config_values() {
     let mut config = Config::default();
     config.limits.max_depth += 1;
     assert_ne!(fp(&pipeline(config), &Request::default()), base);
+}
+
+#[test]
+fn disabling_an_enrich_pass_changes_the_fingerprint() {
+    let base = fp(&pipeline(Config::default()), &Request::default());
+    let mut config = Config::default();
+    config.enrich.disabled = vec!["language".to_string()];
+    let one = fp(&pipeline(config), &Request::default());
+    assert_ne!(one, base);
+    // Unknown names and order do not count.
+    let mut config = Config::default();
+    config.enrich.disabled = vec!["nonsense".to_string()];
+    assert_eq!(fp(&pipeline(config), &Request::default()), base);
+    let mut a = Config::default();
+    a.enrich.disabled = vec!["anchors".to_string(), "language".to_string()];
+    let mut b = Config::default();
+    b.enrich.disabled = vec!["language".to_string(), "anchors".to_string()];
+    assert_eq!(
+        fp(&pipeline(a), &Request::default()),
+        fp(&pipeline(b), &Request::default())
+    );
+}
+
+/// Every `Limits` field is classified as in or out of the fingerprint; a new field fails this
+/// test until someone decides.
+#[test]
+fn every_limits_field_is_classified_and_the_fingerprint_follows() {
+    let value = serde_json::to_value(Limits::default()).unwrap();
+    let fields: Vec<&String> = value.as_object().unwrap().keys().collect();
+    for field in &fields {
+        let in_ = FINGERPRINT_LIMITS.contains(&field.as_str());
+        let out = FINGERPRINT_SKIPPED_LIMITS.contains(&field.as_str());
+        assert!(
+            in_ ^ out,
+            "Limits field {field} must be in exactly one list"
+        );
+    }
+    assert_eq!(
+        fields.len(),
+        FINGERPRINT_LIMITS.len() + FINGERPRINT_SKIPPED_LIMITS.len(),
+        "a listed field is not a Limits field"
+    );
+    let base = fp(&pipeline(Config::default()), &Request::default());
+    for field in fields {
+        let mut changed = value.clone();
+        let old = changed[field.as_str()].clone();
+        changed[field.as_str()] = if old.is_object() || old.is_array() {
+            panic!("a Limits field {field} that is not a number needs its own case");
+        } else {
+            serde_json::json!(old.as_u64().unwrap() + 1)
+        };
+        let config = Config {
+            limits: serde_json::from_value(changed).unwrap(),
+            ..Config::default()
+        };
+        let moved = fp(&pipeline(config), &Request::default()) != base;
+        assert_eq!(
+            moved,
+            FINGERPRINT_LIMITS.contains(&field.as_str()),
+            "field {field}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tmp_that_is_a_symlink_fails_closed() {
+    let (_dir, state) = state();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("target"), b"keep").unwrap();
+    std::os::unix::fs::symlink(outside.path(), state.path().join("tmp")).unwrap();
+    let lock = RunLock::acquire(&state).unwrap();
+    let err = lock.open_tmp(&state).unwrap_err();
+    assert!(matches!(err, ConvertError::State(_)), "{err}");
+    assert_eq!(
+        std::fs::read(outside.path().join("target")).unwrap(),
+        b"keep"
+    );
+    // A state write fails closed too and writes nothing outside.
+    let run = RunFile {
+        v: 1,
+        source: "s".to_string(),
+        source_kind: SourceKind::Folder,
+        source_sha256: None,
+        settings: "x".to_string(),
+        status: RunStatus::Running,
+        message: None,
+        last: None,
+    };
+    assert!(run.store(&state).is_err());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn the_temp_file_of_a_state_write_is_cleaned_by_open_tmp() {
+    let (_dir, state) = state();
+    let tmp = state.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join(".run.json.rezzer-1-0-ab"), b"half").unwrap();
+    let lock = RunLock::acquire(&state).unwrap();
+    lock.open_tmp(&state).unwrap();
+    assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0);
 }
