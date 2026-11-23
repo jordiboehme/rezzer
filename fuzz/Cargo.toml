@@ -37,6 +37,10 @@ zip = { version = "=9.6.1", default-features = false }
 # Not part of the workspace: cargo-fuzz needs nightly.
 [workspace]
 
+# The same html5ever as the workspace (vendor/html5ever/VENDORED.md).
+[patch.crates-io]
+html5ever = { path = "../vendor/html5ever" }
+
 [profile.release]
 debug = 1
 

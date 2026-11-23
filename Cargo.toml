@@ -36,7 +36,7 @@ members = [
     "crates/rezzer",
 ]
 # The fuzz targets are their own cargo-fuzz project (nightly only).
-exclude = ["fuzz"]
+exclude = ["fuzz", "vendor"]
 
 [workspace.package]
 version = "0.1.1"
@@ -148,3 +148,8 @@ opt-level = 3
 [profile.release]
 strip = true
 codegen-units = 1
+
+# html5ever with a work counter (vendor/html5ever/VENDORED.md): the HTML reader caps the
+# parser's work by it. Remove this when an upstream release carries the counter.
+[patch.crates-io]
+html5ever = { path = "vendor/html5ever" }
