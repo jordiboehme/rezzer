@@ -64,7 +64,8 @@ pub fn open_with_detector(
 /// handle for example), so the path is not opened again and cannot be swapped. Type, size,
 /// times and attributes come from the handle. The one exception is Windows: the download
 /// address is read from the `Zone.Identifier` stream at `path` (a metadata stream, read
-/// only), so it can belong to a file swapped in at that path. `path` is the source's path; `name` replaces the name taken from
+/// only), so it can belong to a file swapped in at that path. `path` is the source's path;
+/// `name` replaces the name taken from
 /// `path` (the detection tie-break and the title).
 pub fn open_file(
     file: std::fs::File,

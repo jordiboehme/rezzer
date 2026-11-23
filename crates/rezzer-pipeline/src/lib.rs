@@ -175,7 +175,8 @@ pub struct RunResult {
     pub main_file: Option<PathBuf>,
     /// Every Markdown, JSON and asset file of this read that is in the output folder,
     /// written or kept, in the order written. Also set on a failed run: it then lists what
-    /// the read had placed in the folder before it failed. Filled by [`Pipeline::run_into`] and by a run
+    /// the read had placed in the folder before it failed. Filled by [`Pipeline::run_into`]
+    /// and by a run
     /// with an output directory.
     pub written: Vec<WrittenFile>,
 }

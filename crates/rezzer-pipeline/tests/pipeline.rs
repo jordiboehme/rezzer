@@ -3513,6 +3513,9 @@ fn a_failed_run_reports_the_files_it_already_placed() {
     let res = pipeline.run_into(opened, &request(), &out, None, None);
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     if !blocked {
+        eprintln!(
+            "a_failed_run_reports_the_files_it_already_placed: skipped, permissions are ignored for this user"
+        );
         return;
     }
     assert_eq!(res.completeness, Completeness::Failed);
@@ -3522,8 +3525,9 @@ fn a_failed_run_reports_the_files_it_already_placed() {
 }
 
 #[test]
-fn a_file_written_twice_stays_created_and_removed_parts_are_not_listed() {
-    // A picture that cannot be written is a late loss: the Markdown is written twice.
+fn a_lost_picture_makes_the_run_partial_with_one_created_main_entry() {
+    // A picture that cannot be written is a loss before the first write: the Markdown is
+    // written once. The repeated-write rules are covered by a unit test in files/tests.rs.
     let dir = tempfile::tempdir().unwrap();
     let out = Folder::create(dir.path()).unwrap();
     std::fs::create_dir(dir.path().join("scan.txt.assets")).unwrap();
@@ -3555,7 +3559,9 @@ fn run_into_stages_in_the_tmp_folder_not_in_out() {
     std::fs::set_permissions(dir.path().join("t"), std::fs::Permissions::from_mode(0o555)).unwrap();
     let probe = std::fs::File::create(dir.path().join("t/probe"));
     if probe.is_ok() {
-        // Running as a user who ignores permissions: the check cannot work.
+        eprintln!(
+            "run_into_stages_in_the_tmp_folder_not_in_out: skipped, permissions are ignored for this user"
+        );
         return;
     }
     let pipeline = text_pipeline();
