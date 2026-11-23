@@ -66,28 +66,65 @@ fn self_meta_and_file_meta_match_std_metadata() {
 
 #[cfg(unix)]
 #[test]
-fn sub_os_opens_a_non_utf8_name_and_refuses_a_symlink() {
+fn sub_os_refuses_a_symlink_and_a_path() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("d")).unwrap();
+    std::fs::write(root.path().join("d").join("in.txt"), b"x").unwrap();
+    std::os::unix::fs::symlink(root.path().join("d"), root.path().join("link")).unwrap();
+    std::fs::write(root.path().join("file"), b"x").unwrap();
+    let out = Folder::open(root.path()).unwrap().unwrap();
+    let names: Vec<_> = out
+        .sub_os(OsStr::new("d"))
+        .unwrap()
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, [OsStr::new("in.txt")]);
+    for bad in ["link", "file"] {
+        let err = out.sub_os(OsStr::new(bad)).unwrap_err();
+        assert!(
+            err.to_string().contains("is not a plain directory"),
+            "{err}"
+        );
+    }
+    let err = out.sub_os(OsStr::new("a/b")).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[cfg(unix)]
+#[test]
+fn sub_os_opens_a_non_utf8_name() {
     use std::os::unix::ffi::OsStrExt;
 
     let root = tempfile::tempdir().unwrap();
     let odd = OsStr::from_bytes(b"d\xff");
-    // APFS refuses a name that is not UTF-8 (`EILSEQ`): then there is nothing to open here.
-    if std::fs::create_dir(root.path().join(odd)).is_err() {
+    if let Err(e) = std::fs::create_dir(root.path().join(odd)) {
+        // APFS refuses a name that is not UTF-8 (`EILSEQ`); anything else is a real failure.
+        assert_eq!(e.raw_os_error(), Some(libc::EILSEQ), "{e}");
+        eprintln!("skipped: this file system refuses a non-UTF-8 name");
         return;
     }
     std::fs::write(root.path().join(odd).join("in.txt"), b"x").unwrap();
-    std::os::unix::fs::symlink(root.path().join(odd), root.path().join("link")).unwrap();
     let out = Folder::open(root.path()).unwrap().unwrap();
-    let sub = out.sub_os(odd).unwrap();
-    let names: Vec<_> = sub.entries().unwrap().into_iter().map(|(n, _)| n).collect();
+    let names: Vec<_> = out
+        .sub_os(odd)
+        .unwrap()
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     assert_eq!(names, [OsStr::new("in.txt")]);
-    let err = out.sub_os(OsStr::new("link")).unwrap_err();
-    assert!(
-        err.to_string().contains("is not a plain directory"),
-        "{err}"
-    );
-    let err = out.sub_os(OsStr::new("a/b")).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn with_name_hash_gives_nfd_and_nfc_the_same_hash() {
+    let nfc = "caf\u{e9}.txt";
+    let nfd = "cafe\u{301}.txt";
+    assert_ne!(nfc, nfd);
+    assert_eq!(with_name_hash("x", nfc), with_name_hash("x", nfd));
 }
 
 #[test]

@@ -165,19 +165,23 @@ mod unix {
         }
     }
 
-    /// The [`Meta`] of a `stat` result. The field types differ by system (`st_dev` is signed on
-    /// macOS, `st_ino` unsigned everywhere), so a conversion that is a no-op on one is needed
-    /// on another.
-    #[allow(clippy::useless_conversion)]
+    /// The [`Meta`] of a `stat` result.
     fn meta_of(stat: &rustix::fs::Stat) -> Meta {
         let file_type = FileType::from_raw_mode(stat.st_mode);
+        // The field types differ by system (`st_dev` is a signed 32 bit number on macOS, with
+        // the high bit set for a major number of 128 or more), so the cast is a no-op on some.
+        // `as` keeps the bits, so two such devices stay apart.
+        #[allow(clippy::unnecessary_cast)]
+        let dev = stat.st_dev as u64;
+        #[allow(clippy::unnecessary_cast)]
+        let ino = stat.st_ino as u64;
         Meta {
             kind: kind_of(file_type),
             symlink: file_type == FileType::Symlink,
             size: u64::try_from(stat.st_size).unwrap_or(0),
             modified_ns: i128::from(stat.st_mtime) * 1_000_000_000 + i128::from(stat.st_mtime_nsec),
-            dev: u64::try_from(stat.st_dev).unwrap_or(0),
-            ino: u64::try_from(stat.st_ino).unwrap_or(0),
+            dev,
+            ino,
         }
     }
 
@@ -397,7 +401,8 @@ mod by_path {
             }
         }
 
-        /// The [`Meta`] of the folder itself.
+        /// The [`Meta`] of the folder itself, by its path (not an `fstat` of a handle, so a
+        /// symlink at the path is followed; the known limit in the module docs).
         pub fn self_meta(&self) -> io::Result<Meta> {
             Ok(meta_of(&std::fs::metadata(&self.path)?))
         }

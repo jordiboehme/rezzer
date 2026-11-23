@@ -113,9 +113,12 @@ fn name_hash(name: &str) -> String {
     rezzer_model::text::hex(&Sha256::digest(name.as_bytes())[..4])
 }
 
-/// `<leaf>-<first 8 hex of the SHA-256 of the NFC `original`>`: the hash [`main_name`] adds.
+/// `<leaf>-<first 8 hex of the SHA-256 of the NFC form of `original`>`: the hash [`main_name`]
+/// adds. `original` is normalised to NFC here, so one name spelled in NFD (macOS) and in NFC
+/// (Linux) gets the same hash.
 pub fn with_name_hash(leaf: &str, original: &str) -> String {
-    format!("{leaf}-{}", name_hash(original))
+    let nfc: String = original.nfc().collect();
+    format!("{leaf}-{}", name_hash(&nfc))
 }
 
 /// `<leaf>-<first 8 hex of the SHA-256 of the raw bytes of `original`>`, with no NFC, for a
