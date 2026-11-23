@@ -48,6 +48,25 @@ pub struct Limits {
     /// model elements, not their size, so one huge paragraph or cell needs its own bound.
     /// See [`Budget::charge_text`].
     pub max_text_bytes: u64,
+    /// The bytes Rezzer reads and unpacks from one container on disk (a ZIP, a mailbox). It
+    /// is not a memory bound, since members are read one at a time, so it is no share of
+    /// anything in memory. The default, 1 TiB, is 25 times the 40 GB mailbox of the spec, and
+    /// a container above it is far more likely damaged or hostile than real.
+    pub max_container_bytes: u64,
+    /// The entries of one container or one folder walk. The walk list and the central
+    /// directory are held in memory at about 200 bytes per entry, so 200 MB at the default of
+    /// 1 000 000, ten times the 100 000 files a run is sized for.
+    pub max_container_entries: u64,
+    /// The folder levels a walk goes down. Each level holds one open folder handle while it is
+    /// walked, and output paths stay far below `PATH_MAX`. Real trees seldom pass 20.
+    pub max_walk_depth: u32,
+    /// The archives inside archives that are opened (a ZIP in a ZIP in a ZIP at the default of
+    /// 3), because each nested archive is held in memory.
+    pub max_container_depth: u32,
+    /// The bytes of one archive that is nested in another. With depth 3 the default of
+    /// 512 MiB holds at most 1.5 GiB on the one walker thread, under the 2 GB memory
+    /// orientation.
+    pub max_nested_container_bytes: u64,
 }
 
 impl Default for Limits {
@@ -64,6 +83,11 @@ impl Default for Limits {
             part_size: DEFAULT_PART_SIZE,
             max_elements: 2_000_000,
             max_text_bytes: 256 * MIB,
+            max_container_bytes: 1024 * GIB,
+            max_container_entries: 1_000_000,
+            max_walk_depth: 64,
+            max_container_depth: 3,
+            max_nested_container_bytes: 512 * MIB,
         }
     }
 }

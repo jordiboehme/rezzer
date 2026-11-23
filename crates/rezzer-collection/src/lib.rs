@@ -11,6 +11,7 @@ mod error;
 mod journal;
 mod names;
 mod state;
+mod walk;
 
 pub use error::ConvertError;
 pub use journal::{
@@ -24,4 +25,8 @@ pub use names::{
 pub use state::{
     FINGERPRINT_LIMITS, FINGERPRINT_SKIPPED_LIMITS, RunFile, RunLock, RunStatus, STATE_DIR,
     SourceKind, Summary, settings_fingerprint,
+};
+pub use walk::{
+    At, ContainerReader, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp,
+    walk_folder,
 };

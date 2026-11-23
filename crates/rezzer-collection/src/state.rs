@@ -214,8 +214,10 @@ fn empty(folder: &Folder, depth: usize) -> io::Result<()> {
 /// differently). `max_time` is in, because a read cut by time is partial. `max_memory_bytes` is
 /// in, because the PDF reader sizes its budgets from it, so a raise can turn a cut or refused
 /// read into a full one. `part_size` is in the list but not in the `limits=` JSON: the resolved
-/// `part_size=` line carries it (request value, else the config's).
-pub const FINGERPRINT_LIMITS: [&str; 9] = [
+/// `part_size=` line carries it (request value, else the config's). The five container and walk
+/// limits are in: a cut walk or a refused container changes the units and not-read lines a run
+/// writes.
+pub const FINGERPRINT_LIMITS: [&str; 14] = [
     "max_file_bytes",
     "max_unpacked_bytes",
     "max_ratio",
@@ -225,6 +227,11 @@ pub const FINGERPRINT_LIMITS: [&str; 9] = [
     "part_size",
     "max_elements",
     "max_text_bytes",
+    "max_container_bytes",
+    "max_container_entries",
+    "max_walk_depth",
+    "max_container_depth",
+    "max_nested_container_bytes",
 ];
 
 /// The `Limits` fields left out: `max_inline_bytes` only bounds a `data:` URI over MCP (a

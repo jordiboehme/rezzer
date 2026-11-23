@@ -1,0 +1,135 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The metadata-only walk of a source: what a run will read, before anything is opened for its
+//! content.
+//!
+//! A walk gives a [`Walked`] list: units (files), levels (folders, the run root and later
+//! archives) and losses (entries that are not read, with the reason). The engine diffs the list
+//! against the journal and then reads the units. A container format (a folder here, a ZIP or a
+//! mailbox later) is one [`ContainerReader`].
+//!
+//! Addresses: the run root's address is the run leaf; the address of a level or unit is its
+//! parent's address, a `/` and its output leaf (see [`crate::plan_names`]). A loss that names an
+//! entry which has no output name (a symbolic link, a hidden entry) uses the entry's name, read
+//! lossily, as its last segment: it is a label, never an output path.
+
+mod folder;
+
+use std::ffi::OsString;
+use std::io;
+
+use rezzer_limits::Limits;
+use rezzer_pipeline::Meta;
+
+pub use folder::walk_folder;
+
+/// How a unit is found again in its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum At {
+    /// A file in a folder tree: the folder names from the walked root down, and the file name,
+    /// raw as the file system has them.
+    File {
+        /// The folders from the root, outermost first.
+        dirs: Vec<OsString>,
+        /// The file name.
+        name: OsString,
+    },
+    /// A member of an archive found in the walk: the archive's number in its walker and the
+    /// member's index in its central directory.
+    Member {
+        /// The archive's number.
+        archive: usize,
+        /// The member's index.
+        index: usize,
+    },
+}
+
+/// A file to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitItem {
+    /// The output address: the parent's address, `/` and the leaf.
+    pub address: String,
+    /// The address of the level that holds the unit.
+    pub parent: String,
+    /// The output leaf (the unit's name in the output folder).
+    pub leaf: String,
+    /// The source-relative path, `/`-joined and lossy, for messages.
+    pub source_rel: String,
+    /// The size in bytes when walked.
+    pub size: u64,
+    /// The stamp of the file when walked, see [`file_stamp`].
+    pub stamp: String,
+    /// Where the unit is in its source.
+    pub at: At,
+}
+
+/// A folder (or archive) that becomes a level of the output. The run root is one too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelItem {
+    /// The output address; for the run root the run leaf.
+    pub address: String,
+    /// The address of the level above; `""` for the run root.
+    pub parent: String,
+    /// The folder's name for headings, read lossily.
+    pub title: String,
+    /// The source-relative path, `/`-joined and lossy; `""` for the run root.
+    pub source_rel: String,
+}
+
+/// An entry or a part of a level that is not read, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalkLoss {
+    /// The entry's address (see the module docs); for a loss of a whole level's rest, the
+    /// level's address.
+    pub address: String,
+    /// The address of the level the line belongs to.
+    pub parent: String,
+    /// The source-relative path, `/`-joined and lossy.
+    pub source_rel: String,
+    /// What is not read: `file`, `folder`, `symbolic link`, `special file` or `entries`.
+    pub what: String,
+    /// The reason, as a short plain phrase.
+    pub why: String,
+}
+
+/// The result of a walk.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Walked {
+    /// The files to read, sorted by address bytes.
+    pub units: Vec<UnitItem>,
+    /// The levels, sorted by address bytes.
+    pub levels: Vec<LevelItem>,
+    /// What is not read, sorted by address bytes and reason.
+    pub losses: Vec<WalkLoss>,
+    /// `false` when the entry limit (`max_container_entries`) ended the walk early. Other
+    /// losses (a hidden entry, a folder too deep) are listed in `losses` and do not clear it.
+    pub complete: bool,
+}
+
+/// What a walk may do.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WalkOptions {
+    /// Walk hidden entries (a name that starts with `.`) too.
+    pub include_hidden: bool,
+    /// Device and inode of the output folder: a folder with this identity is left out without
+    /// a line, so a run does not read its own output.
+    pub skip: Option<(u64, u64)>,
+}
+
+/// The stamp of a file at walk time: `f:<size>:<modified_ns>`. A re-run reads a unit again when
+/// its stamp changed.
+pub fn file_stamp(meta: &Meta) -> String {
+    format!("f:{}:{}", meta.size, meta.modified_ns)
+}
+
+/// A way to walk one kind of container (a folder, a ZIP, a mailbox).
+pub trait ContainerReader {
+    /// A short name of the container kind.
+    fn id(&self) -> &'static str;
+
+    /// Lists the container's units, levels and losses under `run_address`, without reading
+    /// any content.
+    fn walk(&self, run_address: &str, limits: &Limits, opts: &WalkOptions) -> io::Result<Walked>;
+}

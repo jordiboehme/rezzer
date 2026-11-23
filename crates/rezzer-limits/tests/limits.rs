@@ -320,3 +320,43 @@ fn time_kept_back_ends_a_step_early_and_leaves_the_limit_as_it_is() {
     assert!(budget.check_time_ahead().is_ok(), "90 ms of 90");
     assert!(budget.check_time_ahead().is_err(), "100 ms of 90");
 }
+
+#[test]
+fn the_container_and_walk_limits_have_their_defaults() {
+    let l = Limits::default();
+    assert_eq!(l.max_container_bytes, 1024 * GIB);
+    assert_eq!(l.max_container_entries, 1_000_000);
+    assert_eq!(l.max_walk_depth, 64);
+    assert_eq!(l.max_container_depth, 3);
+    assert_eq!(l.max_nested_container_bytes, 512 * 1024 * 1024);
+}
+
+#[test]
+fn the_container_and_walk_limits_read_from_config() {
+    let l: Limits = serde_json::from_str(
+        r#"{"max_container_bytes": 1, "max_container_entries": 2, "max_walk_depth": 3,
+            "max_container_depth": 4, "max_nested_container_bytes": 5}"#,
+    )
+    .unwrap();
+    assert_eq!(l.max_container_bytes, 1);
+    assert_eq!(l.max_container_entries, 2);
+    assert_eq!(l.max_walk_depth, 3);
+    assert_eq!(l.max_container_depth, 4);
+    assert_eq!(l.max_nested_container_bytes, 5);
+    let toml_like: Result<Limits, _> = serde_json::from_str(r#"{"max_walk_dept": 3}"#);
+    assert!(toml_like.is_err(), "an unknown field is still refused");
+}
+
+#[test]
+fn the_container_and_walk_limits_serialize_and_round_trip() {
+    let l = Limits {
+        max_container_bytes: 10,
+        max_container_entries: 11,
+        max_walk_depth: 12,
+        max_container_depth: 13,
+        max_nested_container_bytes: 14,
+        ..Limits::default()
+    };
+    let back: Limits = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+    assert_eq!(back, l);
+}
