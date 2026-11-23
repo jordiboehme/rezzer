@@ -2920,8 +2920,15 @@ dependencies = [
 name = "rezzer-collection"
 version = "0.1.1"
 dependencies = [
+ "rezzer-limits",
+ "rezzer-model",
  "rezzer-pipeline",
  "rezzer-render",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
  "unicode-normalization",
 ]
 

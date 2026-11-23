@@ -204,7 +204,7 @@ impl Clock {
     }
 
     /// The time since `start`: on the wall clock, or one reading of a step clock.
-    fn since(&self, start: Instant) -> Duration {
+    pub fn since(&self, start: Instant) -> Duration {
         match self {
             Clock::Real => start.elapsed(),
             Clock::Steps(s) => {

@@ -1,0 +1,251 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::time::Duration;
+
+use rezzer_collection::{
+    ConvertError, Entry, Journal, JournalKind, Output, compact, load, removals,
+};
+use rezzer_pipeline::{Clock, Folder};
+
+fn state() -> (tempfile::TempDir, Folder) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let state = root.sub(".rezzer", true).unwrap();
+    (dir, state)
+}
+
+fn e(address: &str) -> Entry {
+    Entry {
+        v: 1,
+        kind: JournalKind::Unit,
+        address: address.to_string(),
+        parent: "run".to_string(),
+        source: format!("{address}.txt"),
+        size: 3,
+        stamp: "f:3:1".to_string(),
+        sha256: None,
+        reader: Some("text@0.1.0".to_string()),
+        settings: "s".to_string(),
+        format: Some(rezzer_model::FormatId::Text),
+        title: None,
+        date: None,
+        losses: 0,
+        completeness: None,
+        outputs: vec![],
+        what: None,
+        why: None,
+    }
+}
+
+fn with_outputs(address: &str, paths: &[&str]) -> Entry {
+    let mut entry = e(address);
+    entry.outputs = paths
+        .iter()
+        .map(|p| Output {
+            path: p.to_string(),
+            sha256: "00".to_string(),
+        })
+        .collect();
+    entry
+}
+
+fn journal_bytes(state: &Folder) -> Vec<u8> {
+    std::fs::read(state.path().join("journal.jsonl")).unwrap()
+}
+
+fn lines_of(entries: &[Entry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for entry in entries {
+        out.extend(serde_json::to_vec(entry).unwrap());
+        out.push(b'\n');
+    }
+    out
+}
+
+#[test]
+fn a_torn_last_line_is_dropped_and_reported() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a"), e("b")]);
+    bytes.extend_from_slice(&serde_json::to_vec(&e("c")).unwrap()[..20]);
+    std::fs::write(state.path().join("journal.jsonl"), bytes).unwrap();
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries.len(), 2);
+    assert!(loaded.torn);
+}
+
+#[test]
+fn a_last_line_without_its_newline_counts_as_torn() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a")]);
+    bytes.pop();
+    std::fs::write(state.path().join("journal.jsonl"), bytes).unwrap();
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries.len(), 1);
+    assert!(loaded.torn);
+}
+
+#[test]
+fn a_whole_journal_is_not_torn_and_a_missing_one_is_empty() {
+    let (_dir, state) = state();
+    assert!(load(&state).unwrap().entries.is_empty());
+    std::fs::write(state.path().join("journal.jsonl"), lines_of(&[e("a")])).unwrap();
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries.len(), 1);
+    assert!(!loaded.torn);
+}
+
+#[test]
+fn a_bad_middle_line_names_its_line() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a")]);
+    bytes.extend_from_slice(b"{not json\n");
+    bytes.extend(lines_of(&[e("c")]));
+    std::fs::write(state.path().join("journal.jsonl"), bytes).unwrap();
+    let err = load(&state).unwrap_err();
+    assert!(matches!(err, ConvertError::State(_)));
+    assert!(err.to_string().contains("line 2"), "{err}");
+}
+
+#[test]
+fn the_last_line_for_an_address_wins() {
+    let (_dir, state) = state();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    let mut again = e("a");
+    again.size = 99;
+    j.append(&e("a")).unwrap();
+    j.append(&e("b")).unwrap();
+    j.append(&again).unwrap();
+    j.finish().unwrap();
+    let loaded = load(&state).unwrap();
+    assert_eq!(loaded.entries.len(), 2);
+    assert_eq!(loaded.entries["a"], again);
+}
+
+#[test]
+fn optional_fields_are_skipped_and_the_line_has_no_time() {
+    let (_dir, state) = state();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    j.append(&e("a")).unwrap();
+    let text = String::from_utf8(journal_bytes(&state)).unwrap();
+    assert!(
+        text.starts_with("{\"v\":1,\"kind\":\"unit\",\"address\":\"a\""),
+        "{text}"
+    );
+    assert!(!text.contains("null"), "{text}");
+}
+
+#[test]
+fn compaction_is_byte_stable() {
+    let (_d1, one) = state();
+    let (_d2, two) = state();
+    let all = [e("c"), e("a"), e("b")];
+    for (state, order) in [(&one, [0usize, 1, 2]), (&two, [2, 0, 1])] {
+        let mut j = Journal::open(state, Clock::steps(Duration::from_millis(1))).unwrap();
+        for i in order {
+            j.append(&all[i]).unwrap();
+        }
+        j.finish().unwrap();
+        let loaded = load(state).unwrap();
+        compact(state, &loaded.entries).unwrap();
+        // A second compaction of the loaded result changes nothing.
+        let again = load(state).unwrap();
+        let first = journal_bytes(state);
+        compact(state, &again.entries).unwrap();
+        assert_eq!(first, journal_bytes(state));
+    }
+    assert_eq!(journal_bytes(&one), journal_bytes(&two));
+    let text = String::from_utf8(journal_bytes(&one)).unwrap();
+    let addresses: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            l.split("\"address\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(addresses, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_compacted_torn_journal_takes_a_new_line_cleanly() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("a")]);
+    bytes.extend_from_slice(b"{\"v\":1,\"ki");
+    std::fs::write(state.path().join("journal.jsonl"), bytes).unwrap();
+    let loaded = load(&state).unwrap();
+    assert!(loaded.torn);
+    compact(&state, &loaded.entries).unwrap();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    j.append(&e("b")).unwrap();
+    j.finish().unwrap();
+    let again = load(&state).unwrap();
+    assert!(!again.torn);
+    assert_eq!(again.entries.len(), 2);
+}
+
+#[test]
+fn a_shared_output_is_removed_only_when_no_entry_names_it() {
+    let u1 = with_outputs("u1", &["attachment/ab.md"]);
+    let u2 = with_outputs("u2", &["attachment/ab.md", "mail/k1.md"]);
+    let before: BTreeMap<String, Entry> = [u1, u2.clone()]
+        .into_iter()
+        .map(|x| (x.address.clone(), x))
+        .collect();
+    let after: BTreeMap<String, Entry> = [(u2.address.clone(), u2)].into_iter().collect();
+    assert!(removals(&before, &after).is_empty());
+    assert_eq!(
+        removals(&before, &BTreeMap::new()),
+        ["attachment/ab.md", "mail/k1.md"]
+    );
+}
+
+#[test]
+fn journal_syncs_every_64_lines() {
+    let (_dir, state) = state();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(1))).unwrap();
+    for _ in 0..63 {
+        j.append(&e("a")).unwrap();
+    }
+    assert_eq!(j.syncs(), 0);
+    j.append(&e("a")).unwrap();
+    assert_eq!(j.syncs(), 1);
+    j.finish().unwrap();
+    assert_eq!(j.syncs(), 2);
+}
+
+#[test]
+fn journal_syncs_after_one_second() {
+    let (_dir, state) = state();
+    let mut j = Journal::open(&state, Clock::steps(Duration::from_millis(600))).unwrap();
+    j.append(&e("a")).unwrap(); // reading 1: 600 ms
+    assert_eq!(j.syncs(), 0);
+    j.append(&e("a")).unwrap(); // reading 2: 1200 ms
+    assert_eq!(j.syncs(), 1);
+}
+
+#[test]
+fn the_clock_is_read_once_per_append() {
+    let (_dir, state) = state();
+    let clock = Clock::steps(Duration::from_millis(1));
+    let mut j = Journal::open(&state, clock.clone()).unwrap();
+    for _ in 0..5 {
+        j.append(&e("a")).unwrap();
+    }
+    assert_eq!(clock.reads(), 5);
+}
+
+#[test]
+fn a_handle_that_was_written_to_stays_a_plain_file() {
+    // The journal accepts a run's own handle appended to by hand (the engine never does).
+    let (_dir, state) = state();
+    let mut f = state.open_append("journal.jsonl").unwrap();
+    f.write_all(&lines_of(&[e("x")])).unwrap();
+    assert_eq!(load(&state).unwrap().entries.len(), 1);
+}
