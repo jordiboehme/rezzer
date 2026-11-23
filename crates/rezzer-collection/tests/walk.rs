@@ -178,7 +178,9 @@ fn output_inside_source_is_skipped() {
         },
     );
     assert_eq!(unit_addresses(&w), ["run/a.txt"]);
-    assert!(w.losses.is_empty(), "{:?}", w.losses);
+    assert_eq!(w.losses.len(), 1, "{:?}", w.losses);
+    assert_eq!(w.losses[0].address, "run/out");
+    assert_eq!(w.losses[0].why, "the output folder, not read as source");
     assert_eq!(w.levels.len(), 1);
     // Without the skip the folder is read.
     let w = walk(dir.path());
@@ -193,6 +195,28 @@ fn output_inside_source_is_skipped() {
         },
     );
     assert_eq!(w.units.len(), 3);
+}
+
+#[test]
+fn a_folder_that_holds_a_run_is_not_walked() {
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "a.txt");
+    put(dir.path(), "other/.rezzer/run.json");
+    put(dir.path(), "other/x.txt.md");
+    // A `.rezzer/` without a run file is no run: walked as source (its dot folder is hidden).
+    put(dir.path(), "plain/.rezzer/notes");
+    put(dir.path(), "plain/y.txt");
+    let w = walk(dir.path());
+    assert_eq!(unit_addresses(&w), ["run/a.txt", "run/plain/y.txt"]);
+    let why: Vec<(&str, &str)> = w
+        .losses
+        .iter()
+        .map(|l| (l.address.as_str(), l.why.as_str()))
+        .collect();
+    assert!(
+        why.contains(&("run/other", "a Rezzer run folder, not read as source")),
+        "{why:?}"
+    );
 }
 
 fn deep_tree(root: &Path) {
@@ -336,7 +360,7 @@ fn a_folder_that_cannot_be_opened_is_a_loss() {
 
 #[cfg(unix)]
 #[test]
-fn a_hidden_output_folder_gets_no_line() {
+fn a_hidden_output_folder_gets_the_output_line() {
     use std::os::unix::fs::MetadataExt;
     let dir = tempfile::tempdir().unwrap();
     put(dir.path(), "a.txt");
@@ -347,7 +371,9 @@ fn a_hidden_output_folder_gets_no_line() {
         ..WalkOptions::default()
     };
     let w = walk_with(dir.path(), &Limits::default(), &opts);
-    assert!(w.losses.is_empty(), "{:?}", w.losses);
+    // One line, as the output folder (not as a hidden one).
+    assert_eq!(w.losses.len(), 1, "{:?}", w.losses);
+    assert_eq!(w.losses[0].why, "the output folder, not read as source");
     assert_eq!(unit_addresses(&w), ["run/a.txt"]);
     // Without the identity it is an ordinary hidden folder.
     assert_eq!(walk(dir.path()).losses.len(), 1);

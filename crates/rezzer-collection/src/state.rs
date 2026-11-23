@@ -22,7 +22,8 @@ use crate::error::ConvertError;
 /// The name of the state folder inside a run folder.
 pub const STATE_DIR: &str = ".rezzer";
 
-const RUN_FILE: &str = "run.json";
+/// The run file in the state folder.
+pub(crate) const RUN_FILE: &str = "run.json";
 const LOCK_FILE: &str = "lock";
 const TMP_DIR: &str = "tmp";
 /// The version of the run file format.

@@ -4,7 +4,7 @@
 
 //! The folder walk: depth first over open folder handles, never through a symbolic link.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 
 use rezzer_limits::Limits;
@@ -12,6 +12,7 @@ use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 
 use super::{At, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp};
 use crate::names::{NameError, RESERVED_IN_LEVEL, Sibling, SiblingKind, plan_names};
+use crate::state::{RUN_FILE, STATE_DIR};
 
 /// A folder being walked: its handle (held while its subfolders are opened, so at most
 /// `max_walk_depth + 1` are open), its address and what is left of it.
@@ -84,6 +85,22 @@ fn reason(e: &io::Error) -> String {
         io::ErrorKind::NotADirectory => "not a folder".to_string(),
         kind => format!("could not be read ({kind})"),
     }
+}
+
+/// The reason on the line of the skipped output folder.
+pub(crate) const WHY_OUTPUT: &str = "the output folder, not read as source";
+
+/// The reason on the line of a folder that holds a Rezzer run.
+pub(crate) const WHY_RUN_FOLDER: &str = "a Rezzer run folder, not read as source";
+
+/// Whether `folder` holds a Rezzer run: a `.rezzer/` folder with a `run.json` file. Such a folder
+/// is another run's output, never source.
+fn holds_run(folder: &Folder) -> bool {
+    let has_state = matches!(folder.kind(OsStr::new(STATE_DIR)), Ok(Some(EntryKind::Dir)));
+    has_state
+        && folder.sub(STATE_DIR, false).is_ok_and(|state| {
+            matches!(state.kind(OsStr::new(RUN_FILE)), Ok(Some(EntryKind::File)))
+        })
 }
 
 /// The sentence that names the entry limit and how to raise it.
@@ -208,6 +225,15 @@ pub fn walk_folder(
                     && me.ino != 0
                     && (me.dev, me.ino) == skip
                 {
+                    st.walked
+                        .losses
+                        .push(loss("folder", WHY_OUTPUT.to_string()));
+                    continue;
+                }
+                if holds_run(&sub) {
+                    st.walked
+                        .losses
+                        .push(loss("folder", WHY_RUN_FOLDER.to_string()));
                     continue;
                 }
                 if let Ok(me) = sub.self_meta()
@@ -325,13 +351,14 @@ impl State<'_> {
                 lose(label, why);
                 continue;
             }
-            // The output folder is left out without a line, hidden or not.
+            // The output folder is left out with one line, hidden or not.
             if kind == EntryKind::Dir
                 && let Some(skip) = self.opts.skip
                 && let Ok(Some(m)) = folder.meta(&name)
                 && m.ino != 0
                 && (m.dev, m.ino) == skip
             {
+                lose("folder", WHY_OUTPUT);
                 continue;
             }
             if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
@@ -359,6 +386,7 @@ impl State<'_> {
                 EntryKind::File => named.push((name, false, Some(meta))),
                 EntryKind::Dir => {
                     if self.opts.skip == Some((meta.dev, meta.ino)) && meta.ino != 0 {
+                        lose("folder", WHY_OUTPUT);
                         continue;
                     }
                     named.push((name, true, None));

@@ -21,7 +21,7 @@ pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
 /// A text reader that counts its reads. A file whose text holds `SLOW` is cut by a time stop
 /// (as a reader's own share of the time limit would cut it); one that holds `PIC` gives one
-/// picture.
+/// picture; one that holds `PANIC` panics.
 pub struct Counting {
     pub reads: Arc<AtomicUsize>,
     pub version: &'static str,
@@ -40,6 +40,9 @@ impl Reader for Counting {
     fn read(&self, src: &Source, _opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let text = String::from_utf8_lossy(src.bytes()).into_owned();
+        if text.contains("PANIC") {
+            panic!("the counting reader was told to stop");
+        }
         if text.contains("SLOW") {
             budget.note_time_stop();
         }

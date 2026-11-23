@@ -578,3 +578,289 @@ fn a_file_changed_during_the_run_keeps_its_old_outputs_named() {
     // The next run reads it.
     assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 1);
 }
+
+/// The names in `dir`, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A source folder `Docs` with one file, and an output folder that exists.
+fn docs_tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a/Docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("x.txt"), "x\n").unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    (dir, src, out)
+}
+
+#[test]
+fn a_clashing_folder_made_between_plan_and_lock_moves_the_run_once() {
+    let (_dir, src, out) = docs_tree();
+    let (p, _) = counting_pipeline("1");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (seen, root) = (calls.clone(), out.clone());
+    let hooks = TestHooks {
+        after_plan: Some(Arc::new(move |leaf: &str| {
+            if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::create_dir(root.join(leaf.to_lowercase())).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(r.address.starts_with("Docs-"), "{}", r.address);
+    assert_eq!(r.summary.read, 1);
+    // The other folder keeps nothing of this run, and no empty first try is left.
+    let mut want = vec!["docs".to_string(), r.address.clone()];
+    want.sort();
+    assert_eq!(names(&out), want);
+    assert!(names(&out.join("docs")).is_empty());
+}
+
+#[test]
+fn an_output_that_keeps_changing_while_planning_is_refused() {
+    let (_dir, src, out) = docs_tree();
+    let (p, reads) = counting_pipeline("1");
+    let root = out.clone();
+    let hooks = TestHooks {
+        after_plan: Some(Arc::new(move |leaf: &str| {
+            std::fs::create_dir(root.join(leaf.to_lowercase())).unwrap();
+        })),
+        ..TestHooks::default()
+    };
+    let err = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+    assert!(
+        err.to_string()
+            .contains("changed while the run was planned"),
+        "{err}"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    // Only the two folders the other side made, each empty: nothing of this run is left.
+    let left = names(&out);
+    assert_eq!(left.len(), 2, "{left:?}");
+    for name in left {
+        assert!(names(&out.join(&name)).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_failure_after_the_run_started_leaves_it_stopped() {
+    let (_dir, src, out) = tree();
+    let (p, _) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let path = journal_path(&r.run_dir);
+    let text = read(&path);
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines[1] = "{not json";
+    std::fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
+    let err = convert(&p, &opts(&src, &out)).unwrap_err();
+    assert!(matches!(err, ConvertError::State(_)), "{err}");
+    let run = RunFile::load(&state(&r.run_dir)).unwrap().unwrap();
+    assert_eq!(run.status, RunStatus::Stopped);
+    assert!(run.message.unwrap().contains("line 2"));
+    // The lock was released: the next run takes it and fails the same way, not as locked.
+    assert!(matches!(
+        convert(&p, &opts(&src, &out)),
+        Err(ConvertError::State(_))
+    ));
+}
+
+#[test]
+fn an_output_inside_the_source_is_one_not_read_line() {
+    let (_dir, src, _) = tree();
+    std::fs::create_dir_all(src.join("a")).unwrap();
+    std::fs::write(src.join("a/x.txt"), "x\n").unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &src.join("a"))).unwrap();
+    assert_eq!(r.summary.units, 3);
+    assert_eq!(r.summary.not_read, 1);
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let line = &loaded.entries["src//a"];
+    assert_eq!(line.kind, JournalKind::NotRead);
+    assert_eq!(
+        line.why.as_deref(),
+        Some("the output folder, not read as source")
+    );
+    assert!(!loaded.entries.keys().any(|k| k.starts_with("src/a/")));
+}
+
+#[test]
+fn another_run_folder_inside_the_source_is_not_read_as_source() {
+    let (dir, src, out) = tree();
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("y.txt"), "y\n").unwrap();
+    let (p, _) = counting_pipeline("1");
+    // A run of `other` whose run folder lies in the source: src/other/.
+    convert(&p, &opts(&other, &src)).unwrap();
+    assert!(src.join("other/.rezzer/run.json").is_file());
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.summary.units, 3);
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let line = &loaded.entries["src//other"];
+    assert_eq!(
+        line.why.as_deref(),
+        Some("a Rezzer run folder, not read as source")
+    );
+    assert!(!loaded.entries.keys().any(|k| k.starts_with("src/other")));
+}
+
+#[test]
+fn a_reader_panic_is_a_failed_line_with_its_files() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join("sub/b.txt"), "PANIC\n").unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.failed), (3, 1));
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let b = &loaded.entries["src/sub/b.txt"];
+    assert_eq!(b.completeness.as_deref(), Some("failed"));
+    for o in &b.outputs {
+        assert!(out.join(&o.path).is_file(), "{}", o.path);
+    }
+    // Not retried until its stamp changes.
+    assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_read_that_panics_after_placing_files_names_them() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join("sub/b.txt"), "bravo PIC\n").unwrap();
+    let (p, _) = counting_pipeline("1");
+    let hooks = TestHooks {
+        after_run_into: Some(Arc::new(|address: &str| {
+            if address == "src/sub/b.txt" {
+                panic!("a stop after the files were placed");
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap();
+    assert_eq!((r.summary.read, r.summary.failed), (3, 1));
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let b = &loaded.entries["src/sub/b.txt"];
+    assert_eq!(b.completeness.as_deref(), Some("failed"));
+    assert_eq!(
+        b.why.as_deref(),
+        Some("the read stopped with an internal error")
+    );
+    let paths: Vec<&str> = b.outputs.iter().map(|o| o.path.as_str()).collect();
+    assert!(paths.contains(&"src/sub/b.txt.md"), "{paths:?}");
+    assert!(
+        paths.iter().any(|p| p.starts_with("src/sub/b.txt.assets/")),
+        "{paths:?}"
+    );
+    for o in &b.outputs {
+        let bytes = std::fs::read(out.join(&o.path)).unwrap();
+        let sha: String = <sha2::Sha256 as sha2::Digest>::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(sha, o.sha256);
+    }
+}
+
+#[test]
+fn a_changed_setting_reads_every_unit_again() {
+    let (_dir, src, out) = tree();
+    let (p, reads) = counting_pipeline("1");
+    convert(&p, &opts(&src, &out)).unwrap();
+    let mut o = opts(&src, &out);
+    o.request.part_size = Some(5000);
+    let r = convert(&p, &o).unwrap();
+    assert_eq!((r.summary.read, r.summary.unchanged), (3, 0));
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+    assert_eq!(convert(&p, &o).unwrap().summary.read, 0);
+}
+
+#[test]
+fn a_file_that_cannot_be_opened_waits_for_a_new_stamp() {
+    let (_dir, src, out) = tree();
+    // c.txt (8 bytes) is over the limit, a.txt and b.txt (6 bytes) are not.
+    let config = Config {
+        limits: rezzer_limits::Limits {
+            max_file_bytes: 7,
+            ..rezzer_limits::Limits::default()
+        },
+        ..Config::default()
+    };
+    let reads = Arc::new(AtomicUsize::new(0));
+    let p = counting_pipeline_with("1", reads.clone(), config);
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.failed), (3, 1));
+    let loaded = load(&state(&r.run_dir)).unwrap();
+    let c = &loaded.entries["src/sub/c.txt"];
+    assert_eq!(c.kind, JournalKind::Unit);
+    assert_eq!(c.completeness.as_deref(), Some("failed"));
+    assert_eq!((c.format, c.reader.as_deref()), (None, None));
+    assert!(c.why.is_some());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.unchanged), (0, 3));
+    std::fs::write(src.join("sub/c.txt"), "charlie two\n").unwrap();
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r.summary.read, r.summary.failed), (1, 1));
+}
+
+#[test]
+fn a_source_moved_into_the_run_folder_after_planning_is_refused() {
+    // The plan sees no out/docs; the source is moved there before the run folder is opened.
+    // Only the identity check of the open folders can tell.
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("x/docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("y.txt"), "y\n").unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let (from, to) = (src.clone(), out.join("docs"));
+    let hooks = TestHooks {
+        after_plan: Some(Arc::new(move |_: &str| {
+            std::fs::rename(&from, &to).unwrap();
+        })),
+        ..TestHooks::default()
+    };
+    let (p, reads) = counting_pipeline("1");
+    let err = convert(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, ConvertError::OutputName(_)), "{err}");
+    assert!(err.to_string().contains("source folder itself"), "{err}");
+    assert_eq!(names(&out.join("docs")), ["y.txt".to_string()]);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}

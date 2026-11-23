@@ -119,8 +119,9 @@ pub struct Walked {
 pub struct WalkOptions {
     /// Walk hidden entries (a name that starts with `.`) too.
     pub include_hidden: bool,
-    /// Device and inode of the output folder: a folder with this identity is left out without
-    /// a line, so a run does not read its own output.
+    /// Device and inode of the output folder: a folder with this identity is left out with one
+    /// not-read line ("the output folder, not read as source"), so a run does not read its own
+    /// output. A folder that holds a Rezzer run (`.rezzer/run.json`) is left out the same way.
     pub skip: Option<(u64, u64)>,
 }
 

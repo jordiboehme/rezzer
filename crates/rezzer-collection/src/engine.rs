@@ -24,8 +24,11 @@ use std::time::Instant;
 
 use rezzer_limits::Clock;
 use rezzer_model::{Completeness, FormatId, Registry};
-use rezzer_pipeline::{Folder, Pipeline, Request, file_meta, is_plain_component};
+use rezzer_pipeline::{
+    EntryKind, Folder, Pipeline, Request, file_meta, folder_stem, is_plain_component, parts_folder,
+};
 use rezzer_render::{Link, UnitMeta};
+use sha2::{Digest, Sha256};
 
 use crate::error::ConvertError;
 use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite};
@@ -34,7 +37,7 @@ use crate::names::{
 };
 use crate::progress::ProgressCell;
 use crate::state::{
-    RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, settings_fingerprint,
+    RUN_FILE, RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, settings_fingerprint,
 };
 use crate::walk::{At, UnitItem, WalkOptions, file_stamp, walk_folder};
 
@@ -75,6 +78,12 @@ pub struct TestHooks {
     /// Called with `sync <folder path>` after each folder sync of a unit's outputs and
     /// `append <address>` after each journal line of a unit, so a test sees their order.
     pub events: Option<Hook>,
+    /// Called with the planned run leaf after the plan and before the lock, so a test can
+    /// change the output in between.
+    pub after_plan: Option<Hook>,
+    /// Called with a unit's address inside the guarded read, right after `run_into` returned,
+    /// so a test can make a read panic after it placed its files.
+    pub after_run_into: Option<Hook>,
 }
 
 /// The options of one run.
@@ -114,6 +123,10 @@ pub struct RunReport {
 struct Plan {
     /// The canonical source folder.
     source: PathBuf,
+    /// The source folder's name.
+    name: OsString,
+    /// The leaf [`plan_names`] gives, before it is settled next to the output's entries.
+    planned: String,
     /// The run folder's leaf, which is the run's address.
     leaf: String,
 }
@@ -164,7 +177,7 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
         name: name.clone(),
         kind: SiblingKind::Level,
     };
-    let leaf = plan_names(&[sibling], RESERVED_AT_OUTPUT_ROOT)
+    let planned = plan_names(&[sibling], RESERVED_AT_OUTPUT_ROOT)
         .map_err(|e| ConvertError::OutputName(e.to_string()))?
         .remove(0);
     let existing: Vec<OsString> = match Folder::open(output) {
@@ -182,11 +195,13 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
             )));
         }
     };
-    let leaf = settle_run_leaf(leaf, &name, &existing)
+    let leaf = settle_run_leaf(planned.clone(), &name, &existing)
         .map_err(|e| ConvertError::OutputName(e.to_string()))?;
     check_run_folder(&canonical, output, &leaf)?;
     Ok(Plan {
         source: canonical,
+        name,
+        planned,
         leaf,
     })
 }
@@ -194,7 +209,7 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
 /// Refuses a run folder that is the source itself (`rezzer convert docs -o .`) or a folder of
 /// the source that is not a run folder yet (`rezzer convert . -o .` with a source folder named
 /// like the run leaf): Rezzer never writes into its source. A run folder inside the source that
-/// Rezzer made (it holds `.rezzer/`) is fine, the walk skips it. [`convert`] checks the first
+/// Rezzer made (it holds `.rezzer/run.json`) is fine, the walk skips it. [`convert`] checks the first
 /// case again by identity, after the folder is open.
 fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), ConvertError> {
     let Ok(run) = std::fs::canonicalize(output.join(leaf)).map(rezzer_pipeline::strip_verbatim)
@@ -204,9 +219,10 @@ fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), Conv
     if run == source {
         return Err(same_as_source(&run));
     }
-    if run.starts_with(source) && !run.join(STATE_DIR).is_dir() {
+    if run.starts_with(source) && !run.join(STATE_DIR).join(RUN_FILE).is_file() {
         return Err(ConvertError::OutputName(format!(
-            "the run folder {} is a folder of the source {}; Rezzer does not write into its              source, give another output folder",
+            "the run folder {} is a folder of the source {}; Rezzer does not write into its \
+             source, give another output folder",
             run.display(),
             source.display()
         )));
@@ -216,7 +232,8 @@ fn check_run_folder(source: &Path, output: &Path, leaf: &str) -> Result<(), Conv
 
 fn same_as_source(run: &Path) -> ConvertError {
     ConvertError::OutputName(format!(
-        "the run folder {} would be the source folder itself; Rezzer does not write into its          source, give an output folder outside it",
+        "the run folder {} would be the source folder itself; Rezzer does not write into its \
+         source, give an output folder outside it",
         run.display()
     ))
 }
@@ -326,37 +343,58 @@ enum Outcome {
     Cancelled,
 }
 
-/// Converts a folder into `opts.output/<run leaf>/`, unit by unit, with a journal. See the
-/// module docs.
-pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, ConvertError> {
-    let started = Instant::now();
-    opts.progress.update(|p| {
-        p.phase = "plan".to_string();
-        p.done = 0;
-        p.total = None;
-    });
-    let plan = plan(&opts.source, &opts.output)?;
-    let mut request = opts.request.clone();
-    request.output_dir = None;
-    let settings = settings_fingerprint(pipeline, &request)?;
-    let source_text = plan.source.to_string_lossy().into_owned();
+/// How often the run folder is planned before the run gives up: the plan is made before the
+/// lock, so another run may make a clashing folder in between. One retry settles a race of two
+/// first runs; a second change means the output keeps changing, and the run says so.
+const PLAN_ATTEMPTS: usize = 2;
 
+/// A run folder that is open and locked.
+struct Locked {
+    plan: Plan,
+    src_root: Folder,
+    out_root: Folder,
+    run_path: PathBuf,
+    state: Folder,
+    state_path: PathBuf,
+    lock: RunLock,
+    skip: Option<(u64, u64)>,
+}
+
+/// What [`lock_run`] gives.
+enum Start {
+    /// The run folder is locked and its leaf still holds.
+    Locked(Box<Locked>),
+    /// The leaf changed between planning and locking: from, to.
+    Moved(String, String),
+}
+
+fn write_error(path: &Path, e: io::Error) -> ConvertError {
+    ConvertError::Write(format!("cannot write {}: {e}", path.display()))
+}
+
+/// Plans the run, opens or makes the output root and the run folder, takes the lock and checks
+/// that the leaf still holds next to the output's entries (rule: two runs never share a
+/// permalink). On a changed leaf, what this attempt made (an empty run folder, its `.rezzer/`
+/// and lock) is removed again.
+fn lock_run(opts: &ConvertOptions) -> Result<Start, ConvertError> {
+    let plan = plan(&opts.source, &opts.output)?;
     let src_root = Folder::open(&plan.source)
         .map_err(|e| ConvertError::Source(format!("cannot open {}: {e}", plan.source.display())))?
         .ok_or_else(|| ConvertError::Source(format!("{} is gone", plan.source.display())))?;
-    let write = |path: &Path, e: io::Error| {
-        ConvertError::Write(format!("cannot write {}: {e}", path.display()))
-    };
+    if let Some(hook) = &opts.hooks.after_plan {
+        hook(&plan.leaf);
+    }
     let out_root = match Folder::open(&opts.output) {
         Ok(Some(root)) => root,
-        Ok(None) => Folder::create(&opts.output).map_err(|e| write(&opts.output, e))?,
-        Err(e) => return Err(write(&opts.output, e)),
+        Ok(None) => Folder::create(&opts.output).map_err(|e| write_error(&opts.output, e))?,
+        Err(e) => return Err(write_error(&opts.output, e)),
     };
     let run_path = out_root.path().join(&plan.leaf);
-    let (run, made) = sub_made(&out_root, &plan.leaf).map_err(|e| write(&run_path, e))?;
-    if made {
-        out_root.sync().map_err(|e| write(&opts.output, e))?;
+    let (run, run_made) = sub_made(&out_root, &plan.leaf).map_err(|e| write_error(&run_path, e))?;
+    if run_made {
+        out_root.sync().map_err(|e| write_error(&opts.output, e))?;
     }
+    // The path check of the plan cannot see a folder moved since; the identity can.
     let src_id = src_root.self_meta().ok().map(|m| (m.dev, m.ino));
     let run_id = run.self_meta().ok().map(|m| (m.dev, m.ino));
     if run_id.is_some_and(|id| id.1 != 0) && run_id == src_id {
@@ -371,18 +409,103 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         out_id
     };
     let state_path = run.path().join(STATE_DIR);
-    let (state, made) = sub_made(&run, STATE_DIR).map_err(|e| write(&state_path, e))?;
-    if made {
-        run.sync().map_err(|e| write(&run_path, e))?;
+    let (state, state_made) = sub_made(&run, STATE_DIR).map_err(|e| write_error(&state_path, e))?;
+    if state_made {
+        run.sync().map_err(|e| write_error(&run_path, e))?;
     }
     let lock = RunLock::acquire(&state)?;
+    let existing: Vec<OsString> = out_root
+        .entries()
+        .map_err(|e| write_error(&opts.output, e))?
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let now = settle_run_leaf(plan.planned.clone(), &plan.name, &existing)
+        .map_err(|e| ConvertError::OutputName(e.to_string()))?;
+    if now != plan.leaf {
+        drop(lock);
+        // Only what this attempt made, and only when empty again: never another run's files.
+        if state_made {
+            let _ = state.remove_file(OsStr::new("lock"));
+            drop(state);
+            let _ = run.remove_dir(STATE_DIR);
+        }
+        drop(run);
+        if run_made {
+            let _ = out_root.remove_dir(&plan.leaf);
+        }
+        return Ok(Start::Moved(plan.leaf, now));
+    }
+    Ok(Start::Locked(Box::new(Locked {
+        plan,
+        src_root,
+        out_root,
+        run_path,
+        state,
+        state_path,
+        lock,
+        skip,
+    })))
+}
+
+/// Stores the run file as stopped with `err` as its message (the lock is still held), and
+/// gives `err` back: a run that fails after it said `running` never stays `running`.
+fn stopped(state: &Folder, run_file: &mut RunFile, err: ConvertError) -> ConvertError {
+    run_file.status = RunStatus::Stopped;
+    run_file.message = Some(err.to_string());
+    // The error at hand is the one to report; a run file that cannot be stored either is
+    // read as a crashed run.
+    let _ = run_file.store(state);
+    err
+}
+
+/// Converts a folder into `opts.output/<run leaf>/`, unit by unit, with a journal. See the
+/// module docs.
+pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, ConvertError> {
+    let started = Instant::now();
+    opts.progress.update(|p| {
+        p.phase = "plan".to_string();
+        p.done = 0;
+        p.total = None;
+    });
+    let mut request = opts.request.clone();
+    request.output_dir = None;
+    let settings = settings_fingerprint(pipeline, &request)?;
+    let mut moved = Vec::new();
+    let locked = loop {
+        match lock_run(opts)? {
+            Start::Locked(locked) => break *locked,
+            Start::Moved(from, to) => {
+                moved.push(format!("{from} to {to}"));
+                if moved.len() == PLAN_ATTEMPTS {
+                    return Err(ConvertError::OutputName(format!(
+                        "the run folder in {} changed while the run was planned ({}); another \
+                         run is making folders there, run again when it is done",
+                        opts.output.display(),
+                        moved.join(", then ")
+                    )));
+                }
+            }
+        }
+    };
+    let Locked {
+        plan,
+        src_root,
+        out_root,
+        run_path,
+        state,
+        state_path,
+        lock,
+        skip,
+    } = locked;
+    let source_text = plan.source.to_string_lossy().into_owned();
     // Checked before anything is written into the run folder.
     let previous = RunFile::load(&state)?;
     if let Some(prev) = &previous
         && prev.source != source_text
     {
         return Err(ConvertError::OtherSource {
-            run: run.path().to_path_buf(),
+            run: run_path,
             theirs: prev.source.clone(),
         });
     }
@@ -397,13 +520,24 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         message: None,
         last: previous.and_then(|p| p.last),
     };
-    run_file.store(&state).map_err(|e| write(&state_path, e))?;
-    let loaded = load(&state)?;
-    if loaded.torn {
+    run_file
+        .store(&state)
+        .map_err(|e| write_error(&state_path, e))?;
+    // From here on every failure stores the run file as stopped before the lock goes.
+    let loaded = match load(&state) {
+        Ok(loaded) => loaded,
+        Err(e) => return Err(stopped(&state, &mut run_file, e)),
+    };
+    if loaded.torn
+        && let Err(e) = rewrite(&state, &loaded.entries)
+    {
         // A new line must not be glued to the torn one.
-        rewrite(&state, &loaded.entries).map_err(|e| write(&state_path, e))?;
+        return Err(stopped(&state, &mut run_file, write_error(&state_path, e)));
     }
-    let journal = Journal::open(&state, Clock::Real).map_err(|e| write(&state_path, e))?;
+    let journal = match Journal::open(&state, Clock::Real) {
+        Ok(journal) => journal,
+        Err(e) => return Err(stopped(&state, &mut run_file, write_error(&state_path, e))),
+    };
 
     let mut r = Run {
         pipeline,
@@ -437,7 +571,9 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     run_file.status = status;
     run_file.message = message;
     run_file.last = Some(r.summary);
-    run_file.store(&state).map_err(|e| write(&state_path, e))?;
+    run_file
+        .store(&state)
+        .map_err(|e| write_error(&state_path, e))?;
     drop(lock);
     opts.progress.update(|p| p.phase = "done".to_string());
     Ok(RunReport {
@@ -448,6 +584,63 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     })
 }
 
+/// The files a read of the unit `leaf` may have placed in its level folder `out`, with their
+/// SHA-256, as `/`-joined paths relative to `out`: `<leaf>.md`, `<leaf>.json` and the files in
+/// `<stem>.assets/` and `<stem>.parts/` (one level, as the pipeline writes them). Only what is
+/// there now, never through a link. Used when a read stopped before it could say what it wrote.
+fn slots_on_disk(out: &Folder, leaf: &str) -> Vec<(String, String)> {
+    let stem = folder_stem(leaf);
+    let mut found = Vec::new();
+    for name in [format!("{leaf}.md"), format!("{leaf}.json")] {
+        if let Some(sha) = file_sha256(out, OsStr::new(&name)) {
+            found.push((name, sha));
+        }
+    }
+    for dir in [format!("{stem}.assets"), parts_folder(&stem)] {
+        let Ok(folder) = out.sub(&dir, false) else {
+            continue;
+        };
+        let Ok(mut entries) = folder.entries() else {
+            continue;
+        };
+        entries.sort();
+        for (name, kind) in entries {
+            if kind != EntryKind::File {
+                continue;
+            }
+            let Some(text) = name.to_str() else {
+                continue;
+            };
+            if let Some(sha) = file_sha256(&folder, &name) {
+                found.push((format!("{dir}/{text}"), sha));
+            }
+        }
+    }
+    found
+}
+
+/// The SHA-256 (lower case hex) of the regular file `name` in `folder`; `None` when it is not
+/// there or cannot be read.
+fn file_sha256(folder: &Folder, name: &OsStr) -> Option<String> {
+    let mut file = folder.open_file(name).ok()??;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
+}
+
 /// Opens the subfolder `name`, made when missing; says whether it was made.
 fn sub_made(parent: &Folder, name: &str) -> io::Result<(Folder, bool)> {
     let existed = parent.kind(OsStr::new(name))?.is_some();
@@ -455,10 +648,21 @@ fn sub_made(parent: &Folder, name: &str) -> io::Result<(Folder, bool)> {
 }
 
 impl Run<'_> {
-    fn event(&self, what: &str) {
+    /// Tells the events hook, if one is set; the text is made only then.
+    fn event(&self, what: impl FnOnce() -> String) {
         if let Some(hook) = &self.opts.hooks.events {
-            hook(what);
+            hook(&what());
         }
+    }
+
+    /// Journals `e` as a failed read with `why`.
+    fn failed(&mut self, mut e: Entry, why: String) -> Result<Outcome, String> {
+        e.completeness = Some(completeness_name(Completeness::Failed).to_string());
+        e.why = Some(why);
+        self.summary.read += 1;
+        self.summary.failed += 1;
+        self.record(e)?;
+        Ok(Outcome::Journalled)
     }
 
     /// Appends `e` unless the journal already says the same, and keeps it in the map.
@@ -474,7 +678,7 @@ impl Run<'_> {
             .append(&e)
             .map_err(|err| format!("cannot write the journal: {err}"))?;
         if e.kind == JournalKind::Unit {
-            self.event(&format!("append {}", e.address));
+            self.event(|| format!("append {}", e.address));
         }
         self.entries.insert(e.address.clone(), e);
         Ok(())
@@ -617,14 +821,7 @@ impl Run<'_> {
         e.stamp = item.stamp.clone();
         let opened = match self.pipeline.open_file(file, &path, None) {
             Ok(opened) => opened,
-            Err(err) => {
-                e.completeness = Some(completeness_name(Completeness::Failed).to_string());
-                e.why = Some(err.to_string());
-                self.summary.read += 1;
-                self.summary.failed += 1;
-                self.record(e)?;
-                return Ok(Outcome::Journalled);
-            }
+            Err(err) => return self.failed(e, err.to_string()),
         };
         let format = opened.source().format;
         e.sha256 = Some(opened.source().sha256.clone());
@@ -652,28 +849,40 @@ impl Run<'_> {
         let pipeline = self.pipeline;
         let request = &self.request;
         let tmp = &self.tmp;
+        let after = self.opts.hooks.after_run_into.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            pipeline.run_into(opened, request, &out, Some(tmp), Some(unit))
-        }));
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => {
-                e.completeness = Some(completeness_name(Completeness::Failed).to_string());
-                e.why = Some("the read stopped with an internal error".to_string());
-                self.summary.read += 1;
-                self.summary.failed += 1;
-                self.record(e)?;
-                return Ok(Outcome::Journalled);
+            let result = pipeline.run_into(opened, request, &out, Some(tmp), Some(unit));
+            if let Some(hook) = &after {
+                hook(&item.address);
             }
+            result
+        }));
+        let (written, result) = match result {
+            Ok(result) => {
+                let written: Vec<(String, String)> = result
+                    .written
+                    .iter()
+                    .map(|w| (w.path.clone(), w.sha256.clone()))
+                    .collect();
+                (written, Some(result))
+            }
+            // The read may have placed files before it stopped: every slot of this unit that
+            // holds a file is named, so a later removal can clean it.
+            Err(_) => (slots_on_disk(&out, &item.leaf), None),
         };
         if self.request.cancel.is_cancelled() {
             // Cut by the stop: read again on resume.
             return Ok(Outcome::Cancelled);
         }
-        let mut completeness = result.completeness;
+        let mut completeness = result
+            .as_ref()
+            .map_or(Completeness::Failed, |r| r.completeness);
+        if result.is_none() {
+            e.why = Some("the read stopped with an internal error".to_string());
+        }
         let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
-        for w in &result.written {
-            let parts: Vec<&str> = w.path.split('/').collect();
+        for (path, sha256) in &written {
+            let parts: Vec<&str> = path.split('/').collect();
             // Every output stays inside the unit's level folder.
             if !parts.iter().all(|p| is_plain_component(OsStr::new(p))) {
                 completeness = Completeness::Failed;
@@ -687,8 +896,8 @@ impl Run<'_> {
                 folders.insert(parts[..depth].to_vec());
             }
             e.outputs.push(Output {
-                path: format!("{}/{}", item.parent, w.path),
-                sha256: w.sha256.clone(),
+                path: format!("{}/{path}", item.parent),
+                sha256: sha256.clone(),
             });
         }
         // Make every written file durable before a journal line claims it: the folders it
@@ -709,22 +918,20 @@ impl Run<'_> {
             }
         }
         self.sync(&out)?;
-        let tmp = self.tmp.path().to_path_buf();
-        self.tmp
-            .sync()
-            .map_err(|err| format!("cannot sync {}: {err}", tmp.display()))?;
-        self.event(&format!("sync {}", tmp.display()));
+        self.sync(&self.tmp)?;
 
-        if let Some(document) = &result.document {
-            e.title = document.properties.title.clone();
-            e.date = rezzer_render::source_date(document).map(|(d, _)| d.to_string());
-            e.losses = document.losses.len() as u64;
-        }
-        if completeness == Completeness::Failed && e.why.is_none() {
-            e.why = result.message.clone();
+        if let Some(result) = &result {
+            if let Some(document) = &result.document {
+                e.title = document.properties.title.clone();
+                e.date = rezzer_render::source_date(document).map(|(d, _)| d.to_string());
+                e.losses = document.losses.len() as u64;
+            }
+            if completeness == Completeness::Failed && e.why.is_none() {
+                e.why = result.message.clone();
+            }
+            e.time_cut = result.time_cut;
         }
         e.completeness = Some(completeness_name(completeness).to_string());
-        e.time_cut = result.time_cut;
         self.summary.read += 1;
         match completeness {
             Completeness::Complete => {}
@@ -739,7 +946,7 @@ impl Run<'_> {
         folder
             .sync()
             .map_err(|err| format!("cannot sync {}: {err}", folder.path().display()))?;
-        self.event(&format!("sync {}", folder.path().display()));
+        self.event(|| format!("sync {}", folder.path().display()));
         Ok(())
     }
 
