@@ -179,6 +179,10 @@ pub struct RunResult {
     /// and by a run
     /// with an output directory.
     pub written: Vec<WrittenFile>,
+    /// A stop that depends on time cut the read short: the time limit, a reader's own share of
+    /// it, a timeout of one call or a cancel. Such a result depends on the machine's load, so
+    /// it is not cached, and a folder run reads the file again on its next run.
+    pub time_cut: bool,
 }
 
 /// One file a run put in, or found already in, the output folder.
@@ -228,6 +232,7 @@ impl RunResult {
             parts: Vec::new(),
             main_file: None,
             written: Vec::new(),
+            time_cut: false,
         }
     }
 }
@@ -446,7 +451,7 @@ impl Pipeline {
         if writes && let Err(message) = rezzer_limits::check_part_size(part_size) {
             return RunResult::failed(message);
         }
-        let (mut document, mut completeness, message, planned) = match detect_panic {
+        let (mut document, mut completeness, message, planned, time_cut) = match detect_panic {
             Some(message) => {
                 let mut document = Document::new(source_info(src));
                 document.losses.push(Loss {
@@ -455,7 +460,13 @@ impl Pipeline {
                     why: LossReason::Internal,
                     severity: Severity::Error,
                 });
-                (document, Completeness::Failed, Some(message), Vec::new())
+                (
+                    document,
+                    Completeness::Failed,
+                    Some(message),
+                    Vec::new(),
+                    false,
+                )
             }
             None => self.document(src, req, writes, &stem_of(src, unit.as_ref())),
         };
@@ -641,6 +652,7 @@ impl Pipeline {
                     main_file: None,
                     // What this read already placed in the folder.
                     written: std::mem::take(&mut list),
+                    time_cut,
                 };
             }
             main_file = Some(dir.join(format!("{main}.md")));
@@ -657,6 +669,7 @@ impl Pipeline {
                     parts: Vec::new(),
                     main_file: None,
                     written: list,
+                    time_cut,
                 };
             }
         };
@@ -678,6 +691,7 @@ impl Pipeline {
             parts,
             main_file,
             written: list,
+            time_cut,
         }
     }
 
@@ -705,9 +719,9 @@ impl Pipeline {
             document.source.downloaded_from = fresh.downloaded_from;
             document.source.file_tags = fresh.file_tags;
             document.source.detection = fresh.detection;
-            return (document, completeness, None, Vec::new());
+            return (document, completeness, None, Vec::new(), false);
         }
-        let (mut document, mut completeness, message, cacheable, blobs) =
+        let (mut document, mut completeness, message, cacheable, blobs, time_cut) =
             self.read(src, req, writes);
         let enriched =
             panics::contained(|| rezzer_enrich::enrich(&mut document, &self.config.enrich));
@@ -736,17 +750,24 @@ impl Pipeline {
                 completeness = at_most_partial(completeness);
             }
         }
-        (document, completeness, message, planned)
+        (document, completeness, message, planned, time_cut)
     }
 
-    /// Reads `src`. The last value says whether the result may be cached: not when a time
+    /// Reads `src`. The fourth value says whether the result may be cached: not when a time
     /// stop cut the read short (the time limit, a reader's own share of it or a timeout of
     /// one call), because a time cut depends on the machine's load.
     fn read(&self, src: &Source, req: &Request, writes: bool) -> ReadResult {
         if src.format == FormatId::Empty {
             let mut document = Document::new(source_info(src));
             document.body.push(paragraph(EMPTY_TEXT));
-            return (document, Completeness::Complete, None, true, Vec::new());
+            return (
+                document,
+                Completeness::Complete,
+                None,
+                true,
+                Vec::new(),
+                false,
+            );
         }
         let Some(reader) = self.registry.for_format(src.format) else {
             return (
@@ -755,6 +776,7 @@ impl Pipeline {
                 None,
                 true,
                 Vec::new(),
+                false,
             );
         };
         let budget = Budget::with_clock(
@@ -774,6 +796,7 @@ impl Pipeline {
                 None,
                 !budget.time_stopped(),
                 outcome.blobs,
+                budget.time_stopped(),
             ),
             Err(panic) => {
                 let message = format!(
@@ -799,6 +822,7 @@ impl Pipeline {
                     Some(message),
                     false,
                     Vec::new(),
+                    budget.time_stopped(),
                 )
             }
         }
@@ -820,11 +844,25 @@ fn stem_of(src: &Source, unit: Option<&UnitMeta>) -> String {
 }
 
 /// What a read gives: the document, its completeness, a failure message, whether the result
-/// may be cached and the asset blobs.
-type ReadResult = (Document, Completeness, Option<String>, bool, Vec<Blob>);
+/// may be cached, the asset blobs and whether a time stop cut it (see [`RunResult::time_cut`]).
+type ReadResult = (
+    Document,
+    Completeness,
+    Option<String>,
+    bool,
+    Vec<Blob>,
+    bool,
+);
 
-/// The enriched document, its completeness, a failure message and the pictures to write.
-type DocumentResult = (Document, Completeness, Option<String>, Vec<files::Planned>);
+/// The enriched document, its completeness, a failure message, the pictures to write and
+/// whether a time stop cut the read.
+type DocumentResult = (
+    Document,
+    Completeness,
+    Option<String>,
+    Vec<files::Planned>,
+    bool,
+);
 
 /// A complete result becomes partial; partial and failed stay.
 fn at_most_partial(completeness: Completeness) -> Completeness {

@@ -540,6 +540,21 @@ fn a_time_stop_inside_the_limit_is_not_cached() {
 }
 
 #[test]
+fn a_time_stop_is_reported_in_the_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(OwnTimeShare));
+    let pipeline = Pipeline::new(config(Some(dir.path())), registry);
+    let out = pipeline.run_bytes("a.txt", b"hello\n".to_vec(), None, &request());
+    assert!(out.time_cut);
+    // A read without a time stop says so too.
+    let (registry, _) = counting(false);
+    let pipeline = Pipeline::new(config(Some(dir.path())), registry);
+    let out = pipeline.run_bytes("a.txt", b"hello\n".to_vec(), None, &request());
+    assert!(!out.time_cut);
+}
+
+#[test]
 fn other_partial_results_are_cached() {
     let dir = tempfile::tempdir().unwrap();
     let mut registry = Registry::new();
