@@ -6,6 +6,99 @@
 
 #![forbid(unsafe_code)]
 
+mod parse;
+mod sink;
+mod tree;
 mod work;
 
+pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html};
+pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use work::work_steps;
+
+/// The caps on what one page may make Rezzer build. HTML is untrusted: every cap stops growth
+/// where it is reached and is reported in [`ParseFacts::cut`] as a [`CapHit`]; nothing panics
+/// and nothing grows past a cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caps {
+    /// Nodes in the tree, the document and template contents included (the document is always
+    /// there). Reason: the largest real pages (long single-page manuals, SingleFile saves)
+    /// have a few hundred thousand nodes; a million keeps them whole and bounds the memory of
+    /// a hostile page to some hundred MiB. At the cap the tree is frozen as it is: later
+    /// nodes, text and moves are dropped. Reason for freezing instead of dropping only the new
+    /// nodes: html5ever moves kept nodes into elements it makes later (misnested formatting),
+    /// so a dropped target would orphan kept text, and text after a gap would join text
+    /// before it. Frozen, the kept text is an in-order prefix of the page's text.
+    pub max_nodes: usize,
+    /// Depth of a node below the document (the document is 0, `html` 1, `body` 2). Reason:
+    /// the core depth limit of Rezzer; real pages stay below 64, and every later walk may
+    /// rely on this bound. Deeper content becomes children of the deepest allowed element
+    /// (its ancestor at `max_depth - 1`), in document order, with its text kept. This is done
+    /// in one pass after the build, as html5ever moves whole subtrees. A value
+    /// below 1 is read as 1.
+    pub max_depth: u32,
+    /// Attributes kept per element; the first ones in source order are kept. Reason: real
+    /// elements carry a few dozen at most (framework pages with many `data-` attributes);
+    /// 256 keeps them all and bounds the work of the attribute lookups per element.
+    pub max_attrs: usize,
+    /// Bytes of one attribute name or value. Reason: real values (a long `style` or
+    /// `srcset`, JSON in a `data-` attribute) stay well below 1 MiB. A longer attribute is
+    /// dropped, not cut: a cut address or value would be a wrong value.
+    pub max_attr_bytes: usize,
+    /// Bytes of a `src`, `href`, `srcset`, `data` or `poster` value holding a `data:` URL.
+    /// Reason: pages saved as one file (SingleFile) carry every picture inline; equal to the
+    /// MHTML part cap, so an inline picture may be as large as a picture part.
+    pub max_data_url_bytes: usize,
+    /// Bytes fed to html5ever between two calls of the `tick` callback, cut at a character
+    /// boundary. Reason: the parser's own work can grow faster than the input on hostile
+    /// nesting; at 64 KiB the caller checks its time budget and stop flag often enough while
+    /// the cost per call stays negligible. A value below 1 is read as 1, a value above 1 GiB
+    /// as 1 GiB (html5ever's text buffers hold at most 4 GiB).
+    pub chunk_bytes: usize,
+    /// Work steps (sink calls and child scans, see [`work_steps`]) per byte fed, on top of
+    /// [`WORK_ALLOWANCE`]. Reason: measured 2026-11-23 on the ten real pages of the web-text
+    /// spike corpus (GOV.UK, MDN, W3C, WHATWG, schema.org and three Wikipedia articles, 3 KB
+    /// to 2.2 MB), the highest was 0.60 steps per byte (WHATWG tables); most are 0.2 to 0.4.
+    /// 64 is about 100 times that. The margin is wide on purpose: a valid page nested to the
+    /// full depth cap (256) with a tag every 4 bytes walks a 256-deep stack per tag, which is
+    /// 64 steps per byte, and a wrong freeze loses content, while a higher cap only costs
+    /// linear time. Hostile nesting passes it within a few thousand open elements.
+    pub max_work_per_byte: u64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            max_nodes: 1_000_000,
+            max_depth: 256,
+            max_attrs: 256,
+            max_attr_bytes: 1 << 20,
+            max_data_url_bytes: 64 << 20,
+            chunk_bytes: 64 << 10,
+            max_work_per_byte: 64,
+        }
+    }
+}
+
+/// A cap that was reached while reading one page. Each cap is recorded once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapHit {
+    /// The cap: `"nodes"`, `"depth"`, `"attrs"`, `"attr_bytes"`, `"data_url_bytes"` or
+    /// `"work"`.
+    pub cap: &'static str,
+    /// What the page asked for. For `"nodes"` the number of nodes the whole page would have
+    /// made (text after the cap counted once per run of text); for `"depth"` the deepest
+    /// depth; for the attribute caps the largest count or length seen; for `"work"` the steps
+    /// spent when the gate closed.
+    pub value: u64,
+    /// The cap's value; for `"work"` the steps allowed for the bytes fed at that point.
+    pub max: u64,
+}
+
+/// Records a cap hit once per cap, keeping the largest value, so the list stays as short as
+/// the list of caps.
+pub(crate) fn record(cut: &mut Vec<CapHit>, cap: &'static str, value: u64, max: u64) {
+    match cut.iter_mut().find(|h| h.cap == cap) {
+        Some(h) => h.value = h.value.max(value),
+        None => cut.push(CapHit { cap, value, max }),
+    }
+}

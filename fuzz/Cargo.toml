@@ -30,6 +30,7 @@ barcodes = { path = "../crates/formats/barcodes", features = ["encode"] }
 rezzer-read-pdf = { path = "../crates/readers/rezzer-read-pdf" }
 layoutregions = { path = "../crates/formats/layoutregions" }
 fileattrs = { path = "../crates/formats/fileattrs" }
+htmlparts = { path = "../crates/formats/htmlparts" }
 # Builds the small packages of the part reader targets (stored entries only).
 zip = { version = "=9.6.1", default-features = false }
 
@@ -175,6 +176,13 @@ bench = false
 [[bin]]
 name = "layoutregions_page"
 path = "fuzz_targets/layoutregions_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "htmlparts_tree"
+path = "fuzz_targets/htmlparts_tree.rs"
 test = false
 doc = false
 bench = false
