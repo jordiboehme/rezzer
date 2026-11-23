@@ -1462,6 +1462,37 @@ async fn only_the_tools_capability_is_advertised() {
     }
 }
 
+/// rmcp 3.11.0 (PR 1446): a method of a capability the server does not advertise answers
+/// -32601 (method not found). Before, the default handlers answered an empty success.
+#[tokio::test(flavor = "multi_thread")]
+async fn methods_of_unadvertised_capabilities_are_method_not_found() {
+    for version in HANDSHAKE_VERSIONS {
+        let mut raw = Raw::connect(version).await;
+        for (method, params) in [
+            ("prompts/list", json!({})),
+            ("resources/list", json!({})),
+            ("resources/templates/list", json!({})),
+            (
+                "completion/complete",
+                json!({
+                    "ref": { "type": "ref/prompt", "name": "x" },
+                    "argument": { "name": "a", "value": "" }
+                }),
+            ),
+        ] {
+            let answer = raw.request(method, params).await;
+            assert_eq!(
+                answer["error"]["code"],
+                json!(-32601),
+                "{version} {method}: {answer}"
+            );
+        }
+        // The connection goes on, and the advertised capability still answers.
+        let list = raw.request("tools/list", json!({})).await;
+        assert!(list["result"]["tools"].is_array(), "{version}: {list}");
+    }
+}
+
 /// What a client of each protocol version receives for each tool: one text block, a
 /// structured content that is a JSON object (rmcp 3.11.0 omits a non-object one for
 /// versions before 2026-07-28, so an object must pass), and for `rez` an output schema
