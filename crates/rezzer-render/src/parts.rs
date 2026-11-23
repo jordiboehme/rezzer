@@ -760,6 +760,7 @@ pub(crate) fn destination(path: &str) -> String {
     for c in path.chars() {
         match c {
             '%' => out.push_str("%25"),
+            '|' => out.push_str("%7C"),
             '#' => out.push_str("%23"),
             '<' => out.push_str("%3C"),
             '>' => out.push_str("%3E"),
@@ -787,6 +788,11 @@ pub(crate) fn destination(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{destination, label};
+
+    #[test]
+    fn destinations_encode_the_pipe() {
+        assert_eq!(destination("a|b/c.md"), "a%7Cb/c.md");
+    }
 
     #[test]
     fn labels_escape_and_stay_on_one_line() {

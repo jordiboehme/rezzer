@@ -520,14 +520,21 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
         out.push_str(&bullets::guard(part));
         out.push('\n');
     }
+    // The renderer's own relations share one section; a `## Relations` heading that comes
+    // from the source text is content and stays where it is.
+    let mut relations: Vec<String> = Vec::new();
     if opts.part.is_none()
         && let Some(link) = opts.unit.as_ref().and_then(|u| u.member_of.as_ref())
     {
-        out.push_str(&format!(
-            "\n## Relations\n\n- member_of [{}]({})\n",
+        relations.push(format!(
+            "- member_of [{}]({})\n",
             parts::label(&link.title, false),
             parts::destination(&link.href)
         ));
+    }
+    if !relations.is_empty() {
+        out.push_str("\n## Relations\n\n");
+        out.extend(relations);
     }
     out
 }

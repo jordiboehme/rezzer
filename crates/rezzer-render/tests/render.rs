@@ -8298,7 +8298,7 @@ fn key_positions(md: &str, keys: &[&str]) -> Vec<usize> {
 }
 
 #[test]
-fn unit_keys_follow_the_part_keys_and_member_of_closes_the_document() {
+fn unit_keys_follow_the_losses_and_member_of_closes_the_document() {
     let md = render(&doc(), Completeness::Complete, &unit_opts());
     assert!(md.contains("resource: \"/src/a.zip#specs/pump.pdf\"\n"));
     assert!(md.contains("address: \"docs/specs/pump.pdf\"\n"));
@@ -8375,4 +8375,66 @@ fn source_date_is_public_and_unchanged() {
     assert_eq!(source_date(&d), Some(("2024-02-29", "explicit")));
     let d2 = doc();
     assert_eq!(source_date(&d2), Some(("2026-01-05", "inferred")));
+}
+
+#[test]
+fn unit_keys_follow_the_part_keys_when_a_part_is_set() {
+    let mut o = unit_opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    let pos = key_positions(
+        &md,
+        &["parts", "part", "location", "address", "parent_address"],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+}
+
+#[test]
+fn hostile_unit_values_stay_quoted_and_the_relation_stays_one_line() {
+    let hostile = "a\"b\nc\\d";
+    let mut o = unit_opts();
+    let u = o.unit.as_mut().unwrap();
+    u.address = hostile.into();
+    u.container = Some(hostile.into());
+    u.member_path = Some(hostile.into());
+    u.member_of = Some(Link {
+        title: "x]]y|z\nw".into(),
+        href: "h]]|\n.md".into(),
+    });
+    let md = render(&doc(), Completeness::Complete, &o);
+    for key in ["address", "container", "container_member"] {
+        assert!(
+            md.contains(&format!("{key}: \"a\\\"b\\nc\\\\d\"\n")),
+            "{key}: {md}"
+        );
+    }
+    let line = md.lines().last().unwrap();
+    assert!(line.starts_with("- member_of ["), "{line}");
+    assert_eq!(line, "- member_of [x\\]\\]y\\|z w](h%5D%5D%7C%0A.md)");
+    assert!(md.ends_with(".md)\n"));
+}
+
+#[test]
+fn a_relations_heading_from_the_source_stays_content() {
+    let mut d = doc();
+    d.body = vec![
+        Block::Heading {
+            level: 2,
+            inlines: vec![txt("Relations")],
+            anchor: None,
+        },
+        para("own text of the source"),
+    ];
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    assert_eq!(md.matches("## Relations").count(), 2, "{md}");
+    let own = md
+        .rfind("\n## Relations\n\n- member_of")
+        .expect("own section");
+    assert!(md.find("own text of the source").unwrap() < own);
+    assert_eq!(md.matches("- member_of").count(), 1);
 }
