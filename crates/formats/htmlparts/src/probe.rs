@@ -18,12 +18,15 @@ pub struct Probe {
     pub list_handles: u64,
     /// Attribute bytes copied into the tree.
     pub attr_bytes: u64,
+    /// Marker entries of html5ever's formatting list that its full-list walks may pass, as
+    /// charged (the marker bound times the walks).
+    pub markers: u64,
 }
 
 #[cfg(debug_assertions)]
 thread_local! {
     static PROBE: std::cell::Cell<Probe> = const {
-        std::cell::Cell::new(Probe { dup_checks: 0, list_handles: 0, attr_bytes: 0 })
+        std::cell::Cell::new(Probe { dup_checks: 0, list_handles: 0, attr_bytes: 0, markers: 0 })
     };
 }
 
@@ -45,6 +48,10 @@ pub(crate) fn dup_checks(n: u64) {
 
 pub(crate) fn list_handles(n: u64) {
     bump(|p| p.list_handles = p.list_handles.saturating_add(n));
+}
+
+pub(crate) fn markers(n: u64) {
+    bump(|p| p.markers = p.markers.saturating_add(n));
 }
 
 pub(crate) fn attr_bytes(n: u64) {

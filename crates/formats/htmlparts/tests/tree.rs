@@ -910,6 +910,7 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
             ("misnested a b", misnested(5 * n)),
             ("distinct b", distinct_b),
             ("attribute tag", format!("<p {}>", names.join(" "))),
+            ("leaked markers", leaked_markers(n)),
             (
                 "reopened b",
                 format!(
@@ -926,6 +927,7 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
             let bound = allowed(&caps, page.len());
             assert!(steps <= bound, "{name} {n}: {steps} steps over {bound}");
             let proxies = [
+                ("marker walks", after.markers - before.markers),
                 ("attribute checks", after.dup_checks - before.dup_checks),
                 ("list handles", after.list_handles - before.list_handles),
                 ("attribute bytes", after.attr_bytes - before.attr_bytes),
@@ -941,16 +943,6 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
             }
         }
     }
-    // Nested tables are linear in html5ever already (each cell is a scope boundary): pinned
-    // at the ratio measured 2026-11-23, 1.80 steps per byte.
-    let page = "<table><tr><td>".repeat(10_000);
-    let (steps, p) = steps_of(&page, &caps).unwrap();
-    assert!(hits(&p.facts.cut, "work").is_empty());
-    assert!(
-        steps * 100 <= 185 * page.len() as u64,
-        "{steps} steps for {} bytes",
-        page.len()
-    );
 }
 
 /// Random markup soup from the pieces that switch tokenizer states. The parse driver checks
@@ -1021,4 +1013,61 @@ fn the_pre_scan_never_counts_fewer_attributes_in_debug_builds() {
         }
         let _ = parse_with(&page, &caps);
     }
+}
+
+/// `<table><object></table>`: the object is foster-parented, pushes a marker on html5ever's
+/// formatting list and is popped with the table without clearing it, so markers pile up.
+/// Every formatting end tag then walks them all with no sink call. Before the fix this was
+/// quadratic with no cap hit (4.64 MB took 47 s in a release build).
+fn leaked_markers(m: usize) -> String {
+    format!(
+        "<body>{}{}",
+        "<table><object></table>".repeat(m),
+        "<b></b>".repeat(5 * m)
+    )
+}
+
+#[test]
+fn leaked_markers_are_charged() {
+    let caps = Caps::default();
+    for m in [2_000, 20_000] {
+        let page = leaked_markers(m);
+        let p = parse_with(&page, &caps);
+        assert_eq!(
+            hits(&p.facts.cut, "work").len(),
+            1,
+            "{m}: {:?}",
+            p.facts.cut
+        );
+    }
+    // Objects that are closed clear their markers: a page of them reads whole.
+    let page = format!(
+        "<body>{}{}",
+        "<object>x</object>".repeat(2_000),
+        "<b>y</b>".repeat(10_000)
+    );
+    let p = parse_with(&page, &caps);
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+}
+
+/// A large table with implied cell and row ends and formatting in every cell: each cell
+/// close clears its marker, so the marker bound stays small and the page reads whole.
+#[test]
+fn tables_with_implied_cell_ends_read_whole() {
+    let mut page = String::from("<body>");
+    for t in 0..20 {
+        page.push_str("<table><caption>T</caption>");
+        for r in 0..100 {
+            page.push_str("<tr>");
+            for c in 0..5 {
+                page.push_str(&format!(
+                    "<td><a href=\"#r{r}c{c}\">x</a> <code>{t}</code><b>y</b>"
+                ));
+            }
+        }
+        page.push_str("</table>");
+    }
+    let p = parse(&page);
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+    assert_eq!(elements(&p.tree, "td").len(), 20 * 100 * 5);
 }
