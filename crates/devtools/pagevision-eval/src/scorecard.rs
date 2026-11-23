@@ -807,7 +807,8 @@ mod tests {
         assert!(check_fingerprints(&card, LOCK).is_ok());
     }
 
-    /// A changed prompt needs a new run: the prompt hash is checked against the build's prompts.
+    /// The crate version is recorded for information only: a scorecard written by another
+    /// version of the workspace passes when everything that fixes the read matches.
     #[test]
     fn another_crate_version_does_not_fail_the_check() {
         let mut f = fingerprint("0.1.158");
@@ -819,6 +820,7 @@ mod tests {
         assert_eq!(check_fingerprints(&card, LOCK), Ok(()));
     }
 
+    /// A changed prompt needs a new run: the prompt hash is checked against the build's prompts.
     #[test]
     fn fingerprint_check_names_a_changed_prompt() {
         let mut f = fingerprint("0.1.158");
