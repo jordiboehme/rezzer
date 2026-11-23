@@ -1,53 +1,37 @@
-# Rezzer 0.2.0 roadmap
+# Rezzer 0.2.0 release plan and the road after it
 
-Date: 2026-11-23. Decided by Jordi on 2026-11-23 (engram jordi/projects/rezzer/rezzer-0-1-0-released-and-0-2-0-scope, section "Plan change 2026-11-23").
+Date: 2026-11-23. Decided by Jordi on 2026-11-23 (engram jordi/projects/rezzer/rezzer-0-1-0-released-and-0-2-0-scope, "Plan change 2").
 
-## What 0.2.0 is
+## 0.2.0: the PDF fixes made since 0.1.0, released now
 
-- The PDF work of the former 0.1.1 (branch `fix/pdf-code-blocks`, plan b: docs/superpowers/plans/2026-11-15-pdf-wrong-reads-b.md), finished: task bp (backport of the engine safety fixes) and tasks b4 to b10
-- Every dependency updated, each changelog read for new features, breaking changes and bugs that may have affected Rezzer. Rust stays on the 1.99 line (Jordi, 2026-11-23: "1.100.x has issues with some libraries")
-- Folder input: local folders for the CLI and MCP, and archives (a ZIP of files); built from the agreed scale design (/Users/jordi/git/rezzer/docs/superpowers/specs/2026-10-20-rezzer-scale-design.md), with the 0.2.0 cut below
-- The HTML reader (spec of 2026-10-28, /Users/jordi/git/rezzer-html/docs/superpowers/specs/2026-10-28-rezzer-html-design.md, to be re-checked before its plan)
-- Mail: docs/superpowers/specs/2026-11-23-rezzer-mail-design.md
+Branch `fix/pdf-code-blocks` in /Users/jordi/git/rezzer-code: plan a and plan b tasks b1 to b3 (code blocks and spans, colon lines, lists, raised marks, addresses, drawn rows and grids, gutters, column heads over drawn boxes, the scorecard work) and task bp (the engine safety fixes found by fuzzing, ported from the office branch).
 
-Moved to 0.3.0: PowerPoint, Word, EPUB and the language work (branch `feat/office-readers` in /Users/jordi/git/rezzer-office, plan 1b paused in Task 5 fix round 1).
+Release only if the measure shows it improves the PDF reading against v0.1.0 (Jordi's condition): the same tool and truth on the reads of v0.1.0 and of the branch head, total wrong lower, and every fact that goes from held to wrong named and ruled.
 
-## Order and branches
+Steps:
+1. Task bp: gate on the head, then its review and fix rounds
+2. Measure v0.1.0 against the head (held, missing, wrong per set; the bar between them)
+3. Release files: version 0.2.0 in Cargo.toml and every version pin in the README; release-notes/v0.2.0.md (from the draft v0.1.1.md, which is removed, plus the b and bp work) in Jordi's voice and the release notes convention (motto H1, summary, New & Noteworthy, Fixes only for bugs a 0.1.0 user could see, Breaking changes); the README status paragraph (0.2.0 is no longer "PowerPoint, EPUB and HTML"); docs/formats/pdf.md with the named limits of b3 (a row one line pitch above column heads joins the heads; a clean table of short cells next to a stretch of word spaces is kept laid out); docs and README for the scorecard where they changed
+4. Final whole-branch review against v0.1.0 (most capable model), fix rounds until clean
+5. Merge main in (`git merge --no-commit`, then the commit form), the private check by the controller, the full gate, then the PR with CI green
+6. Jordi's go, then the tag (the tag push publishes; release on merge is not set up yet)
 
-The integration branch is `fix/pdf-code-blocks` in /Users/jordi/git/rezzer-code (its name stays to keep the ledgers valid). One implementer per checkout.
+## After 0.2.0
 
-| # | Stream | Where | Starts |
-|---|---|---|---|
-| 1 | Plan b: bp gate and review, then b4 to b9 | rezzer-code | now |
-| 2 | Dependency update (plan 2026-11-23-dependency-update) | worktree /Users/jordi/git/rezzer-deps, branch `chore/deps-0.2.0` from the integration branch | now, alone in its worktree; merged into the integration branch before stream 3 starts |
-| 3 | Folder input (plan written when stream 2 is near done) | its own worktree | after 2 is merged |
-| 4 | HTML reader (plan written after the spec re-check) | its own worktree | after 2 is merged, may overlap 3 |
-| 5 | Mail (plan written when 3 and 4 are near done) | its own worktree | after 3 and 4 |
-| 6 | Close (former b10): full measure, docs, release notes for 0.2.0, version 0.2.0, full gate, final review | rezzer-code | last |
+- 0.3.0: the rest of the PDF plan (plan b tasks b4 to b9 and the close b10 with 0 wrong in every set)
+- Then: the dependency update (plan 2026-11-23-dependency-update.md, audit redone when it starts; Rust stays on the 1.99 line until Jordi says otherwise), folder input (scale design core, cut as below), the HTML reader, mail (design 2026-11-23-rezzer-mail-design.md)
+- After that: PowerPoint, Word, EPUB and the language work (branch `feat/office-readers`)
 
-Plans are written two or three tasks ahead, not all at once (lesson of plan 7).
+### Folder input cut (controller's ruling, for when it starts; Jordi may override)
 
-## Folder input: the 0.2.0 cut (controller's ruling, Jordi may override)
-
-In: the collection walk of a folder, the ZIP container, the journal with resume and re-run, the converted collection layout on disk, the overviews, `rezzer convert <source> -o <dir>`, `rez` with `output_dir` starting a job, the three navigation operations, progress in the CLI and stdio MCP.
-Out (later): progress over HTTP MCP and the upload cap (server mode, sub-project 2), TAR containers, the benchmark harness numbers as a release gate (the measurement task stays in, as a baseline).
-"Archive uploads" in 0.2.0 means a ZIP handed over as a file or as an inline data URI; HTTP upload is server mode.
-Cost if wrong: an HTTP pipeline user waits for server mode; the cut can widen in the folder input plan.
-
-## Mail overrides the scale design's address scheme
-
-Mail documents live at `<output>/mail/<key>` and attachments at `<output>/attachment/<hash>`, not under `<output>/<source name>/...` (mail design section 4). Folder input must allow a reader to place units at such fixed addresses.
+In: the collection walk of a folder, the ZIP container, the journal with resume and re-run, the converted collection layout, overviews, `rezzer convert <source> -o <dir>`, `rez` with `output_dir` starting a job, the three navigation operations, progress in the CLI and stdio MCP. Out: HTTP progress and upload (server mode), TAR, benchmark numbers as a release gate. Mail documents live at `<output>/mail/<key>` and `<output>/attachment/<hash>` (mail design section 4).
 
 ## Rules for every dispatch (from the lessons in Crystalline)
 
-- "Run every long command in the foreground with `timeout: 600000`; never background it, and never end your turn waiting for a notification." Give split gate commands that fit in 600 s, and "check `pgrep -fl cargo-nextest` before starting a run; never start a second one". The controller nudges at once when an agent reports background work
+- "Run every long command in the foreground with `timeout: 600000`; never background it, and never end your turn waiting for a notification." Split gate commands that fit in 600 s; "check `pgrep -fl cargo-nextest` before starting a run". The controller nudges at once when an agent reports background work
 - Narrow briefs: 2 to 4 items per implementer dispatch
-- Truth before cues: a non-author agent writes facts before any heuristic cue is built (mail: quote and reply header detection, Sent role, body choice; HTML: whatever the HTML spec scores)
-- Idempotency as tests where output must be stable: two runs give byte-equal output; a shuffled walk order gives the same output
+- Truth before cues: a non-author agent writes facts before any heuristic cue is built
+- Idempotency as tests where output must be stable
 - Merges: `git merge --no-commit`, then the commit form with the leak check
 - Privacy: Jordi's own files and mail never go into the repo; only the controller runs the private check
 - Fix rounds until the review is clean, Minors included; after two rounds on one cue, a ruling on what is output
-
-## Open for Jordi
-
-- The release-on-merge PR on main and the ruleset setting "Require branches to be up to date before merging"
