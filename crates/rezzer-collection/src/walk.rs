@@ -103,9 +103,15 @@ pub struct Walked {
     pub levels: Vec<LevelItem>,
     /// What is not read, sorted by address bytes and reason.
     pub losses: Vec<WalkLoss>,
-    /// `false` when the entry limit (`max_container_entries`) ended the walk early. Other
-    /// losses (a hidden entry, a folder too deep) are listed in `losses` and do not clear it.
+    /// `false` when the entry limit (`max_container_entries`) ended the walk early: it says
+    /// whether the walk saw every entry its settings allow. Other losses (a hidden entry, a
+    /// folder too deep, an unreadable folder) are listed in `losses` and do not clear it; an
+    /// unreadable one is also in `unknown_levels`.
     pub complete: bool,
+    /// Addresses (of levels, or of entries that would have been) whose contents are unknown
+    /// because a folder could not be opened or listed, or an entry could not be read. A re-run
+    /// keeps old outputs under these addresses instead of treating them as deleted. Sorted.
+    pub unknown_levels: Vec<String>,
 }
 
 /// What a walk may do.

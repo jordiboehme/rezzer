@@ -56,6 +56,7 @@ struct State<'a> {
     opts: &'a WalkOptions,
     counted: u64,
     hit: bool,
+    unknown: Vec<String>,
     walked: Walked,
 }
 
@@ -73,6 +74,36 @@ fn rel_of(dirs: &[OsString], name: Option<&OsString>) -> String {
 
 fn join(address: &str, leaf: &str) -> String {
     format!("{address}/{leaf}")
+}
+
+/// A plain reason for an I/O error, without the operating system's number.
+fn reason(e: &io::Error) -> String {
+    match e.kind() {
+        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+        io::ErrorKind::NotFound => "not found".to_string(),
+        io::ErrorKind::NotADirectory => "not a folder".to_string(),
+        kind => format!("could not be read ({kind})"),
+    }
+}
+
+/// The sentence that names the entry limit and how to raise it.
+fn limit_hint(max: u64) -> String {
+    format!(
+        "the entry limit of {max} was reached; raise max_container_entries in the [limits] section of the config"
+    )
+}
+
+/// The address of the ancestor that has the identity `id`, if any (a folder that is its own
+/// ancestor: a bind mount or a directory hard link). An identity of 0 is "not known" and
+/// never matches.
+fn loop_target(ancestors: &[((u64, u64), String)], id: (u64, u64)) -> Option<&str> {
+    if id.1 == 0 {
+        return None;
+    }
+    ancestors
+        .iter()
+        .find(|(a, _)| *a == id)
+        .map(|(_, address)| address.as_str())
 }
 
 /// Walks `root` and everything under it, without following a symbolic link and without opening
@@ -98,6 +129,7 @@ pub fn walk_folder(
         opts,
         counted: 0,
         hit: false,
+        unknown: Vec::new(),
         walked: Walked::default(),
     };
     st.walked.levels.push(LevelItem {
@@ -107,6 +139,10 @@ pub fn walk_folder(
         source_rel: String::new(),
     });
     let first = st.list(root, run_address, &[])?;
+    let mut ancestors: Vec<((u64, u64), String)> = vec![(
+        root.self_meta().map_or((0, 0), |m| (m.dev, m.ino)),
+        run_address.to_string(),
+    )];
     let mut stack = vec![Frame {
         folder: Handle::Root(root),
         address: run_address.to_string(),
@@ -117,6 +153,7 @@ pub fn walk_folder(
     while let Some(top) = stack.last_mut() {
         let Some(next) = top.pending.next() else {
             stack.pop();
+            ancestors.pop();
             continue;
         };
         match next {
@@ -146,7 +183,10 @@ pub fn walk_folder(
                     why,
                 };
                 if st.hit {
-                    let why = format!("and more entries in {rel} not walked");
+                    let why = format!(
+                        "Folder {rel} was not opened, and more entries are not walked: {}.",
+                        limit_hint(limits.max_container_entries)
+                    );
                     st.walked.losses.push(loss("folder", why));
                     continue;
                 }
@@ -158,7 +198,8 @@ pub fn walk_folder(
                 let sub = match top.folder.get().sub_os(&name) {
                     Ok(sub) => sub,
                     Err(e) => {
-                        st.walked.losses.push(loss("folder", e.to_string()));
+                        st.walked.losses.push(loss("folder", reason(&e)));
+                        st.unknown.push(address.clone());
                         continue;
                     }
                 };
@@ -169,12 +210,20 @@ pub fn walk_folder(
                 {
                     continue;
                 }
+                if let Ok(me) = sub.self_meta()
+                    && let Some(target) = loop_target(&ancestors, (me.dev, me.ino))
+                {
+                    let why = format!("a loop back to {target}, not walked again");
+                    st.walked.losses.push(loss("folder", why));
+                    continue;
+                }
                 let mut dirs = top.dirs.clone();
                 dirs.push(name.clone());
                 let pending = match st.list(&sub, &address, &dirs) {
                     Ok(p) => p,
                     Err(e) => {
-                        st.walked.losses.push(loss("folder", e.to_string()));
+                        st.walked.losses.push(loss("folder", reason(&e)));
+                        st.unknown.push(address.clone());
                         continue;
                     }
                 };
@@ -185,6 +234,8 @@ pub fn walk_folder(
                     source_rel: rel,
                 });
                 let depth = top.depth + 1;
+                let id = sub.self_meta().map_or((0, 0), |m| (m.dev, m.ino));
+                ancestors.push((id, address.clone()));
                 stack.push(Frame {
                     folder: Handle::Sub(sub),
                     address,
@@ -197,6 +248,8 @@ pub fn walk_folder(
     }
     let mut walked = st.walked;
     walked.complete = !st.hit;
+    walked.unknown_levels = st.unknown;
+    walked.unknown_levels.sort();
     walked
         .units
         .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
@@ -236,7 +289,11 @@ impl State<'_> {
                 parent: address.to_string(),
                 source_rel: rel_of(dirs, None),
                 what: "entries".to_string(),
-                why: format!("{more} more entries in {where_} not walked"),
+                why: format!(
+                    "{more} more {} in {where_} not walked: {}.",
+                    if more == 1 { "entry" } else { "entries" },
+                    limit_hint(self.max_entries)
+                ),
             });
         }
         self.counted += entries.len() as u64;
@@ -268,6 +325,15 @@ impl State<'_> {
                 lose(label, why);
                 continue;
             }
+            // The output folder is left out without a line, hidden or not.
+            if kind == EntryKind::Dir
+                && let Some(skip) = self.opts.skip
+                && let Ok(Some(m)) = folder.meta(&name)
+                && m.ino != 0
+                && (m.dev, m.ino) == skip
+            {
+                continue;
+            }
             if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
                 lose(label, "hidden, not read; use --include-hidden");
                 continue;
@@ -279,7 +345,8 @@ impl State<'_> {
                     continue;
                 }
                 Err(e) => {
-                    lose(label, &e.to_string());
+                    lose(label, &reason(&e));
+                    self.unknown.push(join(address, &name.to_string_lossy()));
                     continue;
                 }
             };
@@ -315,12 +382,13 @@ impl State<'_> {
                 Ok(leaves) => break leaves,
                 Err(NameError::Unsettled(clash)) => {
                     for name in &clash {
+                        let dir = named.iter().any(|(n, d, _)| n == name && *d);
                         let lossy = name.to_string_lossy().into_owned();
                         self.walked.losses.push(WalkLoss {
                             address: join(address, &lossy),
                             parent: address.to_string(),
                             source_rel: rel_of(dirs, Some(name)),
-                            what: "entry".to_string(),
+                            what: (if dir { "folder" } else { "file" }).to_string(),
                             why: "no unique output name found, not read".to_string(),
                         });
                     }
@@ -335,13 +403,13 @@ impl State<'_> {
             }
         };
         if leaves.len() != named.len() {
-            for (name, _, _) in &named {
+            for (name, dir, _) in &named {
                 let lossy = name.to_string_lossy().into_owned();
                 self.walked.losses.push(WalkLoss {
                     address: join(address, &lossy),
                     parent: address.to_string(),
                     source_rel: rel_of(dirs, Some(name)),
-                    what: "entry".to_string(),
+                    what: (if *dir { "folder" } else { "file" }).to_string(),
                     why: "no unique output name found, not read".to_string(),
                 });
             }
@@ -355,5 +423,22 @@ impl State<'_> {
                 _ => Pending::Dir { name, leaf },
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loop_target;
+
+    #[test]
+    fn a_folder_that_is_its_own_ancestor_is_found_by_identity() {
+        let ancestors = vec![((1, 10), "run".to_string()), ((1, 11), "run/a".to_string())];
+        assert_eq!(loop_target(&ancestors, (1, 10)), Some("run"));
+        assert_eq!(loop_target(&ancestors, (1, 11)), Some("run/a"));
+        assert_eq!(loop_target(&ancestors, (2, 11)), None);
+        assert_eq!(loop_target(&ancestors, (1, 12)), None);
+        // An unknown inode never matches, so a system without identities loses nothing.
+        let unknown = vec![((0, 0), "run".to_string())];
+        assert_eq!(loop_target(&unknown, (0, 0)), None);
     }
 }

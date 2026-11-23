@@ -92,7 +92,8 @@ fn symlinks_fifos_and_sockets_are_not_read_and_not_followed() {
     put(dir.path(), "keep.txt");
     std::os::unix::fs::symlink(target.path(), dir.path().join("link")).unwrap();
     std::os::unix::fs::symlink(target.path().join("inside.txt"), dir.path().join("flink")).unwrap();
-    // No `mknod` on macOS in rustix; the test helper runs the system tool (a test, not Rezzer).
+    // rustix has no `mknodat` on Apple systems (it is `#[cfg(not(apple))]`), so the test runs
+    // the system `mkfifo`; no `mknod` on macOS in rustix; the test helper runs the system tool (a test, not Rezzer).
     let made = std::process::Command::new("mkfifo")
         .arg(dir.path().join("pipe"))
         .status()
@@ -261,10 +262,9 @@ fn entry_limit_stops_the_walk_honestly() {
         "{}",
         w.losses[0].why
     );
-    assert!(w.losses[0].why.ends_with(" not walked"));
     let w = with(4);
     assert_eq!(w.units.len(), 4);
-    assert!(w.losses[0].why.starts_with("1 more entries in "));
+    assert!(w.losses[0].why.starts_with("1 more entry in "));
     let w = with(5);
     assert_eq!(w.units.len(), 5);
     assert!(w.complete);
@@ -289,8 +289,16 @@ fn entry_limit_names_folders_not_opened_yet() {
     // Root lists a, b, z.txt (3 entries); a is opened and holds 2 more than the room (0).
     assert!(!w.complete);
     let why: Vec<&str> = w.losses.iter().map(|l| l.why.as_str()).collect();
-    assert!(why.contains(&"2 more entries in a not walked"), "{why:?}");
-    assert!(why.contains(&"and more entries in b not walked"), "{why:?}");
+    assert!(
+        why.iter()
+            .any(|w| w.starts_with("2 more entries in a not walked")),
+        "{why:?}"
+    );
+    assert!(
+        why.iter()
+            .any(|w| w.starts_with("Folder b was not opened, and more entries are not walked")),
+        "{why:?}"
+    );
     assert_eq!(unit_addresses(&w), ["run/z.txt"]);
 }
 
@@ -322,6 +330,28 @@ fn a_folder_that_cannot_be_opened_is_a_loss() {
         w.losses[0].why
     );
     assert_eq!(w.levels.len(), 1);
+    assert_eq!(w.unknown_levels, ["run/sub"]);
+    assert!(w.complete, "an unreadable folder is not the entry limit");
+    assert!(!w.losses[0].why.contains("os error"), "{}", w.losses[0].why);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hidden_output_folder_gets_no_line() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    put(dir.path(), "a.txt");
+    put(dir.path(), ".out/r.md");
+    let out = std::fs::metadata(dir.path().join(".out")).unwrap();
+    let opts = WalkOptions {
+        skip: Some((out.dev(), out.ino())),
+        ..WalkOptions::default()
+    };
+    let w = walk_with(dir.path(), &Limits::default(), &opts);
+    assert!(w.losses.is_empty(), "{:?}", w.losses);
+    assert_eq!(unit_addresses(&w), ["run/a.txt"]);
+    // Without the identity it is an ordinary hidden folder.
+    assert_eq!(walk(dir.path()).losses.len(), 1);
 }
 
 #[test]

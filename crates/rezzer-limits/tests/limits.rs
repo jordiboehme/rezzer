@@ -343,8 +343,28 @@ fn the_container_and_walk_limits_read_from_config() {
     assert_eq!(l.max_walk_depth, 3);
     assert_eq!(l.max_container_depth, 4);
     assert_eq!(l.max_nested_container_bytes, 5);
-    let toml_like: Result<Limits, _> = serde_json::from_str(r#"{"max_walk_dept": 3}"#);
-    assert!(toml_like.is_err(), "an unknown field is still refused");
+    let bad: Result<Limits, _> = serde_json::from_str(r#"{"max_walk_dept": 3}"#);
+    assert!(bad.is_err(), "an unknown field is still refused");
+}
+
+#[test]
+fn the_container_and_walk_limits_read_from_a_toml_config() {
+    let l: Limits = toml::from_str(
+        "max_container_bytes = 1\nmax_container_entries = 2\nmax_walk_depth = 3\n\
+         max_container_depth = 4\nmax_nested_container_bytes = 5\n",
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            l.max_container_bytes,
+            l.max_container_entries,
+            l.max_walk_depth,
+            l.max_container_depth,
+            l.max_nested_container_bytes
+        ),
+        (1, 2, 3, 4, 5)
+    );
+    assert!(toml::from_str::<Limits>("max_walk_dept = 3").is_err());
 }
 
 #[test]
