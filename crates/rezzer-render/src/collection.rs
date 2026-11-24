@@ -28,7 +28,12 @@ pub const LABEL_AND_MORE: &str = "and {n} more";
 pub const LABEL_NONE: &str = "None.";
 /// The line after the children an overview shows, when the level has more: `rezzer list`
 /// pages through all of them.
-pub const LABEL_CONTENTS_MORE: &str = "and {n} more; rezzer list {address}";
+pub const LABEL_CONTENTS_MORE: &str = "and {n} more; {command}";
+/// The first body line (after [`LABEL_NOT_FINISHED`], when that stands) of an overview at or
+/// under a folder this run could not read: the counts there come from the journal of an
+/// earlier run.
+pub const LABEL_NOT_READ_THIS_RUN: &str =
+    "Folder not read in this run: counts are from an earlier run.";
 /// The line that says which not-read page this is.
 pub const LABEL_PAGE: &str = "Page {n} of {m}";
 /// The link text to the next not-read page.
@@ -37,13 +42,14 @@ pub const LABEL_NEXT_PAGE: &str = "Next page";
 pub const LABEL_PREVIOUS_PAGE: &str = "Previous page";
 
 /// Every line label above that stands on a line of its own, with its holes: `{n}` and `{m}`
-/// are numbers, `{address}` an address.
+/// are numbers, `{address}` an address, `{command}` a command in a code span.
 pub const LABELS: &[&str] = &[
     LABEL_NOT_FINISHED,
     LABEL_AND_MORE,
     LABEL_NONE,
     LABEL_CONTENTS_MORE,
     LABEL_PAGE,
+    LABEL_NOT_READ_THIS_RUN,
 ];
 
 /// The heading of an overview, before the level's title.
@@ -83,6 +89,9 @@ pub const ROW_LEVELS: &str = "Levels";
 pub const ROW_TOTAL_SIZE: &str = "Total size (bytes)";
 pub const ROW_LOSSES: &str = "Losses";
 pub const ROW_NOT_READ: &str = "Not read";
+/// Units and levels whose source is gone but whose outputs could not be moved to
+/// `.rezzer/removed/` yet: their files are still in the folder. Listed on the not-read pages.
+pub const ROW_REMOVED_NOT_MOVED: &str = "Removed, not moved yet";
 pub const ROW_NEWEST: &str = "Newest";
 pub const ROW_OLDEST: &str = "Oldest";
 
@@ -150,6 +159,12 @@ pub struct LevelFacts {
     pub children_total: u64,
     /// How many pages the children listing has.
     pub pages: u64,
+    /// Units and levels below whose source is gone but whose outputs are still in place
+    /// ([`ROW_REMOVED_NOT_MOVED`]); they are on the not-read pages, not in `units`.
+    pub removed: u64,
+    /// The level is at or under a folder this run could not read
+    /// ([`LABEL_NOT_READ_THIS_RUN`]).
+    pub contents_unknown: bool,
 }
 
 /// A line of the not-read pages.
@@ -201,6 +216,30 @@ fn table(out: &mut String, head: &[&str], rows: &[Vec<String>]) {
     for row in rows {
         out.push_str(&format!("| {} |\n", row.join(" | ")));
     }
+}
+
+/// `text` as an inline code span that reads back exactly: the fence is one backtick longer
+/// than the longest backtick run in it, and a space pads both ends when the text starts or
+/// ends with a backtick (CommonMark takes one such space off each end). A control character
+/// becomes a space, as a code span cannot hold a line break.
+fn code_span(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 fn section(out: &mut String, title: &str) {
@@ -258,22 +297,30 @@ pub fn render_level_overview(
     out.push_str(&format!("levels: {}\n", f.levels));
     out.push_str(&format!("losses: {}\n", f.losses));
     out.push_str(&format!("not_read: {}\n", f.not_read));
+    out.push_str(&format!("removed_not_moved: {}\n", f.removed));
     out.push_str(&format!("total_size: {}\n", f.total_size));
     out.push_str(&format!("children: {}\n", f.children_total));
     out.push_str(&format!("pages: {}\n", f.pages));
     out.push_str(&format!("run_finished: {finished}\n"));
+    out.push_str(&format!("contents_read: {}\n", !f.contents_unknown));
     out.push_str("---\n\n");
     if !finished {
         out.push_str(LABEL_NOT_FINISHED);
+        out.push_str("\n\n");
+    }
+    if f.contents_unknown {
+        out.push_str(LABEL_NOT_READ_THIS_RUN);
         out.push_str("\n\n");
     }
     out.push_str(&heading_line(1, &label(&title, false)));
     out.push('\n');
 
     section(&mut out, SECTION_COUNTS);
-    let not_read = match &f.not_read_href {
-        Some(href) if f.not_read > 0 => link(&f.not_read.to_string(), href),
-        _ => f.not_read.to_string(),
+    // The counts checked on the not-read pages link there; the subtree totals stay plain,
+    // because the child overviews they sum are linked in the contents.
+    let checked = |n: u64| match &f.not_read_href {
+        Some(href) if n > 0 => link(&n.to_string(), href),
+        _ => n.to_string(),
     };
     table(
         &mut out,
@@ -282,8 +329,9 @@ pub fn render_level_overview(
             vec![ROW_UNITS.into(), f.units.to_string()],
             vec![ROW_LEVELS.into(), f.levels.to_string()],
             vec![ROW_TOTAL_SIZE.into(), f.total_size.to_string()],
-            vec![ROW_LOSSES.into(), f.losses.to_string()],
-            vec![ROW_NOT_READ.into(), not_read],
+            vec![ROW_LOSSES.into(), checked(f.losses)],
+            vec![ROW_NOT_READ.into(), checked(f.not_read)],
+            vec![ROW_REMOVED_NOT_MOVED.into(), checked(f.removed)],
         ],
     );
 
@@ -379,7 +427,10 @@ pub fn render_level_overview(
                 LABEL_CONTENTS_MORE,
                 &[
                     ("{n}", &left_out.to_string()),
-                    ("{address}", &label(&f.address, false)),
+                    (
+                        "{command}",
+                        &code_span(&format!("rezzer list {}", f.address)),
+                    ),
                 ],
             ));
             out.push('\n');
@@ -388,11 +439,19 @@ pub fn render_level_overview(
 
     section(&mut out, SECTION_NOT_READ);
     match &f.not_read_href {
-        Some(href) if f.not_read > 0 => table(
-            &mut out,
-            &[ROW_NOT_READ, COL_LIST],
-            &[vec![f.not_read.to_string(), link(&not_read_file(1), href)]],
-        ),
+        Some(href) if f.not_read + f.removed > 0 => {
+            // The link names the page it goes to: the first that holds a line of this level.
+            let page = href.rsplit('/').next().unwrap_or(href);
+            table(
+                &mut out,
+                &[ROW_NOT_READ, ROW_REMOVED_NOT_MOVED, COL_LIST],
+                &[vec![
+                    f.not_read.to_string(),
+                    f.removed.to_string(),
+                    link(page, href),
+                ]],
+            );
+        }
         _ => none(&mut out),
     }
     out

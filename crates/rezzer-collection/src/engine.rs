@@ -48,7 +48,7 @@ use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
-use crate::overview::{OVERVIEW_FILE, Pages};
+use crate::overview::{OVERVIEW_FILE, Pages, is_removed_marker};
 use crate::pool::{self, Feed};
 use crate::progress::ProgressCell;
 use crate::state::{
@@ -1395,6 +1395,11 @@ impl Run<'_> {
         let clean = clean && !self.ctx.request.cancel.is_cancelled();
         let walked = self.seen.is_some();
         let finished = clean && self.seen.as_ref().is_some_and(|s| s.complete);
+        let unknown = self
+            .seen
+            .as_ref()
+            .map(|s| s.unknown.clone())
+            .unwrap_or_default();
         let seen = self.seen.take().filter(|_| clean);
         let mut notes = Vec::new();
         let mut dropped = None;
@@ -1403,11 +1408,45 @@ impl Run<'_> {
             Some(_) => notes.push(CUT_WALK_NOTE.to_string()),
             None => {}
         }
+        // The lines of removed files that stayed in place last time are expected to stay
+        // again, so a run that cannot move them writes each page once.
+        let expected: BTreeMap<String, Entry> = dropped
+            .iter()
+            .flatten()
+            .filter(|(_, e)| is_removed_marker(e))
+            .map(|(k, e)| (k.clone(), e.clone()))
+            .collect();
         if walked {
-            self.write_overviews(finished, &mut notes);
+            self.write_overviews(finished, &unknown, &expected, &mut journal, &mut notes)?;
         }
         if let (Some(seen), Some(dropped)) = (&seen, dropped) {
+            let keys: Vec<String> = dropped.keys().cloned().collect();
             self.remove(state, seen, &mut journal, dropped, &mut notes)?;
+            // What stayed in place is counted and listed; when that is not what the pages
+            // expected, they are written again, and the pages they no longer name move.
+            let stayed: BTreeMap<String, Entry> = keys
+                .into_iter()
+                .filter_map(|k| {
+                    let e = self.entries.get(&k).filter(|e| is_removed_marker(e))?;
+                    Some((k, e.clone()))
+                })
+                .collect();
+            if stayed != expected {
+                self.write_overviews(
+                    finished,
+                    &unknown,
+                    &BTreeMap::new(),
+                    &mut journal,
+                    &mut notes,
+                )?;
+                let mut more = Vec::new();
+                self.remove(state, seen, &mut journal, BTreeMap::new(), &mut more)?;
+                for note in more {
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                }
+            }
         }
         journal.finish().map_err(journal_error)?;
         // The moves are durable by now: only now does the journal stop naming them.
@@ -1439,7 +1478,14 @@ impl Run<'_> {
     /// A page that cannot be written (a level folder that is a link in the output, a full
     /// disk) does not stop the end of the run: overviews are counted again on every run, so the
     /// run says which ones it could not write, and that level's line keeps what it named.
-    fn write_overviews(&mut self, finished: bool, notes: &mut Vec<String>) {
+    fn write_overviews(
+        &mut self,
+        finished: bool,
+        unknown: &[String],
+        expected: &BTreeMap<String, Entry>,
+        journal: &mut Journal,
+        notes: &mut Vec<String>,
+    ) -> Result<(), String> {
         let ctx = self.ctx;
         let pages = Pages {
             out_root: &ctx.out_root,
@@ -1451,8 +1497,50 @@ impl Run<'_> {
                 .unwrap_or(ctx.pipeline.config().limits.part_size),
             generated_at: &self.generated_at,
             finished,
+            unknown,
         };
-        let (written, failed) = pages.write(&self.entries);
+        let prepared = pages.prepare(&self.entries, expected);
+        // Write-ahead: a page name no line names yet goes into its level line's `pending`
+        // list, journalled and synced before the page is written. A crash before the
+        // compaction then leaves it named, and the next complete run moves it if no line
+        // names it as an output any more.
+        let mut appended = false;
+        for (address, paths) in prepared.planned() {
+            let Some(previous) = self.entries.get(address) else {
+                continue;
+            };
+            let known: HashSet<&str> = previous
+                .outputs
+                .iter()
+                .chain(&previous.pending)
+                .map(|o| o.path.as_str())
+                .collect();
+            let new: Vec<Output> = paths
+                .into_iter()
+                .filter(|p| !known.contains(p.as_str()))
+                .map(|path| Output {
+                    path,
+                    sha256: String::new(),
+                })
+                .collect();
+            if new.is_empty() {
+                continue;
+            }
+            let mut e = previous.clone();
+            e.pending.extend(new);
+            e.pending.sort_by(|a, b| a.path.cmp(&b.path));
+            journal
+                .append(&e)
+                .map_err(|err| format!("cannot write the journal: {err}"))?;
+            self.entries.insert(address.to_string(), e);
+            appended = true;
+        }
+        if appended {
+            journal
+                .finish()
+                .map_err(|err| format!("cannot write the journal: {err}"))?;
+        }
+        let (written, failed) = pages.write(&prepared);
         if !failed.is_empty() {
             notes.push(format!(
                 "{} overview or not-read pages could not be written; their levels keep the \
@@ -1470,6 +1558,7 @@ impl Run<'_> {
             self.carry_pending(&mut e);
             self.entries.insert(address, e);
         }
+        Ok(())
     }
 }
 

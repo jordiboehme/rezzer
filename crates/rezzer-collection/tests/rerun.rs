@@ -445,9 +445,14 @@ fn outputs_under_a_folder_that_cannot_be_read_stay() {
     assert!(r.run_dir.join("sub/b.txt.md").is_file());
     assert!(r.run_dir.join("sub/c.txt.md").is_file());
     let after = entries(&r.run_dir);
-    for key in ["src/sub", "src/sub/b.txt", "src/sub/c.txt"] {
+    for key in ["src/sub/b.txt", "src/sub/c.txt"] {
         assert_eq!(after.get(key), before.get(key), "{key}");
     }
+    // The level's overview now says its folder was not read (Task 8), so only its hash
+    // changed: the line names the same files.
+    let paths = |e: &Entry| e.outputs.iter().map(|o| o.path.clone()).collect::<Vec<_>>();
+    assert_eq!(paths(&after["src/sub"]), paths(&before["src/sub"]));
+    assert!(after["src/sub"].pending.is_empty());
     assert!(!r.run_dir.join(".rezzer/removed").exists());
 }
 

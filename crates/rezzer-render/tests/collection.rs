@@ -5,8 +5,8 @@
 //! The overview of a collection level and the not-read pages: counted facts only.
 
 use rezzer_render::{
-    ChildRef, LABEL_NOT_FINISHED, LABELS, LevelFacts, NotReadLine, OVERVIEW_ITEMS, estimate_tokens,
-    render_level_overview, render_not_read,
+    ChildRef, LABEL_NOT_FINISHED, LABEL_NOT_READ_THIS_RUN, LABELS, LevelFacts, NotReadLine,
+    OVERVIEW_ITEMS, ROW_REMOVED_NOT_MOVED, estimate_tokens, render_level_overview, render_not_read,
 };
 
 const AT: &str = "2026-01-01T00:00:00Z";
@@ -57,6 +57,8 @@ fn facts() -> LevelFacts {
         ],
         children_total: 3,
         pages: 1,
+        removed: 0,
+        contents_unknown: false,
     }
 }
 
@@ -107,7 +109,10 @@ fn matches_template(line: &str, template: &str) -> bool {
                 return digits > 0 && go(&line[digits..], rest);
             }
         }
-        if let Some(rest) = t.strip_prefix("{address}") {
+        if let Some(rest) = t
+            .strip_prefix("{address}")
+            .or_else(|| t.strip_prefix("{command}"))
+        {
             return (1..=line.len())
                 .filter(|&i| line.is_char_boundary(i))
                 .any(|i| go(&line[i..], rest));
@@ -266,7 +271,7 @@ fn the_contents_show_the_first_50_children_and_name_the_list_command() {
     assert_eq!(rows(&md), 50, "{md}");
     assert!(
         md.lines()
-            .any(|l| l == "and 51 more; rezzer list src/specs"),
+            .any(|l| l == "and 51 more; `rezzer list src/specs`"),
         "{md}"
     );
     assert!(md.contains("\npages: 2\n"), "{md}");
@@ -328,6 +333,8 @@ fn a_worst_case_overview_fits_the_part_size() {
         children: (0..100).map(|i| child(name(i))).collect(),
         children_total: 1_000_000,
         pages: 10_000,
+        removed: 1_000_000,
+        contents_unknown: true,
     };
     assert!(f.children.iter().all(|c| c.name.len() == 120));
     assert!(f.largest.iter().all(|c| c.href.len() > 360));
@@ -409,4 +416,75 @@ fn not_read_cells_are_escaped() {
     let row = md.lines().find(|l| l.contains("pipe")).unwrap();
     assert_eq!(row.matches(" | ").count(), 3, "{row}");
     assert!(md.contains("title: \"Not read in s\\\"rc\"\n"), "{md}");
+}
+
+#[test]
+fn the_list_command_is_a_code_span_that_copies_exactly() {
+    let mut f = facts();
+    f.address = "src/a`b\\c_d".to_string();
+    f.children_total = 101;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(
+        md.lines()
+            .any(|l| l == "and 98 more; ``rezzer list src/a`b\\c_d``"),
+        "{md}"
+    );
+    // A backtick at the end: spaces keep it off the fence.
+    f.address = "src/x``".to_string();
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(
+        md.lines()
+            .any(|l| l == "and 98 more; ``` rezzer list src/x`` ```"),
+        "{md}"
+    );
+    check_not_prose(body(&md));
+}
+
+#[test]
+fn removed_units_not_moved_yet_are_counted_and_linked() {
+    let mut f = facts();
+    f.removed = 2;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(
+        md.contains(&format!(
+            "| {ROW_REMOVED_NOT_MOVED} | [2](../_not-read.md) |"
+        )),
+        "{md}"
+    );
+    assert!(md.contains("\nremoved_not_moved: 2\n"), "{md}");
+    f.removed = 0;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(
+        md.contains(&format!("| {ROW_REMOVED_NOT_MOVED} | 0 |")),
+        "{md}"
+    );
+}
+
+#[test]
+fn the_losses_count_links_to_the_not_read_page() {
+    let md = render_level_overview(&facts(), true, AT, "0.2.0");
+    assert!(md.contains("| Losses | [2](../_not-read.md) |"), "{md}");
+    let mut f = facts();
+    f.not_read = 0;
+    f.not_read_href = None;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    assert!(md.contains("| Losses | 2 |"), "{md}");
+}
+
+#[test]
+fn an_overview_of_an_unread_folder_says_its_counts_are_old() {
+    let mut f = facts();
+    f.contents_unknown = true;
+    let md = render_level_overview(&f, true, AT, "0.2.0");
+    let lines: Vec<&str> = body(&md).lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines[0], LABEL_NOT_READ_THIS_RUN);
+    assert!(md.contains("\ncontents_read: false\n"), "{md}");
+    check_not_prose(body(&md));
+    // With an unfinished run both labels stand, the unfinished one first.
+    let md = render_level_overview(&f, false, AT, "0.2.0");
+    let lines: Vec<&str> = body(&md).lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines[..2], [LABEL_NOT_FINISHED, LABEL_NOT_READ_THIS_RUN]);
+    let md = render_level_overview(&facts(), true, AT, "0.2.0");
+    assert!(!md.contains(LABEL_NOT_READ_THIS_RUN));
+    assert!(md.contains("\ncontents_read: true\n"), "{md}");
 }

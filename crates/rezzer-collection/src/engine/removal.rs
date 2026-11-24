@@ -27,7 +27,7 @@ use crate::journal::{Entry, Journal, JournalKind, Output, removals};
 // Why a unit whose source is gone has a not-read line: written before its outputs move, so a
 // crash after a move never leaves a unit line that a file with the old stamp would match. A
 // level whose overview could not move keeps its line with this reason too.
-use crate::overview::REMOVED_WHY;
+use crate::overview::{REMOVED_WHY, removed_why};
 use crate::state::STATE_DIR;
 
 /// The folder in `.rezzer/` that removed outputs are moved into, by their output path.
@@ -214,6 +214,21 @@ fn all_outputs(e: &Entry) -> Vec<Output> {
     all.into_values().cloned().collect()
 }
 
+/// Why the outputs `left` stayed, each reason once, in path order.
+fn reasons(left: &[Output], outcomes: &BTreeMap<&str, Outcome>) -> String {
+    let mut seen = Vec::new();
+    for o in left {
+        let why = match outcomes.get(o.path.as_str()) {
+            Some(Outcome::Stayed(why)) => why.clone(),
+            _ => "its folder could not be read".to_string(),
+        };
+        if !seen.contains(&why) {
+            seen.push(why);
+        }
+    }
+    seen.join("; ")
+}
+
 /// An output that stays, with the reason.
 fn describe(o: &Output, outcomes: &BTreeMap<&str, Outcome>) -> String {
     match outcomes.get(o.path.as_str()) {
@@ -331,7 +346,7 @@ impl Run<'_> {
                     let mut marker = e;
                     marker.outputs = Vec::new();
                     marker.pending = left;
-                    marker.why = Some(REMOVED_WHY.to_string());
+                    marker.why = Some(removed_why(Some(&reasons(&marker.pending, &outcomes))));
                     self.entries.insert(address, marker);
                 }
                 continue;
@@ -354,7 +369,8 @@ impl Run<'_> {
                 format!("moved {}", moved.join(", "))
             };
             partly.push(format!("{address}: {moved}; stayed {}", stayed.join(", ")));
-            let marker = self.removed_marker(&e, left);
+            let mut marker = self.removed_marker(&e, left);
+            marker.why = Some(removed_why(Some(&reasons(&marker.pending, &outcomes))));
             self.entries.insert(address, marker);
         }
         if !partly.is_empty() {

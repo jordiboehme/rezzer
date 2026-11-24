@@ -486,7 +486,7 @@ fn children_page_is_cut_at_page_items() {
         .filter(|l| l.starts_with("| [f") && l.contains("| unit |"));
     assert_eq!(rows.count(), OVERVIEW_ITEMS);
     assert!(
-        md.lines().any(|l| l == "and 51 more; rezzer list src"),
+        md.lines().any(|l| l == "and 51 more; `rezzer list src`"),
         "{md}"
     );
     assert!(md.contains("\npages: 2\n"), "{md}");
@@ -664,4 +664,227 @@ fn old_not_read_pages_still_move_after_a_crash_mid_removal() {
     for page in &pages {
         assert!(removed.contains(&format!("src/{page}")), "{removed:?}");
     }
+}
+
+/// The first non-empty body line of a page.
+fn first_body_line(md: &str) -> String {
+    let rest = md.strip_prefix("---\n").unwrap();
+    let end = rest.find("\n---\n").unwrap();
+    rest[end + 5..]
+        .lines()
+        .find(|l| !l.is_empty())
+        .unwrap()
+        .to_string()
+}
+
+/// Every `_overview.md` under the run folder, by relative path.
+fn overviews(run: &Path) -> Vec<(String, String)> {
+    files(run)
+        .into_iter()
+        .filter(|f| f.ends_with("_overview.md") && !f.starts_with(".rezzer"))
+        .map(|f| {
+            let md = read(&run.join(&f));
+            (f, md)
+        })
+        .collect()
+}
+
+#[test]
+fn a_removed_unit_not_moved_yet_is_listed_and_counted() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join("sub/c.txt"), "charlie\n").unwrap();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts_at(&src, &out, AT)).unwrap();
+    std::fs::remove_file(src.join("sub/b.txt")).unwrap();
+    // As on a file system without file identities (some on Windows): nothing moves.
+    let mut o = opts_at(&src, &out, AT);
+    o.hooks.no_file_identity = true;
+    convert(&p, &o).unwrap();
+    assert!(r.run_dir.join("sub/b.txt.md").is_file());
+    let sub = read(&r.run_dir.join("sub/_overview.md"));
+    assert!(sub.contains("\nunits: 1\n"), "{sub}");
+    assert!(sub.contains("\nremoved_not_moved: 1\n"), "{sub}");
+    assert!(
+        sub.contains("| Removed, not moved yet | [1](../_not-read.md) |"),
+        "{sub}"
+    );
+    let page = read(&r.run_dir.join("_not-read.md"));
+    let row = page
+        .lines()
+        .find(|l| l.starts_with("| src/sub/b.txt |"))
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(
+        row.starts_with("| src/sub/b.txt | src/sub/b.txt | src/sub/b.txt.md | "),
+        "{row}"
+    );
+    assert!(
+        row.contains("not moved yet: this file system gives no file identity"),
+        "{row}"
+    );
+
+    // A removed folder whose overview stays is listed the same way.
+    std::fs::remove_dir_all(src.join("sub")).unwrap();
+    convert(&p, &o).unwrap();
+    let root = read(&r.run_dir.join("_overview.md"));
+    assert!(root.contains("\nremoved_not_moved: 3\n"), "{root}");
+    let page = read(&r.run_dir.join("_not-read.md"));
+    let row = page
+        .lines()
+        .find(|l| l.starts_with("| src/sub | "))
+        .unwrap_or_else(|| panic!("{page}"));
+    assert!(row.contains("src/sub/\\_overview.md"), "{row}");
+
+    // Once the files can move, nothing is listed any more.
+    convert(&p, &opts_at(&src, &out, AT)).unwrap();
+    let root = read(&r.run_dir.join("_overview.md"));
+    assert!(root.contains("\nremoved_not_moved: 0\n"), "{root}");
+    assert!(!r.run_dir.join("_not-read.md").exists());
+}
+
+#[test]
+fn new_page_names_are_journalled_before_a_crash() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join(".hidden-0000"), "h").unwrap();
+    let (p, _reads) = counting_pipeline("1");
+    let with_part = |mut o: ConvertOptions| {
+        o.request.part_size = Some(2500);
+        o
+    };
+    let r = convert(&p, &with_part(opts_at(&src, &out, AT))).unwrap();
+    for i in 1..400 {
+        std::fs::write(src.join(format!(".hidden-{i:04}")), "h").unwrap();
+    }
+    std::fs::create_dir_all(src.join("new")).unwrap();
+    std::fs::write(src.join("new/x.txt"), "x\n").unwrap();
+    // A crash right before the compaction: the new pages are on disk.
+    let mut o = with_part(opts_at(&src, &out, AT));
+    o.hooks.events = Some(Arc::new(|e: &str| {
+        if e == "compact" {
+            panic!("crash");
+        }
+    }));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&p, &o)));
+    assert!(crashed.is_err());
+    let written: Vec<String> = files(&r.run_dir)
+        .into_iter()
+        .filter(|f| f.starts_with("_not-read") || f == "new/_overview.md")
+        .collect();
+    assert!(written.len() >= 4, "{written:?}");
+    assert!(written.contains(&"new/_overview.md".to_string()));
+    // The reason for them goes away before the next run.
+    for i in 0..400 {
+        std::fs::remove_file(src.join(format!(".hidden-{i:04}"))).unwrap();
+    }
+    std::fs::remove_dir_all(src.join("new")).unwrap();
+    let r = convert(&p, &with_part(opts_at(&src, &out, AT))).unwrap();
+    assert_eq!(r.message, None);
+    let left = files(&r.run_dir);
+    let removed = files(&r.run_dir.join(".rezzer/removed"));
+    for f in &written {
+        assert!(!left.contains(f), "{f} stayed: {left:?}");
+        assert!(removed.contains(&format!("src/{f}")), "{f}: {removed:?}");
+    }
+}
+
+#[test]
+fn a_stopped_or_cancelled_run_writes_counts_so_far() {
+    for how in ["cancel mid-run", "cancelled before reading"] {
+        let (_dir, src, out) = tree();
+        let (p, _reads) = counting_pipeline("1");
+        let mut o = opts_at(&src, &out, AT);
+        let cancel = o.request.cancel.clone();
+        if how == "cancel mid-run" {
+            o.hooks.events = Some(Arc::new(move |e: &str| {
+                if e.starts_with("append ") {
+                    cancel.cancel();
+                }
+            }));
+        } else {
+            cancel.cancel();
+        }
+        let r = convert(&p, &o).unwrap();
+        assert_eq!(r.status, RunStatus::Stopped, "{how}");
+        let all = overviews(&r.run_dir);
+        assert_eq!(all.len(), 2, "{how}: {all:?}");
+        for (path, md) in &all {
+            assert_eq!(first_body_line(md), LABEL_NOT_FINISHED, "{how}: {path}");
+            assert!(md.contains("\nrun_finished: false\n"), "{how}: {path}");
+        }
+        // A full run: the label goes from every overview.
+        let r = convert(&p, &opts_at(&src, &out, AT)).unwrap();
+        assert_eq!(r.status, RunStatus::Done);
+        for (path, md) in overviews(&r.run_dir) {
+            assert!(!md.contains(LABEL_NOT_FINISHED), "{how}: {path}");
+            assert!(md.contains("\nrun_finished: true\n"), "{how}: {path}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_overview_under_an_unread_folder_says_its_counts_are_old() {
+    use rezzer_render::LABEL_NOT_READ_THIS_RUN;
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, src, out) = tree();
+    std::fs::create_dir_all(src.join("sub/deep")).unwrap();
+    std::fs::write(src.join("sub/deep/d.txt"), "delta\n").unwrap();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts_at(&src, &out, AT)).unwrap();
+    let sub = src.join("sub");
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&sub).is_ok();
+    let r2 = convert(&p, &opts_at(&src, &out, LATER));
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r2.unwrap();
+    if readable {
+        eprintln!("SKIP: the folder is readable with mode 000 (running as root?)");
+        return;
+    }
+    for path in ["sub/_overview.md", "sub/deep/_overview.md"] {
+        let md = read(&r.run_dir.join(path));
+        assert_eq!(first_body_line(&md), LABEL_NOT_READ_THIS_RUN, "{path}");
+        assert!(md.contains("\ncontents_read: false\n"), "{path}");
+    }
+    let root = read(&r.run_dir.join("_overview.md"));
+    assert!(!root.contains(LABEL_NOT_READ_THIS_RUN), "{root}");
+    // Readable again: the label goes.
+    let r = convert(&p, &opts_at(&src, &out, LATER)).unwrap();
+    for (path, md) in overviews(&r.run_dir) {
+        assert!(!md.contains(LABEL_NOT_READ_THIS_RUN), "{path}");
+    }
+}
+
+#[test]
+fn a_level_links_the_first_not_read_page_with_its_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_root = Folder::create(&dir.path().join("out")).unwrap();
+    let mut list = vec![level("src", ""), level("src/zz", "src")];
+    for i in 0..3000 {
+        let mut e = entry(JournalKind::NotRead, &format!("src//f{i:04}"), "src");
+        e.why = Some("hidden, not read; use --include-hidden".to_string());
+        list.push(e);
+    }
+    let mut late = entry(JournalKind::NotRead, "src/zz//late", "src/zz");
+    late.why = Some("hidden".to_string());
+    list.push(late);
+    let entries = map(list);
+    let outputs = write_overviews(&out_root, "src", &entries, 2500, AT, true).unwrap();
+    let pages = outputs["src"]
+        .iter()
+        .filter(|o| o.path.starts_with("src/_not-read"))
+        .count();
+    assert!(pages > 2, "{pages}");
+    let run = dir.path().join("out/src");
+    let last = format!("_not-read-{pages}.md");
+    assert!(read(&run.join(&last)).contains("| src/zz | "));
+    let zz = read(&run.join("zz/_overview.md"));
+    assert!(
+        zz.contains(&format!("| Not read | [1](../{last}) |")),
+        "{zz}"
+    );
+    let root = read(&run.join("_overview.md"));
+    assert!(
+        root.contains("| Not read | [3001](_not-read.md) |"),
+        "{root}"
+    );
 }

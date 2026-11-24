@@ -18,7 +18,7 @@
 //! its `generated:` line keeps its old bytes and time. The run root's overview and the not-read
 //! pages are outputs of the run root's level line, every other overview of its own level line.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 
@@ -41,8 +41,18 @@ pub const PAGE_ITEMS: usize = 100;
 pub const OVERVIEW_FILE: &str = "_overview.md";
 
 /// Why a unit or level line stays after its source is gone: its outputs could not all move to
-/// `.rezzer/removed/` yet. Such a line is no unit, level or not-read entry of the collection.
+/// `.rezzer/removed/` yet. Such a line is no unit or level of the collection; it is counted as
+/// removed, not moved yet, and listed on the not-read pages with the paths still in place, so
+/// a stale file is never silent. After a failed move the reason follows (see [`removed_why`]).
 pub(crate) const REMOVED_WHY: &str = "removed from the source; its outputs move to .rezzer/removed";
+
+/// The `why` of a removed line: [`REMOVED_WHY`], and after a move that failed, why.
+pub(crate) fn removed_why(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{REMOVED_WHY}; not moved yet: {reason}"),
+        None => REMOVED_WHY.to_string(),
+    }
+}
 
 /// The name of the format of a unit that has none (its file could not be opened as any).
 const UNKNOWN_FORMAT: &str = "unknown";
@@ -54,16 +64,29 @@ const GENERATED_RESERVE: usize = 64;
 
 /// Whether `e` is the line of a removed unit or level that waits for its outputs to move.
 pub(crate) fn is_removed_marker(e: &Entry) -> bool {
-    e.why.as_deref() == Some(REMOVED_WHY)
+    e.why.as_deref().is_some_and(|w| w.starts_with(REMOVED_WHY))
 }
 
 fn is_failed(e: &Entry) -> bool {
     e.kind == JournalKind::Unit && e.completeness.as_deref() == Some("failed")
 }
 
-/// Whether `e` belongs on the not-read pages.
+/// Whether `e` is counted as not read.
 fn is_not_read(e: &Entry) -> bool {
     (e.kind == JournalKind::NotRead && !is_removed_marker(e)) || is_failed(e)
+}
+
+/// Whether `e` belongs on the not-read pages: not read, or removed with outputs still in
+/// place.
+fn is_listed(e: &Entry) -> bool {
+    is_not_read(e) || is_removed_marker(e)
+}
+
+/// Whether `level` is `up` or lies under it, by whole segments.
+fn at_or_under(level: &str, up: &str) -> bool {
+    level
+        .strip_prefix(up)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// `level` and every level above it, innermost first: `a/b/c`, `a/b`, `a`.
@@ -76,9 +99,9 @@ fn depth(level: &str) -> usize {
     level.matches('/').count()
 }
 
-/// The relative path from the folder of `level` to the first not-read page at the run root.
-fn not_read_href(level: &str) -> String {
-    format!("{}{}", "../".repeat(depth(level)), not_read_file(1))
+/// The relative path from the folder of `level` to not-read page `page` at the run root.
+fn not_read_href(level: &str, page: usize) -> String {
+    format!("{}{}", "../".repeat(depth(level)), not_read_file(page))
 }
 
 /// The source path shown for a level or line: the run root's title, then the path in the
@@ -104,6 +127,8 @@ struct Agg<'a> {
     size: u64,
     losses: u64,
     not_read: u64,
+    /// Removed units and levels whose outputs are still in place.
+    removed: u64,
     formats: BTreeMap<String, u64>,
     first: Option<&'a str>,
     last: Option<&'a str>,
@@ -158,17 +183,25 @@ struct Index<'a> {
     levels: BTreeMap<&'a str, (&'a Entry, Agg<'a>)>,
     /// The direct unit and level children of each level, in address order.
     children: BTreeMap<&'a str, Vec<&'a Entry>>,
+    /// The first not-read page that holds a line at or under each level (page 1 when unset).
+    first_page: HashMap<&'a str, usize>,
+    /// The not-read page of each listed line, by its journal key.
+    line_page: HashMap<&'a str, usize>,
+    /// Levels whose contents this run could not read.
+    unknown: Vec<String>,
 }
 
 impl<'a> Index<'a> {
-    fn build(entries: &'a BTreeMap<String, Entry>) -> Index<'a> {
+    /// Builds the index over `entries`, the journal lines in key order.
+    fn build(entries: &[&'a Entry]) -> Index<'a> {
         let mut levels: BTreeMap<&str, (&Entry, Agg)> = entries
-            .values()
+            .iter()
+            .copied()
             .filter(|e| e.kind == JournalKind::Level && !is_removed_marker(e))
             .map(|e| (e.address.as_str(), (e, Agg::default())))
             .collect();
         let mut children: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
-        for e in entries.values() {
+        for &e in entries {
             match e.kind {
                 JournalKind::Level if levels.contains_key(e.address.as_str()) => {
                     if !e.parent.is_empty() {
@@ -177,6 +210,13 @@ impl<'a> Index<'a> {
                             if let Some((_, agg)) = levels.get_mut(up) {
                                 agg.levels += 1;
                             }
+                        }
+                    }
+                }
+                JournalKind::Level | JournalKind::NotRead if is_removed_marker(e) => {
+                    for up in ancestors(&e.parent) {
+                        if let Some((_, agg)) = levels.get_mut(up) {
+                            agg.removed += 1;
                         }
                     }
                 }
@@ -202,7 +242,13 @@ impl<'a> Index<'a> {
                 JournalKind::NotRead => {}
             }
         }
-        Index { levels, children }
+        Index {
+            levels,
+            children,
+            first_page: HashMap::new(),
+            line_page: HashMap::new(),
+            unknown: Vec::new(),
+        }
     }
 
     /// The title of the run root that holds `level`.
@@ -225,8 +271,9 @@ impl<'a> Index<'a> {
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
         } else {
-            // No file of its own: it is checked on the not-read pages.
-            not_read_href(level)
+            // No file of its own: it is checked on the not-read page that holds its line.
+            let page = self.line_page.get(e.address.as_str()).copied();
+            not_read_href(level, page.unwrap_or(1))
         };
         ChildRef {
             name: e.address.rsplit('/').next().unwrap_or_default().to_string(),
@@ -271,7 +318,10 @@ impl<'a> Index<'a> {
             total_size: agg.size,
             losses: agg.losses,
             not_read: agg.not_read,
-            not_read_href: (agg.not_read > 0).then(|| not_read_href(level)),
+            not_read_href: (agg.not_read + agg.removed > 0).then(|| {
+                let page = self.first_page.get(level).copied();
+                not_read_href(level, page.unwrap_or(1))
+            }),
             by_format,
             first_date: agg.first.map(str::to_string),
             last_date: agg.last.map(str::to_string),
@@ -285,6 +335,8 @@ impl<'a> Index<'a> {
             children,
             children_total: all.len() as u64,
             pages: all.len().div_ceil(page_items) as u64,
+            removed: agg.removed,
+            contents_unknown: self.unknown.iter().any(|u| at_or_under(level, u)),
         }
     }
 
@@ -308,35 +360,51 @@ impl<'a> Index<'a> {
 /// The counted facts of `level`: counts over its whole subtree; `children` is the first page of
 /// its direct children (units and levels, in address order), `page_items` long.
 pub fn facts(entries: &BTreeMap<String, Entry>, level: &str, page_items: usize) -> LevelFacts {
-    Index::build(entries).facts(level, page_items)
+    let list: Vec<&Entry> = entries.values().collect();
+    Index::build(&list).facts(level, page_items)
 }
 
 /// The not-read lines of the journal, in key order. A walk loss shows the level it belongs to,
 /// never its journal key.
-fn not_read_lines(entries: &BTreeMap<String, Entry>, root_title: &str) -> Vec<NotReadLine> {
+fn not_read_lines<'a>(entries: &[&'a Entry], root_title: &str) -> Vec<(&'a Entry, NotReadLine)> {
     entries
-        .values()
-        .filter(|e| is_not_read(e))
-        .map(|e| NotReadLine {
-            address: if e.address.contains("//") {
-                e.parent.clone()
+        .iter()
+        .copied()
+        .filter(|e| is_listed(e))
+        .map(|e| {
+            let what = if is_removed_marker(e) {
+                // The files still in place, so the stale ones are named where they are.
+                e.outputs
+                    .iter()
+                    .chain(&e.pending)
+                    .map(|o| o.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             } else {
-                e.address.clone()
-            },
-            source: resource(root_title, &e.source),
-            what: e.what.clone().unwrap_or_else(|| {
-                (if e.kind == JournalKind::Unit {
-                    "file"
-                } else {
-                    ""
+                e.what.clone().unwrap_or_else(|| {
+                    (if e.kind == JournalKind::Unit {
+                        "file"
+                    } else {
+                        ""
+                    })
+                    .to_string()
                 })
-                .to_string()
-            }),
-            why: e.why.clone().unwrap_or_else(|| {
-                e.completeness
-                    .clone()
-                    .map_or_else(String::new, |c| format!("read {c}"))
-            }),
+            };
+            let line = NotReadLine {
+                address: if e.address.contains("//") {
+                    e.parent.clone()
+                } else {
+                    e.address.clone()
+                },
+                source: resource(root_title, &e.source),
+                what,
+                why: e.why.clone().unwrap_or_else(|| {
+                    e.completeness
+                        .clone()
+                        .map_or_else(String::new, |c| format!("read {c}"))
+                }),
+            };
+            (e, line)
         })
         .collect()
 }
@@ -345,12 +413,12 @@ fn not_read_lines(entries: &BTreeMap<String, Entry>, root_title: &str) -> Vec<No
 /// estimate (`rezzer_render::estimate_tokens`, characters divided by four) to the part size. A
 /// page holds at least one line, so a single line longer than a page makes a page of its own
 /// over the size. `part_size == 0` is one page.
-fn cut_pages(
-    lines: Vec<NotReadLine>,
+fn cut_pages<T>(
+    lines: Vec<(T, NotReadLine)>,
     part_size: usize,
     run_title: &str,
     rezzer_version: &str,
-) -> Vec<Vec<NotReadLine>> {
+) -> Vec<Vec<(T, NotReadLine)>> {
     if part_size == 0 || lines.is_empty() {
         return if lines.is_empty() {
             Vec::new()
@@ -375,7 +443,7 @@ fn cut_pages(
     let mut page = Vec::new();
     let mut chars = frame_chars;
     for line in lines {
-        let row = not_read_row(&line).chars().count();
+        let row = not_read_row(&line.1).chars().count();
         if !page.is_empty() && (chars + row) / 4 >= part_size {
             pages.push(std::mem::take(&mut page));
             chars = frame_chars;
@@ -385,6 +453,15 @@ fn cut_pages(
     }
     pages.push(page);
     pages
+}
+
+/// The lines of `a` and `b` in key order (the keys of the two are distinct).
+fn merged<'a>(a: &'a BTreeMap<String, Entry>, b: &'a BTreeMap<String, Entry>) -> Vec<&'a Entry> {
+    let mut list: Vec<(&String, &Entry)> = a.iter().chain(b.iter()).collect();
+    if !b.is_empty() {
+        list.sort_by(|x, y| x.0.cmp(y.0));
+    }
+    list.into_iter().map(|(_, e)| e).collect()
 }
 
 /// Opens the folder of `address` (its segments under `out_root`), making missing folders and
@@ -460,8 +537,10 @@ pub fn write_overviews(
         part_size,
         generated_at,
         finished,
+        unknown: &[],
     };
-    let (outputs, mut failed) = pages.write(entries);
+    let prepared = pages.prepare(entries, &BTreeMap::new());
+    let (outputs, mut failed) = pages.write(&prepared);
     if failed.is_empty() {
         Ok(outputs)
     } else {
@@ -479,37 +558,48 @@ pub(crate) struct Pages<'a> {
     pub(crate) part_size: usize,
     pub(crate) generated_at: &'a str,
     pub(crate) finished: bool,
+    /// Levels whose contents this run could not read: their overviews and those below say
+    /// so ([`rezzer_render::LABEL_NOT_READ_THIS_RUN`]).
+    pub(crate) unknown: &'a [String],
+}
+
+/// The pages of a run, rendered and not written yet: per level address, the file names and
+/// their Markdown.
+pub(crate) struct Prepared {
+    files: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl Prepared {
+    /// The output paths each level will name, so a caller can journal them before they are
+    /// written.
+    pub(crate) fn planned(&self) -> impl Iterator<Item = (&str, Vec<String>)> {
+        self.files.iter().map(|(address, files)| {
+            let paths = files
+                .iter()
+                .map(|(name, _)| format!("{address}/{name}"))
+                .collect();
+            (address.as_str(), paths)
+        })
+    }
 }
 
 impl Pages<'_> {
-    /// Writes every page it can. Gives the outputs per level address, sorted by path, and what
-    /// could not be written (`<path>: <error>`). A level with a page that could not be written
-    /// is left out of the outputs, so its line keeps naming what it named.
-    pub(crate) fn write(
+    /// Counts and renders every page: an overview per level and the not-read pages at the run
+    /// root. A level's not-read link goes to the first page that holds a line of it.
+    ///
+    /// `extra` holds lines that are not in `entries` but count as if they were (the lines of
+    /// removed files that are expected to stay in place, see the engine); their keys are not
+    /// in `entries`.
+    pub(crate) fn prepare(
         &self,
         entries: &BTreeMap<String, Entry>,
-    ) -> (BTreeMap<String, Vec<Output>>, Vec<String>) {
+        extra: &BTreeMap<String, Entry>,
+    ) -> Prepared {
         let version = rezzer_pipeline::VERSION;
-        let index = Index::build(entries);
-        let mut outputs: BTreeMap<String, Vec<Output>> = BTreeMap::new();
-        let mut failed: Vec<String> = Vec::new();
-        let mut broken: BTreeSet<String> = BTreeSet::new();
-        let mut any = false;
-        let shown = |address: &str, name: &str, e: io::Error| format!("{address}/{name}: {e}");
-        for &address in index.levels.keys() {
-            let facts = index.facts(address, PAGE_ITEMS);
-            let md = render_level_overview(&facts, self.finished, self.generated_at, version);
-            match self.put(address, &[(OVERVIEW_FILE.to_string(), md)]) {
-                Ok((list, wrote)) => {
-                    any |= wrote;
-                    outputs.entry(address.to_string()).or_default().extend(list);
-                }
-                Err(e) => {
-                    failed.push(shown(address, OVERVIEW_FILE, e));
-                    broken.insert(address.to_string());
-                }
-            }
-        }
+        let list = merged(entries, extra);
+        let entries = &list[..];
+        let mut index = Index::build(entries);
+        index.unknown = self.unknown.to_vec();
         let run_title = index.root_title(self.run_leaf);
         let pages = cut_pages(
             not_read_lines(entries, &run_title),
@@ -517,67 +607,85 @@ impl Pages<'_> {
             &run_title,
             version,
         );
+        for (i, page) in pages.iter().enumerate() {
+            for (e, _) in page {
+                index.line_page.insert(e.address.as_str(), i + 1);
+                for up in ancestors(&e.parent) {
+                    index.first_page.entry(up).or_insert(i + 1);
+                }
+            }
+        }
+        let mut files: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        for &address in index.levels.keys() {
+            let facts = index.facts(address, PAGE_ITEMS);
+            let md = render_level_overview(&facts, self.finished, self.generated_at, version);
+            files
+                .entry(address.to_string())
+                .or_default()
+                .push((OVERVIEW_FILE.to_string(), md));
+        }
         let count = pages.len();
-        let files: Vec<(String, String)> = pages
-            .iter()
-            .enumerate()
-            .map(|(i, lines)| {
-                let md =
-                    render_not_read(lines, i + 1, count, &run_title, self.generated_at, version);
-                (not_read_file(i + 1), md)
-            })
-            .collect();
-        if !files.is_empty() {
-            match self.put(self.run_leaf, &files) {
-                Ok((list, wrote)) => {
+        for (i, page) in pages.into_iter().enumerate() {
+            let lines: Vec<NotReadLine> = page.into_iter().map(|(_, line)| line).collect();
+            let md = render_not_read(&lines, i + 1, count, &run_title, self.generated_at, version);
+            files
+                .entry(self.run_leaf.to_string())
+                .or_default()
+                .push((not_read_file(i + 1), md));
+        }
+        Prepared { files }
+    }
+
+    /// Writes every page it can. Gives the outputs per level address, sorted by path, and what
+    /// could not be written (`<path>: <error>`). A level with a page that could not be written
+    /// is left out of the outputs, so its line keeps naming what it named.
+    pub(crate) fn write(
+        &self,
+        prepared: &Prepared,
+    ) -> (BTreeMap<String, Vec<Output>>, Vec<String>) {
+        let mut outputs: BTreeMap<String, Vec<Output>> = BTreeMap::new();
+        let mut failed: Vec<String> = Vec::new();
+        let mut any = false;
+        for (address, files) in &prepared.files {
+            match self.put(address, files) {
+                Ok((mut list, wrote)) => {
                     any |= wrote;
-                    outputs
-                        .entry(self.run_leaf.to_string())
-                        .or_default()
-                        .extend(list);
+                    list.sort_by(|a, b| a.path.cmp(&b.path));
+                    outputs.insert(address.clone(), list);
                 }
-                Err(e) => {
-                    failed.push(shown(self.run_leaf, &not_read_file(1), e));
-                    broken.insert(self.run_leaf.to_string());
-                }
+                Err((name, e)) => failed.push(format!("{address}/{name}: {e}")),
             }
         }
         if any
             && let Some(tmp) = self.tmp
             && let Err(e) = tmp.sync()
         {
-            // The pages are in place, but their names may not survive a crash: no line names
-            // them yet, so the next run writes them again.
+            // The pages are in place, but their names may not survive a crash: the lines keep
+            // naming them as pending, and the next run writes them again.
             failed.push(format!("{}: {e}", tmp.path().display()));
             return (BTreeMap::new(), failed);
-        }
-        for address in &broken {
-            outputs.remove(address);
-        }
-        for list in outputs.values_mut() {
-            list.sort_by(|a, b| a.path.cmp(&b.path));
         }
         (outputs, failed)
     }
 
     /// Writes `files` (name, Markdown) into the folder of `address` and syncs it when one was
-    /// written. Gives the outputs and whether one was written.
-    fn put(&self, address: &str, files: &[(String, String)]) -> io::Result<(Vec<Output>, bool)> {
-        let folder = level_folder(self.out_root, address)?;
+    /// written. Gives the outputs and whether one was written; the error names the file.
+    fn put(
+        &self,
+        address: &str,
+        files: &[(String, String)],
+    ) -> Result<(Vec<Output>, bool), (String, io::Error)> {
+        let first = files.first().map(|(n, _)| n.clone()).unwrap_or_default();
+        let folder = level_folder(self.out_root, address).map_err(|e| (first.clone(), e))?;
         let mut wrote = false;
         let mut list = Vec::new();
         for (name, md) in files {
-            list.push(place(
-                &folder,
-                self.tmp,
-                address,
-                name,
-                md.as_bytes(),
-                &mut wrote,
-            )?);
+            let out = place(&folder, self.tmp, address, name, md.as_bytes(), &mut wrote)
+                .map_err(|e| (name.clone(), e))?;
+            list.push(out);
         }
         if wrote {
-            folder.sync()?;
+            folder.sync().map_err(|e| (first, e))?;
         }
         Ok((list, wrote))
     }
