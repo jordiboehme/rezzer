@@ -190,3 +190,10 @@ path = "fuzz_targets/htmlparts_tree.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "htmlparts_encoding"
+path = "fuzz_targets/htmlparts_encoding.rs"
+test = false
+doc = false
+bench = false

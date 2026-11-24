@@ -33,6 +33,7 @@
 mod encoding;
 mod parse;
 mod probe;
+mod provenance;
 mod scan;
 mod sink;
 mod tree;
@@ -43,6 +44,7 @@ pub use encoding::{
 };
 pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html, token_work_bound};
 pub use probe::{Probe, parser_steps, probe};
+pub use provenance::{Provenance, SingleFile, provenance};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use work::work_steps;
 
