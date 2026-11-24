@@ -601,3 +601,66 @@ pub fn decode(bytes: &[u8], sniffed: &Sniffed) -> Decoded {
         chars,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use encoding_rs as e;
+
+    /// Pins `is_single_byte` over every encoding of encoding_rs, each named.
+    #[test]
+    fn single_byte_set_is_pinned_over_every_encoding() {
+        let single = [
+            e::IBM866,
+            e::ISO_8859_2,
+            e::ISO_8859_3,
+            e::ISO_8859_4,
+            e::ISO_8859_5,
+            e::ISO_8859_6,
+            e::ISO_8859_7,
+            e::ISO_8859_8,
+            e::ISO_8859_8_I,
+            e::ISO_8859_10,
+            e::ISO_8859_13,
+            e::ISO_8859_14,
+            e::ISO_8859_15,
+            e::ISO_8859_16,
+            e::KOI8_R,
+            e::KOI8_U,
+            e::MACINTOSH,
+            e::WINDOWS_874,
+            e::WINDOWS_1250,
+            e::WINDOWS_1251,
+            e::WINDOWS_1252,
+            e::WINDOWS_1253,
+            e::WINDOWS_1254,
+            e::WINDOWS_1255,
+            e::WINDOWS_1256,
+            e::WINDOWS_1257,
+            e::WINDOWS_1258,
+            e::X_MAC_CYRILLIC,
+        ];
+        for enc in single {
+            assert!(is_single_byte(enc), "{} is single-byte", enc.name());
+        }
+        // Not single-byte: the CJK multi-byte encodings, ISO-2022-JP, the Unicode ones,
+        // `replacement` and `x-user-defined` (it only becomes windows-1252 for a meta label).
+        let other = [
+            e::BIG5,
+            e::EUC_JP,
+            e::EUC_KR,
+            e::GB18030,
+            e::GBK,
+            e::ISO_2022_JP,
+            e::SHIFT_JIS,
+            e::UTF_16BE,
+            e::UTF_16LE,
+            e::UTF_8,
+            e::REPLACEMENT,
+            e::X_USER_DEFINED,
+        ];
+        for enc in other {
+            assert!(!is_single_byte(enc), "{} is not single-byte", enc.name());
+        }
+    }
+}
