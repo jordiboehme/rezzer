@@ -1317,3 +1317,40 @@ fn a_zip_signature_file_is_detected_once_on_the_walk() {
     let seen = DETECTED_ON.lock().unwrap().clone();
     assert_eq!(seen, [std::thread::current().id()]);
 }
+
+#[test]
+fn a_flip_whose_first_read_is_held_is_counted_when_its_output_is_replaced() {
+    let (_dir, src, out) = dirs();
+    let (p, _) = counting_pipeline("1");
+    let md_path = out.join("src/docs.zip/a.txt.md");
+    std::fs::write(src.join("docs.zip"), zip_of(&[("a.txt", b"zip a\n")])).unwrap();
+    run(&p, &opts(&src, &out));
+    std::fs::remove_file(src.join("docs.zip")).unwrap();
+    std::fs::create_dir(src.join("docs.zip")).unwrap();
+    std::fs::write(src.join("docs.zip/a.txt"), "folder a\n").unwrap();
+    // A file Rezzer did not write holds the output: the first read after the flip is held.
+    std::fs::write(&md_path, "my own notes\n").unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(r.summary.removed, 0, "{:?}", r.summary);
+    assert_eq!(not_read(&r.run_dir).len(), 1);
+    std::fs::remove_file(&md_path).unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(
+        (r.summary.read, r.summary.removed),
+        (1, 1),
+        "{:?}",
+        r.summary
+    );
+    assert!(
+        std::fs::read_to_string(&md_path)
+            .unwrap()
+            .contains("folder a")
+    );
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(
+        (r.summary.read, r.summary.removed),
+        (0, 0),
+        "{:?}",
+        r.summary
+    );
+}

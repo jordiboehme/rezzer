@@ -68,7 +68,8 @@ pub struct Entry {
     pub source: String,
     pub size: u64,
     /// `f:<size>:<mtime ns>` for a file, `z:<crc32>:<compressed>:<size>` for a member; empty
-    /// for a level that is not a container.
+    /// for a level that is not a container. A not-read line of a unit keeps the stamp of the
+    /// unit's last read (empty when it was never read).
     pub stamp: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,

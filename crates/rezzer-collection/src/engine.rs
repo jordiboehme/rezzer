@@ -1930,6 +1930,11 @@ impl Run<'_> {
         if let Some(previous) = self.entries.get(&item.address) {
             e.outputs = previous.outputs.clone();
             e.pending = previous.pending.clone();
+            // The stamp of the last read stays too, so the read that finally replaces the
+            // outputs still sees that the unit's source moved (see `Feeder::take`).
+            if matches!(previous.kind, JournalKind::Unit | JournalKind::NotRead) {
+                e.stamp = previous.stamp.clone();
+            }
         }
         self.record(e)?;
         self.summary.not_read += 1;
@@ -2319,10 +2324,13 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 let mut entry = entry;
                 // A unit whose source moved between an archive and a folder of the same name
                 // (a member stamp before, a file stamp now, or the other way): the old unit is
-                // gone, its output replaced by the new one.
+                // gone, its output replaced by the new one. A not-read line in between (a held
+                // first read) keeps the stamp of the last read, so it counts here too.
                 let kind = |stamp: &str| stamp.split(':').next().unwrap_or_default().to_string();
                 let moved = self.run.entries.get(&entry.address).is_some_and(|old| {
-                    old.kind == JournalKind::Unit && kind(&old.stamp) != kind(&entry.stamp)
+                    matches!(old.kind, JournalKind::Unit | JournalKind::NotRead)
+                        && !old.stamp.is_empty()
+                        && kind(&old.stamp) != kind(&entry.stamp)
                 });
                 self.run.carry_pending(&mut entry);
                 let recorded = self.run.record(entry);

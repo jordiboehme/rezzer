@@ -349,6 +349,9 @@ pub(super) fn unpack<'c>(
         return Err(Unpacked::NotRead(changed("the archive changed")));
     };
     let name_cp437 = info.name_cp437;
+    // A second guard: zip 9.6.1 already stops an entry that outgrows its declared size
+    // ("larger than its declared size"), and `member_why` gives both the same reason, so no
+    // test can trip this cap through the crate. It stays in case a later zip stops checking.
     let declared = (info.size < max_file_bytes).then_some(info.size);
     let caps = Caps {
         max_entry_bytes: declared.unwrap_or(max_file_bytes),
