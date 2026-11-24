@@ -304,9 +304,9 @@ const SWITCHES: [&str; 9] = [
 /// The bound is in counted steps. Every counted step is constant real work: a walk step, a
 /// moved entry, or one attribute or byte compared. No worst case in time is claimed. Measured
 /// 2026-11-24 in a release build: the adoption agency at a full stack (4,087 elements) took
-/// 1.4 ms with its whole page, and inserting 8,192 held-back pieces under 4,000 elements about
-/// 20 ms (its 1 MB page took 72 ms, a page of the same shape that the cap stops before the
-/// insertion 52 to 56 ms).
+/// 1.4 ms with its whole page; a 1 MB page that inserts 8,192 held-back pieces under 4,000
+/// elements took 72 ms, and pages of the same shape that the cap stops before the insertion
+/// took 52 to 56 ms.
 ///
 /// The tokenizer's checks for the rest of the piece are at most `max_tag_attrs` per
 /// attribute, because the byte pre-scan ([`crate::scan`]) stops the page before a tag with
@@ -424,7 +424,7 @@ struct Gate {
     parser_start: u64,
     /// The work allowed for the bytes fed so far.
     allowed: Cell<u64>,
-    /// The work cap was reached: tokens are dropped.
+    /// A cap stopped the reading (work or a list): tokens are dropped.
     closed: Cell<bool>,
     /// What the tree builder answered to the last start tag, for the pre-scan.
     switch: Cell<Switch>,

@@ -99,22 +99,28 @@ pub struct Caps {
     /// their bytes reach it; a wrong freeze loses content, while a higher cap only costs
     /// linear time.
     pub max_work_per_byte: u64,
-    /// Elements on html5ever's stack of open elements. The gate checks it before every token;
-    /// when the stack is longer, no further token reaches the tree builder, the tree is frozen
-    /// as it is and `CapHit "open_elements"` is recorded with the length. Reason: html5ever
-    /// walks and shifts this stack inside one token (the adoption agency removes nodes from
-    /// the middle of it one by one), so its length bounds the work of one token
-    /// ([`token_work_bound`]); the work cap is checked only between tokens. Measured
-    /// 2026-11-24: the ten real pages of the web-text spike corpus peak at 31 (Wikipedia),
-    /// the deep pages from real life cited at [`Caps::max_work_per_byte`] at 257 (data and
-    /// link tables under 250 divs, near the depth cap). 4096 is 16 times that. It also keeps
-    /// a broken page that leaves one `div` open per item: with about 200 bytes per item the
-    /// work cap closes such a page near 4,900 items anyway (scope walks over the deep stack),
-    /// and the cap only moves that point to 4,094 items; a lower cap would cut such pages
-    /// earlier. Higher costs more per token: the bound grows with the square of this value.
+    /// Elements on html5ever's stack of open elements. Once the stack plus the formatting list
+    /// plus 6 would pass the cap, the gate drops start tags (all but those of void elements and
+    /// of raw text elements such as `script`), so the text after them flows into the current
+    /// element; `CapHit "open_elements"` names the first dropped tag and the count. If the
+    /// stack still passes the cap (the gate checks before every token), no further token
+    /// reaches the tree builder, the tree is frozen as it is and the hit records where the
+    /// reading stopped. Reason: html5ever walks and shifts this stack inside one token (the
+    /// adoption agency removes nodes from the middle of it one by one), so its length bounds
+    /// the work of one token ([`token_work_bound`]); the work cap is checked only between
+    /// tokens. Measured 2026-11-24: the ten real pages of the web-text spike corpus peak at 31
+    /// (Wikipedia), the deep pages from real life cited at [`Caps::max_work_per_byte`] at 257
+    /// (data and link tables under 250 divs, near the depth cap). 4096 is 16 times that. A
+    /// broken page that leaves one `div` open per item keeps its text past the cap; with
+    /// about 200 bytes per item the work cap stops such a page near 4,900 items anyway (scope
+    /// walks over the deep stack). Higher costs more per token: the bound grows with the square
+    /// of this value.
     pub max_open_elements: usize,
-    /// Entries in html5ever's list of active formatting elements, markers included. Checked
-    /// like [`Caps::max_open_elements`] (`CapHit "formatting_entries"`). Reason: html5ever
+    /// Entries in html5ever's list of active formatting elements, markers included. When the
+    /// list is full, the gate drops the start tags that add to it (formatting elements and the
+    /// marker elements `td`, `th`, `caption`, `object`, `applet`, `marquee`, `template`) and
+    /// records `CapHit "formatting_entries"`; a list longer than the cap would stop the reading
+    /// like [`Caps::max_open_elements`]. Reason: html5ever
     /// walks this list for every reopened element, every adoption agency step and every new
     /// formatting tag (the Noah's Ark check compares the tag with each entry), so its length
     /// bounds the work of one token too. Measured 2026-11-24: the spike corpus peaks at 4,
