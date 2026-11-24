@@ -332,13 +332,13 @@ fn a_removed_level_whose_overview_cannot_move_keeps_its_line() {
     let mut o = opts_at(&src, &out, AT);
     o.hooks.no_file_identity = true;
     let r2 = convert(&p, &o).unwrap();
-    assert!(r2.message.unwrap().contains("src/sub/_overview.md"));
     assert!(r.run_dir.join("sub/_overview.md").is_file());
     let e = entries(&r.run_dir);
-    let line = &e["src/sub"];
+    let line = e.get("src/sub").expect("the level keeps its line");
     assert_eq!(line.kind, JournalKind::Level);
     assert!(line.outputs.is_empty());
     assert_eq!(line.pending[0].path, "src/sub/_overview.md");
+    assert!(r2.message.unwrap().contains("src/sub/_overview.md"));
     // A marker counts nowhere.
     let root = read(&r.run_dir.join("_overview.md"));
     assert!(root.contains("\nlevels: 0\n"), "{root}");
@@ -625,4 +625,43 @@ fn an_overview_that_cannot_be_written_is_named_and_keeps_its_line() {
     assert!(!r.run_dir.join(".rezzer/removed").exists());
     // The other overviews were written.
     assert!(read(&r.run_dir.join("_overview.md")).contains(LATER));
+}
+
+#[test]
+fn old_not_read_pages_still_move_after_a_crash_mid_removal() {
+    let (_dir, src, out) = tree();
+    for i in 0..400 {
+        std::fs::write(src.join(format!(".hidden-{i:04}")), "h").unwrap();
+    }
+    let (p, _reads) = counting_pipeline("1");
+    let with_part = |mut o: ConvertOptions| {
+        o.request.part_size = Some(2500);
+        o
+    };
+    let r = convert(&p, &with_part(opts_at(&src, &out, AT))).unwrap();
+    let pages: Vec<String> = files(&r.run_dir)
+        .into_iter()
+        .filter(|f| f.starts_with("_not-read"))
+        .collect();
+    assert!(pages.len() >= 3, "{pages:?}");
+    for i in 0..400 {
+        std::fs::remove_file(src.join(format!(".hidden-{i:04}"))).unwrap();
+    }
+    // A crash right after the first move, before the journal is compacted.
+    let mut o = with_part(opts_at(&src, &out, AT));
+    o.hooks.events = Some(Arc::new(|e: &str| {
+        if e.starts_with("remove ") {
+            panic!("crash");
+        }
+    }));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&p, &o)));
+    assert!(crashed.is_err());
+    // The journal still names the old pages, so the next run moves the rest.
+    let r = convert(&p, &with_part(opts_at(&src, &out, AT))).unwrap();
+    assert_eq!(r.message, None);
+    assert!(!files(&r.run_dir).iter().any(|f| f.starts_with("_not-read")));
+    let removed = files(&r.run_dir.join(".rezzer/removed"));
+    for page in &pages {
+        assert!(removed.contains(&format!("src/{page}")), "{removed:?}");
+    }
 }
