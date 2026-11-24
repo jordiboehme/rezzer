@@ -22,6 +22,8 @@ use std::path::Path;
 use rezzer_limits::Limits;
 use rezzer_model::{Confidence, Detection, FormatId, Source};
 
+pub use source::IN_MEMORY_MAX;
+
 /// Why a file could not be opened.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpenError {
@@ -75,6 +77,29 @@ pub fn open_file(
     detector: &Detector<'_>,
 ) -> Result<Source, OpenError> {
     source::open_file(file, path, name, limits, detector)
+}
+
+/// Reads and detects a file Rezzer unpacked itself, for example an archive member written to a
+/// temporary file because it is larger than [`IN_MEMORY_MAX`]. The source is built as
+/// [`from_bytes_with_detector`] builds it: `name` is its name, it has no path, and the file
+/// system's facts (times, download address, tags) are left out, because they are the
+/// temporary file's. A large file is mapped, not read into memory.
+pub fn open_unpacked(
+    file: std::fs::File,
+    name: &str,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    source::open_unpacked(file, name, limits, detector)
+}
+
+/// Detects the format of the open `file` by content ([`detect_with_hints`] without a MIME
+/// type), without hashing it and without a size limit. A file up to [`IN_MEMORY_MAX`] is read,
+/// a larger one mapped, so detection touches only the bytes it looks at. For a caller that has
+/// to know the format before it reads the file, for example to tell an archive that is a
+/// collection of its own from a packaged document.
+pub fn detect_file(file: &std::fs::File, name: &str) -> std::io::Result<(FormatId, Detection)> {
+    source::detect_file(file, name, &detect_with_hints)
 }
 
 /// Like [`from_bytes_with_hints`], with another detector. See [`open_with_detector`].

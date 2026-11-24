@@ -35,6 +35,6 @@ pub use state::{
     SourceKind, Summary, settings_fingerprint,
 };
 pub use walk::{
-    At, ContainerReader, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp,
-    walk_folder,
+    At, Classify, ContainerReader, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked,
+    ZipContainer, ZipPlace, file_stamp, member_stamp, walk_folder, walk_folder_with,
 };

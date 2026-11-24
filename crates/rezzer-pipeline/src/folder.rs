@@ -359,6 +359,23 @@ impl Folder {
     pub fn create_file(&self, name: &str) -> io::Result<std::fs::File> {
         self.create_file_impl(component(OsStr::new(name))?)
     }
+
+    /// Creates a new temporary file for `name` exclusively for writing, under a hidden name
+    /// with 64 random bits, the process id and a counter (the names [`Folder::write_atomic`]
+    /// uses), never through a symlink. Gives the name and the file. A taken name is never
+    /// opened; after [`TMP_ATTEMPTS`] taken names it fails.
+    pub fn create_temp(&self, name: &str) -> io::Result<(String, std::fs::File)> {
+        let mut last = None;
+        for _ in 0..TMP_ATTEMPTS {
+            let temp = tmp_name(name);
+            match self.create_file(&temp) {
+                Ok(file) => return Ok((temp, file)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io::Error::other("no free temporary name")))
+    }
 }
 
 #[cfg(unix)]

@@ -45,13 +45,25 @@ enum Pending {
         leaf: String,
         meta: Meta,
     },
+    /// A file that is a container of its own, named as a level.
+    Container {
+        name: OsString,
+        leaf: String,
+        meta: Meta,
+    },
     Dir {
         name: OsString,
         leaf: String,
     },
 }
 
-struct State<'a> {
+/// Tells whether the file `name` in `folder` (source-relative path `rel`, metadata `meta` as
+/// listed) is a container that becomes a level of its own, such as a ZIP archive. It is asked
+/// before the names of the folder are planned, so a container is named as a level.
+pub type Classify<'c> = dyn FnMut(&Folder, &OsStr, &Meta, &str) -> bool + 'c;
+
+struct State<'a, 'c> {
+    classify: &'a mut Classify<'c>,
     root_name: String,
     max_entries: u64,
     opts: &'a WalkOptions,
@@ -137,11 +149,24 @@ pub fn walk_folder(
     limits: &Limits,
     opts: &WalkOptions,
 ) -> io::Result<Walked> {
+    walk_folder_with(root, run_address, limits, opts, &mut |_, _, _, _| false)
+}
+
+/// [`walk_folder`] with `classify`, which picks the files that are containers of their own:
+/// they are named as levels and listed in [`Walked::containers`] instead of the units.
+pub fn walk_folder_with(
+    root: &Folder,
+    run_address: &str,
+    limits: &Limits,
+    opts: &WalkOptions,
+    classify: &mut Classify<'_>,
+) -> io::Result<Walked> {
     let root_name = root
         .path()
         .file_name()
         .map_or_else(|| ".".to_string(), |n| n.to_string_lossy().into_owned());
     let mut st = State {
+        classify,
         root_name: root_name.clone(),
         max_entries: limits.max_container_entries,
         opts,
@@ -178,6 +203,21 @@ pub fn walk_folder(
             Pending::File { name, leaf, meta } => {
                 let address = join(&top.address, &leaf);
                 st.walked.units.push(UnitItem {
+                    address,
+                    parent: top.address.clone(),
+                    leaf,
+                    source_rel: rel_of(&top.dirs, Some(&name)),
+                    size: meta.size,
+                    stamp: file_stamp(&meta),
+                    at: At::File {
+                        dirs: top.dirs.clone(),
+                        name,
+                    },
+                });
+            }
+            Pending::Container { name, leaf, meta } => {
+                let address = join(&top.address, &leaf);
+                st.walked.containers.push(UnitItem {
                     address,
                     parent: top.address.clone(),
                     leaf,
@@ -283,13 +323,16 @@ pub fn walk_folder(
     walked
         .levels
         .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+    walked
+        .containers
+        .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
     walked.losses.sort_by(|a, b| {
         (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
     });
     Ok(walked)
 }
 
-impl State<'_> {
+impl State<'_, '_> {
     /// Lists one folder: files and folders that are read get their output leaves, everything
     /// else becomes a loss right here.
     fn list(
@@ -325,7 +368,7 @@ impl State<'_> {
         }
         self.counted += entries.len() as u64;
 
-        // (name, is a folder, meta of a file) of what will be named.
+        // (name, is a folder or a container, meta of a file) of what will be named.
         let mut named: Vec<(OsString, bool, Option<Meta>)> = Vec::new();
         for (name, kind) in entries {
             let label = if kind == EntryKind::Dir {
@@ -384,7 +427,11 @@ impl State<'_> {
                 continue;
             }
             match meta.kind {
-                EntryKind::File => named.push((name, false, Some(meta))),
+                EntryKind::File => {
+                    let rel = rel_of(dirs, Some(&name));
+                    let container = (self.classify)(folder, &name, &meta, &rel);
+                    named.push((name, container, Some(meta)));
+                }
                 EntryKind::Dir => {
                     if self.opts.skip == Some((meta.dev, meta.ino)) && meta.ino != 0 {
                         lose("folder", WHY_OUTPUT);
@@ -412,7 +459,7 @@ impl State<'_> {
                 Ok(leaves) => break leaves,
                 Err(NameError::Unsettled(clash)) => {
                     for name in &clash {
-                        let dir = named.iter().any(|(n, d, _)| n == name && *d);
+                        let dir = named.iter().any(|(n, d, m)| n == name && *d && m.is_none());
                         let lossy = name.to_string_lossy().into_owned();
                         self.walked.losses.push(WalkLoss {
                             address: join(address, &lossy),
@@ -433,13 +480,14 @@ impl State<'_> {
             }
         };
         if leaves.len() != named.len() {
-            for (name, dir, _) in &named {
+            for (name, level, meta) in &named {
+                let dir = *level && meta.is_none();
                 let lossy = name.to_string_lossy().into_owned();
                 self.walked.losses.push(WalkLoss {
                     address: join(address, &lossy),
                     parent: address.to_string(),
                     source_rel: rel_of(dirs, Some(name)),
-                    what: (if *dir { "folder" } else { "file" }).to_string(),
+                    what: (if dir { "folder" } else { "file" }).to_string(),
                     why: "no unique output name found, not read".to_string(),
                 });
             }
@@ -448,8 +496,9 @@ impl State<'_> {
         Ok(named
             .into_iter()
             .zip(leaves)
-            .map(|((name, dir, meta), leaf)| match (dir, meta) {
+            .map(|((name, level, meta), leaf)| match (level, meta) {
                 (false, Some(meta)) => Pending::File { name, leaf, meta },
+                (true, Some(meta)) => Pending::Container { name, leaf, meta },
                 _ => Pending::Dir { name, leaf },
             })
             .collect())

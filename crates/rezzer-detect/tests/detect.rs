@@ -2366,3 +2366,60 @@ fn open_file_with_a_name_detects_under_that_name() {
     assert_eq!(src.name, "data.csv");
     assert_eq!(src.format, FormatId::Csv);
 }
+
+#[test]
+fn a_file_is_detected_without_being_read_as_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plain.zip");
+    std::fs::write(&path, zip_of(&[("a.txt", b"alpha")])).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    assert_eq!(
+        rezzer_detect::detect_file(&file, "plain.zip").unwrap().0,
+        FormatId::Zip
+    );
+    // A packaged document is its own format, not a plain archive.
+    let docx = dir.path().join("d.docx");
+    std::fs::write(
+        &docx,
+        zip_of(&[
+            ("[Content_Types].xml", &content_types(r#"<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>"#)),
+            ("word/document.xml", b"<w:document/>"),
+        ]),
+    )
+    .unwrap();
+    let file = std::fs::File::open(&docx).unwrap();
+    assert_eq!(
+        rezzer_detect::detect_file(&file, "d.docx").unwrap().0,
+        FormatId::Docx
+    );
+}
+
+#[test]
+fn an_unpacked_file_reads_like_bytes_under_its_own_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(".x.csv.rezzer-1-0-0123");
+    let bytes = b"a,b,c\n1,2,3\n4,5,6\n".to_vec();
+    std::fs::write(&path, &bytes).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let limits = Limits::default();
+    let unpacked =
+        rezzer_detect::open_unpacked(file, "x.csv", &limits, &rezzer_detect::detect_with_hints)
+            .unwrap();
+    let from_bytes = rezzer_detect::from_bytes("x.csv", bytes, &limits).unwrap();
+    assert_eq!(unpacked.path, None);
+    assert_eq!(unpacked.name, "x.csv");
+    assert_eq!(unpacked.modified, None);
+    assert_eq!(unpacked.created, None);
+    assert_eq!(unpacked.format, from_bytes.format);
+    assert_eq!(unpacked.sha256, from_bytes.sha256);
+    // The file limit holds for it too.
+    let file = std::fs::File::open(&path).unwrap();
+    let small = Limits {
+        max_file_bytes: 4,
+        ..Limits::default()
+    };
+    assert!(
+        rezzer_detect::open_unpacked(file, "x.csv", &small, &rezzer_detect::detect_with_hints)
+            .is_err()
+    );
+}

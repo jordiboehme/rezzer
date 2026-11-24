@@ -362,14 +362,22 @@ fn a_plain_file_is_not_a_container() {
         message.contains("is one file: read it with rezzer read"),
         "{message}"
     );
+    // Bytes sent inline are a collection only when they are a ZIP archive.
     let bytes = ConvertSource::Bytes {
         name: "a.zip".to_string(),
-        bytes: b"PK\x05\x06".to_vec(),
+        bytes: b"not an archive\n".to_vec(),
     };
     assert!(matches!(
         plan_run(&bytes, &out),
         Err(ConvertError::NotAContainer(_))
     ));
+    // An empty archive's end record is detected as a ZIP archive: it plans a run of its own
+    // (see tests/zip.rs for what a run of a damaged archive gives).
+    let stub = ConvertSource::Bytes {
+        name: "a.zip".to_string(),
+        bytes: b"PK\x05\x06".to_vec(),
+    };
+    assert_eq!(plan_run(&stub, &out).unwrap(), "a.zip");
     let missing = plan_run(&ConvertSource::Path(src.join("nope")), &out).unwrap_err();
     assert!(matches!(missing, ConvertError::Source(_)), "{missing}");
     assert!(!out.exists());

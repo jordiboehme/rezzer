@@ -384,3 +384,15 @@ fn an_old_file_much_longer_than_the_new_one_is_replaced() {
     );
     assert_eq!(std::fs::read(dir.path().join("a.md")).unwrap(), new);
 }
+
+#[test]
+fn create_temp_gives_a_new_random_hidden_name_each_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = Folder::open(dir.path()).unwrap().unwrap();
+    let (a, mut fa) = folder.create_temp("x.csv").unwrap();
+    let (b, _) = folder.create_temp("x.csv").unwrap();
+    assert_ne!(a, b);
+    assert!(a.starts_with(".x.csv.rezzer-"), "{a}");
+    std::io::Write::write_all(&mut fa, b"data").unwrap();
+    assert_eq!(std::fs::read(dir.path().join(&a)).unwrap(), b"data");
+}

@@ -108,3 +108,56 @@ pub fn counting_pipeline_with(
     };
     Pipeline::new(config, registry)
 }
+
+/// A ZIP archive of `entries` (name, bytes), deflated. Copied from `crates/rezzer/tests/hostile.rs`.
+pub fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip_with(entries, zip::CompressionMethod::Deflated)
+}
+
+/// A ZIP archive of `entries` (name, bytes), stored as they are.
+pub fn zip_stored(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    zip_with(entries, zip::CompressionMethod::Stored)
+}
+
+fn zip_with(entries: &[(&str, &[u8])], method: zip::CompressionMethod) -> Vec<u8> {
+    use std::io::Write;
+    use zip::write::{SimpleFileOptions, ZipWriter};
+    let mut w = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(method);
+    for (name, bytes) in entries {
+        w.start_file(*name, opts).unwrap();
+        w.write_all(bytes).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// Renames every `from` in the archive's local and central headers to `to` (same length), so
+/// two entries share a name. Gives how many names were patched.
+pub fn rename_in_zip(bytes: &mut [u8], from: &[u8], to: &[u8]) -> usize {
+    assert_eq!(from.len(), to.len());
+    let mut patched = 0;
+    for i in 0..bytes.len().saturating_sub(from.len()) {
+        if &bytes[i..i + from.len()] == from {
+            bytes[i..i + to.len()].copy_from_slice(to);
+            patched += 1;
+        }
+    }
+    patched
+}
+
+/// Sets the encryption flag (bit 0) in the local and central header of the entry `name`.
+pub fn mark_encrypted(bytes: &mut [u8], name: &[u8]) {
+    for (signature, flags, name_at) in [
+        ([0x50u8, 0x4b, 0x03, 0x04], 6usize, 30usize),
+        ([0x50, 0x4b, 0x01, 0x02], 8, 46),
+    ] {
+        let mut i = 0;
+        while i + name_at + name.len() <= bytes.len() {
+            if bytes[i..i + 4] == signature && &bytes[i + name_at..i + name_at + name.len()] == name
+            {
+                bytes[i + flags] |= 1;
+            }
+            i += 1;
+        }
+    }
+}

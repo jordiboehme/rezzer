@@ -16,6 +16,7 @@
 //! lossily, as its last segment: it is a label, never an output path.
 
 mod folder;
+mod zip;
 
 use std::ffi::OsString;
 use std::io;
@@ -23,7 +24,8 @@ use std::io;
 use rezzer_limits::Limits;
 use rezzer_pipeline::Meta;
 
-pub use folder::walk_folder;
+pub use folder::{Classify, walk_folder, walk_folder_with};
+pub use zip::{ZipContainer, ZipPlace, member_stamp};
 
 /// How a unit is found again in its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,6 +105,9 @@ pub struct Walked {
     pub levels: Vec<LevelItem>,
     /// What is not read, sorted by address bytes and reason.
     pub losses: Vec<WalkLoss>,
+    /// Files that are containers of their own (a ZIP archive), planned as levels next to their
+    /// siblings: the engine walks each with its [`ContainerReader`]. Sorted by address bytes.
+    pub containers: Vec<UnitItem>,
     /// `false` when the entry limit (`max_container_entries`) ended the walk early: it says
     /// whether the walk saw every entry its settings allow. Other losses (a hidden entry, a
     /// folder too deep, an unreadable folder) are listed in `losses` and do not clear it; an
@@ -135,6 +140,10 @@ pub fn file_stamp(meta: &Meta) -> String {
 }
 
 /// A way to walk one kind of container (a folder, a ZIP, a mailbox).
+///
+/// The walk lists what a container holds from its own directory, before any member is read.
+/// Nothing here assumes that a path is unique inside the container or that members can be
+/// read in any order: a reader whose format guarantees either keeps that rule to itself.
 pub trait ContainerReader {
     /// A short name of the container kind.
     fn id(&self) -> &'static str;

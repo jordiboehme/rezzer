@@ -324,6 +324,14 @@ impl Pipeline {
         self.open(|d| rezzer_detect::open_file(file, path, name, &self.config.limits, d))
     }
 
+    /// Opens and detects a file Rezzer unpacked itself (an archive member spilled to a
+    /// temporary file), read as [`Pipeline::open_bytes`] reads bytes: `name` is the member's
+    /// name, and neither the temporary path nor its file system facts reach the output. See
+    /// [`rezzer_detect::open_unpacked`].
+    pub fn open_unpacked(&self, file: File, name: &str) -> Result<Opened, OpenError> {
+        self.open(|d| rezzer_detect::open_unpacked(file, name, &self.config.limits, d))
+    }
+
     /// Opens and detects bytes already in memory (a member of an archive). `mime` is the type
     /// the sender declared and goes to the detector as a hint, as for [`Pipeline::run_bytes`];
     /// folder files and archive members pass `None`. The HTML reader plan adds `Source.mime`;

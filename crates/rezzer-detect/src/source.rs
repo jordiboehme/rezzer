@@ -18,8 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{Detector, OpenError};
 
-/// Files up to this size are read into memory; larger ones are memory-mapped.
-const IN_MEMORY_MAX: u64 = 64 * 1024 * 1024;
+/// Files up to this size are read into memory; larger ones are memory-mapped. A folder run
+/// uses it as the cut for archive members too: a larger member is unpacked to a temporary
+/// file, so a run holds at most a few members of this size in memory.
+pub const IN_MEMORY_MAX: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn open(
     path: &Path,
@@ -55,31 +57,7 @@ pub(crate) fn open_file(
     }
     let size = handle_meta.len();
     check_size(size, limits)?;
-    let bytes = if size <= IN_MEMORY_MAX {
-        // Small files are read into memory: no mapping cost, and no fault if another
-        // process truncates the file while it is being read. At most the stat size is read;
-        // one more byte means the file grew while reading.
-        let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-        (&file)
-            .take(size + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| io_error(&shown, &e))?;
-        if buf.len() as u64 > size {
-            return Err(OpenError::Io(format!(
-                "{shown}: file changed while reading"
-            )));
-        }
-        Bytes::Owned(Arc::new(buf))
-    } else {
-        // SAFETY: the map is read-only, but the bytes behind it belong to the file system.
-        // Another process truncating the file while it is mapped can fault this process
-        // (SIGBUS), and a concurrent write changes the bytes under the `&[u8]`, so the hash,
-        // the detection and the later read can disagree. That is the documented cost of
-        // memmap and is accepted for large files the user asked us to read.
-        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| io_error(&shown, &e))?;
-        check_size(map.len() as u64, limits)?;
-        Bytes::Mapped(Arc::new(map))
-    };
+    let bytes = read_or_map(&file, size, &shown, limits)?;
     let name = match name {
         Some(name) => name.to_string(),
         None => path
@@ -94,6 +72,87 @@ pub(crate) fn open_file(
         file_tags: file_tags(&file),
     };
     Ok(build(Some(path), name, None, bytes, facts, detector))
+}
+
+/// The bytes of the open `file` of `size` bytes (its stat size): read into memory up to
+/// [`IN_MEMORY_MAX`], else mapped.
+fn read_or_map(file: &File, size: u64, shown: &str, limits: &Limits) -> Result<Bytes, OpenError> {
+    let bytes = if size <= IN_MEMORY_MAX {
+        // Small files are read into memory: no mapping cost, and no fault if another
+        // process truncates the file while it is being read. At most the stat size is read;
+        // one more byte means the file grew while reading.
+        let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let reader = file;
+        reader
+            .take(size + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| io_error(shown, &e))?;
+        if buf.len() as u64 > size {
+            return Err(OpenError::Io(format!(
+                "{shown}: file changed while reading"
+            )));
+        }
+        Bytes::Owned(Arc::new(buf))
+    } else {
+        // SAFETY: the map is read-only, but the bytes behind it belong to the file system.
+        // Another process truncating the file while it is mapped can fault this process
+        // (SIGBUS), and a concurrent write changes the bytes under the `&[u8]`, so the hash,
+        // the detection and the later read can disagree. That is the documented cost of
+        // memmap and is accepted for large files the user asked us to read.
+        let map = unsafe { memmap2::Mmap::map(file) }.map_err(|e| io_error(shown, &e))?;
+        check_size(map.len() as u64, limits)?;
+        Bytes::Mapped(Arc::new(map))
+    };
+    Ok(bytes)
+}
+
+/// Reads and detects a file Rezzer unpacked itself (an archive member written to a temporary
+/// file): as [`from_bytes`] would, without a path and without the file system's facts, which
+/// are the temporary file's and not the member's.
+pub(crate) fn open_unpacked(
+    file: File,
+    name: &str,
+    limits: &Limits,
+    detector: &Detector<'_>,
+) -> Result<Source, OpenError> {
+    let meta = file.metadata().map_err(|e| io_error(name, &e))?;
+    if !meta.is_file() {
+        return Err(OpenError::NotAFile(name.to_string()));
+    }
+    let size = meta.len();
+    check_size(size, limits)?;
+    let bytes = read_or_map(&file, size, name, limits)?;
+    Ok(build(
+        None,
+        name.to_string(),
+        None,
+        bytes,
+        FsFacts::default(),
+        detector,
+    ))
+}
+
+/// Detects the format of the open `file` without hashing it and without a size limit: read
+/// into memory up to [`IN_MEMORY_MAX`], else mapped, so only the bytes detection looks at are
+/// read (for a ZIP its directory and a few small parts).
+pub(crate) fn detect_file(
+    file: &File,
+    name: &str,
+    detector: &Detector<'_>,
+) -> std::io::Result<(rezzer_model::FormatId, rezzer_model::Detection)> {
+    use std::io::{Seek, SeekFrom};
+    let size = file.metadata()?.len();
+    if size <= IN_MEMORY_MAX {
+        let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+        let mut reader = file;
+        reader.seek(SeekFrom::Start(0))?;
+        reader.take(size).read_to_end(&mut buf)?;
+        return Ok(detector(name, None, &buf));
+    }
+    // SAFETY: as in `read_or_map`: a read-only map whose bytes may change under it; detection
+    // reads a bounded part and a wrong answer only changes how the file is read.
+    let map = unsafe { memmap2::Mmap::map(file) }?;
+    Ok(detector(name, None, &map))
 }
 
 /// What the file system knows about a file beside its bytes. Every field is empty when the
