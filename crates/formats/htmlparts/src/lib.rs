@@ -199,16 +199,25 @@ pub struct CapHit {
     /// [`Caps::max_formatting_entries`], so the text after them flows into the current element
     /// (see [`parse_html`]); 0 for every other cap.
     pub dropped: u64,
+    /// Bytes skipped with a dropped `template`, `svg` or `math` start tag: its content up to
+    /// its matching end tag (or the end of the text) is read by no tree, because without the
+    /// container it would become live HTML text. A named loss inside the text, not counted
+    /// in [`CapHit::unread`]; 0 for every other cap.
+    pub skipped: u64,
 }
 
 /// Records a cap hit once per cap, keeping the largest value, so the list stays as short as
 /// the list of caps.
 pub(crate) fn record(cut: &mut Vec<CapHit>, cap: &'static str, value: u64, max: u64) {
-    record_at(cut, cap, value, max, None, 0, 0);
+    record_at(cut, cap, value, max, None, 0, 0, 0);
 }
 
 /// Records a cap hit with the place of its loss: the first offset is kept, the unread bytes
-/// are the largest seen and the dropped tags add up.
+/// are the largest seen, and the dropped tags and skipped bytes add up.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one argument per field of the hit"
+)]
 pub(crate) fn record_at(
     cut: &mut Vec<CapHit>,
     cap: &'static str,
@@ -217,6 +226,7 @@ pub(crate) fn record_at(
     at: Option<u64>,
     unread: u64,
     dropped: u64,
+    skipped: u64,
 ) {
     match cut.iter_mut().find(|h| h.cap == cap) {
         Some(h) => {
@@ -224,6 +234,7 @@ pub(crate) fn record_at(
             h.at = h.at.or(at);
             h.unread = h.unread.max(unread);
             h.dropped = h.dropped.saturating_add(dropped);
+            h.skipped = h.skipped.saturating_add(skipped);
         }
         None => cut.push(CapHit {
             cap,
@@ -232,6 +243,7 @@ pub(crate) fn record_at(
             at,
             unread,
             dropped,
+            skipped,
         }),
     }
 }

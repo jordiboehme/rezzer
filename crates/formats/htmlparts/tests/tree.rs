@@ -1240,9 +1240,11 @@ fn leaked_markers(m: usize) -> String {
 #[test]
 fn leaked_markers_are_charged() {
     let caps = Caps::default();
-    // Without the list cap the work cap stops them; with it, the list cap does.
+    // Without the list caps the work cap stops them; with them, the list cap does. The
+    // open-elements cap is opened too, as its drop margin counts the formatting list.
     let no_list_cap = Caps {
         max_formatting_entries: usize::MAX,
+        max_open_elements: usize::MAX,
         ..Caps::default()
     };
     for m in [2_000, 20_000] {
@@ -1322,6 +1324,7 @@ fn open_elements_cap_drops_start_tags_both_ways() {
             at: Some(at),
             unread: 0,
             dropped: 1,
+            skipped: 0,
         }],
         "{:?}",
         over.facts.cut
@@ -1357,6 +1360,7 @@ fn open_elements_cap_stops_the_page_as_a_backstop() {
             at: Some(at),
             unread: page.len() as u64 - at,
             dropped: 0,
+            skipped: 0,
         }],
         "{:?}",
         over.facts.cut
@@ -1391,6 +1395,7 @@ fn formatting_entries_cap_drops_start_tags_both_ways() {
             at: Some(at),
             unread: 0,
             dropped: 1,
+            skipped: 0,
         }],
     );
     assert_eq!(elements(&over.tree, "object").len(), max);
@@ -1438,6 +1443,122 @@ fn text_after_the_open_elements_cap_is_kept() {
     assert_eq!(text(&p.tree, textarea[0]), "t <i>no</i>");
     assert_eq!(text(&p.tree, elements(&p.tree, "title")[0]), "T");
     assert!(all.ends_with("bold cell & more end"), "{all}");
+}
+
+/// Re-review 5, M1: a `table` near the open-elements cap is kept only with room for its
+/// `tbody`, a row and a cell. Before, a table kept 3 slots below the cap dropped every row and
+/// cell, held all cell text back and was stopped by the held-back text cap.
+#[test]
+fn a_table_near_the_open_elements_cap_keeps_its_cell_text() {
+    let caps = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_pending_table_text: 10,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    let page = |spans: usize| {
+        let rows: String = (0..100)
+            .map(|i| format!("<tr><td>cell{i:03} </td></tr>"))
+            .collect();
+        format!(
+            "<body>{}<table>{rows}</table><p>after</p>",
+            "<span>".repeat(spans)
+        )
+    };
+    let cells: String = (0..100).map(|i| format!("cell{i:03} ")).collect();
+    // `html`, `body` and 21 spans: 23 + 9 = 32, the table is kept with its cells.
+    let kept = parse_with(&page(21), &caps);
+    assert!(
+        kept.facts.cut.iter().all(|h| h.cap == "depth"),
+        "{:?}",
+        kept.facts.cut
+    );
+    assert_eq!(elements(&kept.tree, "td").len(), 100);
+    assert_eq!(
+        text(&kept.tree, kept.tree.document()),
+        format!("{cells}after")
+    );
+    // 22 spans: the table is dropped with its rows and cells (the old margin of 6 kept it
+    // and dropped only its rows and cells); the cell text flows into the last span.
+    let p = page(22);
+    let dropped = parse_with(&p, &caps);
+    let h = hits(&dropped.facts.cut, "open_elements");
+    assert_eq!(h.len(), 1, "{:?}", dropped.facts.cut);
+    assert_eq!(h[0].at, Some(p.find("<table>").unwrap() as u64));
+    // The table and its 100 rows and cells.
+    assert_eq!(h[0].dropped, 201);
+    assert_eq!(h[0].unread, 0);
+    assert!(hits(&dropped.facts.cut, "pending_table_text").is_empty());
+    assert!(elements(&dropped.tree, "table").is_empty());
+    assert_eq!(
+        text(&dropped.tree, dropped.tree.document()),
+        format!("{cells}after")
+    );
+}
+
+/// Re-review 5, M1 at the default caps: the reviewer's shape, 9,000 rows in a table just under
+/// the cap, keeps all its cell text and reads to its end.
+#[test]
+fn the_reviewers_table_near_the_cap_reads_whole() {
+    let page = format!(
+        "<body>{}<table>{}</table><p>after</p>",
+        "<span>".repeat(4_088),
+        "<tr><td>cell</td></tr>".repeat(9_000)
+    );
+    let p = parse(&page);
+    let gate: Vec<_> = p.facts.cut.iter().filter(|h| h.cap != "depth").collect();
+    assert_eq!(gate.len(), 1, "{:?}", p.facts.cut);
+    assert_eq!(gate[0].cap, "open_elements");
+    assert_eq!(gate[0].unread, 0);
+    assert_eq!(
+        text(&p.tree, p.tree.document()),
+        format!("{}after", "cell".repeat(9_000))
+    );
+}
+
+/// Re-review 5, M2: past the drop point a dropped `template`, `svg` or `math` takes its content
+/// with it, so inert template content and foreign markup never become live HTML text. The
+/// skipped bytes are a named loss.
+#[test]
+fn dropped_containers_skip_their_content() {
+    let caps = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    let parts = [
+        "<template><p>inert</p><template>nested</template>still</template>",
+        "<svg><style><text>Hello</text></style><![CDATA[cdata]]><svg>inner</svg>tail</svg>",
+        "<math><mi>mi</mi></math>",
+        "<template><script>s = \"</template>\";</script>code</template>",
+    ];
+    let page = format!(
+        "<body>{}x{} after<svg/> end",
+        "<div>".repeat(30),
+        parts.concat()
+    );
+    let p = parse_with(&page, &caps);
+    let all = text(&p.tree, p.tree.document());
+    assert_eq!(all, "x after end");
+    for name in ["template", "svg", "math", "mi", "style", "script", "p"] {
+        assert!(elements(&p.tree, name).is_empty(), "{name}");
+    }
+    let h = hits(&p.facts.cut, "open_elements");
+    assert_eq!(h.len(), 1, "{:?}", p.facts.cut);
+    let skipped: usize = parts.iter().map(|s| s.len()).sum();
+    assert_eq!(h[0].skipped, skipped as u64, "{:?}", h[0]);
+    // 5 divs (from the 26th: 2 + 25 + 6 > 32), the 4 containers and the self-closing `svg`.
+    assert_eq!(h[0].dropped, 10, "{:?}", h[0]);
+    assert_eq!(h[0].unread, 0);
+    // A container left open is skipped to the end of the text.
+    let open = format!("<body>{}x<template>a<p>b", "<div>".repeat(30));
+    let p = parse_with(&open, &caps);
+    assert_eq!(text(&p.tree, p.tree.document()), "x");
+    let h = hits(&p.facts.cut, "open_elements");
+    let from = open.find("<template>").unwrap();
+    assert_eq!(h[0].skipped, (open.len() - from) as u64, "{:?}", h[0]);
 }
 
 /// Re-review 4, C2: `<b>` left open under `depth` divs and a `table`, then `x&amp;` `n` times
@@ -1521,6 +1642,7 @@ fn pending_table_text_cap_cuts_both_ways() {
             at: Some("<body><table>".len() as u64),
             unread: (page.len() - "<body><table>".len()) as u64,
             dropped: 0,
+            skipped: 0,
         }],
     );
     assert!(!text(&over.tree, over.tree.document()).contains('x'));

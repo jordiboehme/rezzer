@@ -211,6 +211,24 @@ const VOID: [&str; 18] = [
     "keygen", "link", "meta", "param", "source", "track", "wbr",
 ];
 
+/// Start tags whose content becomes live HTML when the tag is dropped: `template` content is
+/// inert, and `svg` and `math` content is foreign markup (an SVG `style` is no raw text, and
+/// `<![CDATA[` is a CDATA section). When the gate drops one, it skips the content up to the
+/// matching end tag and counts the bytes as a named loss ([`crate::CapHit::skipped`]).
+const CONTAINERS: [&str; 3] = ["math", "svg", "template"];
+
+/// Open slots a kept `table` needs on top of [`DROP_MARGIN`]: its implied `tbody`, a `tr` and
+/// a `td`. Reason: a table kept without room for them would drop its rows and cells, and its
+/// cell text, then straight in the table, would be held back until the
+/// [`Caps::max_pending_table_text`] cap stops the page. A table is kept with room for a cell
+/// or dropped with its rows, whose text then flows into the current element.
+const TABLE_SLOTS: usize = 3;
+
+/// Parts of a table, dropped with a dropped `table`.
+const TABLE_PARTS: [&str; 8] = [
+    "caption", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
+];
+
 /// Start tags after which the tree builder may switch the tokenizer to raw text, RCDATA or
 /// plaintext. They are never dropped: without its start tag, a script's code would be read
 /// as markup and end up as text.
@@ -253,8 +271,12 @@ const SWITCHES: [&str; 9] = [
 /// (formatting elements and the marker elements `td`, `th`, `caption`, `object`, `applet`,
 /// `marquee` and `template`) are dropped. Text, comments and end tags still reach the tree
 /// builder, so the text after the cap flows into the current element, as the depth cap puts
-/// it. An end tag whose name is that of the last dropped start tag still open in the gate's
-/// count is dropped with it; other end tags pass and may close an element that was kept.
+/// it. A `table` is dropped 3 slots earlier, so a kept table has room for its `tbody`, a row
+/// and a cell; the parts of a dropped table (rows, cells, sections) are dropped with it. A dropped `template`, `svg` or `math` takes its content with it up to the
+/// matching end tag (counted as `skipped` bytes), as that content would otherwise be read as
+/// live HTML. An end tag whose name is that of the last dropped start tag still open in the
+/// gate's count is dropped with it; other end tags pass and may close an element that was
+/// kept.
 /// The [`CapHit`] names the first dropped tag's offset and the number of dropped tags. While
 /// start tags are dropped, a list can grow only by reopened formatting elements and implied
 /// elements, so the hard caps above are a backstop and the bound below holds unchanged.
@@ -333,6 +355,7 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
         token_end: Cell::new(0),
         pending_from: Cell::new(None),
         dropped: RefCell::new(Vec::new()),
+        skip: Cell::new(None),
     };
     let tokenizer = Tokenizer::new(gate, TokenizerOpts::default());
     let bytes = text.as_bytes();
@@ -371,6 +394,7 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
                         caps.max_tag_attrs as u64,
                         to as u64,
                         (text.len() - to) as u64,
+                        0,
                         0,
                     );
                     break 'pieces;
@@ -440,6 +464,22 @@ struct Gate {
     pending_from: Cell<Option<u64>>,
     /// Names of the start tags dropped near a list cap and not closed yet, for their end tags.
     dropped: RefCell<Vec<LocalName>>,
+    /// The dropped container whose content is being skipped.
+    skip: Cell<Option<Skip>>,
+}
+
+/// A dropped container whose content is skipped (see [`CONTAINERS`]).
+struct Skip {
+    name: LocalName,
+    /// Open start tags of the same name, the container's own included.
+    depth: u32,
+    /// Where the container's start tag began.
+    from: u64,
+    /// The cap that dropped it.
+    cap: &'static str,
+    /// `svg` or `math`: their content is foreign, so no tag in it switches the tokenizer and
+    /// `<![CDATA[` starts a CDATA section.
+    foreign: bool,
 }
 
 impl Gate {
@@ -525,8 +565,21 @@ impl Gate {
         }
         let open = self.builder.open_elements_len();
         let list = self.builder.active_formatting_len();
-        let (cap, value, max) = if open.saturating_add(list).saturating_add(DROP_MARGIN)
-            > self.caps.max_open_elements
+        let margin = if name == "table" {
+            DROP_MARGIN + TABLE_SLOTS
+        } else {
+            DROP_MARGIN
+        };
+        // The parts of a dropped table go with it: html5ever ignores them outside a table, and
+        // dropped, their end tags match and are dropped too, instead of each walking the stack.
+        let in_dropped_table = TABLE_PARTS.contains(&name)
+            && self
+                .dropped
+                .borrow()
+                .last()
+                .is_some_and(|d| &**d == "table" || TABLE_PARTS.contains(&&**d));
+        let (cap, value, max) = if in_dropped_table
+            || open.saturating_add(list).saturating_add(margin) > self.caps.max_open_elements
         {
             ("open_elements", open, self.caps.max_open_elements)
         } else if list >= self.caps.max_formatting_entries
@@ -538,11 +591,91 @@ impl Gate {
         };
         self.builder
             .sink
-            .cut_at(cap, value as u64, max as u64, at, 0, 1);
-        if !tag.self_closing {
+            .cut_at(cap, value as u64, max as u64, at, 0, 1, 0);
+        if tag.self_closing {
+            return true;
+        }
+        if CONTAINERS.contains(&name) {
+            self.skip.set(Some(Skip {
+                name: tag.name.clone(),
+                depth: 1,
+                from: at,
+                cap,
+                foreign: name != "template",
+            }));
+        } else {
             self.dropped.borrow_mut().push(tag.name.clone());
         }
         true
+    }
+
+    /// Skips the content of a dropped container (see [`CONTAINERS`]) up to its matching end
+    /// tag: the answer for a token inside it, or `None` when no container is being skipped or
+    /// the token is the end of the text (then the skip ends and the token goes on). Constant
+    /// work per token: one name comparison and a counter.
+    fn skip_token(&self, token: &Token, at: u64) -> Option<TokenSinkResult<Handle>> {
+        let mut skip = self.skip.take()?;
+        match token {
+            Token::TagToken(tag) if tag.name == skip.name => {
+                if tag.kind == StartTag {
+                    if !tag.self_closing {
+                        skip.depth += 1;
+                    }
+                } else {
+                    skip.depth -= 1;
+                    if skip.depth == 0 {
+                        let end = self.token_end.get();
+                        self.end_skip(&skip, end);
+                        return Some(TokenSinkResult::Continue);
+                    }
+                }
+            }
+            // Raw text tags in a skipped `template` still switch the tokenizer, as html5ever
+            // would, so markup inside a skipped script stays raw text and is skipped as such.
+            Token::TagToken(tag) if tag.kind == StartTag && !skip.foreign => {
+                let (switch, result) = match &*tag.name {
+                    "script" => (
+                        Switch::Script,
+                        TokenSinkResult::RawData(RawKind::ScriptData),
+                    ),
+                    "style" | "xmp" | "iframe" | "noembed" | "noframes" => {
+                        (Switch::Raw, TokenSinkResult::RawData(RawKind::Rawtext))
+                    }
+                    "textarea" | "title" => {
+                        (Switch::Raw, TokenSinkResult::RawData(RawKind::Rcdata))
+                    }
+                    "plaintext" => (Switch::Plaintext, TokenSinkResult::Plaintext),
+                    _ => (Switch::Data, TokenSinkResult::Continue),
+                };
+                self.switch.set(switch);
+                self.skip.set(Some(skip));
+                return Some(result);
+            }
+            Token::EOFToken => {
+                self.end_skip(&skip, at);
+                return None;
+            }
+            _ => {}
+        }
+        self.skip.set(Some(skip));
+        Some(TokenSinkResult::Continue)
+    }
+
+    /// Records the bytes a skip took, from its container's start tag to `end`.
+    fn end_skip(&self, skip: &Skip, end: u64) {
+        let max = match skip.cap {
+            "open_elements" => self.caps.max_open_elements,
+            _ => self.caps.max_formatting_entries,
+        };
+        self.builder.sink.cut_at(
+            skip.cap,
+            0,
+            max as u64,
+            skip.from,
+            0,
+            0,
+            end.saturating_sub(skip.from),
+        );
     }
 
     /// The counters and list lengths when a token starts, and the bytes of its own attributes.
@@ -650,6 +783,9 @@ impl TokenSink for Gate {
         // The token began where the one before it ended.
         let at = self.token_end.get();
         self.token_end.set(self.offset());
+        if let Some(result) = self.skip_token(&token, at) {
+            return result;
+        }
         let mut token = token;
         let mut start = false;
         if let Token::TagToken(tag) = &mut token {
@@ -710,10 +846,17 @@ impl TokenSink for Gate {
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
-        !self.closed.get()
-            && self
-                .builder
+        if self.closed.get() {
+            return false;
+        }
+        // Inside a skipped `svg` or `math`, as html5ever would read it.
+        let skip = self.skip.take();
+        let foreign = skip.as_ref().map(|s| s.foreign);
+        self.skip.set(skip);
+        foreign.unwrap_or_else(|| {
+            self.builder
                 .adjusted_current_node_present_but_not_in_html_namespace()
+        })
     }
 }
 

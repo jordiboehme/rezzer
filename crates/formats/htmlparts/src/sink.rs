@@ -202,9 +202,14 @@ impl Sink {
     }
 
     /// Records a cap hit of the token gate with the place of its loss (see [`CapHit`]):
-    /// `unread` bytes from `at` on reached no tree, `dropped` start tags were left out.
+    /// `unread` bytes at the end reached no tree, `dropped` start tags were left out and
+    /// `skipped` bytes of content were skipped with them.
     ///
     /// [`CapHit`]: crate::CapHit
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per field of the hit"
+    )]
     pub(crate) fn cut_at(
         &self,
         cap: &'static str,
@@ -213,6 +218,7 @@ impl Sink {
         at: u64,
         unread: u64,
         dropped: u64,
+        skipped: u64,
     ) {
         record_at(
             &mut self.inner.borrow_mut().facts.cut,
@@ -222,6 +228,7 @@ impl Sink {
             Some(at),
             unread,
             dropped,
+            skipped,
         );
     }
 
@@ -230,7 +237,7 @@ impl Sink {
     /// hit recorded with the place from which nothing more reached the tree.
     pub(crate) fn stop(&self, cap: &'static str, value: u64, max: u64, at: u64, unread: u64) {
         self.inner.borrow_mut().frozen = true;
-        self.cut_at(cap, value, max, at, unread, 0);
+        self.cut_at(cap, value, max, at, unread, 0, 0);
     }
 
     /// The attributes that pass the caps, in source order; `existing` attributes are
