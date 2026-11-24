@@ -213,10 +213,10 @@ fn stored_href_keeps_no_script_or_payload() {
     assert_eq!(stored_href("data:,hello"), "data:text/plain;5 bytes");
     assert_eq!(
         stored_href("DATA:IMAGE/PNG;Base64,AAAA"),
-        "data:IMAGE/PNG;3 bytes"
+        "data:image/png;3 bytes"
     );
     // A type that is not a type may carry payload: it is not kept.
-    assert_eq!(stored_href("data:SECRET-TOKEN"), "data:text/plain;0 bytes");
+    assert_eq!(stored_href("data:SECRET-TOKEN"), "data:");
     assert_eq!(
         stored_href("data:a b/c;x=SECRET,zz"),
         "data:text/plain;2 bytes"
@@ -326,7 +326,8 @@ fn data_payload_is_percent_decoded_before_counting_base64() {
         stored_href("data:;base64,AA%0AAA"),
         "data:text/plain;3 bytes"
     );
-    assert_eq!(stored_href("data:;base64,%zz%2"), "data:text/plain;2 bytes");
+    // A payload that is not base64 gives no type and no size.
+    assert_eq!(stored_href("data:;base64,%zz%2"), "data:");
 }
 
 #[test]

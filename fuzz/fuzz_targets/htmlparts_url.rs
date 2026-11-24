@@ -7,7 +7,8 @@
 #![no_main]
 
 use htmlparts::{
-    fragment, host, resolve, same_document, scheme, stored_href, without_userinfo,
+    DataUrlError, data_url, decode_data_url, fragment, host, resolve, same_document, scheme,
+    stored_href, without_userinfo,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -21,6 +22,27 @@ fuzz_target!(|data: &[u8]| {
     let _ = (scheme(&a), host(&a), fragment(&a), without_userinfo(&a), stored_href(&a));
     let _ = (scheme(&out), host(&out), stored_href(&out));
     let _ = same_document(&out, Some(&a));
+    // `data:` URLs: the size counted without decoding is the size decoded, and the stored form
+    // agrees with the header.
+    for u in [&*a, &*b, &*out] {
+        let _ = stored_href(u);
+        let decoded = decode_data_url(u, 1 << 16);
+        match data_url(u) {
+            Some(d) if d.decoded_len <= 1 << 16 => {
+                assert_eq!(decoded.map(|v| v.len()), Ok(d.decoded_len));
+            }
+            Some(d) => assert_eq!(
+                decoded,
+                Err(DataUrlError::TooLarge {
+                    size: d.decoded_len,
+                    max: 1 << 16
+                })
+            ),
+            None => assert_eq!(decoded, Err(DataUrlError::Malformed)),
+        }
+    }
+    let with_head = format!("data:{a},{b}");
+    let _ = (data_url(&with_head), decode_data_url(&with_head, 1 << 16));
     // The result of a resolution has no user information left after `without_userinfo`.
     assert!(!host(&without_userinfo(&out)).is_some_and(|h| h.contains('@')));
 
