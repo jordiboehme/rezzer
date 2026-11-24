@@ -33,7 +33,11 @@ pub enum EncodingFrom {
     Meta,
     /// The `encoding` of an XML declaration (XML only).
     XmlDeclaration,
-    /// The bytes are valid UTF-8 (a declared legacy label on such bytes is named in a note).
+    /// An XML page in UTF-16 with no byte order mark, known by the byte pattern of `<?xml`
+    /// (XML only).
+    XmlUtf16,
+    /// The bytes are valid UTF-8, pure ASCII included, or were read as UTF-8 although a
+    /// legacy label was declared (named in a note).
     Utf8,
     /// A statistical guess.
     Detected,
@@ -41,13 +45,14 @@ pub enum EncodingFrom {
 
 impl EncodingFrom {
     /// The token written to the output: `bom`, `transport`, `meta`, `xml-declaration`,
-    /// `utf-8` or `detected`.
+    /// `xml-utf-16`, `utf-8` or `detected`.
     pub fn name(&self) -> &'static str {
         match self {
             Self::Bom => "bom",
             Self::Transport => "transport",
             Self::Meta => "meta",
             Self::XmlDeclaration => "xml-declaration",
+            Self::XmlUtf16 => "xml-utf-16",
             Self::Utf8 => "utf-8",
             Self::Detected => "detected",
         }
@@ -154,7 +159,9 @@ pub fn charset_param(mime: &str) -> Option<&str> {
 /// The encoding label of the page's own declaration in the first 1,024 bytes (the HTML
 /// standard's prescan of `<meta charset>` and `<meta http-equiv=content-type content>`), as
 /// written. Comments and the attributes of other tags are skipped. The first label that names
-/// a readable encoding counts; a `meta` the input ends inside of is not read.
+/// a readable encoding counts; a `meta` the input ends inside of is not read. The label is
+/// not remapped: a UTF-16 or `x-user-defined` label comes back as written, while [`sniff`]
+/// turns it into UTF-8 or windows-1252.
 pub fn prescan(bytes: &[u8]) -> Option<String> {
     let mut hit = None;
     scan_meta(bytes, |label| {
@@ -240,26 +247,32 @@ fn meta_label<'a>(b: &'a [u8], i: &mut usize) -> Result<Option<&'a [u8]>, Eof> {
     let mut got_pragma = false;
     let mut need_pragma: Option<bool> = None;
     let mut charset: Option<&[u8]> = None;
-    let mut seen: Vec<Vec<u8>> = Vec::new();
+    // Only these three names matter; the first of each counts.
+    let mut seen = [false; 3];
     while let Some((name, value)) = attribute(b, i)? {
-        if seen.contains(&name) {
+        let slot = match name.as_slice() {
+            b"http-equiv" => 0,
+            b"content" => 1,
+            b"charset" => 2,
+            _ => continue,
+        };
+        if std::mem::replace(&mut seen[slot], true) {
             continue;
         }
-        match name.as_slice() {
-            b"http-equiv" if value.eq_ignore_ascii_case(b"content-type") => got_pragma = true,
-            b"content" if charset.is_none() => {
+        match slot {
+            0 if value.eq_ignore_ascii_case(b"content-type") => got_pragma = true,
+            1 if charset.is_none() => {
                 if let Some(l) = charset_in_content(value) {
                     charset = Some(l);
                     need_pragma = Some(true);
                 }
             }
-            b"charset" => {
+            2 => {
                 charset = Some(value);
                 need_pragma = Some(false);
             }
             _ => {}
         }
-        seen.push(name);
     }
     Ok(match (need_pragma, charset) {
         (Some(true), _) if !got_pragma => None,
@@ -405,16 +418,19 @@ fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|w| w.eq_ignore_ascii_case(needle))
 }
 
-/// Finds the encoding of a page. Order: a byte order mark; `transport_charset` (the charset
-/// of the MIME type, see [`charset_param`]); for `xml` the XML declaration; the `meta`
-/// declaration; valid UTF-8; the statistical guess.
+/// Finds the encoding of a page, in the order of the standard and of spec section 5: a byte
+/// order mark; `transport_charset` (the charset of the MIME type, see [`charset_param`]); the
+/// `meta` declaration; for `xml` the XML declaration, or the UTF-16 byte pattern of an XML
+/// declaration without a mark (appendix F of the XML standard); valid UTF-8; the statistical
+/// guess.
 ///
-/// A label that names no readable encoding is skipped with a note. A `meta` or XML label of
-/// UTF-16 means UTF-8 (a page that can be read as ASCII up to the `meta` is not UTF-16), and
-/// `x-user-defined` means windows-1252; a transport charset is never remapped. A `meta` or
-/// XML label for another encoding than UTF-8 on bytes that are valid UTF-8 with non-ASCII
-/// text reads as UTF-8 with a note: the page was saved again. A transport charset is taken
-/// as given.
+/// A label that names no readable encoding is skipped with a note (once per label). A `meta`
+/// or XML label of UTF-16 means UTF-8 (a page that can be read as ASCII up to the `meta` is
+/// not UTF-16), and `x-user-defined` means windows-1252; a transport charset is never
+/// remapped. Rezzer's call 10: when the encoding came from the transport charset or a `meta`,
+/// is a single-byte legacy encoding, and the bytes are valid UTF-8 with at least one
+/// multi-byte sequence, the page reads as UTF-8 with a note (it was saved again). An XML
+/// declaration and a multi-byte legacy encoding are not overridden.
 pub fn sniff(bytes: &[u8], transport_charset: Option<&str>, xml: bool, caps: &Caps) -> Sniffed {
     let mut notes = Vec::new();
     if let Some((encoding, _)) = Encoding::for_bom(bytes) {
@@ -426,28 +442,20 @@ pub fn sniff(bytes: &[u8], transport_charset: Option<&str>, xml: bool, caps: &Ca
         };
     }
     let max = caps.max_label_bytes;
+    let unknown = |notes: &mut Vec<EncodingNote>, label: String| {
+        let note = EncodingNote::UnknownLabel(label);
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    };
+    // The label that decided: (label as written, encoding after the remap, evidence).
+    let mut declared: Option<(String, &'static Encoding, EncodingFrom)> = None;
     if let Some(label) = transport_charset.map(str::trim_ascii)
         && !label.is_empty()
     {
         match lookup(label.as_bytes()) {
-            Some(encoding) => {
-                return Sniffed {
-                    encoding,
-                    from: EncodingFrom::Transport,
-                    declared: Some(label.to_owned()),
-                    notes,
-                };
-            }
-            None => notes.push(EncodingNote::UnknownLabel(cut(label, max))),
-        }
-    }
-
-    // A label of the page: (label, encoding after the remap, evidence).
-    let mut declared: Option<(String, &'static Encoding, EncodingFrom)> = None;
-    if xml && let Some(raw) = xml_encoding(bytes) {
-        match resolve(raw, max) {
-            Ok((label, e)) => declared = Some((label, e, EncodingFrom::XmlDeclaration)),
-            Err(label) => notes.push(EncodingNote::UnknownLabel(label)),
+            Some(e) => declared = Some((label.to_owned(), e, EncodingFrom::Transport)),
+            None => unknown(&mut notes, cut(label, max)),
         }
     }
     if declared.is_none() {
@@ -457,13 +465,33 @@ pub fn sniff(bytes: &[u8], transport_charset: Option<&str>, xml: bool, caps: &Ca
                 true
             }
             Err(label) => {
-                notes.push(EncodingNote::UnknownLabel(label));
+                unknown(&mut notes, label);
                 false
             }
         });
     }
+    if declared.is_none() && xml {
+        if let Some(encoding) = xml_utf16(bytes) {
+            return Sniffed {
+                encoding,
+                from: EncodingFrom::XmlUtf16,
+                declared: None,
+                notes,
+            };
+        }
+        if let Some(raw) = xml_encoding(bytes) {
+            match resolve(raw, max) {
+                Ok((label, e)) => declared = Some((label, e, EncodingFrom::XmlDeclaration)),
+                Err(label) => unknown(&mut notes, label),
+            }
+        }
+    }
     if let Some((label, encoding, from)) = declared {
-        if encoding != UTF_8 && !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok() {
+        if from != EncodingFrom::XmlDeclaration
+            && is_single_byte(encoding)
+            && !bytes.is_ascii()
+            && std::str::from_utf8(bytes).is_ok()
+        {
             notes.push(EncodingNote::DeclaredButUtf8 {
                 declared: cut(&label, max),
             });
@@ -491,6 +519,29 @@ pub fn sniff(bytes: &[u8], transport_charset: Option<&str>, xml: bool, caps: &Ca
         },
         declared: None,
         notes,
+    }
+}
+
+/// True for the single-byte legacy encodings of the Encoding standard (windows-125x,
+/// windows-874, ISO-8859-x, IBM866, KOI8-R, KOI8-U, macintosh, x-mac-cyrillic). Reason for
+/// the names: encoding_rs has no such query, and the list of the standard is closed.
+fn is_single_byte(e: &'static Encoding) -> bool {
+    let n = e.name();
+    n.starts_with("windows-")
+        || n.starts_with("ISO-8859-")
+        || n.starts_with("KOI8-")
+        || matches!(n, "IBM866" | "macintosh" | "x-mac-cyrillic")
+}
+
+/// The byte pattern of `<?xml` in UTF-16 without a mark (appendix F of the XML standard):
+/// `3C 00 3F 00 78 00 6D 00 6C 00` is little endian, `00 3C 00 3F 00 78 00 6D 00 6C` big.
+fn xml_utf16(bytes: &[u8]) -> Option<&'static Encoding> {
+    if bytes.starts_with(b"<\0?\0x\0m\0l\0") {
+        Some(UTF_16LE)
+    } else if bytes.starts_with(b"\0<\0?\0x\0m\0l") {
+        Some(UTF_16BE)
+    } else {
+        None
     }
 }
 

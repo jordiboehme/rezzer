@@ -233,12 +233,22 @@ fn xml_declaration_counts_only_for_xml() {
     let s = sniff(bytes, None, false, &Caps::default());
     assert_eq!(s.from, EncodingFrom::Detected);
     assert_eq!(s.declared, None);
-    // For XML the declaration beats a meta; without one the meta still counts.
-    let both = b"<?xml version='1.0' encoding='windows-1252'?><meta charset=shift_jis>\xE9";
+    // Spec order: the meta (step 3) comes before the XML declaration (step 4).
+    let both = b"<?xml version='1.0' encoding='utf-8'?><meta charset=windows-1251>\xE9";
+    let s = sniff(both, None, true, &Caps::default());
     assert_eq!(
-        sniff(both, None, true, &Caps::default()).from,
-        EncodingFrom::XmlDeclaration
+        (s.from, s.encoding),
+        (EncodingFrom::Meta, encoding_rs::WINDOWS_1251)
     );
+    // An unknown meta label falls through to the declaration.
+    let s = sniff(
+        b"<?xml version='1.0' encoding='windows-1252'?><meta charset=klingon>\xE9",
+        None,
+        true,
+        &Caps::default(),
+    );
+    assert_eq!(s.from, EncodingFrom::XmlDeclaration);
+    assert_eq!(s.notes.len(), 1);
     let meta_only = b"<?xml version='1.0'?><meta charset=windows-1252>\xE9";
     assert_eq!(
         sniff(meta_only, None, true, &Caps::default()).from,
@@ -285,6 +295,7 @@ fn no_declaration_reads_utf8_or_detects() {
         EncodingFrom::Transport,
         EncodingFrom::Meta,
         EncodingFrom::XmlDeclaration,
+        EncodingFrom::XmlUtf16,
         EncodingFrom::Utf8,
         EncodingFrom::Detected,
     ]
@@ -296,6 +307,7 @@ fn no_declaration_reads_utf8_or_detects() {
             "transport",
             "meta",
             "xml-declaration",
+            "xml-utf-16",
             "utf-8",
             "detected"
         ]
@@ -368,4 +380,105 @@ fn charset_param_reads_the_mime_parameter() {
         charset_param("text/html; x=\"a;charset=bad\"; charset=ok"),
         Some("ok")
     );
+}
+
+#[test]
+fn transport_single_byte_legacy_on_utf8_bytes_reads_utf8_with_a_note() {
+    let bytes = "<p>Gr\u{fc}\u{df}e".as_bytes();
+    let s = sniff(bytes, Some("iso-8859-1"), false, &Caps::default());
+    assert_eq!((s.encoding, s.from), (UTF_8, EncodingFrom::Utf8));
+    assert_eq!(s.declared.as_deref(), Some("iso-8859-1"));
+    assert_eq!(
+        s.notes,
+        [EncodingNote::DeclaredButUtf8 {
+            declared: "iso-8859-1".into()
+        }]
+    );
+    // Pure ASCII: the transport wins, no note.
+    let s = sniff(b"<p>plain", Some("iso-8859-1"), false, &Caps::default());
+    assert_eq!(
+        (s.from, s.encoding),
+        (EncodingFrom::Transport, WINDOWS_1252)
+    );
+    assert!(s.notes.is_empty());
+    // The remaps still never touch a transport label.
+    let s = sniff(bytes, Some("utf-16le"), false, &Caps::default());
+    assert_eq!((s.from, s.encoding), (EncodingFrom::Transport, UTF_16LE));
+}
+
+#[test]
+fn multi_byte_legacy_and_xml_declarations_are_not_overridden() {
+    // `\xE3\x81\x82` is valid UTF-8 (a hiragana) and also valid Shift_JIS and GBK text.
+    let bytes = "<p>\u{3042}".as_bytes();
+    for label in ["shift_jis", "gbk", "euc-kr", "big5"] {
+        let s = sniff(bytes, Some(label), false, &Caps::default());
+        assert_eq!(s.from, EncodingFrom::Transport, "{label}");
+        assert!(s.notes.is_empty(), "{label}");
+        let html = format!("<meta charset={label}><p>\u{3042}");
+        let s = go(html.as_bytes());
+        assert_eq!(s.from, EncodingFrom::Meta, "{label}");
+        assert!(s.notes.is_empty(), "{label}");
+    }
+    let xml = "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><p>Gr\u{fc}\u{df}e</p>";
+    let s = sniff(xml.as_bytes(), None, true, &Caps::default());
+    assert_eq!(s.from, EncodingFrom::XmlDeclaration);
+    assert_eq!(s.encoding, WINDOWS_1252);
+    assert!(s.notes.is_empty());
+}
+
+#[test]
+fn xml_utf16_without_a_mark_is_known_by_its_pattern() {
+    let le: Vec<u8> = "<?xml version=\"1.0\"?><a>h\u{e9}</a>"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let be: Vec<u8> = "<?xml version=\"1.0\"?><a>h\u{e9}</a>"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let s = sniff(&le, None, true, &Caps::default());
+    assert_eq!((s.encoding, s.from), (UTF_16LE, EncodingFrom::XmlUtf16));
+    assert!(decode(&le, &s).text.ends_with("h\u{e9}</a>"));
+    let s = sniff(&be, None, true, &Caps::default());
+    assert_eq!(
+        (s.encoding, s.from),
+        (encoding_rs::UTF_16BE, EncodingFrom::XmlUtf16)
+    );
+    // Only for XML, and a transport charset still wins.
+    assert_ne!(
+        sniff(&le, None, false, &Caps::default()).from,
+        EncodingFrom::XmlUtf16
+    );
+    assert_eq!(
+        sniff(&le, Some("utf-16le"), true, &Caps::default()).from,
+        EncodingFrom::Transport
+    );
+}
+
+#[test]
+fn the_same_unknown_label_is_noted_once() {
+    let s = go(b"<meta charset=klingon><meta charset=klingon><meta charset=elvish>");
+    assert_eq!(
+        s.notes,
+        [
+            EncodingNote::UnknownLabel("klingon".into()),
+            EncodingNote::UnknownLabel("elvish".into())
+        ]
+    );
+    let s = sniff(
+        b"<meta charset=klingon>",
+        Some("klingon"),
+        false,
+        &Caps::default(),
+    );
+    assert_eq!(s.notes.len(), 1);
+}
+
+#[test]
+fn prescan_does_not_remap_labels() {
+    assert_eq!(
+        prescan(b"<meta charset=utf-16le>").as_deref(),
+        Some("utf-16le")
+    );
+    assert_eq!(go(b"<meta charset=utf-16le>").encoding, UTF_8);
 }
