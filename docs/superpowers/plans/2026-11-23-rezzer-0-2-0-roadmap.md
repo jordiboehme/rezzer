@@ -12,6 +12,8 @@ Date: 2026-11-23. Decided by Jordi on 2026-11-23 (engram jordi/projects/rezzer/r
 
 0.3.0: the rest of the PDF plan (plan b tasks b4 to b9 and the close b10 with 0 wrong in every set). After that: PowerPoint, Word, EPUB and the language work (branch `feat/office-readers`).
 
+0.2.1 or later (Jordi, 2026-11-24): archives beyond ZIP: tar, tar.gz/tgz, tar.bz2, tar.xz, tar.zst, the single compressed files (.gz, .bz2, .xz, .zst) and 7z. A path that appears twice in a tar is converted in every version, with names that do not conflict and frontmatter that carries the time dimension (version order, tar mtime, which one is current).
+
 ## Order and branches
 
 The integration branch is `fix/pdf-code-blocks` (name kept for the ledgers). One implementer per checkout.
