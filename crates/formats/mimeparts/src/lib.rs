@@ -99,8 +99,9 @@ pub enum Problem {
     /// not read. `size` is the length of the whole block.
     HeaderTooLarge { part: String, size: u64 },
     /// mail-parser's boundary search budget was spent: this multipart was not opened and is
-    /// listed as a part without bytes.
-    SearchCut { part: String },
+    /// listed as a part without bytes. `offset` is the byte offset of its header block in
+    /// the input, where the cut happened.
+    SearchCut { part: String, offset: u64 },
     /// The structure of a part is damaged and mail-parser read it leniently. `what` is
     /// `missing_delimiter` (no delimiter ended the part), `fallback_delimiter` (a delimiter
     /// in the middle of a line ended it) or `no_blank_line` (its header block did not end
@@ -401,7 +402,11 @@ impl Walk<'_> {
             }
         }
         let (decoded_len, bytes) = if flags.contains(PartFlags::SEARCH_LIMIT) {
-            self.problems.push(Problem::SearchCut { part: id.clone() });
+            // Encoded nested messages are off, so every part's offsets are in the input.
+            self.problems.push(Problem::SearchCut {
+                part: id.clone(),
+                offset: u64::from(part.offset_header()),
+            });
             (0, None)
         } else if flags.contains(PartFlags::HEADER_LIMIT) {
             // The fields past the header cap may have named the transfer encoding or a

@@ -447,3 +447,29 @@ fn siblings_under_the_budget_read_as_before() {
         message.problems
     );
 }
+
+#[test]
+fn a_search_cut_names_its_offset() {
+    let input = sibling_multiparts(40, 64 << 10);
+    let caps = Caps {
+        min_search_bytes: 0,
+        ..Caps::default()
+    };
+    let message = parse(&input, &caps).expect("parses");
+    let cuts: Vec<(&str, u64)> = message
+        .problems
+        .iter()
+        .filter_map(|p| match p {
+            Problem::SearchCut { part, offset } => Some((part.as_str(), *offset)),
+            _ => None,
+        })
+        .collect();
+    assert!(!cuts.is_empty());
+    for (part, offset) in cuts {
+        let at = usize::try_from(offset).expect("offset");
+        assert!(
+            input[at..].starts_with(b"Content-Type: multipart/mixed; boundary=Y"),
+            "{part} at {offset}"
+        );
+    }
+}
