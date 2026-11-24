@@ -2884,6 +2884,7 @@ dependencies = [
  "percent-encoding",
  "predicates",
  "rezzer-cli",
+ "rezzer-collection",
  "rezzer-derez",
  "rezzer-limits",
  "rezzer-model",
@@ -2894,6 +2895,7 @@ dependencies = [
  "rezzer-read-sheet",
  "rezzer-read-text",
  "rezzer-render",
+ "rustix",
  "saphyr-parser",
  "serde_json",
  "sha2",
@@ -2907,12 +2909,15 @@ name = "rezzer-cli"
 version = "0.1.1"
 dependencies = [
  "clap",
+ "rezzer-collection",
  "rezzer-derez",
  "rezzer-limits",
  "rezzer-mcp",
  "rezzer-model",
  "rezzer-pipeline",
+ "rezzer-read-text",
  "rezzer-render",
+ "tempfile",
  "tokio",
 ]
 
@@ -3810,6 +3815,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys",

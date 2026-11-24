@@ -2,13 +2,22 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `convert`, `inspect`, `formats` and `mcp`.
+//!
+//! `convert` turns a folder or a ZIP archive into a collection in an output folder: one
+//! Markdown file per source file, an overview per folder and a journal. It shows how far it
+//! is on stderr and prints one summary line on stdout at the end. Ctrl-C stops it after the
+//! files in work; the same command then goes on where it stopped. A second Ctrl-C ends it at
+//! once, which is safe too: the journal and the temporary files keep the output whole.
 //!
 //! Exit codes: 0 complete, 2 partial, 1 failed or any error (usage errors too, so 2 always
-//! means a partial read). Errors go to stderr as one line `rezzer: <message>`.
+//! means a partial result). For `convert`, 2 means a file was read only in part or not at
+//! all, and 1 also means the run was stopped. Errors go to stderr as one line
+//! `rezzer: <message>`.
 
 #![forbid(unsafe_code)]
 
+mod convert;
 mod derez;
 mod formats;
 mod inspect;
@@ -51,6 +60,9 @@ enum Command {
     /// Read a file and print it as Markdown.
     #[command(alias = "rez")]
     Read(ReadArgs),
+    /// Convert a folder or a ZIP archive into a collection of Markdown files with
+    /// overviews. Stop it with Ctrl-C and run the same command again to resume.
+    Convert(ConvertArgs),
     /// Show the detected format of a file, its size and hash, without reading it.
     Inspect {
         /// The file to inspect.
@@ -136,6 +148,66 @@ struct ReadArgs {
     /// for more sheets. It changes only the Markdown: --json prints all sheets.
     #[arg(long = "sheet", value_name = "SELECTOR")]
     sheets: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+#[command(
+    after_help = "Exit codes: 0 when every file was read in full, 2 when a file was read \
+only in part or not at all, 1 when the run failed or was stopped. Ctrl-C stops the run after \
+the files in work. Run the same command again to resume. A second Ctrl-C stops at once. The \
+output stays whole either way."
+)]
+struct ConvertArgs {
+    /// The folder or ZIP archive to convert.
+    source: PathBuf,
+    // The angle brackets are help text for clap, not HTML.
+    #[allow(rustdoc::invalid_html_tags)]
+    /// The output folder. The collection goes into a folder in it named after the source,
+    /// for example <DIR>/docs for the folder docs. Its run state is in <DIR>/docs/.rezzer. A
+    /// second run with the same source and output reads only new and changed files.
+    #[arg(short = 'o', long = "output-dir", value_name = "DIR")]
+    output_dir: PathBuf,
+    /// How many files are read at once. Default: one less than the number of CPU threads,
+    /// at least 1. At most 256.
+    #[arg(long, value_name = "N", value_parser = jobs)]
+    jobs: Option<usize>,
+    /// Show no progress on stderr. Errors and the summary on stdout are still shown.
+    #[arg(long)]
+    quiet: bool,
+    /// Also convert files and folders whose name starts with a dot. Without it they are
+    /// listed as not read.
+    #[arg(long)]
+    include_hidden: bool,
+    /// Largest part in tokens. A larger document is written as a main document plus parts
+    /// in a folder next to it. 0 writes one file. Default 10000.
+    #[arg(long, value_name = "TOKENS", value_parser = part_size)]
+    part_size: Option<usize>,
+    /// How sheet tables are written: table (Markdown tables) or records (one list item per
+    /// row with the column header of each value). Default from the config file, else table.
+    #[arg(long, value_name = "table|records")]
+    table_style: Option<TableStyle>,
+    /// Which notes the Markdown shows: full, brief or none. Default from the config file,
+    /// else brief. See rezzer read --help.
+    #[arg(long, value_name = "full|brief|none")]
+    notes: Option<NoteLevel>,
+}
+
+/// The most workers `--jobs` takes. Each worker is a thread and may hold an archive member
+/// of up to 64 MiB in memory (see the rezzer-collection crate docs), so a typo like
+/// `--jobs 10000` would ask for hundreds of GiB. 256 is more than the threads of any machine
+/// Rezzer runs on today.
+const MAX_JOBS: usize = 256;
+
+/// A `--jobs` value: a whole number from 1 to [`MAX_JOBS`].
+fn jobs(text: &str) -> Result<usize, String> {
+    let n: usize = text
+        .trim()
+        .parse()
+        .map_err(|_| format!("{text:?} is not a whole number"))?;
+    if !(1..=MAX_JOBS).contains(&n) {
+        return Err(format!("give a number from 1 to {MAX_JOBS}"));
+    }
+    Ok(n)
 }
 
 /// A `--part-size` value: a whole number, 0 or at least 2500.
@@ -229,6 +301,7 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
             after_read(&args.path);
             Ok(code)
         }
+        Command::Convert(args) => convert::run(load_config()?, registry, &args),
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
         Command::Mcp => mcp(load_config()?, registry),
