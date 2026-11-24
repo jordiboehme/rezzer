@@ -33,20 +33,27 @@
 mod encoding;
 mod parse;
 mod probe;
+mod prolog;
 mod provenance;
 mod scan;
 mod sink;
 mod tree;
 mod work;
+mod xml;
+mod xmlscan;
 
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
-pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html, token_work_bound};
-pub use probe::{Probe, parser_steps, probe};
+pub use parse::{
+    ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
+};
+pub use probe::{Probe, parser_steps, probe, xml_parser_steps};
+pub use prolog::{PROLOG_BYTES, Prolog, prolog, wants_xml};
 pub use provenance::{Provenance, SingleFile, provenance};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use work::work_steps;
+pub use xml::xml_token_work_bound;
 
 /// The caps on what one page may make Rezzer build. HTML is untrusted: every cap stops growth
 /// where it is reached and is reported in [`ParseFacts::cut`] as a [`CapHit`]; nothing panics
@@ -174,6 +181,15 @@ pub struct Caps {
     /// A higher cap costs the bound linearly: about 39,000 steps per piece with the default
     /// caps.
     pub max_pending_table_text: usize,
+    /// Bytes of a namespace prefix on the XML path ([`parse_page`]): the prefix of a tag or
+    /// attribute name, and the name a tag declares with `xmlns:NAME`. xml5ever compares
+    /// prefixes as strings in every namespace scope it searches, so this bounds the work of
+    /// one lookup ([`xml_token_work_bound`]). A longer prefix stops the XML read as one XML
+    /// error (`CapHit "xml_prefix_bytes"`) and the page is read with html5ever, which has no
+    /// namespaces. Reason: real prefixes are short words (`xlink`, `epub`, `xsl`, `dcterms`,
+    /// `openSearch`), about 12 bytes at most; 32 keeps them all, and the bound of one token
+    /// grows linearly with it.
+    pub max_xml_prefix_bytes: usize,
     /// Bytes of an encoding label kept in an [`EncodingNote`]. Reason: every label of the
     /// WHATWG Encoding standard is under 20 bytes, so a longer one is not a label; 64 keeps
     /// any near miss readable and bounds what a hostile page can put into a note. A cut
@@ -197,6 +213,7 @@ impl Default for Caps {
             max_open_elements: 4096,
             max_formatting_entries: 256,
             max_pending_table_text: 8192,
+            max_xml_prefix_bytes: 32,
             max_label_bytes: 64,
         }
     }
@@ -207,7 +224,9 @@ impl Default for Caps {
 pub struct CapHit {
     /// The cap: `"nodes"`, `"depth"`, `"attrs"`, `"attr_bytes"`, `"data_url_bytes"`,
     /// `"tag_attrs"`, `"formatting_attrs"`, `"formatting_attr_bytes"`, `"work"`,
-    /// `"open_elements"`, `"formatting_entries"` or `"pending_table_text"`.
+    /// `"open_elements"`, `"formatting_entries"`, `"pending_table_text"` or
+    /// `"xml_prefix_bytes"` (the XML read stopped at a longer prefix and the page was read as
+    /// HTML; `value` is the prefix's length).
     pub cap: &'static str,
     /// What the page asked for. For `"nodes"` the number of nodes the whole page would have
     /// made (text after the cap counted once per run of text); for `"depth"` the deepest

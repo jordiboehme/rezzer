@@ -196,6 +196,11 @@ impl Sink {
         self.steps.get().saturating_sub(self.moved.get())
     }
 
+    /// The parse errors reported so far.
+    pub(crate) fn parse_errors(&self) -> u32 {
+        self.inner.borrow().facts.parse_errors
+    }
+
     /// Records a cap hit found outside the sink (the parse driver and its token gate).
     pub(crate) fn cut(&self, cap: &'static str, value: u64, max: u64) {
         record(&mut self.inner.borrow_mut().facts.cut, cap, value, max);

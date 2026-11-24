@@ -48,3 +48,11 @@ pub fn probe() -> Option<Probe> {
 pub fn parser_steps() -> u64 {
     html5ever::work_steps()
 }
+
+/// xml5ever's work counter on this thread (namespace scopes visited and keys and prefix bytes
+/// compared in them, elements visited in the end tag's walk, attributes compared and moved in
+/// the tokenizer). It only grows; a test reads it before and after a call. Counted in every
+/// build.
+pub fn xml_parser_steps() -> u64 {
+    xml5ever::work_steps()
+}

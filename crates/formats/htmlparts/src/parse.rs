@@ -31,7 +31,9 @@ pub struct ParseFacts {
     pub quirks: bool,
     /// The doctype name as html5ever read it (lowercased), if there is one.
     pub doctype: Option<String>,
-    /// An internal DTD subset was dropped before parsing (XHTML only; false here).
+    /// The DOCTYPE's internal subset was dropped before parsing (by [`parse_page`], on both
+    /// the XML and the HTML path): its entities are never expanded and its text reaches no
+    /// tree.
     pub subset_dropped: bool,
     /// The caps that were reached, each once.
     pub cut: Vec<CapHit>,
@@ -48,7 +50,7 @@ pub struct Parsed {
 
 /// Largest piece handed to html5ever at once. Reason: its text buffers have u32 lengths, so a
 /// piece must stay below 4 GiB whatever the caller sets.
-const MAX_PIECE: usize = 1 << 30;
+pub(crate) const MAX_PIECE: usize = 1 << 30;
 
 /// Work steps every page may spend on top of `max_work_per_byte` per byte. Reason: a page
 /// starts with fixed work (implied `html`, `head` and `body`, the first scope checks) that a
@@ -337,6 +339,19 @@ const SWITCHES: [&str; 9] = [
 /// tag with k attributes would cost k * k / 2 steps that no check between tokens could stop.
 /// Memory: the attribute bytes in the tree are at most 1/8 of the count; text is copied once.
 pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Parsed {
+    parse_html_within(text, caps, tick, u64::MAX)
+}
+
+/// [`parse_html`] with a ceiling on the work of the whole parse on top of the per-byte
+/// allowance: the work allowed after `b` bytes is the smaller of `max_work_per_byte * b +`
+/// [`WORK_ALLOWANCE`] and `ceiling`. The fallback after an XML read passes what the page's
+/// allowance has left, so both parses together stay within one allowance.
+fn parse_html_within(
+    text: &str,
+    caps: &Caps,
+    tick: &mut dyn FnMut() -> bool,
+    ceiling: u64,
+) -> Parsed {
     let opts = TreeBuilderOpts {
         scripting_enabled: false,
         iframe_srcdoc: false,
@@ -345,7 +360,7 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
     let gate = Gate {
         builder: TreeBuilder::new(Sink::new(caps), opts),
         parser_start: html5ever::work_steps(),
-        allowed: Cell::new(WORK_ALLOWANCE),
+        allowed: Cell::new(WORK_ALLOWANCE.min(ceiling)),
         closed: Cell::new(false),
         switch: Cell::new(Switch::Data),
         caps: caps.clone(),
@@ -374,7 +389,8 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
             gate.allowed.set(
                 caps.max_work_per_byte
                     .saturating_mul(to as u64)
-                    .saturating_add(WORK_ALLOWANCE),
+                    .saturating_add(WORK_ALLOWANCE)
+                    .min(ceiling),
             );
             gate.piece_end.set(to);
             feed(&tokenizer, &text[fed..to]);
@@ -500,15 +516,7 @@ impl Gate {
     /// is exact to about one token. Constant work: the queue holds the rest of one piece in at
     /// most a few buffers.
     fn offset(&self) -> u64 {
-        let mut rest = Vec::new();
-        while let Some(buf) = self.queue.pop_front() {
-            rest.push(buf);
-        }
-        let left: usize = rest.iter().map(|b| b.len()).sum();
-        for buf in rest.into_iter().rev() {
-            self.queue.push_front(buf);
-        }
-        self.piece_end.get().saturating_sub(left) as u64
+        read_to(&self.queue, self.piece_end.get())
     }
 
     /// Closes the gate: no further token reaches the tree builder and the tree is frozen. The
@@ -929,9 +937,103 @@ impl TokenSink for Gate {
     }
 }
 
+/// The parser that built a page's tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParserUsed {
+    /// html5ever.
+    Html,
+    /// xml5ever, on a well-formed XHTML page.
+    Xml,
+    /// xml5ever stopped at an XML error and the page was read again with html5ever, whose
+    /// tree is used. `errors` counts the errors up to and in the token that stopped the XML
+    /// read. The read stops at the first one, so this is at most one per prefix lookup and
+    /// per namespace declaration of that token and one for its end tag:
+    /// `2 * max_tag_attrs + 2`.
+    XmlThenHtml { errors: u32 },
+}
+
+impl ParserUsed {
+    /// `html`, `xml` or `xml-then-html`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Xml => "xml",
+            Self::XmlThenHtml { .. } => "xml-then-html",
+        }
+    }
+}
+
+/// Parses a page with the parser spec 4.3 chooses: xml5ever when `xml` (see
+/// [`crate::wants_xml`]), html5ever otherwise, and html5ever again when the XML read stops at
+/// an XML error (a parse error, a prefix over [`Caps::max_xml_prefix_bytes`], or elements
+/// still open at the end of the text). Before either parser, the DOCTYPE's internal subset is
+/// blanked (its bytes become spaces, so offsets into the text stay the same) and
+/// [`ParseFacts::subset_dropped`] set: no entity of it is expanded and none of its text
+/// reaches the tree.
+///
+/// Both parses share one work budget, the allowance of [`parse_html`] for the page: the
+/// fallback keeps its per-byte allowance but may not spend more than what the XML read left
+/// of the whole page's allowance, so a page cannot double its allowance by failing the XML
+/// read. A cap or a stopped `tick` during the XML read is no XML error: its tree is kept.
+pub fn parse_page(
+    text: &str,
+    xml: bool,
+    caps: &Caps,
+    tick: &mut dyn FnMut() -> bool,
+) -> (Parsed, ParserUsed) {
+    let prolog = crate::prolog::prolog(text);
+    let blanked = crate::prolog::without_subset(text, &prolog);
+    let dropped = blanked.is_some();
+    let text = blanked.as_deref().unwrap_or(text);
+    if !xml {
+        let mut parsed = parse_html(text, caps, tick);
+        parsed.facts.subset_dropped = dropped;
+        return (parsed, ParserUsed::Html);
+    }
+    let run = crate::xml::parse_xml(text, caps, tick);
+    let Some(errors) = run.errors else {
+        let mut parsed = run.parsed;
+        parsed.facts.subset_dropped = dropped;
+        return (parsed, ParserUsed::Xml);
+    };
+    let page = caps
+        .max_work_per_byte
+        .saturating_mul(text.len() as u64)
+        .saturating_add(WORK_ALLOWANCE);
+    let mut parsed = parse_html_within(text, caps, tick, page.saturating_sub(run.spent));
+    parsed.facts.subset_dropped = dropped;
+    if let Some(hit) = run.prefix_hit {
+        crate::record_at(
+            &mut parsed.facts.cut,
+            hit.cap,
+            hit.value,
+            hit.max,
+            hit.at,
+            hit.unread,
+            hit.dropped,
+            hit.skipped,
+        );
+    }
+    (parsed, ParserUsed::XmlThenHtml { errors })
+}
+
+/// The offset in the text a tokenizer has read to: `piece_end` less what is left in its
+/// queue. Constant work: the queue holds the rest of one piece in at most a few buffers.
+pub(crate) fn read_to(queue: &BufferQueue, piece_end: usize) -> u64 {
+    let mut rest = Vec::new();
+    while let Some(buf) = queue.pop_front() {
+        rest.push(buf);
+    }
+    let left: usize = rest.iter().map(|b| b.len()).sum();
+    for buf in rest.into_iter().rev() {
+        queue.push_front(buf);
+    }
+    piece_end.saturating_sub(left) as u64
+}
+
 /// The end of the next piece: `step` bytes moved back to a character boundary, or forward to
 /// the end of the first character when that is longer than `step`.
-fn piece_end(s: &str, step: usize) -> usize {
+pub(crate) fn piece_end(s: &str, step: usize) -> usize {
     if s.len() <= step {
         return s.len();
     }

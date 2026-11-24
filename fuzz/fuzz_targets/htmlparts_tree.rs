@@ -3,13 +3,18 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The capped HTML tree on arbitrary bytes (lossy UTF-8), under small caps so every cap is
-//! reached often. It must never panic, and the tree must stay within the caps.
+//! reached often, through html5ever alone or through xml5ever with the html5ever fallback
+//! (the first byte picks the path). It must never panic, and the tree must stay within the
+//! caps.
 #![no_main]
 
-use htmlparts::{Caps, NodeId, parse_html};
+use htmlparts::{Caps, NodeId, ParserUsed, parse_page};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
+    let (xml, data) = data
+        .split_first()
+        .map_or((false, data), |(o, r)| (o & 1 == 1, r));
     let text = String::from_utf8_lossy(data);
     let caps = Caps {
         max_nodes: 300,
@@ -25,13 +30,15 @@ fuzz_target!(|data: &[u8]| {
         max_open_elements: 24,
         max_formatting_entries: 6,
         max_pending_table_text: 5,
+        max_xml_prefix_bytes: 6,
         max_label_bytes: 8,
     };
     let mut ticks = 0u32;
-    let parsed = parse_html(&text, &caps, &mut || {
+    let (parsed, used) = parse_page(&text, xml, &caps, &mut || {
         ticks += 1;
         ticks < 200
     });
+    assert_eq!(xml, used != ParserUsed::Html);
     let tree = &parsed.tree;
     assert!(tree.len() <= caps.max_nodes);
     let mut stack = vec![(tree.document(), 0u32)];
