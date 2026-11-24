@@ -38,7 +38,7 @@ pub struct Facets {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<OutlineEntry>,
     /// What a web page or HTML mail body says about itself and how it was read. Set by the
-    /// HTML reader only.
+    /// HTML reader, and later by the mail reader for an HTML body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
 }
@@ -283,8 +283,8 @@ pub struct FormField {
     /// Physical pages (1-based) that show the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u32>,
-    /// The group the field belongs to, for example the `fieldset` legend of an HTML form or the
-    /// parent field name of a PDF form. `None` when the field stands alone.
+    /// The group the field belongs to: the legend of the `fieldset` around an HTML form
+    /// control. `None` when the field stands alone or the reader sets no group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
 }
@@ -672,7 +672,9 @@ pub struct TableNote {
     /// True when the first column holds row headers.
     #[serde(default, skip_serializing_if = "is_false")]
     pub header_column: bool,
-    /// The sort order a header declares (`aria-sort`), as (column heading, direction).
+    /// Columns whose cells carry a hidden sort key (`data-sort-value` or a `data` value) that
+    /// differs from the visible text, as (column heading, number of such cells). The keys
+    /// themselves are not kept; there is no sort direction here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sort_keys: Vec<(String, u64)>,
     /// Set when the table was used for page layout, not data, and how it was read.
