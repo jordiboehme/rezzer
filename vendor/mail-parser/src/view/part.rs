@@ -219,8 +219,12 @@ impl PartFlags {
     /// ([`crate::MessageParser::boundary_search_factor`]): this multipart was
     /// not opened and is kept as a leaf.
     pub const SEARCH_LIMIT: PartFlags = PartFlags(flag::SEARCH_LIMIT as u8);
+    /// The header block was longer than
+    /// [`crate::MessageParser::max_header_bytes`]: the fields that end past
+    /// the cap were neither parsed nor stored.
+    pub const HEADER_LIMIT: PartFlags = PartFlags(flag::HEADER_LIMIT as u8);
 
-    pub(crate) const NAMES: [(PartFlags, &'static str); 7] = [
+    pub(crate) const NAMES: [(PartFlags, &'static str); 8] = [
         (PartFlags::MISSING_DELIMITER, "missing_delimiter"),
         (PartFlags::FALLBACK_DELIMITER, "fallback_delimiter"),
         (PartFlags::NO_BLANK_LINE, "no_blank_line"),
@@ -228,6 +232,7 @@ impl PartFlags {
         (PartFlags::NESTING_LIMIT, "nesting_limit"),
         (PartFlags::LIMIT_REACHED, "limit_reached"),
         (PartFlags::SEARCH_LIMIT, "search_limit"),
+        (PartFlags::HEADER_LIMIT, "header_limit"),
     ];
 }
 

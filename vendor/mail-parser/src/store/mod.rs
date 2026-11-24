@@ -161,6 +161,7 @@ pub(crate) mod flag {
     pub(crate) const NESTING_LIMIT: u16 = 1 << 4;
     pub(crate) const LIMIT_REACHED: u16 = 1 << 5;
     pub(crate) const SEARCH_LIMIT: u16 = 1 << 6;
+    pub(crate) const HEADER_LIMIT: u16 = 1 << 7;
     pub(crate) const MASK: u16 = 0xff;
 }
 

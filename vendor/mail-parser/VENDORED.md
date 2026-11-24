@@ -16,7 +16,9 @@
   `PartFlags::SEARCH_LIMIT`) and a count of the bytes those searches read
   (`mail_parser::work::work_steps()`); without it, crafted input made the parse read the rest
   of the input once per multipart part (UPSTREAM.md). No memo or search was changed, so the
-  parse result is the same until the budget is spent.
+  parse result is the same until the budget is spent. A second commit adds the header block
+  cap `MessageParser::max_header_bytes` (unlimited by default) and
+  `PartFlags::HEADER_LIMIT`.
 - Check: `vendor/mail-parser-diff` dumps the part trees (every part with its parent, kind,
   offsets, flags, encoding, content type, boundary and children; every message with its body
   lists) for this package's `resources/` folder, 84 hostile shapes and 300,000 generated

@@ -56,3 +56,13 @@ parse does not consume:
 Until the budget is spent, the parse result is the same as before by construction: no memo
 or search was changed. A differential run (`vendor/mail-parser-diff`, see VENDORED.md)
 compares the part trees of the published crate and this copy.
+
+# Header block cap: a new option
+
+`MessageParser::max_header_bytes(n)`: a header field that ends more than `n` bytes after the
+start of its header block is not parsed and not stored; the block is still walked to its end
+(a cheap line scan) and the part is flagged with the new `PartFlags::HEADER_LIMIT`. Without
+the option nothing changes. The reason: the Content-Type parser tries an RFC 2047 encoded
+word at each ` =?` in a parameter value and may read up to about 2,000 bytes per attempt, so
+a hostile parameter value costs about 150 ns per byte, linear but large; the cap bounds the
+cost of one block.

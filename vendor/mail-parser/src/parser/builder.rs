@@ -428,7 +428,7 @@ impl<'p, 'd> Builder<'p, 'd> {
                 0
             } else {
                 flag::NO_BLANK_LINE
-            },
+            } | if block.cut { flag::HEADER_LIMIT } else { 0 },
         });
         if message_empty && let Some(entry) = self.data.messages.get_mut(message as usize) {
             entry.root = part_id;

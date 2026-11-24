@@ -50,6 +50,8 @@ pub(super) struct Block {
     pub(super) body: usize,
     terminator: Terminator,
     pub(super) mime: Mime,
+    /// Header fields past the header block cap were left unparsed.
+    pub(super) cut: bool,
 }
 
 impl Block {
@@ -155,6 +157,8 @@ impl Builder<'_, '_> {
     pub(super) fn header_block(&mut self, src: &[u8], offset: usize) -> Block {
         let mut mime = Mime::default();
         let mut line = offset;
+        let mut cut = false;
+        let limit = offset.saturating_add(self.conf.header_limit());
         loop {
             let rest = src.get(line..).unwrap_or_default();
             if rest.is_empty() {
@@ -162,6 +166,7 @@ impl Builder<'_, '_> {
                     body: src.len(),
                     terminator: Terminator::Eof,
                     mime,
+                    cut,
                 };
             }
             if self.has_open_boundaries()
@@ -172,6 +177,7 @@ impl Builder<'_, '_> {
                     body: delimiter.line,
                     terminator: Terminator::Delimiter(delimiter),
                     mime,
+                    cut,
                 };
             }
             let skip = rest.iter().take_while(|&&byte| is_line_space(byte)).count();
@@ -181,6 +187,7 @@ impl Builder<'_, '_> {
                         body: src.len(),
                         terminator: Terminator::Eof,
                         mime,
+                        cut,
                     };
                 }
                 Some(b'\n') => {
@@ -188,6 +195,7 @@ impl Builder<'_, '_> {
                         body: line + skip + 1,
                         terminator: Terminator::Blank,
                         mime,
+                        cut,
                     };
                 }
                 Some(_) => {}
@@ -207,6 +215,7 @@ impl Builder<'_, '_> {
                             body,
                             terminator,
                             mime,
+                            cut,
                         };
                     }
                     Fold::Continue => {
@@ -215,13 +224,19 @@ impl Builder<'_, '_> {
                     }
                 },
             };
-            self.push_header(
-                src,
-                &name,
-                field_start,
-                field_start + name.colon + 1..field_end,
-                &mut mime,
-            );
+            // Checked before the field is parsed: a field that ends past the cap is
+            // neither parsed nor stored, and the rest of the block is only walked.
+            if cut || field_end > limit {
+                cut = true;
+            } else {
+                self.push_header(
+                    src,
+                    &name,
+                    field_start,
+                    field_start + name.colon + 1..field_end,
+                    &mut mime,
+                );
+            }
             line = field_end;
         }
     }

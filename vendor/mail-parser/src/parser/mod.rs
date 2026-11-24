@@ -129,6 +129,7 @@ pub struct MessageParser {
     max_parts: u32,
     max_encoded_nesting: u32,
     search_factor: Option<u32>,
+    max_header_bytes: usize,
     kernel: Kernel,
 }
 
@@ -153,6 +154,7 @@ impl MessageParser {
             max_parts: DEFAULT_MAX_PARTS,
             max_encoded_nesting: DEFAULT_MAX_ENCODED_NESTING,
             search_factor: None,
+            max_header_bytes: usize::MAX,
             kernel: Kernel::best(),
         }
     }
@@ -245,6 +247,21 @@ impl MessageParser {
     pub fn boundary_search_factor(mut self, factor: usize) -> Self {
         self.search_factor = Some(u32::try_from(factor).unwrap_or(u32::MAX));
         self
+    }
+
+    /// Maximum length of a header block in bytes; unlimited by default. A
+    /// field that ends more than `bytes` after the start of its block is not
+    /// parsed and not stored, the rest of the block is only walked to find its
+    /// end, and the part is flagged
+    /// [`PartFlags::HEADER_LIMIT`](crate::PartFlags::HEADER_LIMIT). Parsing a
+    /// hostile parameter value costs far more per byte than walking it.
+    pub fn max_header_bytes(mut self, bytes: usize) -> Self {
+        self.max_header_bytes = bytes;
+        self
+    }
+
+    pub(crate) fn header_limit(&self) -> usize {
+        self.max_header_bytes
     }
 
     pub(crate) fn search_budget(&self, len: usize) -> u64 {
