@@ -1,0 +1,375 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! MIME part trees, transfer decoding and caps. Every message is built here; none comes
+//! from a file.
+//!
+//! The bound on mail-parser's own work does not rest on its upstream fuzzing alone: the
+//! vendored copy has a linear boundary search (vendor/mail-parser/UPSTREAM.md), the tests
+//! below count its search work at two sizes, and the `mime_parse` fuzz target runs it on
+//! arbitrary input.
+
+use mimeparts::{Caps, MimeError, Problem, parse, work_steps};
+
+/// A Chrome-style MHTML file: one `multipart/related` with the given parts, each
+/// `(content type, transfer encoding, body)`.
+fn mime_related(parts: &[(&str, &str, &[u8])]) -> Vec<u8> {
+    let mut m = b"From: <Saved by Blink>\r\n\
+Snapshot-Content-Location: https://example.com/\r\n\
+Subject: A page\r\n\
+Date: Mon, 23 Nov 2026 10:00:00 +0100\r\n\
+MIME-Version: 1.0\r\n\
+Content-Type: multipart/related;\r\n\
+\ttype=\"text/html\";\r\n\
+\tboundary=\"----MultipartBoundary--abc----\"\r\n\r\n"
+        .to_vec();
+    for (index, (content_type, encoding, body)) in parts.iter().enumerate() {
+        m.extend_from_slice(b"------MultipartBoundary--abc----\r\n");
+        m.extend_from_slice(format!("Content-Type: {content_type}\r\n").as_bytes());
+        m.extend_from_slice(format!("Content-ID: <frame-{index}@mhtml.blink>\r\n").as_bytes());
+        m.extend_from_slice(format!("Content-Transfer-Encoding: {encoding}\r\n").as_bytes());
+        m.extend_from_slice(
+            format!("Content-Location: https://example.com/{index}\r\n\r\n").as_bytes(),
+        );
+        m.extend_from_slice(body);
+        m.extend_from_slice(b"\r\n");
+    }
+    m.extend_from_slice(b"------MultipartBoundary--abc------\r\n");
+    m
+}
+
+/// A message whose multiparts nest `levels` deep, with one text leaf at the bottom.
+fn nested(levels: u32) -> Vec<u8> {
+    let mut m = b"MIME-Version: 1.0\r\n".to_vec();
+    for level in 0..levels {
+        m.extend_from_slice(
+            format!("Content-Type: multipart/mixed; boundary=\"L{level}\"\r\n\r\n--L{level}\r\n")
+                .as_bytes(),
+        );
+    }
+    m.extend_from_slice(b"Content-Type: text/plain\r\n\r\nbottom\r\n");
+    for level in (0..levels).rev() {
+        m.extend_from_slice(format!("--L{level}--\r\n").as_bytes());
+    }
+    m
+}
+
+#[test]
+fn caps_defaults_are_pinned() {
+    let caps = Caps::default();
+    assert_eq!(caps.max_parts, 10_000);
+    assert_eq!(caps.max_depth, 4);
+    assert_eq!(caps.max_part_bytes, 64 << 20);
+    assert_eq!(caps.max_header_bytes, 256 << 10);
+}
+
+#[test]
+fn quoted_printable_and_base64_parts_decode_to_bytes() {
+    let m = mime_related(&[
+        (
+            "text/html; charset=\"utf-8\"",
+            "quoted-printable",
+            b"<p class=3D\"x\">caf=C3=A9 and a long =\r\nline</p>",
+        ),
+        ("image/png", "base64", b"iVBORw0K\r\nGgo="),
+        ("text/css", "binary", b"p { color: red }"),
+    ]);
+    let message = parse(&m, &Caps::default()).expect("parses");
+    assert_eq!(message.problems, vec![]);
+    assert_eq!(message.header("subject"), Some("A page"));
+    assert_eq!(
+        message.header("Snapshot-Content-Location"),
+        Some("https://example.com/")
+    );
+    let ids: Vec<&str> = message.parts.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3"]);
+    let html = &message.parts[0];
+    assert_eq!(html.media_type, "text/html");
+    assert_eq!(html.depth, 1);
+    assert_eq!(html.transfer_encoding.as_deref(), Some("quoted-printable"));
+    assert_eq!(
+        html.bytes(),
+        Some("<p class=\"x\">café and a long line</p>".as_bytes())
+    );
+    assert_eq!(html.decoded_len, html.bytes().map_or(0, |b| b.len() as u64));
+    assert_eq!(html.content_id.as_deref(), Some("frame-0@mhtml.blink"));
+    assert_eq!(
+        html.content_location.as_deref(),
+        Some("https://example.com/0")
+    );
+    let png = &message.parts[1];
+    assert_eq!(png.bytes(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+    assert_eq!(png.decoded_len, 8);
+    assert_eq!(message.parts[2].bytes(), Some(&b"p { color: red }"[..]));
+}
+
+#[test]
+fn charset_is_reported_not_applied() {
+    let m = mime_related(&[("text/html; charset=windows-1252", "8bit", b"caf\xe9")]);
+    let message = parse(&m, &Caps::default()).expect("parses");
+    let part = &message.parts[0];
+    assert_eq!(part.charset.as_deref(), Some("windows-1252"));
+    assert_eq!(part.bytes(), Some(&b"caf\xe9"[..]));
+}
+
+#[test]
+fn folded_parameters_are_read() {
+    let m = mime_related(&[(
+        "text/html;\r\n charset=\"utf-8\";\r\n\tname*0=\"page\";\r\n name*1=\".html\"",
+        "7bit",
+        b"<p>x</p>",
+    )]);
+    let message = parse(&m, &Caps::default()).expect("parses");
+    let part = &message.parts[0];
+    assert_eq!(part.media_type, "text/html");
+    assert_eq!(part.charset.as_deref(), Some("utf-8"));
+    assert!(
+        part.params
+            .contains(&("name".to_string(), "page.html".to_string())),
+        "{:?}",
+        part.params
+    );
+}
+
+#[test]
+fn caps_cut_both_ways() {
+    let leaf: (&str, &str, &[u8]) = ("text/plain", "7bit", b"x");
+    let parts = Caps {
+        max_parts: 3,
+        ..Caps::default()
+    };
+    let three = parse(&mime_related(&[leaf; 3]), &parts).expect("parses");
+    assert_eq!(three.parts.len(), 3);
+    assert_eq!(three.problems, vec![]);
+    let four = parse(&mime_related(&[leaf; 4]), &parts).expect("parses");
+    assert_eq!(four.parts.len(), 3);
+    assert_eq!(four.problems, vec![Problem::PartsCut { more: 1 }]);
+    assert!(four.parts.iter().all(|p| p.bytes() == Some(&b"x"[..])));
+
+    let depth = Caps {
+        max_depth: 2,
+        ..Caps::default()
+    };
+    let two = parse(&nested(2), &depth).expect("parses");
+    assert_eq!(two.problems, vec![]);
+    assert_eq!(two.parts[0].id, "1.1");
+    assert_eq!(two.parts[0].depth, 2);
+    assert_eq!(two.parts[0].bytes(), Some(&b"bottom"[..]));
+    let three = parse(&nested(3), &depth).expect("parses");
+    assert_eq!(
+        three.problems,
+        vec![Problem::DepthCut {
+            part: "1.1".to_string()
+        }]
+    );
+    assert_eq!(three.parts.len(), 1);
+    assert_eq!(three.parts[0].bytes(), None);
+
+    let size = Caps {
+        max_part_bytes: 10,
+        ..Caps::default()
+    };
+    let ten = parse(
+        &mime_related(&[("text/plain", "base64", b"MDEyMzQ1Njc4OQ==")]),
+        &size,
+    )
+    .expect("parses");
+    assert_eq!(ten.problems, vec![]);
+    assert_eq!(ten.parts[0].bytes(), Some(&b"0123456789"[..]));
+    let eleven = parse(
+        &mime_related(&[("text/plain", "base64", b"MDEyMzQ1Njc4OWE=")]),
+        &size,
+    )
+    .expect("parses");
+    assert_eq!(
+        eleven.problems,
+        vec![Problem::PartTooLarge {
+            part: "1".to_string(),
+            size: 11
+        }]
+    );
+    assert_eq!(eleven.parts[0].decoded_len, 11);
+    assert_eq!(eleven.parts[0].bytes(), None);
+}
+
+#[test]
+fn header_cap_cuts_both_ways() {
+    let subject = "x".repeat(200);
+    let m =
+        format!("Subject: {subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n")
+            .into_bytes();
+    let block = m.len() as u64 - "body\r\n".len() as u64;
+    let fits = Caps {
+        max_header_bytes: block as usize,
+        ..Caps::default()
+    };
+    let read = parse(&m, &fits).expect("parses");
+    assert_eq!(read.problems, vec![]);
+    assert_eq!(read.parts[0].charset.as_deref(), Some("utf-8"));
+    let tight = Caps {
+        max_header_bytes: 100,
+        ..Caps::default()
+    };
+    let cut = parse(&m, &tight).expect("parses");
+    assert_eq!(
+        cut.problems,
+        vec![Problem::HeaderTooLarge {
+            part: "0".to_string(),
+            size: block
+        }]
+    );
+    assert_eq!(cut.header("subject"), None);
+    assert_eq!(cut.parts[0].charset, None);
+    assert_eq!(cut.parts[0].bytes(), Some(&b"body\r\n"[..]));
+}
+
+#[test]
+fn no_headers_is_not_mime() {
+    let caps = Caps::default();
+    assert_eq!(
+        parse(b"just some text\nand more", &caps),
+        Err(MimeError::NotMime)
+    );
+    assert_eq!(parse(b"\r\n\r\nbody only", &caps), Err(MimeError::NotMime));
+    assert_eq!(parse(b"", &caps), Err(MimeError::NotMime));
+}
+
+#[test]
+fn bad_transfer_encodings_are_named() {
+    let m = mime_related(&[
+        ("image/png", "base64", b"iVBO*Rw0KGgo="),
+        ("text/plain", "x-uuencode", b"begin 644 a\n`\nend"),
+        ("text/plain", "quoted-printable", b"a=ZZb"),
+    ]);
+    let message = parse(&m, &Caps::default()).expect("parses");
+    assert_eq!(
+        message.problems,
+        vec![
+            Problem::BadTransferEncoding {
+                part: "1".to_string()
+            },
+            Problem::BadTransferEncoding {
+                part: "2".to_string()
+            },
+            Problem::BadTransferEncoding {
+                part: "3".to_string()
+            },
+        ]
+    );
+    assert_eq!(message.parts[0].bytes(), Some(&b"\x89PNG\r\n\x1a\n"[..]));
+    assert_eq!(message.parts[1].bytes(), None);
+    assert_eq!(message.parts[2].bytes(), Some(&b"a=ZZb"[..]));
+}
+
+#[test]
+fn a_single_part_message_is_part_1() {
+    let m = b"Content-Type: text/html; charset=utf-8\r\nContent-Language: de\r\n\r\n<p>x</p>";
+    let message = parse(m, &Caps::default()).expect("parses");
+    assert_eq!(message.parts.len(), 1);
+    let part = &message.parts[0];
+    assert_eq!((part.id.as_str(), part.depth), ("1", 0));
+    assert_eq!(part.content_language.as_deref(), Some("de"));
+    assert_eq!(part.bytes(), Some(&b"<p>x</p>"[..]));
+}
+
+fn unterminated(size: usize) -> Vec<u8> {
+    let mut m = b"Content-Type: multipart/related; boundary=\"B\"\r\n\r\n--B\r\n\
+Content-Type: text/html\r\n\r\n"
+        .to_vec();
+    while m.len() < size {
+        m.extend_from_slice(b"<p>a line of the page that goes on and on</p>\r\n");
+    }
+    m
+}
+
+#[test]
+fn a_boundary_that_never_ends_returns_with_a_problem() {
+    let caps = Caps::default();
+    for size in [1 << 20, 4 << 20] {
+        let message = parse(&unterminated(size), &caps).expect("parses");
+        assert!(message.problems.contains(&Problem::Unterminated));
+        assert_eq!(message.parts.len(), 1);
+        assert!(message.parts[0].decoded_len <= caps.max_part_bytes);
+    }
+}
+
+/// Sibling multiparts split by delimiters in the middle of a line, with the only line
+/// delimiter far away at the end (S1 in the A8a report). Unpatched, each sibling read the
+/// rest of the input again.
+fn sibling_multiparts(parts: usize, filler: usize) -> Vec<u8> {
+    let mut m = b"Content-Type: multipart/mixed; boundary=O\n\n--O\n\
+Content-Type: multipart/mixed; boundary=X\n\nx--X\n"
+        .to_vec();
+    for i in 0..parts {
+        m.extend_from_slice(
+            format!("Content-Type: multipart/mixed; boundary=Y{i}\n\nx--X\n").as_bytes(),
+        );
+    }
+    for _ in 0..filler / 78 {
+        m.extend_from_slice(&[b'a'; 77]);
+        m.push(b'\n');
+    }
+    m.extend_from_slice(b"\n--O--\n");
+    m
+}
+
+/// The same without any line delimiter (S2): each new boundary was searched to the end.
+fn unseen_boundaries(parts: usize, filler: usize) -> Vec<u8> {
+    let mut m = b"Content-Type: multipart/mixed; boundary=O\n\nx--O\n".to_vec();
+    for i in 0..parts {
+        m.extend_from_slice(
+            format!("Content-Type: multipart/mixed; boundary=Z{i}\n\nx--O\n").as_bytes(),
+        );
+    }
+    for _ in 0..filler / 78 {
+        m.extend_from_slice(&[b'a'; 77]);
+        m.push(b'\n');
+    }
+    m
+}
+
+/// Steps of work per input byte for one parse.
+fn steps_per_byte(input: &[u8]) -> f64 {
+    let before = work_steps().expect("debug build");
+    let message = parse(input, &Caps::default()).expect("parses");
+    let steps = work_steps().expect("debug build") - before;
+    assert!(
+        message
+            .problems
+            .iter()
+            .any(|p| matches!(p, Problem::SearchCut { .. })),
+        "the search budget was spent: {:?}",
+        &message.problems[..message.problems.len().min(4)]
+    );
+    steps as f64 / input.len() as f64
+}
+
+#[test]
+fn boundary_search_work_stays_linear() {
+    if work_steps().is_none() {
+        return;
+    }
+    for shape in [sibling_multiparts, unseen_boundaries] {
+        let small = steps_per_byte(&shape(2_000, 64 << 10));
+        let large = steps_per_byte(&shape(8_000, 256 << 10));
+        // The budget is (max_depth + 1) times the input; the reads that follow the parse
+        // add a few more passes. 4 times the input and 4 times the parts must not raise the
+        // work per byte (it did 4-fold before the fix).
+        assert!(small < 16.0 && large < 16.0, "{small} {large}");
+        assert!(large < small * 1.5, "{small} {large}");
+    }
+}
+
+#[test]
+fn siblings_under_the_budget_read_as_before() {
+    let message = parse(&sibling_multiparts(3, 0), &Caps::default()).expect("parses");
+    assert!(
+        !message
+            .problems
+            .iter()
+            .any(|p| matches!(p, Problem::SearchCut { .. })),
+        "{:?}",
+        message.problems
+    );
+}

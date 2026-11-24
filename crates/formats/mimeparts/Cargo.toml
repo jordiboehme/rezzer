@@ -8,4 +8,5 @@ description = "Bounded reading of the parts of MIME messages and web archives, f
 repository = "https://github.com/jordiboehme/rezzer"
 
 [dependencies]
+base64.workspace = true
 mail-parser.workspace = true
