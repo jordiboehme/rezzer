@@ -3,6 +3,30 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Bounded reading of HTML documents into a tree of facts, for untrusted files.
+//!
+//! # Known limits past the list caps
+//!
+//! A page that keeps more than about 4,090 elements open (or fills the list of open
+//! formatting elements) passes the point where start tags are dropped (see [`parse_html`]).
+//! No real page comes near it. Past that point the read keeps the text, but it is not the
+//! tree html5ever would build:
+//!
+//! - The structure is approximate. Dropped elements are missing, and their text goes into
+//!   the element that is open at that moment.
+//! - An end tag that does not match the last dropped start tag reaches html5ever and may
+//!   close an element that was kept. For example, `</span>` can close a kept `span` that
+//!   html5ever would have left open inside a dropped `div`.
+//! - A dropped `svg` or `math` is skipped up to its own end tag. Rezzer does not model how
+//!   an HTML tag such as `<p>` or `<div>` ends SVG or MathML content early, nor the HTML parts
+//!   inside it (`foreignObject`, `desc`, `title`). Content after such a tag is skipped and
+//!   counted in [`CapHit::skipped`]. Inside a skipped `template`, a `style` or `script` under
+//!   such an HTML part does not switch the tokenizer, so the skip can end early and the rest
+//!   of the inert template content is read as text.
+//! - A dropped `template`, `svg` or `math` that is never closed skips everything to the end
+//!   of the text. These bytes are counted in [`CapHit::skipped`].
+//!
+//! Each of these is named in [`ParseFacts::cut`] by a [`CapHit`] with the place where the
+//! dropping began.
 
 #![forbid(unsafe_code)]
 

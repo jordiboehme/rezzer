@@ -1599,6 +1599,32 @@ fn a_table_kept_after_a_dropped_one_keeps_its_cells() {
     }
 }
 
+/// Re-review 7, R1: clearing a stale dropped table keeps the other dropped names, so the end
+/// tag of a `div` dropped after the table is still dropped and does not close the kept `K`.
+#[test]
+fn clearing_a_stale_table_keeps_other_dropped_names() {
+    let caps = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    let page = format!(
+        "<body><div id=K>{}<table><div id=D>inD{}<p>para</p></div>AFTER</div>tail",
+        "<span>".repeat(27),
+        "</span>".repeat(25)
+    );
+    let p = parse_with(&page, &caps);
+    let k: Vec<_> = elements(&p.tree, "div")
+        .into_iter()
+        .filter(|&d| p.tree.attr(d, "id") == Some("K"))
+        .collect();
+    assert_eq!(k.len(), 1);
+    let in_k = text(&p.tree, k[0]);
+    assert!(in_k.ends_with("AFTER"), "{in_k}");
+    assert_eq!(text(&p.tree, p.tree.document()), "inDparaAFTERtail");
+}
+
 /// Re-review 6, N2 and N3: past the drop point, a self-closing `<template/>` still opens a
 /// template (HTML ignores the flag on it), and `svg` or `math` inside a skipped template is
 /// foreign content: CDATA is a CDATA section and an SVG `style` is no raw text, so the skip

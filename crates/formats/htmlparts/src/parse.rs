@@ -331,7 +331,7 @@ const SWITCHES: [&str; 9] = [
 /// took 52 to 56 ms.
 ///
 /// The tokenizer's checks for the rest of the piece are at most `max_tag_attrs` per
-/// attribute, because the byte pre-scan ([`crate::scan`]) stops the page before a tag with
+/// attribute, because the byte pre-scan (the `scan` module) stops the page before a tag with
 /// more attributes. The pre-scan is needed for that alone: the tokenizer compares each
 /// attribute with all earlier ones of the same tag before the tag reaches the gate, so one
 /// tag with k attributes would cost k * k / 2 steps that no check between tokens could stop.
@@ -576,8 +576,11 @@ impl Gate {
         let open = self.builder.open_elements_len();
         let list = self.builder.active_formatting_len();
         // Back below the point where a table is kept: dropped tables left open are stale, and
-        // the parts of a table kept from here on must not be dropped as theirs. Each entry is
-        // removed once, so this is constant work per token over the page.
+        // the parts of a table kept from here on must not be dropped as theirs. Only the table
+        // and table-part names go; other dropped names stay, so their end tags are still
+        // dropped and do not close kept elements. The names after the oldest stale table are
+        // looked at once: a later clear starts at a table dropped after them. So this is
+        // constant work per token over the page.
         if open
             .saturating_add(list)
             .saturating_add(DROP_MARGIN + TABLE_SLOTS)
@@ -585,7 +588,12 @@ impl Gate {
         {
             let mut tables = self.tables.borrow_mut();
             if let Some(&first) = tables.first() {
-                self.dropped.borrow_mut().truncate(first);
+                let mut dropped = self.dropped.borrow_mut();
+                let kept: Vec<LocalName> = dropped
+                    .drain(first..)
+                    .filter(|d| &**d != "table" && !TABLE_PARTS.contains(&&**d))
+                    .collect();
+                dropped.extend(kept);
                 tables.clear();
             }
         }
