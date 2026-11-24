@@ -1,0 +1,58 @@
+# Boundary search budget: an upstream bug fix
+
+Not sent upstream. Jordi decides whether and how to offer it. This note describes the bug
+and the fix.
+
+## The bug
+
+Parsing does work that grows with (multipart parts) x (input length) on crafted input, up to
+`max_parts` (10,000 by default) full reads of the input. Two paths in `src/parser/builder.rs`
+(line numbers of the published 1.0.1):
+
+- S1. `open_multipart` sets `seek_memo = None` (line 741) and then seeks from the body (line
+  743) for the first delimiter line of any open multipart. When the only line delimiter is
+  far away (an outer boundary at the end) and the parts of the current multipart are
+  delimited in the middle of a line (the fallback of `mid_line_delimiter`), every sibling
+  part that declares a multipart with a boundary that does not occur reads ahead to that far
+  delimiter, fails to open, and ends at the next mid-line delimiter a few bytes later. The
+  `other` branch (lines 752-760) then also runs `mid_line_delimiter` for the new boundary
+  over the same range.
+- S2. When the seek memo says that no line delimiter follows, `open_multipart` calls
+  `boundary_occurs` (lines 777-798), whose memo holds one boundary. Each part that declares
+  a new boundary runs a substring search for `--boundary` from its body to the end.
+
+Measured on 1.0.1 (release build, Apple Silicon): time per input byte stays flat when the
+input grows and rises in step with the number of such parts (27, 108 and 429 ns per byte
+with 1,000, 4,000 and 9,000 parts); 4 times the input with 4 times the parts takes 16 times
+as long.
+
+## Why a better memo does not fix it
+
+Every such part declares a boundary that has never been searched for. Whether it occurs in
+the range ahead is a new question for each part: a memo can only reuse the answers for
+boundaries it has seen. Answering it for many new boundaries over the same range in linear
+time needs a multi-pattern text index, which is far more than this parser needs. The work
+on hostile input has to be capped instead.
+
+## The fix
+
+A budget for the searches that opening a multipart starts, the only ones whose reads the
+parse does not consume:
+
+- `MessageParser::boundary_search_factor(factor)`: the budget is `factor` times the input
+  length; by default the depth limit (`max_depth`), so the bound is linear in the input
+  times at most `max_depth`.
+- The bytes read by the three searches (`scan_delimiter`, `Delimiter::mid_line`,
+  `dashed_boundary`) are counted. The count is taken around each `open_multipart` call and
+  checked before the next one, next to the depth check: once the budget is spent, a
+  multipart is not opened but kept as a leaf, like a multipart past the depth limit, and
+  flagged with the new `PartFlags::SEARCH_LIMIT`. One call may overshoot by its own
+  searches, a few times the input at most.
+- The other searches are consumed by the parse: a leaf ends where its search stopped, and
+  the seek after a close jumps the parse to the delimiter it found.
+- `mail_parser::work::work_steps()`: a per-thread count of the bytes read by the three
+  searches, for tests of the bound.
+
+Until the budget is spent, the parse result is the same as before by construction: no memo
+or search was changed. A differential run (`vendor/mail-parser-diff`, see VENDORED.md)
+compares the part trees of the published crate and this copy.

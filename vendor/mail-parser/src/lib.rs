@@ -59,6 +59,7 @@ mod parser;
 pub mod scan;
 mod store;
 mod view;
+pub mod work;
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

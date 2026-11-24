@@ -43,7 +43,9 @@ impl Delimiter {
     ) -> Option<Self> {
         let hay = raw.get(from..limit)?;
         let found = memmem::find_iter(hay, boundary)
-            .find(|&pos| hay.get(..pos).is_some_and(|before| before.ends_with(b"--")))?;
+            .find(|&pos| hay.get(..pos).is_some_and(|before| before.ends_with(b"--")));
+        crate::work::add(found.map_or(hay.len(), |pos| pos + boundary.len()));
+        let found = found?;
         let line = from + found - 2;
         let after = line + 2 + boundary.len();
         Some(Delimiter {
@@ -78,7 +80,10 @@ pub(crate) fn dashed_boundary(raw: &[u8], from: usize, boundary: &[u8]) -> Dashe
     let (dashes, name) = needle.split_at_mut(2);
     dashes.copy_from_slice(b"--");
     name.copy_from_slice(boundary);
-    match raw.get(from..).and_then(|hay| memmem::find(hay, needle)) {
+    let hay = raw.get(from..).unwrap_or_default();
+    let found = memmem::find(hay, needle);
+    crate::work::add(found.map_or(hay.len(), |pos| pos + needle.len()));
+    match found {
         Some(pos) => Dashed::At(from + pos),
         None => Dashed::Absent,
     }

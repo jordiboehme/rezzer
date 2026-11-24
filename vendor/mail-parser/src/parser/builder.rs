@@ -220,6 +220,8 @@ pub(super) struct Builder<'p, 'd> {
     max_depth: usize,
     max_parts: usize,
     max_encoded_nesting: u32,
+    search_budget: u64,
+    search_spent: u64,
     stopped: bool,
     headers_only: bool,
 }
@@ -259,6 +261,8 @@ impl<'p, 'd> Builder<'p, 'd> {
             max_depth: max_depth as usize,
             max_parts: max_parts as usize,
             max_encoded_nesting,
+            search_budget: 0,
+            search_spent: 0,
             stopped: false,
             headers_only,
         }
@@ -266,6 +270,7 @@ impl<'p, 'd> Builder<'p, 'd> {
 
     pub(super) fn run(mut self, raw: &[u8]) -> bool {
         self.reserve(raw.len());
+        self.search_budget = self.conf.search_budget(raw.len());
         let mut sources = std::mem::take(&mut self.data.sources);
         self.open_message(NONE, 0, None);
         let mut next = Next::Part(0);
@@ -445,8 +450,20 @@ impl<'p, 'd> Builder<'p, 'd> {
             } else if self.frames.len() >= self.max_depth {
                 self.add_flags(part_id, flag::LIMIT_REACHED);
                 class = class.as_broken_text();
+            } else if self.search_spent >= self.search_budget {
+                // Opening a multipart searches ahead for a boundary that may
+                // be new, and that read need not advance the parse; the
+                // budget keeps the sum of these reads linear in the input.
+                self.add_flags(part_id, flag::SEARCH_LIMIT);
+                class = class.as_broken_text();
             } else {
-                match self.open_multipart(src, boundary, class.mime_type, part_id, message, body) {
+                let before = crate::work::work_steps();
+                let opened =
+                    self.open_multipart(src, boundary, class.mime_type, part_id, message, body);
+                self.search_spent = self
+                    .search_spent
+                    .saturating_add(crate::work::work_steps().saturating_sub(before));
+                match opened {
                     Ok(delimiter) => {
                         self.update_part(part_id, |part| {
                             part.kind = KindTag::Multipart;
@@ -1043,6 +1060,16 @@ impl<'p, 'd> Builder<'p, 'd> {
     }
 
     fn scan_delimiter(&self, src: &[u8], from: usize) -> Option<Delimiter> {
+        let found = self.scan_delimiter_uncounted(src, from);
+        crate::work::add(
+            found
+                .map_or(src.len(), |delimiter| delimiter.line)
+                .saturating_sub(from),
+        );
+        found
+    }
+
+    fn scan_delimiter_uncounted(&self, src: &[u8], from: usize) -> Option<Delimiter> {
         if let Some(delimiter) = self.delimiter_at(src, from) {
             return Some(delimiter);
         }

@@ -128,6 +128,7 @@ pub struct MessageParser {
     max_depth: u32,
     max_parts: u32,
     max_encoded_nesting: u32,
+    search_factor: Option<u32>,
     kernel: Kernel,
 }
 
@@ -151,6 +152,7 @@ impl MessageParser {
             max_depth: DEFAULT_MAX_DEPTH,
             max_parts: DEFAULT_MAX_PARTS,
             max_encoded_nesting: DEFAULT_MAX_ENCODED_NESTING,
+            search_factor: None,
             kernel: Kernel::best(),
         }
     }
@@ -228,6 +230,25 @@ impl MessageParser {
     pub fn max_encoded_nesting(mut self, levels: usize) -> Self {
         self.max_encoded_nesting = u32::try_from(levels).unwrap_or(u32::MAX);
         self
+    }
+
+    /// Budget for the boundary searches that opening a multipart starts, as a
+    /// multiple of the input length; by default the depth limit. A multipart
+    /// declares a boundary that may never have been searched for, and finding
+    /// out where it occurs reads ahead from its body; on hostile input that
+    /// read does not advance the parse, so many multipart parts in a row
+    /// could read the rest of the input once each. Once the bytes read by
+    /// these searches reach `factor` times the input length, further
+    /// multiparts are not opened: they are kept as leaves and flagged
+    /// [`PartFlags::SEARCH_LIMIT`](crate::PartFlags::SEARCH_LIMIT). The parse
+    /// result is the same as without the budget until then.
+    pub fn boundary_search_factor(mut self, factor: usize) -> Self {
+        self.search_factor = Some(u32::try_from(factor).unwrap_or(u32::MAX));
+        self
+    }
+
+    pub(crate) fn search_budget(&self, len: usize) -> u64 {
+        u64::from(self.search_factor.unwrap_or(self.max_depth)).saturating_mul(len as u64)
     }
 
     #[cfg(test)]
