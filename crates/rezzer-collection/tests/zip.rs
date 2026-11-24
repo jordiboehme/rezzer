@@ -816,4 +816,189 @@ fn hidden_and_deep_members_are_losses() {
         "{lines:?}"
     );
     assert_eq!(units(&r.run_dir), ["src/h.zip/top.txt"]);
+
+    // The same archive again with hidden entries: it is walked again, not skipped as unchanged.
+    let r = run(
+        &p,
+        &ConvertOptions {
+            include_hidden: true,
+            ..opts(&src, &out)
+        },
+    );
+    let all = units(&r.run_dir);
+    // `._a.txt` and the two members of `.hidden/` are units now (with hashed leaves).
+    assert_eq!(all.len(), 4, "{all:?}");
+    let e = entries(&r.run_dir);
+    let sources: Vec<&str> = all.iter().map(|u| e[u].source.as_str()).collect();
+    assert!(sources.contains(&"h.zip/__MACOSX/._a.txt"), "{sources:?}");
+    assert!(sources.contains(&"h.zip/.hidden/b.txt"), "{sources:?}");
+    // And back: the hidden members go again.
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(units(&r.run_dir), ["src/h.zip/top.txt"]);
+
+    // A deeper walk limit reads the deep member.
+    let config = Config {
+        limits: rezzer_limits::Limits {
+            max_walk_depth: 4,
+            ..rezzer_limits::Limits::default()
+        },
+        ..Config::default()
+    };
+    let p = counting_pipeline_with("1", Arc::default(), config);
+    let r = run(&p, &opts(&src, &out));
+    assert!(units(&r.run_dir).contains(&"src/h.zip/d1/d2/d3/deep.txt".to_string()));
+}
+
+#[test]
+fn an_archive_behind_other_bytes_is_one_not_read_line() {
+    let (dir, src, out) = dirs();
+    let mut bytes = b"\x01\x02\x03\x04STUB\x00\x00\x00\x00".to_vec();
+    bytes.extend(zip_stored(&[("a.txt", b"alpha\n")]));
+    std::fs::write(src.join("setup.bin"), &bytes).unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src//setup.bin");
+    assert!(lines[0].1.contains("data before the archive"), "{lines:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    assert!(units(&r.run_dir).is_empty());
+    // As a source of its own it is a run with that one line.
+    let file = dir.path().join("setup.bin");
+    std::fs::write(&file, &bytes).unwrap();
+    let r = run(&p, &opts(&file, &dir.path().join("o2")));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].1.contains("data before the archive"), "{lines:?}");
+}
+
+#[test]
+fn member_names_follow_the_collection_naming_rules() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(
+        src.join("n.zip"),
+        zip_stored(&[
+            ("Report.txt", b"upper\n"),
+            ("report.txt", b"lower\n"),
+            ("caf\u{e9}.txt", b"nfc\n"),
+            ("cafe\u{301}.txt", b"nfd\n"),
+            ("overview", b"o\n"),
+            ("not-read", b"n\n"),
+        ]),
+    )
+    .unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let all = units(&r.run_dir);
+    assert_eq!(all.len(), 6, "{all:?}");
+    let e = entries(&r.run_dir);
+    // Every member has its own output file, also on a file system that folds case or form.
+    let mut outputs: Vec<String> = all
+        .iter()
+        .map(|u| e[u].outputs[0].path.to_lowercase())
+        .collect();
+    outputs.sort();
+    outputs.dedup();
+    assert_eq!(outputs.len(), 6, "{outputs:?}");
+    for u in &all {
+        assert!(out.join(&e[u].outputs[0].path).is_file(), "{u}");
+    }
+    // The case pair is hashed, and reserved names never take the level's own pages.
+    for name in ["Report.txt", "report.txt", "overview", "not-read"] {
+        assert!(
+            !e.contains_key(&format!("src/n.zip/{name}")),
+            "{name} kept its plain leaf: {all:?}"
+        );
+    }
+    let overview = std::fs::read_to_string(out.join("src/n.zip/_overview.md")).unwrap();
+    assert!(
+        overview.contains(rezzer_render::HEADING_OVERVIEW),
+        "{overview}"
+    );
+}
+
+#[test]
+fn a_reserved_archive_name_gets_a_hashed_run_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let (p, _) = counting_pipeline("1");
+    for name in ["mail", "assets"] {
+        let r = run(
+            &p,
+            &opts_for(
+                ConvertSource::Bytes {
+                    name: name.to_string(),
+                    bytes: docs_zip(),
+                },
+                &out,
+            ),
+        );
+        assert_ne!(r.address, name);
+        assert!(r.address.starts_with(&format!("{name}-")), "{}", r.address);
+    }
+}
+
+#[test]
+fn a_member_name_read_as_cp437_is_a_unit() {
+    let (_dir, src, out) = dirs();
+    let mut bytes = zip_stored(&[("aXb.txt", b"cp437\n")]);
+    // 0x81 is not UTF-8 alone; without the UTF-8 flag it is CP437 for u with diaeresis.
+    assert_eq!(rename_in_zip(&mut bytes, b"aXb.txt", b"a\x81b.txt"), 2);
+    std::fs::write(src.join("c.zip"), bytes).unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    assert!(
+        not_read(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read(&r.run_dir)
+    );
+    assert_eq!(units(&r.run_dir), ["src/c.zip/a\u{fc}b.txt"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_entry_limit_moves_both_ways_and_keeps_old_outputs() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(
+        src.join("e.zip"),
+        zip_of(&[("a.txt", b"a\n"), ("b.txt", b"b\n"), ("c.txt", b"c\n")]),
+    )
+    .unwrap();
+    let with = |max: u64| {
+        let config = Config {
+            limits: rezzer_limits::Limits {
+                max_container_entries: max,
+                ..rezzer_limits::Limits::default()
+            },
+            ..Config::default()
+        };
+        counting_pipeline_with("1", Arc::default(), config)
+    };
+    let r = run(&with(3), &opts(&src, &out));
+    assert_eq!(units(&r.run_dir).len(), 3);
+    let r = run(&with(2), &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src//e.zip");
+    assert!(lines[0].1.contains("max_container_entries"), "{lines:?}");
+    // Its contents are unknown now: the old outputs stay.
+    assert_eq!(r.summary.removed, 0);
+    assert!(out.join("src/e.zip/c.txt.md").is_file());
+    let r = run(&with(3), &opts(&src, &out));
+    assert!(not_read(&r.run_dir).is_empty());
+    assert_eq!(units(&r.run_dir).len(), 3);
+}
+
+#[test]
+fn a_temporary_file_left_by_a_crash_is_removed() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(src.join("docs.zip"), docs_zip()).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let left = r
+        .run_dir
+        .join(".rezzer/tmp/.x.csv.rezzer-1-0-00000000000000ff");
+    std::fs::write(&left, b"half a member").unwrap();
+    run(&p, &opts(&src, &out));
+    assert!(!left.exists());
 }

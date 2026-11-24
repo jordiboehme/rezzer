@@ -340,11 +340,29 @@ fn same_as_source(run: &Path) -> ConvertError {
     ))
 }
 
+/// The stamp a container's level line stores: the file stamp, and `:h` when hidden entries
+/// were walked. Whether hidden members are read is no setting of the fingerprint (a folder is
+/// walked again on every run anyway), so it is part of what an unchanged container means.
+fn container_stamp(file_stamp: &str, include_hidden: bool) -> String {
+    if include_hidden {
+        format!("{file_stamp}:h")
+    } else {
+        file_stamp.to_string()
+    }
+}
+
+/// How far from its end a file is searched for a ZIP end record when it does not start like a
+/// ZIP archive: the record is 22 bytes and its comment at most 65535, so it starts within the
+/// last 65557 bytes. A file with bytes in front of an archive (a self-extracting program) is
+/// found this way, so it becomes a not-read line that says why, not a failed read.
+const END_RECORD_TAIL: u64 = 22 + 65_535;
+
 /// Whether `file` starts like a ZIP archive (a local header or an empty archive's end
-/// record) and is detected as a plain ZIP archive, not a packaged document (an office file, an
-/// EPUB, a 3MF and the like are ZIP files too, but one document each). Only the start and the
-/// parts detection looks at are read. The archive must start at the first byte, as
-/// [`zipguard::SeekArchive`] reads only such archives.
+/// record) or has a ZIP end record near its end, and is detected as a plain ZIP archive, not a
+/// packaged document (an office file, an EPUB, a 3MF and the like are ZIP files too, but one
+/// document each). Only the start, the end and the parts detection looks at are read. An
+/// archive behind other bytes is a container too: [`zipguard::SeekArchive`] then refuses it,
+/// and its not-read line says why.
 fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
     use std::io::{Seek, SeekFrom};
     let mut head = [0u8; 4];
@@ -354,7 +372,14 @@ fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
         return Ok(false);
     }
     if head != *b"PK\x03\x04" && head != *b"PK\x05\x06" {
-        return Ok(false);
+        let len = file.metadata()?.len();
+        let start = len.saturating_sub(END_RECORD_TAIL);
+        let mut tail = Vec::new();
+        reader.seek(SeekFrom::Start(start))?;
+        reader.take(END_RECORD_TAIL).read_to_end(&mut tail)?;
+        if !tail.windows(4).any(|w| w == b"PK\x05\x06") {
+            return Ok(false);
+        }
     }
     Ok(rezzer_detect::detect_file(file, name)?.0 == FormatId::Zip)
 }
@@ -1452,15 +1477,22 @@ impl Run<'_> {
                     .filter(|e| e.stamp.starts_with("f:"))
                     .map(|e| (e.source.as_str(), (e.kind, e.stamp.as_str())))
                     .collect();
+                let hidden = walk_opts.include_hidden;
                 let mut classify =
                     |folder: &Folder, name: &OsStr, meta: &rezzer_pipeline::Meta, rel: &str| {
                         let was_level = known
                             .get(rel)
                             .map(|(kind, stamp)| (*kind == JournalKind::Level, *stamp));
-                        if let Some((level, stamp)) = was_level
-                            && stamp == file_stamp(meta)
-                        {
-                            return level;
+                        if let Some((level, stamp)) = was_level {
+                            let now = file_stamp(meta);
+                            let now = if level {
+                                container_stamp(&now, hidden)
+                            } else {
+                                now
+                            };
+                            if stamp == now {
+                                return level;
+                            }
                         }
                         // A file that cannot be read now stays what it was: an archive whose
                         // contents are unknown keeps its members' outputs (see `OpenFail`).
@@ -1535,9 +1567,12 @@ impl Run<'_> {
         let mut carried = Carried::default();
         for mut archive in found {
             let top = matches!(archive.from, Origin::Top);
-            if !archive.stamp.is_empty()
-                && self.container_unchanged(&archive.address, &archive.stamp)
-            {
+            let stamp = if archive.stamp.is_empty() {
+                String::new()
+            } else {
+                container_stamp(&archive.stamp, walk_opts.include_hidden)
+            };
+            if !stamp.is_empty() && self.container_unchanged(&archive.address, &stamp) {
                 self.carry(&archive.address, &mut carried);
                 continue;
             }
@@ -1550,8 +1585,7 @@ impl Run<'_> {
                     walked.units.extend(w.units);
                     walked.levels.extend(w.levels);
                     walked.losses.extend(w.losses);
-                    self.containers
-                        .push((archive.address.clone(), archive.stamp.clone()));
+                    self.containers.push((archive.address.clone(), stamp));
                     self.archives.push(archive);
                     continue;
                 }
