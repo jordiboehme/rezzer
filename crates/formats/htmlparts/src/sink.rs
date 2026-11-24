@@ -111,6 +111,10 @@ pub(crate) struct Sink {
     inner: RefCell<Inner>,
     /// Sink calls and attribute steps; counted in every build, as the work cap needs them.
     steps: Cell<u64>,
+    /// The part of [`Sink::steps`] that is children moved by `reparent_children`. These moves
+    /// are paid for by earlier appends, not bounded per token (see [`crate::parse_html`]), so
+    /// the debug check of one token's work leaves them out.
+    moved: Cell<u64>,
 }
 
 /// Attributes whose value may be a `data:` URL with an inline picture or media file.
@@ -164,6 +168,7 @@ impl Sink {
                 scans: Cell::new(0),
             }),
             steps: Cell::new(0),
+            moved: Cell::new(0),
         }
     }
 
@@ -184,17 +189,24 @@ impl Sink {
             .saturating_add(reserve)
     }
 
+    /// The sink's steps without the children moved and the child scans, for the debug check
+    /// of one token's work.
+    #[cfg(debug_assertions)]
+    pub(crate) fn call_steps(&self) -> u64 {
+        self.steps.get().saturating_sub(self.moved.get())
+    }
+
     /// Records a cap hit found outside the sink (the parse driver and its token gate).
     pub(crate) fn cut(&self, cap: &'static str, value: u64, max: u64) {
         record(&mut self.inner.borrow_mut().facts.cut, cap, value, max);
     }
 
-    /// The work cap was reached: the tree is frozen as it is and the hit recorded with the
-    /// work spent and the work allowed for the bytes fed so far.
-    pub(crate) fn stop_for_work(&self, spent: u64, allowed: u64) {
+    /// A cap of the token gate was reached (`"work"`, `"open_elements"` or
+    /// `"formatting_entries"`): the tree is frozen as it is and the hit recorded.
+    pub(crate) fn stop(&self, cap: &'static str, value: u64, max: u64) {
         let mut inner = self.inner.borrow_mut();
         inner.frozen = true;
-        record(&mut inner.facts.cut, "work", spent, allowed);
+        record(&mut inner.facts.cut, cap, value, max);
     }
 
     /// The attributes that pass the caps, in source order; `existing` attributes are
@@ -642,6 +654,8 @@ impl TreeSink for Sink {
         }
         let kids = std::mem::take(&mut inner.tree.node_mut(from).children);
         self.step(kids.len() as u64);
+        self.moved
+            .set(self.moved.get().saturating_add(kids.len() as u64));
         for &k in &kids {
             inner.tree.node_mut(k).parent = Some(to);
         }

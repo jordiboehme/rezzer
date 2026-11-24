@@ -22,6 +22,8 @@ fuzz_target!(|data: &[u8]| {
         max_formatting_attrs: 2,
         max_formatting_attr_bytes: 16,
         max_work_per_byte: 8,
+        max_open_elements: 24,
+        max_formatting_entries: 6,
     };
     let mut ticks = 0u32;
     let parsed = parse_html(&text, &caps, &mut || {

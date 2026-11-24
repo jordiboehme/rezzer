@@ -7,7 +7,7 @@
 
 use htmlparts::{
     CapHit, Caps, NodeId, NodeKind, Ns, Parsed, Tree, WORK_ALLOWANCE, parse_html, parser_steps,
-    probe, work_steps,
+    probe, token_work_bound, work_steps,
 };
 
 fn parse_with(html: &str, caps: &Caps) -> Parsed {
@@ -498,6 +498,8 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_data_url_bytes, 64 << 20);
     assert_eq!(c.chunk_bytes, 64 << 10);
     assert_eq!(c.max_work_per_byte, 64);
+    assert_eq!(c.max_open_elements, 4096);
+    assert_eq!(c.max_formatting_entries, 256);
     assert_eq!(c.max_tag_attrs, 256);
     assert_eq!(c.max_formatting_attrs, 16);
     assert_eq!(c.max_formatting_attr_bytes, 4 << 10);
@@ -747,7 +749,19 @@ fn formatting_list_walks_are_charged() {
         s
     };
     let caps = Caps::default();
+    // The list cap stops the page first; without it, the work cap does.
     let p = parse_with(&page(20_000), &caps);
+    assert_eq!(
+        hits(&p.facts.cut, "formatting_entries").len(),
+        1,
+        "{:?}",
+        p.facts.cut
+    );
+    let no_list_cap = Caps {
+        max_formatting_entries: usize::MAX,
+        ..Caps::default()
+    };
+    let p = parse_with(&page(20_000), &no_list_cap);
     assert_eq!(hits(&p.facts.cut, "work").len(), 1, "{:?}", p.facts.cut);
     // A page under the cap reads whole: 50 open b elements, and 5,000 closed links.
     let p = parse_with(&page(50), &caps);
@@ -912,14 +926,18 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
             ("nested div", "<div>".repeat(5 * n), Some("work")),
             ("nested table", "<table><tr><td>".repeat(5 * n), None),
             ("misnested a b", misnested(5 * n), Some("work")),
-            ("distinct b", distinct_b, Some("work")),
+            ("distinct b", distinct_b, Some("formatting_entries")),
             ("distinct b with 8 attributes", distinct_b8, Some("work")),
             (
                 "attribute tag",
                 format!("<p {}>", names.join(" ")),
                 Some("tag_attrs"),
             ),
-            ("leaked markers", leaked_markers(n), Some("work")),
+            (
+                "leaked markers",
+                leaked_markers(n),
+                Some("formatting_entries"),
+            ),
             (
                 "reopened b",
                 format!(
@@ -946,11 +964,10 @@ fn hostile_shapes_take_linear_counted_work_in_debug_builds() {
             let parser = parser_steps() - parser_before;
             let after = probe().unwrap();
             let bound = allowed(&caps, page.len());
-            // The token in progress when the gate closes may finish its walks; for these
-            // shapes the gate closes in the first piece, where the stack and list hold a few
-            // thousand entries, so one eighth of the bound is room for it.
+            // The token in progress when the gate closes may finish its work, which the list
+            // caps bound (`token_work_bound`); child moves and scans are small in these shapes.
             assert!(
-                steps + parser <= bound + bound / 8,
+                steps + parser <= bound + token_work_bound(&caps),
                 "{name} {n}: {steps} + {parser} steps over {bound}"
             );
             let bytes = after.attr_bytes - before.attr_bytes;
@@ -1104,6 +1121,8 @@ fn the_counter_patch_does_not_change_trees() {
     let open = Caps {
         max_work_per_byte: u64::MAX / 4,
         max_nodes: usize::MAX,
+        max_open_elements: usize::MAX,
+        max_formatting_entries: usize::MAX,
         ..Caps::default()
     };
     let mut a = String::from("<body>");
@@ -1219,15 +1238,17 @@ fn leaked_markers(m: usize) -> String {
 #[test]
 fn leaked_markers_are_charged() {
     let caps = Caps::default();
+    // Without the list cap the work cap stops them; with it, the list cap does.
+    let no_list_cap = Caps {
+        max_formatting_entries: usize::MAX,
+        ..Caps::default()
+    };
     for m in [2_000, 20_000] {
         let page = leaked_markers(m);
-        let p = parse_with(&page, &caps);
-        assert_eq!(
-            hits(&p.facts.cut, "work").len(),
-            1,
-            "{m}: {:?}",
-            p.facts.cut
-        );
+        for (caps, cap) in [(&no_list_cap, "work"), (&caps, "formatting_entries")] {
+            let p = parse_with(&page, caps);
+            assert_eq!(hits(&p.facts.cut, cap).len(), 1, "{m}: {:?}", p.facts.cut);
+        }
     }
     // Objects that are closed clear their markers: a page of them reads whole.
     let page = format!(
@@ -1259,4 +1280,171 @@ fn tables_with_implied_cell_ends_read_whole() {
     let p = parse(&page);
     assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
     assert_eq!(elements(&p.tree, "td").len(), 20 * 100 * 5);
+}
+
+/// `<body><svg>` and `n` nested `g` elements: in foreign content a start tag checks no scope,
+/// so the stack of open elements grows by one per tag at constant work per tag.
+fn nested_svg(n: usize) -> String {
+    format!("<body><svg>{}<text>end</text>", "<g>".repeat(n))
+}
+
+#[test]
+fn open_elements_cap_cuts_both_ways() {
+    let caps = Caps::default();
+    let max = caps.max_open_elements;
+    // `html`, `body` and `svg` are open below the `g` elements; `text` is one more.
+    let under = parse_with(&nested_svg(max - 4), &caps);
+    assert!(
+        under.facts.cut.iter().all(|h| h.cap == "depth"),
+        "{:?}",
+        under.facts.cut
+    );
+    assert_eq!(elements(&under.tree, "g").len(), max - 4);
+    assert!(text(&under.tree, under.tree.document()).ends_with("end"));
+    let over = parse_with(&nested_svg(max - 3), &caps);
+    assert_eq!(
+        hits(&over.facts.cut, "open_elements"),
+        [&CapHit {
+            cap: "open_elements",
+            value: max as u64 + 1,
+            max: max as u64
+        }],
+        "{:?}",
+        over.facts.cut
+    );
+    assert!(!text(&over.tree, over.tree.document()).contains("end"));
+    assert!(hits(&over.facts.cut, "work").is_empty());
+}
+
+/// `n` objects foster-parented out of tables: each leaves a marker on html5ever's list of
+/// active formatting elements at constant work per object (see `leaked_markers`).
+fn markers(n: usize) -> String {
+    format!("<body>{}<p>end</p>", "<table><object></table>".repeat(n))
+}
+
+#[test]
+fn formatting_entries_cap_cuts_both_ways() {
+    let caps = Caps::default();
+    let max = caps.max_formatting_entries;
+    let under = parse_with(&markers(max), &caps);
+    assert!(under.facts.cut.is_empty(), "{:?}", under.facts.cut);
+    assert!(text(&under.tree, under.tree.document()).ends_with("end"));
+    let over = parse_with(&markers(max + 1), &caps);
+    assert_eq!(
+        hits(&over.facts.cut, "formatting_entries"),
+        [&CapHit {
+            cap: "formatting_entries",
+            value: max as u64 + 1,
+            max: max as u64
+        }],
+        "{:?}",
+        over.facts.cut
+    );
+    assert!(!text(&over.tree, over.tree.document()).contains("end"));
+    assert_eq!(over.facts.cut.len(), 1, "{:?}", over.facts.cut);
+}
+
+/// Re-review 3, C1: `<i><span>` pairs (Noah's Ark keeps three `i` in the list), a `div` as
+/// the furthest block, more pairs, then `</b>`. The adoption agency removes every node
+/// between `b` and the `div` from the stack, shifting the nodes above it each time: R x D
+/// work in one token. Before the list caps, 16,000 pairs (288 KB) took 1e9 counted steps and
+/// the work hit came only after the token, 444 times over the cap at 2.3 MB.
+fn adoption_shifts(n: usize) -> String {
+    let pairs = "<i><span>".repeat(n);
+    format!("<body><b>{pairs}<div>{pairs}</b>")
+}
+
+/// Re-review 3, I1: formatting tags whose 4,000-byte values differ only at their end, so the
+/// Noah's Ark check compares about 4 KiB with every entry and never removes one.
+fn near_equal_b(n: usize) -> String {
+    let value = "A".repeat(4_000);
+    let mut s = String::from("<body>");
+    for i in 0..n {
+        s.push_str(&format!("<b x=\"{value}{i:08}\">"));
+    }
+    s
+}
+
+/// The counted work of a parse (sink steps in debug builds, html5ever's steps in every
+/// build), its bytes and its facts.
+fn counted(page: &str, caps: &Caps) -> (u64, Parsed) {
+    let sink = work_steps();
+    let parser = parser_steps();
+    let p = parse_with(page, caps);
+    let sink = sink.map_or(0, |s| work_steps().unwrap() - s);
+    (sink + parser_steps() - parser, p)
+}
+
+#[test]
+fn one_token_takes_bounded_work() {
+    let caps = Caps::default();
+    let extra = token_work_bound(&caps);
+    // With the default caps one token may take at most about 0.4 G steps (doc of
+    // `token_work_bound`).
+    assert!(extra < 1 << 29, "{extra}");
+    type Shape = (&'static str, fn(usize) -> String, [usize; 2], &'static str);
+    let shapes: [Shape; 2] = [
+        // 1,023 pairs fill the stack to the cap of 4,096 when `</b>` arrives, so the costly
+        // token runs at the largest stack the gate lets through; at 4 times that the list
+        // cap stops the page before it.
+        ("adoption shifts", adoption_shifts, [1_023, 4_092], "work"),
+        ("near-equal b", near_equal_b, [500, 2_000], "work"),
+    ];
+    for (name, page, sizes, first_cap) in shapes {
+        let mut per_byte = Vec::new();
+        for n in sizes {
+            let page = page(n);
+            let (spent, p) = counted(&page, &caps);
+            let bound = allowed(&caps, page.len());
+            println!(
+                "{name} {n}: {} bytes, {spent} steps, allowed {bound}, over by {}, token bound {extra}, {:?}",
+                page.len(),
+                spent.saturating_sub(bound),
+                p.facts.cut
+            );
+            assert!(
+                spent <= bound + extra,
+                "{name} {n}: {spent} steps over {bound} + {extra}"
+            );
+            let gate: Vec<_> = p.facts.cut.iter().filter(|h| h.cap != "depth").collect();
+            assert_eq!(gate.len(), 1, "{name} {n}: {:?}", p.facts.cut);
+            if n == sizes[0] {
+                assert_eq!(gate[0].cap, first_cap, "{name} {n}");
+            }
+            per_byte.push(spent as f64 / page.len() as f64);
+        }
+        // Four times the bytes: the work per byte must not grow.
+        assert!(
+            per_byte[1] <= per_byte[0],
+            "{name}: {per_byte:?} steps per byte"
+        );
+    }
+}
+
+/// `<b><div>`, `n` children, `</b>`, repeated: each `</b>` moves the div's children to a new
+/// `b` (the sink's `reparent_children`). Every child moved was appended to the div before, and
+/// a moved child never goes back under a special element, so the moves stay linear.
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn reparented_children_cost_linear_work_in_debug_builds() {
+    let caps = Caps::default();
+    let mut per_byte = Vec::new();
+    for n in [1_000usize, 4_000] {
+        let page = format!(
+            "<body>{}",
+            format!("<b><div>{}</b>", "x<br>".repeat(n)).repeat(20)
+        );
+        let (spent, p) = counted(&page, &caps);
+        assert!(
+            p.facts.cut.iter().all(|h| h.cap == "depth"),
+            "{n}: {:?}",
+            p.facts.cut
+        );
+        per_byte.push(spent as f64 / page.len() as f64);
+    }
+    println!("reparented children: {per_byte:?} steps per byte");
+    assert!(per_byte[1] <= per_byte[0] * 1.1, "{per_byte:?}");
 }
