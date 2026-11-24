@@ -209,3 +209,40 @@ fn lookups_stay_linear() {
     // Ten times the parts and lookups: about ten times the work, not a hundred.
     assert!(large <= small * 12, "{small} {large}");
 }
+
+#[test]
+fn a_stale_index_finds_nothing_rather_than_the_wrong_part() {
+    let mut message = read(&related(
+        "",
+        &[
+            (
+                "text/html",
+                Some("<a@x>"),
+                Some("https://example.com/a"),
+                "a",
+            ),
+            (
+                "text/html",
+                Some("<b@x>"),
+                Some("https://example.com/b"),
+                "b",
+            ),
+        ],
+    ));
+    message.parts.swap(0, 1);
+    // The index still points at the old positions; a hit that no longer carries the key
+    // asked for is no hit.
+    for part in [
+        message.by_content_id("a@x"),
+        message.lookup("cid:b@x", ""),
+        message.by_location("https://example.com/a"),
+        message.lookup("b", "https://example.com/b"),
+    ] {
+        assert!(part.is_none());
+    }
+    message.parts.swap(0, 1);
+    assert_eq!(
+        message.by_content_id("a@x").map(|p| p.id.as_str()),
+        Some("1")
+    );
+}

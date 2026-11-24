@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use crate::{Message, Part, cid};
 
 /// The lookup tables of a message. Built from the parts at parse time; the parts of a
-/// [`Message`] are public, so a caller that changes them changes what the index points at.
+/// [`Message`] are public, so a caller may change them: a lookup then checks that the part
+/// it finds still carries the key asked for, and finds nothing if not.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Index {
     /// Content-ID key (see `cid`) to the first part with it.
@@ -78,21 +79,25 @@ impl Message {
     /// The first part with this Content-ID (given with or without angle brackets; the
     /// domain compares without case).
     pub fn by_content_id(&self, cid: &str) -> Option<&Part> {
-        let key = cid::id_key(cid)?;
-        self.index
-            .by_cid
-            .get(&key)
-            .and_then(|&at| self.parts.get(at))
+        self.by_cid_key(&cid::id_key(cid)?)
     }
 
-    /// The first part whose Content-Location is exactly `location`. The caller resolves a
-    /// reference before it asks.
+    /// The first part whose Content-Location is exactly `location`. The whole string is
+    /// compared, so a fragment (`#top`) or a query that the part's address lacks makes it
+    /// miss: the caller resolves a reference and strips its fragment before it asks.
     pub fn by_location(&self, location: &str) -> Option<&Part> {
         crate::work::add(location.len() as u64 + 1);
-        self.index
-            .by_location
-            .get(location)
-            .and_then(|&at| self.parts.get(at))
+        let part = self.parts.get(*self.index.by_location.get(location)?)?;
+        // A stale index (the public parts changed since parse) finds nothing rather
+        // than the wrong part.
+        (part.content_location.as_deref() == Some(location)).then_some(part)
+    }
+
+    /// The part the index holds for a Content-ID key, if it still carries that key.
+    fn by_cid_key(&self, key: &[u8]) -> Option<&Part> {
+        let part = self.parts.get(*self.index.by_cid.get(key)?)?;
+        let current = part.content_id.as_deref().and_then(cid::id_key)?;
+        (current == key).then_some(part)
     }
 
     /// The part a reference names: a `cid:` address (`written`, the address as the page
@@ -104,11 +109,7 @@ impl Message {
             .get(..4)
             .is_some_and(|scheme| scheme.eq_ignore_ascii_case("cid:"));
         if is_cid {
-            let key = cid::reference_key(trimmed)?;
-            self.index
-                .by_cid
-                .get(&key)
-                .and_then(|&at| self.parts.get(at))
+            self.by_cid_key(&cid::reference_key(trimmed)?)
         } else {
             self.by_location(resolved)
         }
