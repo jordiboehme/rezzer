@@ -527,9 +527,38 @@ fn total_header_cap_cuts_both_ways() {
         vec![Problem::HeadersTotalCut {
             part: "3".to_string(),
             offset: starts[2] as u64,
-            parts: 1
+            parts: 1,
+            ids: vec!["3".to_string()],
         }]
     );
     assert_eq!(cut.parts[2].bytes(), None);
     assert_eq!(cut.parts[1].bytes(), Some(&b"x"[..]));
+}
+
+#[test]
+fn a_total_header_cut_lists_the_cut_parts_within_a_bound() {
+    let leaf: (&str, &str, &[u8]) = ("text/plain", "7bit", b"x");
+    let m = mime_related(&[leaf; 100]);
+    // The root block and about one part block fit; every later field is cut.
+    let caps = Caps {
+        max_total_header_bytes: 400,
+        ..Caps::default()
+    };
+    let message = parse(&m, &caps).expect("parses");
+    let [Problem::HeadersTotalCut { parts, ids, .. }] = message.problems.as_slice() else {
+        panic!("{:?}", message.problems);
+    };
+    let cut: Vec<&str> = message
+        .parts
+        .iter()
+        .filter(|p| p.bytes().is_none())
+        .map(|p| p.id.as_str())
+        .collect();
+    assert_eq!(*parts, cut.len() as u64);
+    assert!(cut.len() > 64, "{}", cut.len());
+    assert_eq!(ids.len(), 64);
+    assert_eq!(
+        ids.iter().map(String::as_str).collect::<Vec<_>>(),
+        cut[..64]
+    );
 }

@@ -59,7 +59,7 @@ parse does not consume:
   search for its boundary), and the consumed searches are not budgeted. All boundary
   search bytes stay within floor + (factor + c) x input length. Measured c (with factor 5,
   floor 4 MiB): at most 1.94 over S1, S2 and sibling `message/rfc822` shapes from 70 KB to
-  64 MiB (an independent review measured 0.4 and 1.1 on S1 at 1.2 and 4.6 MB); normal
+  64 MiB (0.4 and 1.1 on S1 at 1.2 and 4.6 MB); normal
   messages read at most 3.2 search bytes per input byte in all. c = 4 is the stated
   allowance.
 - `mail_parser::work::work_steps()`: a per-thread count of the bytes read by the three

@@ -98,6 +98,11 @@ pub enum MimeError {
     Damaged(String),
 }
 
+/// The most part ids one [`Problem::HeadersTotalCut`] lists. 64: enough to name every cut
+/// part of a page with a few dozen resources, while a message cut at thousands of parts
+/// keeps one short problem (the count says how many more).
+pub const MAX_LISTED_CUTS: usize = 64;
+
 /// A cut made by a cap, or damage found in the input. A part is named by its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
@@ -123,11 +128,14 @@ pub enum Problem {
     /// The header bytes of the message passed [`Caps::max_total_header_bytes`]: from
     /// `part` (its header block at byte `offset`; `0` is the message's own block) on, the
     /// fields past the cap were not read, and `parts` blocks were cut in all. Those parts
-    /// are listed without bytes.
+    /// are listed without bytes. Blocks that still fit the rest of the budget are read, so
+    /// the cut parts need not be a tail: `ids` names them in document order, the first
+    /// [`MAX_LISTED_CUTS`] of them (`parts` counts them all).
     HeadersTotalCut {
         part: String,
         offset: u64,
         parts: u64,
+        ids: Vec<String>,
     },
     /// The structure of a part is damaged and mail-parser read it leniently. `what` is
     /// `missing_delimiter` (no delimiter ended the part), `fallback_delimiter` (a delimiter
@@ -297,11 +305,12 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         let more = walk.more_after(message.parts().last(), total);
         walk.problems.push(Problem::PartsCut { more });
     }
-    if let Some((part, offset, parts)) = walk.total_cut.take() {
+    if let Some((part, offset, parts, ids)) = walk.total_cut.take() {
         walk.problems.push(Problem::HeadersTotalCut {
             part,
             offset,
             parts,
+            ids,
         });
     }
     if walk.unterminated {
@@ -327,9 +336,9 @@ struct Walk<'c> {
     parts: Vec<Part>,
     problems: Vec<Problem>,
     unterminated: bool,
-    /// The first part whose header block the total header cap cut, its offset, and how
-    /// many blocks it cut.
-    total_cut: Option<(String, u64, u64)>,
+    /// The first part whose header block the total header cap cut, its offset, how many
+    /// blocks it cut, and the first [`MAX_LISTED_CUTS`] ids.
+    total_cut: Option<(String, u64, u64, Vec<String>)>,
 }
 
 fn child_id(prefix: &str, index: usize) -> String {
@@ -355,10 +364,18 @@ impl Walk<'_> {
                 part: id.to_string(),
                 size: size as u64,
             });
-        } else if let Some((_, _, parts)) = &mut self.total_cut {
+        } else if let Some((_, _, parts, ids)) = &mut self.total_cut {
             *parts += 1;
+            if ids.len() < MAX_LISTED_CUTS {
+                ids.push(id.to_string());
+            }
         } else {
-            self.total_cut = Some((id.to_string(), u64::from(part.offset_header()), 1));
+            self.total_cut = Some((
+                id.to_string(),
+                u64::from(part.offset_header()),
+                1,
+                vec![id.to_string()],
+            ));
         }
     }
 
