@@ -151,7 +151,9 @@ codegen-units = 1
 
 # html5ever and xml5ever with a work counter (vendor/html5ever/VENDORED.md,
 # vendor/xml5ever/VENDORED.md): the HTML reader caps the parsers' work by it. Remove an entry
-# when an upstream release carries the counter.
+# when an upstream release carries the counter. mail-parser with a linear boundary search
+# (vendor/mail-parser/VENDORED.md): remove its entry when an upstream release carries the fix.
 [patch.crates-io]
 html5ever = { path = "vendor/html5ever" }
+mail-parser = { path = "vendor/mail-parser" }
 xml5ever = { path = "vendor/xml5ever" }

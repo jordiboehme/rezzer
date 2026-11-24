@@ -1,0 +1,329 @@
+{
+  "messages": [
+    {
+      "id": 0,
+      "root": 0,
+      "container": null,
+      "source": "raw",
+      "text_body": [
+        1
+      ],
+      "html_body": [
+        1
+      ],
+      "attachments": [
+        2,
+        3
+      ],
+      "has_attachments": true
+    }
+  ],
+  "parts": [
+    {
+      "id": 0,
+      "message": 0,
+      "parent": null,
+      "kind": "multipart",
+      "children": [
+        1,
+        2,
+        3
+      ],
+      "encoding": "none",
+      "flags": [],
+      "roles": [],
+      "role": "container",
+      "offset_header": 0,
+      "offset_body": 425,
+      "offset_end": 5346,
+      "headers": [
+        {
+          "name": "Message-Id",
+          "value": {
+            "text_list": [
+              "4.2.0.58.20000519004755.00a86100@pop.example.com"
+            ]
+          },
+          "offset_field": 0,
+          "offset_start": 11,
+          "offset_end": 63
+        },
+        {
+          "name": "X-Sender",
+          "value": {
+            "text": "dwsauder@pop.example.com (Unverified)"
+          },
+          "offset_field": 63,
+          "offset_start": 72,
+          "offset_end": 111
+        },
+        {
+          "name": "X-Mailer",
+          "value": {
+            "text": "QUALCOMM Windows Eudora Pro Version 4.2.0.58"
+          },
+          "offset_field": 111,
+          "offset_start": 120,
+          "offset_end": 167
+        },
+        {
+          "name": "Date",
+          "value": {
+            "date_time": {
+              "year": 2000,
+              "month": 5,
+              "day": 19,
+              "hour": 0,
+              "minute": 50,
+              "second": 8,
+              "tz_before_gmt": true,
+              "tz_hour": 4,
+              "tz_minute": 0
+            }
+          },
+          "offset_field": 167,
+          "offset_start": 172,
+          "offset_end": 205
+        },
+        {
+          "name": "To",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "J�rgen Schm�rgen",
+                  "address": "jschmuergen@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 205,
+          "offset_start": 208,
+          "offset_end": 252
+        },
+        {
+          "name": "From",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Doug Sauder",
+                  "address": "dwsauder@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 252,
+          "offset_start": 257,
+          "offset_end": 293
+        },
+        {
+          "name": "Subject",
+          "value": {
+            "text": "The Hare and the Tortoise"
+          },
+          "offset_field": 293,
+          "offset_start": 301,
+          "offset_end": 328
+        },
+        {
+          "name": "Mime-Version",
+          "value": {
+            "text": "1.0"
+          },
+          "offset_field": 328,
+          "offset_start": 341,
+          "offset_end": 346
+        },
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "multipart",
+              "subtype": "mixed",
+              "attributes": [
+                [
+                  "boundary",
+                  "=====================_716177458==_"
+                ]
+              ]
+            }
+          },
+          "offset_field": 346,
+          "offset_start": 359,
+          "offset_end": 424
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "message": 0,
+      "parent": 0,
+      "kind": "text",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "text_body",
+        "html_body"
+      ],
+      "role": "text_body",
+      "offset_header": 462,
+      "offset_body": 508,
+      "offset_end": 1266,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "text",
+              "subtype": "plain",
+              "attributes": [
+                [
+                  "charset",
+                  "us-ascii"
+                ]
+              ]
+            }
+          },
+          "offset_field": 462,
+          "offset_start": 475,
+          "offset_end": 507
+        }
+      ],
+      "text": "\nThe Hare and the Tortoise \n  \nA HARE one day ridiculed the short feet and slow pace of the Tortoise, who replied, laughing:  \"Though you be swift as the wind, I will beat you in a race.\"  The Hare, believing her assertion to be simply impossible, assented to the proposal; and they agreed that the Fox should choose the course and fix the goal.  On the day appointed for the race the two started together.  The Tortoise never for a moment stopped, but went on with a slow but steady pace straight to the end of the course.  The Hare, lying down by the wayside, fell fast asleep.  At last waking up, and moving as fast as he could, he saw the Tortoise had reached the goal, and was comfortably dozing after her fatigue.  \n  \nSlow but steady wins the race.  \n",
+      "decode_problems": []
+    },
+    {
+      "id": 2,
+      "message": 0,
+      "parent": 0,
+      "kind": "binary",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "attachment"
+      ],
+      "role": "attachment",
+      "offset_header": 1304,
+      "offset_body": 1447,
+      "offset_end": 3268,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "image",
+              "subtype": "png",
+              "attributes": [
+                [
+                  "name",
+                  "greenball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 1304,
+          "offset_start": 1317,
+          "offset_end": 1350
+        },
+        {
+          "name": "Content-Transfer-Encoding",
+          "value": {
+            "text": "x-uuencode"
+          },
+          "offset_field": 1350,
+          "offset_start": 1376,
+          "offset_end": 1388
+        },
+        {
+          "name": "Content-Disposition",
+          "value": {
+            "content_type": {
+              "type": "attachment",
+              "subtype": null,
+              "attributes": [
+                [
+                  "filename",
+                  "greenball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 1388,
+          "offset_start": 1408,
+          "offset_end": 1446
+        }
+      ],
+      "binary": "CmJlZ2luIDYwMCBncmVlbmJhbGwucG5nCk1CNSEuMVBUKiZASGBgYGAtMjRBJDRAYGBgIUxgYGBgOyJgLGBgYCJaIkAxR2BgYCNgJSEsNSQ3X19fXGAKTWBgYGAkYGBgJmBgYCgwYGAiYGBgLDBgYDBAYGA0QGBgNkBgYDJAYCg4UGAoPFBgKD5QYDBDYGAoOlBgYApNLjBgYDhQYDBFYGAwR2BgQUkwYDBJMGBBSzAhIk8xQUNRQyVDUUNFMlFCJElTQGA4TzBgMEswYDhLMGBBCk1PMCI0VUYuTVVHTiRVRSkqV0FAQVVAYDhRQGA4TTBgYCowISJTQSMuWVkzPllaVyZZWTI0WVYtMllSJEEKTVdAYDhTQCEyV0ImPFlWTzZbWVJdW1hSJFtVKSJbUSJNW1dORVdHLTpbUkRBWVBgOFVAYFFZUCEyW1IlSwpNW1NFKltRQElZUGBJW1BgUVtQYChBYGAwTTBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBJCk1VP0c5YGBgYGA3MTIzRSxgMC47ODlAYGBgITlUMTVBVDRWXUY9Jz1BPEY0YDlWRUYsRyFOOVJgUitDYE4KTSwzVT5PRkBgYGAlTTI0MSE1J0I8PT0pTTVcKEAlYD1QI1ZTKEAsJCRVXi08Sj1MSCpeRllNIlJTW19eOQpNQitGJ0xSU09KWVdTLl88Ul4tXT5LUlU7NT5dLzYwYF1TWCwwXidcOEhDWyZgMjldWSgnPzohJkYrLjI8Ck1BUihAUi5OVlZGQDAyQzQ8I04tODxIJkMrQisqVTwnQVQ/Jyk6MyoqLjwsKE1AOFEzXF0uU0w/Q1IzMysKTSJcNCVUPFY5LUYqSk4pQTxTSlpOO144RjI1NDgxJVldJj4jOkxNTlteXUcjWFUtRkRCKVZDPFYpV0RgNgpNOV0vS1lZPydVXDcyRjFOKjQzNzQ6SidSWy5VXU0/S1gtJUU+X1BXOCNLNjE0KEU5SytfNlxaNylEUik1Ck0mXSQ6JEMoUVY3UjlGOSkmQkg+NDorXlZgOFwzOFxIRjFaR0QrKkFOW1RTQzQqNSk3TElXSk4yViM1MikKTTYtQVdTUykqIlI+UShUOVEhL1c6PyRUJEVSSi5FOSlSUFxLVyEkVjIlQikiUlFgWFdYMiJEQFpZMUE9PgpNMCFFQzBNIkBXXSs2S2BdVDEjIyZVJDZLODQuVldBLGAtNCoxMUVaVSRZVl08MV5eI1YmWSsqVFRWPUtfCk1KSzw/Tl1OVDVXO1FHXzc9QTFfLTg+Pi1UQEBMK2BgYGAiNVQxNUFUMFZdTTs2NU49YCFDOyZFUCxGPUkKRjlCIVYrQ2BOLUIhQj4yITk9RjVTKCUhSTlXNUU9IzlTLltQYGBgYGAyNDUuMSpZIjgoKGAKYAplbmQK",
+      "decode_problems": [
+        "unknown_transfer_encoding"
+      ]
+    },
+    {
+      "id": 3,
+      "message": 0,
+      "parent": 0,
+      "kind": "binary",
+      "encoding": "none",
+      "flags": [],
+      "roles": [
+        "attachment"
+      ],
+      "role": "attachment",
+      "offset_header": 3306,
+      "offset_body": 3447,
+      "offset_end": 5305,
+      "headers": [
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "image",
+              "subtype": "png",
+              "attributes": [
+                [
+                  "name",
+                  "blueball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 3306,
+          "offset_start": 3319,
+          "offset_end": 3351
+        },
+        {
+          "name": "Content-Transfer-Encoding",
+          "value": {
+            "text": "x-uuencode"
+          },
+          "offset_field": 3351,
+          "offset_start": 3377,
+          "offset_end": 3389
+        },
+        {
+          "name": "Content-Disposition",
+          "value": {
+            "content_type": {
+              "type": "attachment",
+              "subtype": null,
+              "attributes": [
+                [
+                  "filename",
+                  "blueball.png"
+                ]
+              ]
+            }
+          },
+          "offset_field": 3389,
+          "offset_start": 3409,
+          "offset_end": 3446
+        }
+      ],
+      "binary": "CmJlZ2luIDYwMCBibHVlYmFsbC5wbmcKTUI1IS4xUFQqJkBIYGBgYC0yNEEkNEBgYGAhTGBgYGA7ImAsYGBgIloiQDFHYGBgI2AlISw1JDdfX19cYApNYGBAYGAhYGBgIUBgYGBgYCIiRGAkJChgJCRIYCIjJGAkJSgoKDcsKCo3TCgqODAoKDZMYCYlSGAiI0QoCk0oNiwwLjlQODBKNDgwSlQ4MEs0MC46NDAsOTBgJiUoMCw4UEk0SzRZOFw4WThcWEk2TFg4MkxYODBMWDgKTTBLVSI6XDlbRy06PE89WixNPVlDRS48UTpdWEE0TVg4Mk04ODBMODAsOjRgYCInLlleX0dbXl48UU5dMgpNQS5cSTZOPDAuOlUqPlxaTVNNWkVTTl06Qy5cMCw5UTpBLTpNVU4/LlteXixPPl0qPl5cOC46NDgyTDosCk1PPj5VWV5eNE8+XGBgIkU6Qy49U0k+XUtHLlwoKjhQUTheXEk2TlwoKDdMYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGAKTWBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYApNYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgCk1gYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgIyEKTSxAVTVgYGBgYDcxMjNFLGAwLjs4OUBgYGAhOVQxNUFUNFZdRj0nPUE8RjRgOVZFRixHIU45UmBSK0NgTgpNLDNVPk9GQGBgYCYoMjQxITUnQjw9PSlNNVlMUCZgO0AkRFpgKUEhMkRYOywiNFJHITIrOkpITztLJl87Ck0/L0dfT1JBW1RFO0xMPD47K1lRU0czTEFZIUYtQUAwSDEiQVBIWVQkLihIQTQ4KyNDWFMnQSo4MERLJEgKTTA9T0g8RFhHPlQoKiw1NEkqOSswIz5KMjMoTE9eVVwvUkpKNjRQVighTDEsW1dUWy8vSV4/IylLNk1HSQpNKyMpTz5QOFFHPlA/R086RzleP1NJRlA3QkMiXCo7SiQ6VyVRVj8/XVU4XVk0XTciNEk6Iz4wUEIsSSc3Ck0vX09eVV5eOzY1LzYwSCYlOlBNQ05LUl1PS05fP18iVTVCWz5TM1Q2NkkwJz9fW15OXyZbVTorM0EqXywKTUMxUUYzWio9UzldPyZEXVI6TSxMM0A5K0VXNzVAJTFgIlpMSUNfVVc+R0xMSik1TTY1OlctPSEyOjwrXApNXjU5RjhKKkY9PVUiMjhILkIsLjImUE1TRUpKRSUlKE4uSk9UOlU5JDlLNEQ2KCIrKyU2VlpaUlUqTzYkCk1VUzVfQiNgJ1UkSElHNSsiQlJAOSIoSEYnVy0iKjdURUcoXiFVQk5OUyImM1FQN0NHIy5YPVstSTs3WFYKTTgpKSdEIVBGYEZWM1FQYDlAWFQpV143TTtPVUtALmA5UCZULVE2WlZJXkUzXjhCW1hbTCNfUCQ0NSxTOApNRjZELk9QYGBgIjVUMTVBVDBWXU07NjVOPWAhQzsmRVAsRj1JOUIhVitDYE4tQiFCPjIhOT1GNVMoJSFJCjQ5VzVFPSM5Uy5bUGBgYGBgMjQ1LjEqWSI4KChgCmAKZW5kCg==",
+      "decode_problems": [
+        "unknown_transfer_encoding"
+      ]
+    }
+  ]
+}

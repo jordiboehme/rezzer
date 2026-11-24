@@ -1,0 +1,192 @@
+{
+  "messages": [
+    {
+      "id": 0,
+      "root": 0,
+      "container": null,
+      "source": "raw",
+      "text_body": [
+        0
+      ],
+      "html_body": [
+        0
+      ],
+      "attachments": [],
+      "has_attachments": false
+    }
+  ],
+  "parts": [
+    {
+      "id": 0,
+      "message": 0,
+      "parent": null,
+      "kind": "text",
+      "encoding": "quoted-printable",
+      "flags": [],
+      "roles": [
+        "text_body",
+        "html_body"
+      ],
+      "role": "text_body",
+      "offset_header": 0,
+      "offset_body": 579,
+      "offset_end": 1371,
+      "headers": [
+        {
+          "name": "From",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Doug Sauder",
+                  "address": "doug@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 0,
+          "offset_start": 5,
+          "offset_end": 39
+        },
+        {
+          "name": "To",
+          "value": {
+            "address": [
+              {
+                "mailbox": {
+                  "name": "Heinz Müller",
+                  "address": "mueller@example.com"
+                }
+              }
+            ]
+          },
+          "offset_field": 39,
+          "offset_start": 42,
+          "offset_end": 99
+        },
+        {
+          "name": "Subject",
+          "value": {
+            "text": "Die Hasen und die Frösche (Microsoft Outlook 00)"
+          },
+          "offset_field": 99,
+          "offset_start": 107,
+          "offset_end": 182
+        },
+        {
+          "name": "Date",
+          "value": {
+            "date_time": {
+              "year": 2000,
+              "month": 5,
+              "day": 17,
+              "hour": 19,
+              "minute": 30,
+              "second": 20,
+              "tz_before_gmt": true,
+              "tz_hour": 4,
+              "tz_minute": 0
+            }
+          },
+          "offset_field": 182,
+          "offset_start": 187,
+          "offset_end": 220
+        },
+        {
+          "name": "Message-ID",
+          "value": {
+            "text_list": [
+              "NDBBIAKOPKHFGPLCODIGCEKECHAA.doug@example.com"
+            ]
+          },
+          "offset_field": 220,
+          "offset_start": 231,
+          "offset_end": 280
+        },
+        {
+          "name": "MIME-Version",
+          "value": {
+            "text": "1.0"
+          },
+          "offset_field": 280,
+          "offset_start": 293,
+          "offset_end": 298
+        },
+        {
+          "name": "Content-Type",
+          "value": {
+            "content_type": {
+              "type": "text",
+              "subtype": "plain",
+              "attributes": [
+                [
+                  "charset",
+                  "Windows-1252"
+                ]
+              ]
+            }
+          },
+          "offset_field": 298,
+          "offset_start": 311,
+          "offset_end": 348
+        },
+        {
+          "name": "Content-Transfer-Encoding",
+          "value": {
+            "text": "quoted-printable"
+          },
+          "offset_field": 348,
+          "offset_start": 374,
+          "offset_end": 392
+        },
+        {
+          "name": "X-Priority",
+          "value": {
+            "text": "3 (Normal)"
+          },
+          "offset_field": 392,
+          "offset_start": 403,
+          "offset_end": 415
+        },
+        {
+          "name": "X-MSMail-Priority",
+          "value": {
+            "text": "Normal"
+          },
+          "offset_field": 415,
+          "offset_start": 433,
+          "offset_end": 441
+        },
+        {
+          "name": "X-Mailer",
+          "value": {
+            "text": "Microsoft Outlook IMO, Build 9.0.2416 (9.0.2910.0)"
+          },
+          "offset_field": 441,
+          "offset_start": 450,
+          "offset_end": 502
+        },
+        {
+          "name": "Importance",
+          "value": {
+            "text": "Normal"
+          },
+          "offset_field": 502,
+          "offset_start": 513,
+          "offset_end": 521
+        },
+        {
+          "name": "X-MimeOLE",
+          "value": {
+            "text": "Produced By Microsoft MimeOLE V5.00.2314.1300"
+          },
+          "offset_field": 521,
+          "offset_start": 531,
+          "offset_end": 578
+        }
+      ],
+      "text": "Die Hasen und die Frösche\n\nDie Hasen klagten einst über ihre mißliche Lage; \"wir leben\", sprach ein Redner, \"in steter Furcht vor Menschen und Tieren, eine Beute der Hunde, der Adler, ja fast aller Raubtiere! Unsere stete Angst ist ärger als der Tod selbst. Auf, laßt uns ein für allemal sterben.\" \n\nIn einem nahen Teich wollten sie sich nun ersäufen; sie eilten ihm zu; allein das außerordentliche Getöse und ihre wunderbare Gestalt erschreckte eine Menge Frösche, die am Ufer saßen, so sehr, daß sie aufs schnellste untertauchten. \n\n\"Halt\", rief nun eben dieser Sprecher, \"wir wollen das Ersäufen noch ein wenig aufschieben, denn auch uns fürchten, wie ihr seht, einige Tiere, welche also wohl noch unglücklicher sein müssen als wir.\" \n",
+      "decode_problems": []
+    }
+  ]
+}
