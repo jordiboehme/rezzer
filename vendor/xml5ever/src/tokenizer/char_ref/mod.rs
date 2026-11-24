@@ -241,20 +241,15 @@ impl CharRefTokenizer {
             from_u32(n).expect("invalid char missed by error handling cases")
         }
 
+        // XML 1.0 allows a reference to any character of its `Char` production; everything
+        // else is an error and reads as U+FFFD. (Upstream checks the HTML rules here, which
+        // reject `&#xD;` and replace C1 controls with Windows-1252 characters.)
         let (c, error) = match self.num {
-            n if (n > 0x10FFFF) || self.num_too_big => ('\u{fffd}', true),
-            0x00 | 0xD800..=0xDFFF => ('\u{fffd}', true),
-
-            0x80..=0x9F => match data::C1_REPLACEMENTS[(self.num - 0x80) as usize] {
-                Some(c) => (c, true),
-                None => (conv(self.num), true),
+            _ if self.num_too_big => ('\u{fffd}', true),
+            n @ (0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF) => {
+                (conv(n), false)
             },
-
-            0x01..=0x08 | 0x0B | 0x0D..=0x1F | 0x7F | 0xFDD0..=0xFDEF => (conv(self.num), true),
-
-            n if (n & 0xFFFE) == 0xFFFE => (conv(n), true),
-
-            n => (conv(n), false),
+            _ => ('\u{fffd}', true),
         };
 
         if error {

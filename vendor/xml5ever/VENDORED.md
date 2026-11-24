@@ -25,4 +25,8 @@
   return the lengths of the two stacks. No other change: the parse result is the same.
   UPSTREAM.md describes it as a possible upstream change.
 - On a bump: vendor the new version unchanged in one commit, then apply the patch
-  (`git diff f15f3834 -- vendor/xml5ever/src`) again.
+  (`git diff f15f3834 -- vendor/xml5ever/src`, the counter and the fix below) again.
+- Fix (its own commit, `fix(html): accept every character reference XML allows in
+  xml5ever`): numeric character references are checked against XML 1.0's `Char` production
+  instead of the HTML rules, and C1 controls are no longer replaced. UPSTREAM.md describes it
+  as an upstream bug fix. A bump must keep it until upstream fixes it.

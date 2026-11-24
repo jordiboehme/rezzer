@@ -554,3 +554,44 @@ fn prefixed_attribute_copies_are_within_the_token_bound() {
     let (_, used) = parse_page(doc, true, &caps, &mut || true);
     assert_eq!(used, ParserUsed::XmlThenHtml { errors: 4 });
 }
+
+/// XML 1.0 allows every character of its `Char` production as a character reference
+/// (#x9, #xA, #xD, #x20-#xD7FF, #xE000-#xFFFD, #x10000-#x10FFFF): such a page is well-formed and
+/// reads as XML, with the referenced character itself (no HTML replacement of C1 controls).
+/// Anything outside is an error, and the page is read as HTML.
+#[test]
+fn character_references_follow_xml_char() {
+    for (reference, ch) in [
+        ("&#x0D;", '\r'),
+        ("&#x9;", '\t'),
+        ("&#xA;", '\n'),
+        ("&#x85;", '\u{85}'),
+        ("&#x80;", '\u{80}'),
+        ("&#xD7FF;", '\u{D7FF}'),
+        ("&#xE000;", '\u{E000}'),
+        ("&#xFFFD;", '\u{FFFD}'),
+        ("&#x10FFFF;", '\u{10FFFF}'),
+        ("&#13;", '\r'),
+    ] {
+        let doc = xhtml_doc(&format!("<p title=\"a{reference}b\">a{reference}b</p>"));
+        let (p, used) = page(&doc);
+        assert_eq!(used, ParserUsed::Xml, "{reference}");
+        let para = elements(&p.tree, "p")[0];
+        assert_eq!(text(&p.tree, para), format!("a{ch}b"), "{reference}");
+        assert_eq!(p.tree.attr(para, "title"), Some(format!("a{ch}b").as_str()));
+    }
+    for reference in [
+        "&#x0;",
+        "&#x1;",
+        "&#x1F;",
+        "&#xFFFE;",
+        "&#xFFFF;",
+        "&#xD800;",
+        "&#xDFFF;",
+        "&#x110000;",
+    ] {
+        let doc = xhtml_doc(&format!("<p>a{reference}b</p>"));
+        let (_, used) = page(&doc);
+        assert_eq!(used, ParserUsed::XmlThenHtml { errors: 1 }, "{reference}");
+    }
+}

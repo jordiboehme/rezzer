@@ -51,3 +51,30 @@ As for html5ever: a per-parser counter (a `Cell<u64>` in `XmlTreeBuilder` and
 `XmlTokenizer`) would fit upstream better than a thread-local one. A better fix for the
 lookups would keep one map from prefix to a stack of namespaces, so a lookup costs the same at
 any depth; the duplicate check could use a set.
+
+# Bug fix: character references follow XML's Char production
+
+Separate from the work counter. This is an upstream bug, worth reporting on its own.
+
+## The bug
+
+`CharRefTokenizer::finish_numeric` (src/tokenizer/char_ref/mod.rs) checks a numeric character
+reference by the rules of the HTML standard:
+
+- it reports an error for `&#xD;`, for the other C0 controls, for `&#x7F;`, for C1 controls
+  and for noncharacters;
+- it replaces `&#x80;` to `&#x9F;` with the Windows-1252 characters (for example `&#x80;`
+  becomes the euro sign).
+
+XML 1.0 (section 4.1, well-formedness constraint "Legal Character") allows a reference to any
+character of the `Char` production: #x9, #xA, #xD, #x20-#xD7FF, #xE000-#xFFFD and
+#x10000-#x10FFFF. So a well-formed XML file with `&#xD;` is reported as having an error, and
+`&#x85;` reads as the wrong character. Seen in real files: three chapters of the IDPF EPUB 3.0
+specification contain `&#x0D;` (33 times together).
+
+## The fix
+
+A reference in the `Char` production reads as that character, with no error. Any other value
+(0, the other C0 controls, surrogates, #xFFFE, #xFFFF, a value over #x10FFFF or too long) is an
+error and reads as U+FFFD, as before for 0 and surrogates. The table of C1 replacements is no
+longer used. Named references are unchanged.
