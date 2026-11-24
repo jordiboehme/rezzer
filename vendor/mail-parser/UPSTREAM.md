@@ -40,8 +40,12 @@ A budget for the searches that opening a multipart starts, the only ones whose r
 parse does not consume:
 
 - `MessageParser::boundary_search_factor(factor)`: the budget is `factor` times the input
-  length; by default the depth limit (`max_depth`), so the bound is linear in the input
-  times at most `max_depth`.
+  length (by default the depth limit, `max_depth`) plus a fixed floor
+  (`MessageParser::boundary_search_floor`, 4 MiB by default), so the bound is linear in the
+  input times at most `max_depth`, plus 4 MiB. The floor keeps small messages clear of the
+  budget: the most search bytes any input of the package's test corpus or of 300,000
+  generated messages used was 10,655, so 4 MiB is a margin of about 390. The extra work it
+  allows a hostile input is 4 MiB of scanning, a few milliseconds.
 - The bytes read by the three searches (`scan_delimiter`, `Delimiter::mid_line`,
   `dashed_boundary`) are counted. The count is taken around each `open_multipart` call and
   checked before the next one, next to the depth check: once the budget is spent, a

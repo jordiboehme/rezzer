@@ -18,17 +18,21 @@
   of the input once per multipart part (UPSTREAM.md). No memo or search was changed, so the
   parse result is the same until the budget is spent. A second commit adds the header block
   cap `MessageParser::max_header_bytes` (unlimited by default) and
-  `PartFlags::HEADER_LIMIT`.
+  `PartFlags::HEADER_LIMIT`; a third adds the fixed floor of the search budget
+  (`MessageParser::boundary_search_floor`, 4 MiB).
 - Check: `vendor/mail-parser-diff` dumps the part trees (every part with its parent, kind,
   offsets, flags, encoding, content type, boundary and children; every message with its body
   lists) for this package's `resources/` folder, 84 hostile shapes and 300,000 generated
   messages (seed 0x9e3779b97f4a7c15), with the default parser and with mimeparts' settings.
   Build it once as is (the published crate) and once with
   `--config 'patch.crates-io.mail-parser.path="../mail-parser"'`, and diff the outputs.
-  On 2026-11-24: 300,304 lines, identical except 25 of the hostile shapes (5 or more sibling
-  multiparts before a far delimiter, S1 and S2 in UPSTREAM.md), where the patched build cuts
-  with `search_limit`. Over the corpus and the generated messages, all boundary searches
-  together read at most 3.2 bytes per input byte (the budget counts only part of them; with
-  mimeparts' factor of 5 nothing was cut).
+  On 2026-11-24, before the floor: 300,304 lines, identical except 25 of the hostile shapes
+  (5 or more sibling multiparts before a far delimiter, S1 and S2 in UPSTREAM.md), where
+  the patched build cut with `search_limit`. Over the corpus and the generated messages, all
+  boundary searches together read at most 3.2 bytes per input byte and at most 10,655 bytes
+  for one input. With the 4 MiB floor all 300,304 lines are identical: none of these inputs
+  reaches the budget; the 4 MiB shapes in mimeparts' tests still do.
 - On a bump: vendor the new version unchanged in one commit, then apply the patch again
-  (`git diff 27aecdf2 -- vendor/mail-parser/src`) and rerun the check.
+  (`git diff 27aecdf2 -- vendor/mail-parser/src`).
+- After any mail-parser bump, rerun the differential harness (the check above) before the
+  bump is merged.

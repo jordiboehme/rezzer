@@ -30,6 +30,12 @@ const CONTENT_TRANSFER_ENCODING: u16 = HeaderId::ContentTransferEncoding as u16;
 const DEFAULT_MAX_DEPTH: u32 = 64;
 const DEFAULT_MAX_PARTS: u32 = 10_000;
 const DEFAULT_MAX_ENCODED_NESTING: u32 = 3;
+/// Search bytes allowed on top of the factor times the input length, so a
+/// small message never reaches the budget: over the package's test corpus
+/// and 300,000 generated messages the most any one input read was 10,655
+/// bytes, and 4 MiB is about 390 times that. It lets a hostile input cost
+/// 4 MiB of scanning more, a few milliseconds.
+const DEFAULT_SEARCH_FLOOR: u64 = 4 << 20;
 
 const TEXT: [HeaderId; 5] = [
     HeaderId::Subject,
@@ -129,6 +135,7 @@ pub struct MessageParser {
     max_parts: u32,
     max_encoded_nesting: u32,
     search_factor: Option<u32>,
+    search_floor: u64,
     max_header_bytes: usize,
     kernel: Kernel,
 }
@@ -154,6 +161,7 @@ impl MessageParser {
             max_parts: DEFAULT_MAX_PARTS,
             max_encoded_nesting: DEFAULT_MAX_ENCODED_NESTING,
             search_factor: None,
+            search_floor: DEFAULT_SEARCH_FLOOR,
             max_header_bytes: usize::MAX,
             kernel: Kernel::best(),
         }
@@ -235,7 +243,8 @@ impl MessageParser {
     }
 
     /// Budget for the boundary searches that opening a multipart starts, as a
-    /// multiple of the input length; by default the depth limit. A multipart
+    /// multiple of the input length (by default the depth limit), plus the
+    /// floor of [`MessageParser::boundary_search_floor`]. A multipart
     /// declares a boundary that may never have been searched for, and finding
     /// out where it occurs reads ahead from its body; on hostile input that
     /// read does not advance the parse, so many multipart parts in a row
@@ -264,8 +273,17 @@ impl MessageParser {
         self.max_header_bytes
     }
 
+    /// Search bytes allowed on top of the factor times the input length; 4 MiB
+    /// by default, so a small message never reaches the budget.
+    pub fn boundary_search_floor(mut self, bytes: u64) -> Self {
+        self.search_floor = bytes;
+        self
+    }
+
     pub(crate) fn search_budget(&self, len: usize) -> u64 {
-        u64::from(self.search_factor.unwrap_or(self.max_depth)).saturating_mul(len as u64)
+        u64::from(self.search_factor.unwrap_or(self.max_depth))
+            .saturating_mul(len as u64)
+            .saturating_add(self.search_floor)
     }
 
     #[cfg(test)]

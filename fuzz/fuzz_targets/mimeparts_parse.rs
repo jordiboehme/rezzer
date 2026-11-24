@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
         max_depth: u32::from(opts >> 3 & 3),
         max_part_bytes: 1 + u64::from(opts >> 5) * 64,
         max_header_bytes: 16 + usize::from(opts) * 4,
+        min_search_bytes: u64::from(opts) * 1024,
     };
     let Ok(message) = parse(bytes, &caps) else {
         return;

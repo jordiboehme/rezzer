@@ -50,6 +50,13 @@ pub struct Caps {
     /// parsed (mail-parser's parameter parser spends about 150 ns per byte on hostile
     /// values) and the block is named in [`Problem::HeaderTooLarge`].
     pub max_header_bytes: usize,
+    /// The floor of mail-parser's boundary search budget, in bytes read; the budget is
+    /// this plus `max_depth + 1` times the input length. 4 MiB: the most any input of
+    /// mail-parser's test corpus or of 300,000 generated messages read was 10,655 bytes, a
+    /// margin of about 390, so a small message is never cut; a hostile one can cost 4 MiB
+    /// of scanning more, a few milliseconds. Past the budget a multipart is named in
+    /// [`Problem::SearchCut`].
+    pub min_search_bytes: u64,
 }
 
 impl Default for Caps {
@@ -59,6 +66,7 @@ impl Default for Caps {
             max_depth: 4,
             max_part_bytes: 64 << 20,
             max_header_bytes: 256 << 10,
+            min_search_bytes: 4 << 20,
         }
     }
 }
@@ -203,6 +211,7 @@ fn parser(caps: &Caps) -> MessageParser {
         // one would allocate before the part size cap is checked.
         .max_encoded_nesting(0)
         .boundary_search_factor(depth.saturating_add(1))
+        .boundary_search_floor(caps.min_search_bytes)
         .max_header_bytes(caps.max_header_bytes);
     for name in RAW_HEADERS {
         parser = parser.header(name, HeaderForm::Raw);

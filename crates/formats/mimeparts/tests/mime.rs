@@ -62,6 +62,7 @@ fn caps_defaults_are_pinned() {
     assert_eq!(caps.max_depth, 4);
     assert_eq!(caps.max_part_bytes, 64 << 20);
     assert_eq!(caps.max_header_bytes, 256 << 10);
+    assert_eq!(caps.min_search_bytes, 4 << 20);
 }
 
 #[test]
@@ -374,20 +375,16 @@ fn unseen_boundaries(parts: usize, filler: usize) -> Vec<u8> {
     m
 }
 
-/// Steps of work per input byte for one parse.
-fn steps_per_byte(input: &[u8]) -> f64 {
+/// Steps of work for one parse, and whether the search budget cut a multipart.
+fn steps_and_cut(input: &[u8], caps: &Caps) -> (u64, bool) {
     let before = work_steps().expect("debug build");
-    let message = parse(input, &Caps::default()).expect("parses");
+    let message = parse(input, caps).expect("parses");
     let steps = work_steps().expect("debug build") - before;
-    assert!(
-        message
-            .problems
-            .iter()
-            .any(|p| matches!(p, Problem::SearchCut { .. })),
-        "the search budget was spent: {:?}",
-        &message.problems[..message.problems.len().min(4)]
-    );
-    steps as f64 / input.len() as f64
+    let cut = message
+        .problems
+        .iter()
+        .any(|p| matches!(p, Problem::SearchCut { .. }));
+    (steps, cut)
 }
 
 #[test]
@@ -395,15 +392,47 @@ fn boundary_search_work_stays_linear() {
     if work_steps().is_none() {
         return;
     }
+    let caps = Caps::default();
     for shape in [sibling_multiparts, unseen_boundaries] {
-        let small = steps_per_byte(&shape(2_000, 64 << 10));
-        let large = steps_per_byte(&shape(8_000, 256 << 10));
-        // The budget is (max_depth + 1) times the input; the reads that follow the parse
-        // add a few more passes. 4 times the input and 4 times the parts must not raise the
-        // work per byte (it did 4-fold before the fix).
+        let small = shape(2_000, 1 << 20);
+        let large = shape(8_000, 4 << 20);
+        let (small_steps, small_cut) = steps_and_cut(&small, &caps);
+        let (large_steps, large_cut) = steps_and_cut(&large, &caps);
+        assert!(small_cut && large_cut, "the search budget was spent");
+        let small = small_steps as f64 / small.len() as f64;
+        let large = large_steps as f64 / large.len() as f64;
+        // The budget is (max_depth + 1) times the input plus the 4 MiB floor; the reads
+        // that follow the parse add a few passes. 4 times the input and the parts must not
+        // raise the work per byte (it did 4-fold before the fix).
         assert!(small < 16.0 && large < 16.0, "{small} {large}");
         assert!(large < small * 1.5, "{small} {large}");
     }
+}
+
+#[test]
+fn the_search_floor_keeps_small_messages_whole() {
+    if work_steps().is_none() {
+        return;
+    }
+    // 25 siblings each read the 64 KiB filler twice (seek and mid-line search): about
+    // 3.3 MiB of searches, far past five times the input but under the 4 MiB floor.
+    let input = sibling_multiparts(25, 64 << 10);
+    let caps = Caps::default();
+    let (steps, cut) = steps_and_cut(&input, &caps);
+    assert!(!cut, "under the floor nothing is cut");
+    assert!(
+        steps > 5 * input.len() as u64,
+        "the shape needs the floor: {steps}"
+    );
+    assert!(steps < caps.min_search_bytes, "{steps}");
+    let no_floor = Caps {
+        min_search_bytes: 0,
+        ..Caps::default()
+    };
+    assert!(
+        steps_and_cut(&input, &no_floor).1,
+        "without the floor it is cut"
+    );
 }
 
 #[test]
