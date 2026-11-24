@@ -62,7 +62,9 @@ impl Tag {
         if (self.kind != other.kind) || (self.name != other.name) {
             return false;
         }
-        crate::work::add(self.attrs.len() + other.attrs.len());
+        crate::work::add(
+            crate::work::compare_cost(&self.attrs) + crate::work::compare_cost(&other.attrs),
+        );
 
         let mut self_attrs = self.attrs.clone();
         let mut other_attrs = other.attrs.clone();

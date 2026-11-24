@@ -410,6 +410,19 @@ where
         }
     }
 
+    /// The number of elements on the stack of open elements. Every walk over the stack visits
+    /// at most this many, so a caller that caps the work on untrusted input can bound the work
+    /// of one token by stopping before the stack grows past a limit (see [`crate::work`]).
+    pub fn open_elements_len(&self) -> usize {
+        self.open_elems.borrow().len()
+    }
+
+    /// The number of entries in the list of active formatting elements, markers included.
+    /// Every walk over the list visits at most this many (see [`Self::open_elements_len`]).
+    pub fn active_formatting_len(&self) -> usize {
+        self.active_formatting.borrow().len()
+    }
+
     /// Are we parsing a HTML fragment?
     pub fn is_fragment(&self) -> bool {
         self.context_elem.borrow().is_some()
