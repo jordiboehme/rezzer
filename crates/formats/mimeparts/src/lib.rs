@@ -36,8 +36,9 @@ pub struct Caps {
     pub max_parts: usize,
     /// The deepest nesting of containers (multiparts and nested messages) read below the
     /// message's own body. 4: MHTML writers nest one `multipart/related` (two with frames
-    /// saved as their own archives); deeper ones are named in [`Problem::DepthCut`]. The
-    /// budget of mail-parser's boundary searches is this plus one, times the input length.
+    /// saved as their own archives); deeper ones are named in [`Problem::DepthCut`]. This
+    /// plus one is the factor of mail-parser's boundary search budget
+    /// ([`Caps::min_search_bytes`]).
     pub max_depth: u32,
     /// The largest transfer-decoded part. 64 MiB, the largest single file the reader
     /// accepts; the decoded length is measured before decoding, and a larger part is named
@@ -51,7 +52,15 @@ pub struct Caps {
     /// values) and the block is named in [`Problem::HeaderTooLarge`].
     pub max_header_bytes: usize,
     /// The floor of mail-parser's boundary search budget, in bytes read; the budget is
-    /// this plus `max_depth + 1` times the input length. 4 MiB: the most any input of
+    /// this plus `max_depth + 1` times the input length. The budget is checked before each
+    /// multipart is opened, so it is not the whole bound: the open that crosses it may
+    /// read the rest of the input up to twice more, and the searches outside an open are
+    /// not budgeted but consumed by the parse (each byte is read by them a few times at
+    /// most). All boundary searches together read at most this floor plus
+    /// `(max_depth + 1 + c)` times the input length, with `c` measured at most 1.94 on
+    /// crafted inputs up to 64 MiB (the A8a review measured 1.1) and the searches of
+    /// normal mail at most 3.2 bytes per input byte in all; `c = 4` is the stated
+    /// allowance. 4 MiB: the most any input of
     /// mail-parser's test corpus or of 300,000 generated messages read was 10,655 bytes, a
     /// margin of about 390, so a small message is never cut; a hostile one can cost 4 MiB
     /// of scanning more, a few milliseconds. Past the budget a multipart is named in

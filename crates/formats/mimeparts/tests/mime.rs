@@ -399,6 +399,14 @@ fn boundary_search_work_stays_linear() {
         let (small_steps, small_cut) = steps_and_cut(&small, &caps);
         let (large_steps, large_cut) = steps_and_cut(&large, &caps);
         assert!(small_cut && large_cut, "the search budget was spent");
+        // The stated bound: floor + (max_depth + 1 + 4) times the length for the
+        // searches, plus one pass of mimeparts' own over the bytes it copies.
+        for (steps, len) in [(small_steps, small.len()), (large_steps, large.len())] {
+            assert!(
+                steps <= caps.min_search_bytes + 10 * len as u64,
+                "{steps} {len}"
+            );
+        }
         let small = small_steps as f64 / small.len() as f64;
         let large = large_steps as f64 / large.len() as f64;
         // The budget is (max_depth + 1) times the input plus the 4 MiB floor; the reads

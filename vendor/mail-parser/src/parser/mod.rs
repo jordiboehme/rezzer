@@ -253,6 +253,15 @@ impl MessageParser {
     /// multiparts are not opened: they are kept as leaves and flagged
     /// [`PartFlags::SEARCH_LIMIT`](crate::PartFlags::SEARCH_LIMIT). The parse
     /// result is the same as without the budget until then.
+    ///
+    /// The budget is checked before each open, so it is not the whole bound:
+    /// the open that crosses it may read the rest of the input up to twice
+    /// more, and the searches outside an open are not budgeted but consumed by
+    /// the parse. All boundary searches together
+    /// ([`crate::work::work_steps`]) stay within the floor plus
+    /// `(factor + c)` times the input length; `c` was measured at most 1.94
+    /// on crafted inputs up to 64 MiB and 3.2 in all on normal mail, and 4 is
+    /// the stated allowance.
     pub fn boundary_search_factor(mut self, factor: usize) -> Self {
         self.search_factor = Some(u32::try_from(factor).unwrap_or(u32::MAX));
         self
