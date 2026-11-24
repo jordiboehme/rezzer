@@ -504,6 +504,7 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_tag_attrs, 256);
     assert_eq!(c.max_formatting_attrs, 16);
     assert_eq!(c.max_formatting_attr_bytes, 4 << 10);
+    assert_eq!(c.max_label_bytes, 64);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
 

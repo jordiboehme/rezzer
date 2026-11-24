@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod encoding;
 mod parse;
 mod probe;
 mod scan;
@@ -37,6 +38,9 @@ mod sink;
 mod tree;
 mod work;
 
+pub use encoding::{
+    Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
+};
 pub use parse::{ParseFacts, Parsed, WORK_ALLOWANCE, parse_html, token_work_bound};
 pub use probe::{Probe, parser_steps, probe};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
@@ -168,6 +172,11 @@ pub struct Caps {
     /// A higher cap costs the bound linearly: about 39,000 steps per piece with the default
     /// caps.
     pub max_pending_table_text: usize,
+    /// Bytes of an encoding label kept in an [`EncodingNote`]. Reason: every label of the
+    /// WHATWG Encoding standard is under 20 bytes, so a longer one is not a label; 64 keeps
+    /// any near miss readable and bounds what a hostile page can put into a note. A cut
+    /// label is only for the note; the encoding is never chosen from it.
+    pub max_label_bytes: usize,
 }
 
 impl Default for Caps {
@@ -186,6 +195,7 @@ impl Default for Caps {
             max_open_elements: 4096,
             max_formatting_entries: 256,
             max_pending_table_text: 8192,
+            max_label_bytes: 64,
         }
     }
 }

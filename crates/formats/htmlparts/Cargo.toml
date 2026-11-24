@@ -11,3 +11,5 @@ repository = "https://github.com/jordiboehme/rezzer"
 html5ever.workspace = true
 xml5ever.workspace = true
 markup5ever.workspace = true
+encoding_rs.workspace = true
+textenc = { path = "../textenc" }
