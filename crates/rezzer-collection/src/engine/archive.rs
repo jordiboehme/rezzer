@@ -39,6 +39,8 @@ pub(super) enum Origin {
     Folder { dirs: Vec<OsString>, name: OsString },
     /// The run's own source (a file or bytes, see [`Top`]).
     Top,
+    /// A member of another archive of the run: that archive's number and the member's index.
+    Nested { parent: usize, index: usize },
 }
 
 /// The run's own source when it is an archive.
@@ -56,8 +58,15 @@ pub(super) struct Archive {
     pub from: Origin,
     /// The file stamp at walk time (`f:<size>:<mtime>`); `""` for bytes.
     pub stamp: String,
-    /// The archive as a unit's `container` names it: its path, or `data:<name>`.
+    /// The outermost archive as a unit's `container` names it: its path, or `data:<name>`.
     pub container: String,
+    /// The path of this archive inside the outermost one, with a closing `/`; `""` for the
+    /// outermost. A member's `container_member` is this prefix and its own path.
+    pub prefix: String,
+    /// How deep the archive is: 1 for the outermost, 2 for an archive in it, and so on.
+    pub nest: u32,
+    /// For a nested archive its size as its parent declares it; 0 else.
+    pub size: u64,
     pub place: ZipPlace,
 }
 
@@ -135,6 +144,8 @@ pub(super) enum OpenFail {
     Unreadable(String),
     /// The archive is not one Rezzer reads (damaged, ambiguous, too many entries).
     Bad(ZipError),
+    /// A limit or an unpack error stopped it, with the reason.
+    Why(String),
 }
 
 impl OpenFail {
@@ -146,6 +157,7 @@ impl OpenFail {
                 format!("{e}; raise max_container_entries in the [limits] section of the config")
             }
             OpenFail::Bad(e) => e.to_string(),
+            OpenFail::Why(why) => why.clone(),
         }
     }
 }
@@ -172,6 +184,11 @@ impl Ctx<'_> {
                     .open_checked(folder, name, &archive.stamp)
                     .map_err(OpenFail::Unreadable)?;
                 Bytes::File(file)
+            }
+            Origin::Nested { .. } => {
+                return Err(OpenFail::Unreadable(
+                    "a nested archive is opened from its parent".to_string(),
+                ));
             }
             Origin::Top => match &self.top {
                 Some(Top::File(file)) => {
@@ -215,6 +232,90 @@ impl Ctx<'_> {
     }
 }
 
+impl Ctx<'_> {
+    /// Opens the nested `archive` from its open `parent`: unpacks the member into memory (at
+    /// most `max_nested_container_bytes`, held to its declared size) and lists its entries.
+    pub(super) fn open_nested(
+        &self,
+        parent: &mut Open,
+        archive: &Archive,
+    ) -> Result<Open, OpenFail> {
+        self.event(|| format!("open {}", archive.address));
+        let Origin::Nested { index, .. } = archive.from else {
+            return Err(OpenFail::Unreadable("not a nested archive".to_string()));
+        };
+        let limits = &self.pipeline.config().limits;
+        let Some(info) = parent.entries().get(index) else {
+            return Err(OpenFail::Unreadable(changed("the archive changed")));
+        };
+        if member_stamp(info) != archive.stamp {
+            return Err(OpenFail::Unreadable(changed("the archive changed")));
+        }
+        if info.size > limits.max_nested_container_bytes {
+            return Err(OpenFail::Why(nested_size_why(
+                info.size,
+                limits.max_nested_container_bytes,
+            )));
+        }
+        let size = info.size;
+        let shown = archive.prefix.trim_end_matches('/').to_string();
+        let caps = Caps {
+            max_entry_bytes: size,
+            max_ratio: u64::from(limits.max_ratio),
+            remaining_total: u64::MAX,
+        };
+        let mut bytes = Vec::new();
+        parent
+            .copy_to(index, &mut bytes, caps)
+            .map_err(|e| OpenFail::Why(member_why(&e, &shown, Some(size))))?;
+        let failed = Rc::new(RefCell::new(None));
+        let inject = self
+            .opts
+            .hooks
+            .archive_read_error
+            .as_ref()
+            .and_then(|hook| hook(&archive.address));
+        let reader = Watched {
+            inner: Bytes::Memory(Cursor::new(Arc::from(bytes))),
+            failed: failed.clone(),
+            inject,
+        };
+        let max = usize::try_from(limits.max_container_entries).unwrap_or(usize::MAX);
+        ZipContainer::open(reader, max, archive.place.clone()).map_err(|e| {
+            match failed.borrow_mut().take() {
+                Some((_, text)) => OpenFail::Unreadable(format!("could not be read: {text}")),
+                None => OpenFail::Bad(e),
+            }
+        })
+    }
+}
+
+/// The reason of an archive nested deeper than `max` archives.
+pub(super) fn nested_depth_why(max: u32) -> String {
+    format!(
+        "a ZIP archive nested deeper than max_container_depth ({max} archives), not read; \
+         raise max_container_depth in the [limits] section of the config"
+    )
+}
+
+/// The reason of a nested archive of `size` bytes over `max`.
+pub(super) fn nested_size_why(size: u64, max: u64) -> String {
+    format!(
+        "a ZIP archive of {size} bytes inside an archive, more than \
+         max_nested_container_bytes ({max} bytes), not read; raise \
+         max_nested_container_bytes in the [limits] section of the config"
+    )
+}
+
+/// The reason of a nested archive whose lines pass what is left of `max` entries.
+pub(super) fn nested_entries_why(max: u64) -> String {
+    format!(
+        "the archives inside one archive list more than max_container_entries ({max}) entries \
+         together, so this one is not read; raise max_container_entries in the [limits] section \
+         of the config"
+    )
+}
+
 /// A temporary file in `.rezzer/tmp/`, removed when dropped (after its read, or when its job
 /// is never run). A crash leaves it to the next run, which empties `tmp/` before it works.
 pub(super) struct TempFile<'c> {
@@ -244,6 +345,10 @@ pub(super) struct Member<'c> {
     pub path: String,
     /// Whether the member's name was read as code page 437.
     pub name_cp437: bool,
+    /// How deep the member's archive is (see [`Archive::nest`]).
+    pub nest: u32,
+    /// The member's declared size.
+    pub size: u64,
     pub payload: Payload<'c>,
 }
 
@@ -334,7 +439,7 @@ pub(super) fn unpack<'c>(
     index: usize,
     stamp: &str,
     leaf: &str,
-    container: &str,
+    archive: &Archive,
     (max_file_bytes, max_ratio): (u64, u64),
     cut: u64,
     tmp: &'c Folder,
@@ -349,6 +454,7 @@ pub(super) fn unpack<'c>(
         return Err(Unpacked::NotRead(changed("the archive changed")));
     };
     let name_cp437 = info.name_cp437;
+    let declared_size = info.size;
     // A second guard: zip 9.6.1 already stops an entry that outgrows its declared size
     // ("larger than its declared size"), and `member_why` gives both the same reason, so no
     // test can trip this cap through the crate. It stays in case a later zip stops checking.
@@ -376,7 +482,7 @@ pub(super) fn unpack<'c>(
             )));
         }
         Err(e) => {
-            let shown = parts.join("/");
+            let shown = format!("{}{}", archive.prefix, parts.join("/"));
             return Err(Unpacked::NotRead(member_why(&e, &shown, declared)));
         }
     }
@@ -391,9 +497,11 @@ pub(super) fn unpack<'c>(
     Ok((
         Member {
             name,
-            container: container.to_string(),
-            path: parts.join("/"),
+            container: archive.container.clone(),
+            path: format!("{}{}", archive.prefix, parts.join("/")),
             name_cp437,
+            nest: archive.nest,
+            size: declared_size,
             payload,
         },
         spilled,

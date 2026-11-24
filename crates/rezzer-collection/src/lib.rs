@@ -11,6 +11,14 @@
 //! run holds at most `2 * workers + 1` members in memory: one per worker, `workers` in the job
 //! queue and one the feeder holds while the queue is full. With 16 workers that is about
 //! 2.1 GiB at most, before the readers' own memory.
+//!
+//! Archives inside archives (up to `max_container_depth` archives deep, the outermost
+//! counted) are held in memory while they are walked or fed, each at most
+//! `max_nested_container_bytes`: the walker holds at most `max_container_depth - 1` of them
+//! plus one member it unpacks to tell whether it is an archive, so at most
+//! `max_container_depth` times `max_nested_container_bytes` (1.5 GiB at the defaults), on top
+//! of the member bound above. The archives nested in one outermost archive share its
+//! `max_container_bytes` total and its `max_container_entries`, counted as lines.
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +50,7 @@ pub use state::{
     SourceKind, Summary, settings_fingerprint,
 };
 pub use walk::{
-    At, Classify, ContainerReader, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked,
-    ZipContainer, ZipPlace, file_stamp, member_stamp, walk_folder, walk_folder_with,
+    At, Classify, ClassifyMember, ContainerReader, LevelItem, ReadMember, TOTAL_WHY, Total,
+    UnitItem, WalkLoss, WalkOptions, Walked, ZipContainer, ZipPlace, file_stamp, member_stamp,
+    walk_folder, walk_folder_with,
 };

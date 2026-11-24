@@ -53,11 +53,45 @@ pub struct ZipContainer<R: Read + Seek> {
     place: ZipPlace,
 }
 
+/// What one outermost archive may still unpack, shared by the archives nested in it: the
+/// bytes left of `max_container_bytes`, counted from the sizes the directories declare in a
+/// fixed order (each archive in archive order, the archives nested in it after it, in archive
+/// order too), so the same archive is cut the same way on every run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Total {
+    /// Bytes left.
+    pub bytes_left: u64,
+    /// The total was passed: every later member is not read.
+    pub over: bool,
+}
+
+impl Total {
+    /// The whole `max_container_bytes`.
+    pub fn new(limits: &Limits) -> Total {
+        Total {
+            bytes_left: limits.max_container_bytes,
+            over: false,
+        }
+    }
+}
+
+/// The start of the reason of a member past the container total, so a line can be told.
+pub const TOTAL_WHY: &str =
+    "with this member the archive's members declare more than max_container_bytes";
+
+/// Reads a member when a walk asks whether it is an archive of its own: unpacks it into the
+/// writer within the caps.
+pub type ReadMember<'a> = dyn FnMut(&mut dyn Write, Caps) -> Result<u64, ZipError> + 'a;
+
+/// Tells whether a member (its facts and source-relative path) is an archive of its own, which
+/// becomes a level. It may read the member.
+pub type ClassifyMember<'c> = dyn FnMut(&EntryInfo, &str, &mut ReadMember<'_>) -> bool + 'c;
+
 /// One folder of the archive while it is walked.
 #[derive(Default)]
 struct Dir {
-    /// File parts and their entry index.
-    files: Vec<(String, usize)>,
+    /// File parts, their entry index and whether the file is an archive of its own.
+    files: Vec<(String, usize, bool)>,
     /// Sub folder parts.
     dirs: BTreeSet<String>,
     /// Entries not read: label, what, why.
@@ -115,7 +149,13 @@ impl<R: Read + Seek> ZipContainer<R> {
     }
 
     /// Sorts every entry into the folder tree, or into a loss of the folder it lies in.
-    fn tree(&self, limits: &Limits, opts: &WalkOptions) -> BTreeMap<Vec<String>, Dir> {
+    fn tree(
+        &self,
+        limits: &Limits,
+        opts: &WalkOptions,
+        total: &mut Total,
+        nested: &BTreeSet<usize>,
+    ) -> BTreeMap<Vec<String>, Dir> {
         let mut tree: BTreeMap<Vec<String>, Dir> = BTreeMap::new();
         tree.insert(Vec::new(), Dir::default());
         let mut cut: BTreeSet<Vec<String>> = BTreeSet::new();
@@ -126,8 +166,6 @@ impl<R: Read + Seek> ZipContainer<R> {
         // times its own compressed size, the compressed sizes of entries that do not overlap
         // add up to less than the archive, so their sum stays below `max_ratio` times the
         // archive's size and a total from it could never stop a member.
-        let mut planned: u64 = 0;
-        let mut over = false;
         for (index, e) in self.archive.entries().iter().enumerate() {
             let parts = match &e.parts {
                 Ok(parts) => parts,
@@ -192,21 +230,20 @@ impl<R: Read + Seek> ZipContainer<R> {
                     "file",
                     "encrypted, no password given".to_string(),
                 ));
-            } else if over || planned.saturating_add(e.size) > limits.max_container_bytes {
-                over = true;
+            } else if total.over || e.size > total.bytes_left {
+                total.over = true;
                 dir.losses.push((
                     label(&name),
                     "file",
                     format!(
-                        "with this member the archive's members declare more than \
-                         max_container_bytes ({} bytes) in all, not read; raise \
+                        "{TOTAL_WHY} ({} bytes) in all, not read; raise \
                          max_container_bytes in the [limits] section of the config",
                         limits.max_container_bytes
                     ),
                 ));
             } else {
-                planned += e.size;
-                dir.files.push((name, index));
+                total.bytes_left -= e.size;
+                dir.files.push((name, index, nested.contains(&index)));
             }
         }
         tree
@@ -220,8 +257,69 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
 
     /// Lists the archive under `address` (the archive's own level): its level, the levels of
     /// its folders, a unit per readable file entry and a not-read line per entry that is not
-    /// read. Nothing is unpacked.
+    /// read. Nothing is unpacked, so no member is taken for an archive of its own (see
+    /// [`ZipContainer::walk_with`]).
     fn walk(&self, address: &str, limits: &Limits, opts: &WalkOptions) -> io::Result<Walked> {
+        Ok(self.list(
+            address,
+            limits,
+            opts,
+            &mut Total::new(limits),
+            &BTreeSet::new(),
+        ))
+    }
+}
+
+/// What a name of a folder of the archive stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Folder,
+    File,
+    /// A file that is an archive of its own.
+    Nested,
+}
+
+impl<R: Read + Seek> ZipContainer<R> {
+    /// [`ContainerReader::walk`] that asks `classify` of every member that may be read whether
+    /// it is an archive of its own (`classify` may unpack it to tell). Such a member is named
+    /// as a level and listed in [`Walked::containers`]. The member sizes count against
+    /// `total`, which the archives nested in one outermost archive share.
+    pub fn walk_with(
+        &mut self,
+        address: &str,
+        limits: &Limits,
+        opts: &WalkOptions,
+        total: &mut Total,
+        classify: &mut ClassifyMember<'_>,
+    ) -> Walked {
+        let mut nested = BTreeSet::new();
+        for index in 0..self.archive.entries().len() {
+            let info = self.archive.entries()[index].clone();
+            let Ok(parts) = &info.parts else {
+                continue;
+            };
+            let hidden = !opts.include_hidden && parts.iter().any(|p| p.starts_with('.'));
+            if info.is_dir || info.is_symlink || info.encrypted || hidden {
+                continue;
+            }
+            let rel = self.rel(parts);
+            let archive = &mut self.archive;
+            let mut read = |out: &mut dyn Write, caps: Caps| archive.copy_to(index, out, caps);
+            if classify(&info, &rel, &mut read) {
+                nested.insert(index);
+            }
+        }
+        self.list(address, limits, opts, total, &nested)
+    }
+
+    fn list(
+        &self,
+        address: &str,
+        limits: &Limits,
+        opts: &WalkOptions,
+        total: &mut Total,
+        nested: &BTreeSet<usize>,
+    ) -> Walked {
         let mut walked = Walked {
             complete: true,
             ..Walked::default()
@@ -232,7 +330,7 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
             title: self.place.title.clone(),
             source_rel: self.place.source_rel.clone(),
         });
-        let mut tree = self.tree(limits, opts);
+        let mut tree = self.tree(limits, opts, total, nested);
         let mut stack: Vec<(Vec<String>, String)> = vec![(Vec::new(), address.to_string())];
         while let Some((parts, at)) = stack.pop() {
             let Some(dir) = tree.remove(&parts) else {
@@ -252,22 +350,24 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
             for (name, what, why) in &dir.losses {
                 walked.losses.push(loss(name, what, why.clone()));
             }
-            // (part, is a folder, entry index of a file)
-            let mut named: Vec<(String, bool, usize)> = dir
-                .dirs
-                .iter()
-                .map(|d| (d.clone(), true, 0))
-                .chain(dir.files.iter().map(|(f, i)| (f.clone(), false, *i)))
-                .collect();
+            // (part, what it is, entry index of a file)
+            let mut named: Vec<(String, Kind, usize)> =
+                dir.dirs
+                    .iter()
+                    .map(|d| (d.clone(), Kind::Folder, 0))
+                    .chain(dir.files.iter().map(|(f, i, n)| {
+                        (f.clone(), if *n { Kind::Nested } else { Kind::File }, *i)
+                    }))
+                    .collect();
             let leaves = loop {
                 let siblings: Vec<Sibling> = named
                     .iter()
-                    .map(|(name, folder, _)| Sibling {
+                    .map(|(name, kind, _)| Sibling {
                         name: OsString::from(name),
-                        kind: if *folder {
-                            SiblingKind::Level
-                        } else {
+                        kind: if *kind == Kind::File {
                             SiblingKind::Unit
+                        } else {
+                            SiblingKind::Level
                         },
                     })
                     .collect();
@@ -275,18 +375,26 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
                     Ok(leaves) => break leaves,
                     Err(NameError::Unsettled(clash)) => {
                         let before = named.len();
-                        named.retain(|(name, folder, _)| {
+                        named.retain(|(name, kind, _)| {
                             let keep = !clash.iter().any(|c| c.to_str() == Some(name));
                             if !keep {
-                                let what = if *folder { "folder" } else { "file" };
+                                let what = if *kind == Kind::Folder {
+                                    "folder"
+                                } else {
+                                    "file"
+                                };
                                 let why = "no unique output name found, not read".to_string();
                                 walked.losses.push(loss(&label(name), what, why));
                             }
                             keep
                         });
                         if named.len() == before {
-                            for (name, folder, _) in named.drain(..) {
-                                let what = if folder { "folder" } else { "file" };
+                            for (name, kind, _) in named.drain(..) {
+                                let what = if kind == Kind::Folder {
+                                    "folder"
+                                } else {
+                                    "file"
+                                };
                                 let why = "no unique output name found, not read".to_string();
                                 walked.losses.push(loss(&label(&name), what, why));
                             }
@@ -295,11 +403,11 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
                     }
                 }
             };
-            for ((name, folder, index), leaf) in named.into_iter().zip(leaves) {
+            for ((name, kind, index), leaf) in named.into_iter().zip(leaves) {
                 let child = join(&at, &leaf);
                 let mut child_parts = parts.clone();
                 child_parts.push(name.clone());
-                if folder {
+                if kind == Kind::Folder {
                     walked.levels.push(LevelItem {
                         address: child.clone(),
                         parent: at.clone(),
@@ -309,7 +417,12 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
                     stack.push((child_parts, child));
                 } else {
                     let info = &self.archive.entries()[index];
-                    walked.units.push(UnitItem {
+                    let list = if kind == Kind::Nested {
+                        &mut walked.containers
+                    } else {
+                        &mut walked.units
+                    };
+                    list.push(UnitItem {
                         address: child,
                         parent: at.clone(),
                         leaf,
@@ -333,6 +446,12 @@ impl<R: Read + Seek> ContainerReader for ZipContainer<R> {
         walked.losses.sort_by(|a, b| {
             (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
         });
-        Ok(walked)
+        // The archives in it in archive order: they are walked in this order, so the total
+        // they share is spent the same way on every run.
+        walked.containers.sort_by_key(|c| match c.at {
+            At::Member { index, .. } => index,
+            At::File { .. } => 0,
+        });
+        walked
     }
 }

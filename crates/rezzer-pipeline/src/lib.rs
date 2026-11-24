@@ -368,6 +368,23 @@ impl Pipeline {
         rezzer_detect::detect_file_with_detector(file, name, &contained)
     }
 
+    /// Detects the format of `bytes` named `name` with this pipeline's detector (a panic in it
+    /// gives `Unknown`), without building a source. For a caller that must know the format
+    /// before it reads the bytes as a document, for example an archive inside an archive.
+    pub fn detect_bytes(&self, name: &str, bytes: &[u8]) -> (FormatId, Detection) {
+        let detector = self.detector;
+        panics::contained(|| detector(name, None, bytes)).unwrap_or_else(|panic| {
+            let detection = Detection {
+                confidence: Confidence::Guess,
+                evidence: format!(
+                    "detection stopped with an internal error: {}",
+                    one_line(&panic)
+                ),
+            };
+            (FormatId::Unknown, detection)
+        })
+    }
+
     /// Opens and detects a file Rezzer unpacked itself (an archive member spilled to a
     /// temporary file), read as [`Pipeline::open_bytes`] reads bytes: `name` is the member's
     /// name, and neither the temporary path nor its file system facts reach the output. See

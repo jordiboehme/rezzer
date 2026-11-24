@@ -55,11 +55,11 @@ use crate::state::{
     RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, is_run_state, settings_fingerprint,
 };
 use crate::walk::{
-    At, ContainerReader, HIDDEN_WHY, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, ZipPlace,
-    file_stamp, walk_folder_with,
+    At, HIDDEN_WHY, LevelItem, ReadMember, TOTAL_WHY, Total, UnitItem, WalkLoss, WalkOptions,
+    Walked, ZipPlace, file_stamp, member_stamp, walk_folder_with,
 };
 
-use archive::{Archive, Member, Origin, Payload, Top, Unpacked};
+use archive::{Archive, Member, OpenFail, Origin, Payload, Top, Unpacked};
 
 mod archive;
 mod removal;
@@ -356,6 +356,110 @@ fn container_stamp(file_stamp: &str, include_hidden: bool) -> String {
     }
 }
 
+/// What the not-read line of an archive that is not read names.
+const ARCHIVE_WHAT: &str = "archive";
+
+/// What the archives nested in one outermost archive share: the total, and the lines (units,
+/// levels and not-read lines) they may still give, out of `max_container_entries`. Lines are
+/// counted, not directory entries, so an archive skipped as unchanged spends what it spent
+/// before: its lines.
+struct Shared {
+    total: Total,
+    lines_left: u64,
+}
+
+/// Makes `archive` one not-read line of its parent level (for the run's own archive, the
+/// line of its own level, which it keeps), with its contents unknown: its old member lines
+/// and outputs stay, and it is tried again on the next run.
+fn lose_archive(archive: &Archive, fail: OpenFail, shared: &mut Shared, walked: &mut Walked) {
+    let top = matches!(archive.from, Origin::Top);
+    let parent = if top {
+        walked.levels.push(LevelItem {
+            address: archive.address.clone(),
+            parent: String::new(),
+            title: archive.place.title.clone(),
+            source_rel: String::new(),
+        });
+        archive.address.clone()
+    } else {
+        archive.place.parent.clone()
+    };
+    walked.unknown_levels.push(archive.address.clone());
+    walked.losses.push(WalkLoss {
+        address: archive.address.clone(),
+        parent,
+        source_rel: archive.place.source_rel.clone(),
+        what: ARCHIVE_WHAT.to_string(),
+        why: fail.why(),
+    });
+    // The line counts as the lines a fresh walk gives, so a carried parent matches it.
+    shared.lines_left = shared.lines_left.saturating_sub(1);
+}
+
+/// Whether the member `info` (source-relative path `rel`) of an archive is a ZIP archive of its
+/// own, to walk as a nested level. The journal answers for a member at the same stamp. Else
+/// the member's first bytes must start like a ZIP archive, it must be at most
+/// `max_nested_container_bytes` (a larger one is read as a unit, and its read says which limit
+/// it passed), and it is unpacked and detected as a plain ZIP archive (an office file inside
+/// is one document).
+fn is_nested_zip(
+    ctx: &Ctx<'_>,
+    known: &HashMap<String, (JournalKind, String)>,
+    hidden: bool,
+    info: &zipguard::EntryInfo,
+    rel: &str,
+    read: &mut ReadMember<'_>,
+) -> bool {
+    let stamp = member_stamp(info);
+    if let Some((kind, was)) = known.get(rel) {
+        match kind {
+            JournalKind::Level if *was == container_stamp(&stamp, hidden) => return true,
+            JournalKind::Unit if *was == stamp => return false,
+            _ => {}
+        }
+    }
+    let limits = &ctx.pipeline.config().limits;
+    if info.size > limits.max_nested_container_bytes {
+        return false;
+    }
+    let caps = zipguard::Caps {
+        max_entry_bytes: info.size,
+        max_ratio: u64::from(limits.max_ratio),
+        remaining_total: u64::MAX,
+    };
+    let mut head = Head(Vec::new());
+    let _ = read(&mut head, caps);
+    if head.0 != *b"PK\x03\x04" && head.0 != *b"PK\x05\x06" {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    if read(&mut bytes, caps).is_err() {
+        return false;
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    ctx.pipeline.detect_bytes(name, &bytes).0 == FormatId::Zip
+}
+
+/// Takes the first four bytes of a member and then refuses more, so only the start of the
+/// member is unpacked.
+struct Head(Vec<u8>);
+
+impl std::io::Write for Head {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let room = 4 - self.0.len();
+        if room == 0 {
+            return Err(io::Error::other("enough"));
+        }
+        let take = room.min(data.len());
+        self.0.extend_from_slice(&data[..take]);
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// How far from its end a file is searched for a ZIP end record when it does not start like a
 /// ZIP archive: the record is 22 bytes and its comment at most 65535, so it starts within the
 /// last 65557 bytes. A file with bytes in front of an archive (a self-extracting program) is
@@ -538,7 +642,7 @@ struct Run<'a> {
     archives: Vec<Archive>,
     /// The container levels walked in this run with their stamps: a clean end stores each
     /// stamp in its level line, so the next run skips an unchanged container whole.
-    containers: Vec<(String, String)>,
+    containers: Vec<(String, String, u64)>,
     /// Members unpacked into a temporary file.
     spills: u64,
     /// The detections the walk made of files that are no archive, by source path, with the
@@ -1090,6 +1194,10 @@ impl Ctx<'_> {
         e.stamp = item.stamp.clone();
         let opened = match member.as_mut() {
             Some(member) => match self.open_member(member) {
+                // An archive the walk did not take as a level of its own: it says why.
+                Ok(opened) if opened.source().format == FormatId::Zip => {
+                    return Done::NotRead(item, self.nested_why(member, opened.source().bytes()));
+                }
                 Ok(opened) => opened,
                 Err(OpenError::Io(error)) => {
                     return Done::NotRead(item, format!("could not be read: {error}"));
@@ -1292,6 +1400,26 @@ impl Ctx<'_> {
                 }))
             }
             other => Ok(other),
+        }
+    }
+
+    /// Why the member, a ZIP archive, was not walked as a level: it is nested too deep, it is
+    /// larger than `max_nested_container_bytes`, or zipguard refuses it (bytes in front of the
+    /// archive, for example), in that order.
+    fn nested_why(&self, member: &Member<'_>, bytes: &[u8]) -> String {
+        let limits = &self.pipeline.config().limits;
+        if member.nest + 1 > limits.max_container_depth {
+            return archive::nested_depth_why(limits.max_container_depth);
+        }
+        if member.size > limits.max_nested_container_bytes {
+            return archive::nested_size_why(member.size, limits.max_nested_container_bytes);
+        }
+        let max = usize::try_from(limits.max_container_entries).unwrap_or(usize::MAX);
+        match zipguard::SeekArchive::open(std::io::Cursor::new(bytes), max) {
+            Err(e) => OpenFail::Bad(e).why(),
+            Ok(_) => "a ZIP archive that could not be unpacked when its archive was walked, \
+                      not read"
+                .to_string(),
         }
     }
 
@@ -1581,6 +1709,9 @@ impl Run<'_> {
                         },
                         stamp: item.stamp,
                         container: path.to_string_lossy().into_owned(),
+                        prefix: String::new(),
+                        nest: 1,
+                        size: 0,
                         place: ZipPlace {
                             number: 0,
                             parent: item.parent,
@@ -1610,6 +1741,9 @@ impl Run<'_> {
                     from: Origin::Top,
                     stamp,
                     container: ctx.source_text.clone(),
+                    prefix: String::new(),
+                    nest: 1,
+                    size: 0,
                     place: ZipPlace {
                         number: 0,
                         parent: String::new(),
@@ -1624,55 +1758,29 @@ impl Run<'_> {
         }
 
         let mut carried = Carried::default();
-        for mut archive in found {
-            let top = matches!(archive.from, Origin::Top);
-            let stamp = if archive.stamp.is_empty() {
-                String::new()
-            } else {
-                container_stamp(&archive.stamp, walk_opts.include_hidden)
+        // What the journal knows of a member at its stamp: a unit or an archive of its own.
+        let known: HashMap<String, (JournalKind, String)> = self
+            .entries
+            .values()
+            .filter(|e| e.stamp.starts_with("z:") && e.kind != JournalKind::NotRead)
+            .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
+            .collect();
+        for archive in found {
+            // Each outermost archive has its own total and entry count, shared with the
+            // archives nested in it.
+            let mut shared = Shared {
+                total: Total::new(limits),
+                lines_left: limits.max_container_entries,
             };
-            if !stamp.is_empty() && self.container_unchanged(&archive.address, &stamp) {
-                self.carry(&archive.address, &mut carried);
-                continue;
-            }
-            archive.place.number = self.archives.len();
-            let lost = match ctx.open_archive(&archive) {
-                Ok(open) => {
-                    let w = open
-                        .walk(&archive.address, limits, walk_opts)
-                        .map_err(|e| format!("cannot list {}: {e}", archive.container))?;
-                    walked.units.extend(w.units);
-                    walked.levels.extend(w.levels);
-                    walked.losses.extend(w.losses);
-                    self.containers.push((archive.address.clone(), stamp));
-                    self.archives.push(archive);
-                    continue;
-                }
-                Err(fail) => fail,
-            };
-            // The whole archive is one not-read line. The run's own archive keeps its root
-            // level, and the line is the level's own (a loss of the level's rest).
-            let (address, parent) = if top {
-                walked.levels.push(LevelItem {
-                    address: archive.address.clone(),
-                    parent: String::new(),
-                    title: archive.place.title.clone(),
-                    source_rel: String::new(),
-                });
-                (archive.address.clone(), archive.address.clone())
-            } else {
-                (archive.address.clone(), archive.place.parent.clone())
-            };
-            // Its contents are unknown: the old member lines and outputs stay, and the members
-            // are tried again on the next run (see `OpenFail`).
-            walked.unknown_levels.push(archive.address.clone());
-            walked.losses.push(WalkLoss {
-                address,
-                parent,
-                source_rel: archive.place.source_rel.clone(),
-                what: "file".to_string(),
-                why: lost.why(),
-            });
+            self.walk_archive(
+                archive,
+                None,
+                &mut shared,
+                &known,
+                walk_opts,
+                &mut walked,
+                &mut carried,
+            )?;
         }
         walked
             .units
@@ -1685,6 +1793,170 @@ impl Run<'_> {
         });
         walked.unknown_levels.sort();
         Ok((walked, carried))
+    }
+
+    /// Walks one archive: skipped as unchanged (its lines carried), or opened (from the source,
+    /// or for a nested one from its open `parent`) and listed, then the archives nested in it,
+    /// in archive order and depth first, so at most `max_container_depth` archives are open
+    /// and at most `max_container_depth - 1` nested ones are held in memory at once, plus one
+    /// member the walk unpacks to tell whether it is an archive. An archive that cannot be
+    /// opened or passes a limit is one not-read line, and its contents are unknown.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_archive(
+        &mut self,
+        mut archive: Archive,
+        parent: Option<&mut archive::Open>,
+        shared: &mut Shared,
+        known: &HashMap<String, (JournalKind, String)>,
+        walk_opts: &WalkOptions,
+        walked: &mut Walked,
+        carried: &mut Carried,
+    ) -> Result<(), String> {
+        let ctx = self.ctx;
+        let limits = &ctx.pipeline.config().limits;
+        let nested = archive.nest > 1;
+        let stamp = if archive.stamp.is_empty() {
+            String::new()
+        } else {
+            container_stamp(&archive.stamp, walk_opts.include_hidden)
+        };
+        if archive.nest > limits.max_container_depth {
+            let why = archive::nested_depth_why(limits.max_container_depth);
+            lose_archive(&archive, OpenFail::Why(why), shared, walked);
+            return Ok(());
+        }
+        if !stamp.is_empty() && self.container_unchanged(&archive.address, &stamp) {
+            if !nested {
+                self.carry(&archive.address, carried);
+                return Ok(());
+            }
+            // A nested archive spends the total and the entry count of its outermost one: it
+            // is carried only when it was walked whole and still fits, so the cut is the one a
+            // fresh walk makes.
+            if let Some((bytes, lines)) = self.carry_charge(&archive.address)
+                && !shared.total.over
+                && bytes <= shared.total.bytes_left
+                && lines <= shared.lines_left
+            {
+                shared.total.bytes_left -= bytes;
+                shared.lines_left -= lines;
+                self.carry(&archive.address, carried);
+                return Ok(());
+            }
+        }
+        archive.place.number = self.archives.len();
+        let opened = match parent {
+            None => ctx.open_archive(&archive),
+            Some(parent) => ctx.open_nested(parent, &archive),
+        };
+        let mut open = match opened {
+            Ok(open) => open,
+            Err(fail) => {
+                lose_archive(&archive, fail, shared, walked);
+                return Ok(());
+            }
+        };
+        let hidden = walk_opts.include_hidden;
+        let mut classify = |info: &zipguard::EntryInfo, rel: &str, read: &mut ReadMember<'_>| {
+            is_nested_zip(ctx, known, hidden, info, rel, read)
+        };
+        let w = open.walk_with(
+            &archive.address,
+            limits,
+            walk_opts,
+            &mut shared.total,
+            &mut classify,
+        );
+        let lines = (w.units.len() + w.levels.len() + w.losses.len()) as u64;
+        if nested && lines > shared.lines_left {
+            let why = archive::nested_entries_why(limits.max_container_entries);
+            lose_archive(&archive, OpenFail::Why(why), shared, walked);
+            return Ok(());
+        }
+        shared.lines_left = shared.lines_left.saturating_sub(lines);
+        walked.units.extend(w.units);
+        walked.levels.extend(w.levels);
+        walked.losses.extend(w.losses);
+        self.containers
+            .push((archive.address.clone(), stamp, archive.size));
+        let number = archive.place.number;
+        let (container, prefix, nest) = (
+            archive.container.clone(),
+            archive.prefix.clone(),
+            archive.nest,
+        );
+        self.archives.push(archive);
+        for child in w.containers {
+            let At::Member { index, .. } = child.at else {
+                continue;
+            };
+            let Some(Ok(parts)) = open.entries().get(index).map(|e| e.parts.clone()) else {
+                continue;
+            };
+            let depth = child.address.matches('/').count() as u32;
+            let nested = Archive {
+                address: child.address,
+                from: Origin::Nested {
+                    parent: number,
+                    index,
+                },
+                stamp: child.stamp,
+                container: container.clone(),
+                prefix: format!("{prefix}{}/", parts.join("/")),
+                nest: nest + 1,
+                size: child.size,
+                place: ZipPlace {
+                    number: 0,
+                    parent: child.parent,
+                    title: parts.last().cloned().unwrap_or_default(),
+                    source_rel: child.source_rel,
+                    depth,
+                },
+            };
+            self.walk_archive(
+                nested,
+                Some(&mut open),
+                shared,
+                known,
+                walk_opts,
+                walked,
+                carried,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The bytes and lines the nested archive at `address` spent when it was walked: the
+    /// declared sizes of its units and of the archives nested in it, and its lines. `None`
+    /// when it was cut by the total or holds an archive that was not read, so it is walked
+    /// again.
+    fn carry_charge(&self, address: &str) -> Option<(u64, u64)> {
+        let (mut bytes, mut lines) = (0u64, 0u64);
+        for (k, e) in self
+            .entries
+            .range::<str, _>((
+                std::ops::Bound::Included(address),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(k, _)| k.starts_with(address))
+            .filter(|(k, _)| at_or_under(k, address))
+        {
+            lines += 1;
+            match e.kind {
+                JournalKind::Unit => bytes = bytes.saturating_add(e.size),
+                JournalKind::Level if k != address && e.stamp.starts_with("z:") => {
+                    bytes = bytes.saturating_add(e.size);
+                }
+                JournalKind::Level => {}
+                JournalKind::NotRead => {
+                    let why = e.why.as_deref().unwrap_or_default();
+                    if e.what.as_deref() == Some(ARCHIVE_WHAT) || why.starts_with(TOTAL_WHY) {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some((bytes, lines))
     }
 
     /// Whether the container at `address` is as the journal has it: its level line has this
@@ -1866,7 +2138,7 @@ impl Run<'_> {
             error: None,
             journal_broken: false,
             stopped: false,
-            open: None,
+            open: Vec::new(),
             broken: HashMap::new(),
         };
         pool::run(workers, &mut feed, &|job| ctx.read(job));
@@ -1884,15 +2156,20 @@ impl Run<'_> {
 
     /// Stores each container's stamp in its level line, after a run that read all of it.
     fn stamp_containers(&mut self) -> Result<(), String> {
-        for (address, stamp) in std::mem::take(&mut self.containers) {
+        for (address, stamp, size) in std::mem::take(&mut self.containers) {
             let Some(previous) = self.entries.get(&address) else {
                 continue;
             };
-            if previous.kind != JournalKind::Level || previous.stamp == stamp {
+            if previous.kind != JournalKind::Level
+                || (previous.stamp == stamp && previous.size == size)
+            {
                 continue;
             }
+            // A nested archive's level line keeps its declared size: a later run that carries
+            // it spends that much of the outermost archive's total (see `carry_charge`).
             let mut e = previous.clone();
             e.stamp = stamp;
+            e.size = size;
             self.record(e)?;
         }
         Ok(())
@@ -2134,9 +2411,11 @@ struct Feeder<'r, 'a, 'w> {
     journal_broken: bool,
     /// A cancel left units unread or cut one.
     stopped: bool,
-    /// The archive whose members are being fed, by its number: one at a time, opened at its
-    /// first member to read and closed when the next one is opened.
-    open: Option<(usize, archive::Open)>,
+    /// The archives whose members are being fed, by number: the chain from an outermost
+    /// archive to the one being fed, each nested one unpacked from the one before it. Members
+    /// come in address order, so a chain is opened at its first member to read and closed
+    /// when a member of another chain comes.
+    open: Vec<(usize, archive::Open)>,
     /// Archives that could not be opened again, with the reason their members get.
     broken: HashMap<usize, String>,
 }
@@ -2153,21 +2432,46 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         if let Some(why) = self.broken.get(&number) {
             return Err(Unpacked::NotRead(why.clone()));
         }
-        let Some(archive) = self.run.archives.get(number) else {
-            return Err(Unpacked::NotRead("not a member of this run".to_string()));
-        };
-        if self.open.as_ref().map(|(n, _)| *n) != Some(number) {
-            self.open = None;
-            match ctx.open_archive(archive) {
-                Ok(open) => self.open = Some((number, open)),
+        // The chain of archives from the outermost one down to `number`.
+        let mut chain = vec![number];
+        while let Some(Archive {
+            from: Origin::Nested { parent, .. },
+            ..
+        }) = self.run.archives.get(*chain.last().unwrap_or(&number))
+        {
+            chain.push(*parent);
+        }
+        chain.reverse();
+        if let Some(why) = chain.iter().find_map(|n| self.broken.get(n)) {
+            return Err(Unpacked::NotRead(why.clone()));
+        }
+        let keep = self
+            .open
+            .iter()
+            .zip(&chain)
+            .take_while(|((open, _), want)| open == *want)
+            .count();
+        self.open.truncate(keep);
+        for &n in &chain[keep..] {
+            let Some(archive) = self.run.archives.get(n) else {
+                return Err(Unpacked::NotRead("not a member of this run".to_string()));
+            };
+            let opened = match self.open.last_mut() {
+                None => ctx.open_archive(archive),
+                Some((_, parent)) => ctx.open_nested(parent, archive),
+            };
+            match opened {
+                Ok(open) => self.open.push((n, open)),
                 Err(fail) => {
                     let why = fail.why();
-                    self.broken.insert(number, why.clone());
+                    self.broken.insert(n, why.clone());
                     return Err(Unpacked::NotRead(why));
                 }
             }
         }
-        let Some((_, open)) = self.open.as_mut() else {
+        let (Some(archive), Some((_, open))) =
+            (self.run.archives.get(number), self.open.last_mut())
+        else {
             return Err(Unpacked::NotRead("not a member of this run".to_string()));
         };
         let limits = &ctx.pipeline.config().limits;
@@ -2176,7 +2480,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             index,
             &item.stamp,
             &item.leaf,
-            &archive.container,
+            archive,
             (limits.max_file_bytes, u64::from(limits.max_ratio)),
             ctx.cut,
             &ctx.tmp,

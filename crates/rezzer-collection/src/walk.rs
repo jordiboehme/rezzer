@@ -25,7 +25,7 @@ use rezzer_limits::Limits;
 use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_with};
-pub use zip::{ZipContainer, ZipPlace, member_stamp};
+pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
 
 /// How a unit is found again in its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,8 +105,9 @@ pub struct Walked {
     pub levels: Vec<LevelItem>,
     /// What is not read, sorted by address bytes and reason.
     pub losses: Vec<WalkLoss>,
-    /// Files that are containers of their own (a ZIP archive), planned as levels next to their
-    /// siblings: the engine walks each with its [`ContainerReader`]. Sorted by address bytes.
+    /// Files or members that are containers of their own (a ZIP archive), planned as levels
+    /// next to their siblings: the engine walks each with its [`ContainerReader`]. Sorted by
+    /// address bytes for a folder walk, in archive order for an archive's walk.
     pub containers: Vec<UnitItem>,
     /// `false` when the entry limit (`max_container_entries`) ended the walk early: it says
     /// whether the walk saw every entry its settings allow. Other losses (a hidden entry, a
