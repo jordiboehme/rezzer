@@ -461,14 +461,12 @@ fn removed_units_not_moved_yet_are_counted_and_linked() {
 }
 
 #[test]
-fn the_losses_count_links_to_the_not_read_page() {
+fn the_losses_count_stays_plain() {
+    // Losses are inside units that were read: each unit's file and the children list name
+    // them, the not-read page does not, so the count links nowhere.
     let md = render_level_overview(&facts(), true, AT, "0.2.0");
-    assert!(md.contains("| Losses | [2](../_not-read.md) |"), "{md}");
-    let mut f = facts();
-    f.not_read = 0;
-    f.not_read_href = None;
-    let md = render_level_overview(&f, true, AT, "0.2.0");
     assert!(md.contains("| Losses | 2 |"), "{md}");
+    assert!(md.contains("| Not read | [2](../_not-read.md) |"), "{md}");
 }
 
 #[test]

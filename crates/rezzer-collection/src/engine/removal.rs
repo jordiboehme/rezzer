@@ -27,7 +27,7 @@ use crate::journal::{Entry, Journal, JournalKind, Output, removals};
 // Why a unit whose source is gone has a not-read line: written before its outputs move, so a
 // crash after a move never leaves a unit line that a file with the old stamp would match. A
 // level whose overview could not move keeps its line with this reason too.
-use crate::overview::{REMOVED_WHY, removed_why};
+use crate::overview::{REMOVED_WHY, is_removed_marker, removed_why};
 use crate::state::STATE_DIR;
 
 /// The folder in `.rezzer/` that removed outputs are moved into, by their output path.
@@ -303,7 +303,16 @@ impl Run<'_> {
         if !paths.is_empty() {
             for e in dropped.values().filter(|e| unit_keyed(e)) {
                 let marker = self.removed_marker(e, all_outputs(e));
-                if marker.pending.is_empty() || marker == *e {
+                // A line that is such a marker already (its move failed before, and its `why`
+                // carries that reason) stays as it is: an append would rewrite the journal on
+                // every run while the move keeps failing.
+                let same = marker == *e
+                    || (is_removed_marker(e) && {
+                        let mut m = marker.clone();
+                        m.why.clone_from(&e.why);
+                        m == *e
+                    });
+                if marker.pending.is_empty() || same {
                     continue;
                 }
                 journal.append(&marker).map_err(journal_error)?;
@@ -317,6 +326,11 @@ impl Run<'_> {
         let mut stale = Vec::new();
         for e in self.entries.values_mut().filter(|e| !e.pending.is_empty()) {
             e.pending.retain(|o| stays(&o.path));
+            // The line of a removed file names its stuck outputs in the note about removed
+            // files; it is no file read again.
+            if is_removed_marker(e) {
+                continue;
+            }
             for o in &e.pending {
                 if let Some(Outcome::Stayed(why)) = outcomes.get(o.path.as_str()) {
                     stale.push(format!("{} ({why})", o.path));

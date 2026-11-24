@@ -699,8 +699,12 @@ fn a_removed_unit_not_moved_yet_is_listed_and_counted() {
     // As on a file system without file identities (some on Windows): nothing moves.
     let mut o = opts_at(&src, &out, AT);
     o.hooks.no_file_identity = true;
-    convert(&p, &o).unwrap();
+    let message = convert(&p, &o).unwrap().message.unwrap();
     assert!(r.run_dir.join("sub/b.txt.md").is_file());
+    // The stuck output is named once, as an output of a removed file.
+    assert_eq!(message.matches("src/sub/b.txt.md").count(), 1, "{message}");
+    assert!(message.contains("removed files have outputs"), "{message}");
+    assert!(!message.contains("read again"), "{message}");
     let sub = read(&r.run_dir.join("sub/_overview.md"));
     assert!(sub.contains("\nunits: 1\n"), "{sub}");
     assert!(sub.contains("\nremoved_not_moved: 1\n"), "{sub}");
@@ -887,4 +891,25 @@ fn a_level_links_the_first_not_read_page_with_its_lines() {
         root.contains("| Not read | [3001](_not-read.md) |"),
         "{root}"
     );
+}
+
+#[test]
+fn a_stuck_removal_rewrites_no_journal_on_later_runs() {
+    let (_dir, src, out) = tree();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts_at(&src, &out, AT)).unwrap();
+    std::fs::remove_file(src.join("sub/b.txt")).unwrap();
+    let mut o = opts_at(&src, &out, AT);
+    o.hooks.no_file_identity = true;
+    convert(&p, &o).unwrap();
+    let mut before = snapshot(&r.run_dir);
+    before.remove(Path::new(".rezzer/run.json"));
+    for _ in 0..2 {
+        let again = convert(&p, &o).unwrap();
+        assert!(again.message.unwrap().contains("src/sub/b.txt.md"));
+        let mut after = snapshot(&r.run_dir);
+        after.remove(Path::new(".rezzer/run.json"));
+        // Every file, the journal too, keeps its bytes and its time.
+        assert_eq!(before, after);
+    }
 }

@@ -316,8 +316,9 @@ pub fn render_level_overview(
     out.push('\n');
 
     section(&mut out, SECTION_COUNTS);
-    // The counts checked on the not-read pages link there; the subtree totals stay plain,
-    // because the child overviews they sum are linked in the contents.
+    // The counts checked on the not-read pages link there. The subtree totals stay plain,
+    // because the child overviews they sum are linked in the contents; so do the losses,
+    // which are inside units that were read and are named in each unit's own file.
     let checked = |n: u64| match &f.not_read_href {
         Some(href) if n > 0 => link(&n.to_string(), href),
         _ => n.to_string(),
@@ -329,7 +330,7 @@ pub fn render_level_overview(
             vec![ROW_UNITS.into(), f.units.to_string()],
             vec![ROW_LEVELS.into(), f.levels.to_string()],
             vec![ROW_TOTAL_SIZE.into(), f.total_size.to_string()],
-            vec![ROW_LOSSES.into(), checked(f.losses)],
+            vec![ROW_LOSSES.into(), f.losses.to_string()],
             vec![ROW_NOT_READ.into(), checked(f.not_read)],
             vec![ROW_REMOVED_NOT_MOVED.into(), checked(f.removed)],
         ],
