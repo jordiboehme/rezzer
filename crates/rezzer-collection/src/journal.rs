@@ -252,9 +252,10 @@ pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
     Ok(loaded)
 }
 
-/// Rewrites the journal sorted by address, one line per address, atomically, and syncs the
-/// folder; then opens a new handle on the new file, on the same clock. The old handle is
-/// finished and dropped (taken by value, so it cannot be used after the file was replaced).
+/// Rewrites the journal sorted by address, one line per address, atomically (unless it holds
+/// these bytes already), and syncs the folder; then opens a new handle on the new file, on the
+/// same clock. The old handle is finished and dropped (taken by value, so it cannot be used
+/// after the file was replaced).
 /// The same entries give the same bytes whatever order they were appended in.
 pub fn compact(
     state: &Folder,
@@ -278,9 +279,16 @@ pub fn rewrite(state: &Folder, entries: &BTreeMap<String, Entry>) -> io::Result<
     for e in entries.values() {
         bytes.extend_from_slice(&line_of(e)?);
     }
-    // The temporary file goes to tmp/, so a crash leaves it where `open_tmp` cleans.
+    // The temporary file goes to tmp/, so a crash leaves it where `open_tmp` cleans. A
+    // journal that already holds these bytes stays as it is (its time too), so a re-run with
+    // nothing changed changes no file.
     let tmp = tmp_folder(state)?;
-    state.write_atomic(JOURNAL_FILE, &bytes, WriteMode::Replace, Some(&tmp))?;
+    state.write_atomic(
+        JOURNAL_FILE,
+        &bytes,
+        WriteMode::ReplaceIfChanged,
+        Some(&tmp),
+    )?;
     state.sync()
 }
 
