@@ -102,6 +102,15 @@ pub fn detect_file(file: &std::fs::File, name: &str) -> std::io::Result<(FormatI
     source::detect_file(file, name, &detect_with_hints)
 }
 
+/// Like [`detect_file`], with another detector.
+pub fn detect_file_with_detector(
+    file: &std::fs::File,
+    name: &str,
+    detector: &Detector<'_>,
+) -> std::io::Result<(FormatId, Detection)> {
+    source::detect_file(file, name, detector)
+}
+
 /// Like [`from_bytes_with_hints`], with another detector. See [`open_with_detector`].
 pub fn from_bytes_with_detector(
     name: &str,

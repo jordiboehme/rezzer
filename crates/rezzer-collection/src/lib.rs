@@ -4,6 +4,13 @@
 
 //! Collections of files: the names a folder run gives its units and levels, the run state
 //! (run file, lock and journal) in `<run>/.rezzer/`, the walk and the convert engine.
+//!
+//! Memory: a ZIP archive's members are unpacked one at a time on the calling thread and
+//! handed to the workers. A member up to [`rezzer_detect::IN_MEMORY_MAX`] (64 MiB) is held in
+//! memory, a larger one goes to a temporary file in `.rezzer/tmp/`. With `workers` workers a
+//! run holds at most `2 * workers + 1` members in memory: one per worker, `workers` in the job
+//! queue and one the feeder holds while the queue is full. With 16 workers that is about
+//! 2.1 GiB at most, before the readers' own memory.
 
 #![forbid(unsafe_code)]
 

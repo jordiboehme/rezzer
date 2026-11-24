@@ -409,9 +409,23 @@ fn total_unpacked_cap_stops_further_members() {
     );
     let lines = not_read(&r.run_dir);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0].0, "src/big.zip/c.txt");
-    assert!(lines[0].1.contains("total unpacked size"), "{lines:?}");
+    // Decided from the directory before anything is unpacked: a line of the walk.
+    assert_eq!(lines[0].0, "src/big.zip//c.txt");
     assert!(lines[0].1.contains("max_container_bytes"), "{lines:?}");
+    // The same archive again gives the same cut, and nothing is read again.
+    let before = snapshot(&dir.path().join("small/src"));
+    let again = with(5 << 19, "small");
+    assert_eq!(again.summary.read, 0);
+    assert_eq!(
+        units(&again.run_dir),
+        ["src/big.zip/a.txt", "src/big.zip/b.txt"]
+    );
+    assert_eq!(not_read(&again.run_dir), lines);
+    let mut after = snapshot(&dir.path().join("small/src"));
+    let mut before = before;
+    before.retain(|p, _| !p.starts_with(".rezzer"));
+    after.retain(|p, _| !p.starts_with(".rezzer"));
+    assert_eq!(before, after);
     let r = with(4 << 20, "large");
     assert_eq!(units(&r.run_dir).len(), 3);
     assert!(not_read(&r.run_dir).is_empty());
@@ -954,6 +968,17 @@ fn a_member_name_read_as_cp437_is_a_unit() {
     );
     assert_eq!(units(&r.run_dir), ["src/c.zip/a\u{fc}b.txt"]);
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let md = std::fs::read_to_string(out.join("src/c.zip/a\u{fc}b.txt.md")).unwrap();
+    assert!(
+        md.contains("container_member: \"a\u{fc}b.txt\"\nname_encoding: \"cp437\"\n"),
+        "{md}"
+    );
+    // A UTF-8 name says nothing about its encoding.
+    let (_d2, src2, out2) = dirs();
+    std::fs::write(src2.join("u.zip"), zip_of(&[("a.txt", b"a\n")])).unwrap();
+    run(&p, &opts(&src2, &out2));
+    let md = std::fs::read_to_string(out2.join("src/u.zip/a.txt.md")).unwrap();
+    assert!(!md.contains("name_encoding"), "{md}");
 }
 
 #[test]
@@ -1001,4 +1026,294 @@ fn a_temporary_file_left_by_a_crash_is_removed() {
     std::fs::write(&left, b"half a member").unwrap();
     run(&p, &opts(&src, &out));
     assert!(!left.exists());
+}
+
+#[test]
+fn an_archive_replaced_by_a_folder_and_back_reads_its_files() {
+    let (_dir, src, out) = dirs();
+    let (p, _) = counting_pipeline("1");
+    let md = || std::fs::read_to_string(out.join("src/docs.zip/a.txt.md")).unwrap_or_default();
+    std::fs::write(src.join("docs.zip"), zip_of(&[("a.txt", b"zip a\n")])).unwrap();
+    run(&p, &opts(&src, &out));
+    assert!(md().contains("zip a"), "{}", md());
+    // The archive becomes a folder of the same name with the same file in it.
+    std::fs::remove_file(src.join("docs.zip")).unwrap();
+    std::fs::create_dir(src.join("docs.zip")).unwrap();
+    std::fs::write(src.join("docs.zip/a.txt"), "folder a\n").unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert!(md().contains("folder a"), "{}", md());
+    assert!(md().contains("docs.zip/a.txt\""), "{}", md());
+    assert_eq!(
+        (r.summary.read, r.summary.removed),
+        (1, 1),
+        "{:?}",
+        r.summary
+    );
+    assert!(
+        not_read(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read(&r.run_dir)
+    );
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(
+        (r.summary.read, r.summary.unchanged),
+        (0, 1),
+        "{:?}",
+        r.summary
+    );
+    assert!(md().contains("folder a"), "{}", md());
+    // And back to an archive.
+    std::fs::remove_dir_all(src.join("docs.zip")).unwrap();
+    std::fs::write(src.join("docs.zip"), zip_of(&[("a.txt", b"zip again\n")])).unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert!(md().contains("zip again"), "{}", md());
+    assert!(md().contains("docs.zip#a.txt\""), "{}", md());
+    assert_eq!(
+        (r.summary.read, r.summary.removed),
+        (1, 1),
+        "{:?}",
+        r.summary
+    );
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(
+        (r.summary.read, r.summary.unchanged),
+        (0, 1),
+        "{:?}",
+        r.summary
+    );
+    assert!(md().contains("zip again"), "{}", md());
+}
+
+#[test]
+fn a_held_output_is_a_not_read_line_that_is_tried_again() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(src.join("a.txt"), "alpha\n").unwrap();
+    std::fs::create_dir_all(out.join("src")).unwrap();
+    std::fs::write(out.join("src/a.txt.md"), "my own notes\n").unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/a.txt");
+    assert!(lines[0].1.contains("in the way"), "{lines:?}");
+    assert!(units(&r.run_dir).is_empty());
+    run(&p, &opts(&src, &out));
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "a held output is tried again"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("src/a.txt.md")).unwrap(),
+        "my own notes\n"
+    );
+    std::fs::remove_file(out.join("src/a.txt.md")).unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(units(&r.run_dir), ["src/a.txt"]);
+    assert!(not_read(&r.run_dir).is_empty());
+}
+
+#[test]
+fn a_half_written_archive_keeps_its_outputs_until_it_is_whole() {
+    let (_dir, src, out) = dirs();
+    let whole = docs_zip();
+    let zip = src.join("docs.zip");
+    std::fs::write(&zip, &whole).unwrap();
+    let (p, reads) = counting_pipeline("1");
+    run(&p, &opts(&src, &out));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    for broken in [
+        whole[..whole.len() / 2].to_vec(),
+        whole[..whole.len() - 10].to_vec(),
+        {
+            let mut dup = zip_stored(&[("a.txt", b"first"), ("b.txt", b"second")]);
+            rename_in_zip(&mut dup, b"b.txt", b"a.txt");
+            dup
+        },
+    ] {
+        std::fs::write(&zip, &broken).unwrap();
+        let r = run(&p, &opts(&src, &out));
+        let lines = not_read(&r.run_dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].0, "src//docs.zip");
+        assert_eq!(r.summary.removed, 0);
+        assert!(out.join("src/docs.zip/a.txt.md").is_file());
+        assert!(out.join("src/docs.zip/specs/b.txt.md").is_file());
+    }
+    // The finished copy: its members did not change, so nothing is read again.
+    std::fs::write(&zip, &whole).unwrap();
+    let r = run(&p, &opts(&src, &out));
+    assert!(not_read(&r.run_dir).is_empty());
+    assert_eq!(units(&r.run_dir).len(), 2);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// Sets the declared unpacked size of the entry `name` to `size` in its local and central
+/// header.
+fn declare_size(bytes: &mut [u8], name: &[u8], size: u32) {
+    for (signature, size_at, name_at) in [
+        ([0x50u8, 0x4b, 0x03, 0x04], 22usize, 30usize),
+        ([0x50, 0x4b, 0x01, 0x02], 24, 46),
+    ] {
+        let mut i = 0;
+        while i + name_at + name.len() <= bytes.len() {
+            if bytes[i..i + 4] == signature && &bytes[i + name_at..i + name_at + name.len()] == name
+            {
+                bytes[i + size_at..i + size_at + 4].copy_from_slice(&size.to_le_bytes());
+            }
+            i += 1;
+        }
+    }
+}
+
+#[test]
+fn a_member_larger_than_it_declares_is_a_loss_of_its_own() {
+    let (_dir, src, out) = dirs();
+    let mut bytes = zip_of(&[("liar.txt", &[b'x'; 1000][..]), ("ok.txt", b"fine\n")]);
+    declare_size(&mut bytes, b"liar.txt", 10);
+    std::fs::write(src.join("l.zip"), bytes).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/l.zip/liar.txt");
+    assert!(lines[0].1.contains("declare"), "{lines:?}");
+    assert_eq!(units(&r.run_dir), ["src/l.zip/ok.txt"]);
+}
+
+#[test]
+fn an_archive_that_changes_between_the_walk_and_the_read_is_not_read() {
+    let (_dir, src, out) = dirs();
+    let zip = src.join("docs.zip");
+    std::fs::write(
+        &zip,
+        zip_stored(&[("a.txt", b"alpha\n"), ("b.txt", b"bravo\n")]),
+    )
+    .unwrap();
+    let mtime = std::fs::metadata(&zip).unwrap().modified().unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (path, seen) = (zip.clone(), opens.clone());
+    let hooks = TestHooks {
+        events: Some(Arc::new(move |e: &str| {
+            // The second open is the feed's: the bytes change, the size and time do not.
+            if e == "open src/docs.zip" && seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::fs::write(
+                    &path,
+                    zip_stored(&[("a.txt", b"ALPHA\n"), ("b.txt", b"bravo\n")]),
+                )
+                .unwrap();
+                let f = std::fs::File::options().write(true).open(&path).unwrap();
+                f.set_modified(mtime).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    assert_eq!(opens.load(Ordering::SeqCst), 2);
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/docs.zip/a.txt");
+    assert!(
+        lines[0].1.contains("changed while Rezzer was reading"),
+        "{lines:?}"
+    );
+    assert_eq!(units(&r.run_dir), ["src/docs.zip/b.txt"]);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_member_stopped_by_a_limit_is_tried_again() {
+    let (_dir, src, out) = dirs();
+    let zeros = vec![b'a'; 1 << 20];
+    std::fs::write(
+        src.join("bomb.zip"),
+        zip_of(&[("bomb.txt", &zeros), ("ok.txt", b"fine\n")]),
+    )
+    .unwrap();
+    let (p, reads) = counting_pipeline("1");
+    run(&p, &opts(&src, &out));
+    let (hooks, events) = recorded();
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e == "open src/bomb.zip"),
+        "{:?}",
+        events.lock().unwrap()
+    );
+    assert_eq!(not_read(&r.run_dir).len(), 1);
+    // Only the member that was not read is tried; the read one is unchanged.
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn an_io_error_in_an_archive_is_unreadable_not_damaged() {
+    let (_dir, src, out) = dirs();
+    let zip = src.join("docs.zip");
+    std::fs::write(&zip, docs_zip()).unwrap();
+    let (p, _) = counting_pipeline("1");
+    run(&p, &opts(&src, &out));
+    std::fs::write(&zip, zip_of(&[("a.txt", b"alpha two\n")])).unwrap();
+    let hooks = TestHooks {
+        archive_read_error: Some(Arc::new(|address: &str| {
+            (address == "src/docs.zip").then(|| "the disk went away".to_string())
+        })),
+        ..TestHooks::default()
+    };
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src//docs.zip");
+    assert!(lines[0].1.starts_with("could not be read"), "{lines:?}");
+    assert!(lines[0].1.contains("the disk went away"), "{lines:?}");
+    assert_eq!(r.summary.removed, 0);
+    assert!(out.join("src/docs.zip/specs/b.txt.md").is_file());
+}
+
+static DETECTED_ON: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+
+fn detect_noting(
+    name: &str,
+    mime: Option<&str>,
+    bytes: &[u8],
+) -> (FormatId, rezzer_model::Detection) {
+    if name == "letter.docx" {
+        DETECTED_ON
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+    }
+    rezzer_detect::detect_with_hints(name, mime, bytes)
+}
+
+#[test]
+fn a_zip_signature_file_is_detected_once_on_the_walk() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(src.join("letter.docx"), docx()).unwrap();
+    let (mut p, _) = counting_pipeline("1");
+    p.set_detector(detect_noting);
+    run(&p, &opts(&src, &out));
+    let seen = DETECTED_ON.lock().unwrap().clone();
+    assert_eq!(seen, [std::thread::current().id()]);
 }

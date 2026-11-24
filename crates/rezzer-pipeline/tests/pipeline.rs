@@ -3241,6 +3241,7 @@ fn unit_of(leaf: &str) -> rezzer_render::UnitMeta {
         resource: None,
         container: None,
         member_path: None,
+        name_encoding: None,
         member_of: None,
     }
 }
@@ -3660,4 +3661,70 @@ fn run_into_stages_in_the_tmp_folder_not_in_out() {
     // The temporary file could not be made in tmp, so nothing was staged in out instead.
     assert_eq!(res.completeness, Completeness::Failed, "{:?}", res.message);
     assert_eq!(names_in(&dir.path().join("o")), Vec::<String>::new());
+}
+
+fn detect_panics(_: &str, _: Option<&str>, _: &[u8]) -> (FormatId, rezzer_model::Detection) {
+    panic!("this detector must not run")
+}
+
+#[test]
+fn a_detection_made_before_is_not_made_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "alpha\n").unwrap();
+    let mut pipeline = Pipeline::new(config(None), Registry::new());
+    let found = pipeline
+        .detect_file(&std::fs::File::open(&path).unwrap(), "a.txt")
+        .unwrap();
+    assert_eq!(found.0, FormatId::Text);
+    pipeline.set_detector(detect_panics);
+    let opened = pipeline
+        .open_file_detected(
+            std::fs::File::open(&path).unwrap(),
+            &path,
+            None,
+            Some(found),
+        )
+        .unwrap();
+    assert_eq!(opened.source().format, FormatId::Text);
+    // The pipeline's own detector is the one `detect_file` uses, and a panic in it is held.
+    let held = pipeline
+        .detect_file(&std::fs::File::open(&path).unwrap(), "a.txt")
+        .unwrap();
+    assert_eq!(held.0, FormatId::Unknown);
+    assert!(
+        held.1.evidence.contains("internal error"),
+        "{}",
+        held.1.evidence
+    );
+}
+
+#[test]
+fn an_owned_path_of_another_source_is_replaced_and_any_other_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let req = request();
+    let write = |name: &str, text: &str, owned: Vec<String>| {
+        let opened = pipeline
+            .open_bytes(name, text.as_bytes().to_vec(), None)
+            .unwrap();
+        let mut unit = unit_of("a.txt");
+        unit.resource = Some(format!("{name}#a.txt"));
+        pipeline.run_into_owning(opened, &req, &out, None, Some(unit), owned)
+    };
+    assert!(!write("one", "first\n", Vec::new()).held);
+    // Another source at the same path is held, unless the caller owns the path.
+    let held = write("two", "second\n", Vec::new());
+    assert!(held.held, "{:?}", held.message);
+    assert!(held.written.is_empty());
+    let replaced = write("two", "second\n", vec!["a.txt.md".to_string()]);
+    assert!(!replaced.held, "{:?}", replaced.message);
+    let md = std::fs::read_to_string(dir.path().join("a.txt.md")).unwrap();
+    assert!(md.contains("second"), "{md}");
+    // A file Rezzer did not write is never replaced, owned or not.
+    std::fs::write(dir.path().join("a.txt.md"), "my notes\n").unwrap();
+    assert!(write("two", "third\n", vec!["a.txt.md".to_string()]).held);
 }

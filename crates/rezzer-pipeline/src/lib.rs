@@ -189,6 +189,10 @@ pub struct RunResult {
     /// read itself may have worked; a picture that could not be written is also a loss in the
     /// document. Always `None` for a read without an output folder.
     pub write_error: Option<String>,
+    /// Nothing of this read was written because a path it writes is held: by another
+    /// source's output that the caller did not name as its own, or by a file Rezzer did not
+    /// write. The same read may work once the path is free.
+    pub held: bool,
 }
 
 /// One file a run put in, or found already in, the output folder.
@@ -240,6 +244,7 @@ impl RunResult {
             written: Vec::new(),
             time_cut: false,
             write_error: None,
+            held: false,
         }
     }
 }
@@ -324,6 +329,45 @@ impl Pipeline {
         self.open(|d| rezzer_detect::open_file(file, path, name, &self.config.limits, d))
     }
 
+    /// [`Pipeline::open_file`] with the format already detected for this very file (by
+    /// [`Pipeline::detect_file`], on the same handle's file): the bytes are read and hashed,
+    /// but not detected again. `None` detects as `open_file` does.
+    pub fn open_file_detected(
+        &self,
+        file: File,
+        path: &Path,
+        name: Option<&str>,
+        detected: Option<(FormatId, Detection)>,
+    ) -> Result<Opened, OpenError> {
+        self.open(|d| {
+            let known = |n: &str, m: Option<&str>, b: &[u8]| match &detected {
+                Some(found) => found.clone(),
+                None => d(n, m, b),
+            };
+            rezzer_detect::open_file(file, path, name, &self.config.limits, &known)
+        })
+    }
+
+    /// Detects the format of the open `file` with this pipeline's detector (a panic in it
+    /// gives `Unknown`), without hashing it: see [`rezzer_detect::detect_file`]. For a caller
+    /// that must know the format before it reads the file.
+    pub fn detect_file(&self, file: &File, name: &str) -> std::io::Result<(FormatId, Detection)> {
+        let detector = self.detector;
+        let contained = |n: &str, m: Option<&str>, b: &[u8]| {
+            panics::contained(|| detector(n, m, b)).unwrap_or_else(|panic| {
+                let detection = Detection {
+                    confidence: Confidence::Guess,
+                    evidence: format!(
+                        "detection stopped with an internal error: {}",
+                        one_line(&panic)
+                    ),
+                };
+                (FormatId::Unknown, detection)
+            })
+        };
+        rezzer_detect::detect_file_with_detector(file, name, &contained)
+    }
+
     /// Opens and detects a file Rezzer unpacked itself (an archive member spilled to a
     /// temporary file), read as [`Pipeline::open_bytes`] reads bytes: `name` is the member's
     /// name, and neither the temporary path nor its file system facts reach the output. See
@@ -365,12 +409,30 @@ impl Pipeline {
         tmp: Option<&Folder>,
         unit: Option<UnitMeta>,
     ) -> RunResult {
+        self.run_into_owning(opened, req, out, tmp, unit, Vec::new())
+    }
+
+    /// [`Pipeline::run_into`], where `owned` names paths in `out` (relative, `/`-joined: the
+    /// main file, the JSON, the parts) that the caller knows Rezzer wrote for this unit, for
+    /// example from a folder run's journal. Such a path that holds Rezzer's output for another
+    /// source is replaced instead of refused: the unit is the same, its source moved (an
+    /// archive member that became a file of a folder with the archive's name).
+    pub fn run_into_owning(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        unit: Option<UnitMeta>,
+        owned: Vec<String>,
+    ) -> RunResult {
         self.run_source(
             &opened,
             req,
             Target {
                 out: Some((out, tmp)),
                 unit,
+                owned,
             },
         )
     }
@@ -458,7 +520,11 @@ impl Pipeline {
     fn run_source(&self, opened: &Opened, req: &Request, target: Target<'_>) -> RunResult {
         let src = &opened.source;
         let detect_panic = opened.detect_panic.clone();
-        let Target { out: handle, unit } = target;
+        let Target {
+            out: handle,
+            unit,
+            owned,
+        } = target;
         // A run into a handle reads as if `output_dir` were set.
         let writes = req.output_dir.is_some() || handle.is_some();
         // The request's or the config's: a config built in code is checked here too.
@@ -584,6 +650,7 @@ impl Pipeline {
                         .map(|p| (p.path.as_str(), p.markdown.as_str()))
                         .collect(),
                     json,
+                    owned: &owned,
                 };
                 files::write_files(output, &files, tmp, list)
             };
@@ -597,6 +664,7 @@ impl Pipeline {
                 main_markdown: "",
                 parts: first.1.iter().map(|p| (p.path.as_str(), "")).collect(),
                 json: (req.output == OutputKind::Json).then_some(""),
+                owned: &owned,
             };
             // One handle of the output folder for the whole run: opened before the check and
             // made after it when missing, so a failed check makes no folder.
@@ -624,6 +692,8 @@ impl Pipeline {
                         (opened_here.as_ref().map_err(String::clone), dir, None)
                     }
                 };
+            // A path held by something else stops this read before anything is written.
+            let held = output.is_err();
             let mut outcome = output
                 .as_ref()
                 .map(drop)
@@ -680,6 +750,7 @@ impl Pipeline {
                     // What this read already placed in the folder.
                     written: std::mem::take(&mut list),
                     time_cut,
+                    held: held && write_error.is_none(),
                     write_error,
                 };
             }
@@ -699,6 +770,7 @@ impl Pipeline {
                     written: list,
                     time_cut,
                     write_error,
+                    held: false,
                 };
             }
         };
@@ -722,6 +794,7 @@ impl Pipeline {
             written: list,
             time_cut,
             write_error,
+            held: false,
         }
     }
 
@@ -866,6 +939,8 @@ impl Pipeline {
 struct Target<'a> {
     out: Option<(&'a Folder, Option<&'a Folder>)>,
     unit: Option<UnitMeta>,
+    /// Paths in `out` the caller knows are Rezzer's (see [`Pipeline::run_into_owning`]).
+    owned: Vec<String>,
 }
 
 /// The stem of the names a run writes: of the unit's leaf, else of the source's name.

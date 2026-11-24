@@ -50,7 +50,9 @@ pub struct Limits {
     pub max_text_bytes: u64,
     /// The bytes Rezzer reads and unpacks from one container on disk (a ZIP, a mailbox). It
     /// is not a memory bound, since members are read one at a time, so it is no share of
-    /// anything in memory. The default, 1 TiB, is 25 times the 40 GB mailbox of the spec, and
+    /// anything in memory. For a ZIP archive the total is planned from the sizes its directory
+    /// declares, in archive order, so the same archive is cut the same way on every run; the
+    /// members past it are not read, and each member is held to its declared size. The default, 1 TiB, is 25 times the 40 GB mailbox of the spec, and
     /// a container above it is far more likely damaged or hostile than real.
     pub max_container_bytes: u64,
     /// The entries of one container or one folder walk. The walk list and the central

@@ -35,7 +35,7 @@ use std::time::Instant;
 
 use rezzer_detect::{IN_MEMORY_MAX, OpenError};
 use rezzer_limits::Clock;
-use rezzer_model::{Completeness, FormatId, Registry};
+use rezzer_model::{Completeness, Detection, FormatId, Registry};
 use rezzer_pipeline::{
     EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
     is_plain_component, parts_folder,
@@ -125,6 +125,9 @@ pub struct TestHooks {
     /// (`OpenError::Io`), as a bad sector or a file that grew while read would. The hook may
     /// change the file first.
     pub open_error: Option<ErrorHook>,
+    /// Called with an archive's address when it is opened: `Some(error)` makes every read of
+    /// the archive's bytes fail with that I/O error, as a bad sector would.
+    pub archive_read_error: Option<ErrorHook>,
     /// Makes the end of a run see a file system that gives no file identity (inode 0), as
     /// some Windows file systems do.
     pub no_file_identity: bool,
@@ -139,7 +142,9 @@ pub struct ConvertOptions {
     /// How to read. `cancel` stops the run; `output_dir` is ignored.
     pub request: Request,
     /// How many units are read at once, each on its own worker thread; 0 counts as 1. See
-    /// [`default_workers`](crate::default_workers). The output does not depend on it.
+    /// [`default_workers`](crate::default_workers). The output does not depend on it. A run
+    /// holds at most `2 * workers + 1` archive members in memory, each at most
+    /// [`rezzer_detect::IN_MEMORY_MAX`] (see the crate docs).
     pub workers: usize,
     /// Walk entries whose name starts with `.` too.
     pub include_hidden: bool,
@@ -357,13 +362,13 @@ fn container_stamp(file_stamp: &str, include_hidden: bool) -> String {
 /// found this way, so it becomes a not-read line that says why, not a failed read.
 const END_RECORD_TAIL: u64 = 22 + 65_535;
 
-/// Whether `file` starts like a ZIP archive (a local header or an empty archive's end
-/// record) or has a ZIP end record near its end, and is detected as a plain ZIP archive, not a
-/// packaged document (an office file, an EPUB, a 3MF and the like are ZIP files too, but one
-/// document each). Only the start, the end and the parts detection looks at are read. An
-/// archive behind other bytes is a container too: [`zipguard::SeekArchive`] then refuses it,
-/// and its not-read line says why.
-fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
+/// Whether `file` may be a ZIP archive: it starts like one (a local header or an empty
+/// archive's end record) or holds a ZIP end record in the last [`END_RECORD_TAIL`] bytes, the
+/// window an end record must start in. Only those bytes are read. Detection then decides (see
+/// [`is_zip_file`]): an office file, an EPUB, a 3MF and the like are ZIP files too, but one
+/// document each. An archive behind other bytes is a container too: [`zipguard::SeekArchive`]
+/// then refuses it, and its not-read line says why.
+fn may_be_zip(file: &std::fs::File) -> io::Result<bool> {
     use std::io::{Seek, SeekFrom};
     let mut head = [0u8; 4];
     let mut reader = file;
@@ -381,7 +386,12 @@ fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
             return Ok(false);
         }
     }
-    Ok(rezzer_detect::detect_file(file, name)?.0 == FormatId::Zip)
+    Ok(true)
+}
+
+/// Whether `file` is a plain ZIP archive: [`may_be_zip`], then detected as one.
+fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
+    Ok(may_be_zip(file)? && rezzer_detect::detect_file(file, name)?.0 == FormatId::Zip)
 }
 
 /// Opens the file at `path` read-only and gives it when it is a ZIP archive (see
@@ -531,6 +541,9 @@ struct Run<'a> {
     containers: Vec<(String, String)>,
     /// Members unpacked into a temporary file.
     spills: u64,
+    /// The detections the walk made of files that are no archive, by source path, with the
+    /// stamp of the file they were made of: each read takes its own, so a file is detected once.
+    detected: HashMap<String, (String, (FormatId, Detection))>,
 }
 
 /// What the walk of a run gave, for the end of the run.
@@ -577,6 +590,12 @@ struct Job<'w> {
     item: &'w UnitItem,
     title: String,
     member: Option<Member<'w>>,
+    /// The output paths (relative to the level folder) the journal says Rezzer wrote for this
+    /// address: the read may replace them although they name another source (the unit's
+    /// source moved between an archive and a folder of the same name).
+    owned: Vec<String>,
+    /// The walk's detection of this file, when it made one.
+    detected: Option<(FormatId, Detection)>,
 }
 
 /// A unit read on its worker, its files synced.
@@ -876,6 +895,7 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         archives: Vec::new(),
         containers: Vec::new(),
         spills: 0,
+        detected: HashMap::new(),
     };
     let ended = r.work();
     let clean = matches!(ended, Ok(false));
@@ -1054,6 +1074,8 @@ impl Ctx<'_> {
             item,
             title,
             mut member,
+            owned,
+            detected,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1074,7 +1096,7 @@ impl Ctx<'_> {
                 }
                 Err(err) => return failed(e, err.to_string()),
             },
-            None => match self.open_unit_file(item) {
+            None => match self.open_unit_file(item, detected) {
                 Ok(Ok(opened)) => opened,
                 Ok(Err(err)) => return failed(e, err.to_string()),
                 Err(why) => return Done::NotRead(item, why),
@@ -1100,6 +1122,10 @@ impl Ctx<'_> {
                 .map(|m| format!("{}#{}", m.container, m.path)),
             container: member.as_ref().map(|m| m.container.clone()),
             member_path: member.as_ref().map(|m| m.path.clone()),
+            name_encoding: member
+                .as_ref()
+                .filter(|m| m.name_cp437)
+                .map(|_| "cp437".to_string()),
             member_of: Some(Link {
                 title,
                 href: OVERVIEW_FILE.to_string(),
@@ -1107,9 +1133,14 @@ impl Ctx<'_> {
         };
         let after = self.opts.hooks.after_run_into.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let result =
-                self.pipeline
-                    .run_into(opened, &self.request, &out, Some(&self.tmp), Some(unit));
+            let result = self.pipeline.run_into_owning(
+                opened,
+                &self.request,
+                &out,
+                Some(&self.tmp),
+                Some(unit),
+                owned,
+            );
             if let Some(hook) = &after {
                 hook(&item.address);
             }
@@ -1134,6 +1165,16 @@ impl Ctx<'_> {
             // Not a failed read: the run stops and the next one reads this unit again.
             remove_created(&out, result.as_ref().map_or(&[], |r| &r.written));
             return self.stop(error);
+        }
+        if let Some(held) = result.as_ref().filter(|r| r.held) {
+            // A path it writes is held by something that is not this unit's output: nothing
+            // was written, and the unit is tried again on every run until the path is free.
+            remove_created(&out, &held.written);
+            let why = held
+                .message
+                .clone()
+                .unwrap_or_else(|| "its output path is held by another file".to_string());
+            return Done::NotRead(item, why);
         }
         if cut {
             // Cut by the stop: read again on resume.
@@ -1211,6 +1252,7 @@ impl Ctx<'_> {
     fn open_unit_file(
         &self,
         item: &UnitItem,
+        detected: Option<(FormatId, Detection)>,
     ) -> Result<Result<rezzer_pipeline::Opened, OpenError>, String> {
         let At::File { dirs, name } = &item.at else {
             return Err("not a file of this folder".to_string());
@@ -1231,7 +1273,9 @@ impl Ctx<'_> {
             .and_then(|hook| hook(&item.address));
         let opened = match injected {
             Some(error) => Err(OpenError::Io(format!("{}: {error}", path.display()))),
-            None => self.pipeline.open_file(file, &path, None),
+            None => self
+                .pipeline
+                .open_file_detected(file, &path, None, detected),
         };
         match opened {
             // Reading the open file failed: a not-read line, and the run goes on. A file that
@@ -1478,6 +1522,7 @@ impl Run<'_> {
                     .map(|e| (e.source.as_str(), (e.kind, e.stamp.as_str())))
                     .collect();
                 let hidden = walk_opts.include_hidden;
+                let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
                 let mut classify =
                     |folder: &Folder, name: &OsStr, meta: &rezzer_pipeline::Meta, rel: &str| {
                         let was_level = known
@@ -1500,10 +1545,26 @@ impl Run<'_> {
                         let Ok(Some(file)) = folder.open_file(name) else {
                             return unreadable;
                         };
-                        is_zip_file(&file, &name.to_string_lossy()).unwrap_or(unreadable)
+                        match may_be_zip(&file) {
+                            Ok(true) => {}
+                            Ok(false) => return false,
+                            Err(_) => return unreadable,
+                        }
+                        // Detected once, here: a file that is no archive takes its detection
+                        // to its read (`Job::detected`).
+                        match ctx.pipeline.detect_file(&file, &name.to_string_lossy()) {
+                            Ok(found) if found.0 == FormatId::Zip => true,
+                            Ok(found) => {
+                                detected.insert(rel.to_string(), (file_stamp(meta), found));
+                                false
+                            }
+                            Err(_) => unreadable,
+                        }
                     };
                 walked = walk_folder_with(root, &self.leaf, limits, walk_opts, &mut classify)
                     .map_err(|e| format!("cannot list {}: {e}", ctx.source.display()))?;
+                drop(classify);
+                self.detected = detected;
                 for item in std::mem::take(&mut walked.containers) {
                     let At::File { dirs, name } = item.at else {
                         continue;
@@ -1519,7 +1580,6 @@ impl Run<'_> {
                             name: name.clone(),
                         },
                         stamp: item.stamp,
-                        size: item.size,
                         container: path.to_string_lossy().into_owned(),
                         place: ZipPlace {
                             number: 0,
@@ -1537,19 +1597,18 @@ impl Run<'_> {
                     complete: true,
                     ..Walked::default()
                 };
-                let (stamp, size) = match top {
+                let stamp = match top {
                     Top::File(file) => {
                         let meta = rezzer_pipeline::file_meta(file)
                             .map_err(|e| format!("cannot read {}: {e}", ctx.source.display()))?;
-                        (file_stamp(&meta), meta.size)
+                        file_stamp(&meta)
                     }
-                    Top::Bytes(bytes) => (String::new(), bytes.len() as u64),
+                    Top::Bytes(_) => String::new(),
                 };
                 let archive = Archive {
                     address: self.leaf.clone(),
                     from: Origin::Top,
                     stamp,
-                    size,
                     container: ctx.source_text.clone(),
                     place: ZipPlace {
                         number: 0,
@@ -1604,9 +1663,9 @@ impl Run<'_> {
             } else {
                 (archive.address.clone(), archive.place.parent.clone())
             };
-            if lost.unknown() {
-                walked.unknown_levels.push(archive.address.clone());
-            }
+            // Its contents are unknown: the old member lines and outputs stay, and the members
+            // are tried again on the next run (see `OpenFail`).
+            walked.unknown_levels.push(archive.address.clone());
             walked.losses.push(WalkLoss {
                 address,
                 parent,
@@ -1695,7 +1754,6 @@ impl Run<'_> {
             skip: self.skip,
         };
         let (walked, carried) = self.walk(&walk_opts)?;
-        let containers: HashSet<String> = self.containers.iter().map(|(a, _)| a.clone()).collect();
 
         for level in &walked.levels {
             self.titles
@@ -1714,9 +1772,6 @@ impl Run<'_> {
                 if previous.kind == JournalKind::Level {
                     e.outputs = previous.outputs.clone();
                     e.pending = previous.pending.clone();
-                    if !containers.contains(&level.address) {
-                        e.stamp = previous.stamp.clone();
-                    }
                 } else {
                     // A file that is a level now (a text file replaced by an archive of its
                     // name): its old outputs wait in `pending` for the removal.
@@ -2111,20 +2166,13 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             return Err(Unpacked::NotRead("not a member of this run".to_string()));
         };
         let limits = &ctx.pipeline.config().limits;
-        let budget = archive.budget(ctx);
-        let caps = zipguard::Caps {
-            max_entry_bytes: limits.max_file_bytes,
-            max_ratio: u64::from(limits.max_ratio),
-            remaining_total: budget.saturating_sub(open.unpacked()),
-        };
         let (member, spilled) = archive::unpack(
             open,
             index,
             &item.stamp,
             &item.leaf,
             &archive.container,
-            caps,
-            budget,
+            (limits.max_file_bytes, u64::from(limits.max_ratio)),
             ctx.cut,
             &ctx.tmp,
         )?;
@@ -2165,17 +2213,39 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
     }
 
     /// The job of `item`, with its level's title.
-    fn job(&self, item: &'w UnitItem, member: Option<Member<'w>>) -> Job<'w> {
+    fn job(&mut self, item: &'w UnitItem, member: Option<Member<'w>>) -> Job<'w> {
         let title = self
             .run
             .titles
             .get(&item.parent)
             .cloned()
             .unwrap_or_else(|| item.parent.clone());
+        // What the journal says Rezzer wrote for this address, relative to its level folder.
+        let prefix = format!("{}/", item.parent);
+        let owned = self
+            .run
+            .entries
+            .get(&item.address)
+            .map(|e| {
+                e.outputs
+                    .iter()
+                    .chain(&e.pending)
+                    .filter_map(|o| o.path.strip_prefix(&prefix).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let detected = self
+            .run
+            .detected
+            .remove(&item.source_rel)
+            .filter(|(stamp, _)| *stamp == item.stamp)
+            .map(|(_, found)| found);
         Job {
             item,
             title,
             member,
+            owned,
+            detected,
         }
     }
 
@@ -2247,6 +2317,13 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     return;
                 }
                 let mut entry = entry;
+                // A unit whose source moved between an archive and a folder of the same name
+                // (a member stamp before, a file stamp now, or the other way): the old unit is
+                // gone, its output replaced by the new one.
+                let kind = |stamp: &str| stamp.split(':').next().unwrap_or_default().to_string();
+                let moved = self.run.entries.get(&entry.address).is_some_and(|old| {
+                    old.kind == JournalKind::Unit && kind(&old.stamp) != kind(&entry.stamp)
+                });
                 self.run.carry_pending(&mut entry);
                 let recorded = self.run.record(entry);
                 if !self.journal(recorded) {
@@ -2255,6 +2332,9 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 }
                 let summary = &mut self.run.summary;
                 summary.read += 1;
+                if moved {
+                    summary.removed += 1;
+                }
                 match completeness {
                     Completeness::Complete => {}
                     Completeness::Partial => summary.partial += 1,

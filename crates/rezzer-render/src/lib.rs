@@ -374,6 +374,10 @@ pub struct UnitMeta {
     pub container: Option<String>,
     /// The unit's path inside the archive, as `container_member`.
     pub member_path: Option<String>,
+    /// How the archive's bytes of `member_path` were read when that was not UTF-8, as
+    /// `name_encoding` (`cp437` for a ZIP name without the UTF-8 flag: the letters may be
+    /// wrong for an archive made on a system with another code page).
+    pub name_encoding: Option<String>,
     /// The overview this unit is a member of; written as the `member_of` relation of a
     /// document that is not a part.
     pub member_of: Option<Link>,

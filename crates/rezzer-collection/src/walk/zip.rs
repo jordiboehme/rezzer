@@ -119,6 +119,15 @@ impl<R: Read + Seek> ZipContainer<R> {
         let mut tree: BTreeMap<Vec<String>, Dir> = BTreeMap::new();
         tree.insert(Vec::new(), Dir::default());
         let mut cut: BTreeSet<Vec<String>> = BTreeSet::new();
+        // The bytes the members planned so far declare, in archive order. The total a run may
+        // unpack from this archive is decided here, from the directory, so the same archive is
+        // cut the same way on every run; each member is held to its declared size when it is
+        // unpacked. `max_ratio` is no part of this total: each member is held to `max_ratio`
+        // times its own compressed size, the compressed sizes of entries that do not overlap
+        // add up to less than the archive, so their sum stays below `max_ratio` times the
+        // archive's size and a total from it could never stop a member.
+        let mut planned: u64 = 0;
+        let mut over = false;
         for (index, e) in self.archive.entries().iter().enumerate() {
             let parts = match &e.parts {
                 Ok(parts) => parts,
@@ -183,7 +192,20 @@ impl<R: Read + Seek> ZipContainer<R> {
                     "file",
                     "encrypted, no password given".to_string(),
                 ));
+            } else if over || planned.saturating_add(e.size) > limits.max_container_bytes {
+                over = true;
+                dir.losses.push((
+                    label(&name),
+                    "file",
+                    format!(
+                        "with this member the archive's members declare more than \
+                         max_container_bytes ({} bytes) in all, not read; raise \
+                         max_container_bytes in the [limits] section of the config",
+                        limits.max_container_bytes
+                    ),
+                ));
             } else {
+                planned += e.size;
                 dir.files.push((name, index));
             }
         }

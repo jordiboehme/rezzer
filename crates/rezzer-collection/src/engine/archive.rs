@@ -10,9 +10,17 @@
 //! ([`rezzer_detect::IN_MEMORY_MAX`], or `TestHooks::member_in_memory_max`) is held in memory;
 //! a larger one is unpacked into a temporary file in `.rezzer/tmp/`. The job queue holds at
 //! most `workers` jobs, each worker one, and the feeder one more while the queue is full, so a
-//! run holds at most `2 * workers + 1` members in memory, each at most the cut.
+//! run holds at most `2 * workers + 1` members in memory, each at most the cut: with the
+//! default cut of 64 MiB and 16 workers that is 33 members, about 2.1 GiB, before the
+//! readers' own memory. A member's buffer grows by doubling from 64 KiB chunks, so at a cut
+//! that is not a power of two it may reserve up to twice the cut before it spills.
+//!
+//! How much one archive may unpack (`max_container_bytes`) is decided by the walk from the
+//! sizes the directory declares, in archive order (see [`crate::ZipContainer`]), so the same
+//! archive is cut the same way on every run. Each member is then held to its declared size: a
+//! member whose real bytes pass it fails alone.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -48,23 +56,9 @@ pub(super) struct Archive {
     pub from: Origin,
     /// The file stamp at walk time (`f:<size>:<mtime>`); `""` for bytes.
     pub stamp: String,
-    /// The archive's size in bytes.
-    pub size: u64,
     /// The archive as a unit's `container` names it: its path, or `data:<name>`.
     pub container: String,
     pub place: ZipPlace,
-}
-
-impl Archive {
-    /// The most bytes the run unpacks from this archive: `max_container_bytes`, and at most
-    /// `max_ratio` times the archive's size. No entry may pass the ratio, so their sum cannot
-    /// honestly pass it either.
-    pub fn budget(&self, ctx: &Ctx<'_>) -> u64 {
-        let limits = &ctx.pipeline.config().limits;
-        limits
-            .max_container_bytes
-            .min(u64::from(limits.max_ratio).saturating_mul(self.size))
-    }
 }
 
 /// The bytes of an archive.
@@ -95,15 +89,19 @@ impl Seek for Bytes {
 /// an archive that is damaged: zipguard names both as a damaged archive.
 pub(super) struct Watched {
     inner: Bytes,
-    failed: Rc<Cell<Option<io::ErrorKind>>>,
+    /// The first I/O error: its kind and text.
+    failed: Rc<RefCell<Option<(io::ErrorKind, String)>>>,
+    /// A test's I/O error for every read (`TestHooks::archive_read_error`).
+    inject: Option<String>,
 }
 
 impl Watched {
     fn note<T>(&self, r: io::Result<T>) -> io::Result<T> {
-        if let Err(e) = &r
-            && self.failed.get().is_none()
-        {
-            self.failed.set(Some(e.kind()));
+        if let Err(e) = &r {
+            let mut failed = self.failed.borrow_mut();
+            if failed.is_none() {
+                *failed = Some((e.kind(), e.to_string()));
+            }
         }
         r
     }
@@ -111,7 +109,10 @@ impl Watched {
 
 impl Read for Watched {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let r = self.inner.read(buf);
+        let r = match &self.inject {
+            Some(error) => Err(io::Error::other(error.clone())),
+            None => self.inner.read(buf),
+        };
         self.note(r)
     }
 }
@@ -126,9 +127,11 @@ impl Seek for Watched {
 /// An open archive of the run.
 pub(super) type Open = ZipContainer<Watched>;
 
-/// Why an archive could not be opened.
+/// Why an archive could not be opened. Either way its contents are unknown, so its old
+/// member outputs stay and its members are tried again on the next run: a damaged or cut
+/// archive may be one still being copied, which does not prove its members are gone.
 pub(super) enum OpenFail {
-    /// The source could not be read (gone, changed, an I/O error): its old outputs stay.
+    /// The source could not be read (gone, changed, an I/O error).
     Unreadable(String),
     /// The archive is not one Rezzer reads (damaged, ambiguous, too many entries).
     Bad(ZipError),
@@ -144,16 +147,6 @@ impl OpenFail {
             }
             OpenFail::Bad(e) => e.to_string(),
         }
-    }
-
-    /// Whether the archive's contents are unknown, so its old outputs stay: a source that
-    /// could not be read, or an archive cut by the entry limit (as a cut folder walk keeps
-    /// what it did not see).
-    pub fn unknown(&self) -> bool {
-        matches!(
-            self,
-            OpenFail::Unreadable(_) | OpenFail::Bad(ZipError::Limit { .. })
-        )
     }
 }
 
@@ -196,16 +189,28 @@ impl Ctx<'_> {
                 None => return Err(OpenFail::Unreadable("no archive".to_string())),
             },
         };
-        let failed = Rc::new(Cell::new(None));
+        let failed = Rc::new(RefCell::new(None));
+        let inject = self
+            .opts
+            .hooks
+            .archive_read_error
+            .as_ref()
+            .and_then(|hook| hook(&archive.address));
         let reader = Watched {
             inner: bytes,
             failed: failed.clone(),
+            inject,
         };
         let max = usize::try_from(self.pipeline.config().limits.max_container_entries)
             .unwrap_or(usize::MAX);
-        ZipContainer::open(reader, max, archive.place.clone()).map_err(|e| match failed.get() {
-            Some(kind) => OpenFail::Unreadable(kind_reason(kind)),
-            None => OpenFail::Bad(e),
+        ZipContainer::open(reader, max, archive.place.clone()).map_err(|e| {
+            match failed.borrow_mut().take() {
+                Some((kind @ (io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound), _)) => {
+                    OpenFail::Unreadable(kind_reason(kind))
+                }
+                Some((_, text)) => OpenFail::Unreadable(format!("could not be read: {text}")),
+                None => OpenFail::Bad(e),
+            }
         })
     }
 }
@@ -237,6 +242,8 @@ pub(super) struct Member<'c> {
     pub container: String,
     /// The member's path in the archive, as `container_member`.
     pub path: String,
+    /// Whether the member's name was read as code page 437.
+    pub name_cp437: bool,
     pub payload: Payload<'c>,
 }
 
@@ -288,17 +295,27 @@ pub(super) enum Unpacked {
 }
 
 /// The not-read reason of a member that zipguard stopped, naming the limit and where it is
-/// set.
-pub(super) fn member_why(e: &ZipError, budget: u64) -> String {
+/// set. `declared` says the entry cap was the member's declared size.
+pub(super) fn member_why(e: &ZipError, name: &str, declared: Option<u64>) -> String {
     match e {
         ZipError::Encrypted(_) => "encrypted, no password given".to_string(),
         ZipError::Limit { what } if what.contains("compression ratio") => {
             format!("{e}; raise max_ratio in the [limits] section of the config")
         }
-        ZipError::Limit { what } if what.contains("total unpacked size") => format!(
-            "{e}: this archive may unpack to at most {budget} bytes in all, the smaller of \
-             max_container_bytes and max_ratio times its size"
-        ),
+        ZipError::Limit { what }
+            if what.contains("declared size")
+                || (declared.is_some() && what.contains("entry size")) =>
+        {
+            match declared {
+                Some(size) => format!(
+                    "{name} unpacks to more than the {size} bytes the archive declares for it, \
+                     not read"
+                ),
+                None => {
+                    format!("{name} unpacks to more than the archive declares for it, not read")
+                }
+            }
+        }
         ZipError::Limit { what } if what.contains("entry size") => {
             format!("{e}; raise max_file_bytes in the [limits] section of the config")
         }
@@ -307,7 +324,10 @@ pub(super) fn member_why(e: &ZipError, budget: u64) -> String {
 }
 
 /// Unpacks entry `index` of `open` for the unit `leaf`: into memory up to `cut`, else into a
-/// temporary file in `tmp`. `stamp` is the member's stamp at walk time.
+/// temporary file in `tmp`. `stamp` is the member's stamp at walk time. The member may unpack
+/// to at most `max_file_bytes` (it is a file to read) and to at most its declared size (the
+/// archive's total was planned from the declared sizes), and at most `max_ratio` bytes per
+/// compressed byte.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn unpack<'c>(
     open: &mut Open,
@@ -315,8 +335,7 @@ pub(super) fn unpack<'c>(
     stamp: &str,
     leaf: &str,
     container: &str,
-    caps: Caps,
-    budget: u64,
+    (max_file_bytes, max_ratio): (u64, u64),
     cut: u64,
     tmp: &'c Folder,
 ) -> Result<(Member<'c>, bool), Unpacked> {
@@ -328,6 +347,15 @@ pub(super) fn unpack<'c>(
     }
     let Ok(parts) = info.parts.clone() else {
         return Err(Unpacked::NotRead(changed("the archive changed")));
+    };
+    let name_cp437 = info.name_cp437;
+    let declared = (info.size < max_file_bytes).then_some(info.size);
+    let caps = Caps {
+        max_entry_bytes: declared.unwrap_or(max_file_bytes),
+        max_ratio,
+        // The total was decided by the walk from the declared sizes, and each member is held
+        // to its own: nothing is left for a running total to stop.
+        remaining_total: u64::MAX,
     };
     let mut sink = Sink {
         cut,
@@ -344,7 +372,10 @@ pub(super) fn unpack<'c>(
                 tmp.path().display()
             )));
         }
-        Err(e) => return Err(Unpacked::NotRead(member_why(&e, budget))),
+        Err(e) => {
+            let shown = parts.join("/");
+            return Err(Unpacked::NotRead(member_why(&e, &shown, declared)));
+        }
     }
     let (payload, spilled) = match sink.file.take() {
         Some((guard, file)) => {
@@ -359,6 +390,7 @@ pub(super) fn unpack<'c>(
             name,
             container: container.to_string(),
             path: parts.join("/"),
+            name_cp437,
             payload,
         },
         spilled,

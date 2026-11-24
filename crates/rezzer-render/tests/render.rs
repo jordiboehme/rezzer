@@ -8276,6 +8276,7 @@ fn unit_opts() -> RenderOptions {
             resource: Some("/src/a.zip#specs/pump.pdf".into()),
             container: Some("/src/a.zip".into()),
             member_path: Some("specs/pump.pdf".into()),
+            name_encoding: None,
             member_of: Some(Link {
                 title: "specs".into(),
                 href: "_overview.md".into(),
@@ -8317,6 +8318,18 @@ fn unit_keys_follow_the_losses_and_member_of_closes_the_document() {
     );
     assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
     assert!(md.ends_with("## Relations\n\n- member_of [specs](_overview.md)\n"));
+}
+
+#[test]
+fn a_member_name_read_in_another_encoding_says_so_after_container_member() {
+    let mut o = unit_opts();
+    o.unit.as_mut().unwrap().name_encoding = Some("cp437".into());
+    let md = render(&doc(), Completeness::Complete, &o);
+    assert!(
+        md.contains("container_member: \"specs/pump.pdf\"\nname_encoding: \"cp437\"\n"),
+        "{md}"
+    );
+    assert!(!render(&doc(), Completeness::Complete, &unit_opts()).contains("name_encoding"));
 }
 
 #[test]

@@ -556,6 +556,11 @@ pub(crate) struct Files<'a> {
     /// `(<folder>/<file>.md, markdown)` in order ([`part_file`] cuts the file name).
     pub parts: Vec<(&'a str, &'a str)>,
     pub json: Option<&'a str>,
+    /// Paths relative to the output folder that the caller knows Rezzer wrote at this place
+    /// (a folder run's journal names them): one that holds Rezzer's output for another source
+    /// is replaced, not refused. It is the same unit, whose source moved (a member of an archive
+    /// that became a file of a folder of the same name).
+    pub owned: &'a [String],
 }
 
 /// The file name of the part path `path` (`<folder>/<file>.md`): the one component the parts
@@ -613,7 +618,8 @@ pub(crate) fn write_files(
                    bytes: &[u8],
                    what: Target|
      -> Result<(), WriteFail> {
-        let replace = decide(at, OsStr::new(name), &source, what)?;
+        let owned = files.owned.contains(&shown_path);
+        let replace = decide(at, OsStr::new(name), &source, what, owned)?;
         let (how, hash) = write_new(at, name, bytes, replace, tmp)
             .map_err(|e| shown(&at.path().join(name), e))?;
         record(list, shown_path, hash, how);
@@ -687,15 +693,13 @@ pub(crate) fn check_paths(dir: Option<&Folder>, files: &Files<'_>) -> Result<(),
         return Ok(());
     };
     let source = SourceId::of(files);
-    decide(
-        dir,
-        OsStr::new(&format!("{}.md", files.main)),
-        &source,
-        Target::Main,
-    )?;
+    let main = format!("{}.md", files.main);
+    let owned = files.owned.contains(&main);
+    decide(dir, OsStr::new(&main), &source, Target::Main, owned)?;
     if files.json.is_some() {
         let json = format!("{}.json", files.main);
-        decide(dir, OsStr::new(&json), &source, Target::Json)?;
+        let owned = files.owned.contains(&json);
+        decide(dir, OsStr::new(&json), &source, Target::Json, owned)?;
     }
     if files.parts.is_empty() {
         return Ok(());
@@ -720,7 +724,8 @@ pub(crate) fn check_paths(dir: Option<&Folder>, files: &Files<'_>) -> Result<(),
     };
     for (path, _) in &files.parts {
         let name = part_file(files, path)?;
-        decide(&parts, OsStr::new(name), &source, Target::Part)?;
+        let owned = files.owned.iter().any(|o| o == path);
+        decide(&parts, OsStr::new(name), &source, Target::Part, owned)?;
     }
     Ok(())
 }
@@ -734,9 +739,16 @@ enum Target {
 }
 
 /// Whether Rezzer may write `name` in `folder` for `source` now: `Ok(false)` when nothing is
-/// there, `Ok(true)` when it holds Rezzer's own output for this source (so it is replaced),
-/// else the message that stops the run.
-fn decide(folder: &Folder, name: &OsStr, source: &SourceId, what: Target) -> Result<bool, String> {
+/// there, `Ok(true)` when it holds Rezzer's own output for this source, or for another source
+/// when the caller names the path as its own (`owned`), so it is replaced; else the message
+/// that stops the run.
+fn decide(
+    folder: &Folder,
+    name: &OsStr,
+    source: &SourceId,
+    what: Target,
+    owned: bool,
+) -> Result<bool, String> {
     let found = match what {
         Target::Main => holder(folder, name, source, Kind::Main),
         Target::Part => holder(folder, name, source, Kind::Part),
@@ -746,6 +758,7 @@ fn decide(folder: &Folder, name: &OsStr, source: &SourceId, what: Target) -> Res
     match found {
         Holder::Free => Ok(false),
         Holder::Same => Ok(true),
+        Holder::Other(_) if owned => Ok(true),
         Holder::Foreign if what == Target::Part => Err(format!(
             "cannot write the parts: {} is in the way and is not a part Rezzer wrote",
             target.display()

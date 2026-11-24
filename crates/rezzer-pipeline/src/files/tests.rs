@@ -59,6 +59,7 @@ fn files<'a>(main_markdown: &'a str) -> Files<'a> {
         main_markdown,
         parts: Vec::new(),
         json: None,
+        owned: &[],
     }
 }
 

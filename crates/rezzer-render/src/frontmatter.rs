@@ -310,6 +310,9 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
         if let Some(m) = &unit.member_path {
             out.push_str(&format!("container_member: {}\n", quote(m)));
         }
+        if let Some(e) = &unit.name_encoding {
+            out.push_str(&format!("name_encoding: {}\n", quote(e)));
+        }
     }
     facts(&p.facts, &mut out);
     // The render options that change what the output holds; left out at their defaults.
