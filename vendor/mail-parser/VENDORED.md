@@ -19,7 +19,9 @@
   parse result is the same until the budget is spent. A second commit adds the header block
   cap `MessageParser::max_header_bytes` (unlimited by default) and
   `PartFlags::HEADER_LIMIT`; a third adds the fixed floor of the search budget
-  (`MessageParser::boundary_search_floor`, 4 MiB).
+  (`MessageParser::boundary_search_floor`, 4 MiB); a fourth adds the cap on the header
+  bytes of the whole message, `MessageParser::max_total_header_bytes` (unlimited by
+  default).
 - Check: `vendor/mail-parser-diff` dumps the part trees (every part with its parent, kind,
   offsets, flags, encoding, content type, boundary and children; every message with its body
   lists) for this package's `resources/` folder, 84 hostile shapes and 300,000 generated

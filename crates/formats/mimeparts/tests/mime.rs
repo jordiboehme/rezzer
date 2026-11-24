@@ -63,6 +63,7 @@ fn caps_defaults_are_pinned() {
     assert_eq!(caps.max_part_bytes, 64 << 20);
     assert_eq!(caps.max_header_bytes, 256 << 10);
     assert_eq!(caps.min_search_bytes, 4 << 20);
+    assert_eq!(caps.max_total_header_bytes, 4 << 20);
 }
 
 #[test]
@@ -480,4 +481,55 @@ fn a_search_cut_names_its_offset() {
             "{part} at {offset}"
         );
     }
+}
+
+#[test]
+fn total_header_cap_cuts_both_ways() {
+    let leaf: (&str, &str, &[u8]) = ("text/plain", "7bit", b"x");
+    let m = mime_related(&[leaf; 3]);
+    let whole = parse(&m, &Caps::default()).expect("parses");
+    assert_eq!(whole.problems, vec![]);
+    // The header bytes of the whole message: everything but the bodies and delimiters.
+    let body_start = |at: usize| {
+        m[at..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.len(), |p| at + p + 4)
+    };
+    let root = body_start(0);
+    let mut total = root;
+    let mut starts = Vec::new();
+    let mut at = root;
+    while let Some(p) = m[at..]
+        .windows(35)
+        .position(|w| w == b"------MultipartBoundary--abc----\r\nC")
+    {
+        let start = at + p + 34;
+        let end = body_start(start);
+        starts.push(start);
+        total += end - start;
+        at = end;
+    }
+    assert_eq!(starts.len(), 3);
+    let fits = Caps {
+        max_total_header_bytes: total,
+        ..Caps::default()
+    };
+    let read = parse(&m, &fits).expect("parses");
+    assert_eq!(read.problems, vec![]);
+    let tight = Caps {
+        max_total_header_bytes: total - 10,
+        ..Caps::default()
+    };
+    let cut = parse(&m, &tight).expect("parses");
+    assert_eq!(
+        cut.problems,
+        vec![Problem::HeadersTotalCut {
+            part: "3".to_string(),
+            offset: starts[2] as u64,
+            parts: 1
+        }]
+    );
+    assert_eq!(cut.parts[2].bytes(), None);
+    assert_eq!(cut.parts[1].bytes(), Some(&b"x"[..]));
 }

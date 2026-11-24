@@ -158,7 +158,9 @@ impl Builder<'_, '_> {
         let mut mime = Mime::default();
         let mut line = offset;
         let mut cut = false;
-        let limit = offset.saturating_add(self.conf.header_limit());
+        // The per-block cap, or what is left of the message's header budget.
+        let limit = offset.saturating_add(self.conf.header_limit().min(self.header_budget));
+        let mut consumed_to = offset;
         loop {
             let rest = src.get(line..).unwrap_or_default();
             if rest.is_empty() {
@@ -229,6 +231,10 @@ impl Builder<'_, '_> {
             if cut || field_end > limit {
                 cut = true;
             } else {
+                self.header_budget = self
+                    .header_budget
+                    .saturating_sub(field_end.saturating_sub(consumed_to));
+                consumed_to = field_end;
                 self.push_header(
                     src,
                     &name,

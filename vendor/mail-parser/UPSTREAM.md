@@ -78,3 +78,9 @@ the option nothing changes. The reason: the Content-Type parser tries an RFC 204
 word at each ` =?` in a parameter value and may read up to about 2,000 bytes per attempt, so
 a hostile parameter value costs about 150 ns per byte, linear but large; the cap bounds the
 cost of one block.
+
+`MessageParser::max_total_header_bytes(n)`: the same rule over the whole message. Every
+header block draws on one budget of `n` bytes; a field that would take the sum past it is
+not parsed and not stored, and its part is flagged `PartFlags::HEADER_LIMIT`. The per-block
+cap bounds one block; this bounds their sum, so many blocks each under the per-block cap
+cannot add up to seconds of parameter parsing. Without the option nothing changes.

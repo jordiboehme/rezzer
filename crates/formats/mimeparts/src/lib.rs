@@ -66,6 +66,14 @@ pub struct Caps {
     /// of scanning more, a few milliseconds. Past the budget a multipart is named in
     /// [`Problem::SearchCut`].
     pub min_search_bytes: u64,
+    /// The most header bytes parsed over the whole message, every header block counted.
+    /// 4 MiB: the largest sum in mail-parser's test corpus is 11 KiB, and Chrome writes
+    /// about 300 bytes of headers per MHTML part, so a page with 1,000 resources has about
+    /// 300 KiB (a margin of 13) and even 10,000 parts (the part cap) fit. It bounds the
+    /// slowest linear path left, encoded-word attempts in parameter values at about 144 ns
+    /// per byte, to about 0.6 s per message. Fields past it are not parsed; the first part
+    /// cut and the count are named in [`Problem::HeadersTotalCut`].
+    pub max_total_header_bytes: usize,
 }
 
 impl Default for Caps {
@@ -76,6 +84,7 @@ impl Default for Caps {
             max_part_bytes: 64 << 20,
             max_header_bytes: 256 << 10,
             min_search_bytes: 4 << 20,
+            max_total_header_bytes: 4 << 20,
         }
     }
 }
@@ -111,6 +120,15 @@ pub enum Problem {
     /// listed as a part without bytes. `offset` is the byte offset of its header block in
     /// the input, where the cut happened.
     SearchCut { part: String, offset: u64 },
+    /// The header bytes of the message passed [`Caps::max_total_header_bytes`]: from
+    /// `part` (its header block at byte `offset`; `0` is the message's own block) on, the
+    /// fields past the cap were not read, and `parts` blocks were cut in all. Those parts
+    /// are listed without bytes.
+    HeadersTotalCut {
+        part: String,
+        offset: u64,
+        parts: u64,
+    },
     /// The structure of a part is damaged and mail-parser read it leniently. `what` is
     /// `missing_delimiter` (no delimiter ended the part), `fallback_delimiter` (a delimiter
     /// in the middle of a line ended it) or `no_blank_line` (its header block did not end
@@ -222,7 +240,8 @@ fn parser(caps: &Caps) -> MessageParser {
         .max_encoded_nesting(0)
         .boundary_search_factor(depth.saturating_add(1))
         .boundary_search_floor(caps.min_search_bytes)
-        .max_header_bytes(caps.max_header_bytes);
+        .max_header_bytes(caps.max_header_bytes)
+        .max_total_header_bytes(caps.max_total_header_bytes);
     for name in RAW_HEADERS {
         parser = parser.header(name, HeaderForm::Raw);
     }
@@ -262,12 +281,10 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         parts: Vec::new(),
         problems: Vec::new(),
         unterminated: false,
+        total_cut: None,
     };
     if root_cut {
-        walk.problems.push(Problem::HeaderTooLarge {
-            part: "0".to_string(),
-            size: root.raw_headers().len() as u64,
-        });
+        walk.header_cut("0", &root);
     }
     if root.is_multipart() {
         walk.container(root, "", 1);
@@ -279,6 +296,13 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if total > caps.max_parts.saturating_add(1) {
         let more = walk.more_after(message.parts().last(), total);
         walk.problems.push(Problem::PartsCut { more });
+    }
+    if let Some((part, offset, parts)) = walk.total_cut.take() {
+        walk.problems.push(Problem::HeadersTotalCut {
+            part,
+            offset,
+            parts,
+        });
     }
     if walk.unterminated {
         walk.problems.push(Problem::Unterminated);
@@ -303,6 +327,9 @@ struct Walk<'c> {
     parts: Vec<Part>,
     problems: Vec<Problem>,
     unterminated: bool,
+    /// The first part whose header block the total header cap cut, its offset, and how
+    /// many blocks it cut.
+    total_cut: Option<(String, u64, u64)>,
 }
 
 fn child_id(prefix: &str, index: usize) -> String {
@@ -317,6 +344,22 @@ impl Walk<'_> {
     /// Whether mail-parser's part is past the part cap (the root body is part 0).
     fn over_cap(&self, part: &MessagePart<'_>) -> bool {
         usize::try_from(part.id()).map_or(true, |id| id > self.caps.max_parts)
+    }
+
+    /// Names a header block mail-parser cut: by the block cap when the block is longer
+    /// than it, else by the total cap.
+    fn header_cut(&mut self, id: &str, part: &MessagePart<'_>) {
+        let size = part.raw_headers().len();
+        if size > self.caps.max_header_bytes {
+            self.problems.push(Problem::HeaderTooLarge {
+                part: id.to_string(),
+                size: size as u64,
+            });
+        } else if let Some((_, _, parts)) = &mut self.total_cut {
+            *parts += 1;
+        } else {
+            self.total_cut = Some((id.to_string(), u64::from(part.offset_header()), 1));
+        }
     }
 
     /// The children of a multipart, at `depth`, with ids under `prefix`.
@@ -334,10 +377,7 @@ impl Walk<'_> {
             return;
         }
         if !nested_root && part.flags().contains(PartFlags::HEADER_LIMIT) {
-            self.problems.push(Problem::HeaderTooLarge {
-                part: id.clone(),
-                size: part.raw_headers().len() as u64,
-            });
+            self.header_cut(&id, &part);
         }
         match part.kind() {
             PartKind::Multipart => {
@@ -350,10 +390,7 @@ impl Walk<'_> {
                     return;
                 }
                 if root.flags().contains(PartFlags::HEADER_LIMIT) {
-                    self.problems.push(Problem::HeaderTooLarge {
-                        part: id.clone(),
-                        size: root.raw_headers().len() as u64,
-                    });
+                    self.header_cut(&id, &root);
                 }
                 if root.is_multipart() {
                     self.container(root, &id, depth.saturating_add(2));

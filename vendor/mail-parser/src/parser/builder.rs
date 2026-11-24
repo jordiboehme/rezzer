@@ -222,6 +222,7 @@ pub(super) struct Builder<'p, 'd> {
     max_encoded_nesting: u32,
     search_budget: u64,
     search_spent: u64,
+    pub(super) header_budget: usize,
     stopped: bool,
     headers_only: bool,
 }
@@ -263,6 +264,7 @@ impl<'p, 'd> Builder<'p, 'd> {
             max_encoded_nesting,
             search_budget: 0,
             search_spent: 0,
+            header_budget: conf.total_header_limit(),
             stopped: false,
             headers_only,
         }

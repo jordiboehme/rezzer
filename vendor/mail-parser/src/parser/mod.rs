@@ -137,6 +137,7 @@ pub struct MessageParser {
     search_factor: Option<u32>,
     search_floor: u64,
     max_header_bytes: usize,
+    max_total_header_bytes: usize,
     kernel: Kernel,
 }
 
@@ -163,6 +164,7 @@ impl MessageParser {
             search_factor: None,
             search_floor: DEFAULT_SEARCH_FLOOR,
             max_header_bytes: usize::MAX,
+            max_total_header_bytes: usize::MAX,
             kernel: Kernel::best(),
         }
     }
@@ -280,6 +282,21 @@ impl MessageParser {
 
     pub(crate) fn header_limit(&self) -> usize {
         self.max_header_bytes
+    }
+
+    /// Maximum header bytes parsed over the whole message, every header
+    /// block counted; unlimited by default. A field that would take the sum
+    /// past `bytes` is not parsed and not stored, like a field past
+    /// [`MessageParser::max_header_bytes`], and its part is flagged
+    /// [`PartFlags::HEADER_LIMIT`](crate::PartFlags::HEADER_LIMIT). The
+    /// per-block cap bounds one block; this bounds their sum.
+    pub fn max_total_header_bytes(mut self, bytes: usize) -> Self {
+        self.max_total_header_bytes = bytes;
+        self
+    }
+
+    pub(crate) fn total_header_limit(&self) -> usize {
+        self.max_total_header_bytes
     }
 
     /// Search bytes allowed on top of the factor times the input length; 4 MiB
