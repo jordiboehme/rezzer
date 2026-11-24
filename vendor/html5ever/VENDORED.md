@@ -7,17 +7,19 @@
 - Left out: `data/bench/` (benchmark inputs, never built here).
 - Used through `[patch.crates-io]` in the workspace and fuzz manifests. The directory is
   excluded from the workspace, so its own tests, examples and benches are not built.
-- Patch: the diff from commit 88fb2a0a (the unchanged copy) to this directory, made in two
-  commits: 32d8a42c adds a work counter, `html5ever::work` with `work_steps()`, and the
-  next commit adds the two list length accessors and counts compared attribute bytes. The
-  counter adds one step per element visited in every walk over the stack of open elements
-  and the list of active formatting elements, one per entry moved when these lists are
-  shifted, in the Noah's Ark check one per attribute and per name and value byte compared
-  (see `compare_cost` in `src/work.rs`), and one per attribute compared in the tokenizer's
-  duplicate attribute check. `TreeBuilder::open_elements_len()` and
-  `TreeBuilder::active_formatting_len()` return the lengths of the two lists. No other
-  change: the parse result is the same (checked on the ten pages of the web-text spike
-  corpus and on generated pages; `crates/formats/htmlparts/tests/tree.rs` pins the
-  generated ones). UPSTREAM.md describes it as a possible upstream change.
+- Patch: the diff from commit 88fb2a0a (the unchanged copy) to this directory, made in three
+  commits: 32d8a42c adds a work counter, `html5ever::work` with `work_steps()`, 5a56aa03 adds
+  the two list length accessors and counts compared attribute bytes, and the next commit adds
+  `TreeBuilder::pending_table_text_len()`. The counter adds one step per element visited in
+  every walk over the stack of open elements and the list of active formatting elements, one
+  per entry moved when these lists are shifted, in the Noah's Ark check one per attribute and
+  per name and value byte compared (see `compare_cost` in `src/work.rs`), and one per
+  attribute compared in the tokenizer's duplicate attribute check.
+  `TreeBuilder::open_elements_len()` and `TreeBuilder::active_formatting_len()` return the
+  lengths of the two lists, and `TreeBuilder::pending_table_text_len()` the number of pieces
+  of table text held back. No other change: the parse result is the same (checked on the ten
+  pages of the web-text spike corpus and on generated pages;
+  `crates/formats/htmlparts/tests/tree.rs` pins the generated ones). UPSTREAM.md describes it
+  as a possible upstream change.
 - On a bump: vendor the new version unchanged in one commit, then apply the patch
   (`git diff 88fb2a0a -- vendor/html5ever/src`) again.

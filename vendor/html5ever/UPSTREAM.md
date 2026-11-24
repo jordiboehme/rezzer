@@ -22,8 +22,10 @@ per-thread count that only grows. The parser adds to it:
   every step stays a small constant amount of work;
 - one step per attribute compared in the tokenizer's duplicate attribute check.
 
-It also adds two accessors on `TreeBuilder`: `open_elements_len()` and
-`active_formatting_len()`, the current lengths of the two lists (O(1)).
+It also adds three accessors on `TreeBuilder`: `open_elements_len()` and
+`active_formatting_len()`, the current lengths of the two lists, and
+`pending_table_text_len()`, the number of pieces of text held back in the "in table text"
+insertion mode (all O(1)).
 
 Linear work (reading characters, emitting tokens) is not counted. Nothing else changes.
 
@@ -47,11 +49,19 @@ feeding once a list is longer than a limit. Every walk and every shift in a toke
 touches at most a bounded number of entries, and a token does a bounded number of them, so
 the work of one token is bounded by a constant.
 
+Text in a table is a third case. In the "in table text" mode each character token is stored
+without work, and the next other token inserts all stored pieces at once. Each piece goes
+through reconstruction and foster parenting, which walk the stack. The tokenizer makes one
+token per character reference, newline and NUL, so `x&amp;` repeated makes two pieces per six
+bytes, and under a deep stack one token can then do work proportional to the stack times the
+whole run of text. With `pending_table_text_len()` a caller also stops before the number of
+stored pieces passes a limit, and the work of one token stays bounded.
+
 ## Shape for an upstream version
 
 A per-parser counter would fit upstream better than a thread-local one. For example, a
 `Cell<u64>` in `TreeBuilder` and in `Tokenizer`, with `work_steps(&self)` on both, or a
 counter passed in through `TreeBuilderOpts` and `TokenizerOpts`. The places that count
-would stay the same. The two accessors would fit upstream as they are; an option in
+would stay the same. The three accessors would fit upstream as they are; an option in
 `TreeBuilderOpts` that makes the tree builder itself stop at given lengths would be another
 way.

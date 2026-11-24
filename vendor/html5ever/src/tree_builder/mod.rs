@@ -423,6 +423,14 @@ where
         self.active_formatting.borrow().len()
     }
 
+    /// The number of pieces of text held back in the "in table text" insertion mode. They are
+    /// stored without work and all inserted by the next other token, each piece with a walk
+    /// over the stack (reconstruction and foster parenting), so a caller that bounds the work
+    /// of one token also stops before this grows past a limit (see [`Self::open_elements_len`]).
+    pub fn pending_table_text_len(&self) -> usize {
+        self.pending_table_text.borrow().len()
+    }
+
     /// Are we parsing a HTML fragment?
     pub fn is_fragment(&self) -> bool {
         self.context_elem.borrow().is_some()
