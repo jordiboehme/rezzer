@@ -80,6 +80,80 @@ fn the_header_is_read_as_the_url_standard_reads_it() {
 }
 
 #[test]
+fn an_overlong_header_keeps_its_base64_flag() {
+    let long = "x".repeat(5000);
+    let url = format!("data:text/plain;name={long};base64,QUJD");
+    let d = data_url(&url).unwrap();
+    assert!(d.base64);
+    assert_eq!(d.decoded_len, 3);
+    assert_eq!(
+        d.mime, "text/plain;charset=US-ASCII",
+        "only the type falls back"
+    );
+    assert_eq!(dec(&url).unwrap(), b"ABC");
+    assert_eq!(stored_href(&url), "data:text/plain;3 bytes");
+    // The same header without `;base64` is plain text.
+    let plain = format!("data:text/plain;name={long},QUJD");
+    assert!(!data_url(&plain).unwrap().base64);
+    assert_eq!(dec(&plain).unwrap(), b"QUJD");
+    // Just over the cap, with spaces and any case, and a payload that is not base64.
+    let edge = format!("data:text/{}; BaSe64 ,QUJD", "a".repeat(4090));
+    assert!(data_url(&edge).unwrap().base64);
+    assert_eq!(dec(&edge).unwrap(), b"ABC");
+    let bad = format!("data:text/plain;name={long};base64,QU!D");
+    assert_eq!(data_url(&bad), None);
+    // `base64` inside a parameter at the end is no flag.
+    let param = format!("data:text/plain;name={long};x=base64,QUJD");
+    assert!(!data_url(&param).unwrap().base64);
+}
+
+#[test]
+fn quoted_values_are_judged_as_the_standard_judges_them() {
+    // A quoted empty value is kept; an unquoted one is skipped.
+    assert_eq!(
+        data_url("data:text/plain;a=\"\",x").unwrap().mime,
+        "text/plain;a=\"\""
+    );
+    assert_eq!(data_url("data:text/plain;a=,x").unwrap().mime, "text/plain");
+    assert_eq!(
+        data_url("data:text/plain;a=\"\";b=c,x").unwrap().mime,
+        "text/plain;a=\"\";b=c"
+    );
+    // The header is judged as the serialised URL: a non-ASCII character is `%XX` text, so a
+    // quoted value holding one is valid and keeps that text (token characters, so unquoted).
+    assert_eq!(
+        data_url("data:text/plain;a=\"\u{e9}\",x").unwrap().mime,
+        "text/plain;a=%C3%A9"
+    );
+    assert_eq!(
+        data_url("data:text/plain;a=\u{e9},x").unwrap().mime,
+        "text/plain;a=%C3%A9"
+    );
+    // A control byte (other than tab and line breaks) is `%XX` too.
+    assert_eq!(
+        data_url("data:text/plain;a=\"\u{1}\",x").unwrap().mime,
+        "text/plain;a=%01"
+    );
+}
+
+#[test]
+fn a_malformed_payload_keeps_its_type_in_the_stored_form() {
+    assert_eq!(
+        stored_href("data:image/png;base64,AA!A"),
+        "data:image/png;malformed"
+    );
+    assert_eq!(stored_href("data:;base64,A"), "data:text/plain;malformed");
+    assert_eq!(
+        stored_href("data:text/html;charset=x;base64,AAAAA"),
+        "data:text/html;malformed"
+    );
+    // No comma or not a data URL: no type to keep.
+    assert_eq!(stored_href("data:image/png;base64"), "data:");
+    // The payload and the parameters are never in it.
+    assert!(!stored_href("data:text/plain;name=SECRET;base64,SEC!RET").contains("SEC"));
+}
+
+#[test]
 fn data_url_size_is_known_before_decoding() {
     // 100 MiB of base64 text.
     let text = "QUJD".repeat((100 << 20) / 4);
@@ -208,7 +282,10 @@ fn stored_href_and_data_url_agree_on_a_sweep() {
                     );
                 }
                 None => {
-                    assert_eq!(stored, "data:", "{url:?}");
+                    assert!(
+                        stored == "data:" || stored.ends_with(";malformed"),
+                        "{url:?}"
+                    );
                     assert_eq!(dec(&url), Err(DataUrlError::Malformed), "{url:?}");
                 }
             }

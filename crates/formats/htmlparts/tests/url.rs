@@ -326,8 +326,11 @@ fn data_payload_is_percent_decoded_before_counting_base64() {
         stored_href("data:;base64,AA%0AAA"),
         "data:text/plain;3 bytes"
     );
-    // A payload that is not base64 gives no type and no size.
-    assert_eq!(stored_href("data:;base64,%zz%2"), "data:");
+    // A payload that is not base64 keeps the type and gives no size.
+    assert_eq!(
+        stored_href("data:;base64,%zz%2"),
+        "data:text/plain;malformed"
+    );
 }
 
 #[test]

@@ -341,16 +341,20 @@ pub fn stored_href(href: &str) -> String {
 }
 
 fn data_form(href: &str) -> String {
-    let Some(d) = data_url(href) else {
+    let Some(h) = head(href) else {
         return "data:".to_owned();
     };
-    let essence = d.mime.split(';').next().unwrap_or("");
+    let essence = h.mime.split(';').next().unwrap_or("");
     let ty = if essence.len() <= MAX_DATA_TYPE_BYTES {
         essence
     } else {
         "text/plain"
     };
-    format!("data:{ty};{} bytes", d.decoded_len)
+    match size(&h) {
+        Some((_, n)) => format!("data:{ty};{n} bytes"),
+        // The type is kept, the payload is not.
+        None => format!("data:{ty};malformed"),
+    }
 }
 
 /// The header of a `data:` URL and the size of its payload.
@@ -461,8 +465,35 @@ struct Scan<'a> {
 /// the decoding. Differences from the standard: none in the result; the payload is checked and
 /// counted in one pass without being copied, so the size is known before anything is decoded.
 fn scan(url: &str) -> Option<Scan<'_>> {
-    // The URL parser's cleaning, without a copy: C0 controls and spaces at both ends, the
-    // fragment cut off; tabs and line breaks are dropped while reading.
+    let h = head(url)?;
+    let (chars, decoded_len) = size(&h)?;
+    Some(Scan {
+        mime: h.mime,
+        base64: h.base64,
+        body: h.body,
+        chars,
+        decoded_len,
+    })
+}
+
+/// The header of a `data:` URL, before the payload is looked at.
+struct Head<'a> {
+    mime: String,
+    base64: bool,
+    body: &'a [u8],
+}
+
+/// Bytes of the end of a header kept to find `;base64` when the header is over the cap.
+/// Reason: the standard decides base64 from the end of the header; `;`, white space and
+/// `base64` take a few bytes, and 4096 allows for a long run of spaces between them.
+const HEADER_TAIL_BYTES: usize = 4096;
+
+/// Reads the header: the cleaning of the URL parser without a copy, `data:`, the text up to
+/// the first comma. The header is read as the serialised URL has it: a control or non-ASCII
+/// byte is `%XX` text.
+fn head(url: &str) -> Option<Head<'_>> {
+    // C0 controls and spaces at both ends, the fragment cut off; tabs and line breaks are
+    // dropped while reading.
     let t = url.trim_matches(|c: char| c <= ' ');
     let t = t.split('#').next().unwrap_or("");
     let b = t.as_bytes();
@@ -477,7 +508,8 @@ fn scan(url: &str) -> Option<Scan<'_>> {
             return None;
         }
     }
-    let mut header = Vec::new();
+    let mut header: Vec<u8> = Vec::new();
+    let mut tail: Vec<u8> = Vec::new();
     let mut too_long = false;
     let mut body_start = None;
     for (i, c) in it {
@@ -485,64 +517,100 @@ fn scan(url: &str) -> Option<Scan<'_>> {
             body_start = Some(i + 1);
             break;
         }
-        if header.len() < MAX_MIME_HEADER_BYTES {
-            header.push(c);
+        let mut push = |x: u8| {
+            if header.len() < MAX_MIME_HEADER_BYTES {
+                header.push(x);
+            } else {
+                too_long = true;
+            }
+            tail.push(x);
+            if tail.len() > 2 * HEADER_TAIL_BYTES {
+                tail.drain(..tail.len() - HEADER_TAIL_BYTES);
+            }
+        };
+        if !(0x20..0x7F).contains(&c) {
+            for x in [b'%', HEX[usize::from(c >> 4)], HEX[usize::from(c & 15)]] {
+                push(x);
+            }
         } else {
-            too_long = true;
+            push(c);
         }
     }
     let body = &b[body_start?..];
-    let header = std::str::from_utf8(&header).ok().filter(|_| !too_long);
-    let (mime_text, base64) = match header {
-        Some(h) => split_base64(h),
-        None => ("", false),
-    };
-    let mime_text = if mime_text.starts_with(';') {
-        format!("text/plain{mime_text}")
+    let (mime, base64) = if too_long {
+        // Only the type falls back; the flag comes from the end of the header.
+        (FALLBACK_MIME.to_owned(), ends_with_base64(&tail))
     } else {
-        mime_text.to_owned()
+        // The header holds ASCII only (everything else was written as `%XX`).
+        let h = std::str::from_utf8(&header).unwrap_or("");
+        let (mime_text, base64) = split_base64(h);
+        let mime_text = if mime_text.starts_with(';') {
+            format!("text/plain{mime_text}")
+        } else {
+            mime_text.to_owned()
+        };
+        (
+            parse_mime(&mime_text).unwrap_or_else(|| FALLBACK_MIME.to_owned()),
+            base64,
+        )
     };
-    let mime = parse_mime(&mime_text).unwrap_or_else(|| FALLBACK_MIME.to_owned());
+    Some(Head { mime, base64, body })
+}
 
-    let mut chars = 0usize;
-    let decoded_len = if base64 {
-        // Forgiving base64: white space is dropped, up to two `=` at the end go when the
-        // count is a multiple of 4, a remainder of 1 or any other character is an error.
-        let (mut total, mut run) = (0usize, 0usize);
-        for c in Payload::new(body) {
-            if is_http_space(c) {
-                continue;
-            }
-            if c == b'=' {
-                run += 1;
-            } else if c.is_ascii_alphanumeric() || c == b'+' || c == b'/' {
-                if run > 0 {
-                    return None;
-                }
-            } else {
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// True when a header ends in `;base64` (any case, spaces allowed after the `;`, white space
+/// at the end ignored), read from its last bytes.
+fn ends_with_base64(h: &[u8]) -> bool {
+    let end = h
+        .iter()
+        .rposition(|&c| !is_http_space(c))
+        .map_or(0, |i| i + 1);
+    let h = &h[..end];
+    let Some(i) = h.len().checked_sub(6) else {
+        return false;
+    };
+    if !h[i..].eq_ignore_ascii_case(b"base64") {
+        return false;
+    }
+    let before = &h[..i];
+    let end = before.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
+    before[..end].ends_with(b";")
+}
+
+/// The number of base64 characters and of decoded bytes of the payload, or `None` when it is
+/// not valid (for base64). One pass, no copy.
+fn size(h: &Head<'_>) -> Option<(usize, usize)> {
+    if !h.base64 {
+        return Some((0, Payload::new(h.body).count()));
+    }
+    // Forgiving base64: white space is dropped, up to two `=` at the end go when the count is
+    // a multiple of 4, a remainder of 1 or any other character is an error.
+    let (mut total, mut run) = (0usize, 0usize);
+    for c in Payload::new(h.body) {
+        if is_http_space(c) {
+            continue;
+        }
+        if c == b'=' {
+            run += 1;
+        } else if c.is_ascii_alphanumeric() || c == b'+' || c == b'/' {
+            if run > 0 {
                 return None;
             }
-            total += 1;
-        }
-        let strip = if total % 4 == 0 { run.min(2) } else { 0 };
-        if run > strip {
+        } else {
             return None;
         }
-        chars = total - strip;
-        if chars % 4 == 1 {
-            return None;
-        }
-        chars * 3 / 4
-    } else {
-        Payload::new(body).count()
-    };
-    Some(Scan {
-        mime,
-        base64,
-        body,
-        chars,
-        decoded_len,
-    })
+        total += 1;
+    }
+    let strip = if total % 4 == 0 { run.min(2) } else { 0 };
+    if run > strip {
+        return None;
+    }
+    let chars = total - strip;
+    if chars % 4 == 1 {
+        return None;
+    }
+    Some((chars, chars * 3 / 4))
 }
 
 /// The header of a `data:` URL (its type, whether it is base64) and the decoded size of the
@@ -644,6 +712,7 @@ fn parse_mime(s: &str) -> Option<String> {
             rest = after.strip_prefix(';');
             continue;
         };
+        let quoted = after.starts_with('"');
         let (value, next): (String, Option<&str>) = if let Some(q) = after.strip_prefix('"') {
             // A quoted string: a backslash takes the next character; the text up to the next
             // `;` after the closing quote is dropped.
@@ -681,14 +750,17 @@ fn parse_mime(s: &str) -> Option<String> {
         };
         rest = next;
         let quotable = |b: u8| b == b'\t' || (0x20..=0x7E).contains(&b) || b >= 0x80;
-        if value.is_empty() || !tok(&name) || !value.bytes().all(quotable) || names.contains(&name)
+        if (value.is_empty() && !quoted)
+            || !tok(&name)
+            || !value.bytes().all(quotable)
+            || names.contains(&name)
         {
             continue;
         }
         out.push(';');
         out.push_str(&name);
         out.push('=');
-        if value.bytes().all(is_token) {
+        if !value.is_empty() && value.bytes().all(is_token) {
             out.push_str(&value);
         } else {
             out.push('"');
