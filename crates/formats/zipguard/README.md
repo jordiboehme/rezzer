@@ -30,7 +30,9 @@ The archive stays in memory as a byte slice. Nothing is written to disk and no e
 `SeekArchive` reads an archive through `Read + Seek`, for example a file. It is for archives that are input of their own, like a ZIP in a folder.
 
 - `entries()` lists facts for every entry from the central directory: name, path parts, directory, symbolic link, encrypted, sizes and CRC-32. Nothing is unpacked for that
-- An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8
+- An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8 in a name marked as UTF-8
+- A name without the UTF-8 mark is read as code page 437, the ZIP default, unless it is valid UTF-8
+- A file and a directory with the same path fail the archive, like two files with one name
 - `\` counts as a separator on every platform
 - The entry count the archive claims is checked before its directory is read
 - The archive must start at the first byte. An archive behind other bytes, like a self-extracting program, does not open
@@ -45,8 +47,13 @@ use zipguard::{Caps, SeekArchive};
 let mut archive = SeekArchive::open(File::open("input.zip")?, 10_000)?;
 let caps = Caps { max_entry_bytes: 1 << 30, max_ratio: 100, remaining_total: 4 << 30 };
 for index in 0..archive.entries().len() {
-    if archive.entries()[index].parts.is_ok() {
-        archive.copy_to(index, &mut std::io::sink(), caps)?;
+    let entry = &archive.entries()[index];
+    if entry.parts.is_err() || entry.encrypted || entry.is_dir || entry.is_symlink {
+        continue;
+    }
+    // A limit or a broken entry stops this entry only.
+    if let Err(why) = archive.copy_to(index, &mut std::io::sink(), caps) {
+        println!("entry {index} not read: {why}");
     }
 }
 # Ok(())

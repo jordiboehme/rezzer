@@ -858,14 +858,23 @@ fn local_header(name: &[u8], data: &[u8], flags: u16) -> Vec<u8> {
 
 /// A central directory for stored entries `(name, data, local header offset)` after `body`,
 /// with its end record.
-fn with_directory(mut body: Vec<u8>, entries: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
+fn with_directory(body: Vec<u8>, entries: &[(&[u8], &[u8], u32)]) -> Vec<u8> {
+    with_flagged_directory(body, entries, 0)
+}
+
+/// [`with_directory`] with `flags` in every central record.
+fn with_flagged_directory(
+    mut body: Vec<u8>,
+    entries: &[(&[u8], &[u8], u32)],
+    flags: u16,
+) -> Vec<u8> {
     let mut central = Vec::new();
     for (name, data, offset) in entries {
         let size = u32::try_from(data.len()).unwrap();
         central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&20u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&flags.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&crc32(data).to_le_bytes());
@@ -924,18 +933,46 @@ fn overlapping_entries_fail_the_archive() {
     }
 }
 
-#[test]
-fn a_name_that_is_not_utf8_is_reported_per_entry() {
+/// A stored archive of `names`, each with the data `data`, with `flags` in every header.
+fn named(names: &[&[u8]], flags: u16) -> Vec<u8> {
     let mut body = Vec::new();
     let mut entries: Vec<(&[u8], &[u8], u32)> = Vec::new();
-    let names: [&[u8]; 3] = [b"bad\xff.txt", b"bad\xfe.txt", b"fine.txt"];
     for name in names {
         let offset = u32::try_from(body.len()).unwrap();
-        body.extend_from_slice(&local_header(name, b"data", 0));
+        body.extend_from_slice(&local_header(name, b"data", flags));
         body.extend_from_slice(b"data");
         entries.push((name, b"data", offset));
     }
-    let bytes = with_directory(body, &entries);
+    with_flagged_directory(body, &entries, flags)
+}
+
+#[test]
+fn a_name_without_the_utf8_flag_is_read_as_cp437() {
+    // APPNOTE D.2: without bit 11 a name is in code page 437, where 0x84 is a-umlaut and
+    // 0xE1 sharp s, as old Windows zippers write them.
+    let bytes = named(&[&b"\x84pfel/Stra\xe1e.txt"[..], b"fine.txt"], 0);
+    let mut archive = seek_open(&bytes, 10).unwrap();
+    let infos = archive.entries().to_vec();
+    assert_eq!(infos[0].name, "\u{e4}pfel/Stra\u{df}e.txt");
+    assert_eq!(
+        infos[0].parts,
+        Ok(vec![
+            "\u{e4}pfel".to_string(),
+            "Stra\u{df}e.txt".to_string()
+        ])
+    );
+    assert_eq!(infos[1].parts, Ok(vec!["fine.txt".to_string()]));
+    assert_eq!(copy(&mut archive, 0, GENEROUS).0, Ok(4));
+    // Valid UTF-8 without the flag stays UTF-8, as Unix and macOS zippers write it.
+    let bytes = named(&["\u{e4}pfel.txt".as_bytes()], 0);
+    let archive = seek_open(&bytes, 10).unwrap();
+    assert_eq!(archive.entries()[0].name, "\u{e4}pfel.txt");
+}
+
+#[test]
+fn a_flagged_utf8_name_with_bad_bytes_is_reported_per_entry() {
+    // Bit 11 says UTF-8; bytes that are not UTF-8 are not guessed.
+    let bytes = named(&[&b"bad\xff.txt"[..], b"bad\xfe.txt", b"fine.txt"], 0x0800);
     let mut archive = seek_open(&bytes, 10).expect("two bad names are not one name");
     let infos = archive.entries().to_vec();
     assert_eq!(infos.len(), 3);
@@ -945,6 +982,40 @@ fn a_name_that_is_not_utf8_is_reported_per_entry() {
     }
     assert_eq!(infos[2].parts, Ok(vec!["fine.txt".to_string()]));
     assert_eq!(copy(&mut archive, 2, GENEROUS).0, Ok(4));
+}
+
+#[test]
+fn a_cp437_name_and_a_utf8_name_for_one_path_fail_the_archive() {
+    let bytes = named(&[&b"\x84pfel.txt"[..], "\u{e4}pfel.txt".as_bytes()], 0);
+    match seek_open(&bytes, 10) {
+        Err(ZipError::Damaged(why)) => assert!(why.contains("same name"), "{why}"),
+        other => panic!("expected duplicates, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_file_and_a_directory_with_one_path_fail_the_archive() {
+    for (one, two) in [(&b"a"[..], &b"a/"[..]), (b"a", b"a\\"), (b"x/a/", b"x\\a")] {
+        let bytes = named(&[one, two], 0);
+        match seek_open(&bytes, 10) {
+            Err(ZipError::Damaged(why)) => assert!(why.contains("same name"), "{why}"),
+            other => panic!("expected duplicates, got {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
+fn a_directory_pointer_past_the_end_is_damaged() {
+    let mut bytes = build(&[("a.txt", b"a", CompressionMethod::Stored)]);
+    let at = eocd_at(&bytes);
+    let past = u32::try_from(bytes.len() + 1000).unwrap();
+    bytes[at + 16..at + 20].copy_from_slice(&past.to_le_bytes());
+    match seek_open(&bytes, 10) {
+        Err(ZipError::Damaged(why)) => {
+            assert_eq!(why, "its directory points past the end of the file");
+        }
+        other => panic!("expected a damaged archive, got {:?}", other.map(|_| ())),
+    }
 }
 
 #[test]
@@ -1164,5 +1235,12 @@ fn bytes_in_front_of_the_archive_are_refused() {
         Archive::open(&bytes, Limits::default()).unwrap().names(),
         ["a.txt"]
     );
-    assert!(seek_open(&bytes, 10).is_err());
+    match seek_open(&bytes, 10) {
+        Err(ZipError::Damaged(why)) => assert_eq!(
+            why,
+            "has data before the archive (for example a self-extracting program); \
+             only archives that start at the first byte are read"
+        ),
+        other => panic!("expected a damaged archive, got {:?}", other.map(|_| ())),
+    }
 }

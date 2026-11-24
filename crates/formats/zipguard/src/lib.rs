@@ -273,11 +273,14 @@ fn copy_capped(
 /// unpacked to learn them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryInfo {
-    /// The name as stored. A name that is not UTF-8 is shown with U+FFFD for the bad bytes.
+    /// The name. Valid UTF-8 is read as UTF-8; other bytes without the UTF-8 flag (bit 11)
+    /// are read as code page 437, the ZIP default. A name flagged as UTF-8 with bytes that
+    /// are not UTF-8 is shown with U+FFFD for the bad bytes.
     pub name: String,
     /// The path parts of the name (`\` is a separator as `/` is; empty and `.` parts are left
     /// out), or why the name is not safe to use as a path: a NUL byte, an absolute path or a
-    /// drive letter, a `..` part, bytes that are not UTF-8, or no parts at all.
+    /// drive letter, a `..` part, bytes that are not UTF-8 although the name is flagged as
+    /// UTF-8, or no parts at all.
     pub parts: Result<Vec<String>, &'static str>,
     /// Whether the entry is a directory (its name ends in a separator, or its Unix mode says
     /// so).
@@ -331,7 +334,8 @@ impl<R: Read + Seek> SeekArchive<R> {
     /// `max_entries` before the central directory is read, so nothing is allocated for the
     /// claimed entries beyond that limit; the count really listed is checked again after.
     pub fn open(mut reader: R, max_entries: usize) -> Result<SeekArchive<R>, ZipError> {
-        let claimed = claimed_entries(&mut reader)?;
+        let tail = claimed_entries(&mut reader)?;
+        let claimed = tail.claimed;
         if claimed > max_entries as u64 {
             return Err(ZipError::Limit {
                 what: format!("the archive claims {claimed} entries, the limit is {max_entries}"),
@@ -344,7 +348,7 @@ impl<R: Read + Seek> SeekArchive<R> {
         let config = Config {
             archive_offset: ArchiveOffset::Known(0),
         };
-        let mut zip = ZipArchive::with_config(config, reader).map_err(open_error)?;
+        let mut zip = ZipArchive::with_config(config, reader).map_err(|e| tail.open_error(e))?;
         if zip.len() > max_entries {
             return Err(ZipError::Limit {
                 what: format!("{} entries, the limit is {max_entries}", zip.len()),
@@ -359,13 +363,24 @@ impl<R: Read + Seek> SeekArchive<R> {
                 .by_index_data(index)
                 .map_err(|e| ZipError::Damaged(format!("entry {index}: {e}")))?;
             let raw = entry.name_raw();
-            let (name, parts) = match std::str::from_utf8(raw) {
-                Ok(name) => (name.to_string(), parts_of(name)),
-                // A name without the UTF-8 flag may be CP437 or any other code page; the
-                // archive does not say which, so it is not guessed.
-                Err(_) => (
+            // General purpose bit 11: the name is UTF-8.
+            let utf8_flag = entry.flags().as_u16() & 0x0800 != 0;
+            let (name, parts) = match (std::str::from_utf8(raw), utf8_flag, entry.name()) {
+                // Valid UTF-8 is taken as UTF-8, with or without the flag, as the zip crate
+                // and Unix zippers do. An Info-ZIP Unicode path field (0x7075) with a matching
+                // CRC has already replaced the raw name here.
+                (Ok(name), _, _) => (name.to_string(), parts_of(name)),
+                (Err(_), true, _) => (
                     String::from_utf8_lossy(raw).into_owned(),
                     Err("is not valid UTF-8"),
+                ),
+                // Without bit 11 the name is in code page 437, the encoding the ZIP
+                // specification defines (APPNOTE appendix D.2). Every byte has a character
+                // there, so two different names stay two names.
+                (Err(_), false, Ok(name)) => (name.to_string(), parts_of(&name)),
+                (Err(_), false, Err(_)) => (
+                    String::from_utf8_lossy(raw).into_owned(),
+                    Err("could not be read as code page 437"),
                 ),
             };
             let mode = entry.unix_mode();
@@ -381,14 +396,17 @@ impl<R: Read + Seek> SeekArchive<R> {
                 name,
                 parts,
             };
-            // Only safe names can be unpacked, so only they can stand for one path twice.
-            if info.parts.is_ok() {
-                let path = path_of(&info.name);
+            // Only safe names can be unpacked, so only they can stand for one path twice. A
+            // file and a directory with the same parts are one path too: `a` and `a/` cannot
+            // both be unpacked.
+            if let Ok(parts) = &info.parts {
+                let path = parts.join("/");
                 if let Some(&first) = paths.get(&path) {
                     return Err(ZipError::Damaged(format!(
-                        "entries {} and {} have the same name",
+                        "entries {} and {} have the same name (path {})",
                         entries[first].name.escape_debug(),
-                        info.name.escape_debug()
+                        info.name.escape_debug(),
+                        path.escape_debug()
                     )));
                 }
                 paths.insert(path, entries.len());
@@ -478,7 +496,7 @@ fn parts_of(name: &str) -> Result<Vec<String>, &'static str> {
 /// record only where its locator points. A record inside a stored inner archive normally
 /// fails the first test, so its claim does not count. Reads at most [`END_RECORD_WINDOW`]
 /// bytes, and for each record a central header signature, a locator and one ZIP64 record.
-fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
+fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<Tail, ZipError> {
     const END: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
     const CENTRAL: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
     let len = reader.seek(SeekFrom::End(0)).map_err(end_error)?;
@@ -494,6 +512,7 @@ fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
     let u32_at =
         |at: usize| u32::from_le_bytes([tail[at], tail[at + 1], tail[at + 2], tail[at + 3]]);
     let mut claimed = 0u64;
+    let mut last = None;
     for at in 0..tail.len().saturating_sub(21) {
         if tail[at..at + 4] != END {
             continue;
@@ -511,11 +530,27 @@ fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
             || cd_offset == u32::MAX;
         if may_be_zip64 && let Some(claim) = claimed_by_zip64(reader, end_at)? {
             claimed = claimed.max(claim);
+            last = Some(EndFacts {
+                cd_end: None,
+                prefixed: false,
+            });
             continue;
         }
         // Without a ZIP64 record, 0xFFFF is a count like any other.
         let cd_offset = u64::from(cd_offset);
+        // A directory that ends right at the end record but starts later than the record
+        // says has bytes in front of the archive.
         let mut signature = [0u8; 4];
+        let prefixed = match end_at.checked_sub(u64::from(cd_size)) {
+            Some(cd_at) if cd_at > cd_offset => {
+                read_at(reader, cd_at, &mut signature)? && signature == CENTRAL
+            }
+            _ => false,
+        };
+        last = Some(EndFacts {
+            cd_end: Some(cd_offset + u64::from(cd_size)),
+            prefixed,
+        });
         if cd_offset + 4 <= end_at
             && read_at(reader, cd_offset, &mut signature)?
             && signature == CENTRAL
@@ -524,7 +559,51 @@ fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
         }
     }
     reader.seek(SeekFrom::Start(0)).map_err(end_error)?;
-    Ok(claimed)
+    Ok(Tail { claimed, len, last })
+}
+
+/// What the end of an archive says, read before the zip crate opens it.
+struct Tail {
+    /// The largest entry count claimed by a record the zip crate may take.
+    claimed: u64,
+    /// The file length.
+    len: u64,
+    /// The end record nearest to the end of the file, or None when there is none.
+    last: Option<EndFacts>,
+}
+
+/// Facts about one end of central directory record.
+struct EndFacts {
+    /// Where the directory of a 32-bit record ends by its own offset and size; None for a
+    /// ZIP64 record.
+    cd_end: Option<u64>,
+    /// Whether the directory sits where it would with bytes in front of the archive.
+    prefixed: bool,
+}
+
+impl Tail {
+    /// Names why the zip crate could not open the archive, in the words of what the end
+    /// records show, before the crate's own message.
+    fn open_error(&self, err: RawError) -> ZipError {
+        let Some(last) = &self.last else {
+            return ZipError::NotZip;
+        };
+        if last.prefixed {
+            return ZipError::Damaged(
+                "has data before the archive (for example a self-extracting program); \
+                 only archives that start at the first byte are read"
+                    .to_string(),
+            );
+        }
+        if last.cd_end.is_some_and(|end| end > self.len) {
+            return ZipError::Damaged("its directory points past the end of the file".to_string());
+        }
+        match open_error(err) {
+            // There is an end record, so the bytes are a ZIP, a broken one.
+            ZipError::NotZip => ZipError::Damaged("its end record cannot be used".to_string()),
+            other => other,
+        }
+    }
 }
 
 /// The largest entry count the ZIP64 record claims that the locator in front of the end
