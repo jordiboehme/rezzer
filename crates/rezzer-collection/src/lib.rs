@@ -44,7 +44,7 @@ pub use names::{
     level_name, plan_names,
 };
 pub use pool::default_workers;
-pub use progress::{Progress, ProgressCell};
+pub use progress::{Progress, ProgressCell, ProgressLine, ProgressUnit, eta, summary_line};
 pub use state::{
     FINGERPRINT_LIMITS, FINGERPRINT_SKIPPED_LIMITS, RunFile, RunLock, RunStatus, STATE_DIR,
     SourceKind, Summary, settings_fingerprint,

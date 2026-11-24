@@ -905,12 +905,22 @@ fn stopped(state: &Folder, run_file: &mut RunFile, err: ConvertError) -> Convert
 /// Converts a folder into `opts.output/<run leaf>/`, unit by unit, with a journal. See the
 /// module docs.
 pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, ConvertError> {
+    /// Marks the progress finished when the run is over, on every way out (an error, a stop,
+    /// a panic that unwinds through the run), after the run file was stored.
+    struct Finish<'a>(&'a ProgressCell);
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            self.0.finish();
+        }
+    }
+    // Reset before the guard exists, so a watcher never sees the last run's flag on this one.
+    opts.progress.begin("planning");
+    let _finish = Finish(&opts.progress);
+    convert_run(pipeline, opts)
+}
+
+fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, ConvertError> {
     let started = Instant::now();
-    opts.progress.update(|p| {
-        p.phase = "plan".to_string();
-        p.done = 0;
-        p.total = None;
-    });
     let mut request = opts.request.clone();
     request.output_dir = None;
     let settings = settings_fingerprint(pipeline, &request)?;
@@ -2131,7 +2141,9 @@ impl Run<'_> {
     /// stops the run.
     fn work(&mut self) -> Result<bool, String> {
         let ctx = self.ctx;
-        ctx.opts.progress.update(|p| p.phase = "walk".to_string());
+        ctx.opts
+            .progress
+            .update(|p| p.phase = "walking".to_string());
         let walk_opts = WalkOptions {
             include_hidden: ctx.opts.include_hidden,
             skip: self.skip,
@@ -2217,16 +2229,16 @@ impl Run<'_> {
         self.summary.units = total;
         self.summary.unchanged += carried.units;
         ctx.opts.progress.update(|p| {
-            p.phase = "read".to_string();
+            p.phase = "reading".to_string();
             p.total = Some(total);
-            p.done += carried.units;
         });
+        ctx.opts.progress.advance(carried.units, &self.summary);
         let registry = ctx.pipeline.registry();
         let mut todo = Vec::new();
         for item in &walked.units {
             if settled(self.entries.get(&item.address), item, &ctx.settings) {
                 self.summary.not_read += 1;
-                ctx.opts.progress.update(|p| p.done += 1);
+                ctx.opts.progress.advance(1, &self.summary);
                 continue;
             }
             if unchanged(
@@ -2236,7 +2248,7 @@ impl Run<'_> {
                 registry,
             ) {
                 self.summary.unchanged += 1;
-                ctx.opts.progress.update(|p| p.done += 1);
+                ctx.opts.progress.advance(1, &self.summary);
             } else {
                 todo.push(item);
             }
@@ -2391,6 +2403,10 @@ impl Run<'_> {
             .map(|(k, e)| (k.clone(), e.clone()))
             .collect();
         if walked {
+            self.ctx
+                .opts
+                .progress
+                .update(|p| p.phase = "writing overviews".to_string());
             self.write_overviews(finished, &unknown, &expected, &mut journal, &mut notes)?;
         }
         if let (Some(seen), Some(dropped)) = (&seen, dropped) {
@@ -2739,7 +2755,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     }
                     let recorded = self.run.not_read(item, why);
                     if self.journal(recorded) {
-                        self.run.ctx.opts.progress.update(|p| p.done += 1);
+                        self.run.ctx.opts.progress.advance(1, &self.run.summary);
                     }
                 }
                 Err(Unpacked::Settled(why)) => {
@@ -2748,7 +2764,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     }
                     let recorded = self.run.not_read_settled(item, why, "file");
                     if self.journal(recorded) {
-                        self.run.ctx.opts.progress.update(|p| p.done += 1);
+                        self.run.ctx.opts.progress.advance(1, &self.run.summary);
                     }
                 }
                 Err(Unpacked::Stop(error)) => {
@@ -2805,7 +2821,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     Completeness::Partial => summary.partial += 1,
                     Completeness::Failed => summary.failed += 1,
                 }
-                self.run.ctx.opts.progress.update(|p| p.done += 1);
+                self.run.ctx.opts.progress.advance(1, &self.run.summary);
             }
             Done::Settled(item, why, what) => {
                 if self.journal_broken {
@@ -2813,7 +2829,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 }
                 let recorded = self.run.not_read_settled(item, why, what);
                 if self.journal(recorded) {
-                    self.run.ctx.opts.progress.update(|p| p.done += 1);
+                    self.run.ctx.opts.progress.advance(1, &self.run.summary);
                 }
             }
             Done::NotRead(item, why) => {
@@ -2822,7 +2838,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 }
                 let recorded = self.run.not_read(item, why);
                 if self.journal(recorded) {
-                    self.run.ctx.opts.progress.update(|p| p.done += 1);
+                    self.run.ctx.opts.progress.advance(1, &self.run.summary);
                 }
             }
             Done::Cut | Done::Skipped => self.stopped = true,
