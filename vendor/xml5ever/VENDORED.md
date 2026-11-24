@@ -9,5 +9,20 @@
 - Used through `[patch.crates-io]` in the workspace and fuzz manifests. The directory is
   excluded from the workspace, so its own examples and benches are not built.
 - Why: the HTML reader reads XHTML with xml5ever, and xml5ever does work that grows faster
-  than the input on hostile pages without telling anyone (task A6). The next commit adds a
+  than the input on hostile pages without telling anyone (task A6). The patch below adds a
   work counter, as for html5ever (vendor/html5ever/VENDORED.md).
+- Patch: the diff from the unchanged copy (commit f15f3834) to this directory. It adds a work
+  counter, `xml5ever::work` with `work_steps()`, its own per-thread count (xml5ever does not
+  depend on html5ever, so the two counters are read and added by the caller). It counts one
+  step per element visited in the end tag's walk over the stack of open elements
+  (`tag_in_open_elems`), per round of `pop_until` and per element popped at the end, one step
+  per namespace scope visited when a prefix is looked up (`find_uri` through
+  `NamespaceMap::get`) plus one step per key and per prefix byte compared in that scope (see
+  `scope_cost` in `src/work.rs`), the same for the check and the insert of a namespace
+  declaration, one step per attribute compared in the tokenizer's duplicate attribute check
+  and one per attribute moved when a namespace declaration is put in front of the tag's
+  attributes. `XmlTreeBuilder::open_elements_len()` and `XmlTreeBuilder::namespace_depth()`
+  return the lengths of the two stacks. No other change: the parse result is the same.
+  UPSTREAM.md describes it as a possible upstream change.
+- On a bump: vendor the new version unchanged in one commit, then apply the patch
+  (`git diff f15f3834 -- vendor/xml5ever/src`) again.

@@ -93,6 +93,7 @@ impl NamespaceMap {
     }
 
     pub(crate) fn get(&self, prefix: &Option<Prefix>) -> Option<&Option<Namespace>> {
+        crate::work::add(crate::work::scope_cost(self.scope.len(), prefix_len(prefix)));
         self.scope.get(prefix)
     }
 
@@ -145,6 +146,11 @@ impl NamespaceMap {
                     Some(Prefix::from(&*attr.name.local))
                 };
 
+                // The check and the insert each search the scope once.
+                crate::work::add(
+                    crate::work::scope_cost(self.scope.len(), prefix_len(&ns_prefix))
+                        .saturating_mul(2),
+                );
                 if opt_uri.is_some() && self.scope.contains_key(&ns_prefix) {
                     Err(Borrowed("Namespace already defined"))
                 } else {
@@ -157,6 +163,11 @@ impl NamespaceMap {
         };
         result
     }
+}
+
+/// The length of a prefix in bytes, for the work count of a scope search.
+fn prefix_len(prefix: &Option<Prefix>) -> usize {
+    prefix.as_ref().map_or(0, |p| p.len())
 }
 
 /// Tree builder options, with an impl for Default.
@@ -221,6 +232,18 @@ where
         if let Some(h) = self.curr_elem.borrow().as_ref() {
             tracer.trace_handle(h);
         }
+    }
+
+    /// The number of elements on the stack of open elements. O(1).
+    pub fn open_elements_len(&self) -> usize {
+        self.open_elems.borrow().len()
+    }
+
+    /// The number of namespace scopes a prefix lookup may visit: the scopes of the open
+    /// elements, the bottom scope with the predefined prefixes, and the scope of the tag being
+    /// processed. O(1).
+    pub fn namespace_depth(&self) -> usize {
+        self.namespace_stack.borrow().0.len() + 1
     }
 
     // Debug helper
@@ -424,6 +447,7 @@ where
     }
 
     fn end(&self) {
+        crate::work::add(self.open_elems.borrow().len());
         for node in self.open_elems.borrow_mut().drain(..).rev() {
             self.sink.pop(&node);
         }
@@ -530,7 +554,10 @@ where
         self.open_elems
             .borrow()
             .iter()
-            .any(|a| self.sink.elem_name(a).expanded() == tag.name.expanded())
+            .any(|a| {
+                crate::work::add(1);
+                self.sink.elem_name(a).expanded() == tag.name.expanded()
+            })
     }
 
     // Pop elements until an element from the set has been popped.
@@ -539,6 +566,7 @@ where
         P: Fn(ExpandedName) -> bool,
     {
         loop {
+            crate::work::add(1);
             if self.current_node_in(&pred) {
                 break;
             }

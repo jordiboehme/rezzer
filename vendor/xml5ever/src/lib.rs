@@ -45,3 +45,7 @@ pub mod serialize;
 pub mod tokenizer;
 /// XML5 tree builder - converts tokens into a tree like structure
 pub mod tree_builder;
+/// A count of the parser's work, for callers that cap it.
+pub mod work;
+
+pub use work::work_steps;

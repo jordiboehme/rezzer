@@ -1288,11 +1288,14 @@ impl<Sink: TokenSink> XmlTokenizer<Sink> {
         // are distinct names and may sit on the same element.
         // FIXME: the spec says we should error as soon as the name is finished.
         // FIXME: linear time search, do we care?
-        let dup = self
-            .current_tag_attrs
-            .borrow()
-            .iter()
-            .any(|a| a.name.prefix == qname.prefix && a.name.local == qname.local);
+        // Atoms compare by their packed value, so one step per attribute compared.
+        let dup = {
+            let attrs = self.current_tag_attrs.borrow();
+            crate::work::add(attrs.len());
+            attrs
+                .iter()
+                .any(|a| a.name.prefix == qname.prefix && a.name.local == qname.local)
+        };
 
         if dup {
             self.emit_error(Borrowed("Duplicate attribute"));
@@ -1306,7 +1309,10 @@ impl<Sink: TokenSink> XmlTokenizer<Sink> {
             if qname.local == local_name!("xmlns")
                 || qname.prefix == Some(namespace_prefix!("xmlns"))
             {
-                self.current_tag_attrs.borrow_mut().insert(0, attr);
+                let mut attrs = self.current_tag_attrs.borrow_mut();
+                // Every attribute already there moves one place.
+                crate::work::add(attrs.len());
+                attrs.insert(0, attr);
             } else {
                 self.current_tag_attrs.borrow_mut().push(attr);
             }
