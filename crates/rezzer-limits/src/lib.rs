@@ -55,7 +55,10 @@ pub struct Limits {
     /// members past it are not read, and each member is held to its declared size. The default, 1 TiB, is 25 times the 40 GB mailbox of the spec, and
     /// a container above it is far more likely damaged or hostile than real.
     pub max_container_bytes: u64,
-    /// The entries of one container or one folder walk. The walk list and the central
+    /// The entries of one container or one folder walk. For archives inside an archive it also
+    /// bounds, together for one outermost archive, the journal lines they give (units, folder
+    /// levels and not-read lines, the nested archives' own levels included): an archive that is
+    /// skipped as unchanged can only be counted again by its lines. The walk list and the central
     /// directory are held in memory at about 200 bytes per entry, so 200 MB at the default of
     /// 1 000 000, ten times the 100 000 files a run is sized for.
     pub max_container_entries: u64,

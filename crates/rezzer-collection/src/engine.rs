@@ -409,18 +409,21 @@ fn is_nested_zip(
     info: &zipguard::EntryInfo,
     rel: &str,
     read: &mut ReadMember<'_>,
-) -> bool {
+) -> (bool, Option<Vec<u8>>) {
     let stamp = member_stamp(info);
     if let Some((kind, was)) = known.get(rel) {
         match kind {
-            JournalKind::Level if *was == container_stamp(&stamp, hidden) => return true,
-            JournalKind::Unit if *was == stamp => return false,
+            JournalKind::Level if *was == container_stamp(&stamp, hidden) => return (true, None),
+            // A unit, or a member whose read settled it as not read (see `Done::Settled`).
+            JournalKind::Unit | JournalKind::NotRead if *was == stamp => return (false, None),
             _ => {}
         }
     }
     let limits = &ctx.pipeline.config().limits;
+    // The rule: a member past the nested limit is never unpacked to detect it. If it is an
+    // archive, its read says so with the limit, and that line is settled (`Done::Settled`).
     if info.size > limits.max_nested_container_bytes {
-        return false;
+        return (false, None);
     }
     let caps = zipguard::Caps {
         max_entry_bytes: info.size,
@@ -430,14 +433,19 @@ fn is_nested_zip(
     let mut head = Head(Vec::new());
     let _ = read(&mut head, caps);
     if head.0 != *b"PK\x03\x04" && head.0 != *b"PK\x05\x06" {
-        return false;
+        return (false, None);
     }
+    ctx.event(|| format!("detect {rel}"));
     let mut bytes = Vec::new();
     if read(&mut bytes, caps).is_err() {
-        return false;
+        return (false, None);
     }
     let name = rel.rsplit('/').next().unwrap_or(rel);
-    ctx.pipeline.detect_bytes(name, &bytes).0 == FormatId::Zip
+    if ctx.pipeline.detect_bytes(name, &bytes).0 == FormatId::Zip {
+        (true, Some(bytes))
+    } else {
+        (false, None)
+    }
 }
 
 /// Takes the first four bytes of a member and then refuses more, so only the start of the
@@ -575,6 +583,17 @@ fn unchanged(entry: Option<&Entry>, item: &UnitItem, settings: &str, registry: &
         && e.settings == settings
         && !e.time_cut
         && e.format.and_then(|f| reader_of(registry, f)) == e.reader
+}
+
+/// Whether the journal's line for `item` settled it as not read (see `Done::Settled`) at this
+/// stamp and these settings.
+fn settled(entry: Option<&Entry>, item: &UnitItem, settings: &str) -> bool {
+    entry.is_some_and(|e| {
+        e.kind == JournalKind::NotRead
+            && e.what.as_deref() == Some(ARCHIVE_WHAT)
+            && e.stamp == item.stamp
+            && e.settings == settings
+    })
 }
 
 fn completeness_name(c: Completeness) -> &'static str {
@@ -720,6 +739,10 @@ enum Done<'w> {
     /// Not read, with the reason: the calling thread makes the line (it keeps the outputs of
     /// the unit's last line).
     NotRead(&'w UnitItem, String),
+    /// Not read for a reason that depends only on the member's bytes and the settings (an
+    /// archive inside past a limit, or one zipguard refuses): the line keeps the member's
+    /// stamp, and the member is not read again while its stamp and the settings stay.
+    Settled(&'w UnitItem, String),
     /// Cut by a cancel: not journalled, the files its read made are removed, read again on
     /// resume.
     Cut,
@@ -1196,7 +1219,15 @@ impl Ctx<'_> {
             Some(member) => match self.open_member(member) {
                 // An archive the walk did not take as a level of its own: it says why.
                 Ok(opened) if opened.source().format == FormatId::Zip => {
-                    return Done::NotRead(item, self.nested_why(member, opened.source().bytes()));
+                    return match self.nested_why(member, opened.source().bytes()) {
+                        Some(why) => Done::Settled(item, why),
+                        None => Done::NotRead(
+                            item,
+                            "a ZIP archive that could not be unpacked when its archive was \
+                             walked, not read"
+                                .to_string(),
+                        ),
+                    };
                 }
                 Ok(opened) => opened,
                 Err(OpenError::Io(error)) => {
@@ -1405,22 +1436,24 @@ impl Ctx<'_> {
 
     /// Why the member, a ZIP archive, was not walked as a level: it is nested too deep, it is
     /// larger than `max_nested_container_bytes`, or zipguard refuses it (bytes in front of the
-    /// archive, for example), in that order.
-    fn nested_why(&self, member: &Member<'_>, bytes: &[u8]) -> String {
+    /// archive, for example), in that order. Each depends only on the member's bytes and the
+    /// settings, so the line is settled until one of them changes. `None` when none of them
+    /// holds (the walk could not unpack it): then the member is tried again.
+    fn nested_why(&self, member: &Member<'_>, bytes: &[u8]) -> Option<String> {
         let limits = &self.pipeline.config().limits;
         if member.nest + 1 > limits.max_container_depth {
-            return archive::nested_depth_why(limits.max_container_depth);
+            return Some(archive::nested_depth_why(limits.max_container_depth));
         }
         if member.size > limits.max_nested_container_bytes {
-            return archive::nested_size_why(member.size, limits.max_nested_container_bytes);
+            return Some(archive::nested_size_why(
+                member.size,
+                limits.max_nested_container_bytes,
+            ));
         }
         let max = usize::try_from(limits.max_container_entries).unwrap_or(usize::MAX);
-        match zipguard::SeekArchive::open(std::io::Cursor::new(bytes), max) {
-            Err(e) => OpenFail::Bad(e).why(),
-            Ok(_) => "a ZIP archive that could not be unpacked when its archive was walked, \
-                      not read"
-                .to_string(),
-        }
+        zipguard::SeekArchive::open(std::io::Cursor::new(bytes), max)
+            .err()
+            .map(|e| OpenFail::Bad(e).why())
     }
 
     /// Opens and detects an unpacked member, as bytes or from its temporary file, under the
@@ -1734,7 +1767,9 @@ impl Run<'_> {
                             .map_err(|e| format!("cannot read {}: {e}", ctx.source.display()))?;
                         file_stamp(&meta)
                     }
-                    Top::Bytes(_) => String::new(),
+                    // Bytes have no file time: their hash is their stamp, so the same bytes
+                    // sent again are not opened again.
+                    Top::Bytes(bytes) => format!("b:{}", hex(&Sha256::digest(bytes))),
                 };
                 let archive = Archive {
                     address: self.leaf.clone(),
@@ -1762,7 +1797,11 @@ impl Run<'_> {
         let known: HashMap<String, (JournalKind, String)> = self
             .entries
             .values()
-            .filter(|e| e.stamp.starts_with("z:") && e.kind != JournalKind::NotRead)
+            .filter(|e| {
+                e.stamp.starts_with("z:")
+                    && (e.kind != JournalKind::NotRead
+                        || (e.what.as_deref() == Some(ARCHIVE_WHAT) && e.settings == ctx.settings))
+            })
             .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
             .collect();
         for archive in found {
@@ -1774,6 +1813,7 @@ impl Run<'_> {
             };
             self.walk_archive(
                 archive,
+                None,
                 None,
                 &mut shared,
                 &known,
@@ -1806,6 +1846,7 @@ impl Run<'_> {
         &mut self,
         mut archive: Archive,
         parent: Option<&mut archive::Open>,
+        bytes: Option<Vec<u8>>,
         shared: &mut Shared,
         known: &HashMap<String, (JournalKind, String)>,
         walk_opts: &WalkOptions,
@@ -1847,7 +1888,7 @@ impl Run<'_> {
         archive.place.number = self.archives.len();
         let opened = match parent {
             None => ctx.open_archive(&archive),
-            Some(parent) => ctx.open_nested(parent, &archive),
+            Some(parent) => ctx.open_nested(parent, &archive, bytes),
         };
         let mut open = match opened {
             Ok(open) => open,
@@ -1857,9 +1898,25 @@ impl Run<'_> {
             }
         };
         let hidden = walk_opts.include_hidden;
-        let mut classify = |info: &zipguard::EntryInfo, rel: &str, read: &mut ReadMember<'_>| {
-            is_nested_zip(ctx, known, hidden, info, rel, read)
-        };
+        // The bytes detection unpacked, kept for the walk of each nested archive so it is
+        // unpacked once: at most `max_nested_container_bytes` in all, and only for archives
+        // within the depth. A nested archive's bytes move from here into its open archive, so
+        // this cache and the nested archive open below it hold at most one such amount together.
+        let mut cache: HashMap<usize, Vec<u8>> = HashMap::new();
+        let mut cache_left = limits.max_nested_container_bytes;
+        let keep = archive.nest < limits.max_container_depth;
+        let mut classify =
+            |index: usize, info: &zipguard::EntryInfo, rel: &str, read: &mut ReadMember<'_>| {
+                let (nested, bytes) = is_nested_zip(ctx, known, hidden, info, rel, read);
+                if let Some(bytes) = bytes
+                    && keep
+                    && bytes.len() as u64 <= cache_left
+                {
+                    cache_left -= bytes.len() as u64;
+                    cache.insert(index, bytes);
+                }
+                nested
+            };
         let w = open.walk_with(
             &archive.address,
             limits,
@@ -1867,6 +1924,7 @@ impl Run<'_> {
             &mut shared.total,
             &mut classify,
         );
+        drop(classify);
         let lines = (w.units.len() + w.levels.len() + w.losses.len()) as u64;
         if nested && lines > shared.lines_left {
             let why = archive::nested_entries_why(limits.max_container_entries);
@@ -1890,6 +1948,8 @@ impl Run<'_> {
             let At::Member { index, .. } = child.at else {
                 continue;
             };
+            // Taken out first, so a nested archive that is carried frees its bytes at once.
+            let bytes = cache.remove(&index);
             let Some(Ok(parts)) = open.entries().get(index).map(|e| e.parts.clone()) else {
                 continue;
             };
@@ -1916,6 +1976,7 @@ impl Run<'_> {
             self.walk_archive(
                 nested,
                 Some(&mut open),
+                bytes,
                 shared,
                 known,
                 walk_opts,
@@ -1950,7 +2011,11 @@ impl Run<'_> {
                 JournalKind::Level => {}
                 JournalKind::NotRead => {
                     let why = e.why.as_deref().unwrap_or_default();
-                    if e.what.as_deref() == Some(ARCHIVE_WHAT) || why.starts_with(TOTAL_WHY) {
+                    let archive = e.what.as_deref() == Some(ARCHIVE_WHAT);
+                    if archive && !k.contains("//") {
+                        // A member settled as not read: planned like a unit.
+                        bytes = bytes.saturating_add(e.size);
+                    } else if archive || why.starts_with(TOTAL_WHY) {
                         return None;
                     }
                 }
@@ -1989,9 +2054,14 @@ impl Run<'_> {
                         && !e.time_cut
                         && e.format.and_then(|f| reader_of(registry, f)) == e.reader
                 }
-                // A walk loss is the same for the same archive; a member not read for another
-                // reason is tried again.
-                JournalKind::NotRead => k.contains("//") && !is_removed_marker(e),
+                // A walk loss is the same for the same archive, and so is a member settled as
+                // not read; a member not read for another reason is tried again.
+                JournalKind::NotRead => {
+                    (k.contains("//") && !is_removed_marker(e))
+                        || (e.what.as_deref() == Some(ARCHIVE_WHAT)
+                            && e.stamp.starts_with("z:")
+                            && e.settings == ctx.settings)
+                }
             })
     }
 
@@ -2113,6 +2183,11 @@ impl Run<'_> {
         let registry = ctx.pipeline.registry();
         let mut todo = Vec::new();
         for item in &walked.units {
+            if settled(self.entries.get(&item.address), item, &ctx.settings) {
+                self.summary.not_read += 1;
+                ctx.opts.progress.update(|p| p.done += 1);
+                continue;
+            }
             if unchanged(
                 self.entries.get(&item.address),
                 item,
@@ -2212,6 +2287,28 @@ impl Run<'_> {
             if matches!(previous.kind, JournalKind::Unit | JournalKind::NotRead) {
                 e.stamp = previous.stamp.clone();
             }
+        }
+        self.record(e)?;
+        self.summary.not_read += 1;
+        Ok(())
+    }
+
+    /// Journals a member settled as not read (see [`Done::Settled`]): its stamp, size and the
+    /// settings say when it is to be read again.
+    fn not_read_settled(&mut self, item: &UnitItem, why: String) -> Result<(), String> {
+        let mut e = self.ctx.entry(
+            JournalKind::NotRead,
+            item.address.clone(),
+            item.parent.clone(),
+            item.source_rel.clone(),
+        );
+        e.what = Some(ARCHIVE_WHAT.to_string());
+        e.why = Some(why);
+        e.stamp = item.stamp.clone();
+        e.size = item.size;
+        if let Some(previous) = self.entries.get(&item.address) {
+            e.outputs = previous.outputs.clone();
+            e.pending = previous.pending.clone();
         }
         self.record(e)?;
         self.summary.not_read += 1;
@@ -2458,7 +2555,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             };
             let opened = match self.open.last_mut() {
                 None => ctx.open_archive(archive),
-                Some((_, parent)) => ctx.open_nested(parent, archive),
+                Some((_, parent)) => ctx.open_nested(parent, archive, None),
             };
             match opened {
                 Ok(open) => self.open.push((n, open)),
@@ -2653,6 +2750,15 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     Completeness::Failed => summary.failed += 1,
                 }
                 self.run.ctx.opts.progress.update(|p| p.done += 1);
+            }
+            Done::Settled(item, why) => {
+                if self.journal_broken {
+                    return;
+                }
+                let recorded = self.run.not_read_settled(item, why);
+                if self.journal(recorded) {
+                    self.run.ctx.opts.progress.update(|p| p.done += 1);
+                }
             }
             Done::NotRead(item, why) => {
                 if self.journal_broken {

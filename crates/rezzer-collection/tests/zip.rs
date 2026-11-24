@@ -1637,6 +1637,8 @@ fn many_small_nested_zips_share_the_entry_limit() {
             .all(|(_, w)| w.contains("max_container_entries")),
         "{lines:?}"
     );
+    // It counts journal lines, and the reason says so.
+    assert!(lines.iter().all(|(_, w)| w.contains("lines")), "{lines:?}");
     assert_eq!(units(&r.run_dir).len(), 6);
     let p = counting_pipeline_with(
         "1",
@@ -1688,4 +1690,287 @@ fn a_long_chain_of_archives_stops_at_the_depth_and_the_total() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].0, "src/z1.zip//z2.zip");
     assert!(lines[0].1.contains("max_container_bytes"), "{lines:?}");
+}
+
+// Task 9c fix round 1.
+
+/// The events of one run.
+fn run_events(p: &Pipeline, o: ConvertOptions) -> (RunReport, Vec<String>) {
+    let (hooks, events) = recorded();
+    let r = run(p, &ConvertOptions { hooks, ..o });
+    let events = events.lock().unwrap().clone();
+    (r, events)
+}
+
+fn opens(events: &[String]) -> Vec<&String> {
+    events.iter().filter(|e| e.starts_with("open ")).collect()
+}
+
+#[test]
+fn a_member_loss_found_by_its_read_is_settled_until_it_changes() {
+    let big_inner = zip_stored(&[("n.txt", &noise(2 << 20, 21)[..])]);
+    let mut stub = b"\x01\x02\x03\x04STUB\x00\x00\x00\x00".to_vec();
+    stub.extend(zip_stored(&[("a.txt", b"alpha\n")]));
+    for (name, member) in [("inner.zip", big_inner), ("setup.bin", stub)] {
+        let (_dir, src, out) = dirs();
+        let outer = |b: &[u8]| zip_stored(&[(name, &member[..]), ("b.txt", b)]);
+        std::fs::write(src.join("outer.zip"), outer(b"b one\n")).unwrap();
+        let config = limits_with(|l| l.max_nested_container_bytes = 1 << 20);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = counting_pipeline_with("1", reads.clone(), config);
+        let (first, events) = run_events(&p, opts(&src, &out));
+        let lines = not_read(&first.run_dir);
+        assert_eq!(lines.len(), 1, "{name}: {lines:?}");
+        assert_eq!(lines[0].0, format!("src/outer.zip/{name}"));
+        // The walk never unpacks a member past the nested limit to detect it.
+        assert!(
+            !events.iter().any(|e| e.starts_with("detect ")),
+            "{name}: {events:?}"
+        );
+        // Nothing changed: nothing is opened, and the line stays.
+        let (again, events) = run_events(&p, opts(&src, &out));
+        assert!(opens(&events).is_empty(), "{name}: {events:?}");
+        assert_eq!(not_read(&again.run_dir), lines);
+        assert_eq!(again.summary.not_read, 1);
+        // Only b.txt changes: the outer archive is read for it, the member is not fed again.
+        std::fs::write(src.join("outer.zip"), outer(b"b two\n")).unwrap();
+        let before = reads.load(Ordering::SeqCst);
+        let fed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = fed.clone();
+        let (hooks, events) = recorded();
+        let third = run(
+            &p,
+            &ConvertOptions {
+                hooks: TestHooks {
+                    before_read: Some(Arc::new(move |a: &str| {
+                        sink.lock().unwrap().push(a.to_string())
+                    })),
+                    ..hooks
+                },
+                ..opts(&src, &out)
+            },
+        );
+        let events = events.lock().unwrap().clone();
+        assert_eq!(*fed.lock().unwrap(), ["src/outer.zip/b.txt"], "{name}");
+        assert_eq!(reads.load(Ordering::SeqCst), before + 1, "{name}");
+        assert_eq!(third.summary.read, 1, "{name}: {:?}", third.summary);
+        assert!(
+            !events.iter().any(|e| e.starts_with("detect ")),
+            "{name}: {events:?}"
+        );
+        assert_eq!(not_read(&third.run_dir), lines);
+        // Another limit is another read.
+        let p = counting_pipeline_with(
+            "1",
+            reads.clone(),
+            limits_with(|l| l.max_nested_container_bytes = 4 << 20),
+        );
+        let fourth = run(&p, &opts(&src, &out));
+        if name == "inner.zip" {
+            assert!(
+                not_read(&fourth.run_dir).is_empty(),
+                "{:?}",
+                not_read(&fourth.run_dir)
+            );
+        } else {
+            assert_eq!(not_read(&fourth.run_dir).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_lower_nested_limit_turns_a_known_inner_archive_into_a_loss() {
+    let (_dir, src, out) = dirs();
+    let inner = zip_stored(&[("n.txt", &noise(2 << 20, 22)[..])]);
+    std::fs::write(src.join("outer.zip"), zip_stored(&[("inner.zip", &inner)])).unwrap();
+    let with = |max: u64| {
+        counting_pipeline_with(
+            "1",
+            Arc::default(),
+            limits_with(|l| l.max_nested_container_bytes = max),
+        )
+    };
+    let r = run(&with(4 << 20), &opts(&src, &out));
+    assert_eq!(units(&r.run_dir), ["src/outer.zip/inner.zip/n.txt"]);
+    // The journal says inner.zip is an archive; with a lower limit it is not unpacked.
+    let (r, events) = run_events(&with(1 << 20), opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/outer.zip//inner.zip");
+    assert!(
+        lines[0].1.contains("max_nested_container_bytes"),
+        "{lines:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e.starts_with("unpack ")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_nested_archive_is_unpacked_once_on_the_walk() {
+    let (_dir, src, out) = dirs();
+    let inner = zip_of(&[("a.txt", b"a\n")]);
+    let outer = |b: &[u8]| zip_of(&[("inner.zip", &inner[..]), ("b.txt", b)]);
+    std::fs::write(src.join("outer.zip"), outer(b"one\n")).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let (_, events) = run_events(&p, opts(&src, &out));
+    let detects: Vec<&String> = events.iter().filter(|e| e.starts_with("detect ")).collect();
+    assert_eq!(detects, ["detect outer.zip/inner.zip"], "{events:?}");
+    // The walk opens it from the bytes it detected; only the feed unpacks it again.
+    let unpacks = events
+        .iter()
+        .filter(|e| *e == "unpack src/outer.zip/inner.zip")
+        .count();
+    assert_eq!(unpacks, 1, "{events:?}");
+    // The outer archive changes, the inner one not: the journal answers, nothing is detected.
+    std::fs::write(src.join("outer.zip"), outer(b"two\n")).unwrap();
+    let (_, events) = run_events(&p, opts(&src, &out));
+    assert!(
+        !events.iter().any(|e| e.starts_with("detect ")),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| e.starts_with("unpack ")),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_inner_archive_that_changes_between_the_walk_and_the_read_is_not_read() {
+    let (_dir, src, out) = dirs();
+    let zip = src.join("outer.zip");
+    let inner = |a: &[u8]| zip_stored(&[("a.txt", a), ("b.txt", b"bravo\n")]);
+    std::fs::write(&zip, zip_stored(&[("inner.zip", &inner(b"alpha\n"))])).unwrap();
+    let mtime = std::fs::metadata(&zip).unwrap().modified().unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (path, count) = (zip.clone(), seen.clone());
+    let hooks = TestHooks {
+        events: Some(Arc::new(move |e: &str| {
+            // The second open of the outer archive is the feed's: the inner archive changes,
+            // the outer archive keeps its size and time.
+            if e == "open src/outer.zip" && count.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::fs::write(&path, zip_stored(&[("inner.zip", &inner(b"ALPHA\n"))])).unwrap();
+                let f = std::fs::File::options().write(true).open(&path).unwrap();
+                f.set_modified(mtime).unwrap();
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    let lines = not_read(&r.run_dir);
+    // The inner archive's stamp changed: none of its members is read, also the unchanged one.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|(_, w)| w.contains("changed while Rezzer was reading")),
+        "{lines:?}"
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_carried_inner_archive_that_no_longer_fits_the_total_is_cut() {
+    let (_dir, src, out) = dirs();
+    let i2 = zip_stored(&[("m.txt", &noise(1 << 20, 32)[..])]);
+    let outer = |i1_size: usize| {
+        let i1 = zip_stored(&[("m.txt", &noise(i1_size, 31)[..])]);
+        zip_stored(&[("i1.zip", &i1[..]), ("i2.zip", &i2[..])])
+    };
+    std::fs::write(src.join("outer.zip"), outer(1 << 19)).unwrap();
+    let config = limits_with(|l| l.max_container_bytes = 7 << 19);
+    let p = counting_pipeline_with("1", Arc::default(), config);
+    let r = run(&p, &opts(&src, &out));
+    assert!(
+        not_read(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read(&r.run_dir)
+    );
+    assert_eq!(units(&r.run_dir).len(), 2);
+    // i1 grows; i2 is unchanged but no longer fits what is left.
+    std::fs::write(src.join("outer.zip"), outer(1 << 20)).unwrap();
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/outer.zip/i2.zip//m.txt");
+    assert!(lines[0].1.contains("max_container_bytes"), "{lines:?}");
+}
+
+#[test]
+fn a_zip_quine_stops_at_the_depth_and_the_total_and_settles() {
+    let quine = common::quine::quine();
+    // The member is the archive itself.
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(quine.clone())).unwrap();
+    let mut member = Vec::new();
+    std::io::Read::read_to_end(&mut z.by_name("r.zip").unwrap(), &mut member).unwrap();
+    assert_eq!(member, quine);
+
+    let cases: [(&str, Config, usize, &str); 3] = [
+        ("depth 3", Config::default(), 3, "max_container_depth"),
+        (
+            "depth 10",
+            limits_with(|l| l.max_container_depth = 10),
+            10,
+            "max_container_depth",
+        ),
+        (
+            "total",
+            limits_with(|l| l.max_container_bytes = 2000),
+            3,
+            "max_container_bytes",
+        ),
+    ];
+    for (case, config, levels, limit) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("r.zip"), &quine).unwrap();
+        let file = dir.path().join("r.zip");
+        std::fs::write(&file, &quine).unwrap();
+        let sources = [
+            (
+                "folder",
+                ConvertSource::Path(src.clone()),
+                "src/r.zip".to_string(),
+            ),
+            (
+                "file",
+                ConvertSource::Path(file.clone()),
+                "r.zip".to_string(),
+            ),
+            (
+                "bytes",
+                ConvertSource::Bytes {
+                    name: "r.zip".to_string(),
+                    bytes: quine.clone(),
+                },
+                "r.zip".to_string(),
+            ),
+        ];
+        for (kind, source, root) in sources {
+            let p = counting_pipeline_with("1", Arc::default(), config.clone());
+            let out = dir.path().join(format!("out-{kind}"));
+            let r = run(&p, &opts_for(source.clone(), &out));
+            let lines = not_read(&r.run_dir);
+            assert_eq!(lines.len(), 1, "{case} {kind}: {lines:?}");
+            // `levels` archives deep are walked; the next one is the line.
+            let mut at = root.clone();
+            for _ in 1..levels {
+                at.push_str("/r.zip");
+            }
+            assert_eq!(lines[0].0, format!("{at}//r.zip"), "{case} {kind}");
+            assert!(lines[0].1.contains(limit), "{case} {kind}: {lines:?}");
+            assert!(units(&r.run_dir).is_empty(), "{case} {kind}");
+            let (_, events) = run_events(&p, opts_for(source, &out));
+            assert!(opens(&events).is_empty(), "{case} {kind}: {events:?}");
+        }
+    }
 }

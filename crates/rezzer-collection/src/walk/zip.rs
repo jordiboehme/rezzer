@@ -83,9 +83,9 @@ pub const TOTAL_WHY: &str =
 /// writer within the caps.
 pub type ReadMember<'a> = dyn FnMut(&mut dyn Write, Caps) -> Result<u64, ZipError> + 'a;
 
-/// Tells whether a member (its facts and source-relative path) is an archive of its own, which
-/// becomes a level. It may read the member.
-pub type ClassifyMember<'c> = dyn FnMut(&EntryInfo, &str, &mut ReadMember<'_>) -> bool + 'c;
+/// Tells whether a member (its index, facts and source-relative path) is an archive of its own,
+/// which becomes a level. It may read the member.
+pub type ClassifyMember<'c> = dyn FnMut(usize, &EntryInfo, &str, &mut ReadMember<'_>) -> bool + 'c;
 
 /// One folder of the archive while it is walked.
 #[derive(Default)]
@@ -305,7 +305,7 @@ impl<R: Read + Seek> ZipContainer<R> {
             let rel = self.rel(parts);
             let archive = &mut self.archive;
             let mut read = |out: &mut dyn Write, caps: Caps| archive.copy_to(index, out, caps);
-            if classify(&info, &rel, &mut read) {
+            if classify(index, &info, &rel, &mut read) {
                 nested.insert(index);
             }
         }

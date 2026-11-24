@@ -234,11 +234,13 @@ impl Ctx<'_> {
 
 impl Ctx<'_> {
     /// Opens the nested `archive` from its open `parent`: unpacks the member into memory (at
-    /// most `max_nested_container_bytes`, held to its declared size) and lists its entries.
+    /// most `max_nested_container_bytes`, held to its declared size), or takes `bytes` the walk
+    /// already unpacked of this very member, and lists its entries.
     pub(super) fn open_nested(
         &self,
         parent: &mut Open,
         archive: &Archive,
+        bytes: Option<Vec<u8>>,
     ) -> Result<Open, OpenFail> {
         self.event(|| format!("open {}", archive.address));
         let Origin::Nested { index, .. } = archive.from else {
@@ -251,23 +253,32 @@ impl Ctx<'_> {
         if member_stamp(info) != archive.stamp {
             return Err(OpenFail::Unreadable(changed("the archive changed")));
         }
+        // Reached when the journal says the member is an archive and the limit is lower now:
+        // the walk's own rule never unpacks a larger member (see `is_nested_zip`).
         if info.size > limits.max_nested_container_bytes {
             return Err(OpenFail::Why(nested_size_why(
                 info.size,
                 limits.max_nested_container_bytes,
             )));
         }
-        let size = info.size;
-        let shown = archive.prefix.trim_end_matches('/').to_string();
-        let caps = Caps {
-            max_entry_bytes: size,
-            max_ratio: u64::from(limits.max_ratio),
-            remaining_total: u64::MAX,
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => {
+                self.event(|| format!("unpack {}", archive.address));
+                let size = info.size;
+                let shown = archive.prefix.trim_end_matches('/').to_string();
+                let caps = Caps {
+                    max_entry_bytes: size,
+                    max_ratio: u64::from(limits.max_ratio),
+                    remaining_total: u64::MAX,
+                };
+                let mut bytes = Vec::new();
+                parent
+                    .copy_to(index, &mut bytes, caps)
+                    .map_err(|e| OpenFail::Why(member_why(&e, &shown, Some(size))))?;
+                bytes
+            }
         };
-        let mut bytes = Vec::new();
-        parent
-            .copy_to(index, &mut bytes, caps)
-            .map_err(|e| OpenFail::Why(member_why(&e, &shown, Some(size))))?;
         let failed = Rc::new(RefCell::new(None));
         let inject = self
             .opts
@@ -310,9 +321,9 @@ pub(super) fn nested_size_why(size: u64, max: u64) -> String {
 /// The reason of a nested archive whose lines pass what is left of `max` entries.
 pub(super) fn nested_entries_why(max: u64) -> String {
     format!(
-        "the archives inside one archive list more than max_container_entries ({max}) entries \
-         together, so this one is not read; raise max_container_entries in the [limits] section \
-         of the config"
+        "the archives inside one archive give more than max_container_entries ({max}) journal \
+         lines together (units, folder levels and not-read lines), so this one is not read; \
+         raise max_container_entries in the [limits] section of the config"
     )
 }
 
