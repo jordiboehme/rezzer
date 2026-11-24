@@ -22,6 +22,7 @@ use std::fmt;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
 use zip::ZipArchive;
+use zip::read::{ArchiveOffset, Config};
 use zip::result::ZipError as RawError;
 
 /// Bounds for one archive.
@@ -336,7 +337,14 @@ impl<R: Read + Seek> SeekArchive<R> {
                 what: format!("the archive claims {claimed} entries, the limit is {max_entries}"),
             });
         }
-        let mut zip = ZipArchive::new(reader).map_err(open_error)?;
+        // The archive starts at offset 0. With a found offset, the zip crate would search the
+        // file for a ZIP64 end record anywhere before its locator, and that record's claim
+        // could not be checked first. So bytes in front of the archive (a self-extracting
+        // program) make it fail to open.
+        let config = Config {
+            archive_offset: ArchiveOffset::Known(0),
+        };
+        let mut zip = ZipArchive::with_config(config, reader).map_err(open_error)?;
         if zip.len() > max_entries {
             return Err(ZipError::Limit {
                 what: format!("{} entries, the limit is {max_entries}", zip.len()),
@@ -460,13 +468,19 @@ fn parts_of(name: &str) -> Result<Vec<String>, &'static str> {
     Ok(parts)
 }
 
-/// The largest entry count any end of central directory record near the end of the archive
-/// claims, ZIP64 records included. Every record is counted, not only the one a reader would
-/// take, because a reader tries one after another: a record inside a comment or a stored
-/// inner archive is a claim too. Reads at most [`END_RECORD_WINDOW`] bytes, and a locator
-/// and two ZIP64 records per end record that may have one.
+/// The largest entry count claimed by an end of central directory record near the end of
+/// the archive that the zip crate may take, ZIP64 records included. The zip crate tries one
+/// record after another, from the end, and reads the directory of each it takes, so every
+/// such record is a claim, not only the last one.
+///
+/// With the archive at offset 0 (see [`SeekArchive::open`]), the zip crate takes a 32-bit
+/// record only when a central header starts exactly at its directory offset, and a ZIP64
+/// record only where its locator points. A record inside a stored inner archive normally
+/// fails the first test, so its claim does not count. Reads at most [`END_RECORD_WINDOW`]
+/// bytes, and for each record a central header signature, a locator and one ZIP64 record.
 fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
     const END: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const CENTRAL: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
     let len = reader.seek(SeekFrom::End(0)).map_err(end_error)?;
     let start = len.saturating_sub(END_RECORD_WINDOW);
     let mut tail = Vec::new();
@@ -495,26 +509,26 @@ fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
             || total == u16::MAX
             || cd_size == u32::MAX
             || cd_offset == u32::MAX;
-        let claim64 = if may_be_zip64 {
-            claimed_by_zip64(reader, end_at)?
-        } else {
-            None
-        };
-        // With a ZIP64 record, 0xFFFF in the 32-bit record only says "see ZIP64". Without one,
-        // a reader takes the 32-bit count as it is.
-        claimed = claimed.max(claim64.unwrap_or(u64::from(on_disk.max(total))));
+        if may_be_zip64 && let Some(claim) = claimed_by_zip64(reader, end_at)? {
+            claimed = claimed.max(claim);
+            continue;
+        }
+        // Without a ZIP64 record, 0xFFFF is a count like any other.
+        let cd_offset = u64::from(cd_offset);
+        let mut signature = [0u8; 4];
+        if cd_offset + 4 <= end_at
+            && read_at(reader, cd_offset, &mut signature)?
+            && signature == CENTRAL
+        {
+            claimed = claimed.max(u64::from(on_disk.max(total)));
+        }
     }
     reader.seek(SeekFrom::Start(0)).map_err(end_error)?;
     Ok(claimed)
 }
 
-/// The largest entry count the ZIP64 end record of the end record at `end_at` claims, or None
-/// when there is no ZIP64 locator in front of it.
-///
-/// The ZIP64 record ends at its locator. Without data of its own it is 56 bytes long and
-/// starts where the locator points, or 56 bytes before the locator when bytes in front of
-/// the archive shift it. A locator with a record at neither place fails: a reader would
-/// search the file for that record, and its claim could not be checked first.
+/// The largest entry count the ZIP64 record claims that the locator in front of the end
+/// record at `end_at` points to, or None when there is no locator or no record there.
 fn claimed_by_zip64<R: Read + Seek>(reader: &mut R, end_at: u64) -> Result<Option<u64>, ZipError> {
     const LOCATOR: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
     const END64: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
@@ -530,26 +544,14 @@ fn claimed_by_zip64<R: Read + Seek>(reader: &mut R, end_at: u64) -> Result<Optio
         word.copy_from_slice(&b[at..at + 8]);
         u64::from_le_bytes(word)
     };
-    let pointed = u64_in(&locator, 8);
-    let mut claimed = None;
-    for record_at in [Some(pointed), locator_at.checked_sub(56)]
-        .into_iter()
-        .flatten()
-    {
-        let mut record = [0u8; 56];
-        if record_at.checked_add(56).is_some_and(|e| e <= locator_at)
-            && read_at(reader, record_at, &mut record)?
-            && record[..4] == END64
-        {
-            claimed = claimed.max(Some(u64_in(&record, 24).max(u64_in(&record, 32))));
-        }
+    let record_at = u64_in(&locator, 8);
+    let mut record = [0u8; 56];
+    // Any record at the pointer counts, also one that a reader would then find too long or
+    // too short for the space before the locator: counting more claims is the safe side.
+    if record_at < locator_at && read_at(reader, record_at, &mut record)? && record[..4] == END64 {
+        return Ok(Some(u64_in(&record, 24).max(u64_in(&record, 32))));
     }
-    match claimed {
-        Some(count) => Ok(Some(count)),
-        None => Err(ZipError::Damaged(
-            "the ZIP64 end record is not where its locator says".to_string(),
-        )),
-    }
+    Ok(None)
 }
 
 fn end_error(e: io::Error) -> ZipError {

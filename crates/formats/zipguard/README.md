@@ -33,6 +33,7 @@ The archive stays in memory as a byte slice. Nothing is written to disk and no e
 - An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8
 - `\` counts as a separator on every platform
 - The entry count the archive claims is checked before its directory is read
+- The archive must start at the first byte. An archive behind other bytes, like a self-extracting program, does not open
 - `copy_to` unpacks one entry into any writer, within caps for the entry size, the compression ratio and what is left of your total budget. On a cap it stops after exactly the allowed bytes
 - An archive that can be read in two ways is refused, as with `Archive`
 

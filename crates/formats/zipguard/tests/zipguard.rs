@@ -776,17 +776,14 @@ fn a_claimed_entry_count_over_the_limit_fails_before_the_directory_is_read() {
         Err(ZipError::Limit { what }) => assert!(what.contains("1099511627776"), "{what}"),
         other => panic!("expected the claim to fail, got {:?}", other.map(|_| ())),
     }
-    // A ZIP64 locator whose record is not where it points cannot be checked first.
+    // A ZIP64 locator whose record is not where it points: no record is taken.
     let mut lost = zip64(5);
     let record = lost
         .windows(4)
         .rposition(|w| w == [0x50, 0x4b, 0x06, 0x06])
         .unwrap();
     lost[record] = b'X';
-    match seek_open(&lost, 5) {
-        Err(ZipError::Damaged(why)) => assert!(why.contains("ZIP64"), "{why}"),
-        other => panic!("expected a damaged archive, got {:?}", other.map(|_| ())),
-    }
+    assert!(seek_open(&lost, 5).is_err());
 }
 
 #[test]
@@ -1076,4 +1073,96 @@ fn a_name_without_parts_is_reported() {
             Ok(vec!["keep.txt".to_string()])
         ]
     );
+}
+
+/// Five stored entries with a ZIP64 end: a record P where the locator points, which claims
+/// `pointed_claim` but does not reach the locator, then a record X that claims
+/// `hidden_claim`, carries 8 bytes of its own data and ends exactly at the locator. A reader
+/// that takes X sees a prefix of 56 bytes (the distance from P to X), so X's directory offset
+/// is 56 less, and the directory is found where it is.
+fn zip64_with_a_hidden_record(pointed_claim: u64, hidden_claim: u64) -> Vec<u8> {
+    let names = ["a", "b", "c", "d", "e"];
+    let entries: Vec<_> = names
+        .iter()
+        .map(|n| (*n, &b"x"[..], CompressionMethod::Stored))
+        .collect();
+    let bytes = build(&entries);
+    let at = eocd_at(&bytes);
+    let eocd = &bytes[at..];
+    let cd_size = u64::from(u32::from_le_bytes(eocd[12..16].try_into().unwrap()));
+    let cd_offset = u64::from(u32::from_le_bytes(eocd[16..20].try_into().unwrap()));
+    let mut out = bytes[..at].to_vec();
+    let record = |out: &mut Vec<u8>, size: u64, count: u64, cd_offset: u64| {
+        out.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+    };
+    let pointed_at = out.len() as u64;
+    record(&mut out, 44, pointed_claim, cd_offset);
+    record(&mut out, 52, hidden_claim, cd_offset - 56);
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&pointed_at.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&eocd[..8]);
+    out.extend_from_slice(&u16::MAX.to_le_bytes());
+    out.extend_from_slice(&u16::MAX.to_le_bytes());
+    out.extend_from_slice(&eocd[12..]);
+    out
+}
+
+#[test]
+fn a_zip64_record_away_from_its_locator_pointer_is_never_taken() {
+    // A reader that searched between the pointer and the locator would take X, whose claim
+    // was never checked before the directory was read.
+    let bytes = zip64_with_a_hidden_record(1, 5);
+    for max in [4, 5, 100] {
+        match seek_open(&bytes, max) {
+            Ok(a) => panic!("max {max}: opened with {} entries", a.entries().len()),
+            Err(ZipError::Limit { what }) => {
+                assert!(!what.starts_with("5 entries"), "max {max}: {what}");
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+#[test]
+fn a_nested_zip_claim_does_not_fail_the_outer_archive() {
+    // The inner archive's end record is in the tail window, but its directory offset does not
+    // point at a central header of the outer file, so no reader takes it.
+    let inner = build(&[
+        ("in1.txt", b"one", CompressionMethod::Stored),
+        ("in2.txt", b"two", CompressionMethod::Stored),
+        ("in3.txt", b"three", CompressionMethod::Stored),
+        ("in4.txt", b"four", CompressionMethod::Stored),
+    ]);
+    let bytes = build(&[
+        ("a.txt", b"a", CompressionMethod::Stored),
+        ("inner.zip", &inner, CompressionMethod::Stored),
+    ]);
+    assert_eq!(seek_open(&bytes, 2).unwrap().entries().len(), 2);
+    assert!(matches!(seek_open(&bytes, 1), Err(ZipError::Limit { .. })));
+}
+
+#[test]
+fn bytes_in_front_of_the_archive_are_refused() {
+    // Archive (in memory, for packaged formats) finds an archive behind a prefix;
+    // SeekArchive reads only an archive that starts at offset 0, so every end record it may
+    // take is one whose claim was checked.
+    let mut bytes = b"MZ prefix of a self-extracting program ".to_vec();
+    bytes.extend_from_slice(&build(&[("a.txt", b"a", CompressionMethod::Stored)]));
+    assert_eq!(
+        Archive::open(&bytes, Limits::default()).unwrap().names(),
+        ["a.txt"]
+    );
+    assert!(seek_open(&bytes, 10).is_err());
 }
