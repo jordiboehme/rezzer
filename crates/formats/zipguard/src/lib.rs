@@ -7,6 +7,11 @@
 //! Limits are enforced on the bytes that are really unpacked, not on the sizes the
 //! archive declares.
 //!
+//! [`Archive`] holds a small archive in memory and fails on any unsafe entry name, for
+//! readers of packaged formats. [`SeekArchive`] reads an archive through `Read + Seek`, for
+//! example a file on disk, and reports an unsafe name per entry, for archives that are input
+//! of their own.
+//!
 //! ```
 //! use zipguard::{Archive, Limits};
 //! assert!(Archive::open(b"not a zip", Limits::default()).is_err());
@@ -14,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
 use zip::ZipArchive;
 use zip::result::ZipError as RawError;
@@ -57,6 +62,8 @@ pub enum ZipError {
     Missing(String),
     /// A limit was hit; `what` names it.
     Limit { what: String },
+    /// The unpacked bytes could not be written; the text says where and why.
+    Write(String),
 }
 
 impl fmt::Display for ZipError {
@@ -67,6 +74,7 @@ impl fmt::Display for ZipError {
             ZipError::Encrypted(name) => write!(f, "entry {name} is encrypted"),
             ZipError::Missing(name) => write!(f, "entry {name} is not in the archive"),
             ZipError::Limit { what } => write!(f, "limit reached: {what}"),
+            ZipError::Write(why) => write!(f, "could not write the unpacked entry: {why}"),
         }
     }
 }
@@ -176,55 +184,18 @@ impl<'a> Archive<'a> {
         if file.encrypted() {
             return Err(ZipError::Encrypted(name.to_string()));
         }
-        let ratio_cap = file
-            .compressed_size()
-            .max(1)
-            .saturating_mul(limits.max_ratio);
-        // Each cap allows its limit plus one byte, so a stream that exceeds it is seen.
-        let caps = [
-            (limits.max_entry_bytes, "entry size"),
-            (ratio_cap, "compression ratio"),
-            (remaining, "total unpacked size"),
-        ];
-        let (cap, what) = caps
-            .iter()
-            .min_by_key(|(cap, _)| *cap)
-            .copied()
-            .expect("three caps");
-        let mut count: u64 = 0;
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut failure = None;
-        loop {
-            let want = (cap.saturating_add(1) - count).min(buf.len() as u64) as usize;
-            let n = match file.read(&mut buf[..want]) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.to_string().contains("larger than its declared") => {
-                    // The zip crate stops an entry that outgrows its header; that is a size lie.
-                    failure = Some(ZipError::Limit {
-                        what: format!("{name} is larger than its declared size"),
-                    });
-                    break;
-                }
-                Err(e) => {
-                    failure = Some(ZipError::Damaged(format!("entry {name}: {e}")));
-                    break;
-                }
-            };
-            count += n as u64;
-            if count > cap {
-                // The extra byte proves the limit; it is not counted as unpacked.
-                count = cap;
-                failure = Some(ZipError::Limit {
-                    what: format!("{name} exceeds the {what} limit"),
-                });
-                break;
-            }
+        let caps = three_caps(
+            limits.max_entry_bytes,
+            file.compressed_size(),
+            limits.max_ratio,
+            remaining,
+        );
+        let (count, failure) = copy_capped(&mut file, name, caps, &mut |chunk| {
             if let Some(out) = sink.as_deref_mut() {
-                out.extend_from_slice(&buf[..n]);
+                out.extend_from_slice(chunk);
             }
-        }
+            Ok(())
+        });
         if count > before {
             self.unpacked = self.unpacked.saturating_add(count - before);
             self.seen.insert(name.to_string(), count);
@@ -233,6 +204,365 @@ impl<'a> Archive<'a> {
             Some(err) => Err(err),
             None => Ok(count),
         }
+    }
+}
+
+/// The three caps on one entry, the smallest first decides: the entry size, the compression
+/// ratio over the entry's compressed size, and what is left of the total.
+fn three_caps(
+    max_entry_bytes: u64,
+    compressed: u64,
+    max_ratio: u64,
+    remaining_total: u64,
+) -> [(u64, &'static str); 3] {
+    [
+        (max_entry_bytes, "entry size"),
+        (
+            compressed.max(1).saturating_mul(max_ratio),
+            "compression ratio",
+        ),
+        (remaining_total, "total unpacked size"),
+    ]
+}
+
+/// Unpacks `file` into `sink` up to the smallest of `caps`, and returns the bytes given to
+/// `sink` with the reason it stopped early. Each cap allows its limit plus one byte, so a
+/// stream that exceeds it is seen; that one byte proves the limit and is neither given to
+/// `sink` nor counted.
+fn copy_capped(
+    file: &mut dyn Read,
+    name: &str,
+    caps: [(u64, &'static str); 3],
+    sink: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+) -> (u64, Option<ZipError>) {
+    let (cap, what) = caps
+        .iter()
+        .min_by_key(|(cap, _)| *cap)
+        .copied()
+        .unwrap_or((0, "entry size"));
+    let mut count: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let want = (cap.saturating_add(1) - count).min(buf.len() as u64) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Ok(0) => return (count, None),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.to_string().contains("larger than its declared") => {
+                // The zip crate stops an entry that outgrows its header; that is a size lie.
+                let what = format!("{name} is larger than its declared size");
+                return (count, Some(ZipError::Limit { what }));
+            }
+            Err(e) => return (count, Some(ZipError::Damaged(format!("entry {name}: {e}")))),
+        };
+        // `want` is at most `cap + 1 - count`, so `keep` is `n` or `n - 1`.
+        let keep = (n as u64).min(cap - count) as usize;
+        if let Err(e) = sink(&buf[..keep]) {
+            return (count, Some(ZipError::Write(format!("entry {name}: {e}"))));
+        }
+        count += keep as u64;
+        if keep < n {
+            let what = format!("{name} exceeds the {what} limit");
+            return (count, Some(ZipError::Limit { what }));
+        }
+    }
+}
+
+/// Facts about one entry of a [`SeekArchive`], all from the central directory: nothing is
+/// unpacked to learn them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryInfo {
+    /// The name as stored. A name that is not UTF-8 is shown with U+FFFD for the bad bytes.
+    pub name: String,
+    /// The path parts of the name (`\` is a separator as `/` is; empty and `.` parts are left
+    /// out), or why the name is not safe to use as a path: a NUL byte, an absolute path or a
+    /// drive letter, a `..` part, bytes that are not UTF-8, or no parts at all.
+    pub parts: Result<Vec<String>, &'static str>,
+    /// Whether the entry is a directory (its name ends in a separator, or its Unix mode says
+    /// so).
+    pub is_dir: bool,
+    /// Whether the Unix mode marks the entry as a symbolic link. Its data is the link target.
+    pub is_symlink: bool,
+    /// Whether the entry is encrypted. [`SeekArchive::copy_to`] never reads such an entry.
+    pub encrypted: bool,
+    /// The unpacked size the archive declares. Not trusted: `copy_to` counts real bytes.
+    pub size: u64,
+    /// The compressed size the archive declares.
+    pub compressed: u64,
+    /// The CRC-32 the archive declares for the unpacked bytes.
+    pub crc32: u32,
+}
+
+/// Caps for one [`SeekArchive::copy_to`] call, each on the bytes really unpacked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// Most unpacked bytes of this entry.
+    pub max_entry_bytes: u64,
+    /// Most unpacked bytes per compressed byte of this entry.
+    pub max_ratio: u64,
+    /// What is left of the caller's budget for all entries together.
+    pub remaining_total: u64,
+}
+
+/// Bytes at the end of an archive searched for end of central directory records before the
+/// directory is read. A record is 22 bytes and its comment at most 65535, so every record a
+/// ZIP reader may take starts in the last 65557 bytes (zip 9.6.1 searches the last
+/// 65572). The window is twice that, so it holds them all with room to spare, and it is a
+/// fixed size: reading it costs the same for every archive.
+const END_RECORD_WINDOW: u64 = 1 << 17;
+
+/// A ZIP archive read through `Read + Seek`, for example a file on disk, within limits.
+///
+/// [`SeekArchive::open`] fails the whole archive when it can be read two ways (two entries
+/// with one path, a local header naming another entry than the central directory, entries
+/// that overlap) or when it lists more entries than allowed. An unsafe entry name does not
+/// fail it: [`EntryInfo::parts`] says why that entry is not safe, so the caller can name it
+/// and go on with the others.
+pub struct SeekArchive<R: Read + Seek> {
+    zip: ZipArchive<R>,
+    entries: Vec<EntryInfo>,
+    /// Bytes written by every `copy_to` call so far, failed calls included.
+    unpacked: u64,
+}
+
+impl<R: Read + Seek> SeekArchive<R> {
+    /// Opens the archive. The entry count the end records claim is checked against
+    /// `max_entries` before the central directory is read, so nothing is allocated for the
+    /// claimed entries beyond that limit; the count really listed is checked again after.
+    pub fn open(mut reader: R, max_entries: usize) -> Result<SeekArchive<R>, ZipError> {
+        let claimed = claimed_entries(&mut reader)?;
+        if claimed > max_entries as u64 {
+            return Err(ZipError::Limit {
+                what: format!("the archive claims {claimed} entries, the limit is {max_entries}"),
+            });
+        }
+        let mut zip = ZipArchive::new(reader).map_err(open_error)?;
+        if zip.len() > max_entries {
+            return Err(ZipError::Limit {
+                what: format!("{} entries, the limit is {max_entries}", zip.len()),
+            });
+        }
+        zip.validate_header_consistency()
+            .map_err(|e| ZipError::Damaged(e.to_string()))?;
+        let mut entries: Vec<EntryInfo> = Vec::with_capacity(zip.len());
+        let mut paths: HashMap<String, usize> = HashMap::with_capacity(zip.len());
+        for index in 0..zip.len() {
+            let entry = zip
+                .by_index_data(index)
+                .map_err(|e| ZipError::Damaged(format!("entry {index}: {e}")))?;
+            let raw = entry.name_raw();
+            let (name, parts) = match std::str::from_utf8(raw) {
+                Ok(name) => (name.to_string(), parts_of(name)),
+                // A name without the UTF-8 flag may be CP437 or any other code page; the
+                // archive does not say which, so it is not guessed.
+                Err(_) => (
+                    String::from_utf8_lossy(raw).into_owned(),
+                    Err("is not valid UTF-8"),
+                ),
+            };
+            let mode = entry.unix_mode();
+            // The file type bits of a Unix mode: 0o040000 is a directory, 0o120000 a link.
+            let file_type = mode.map(|m| m & 0o170_000);
+            let info = EntryInfo {
+                is_dir: entry.is_dir() || file_type == Some(0o040_000),
+                is_symlink: file_type == Some(0o120_000),
+                encrypted: entry.encrypted(),
+                size: entry.size(),
+                compressed: entry.compressed_size(),
+                crc32: entry.crc32(),
+                name,
+                parts,
+            };
+            // Only safe names can be unpacked, so only they can stand for one path twice.
+            if info.parts.is_ok() {
+                let path = path_of(&info.name);
+                if let Some(&first) = paths.get(&path) {
+                    return Err(ZipError::Damaged(format!(
+                        "entries {} and {} have the same name",
+                        entries[first].name.escape_debug(),
+                        info.name.escape_debug()
+                    )));
+                }
+                paths.insert(path, entries.len());
+            }
+            entries.push(info);
+        }
+        Ok(SeekArchive {
+            zip,
+            entries,
+            unpacked: 0,
+        })
+    }
+
+    /// Facts about every entry, in archive order (directories included).
+    pub fn entries(&self) -> &[EntryInfo] {
+        &self.entries
+    }
+
+    /// Bytes written by every [`SeekArchive::copy_to`] call so far, also by calls that
+    /// stopped at a limit or an error. The same entry copied twice counts twice.
+    pub fn unpacked(&self) -> u64 {
+        self.unpacked
+    }
+
+    /// Unpacks entry `index` into `out` and returns the bytes written. A limit stops the copy
+    /// after exactly the allowed bytes; what was written so far stays in `out` and counts in
+    /// [`SeekArchive::unpacked`]. An encrypted entry is refused before any byte is read.
+    pub fn copy_to(
+        &mut self,
+        index: usize,
+        out: &mut dyn Write,
+        caps: Caps,
+    ) -> Result<u64, ZipError> {
+        let Some(info) = self.entries.get(index) else {
+            return Err(ZipError::Missing(format!("number {index}")));
+        };
+        let name = info.name.clone();
+        if info.encrypted {
+            return Err(ZipError::Encrypted(name));
+        }
+        let mut file = self
+            .zip
+            .by_index(index)
+            .map_err(|e| entry_error(&name, e))?;
+        if file.encrypted() {
+            return Err(ZipError::Encrypted(name));
+        }
+        let caps = three_caps(
+            caps.max_entry_bytes,
+            file.compressed_size(),
+            caps.max_ratio,
+            caps.remaining_total,
+        );
+        let (count, failure) =
+            copy_capped(&mut file, &name, caps, &mut |chunk| out.write_all(chunk));
+        self.unpacked = self.unpacked.saturating_add(count);
+        match failure {
+            Some(err) => Err(err),
+            None => Ok(count),
+        }
+    }
+}
+
+/// The path parts of a safe name, or why it is not safe.
+fn parts_of(name: &str) -> Result<Vec<String>, &'static str> {
+    if let Some(why) = unsafe_name(name) {
+        return Err(why);
+    }
+    let parts: Vec<String> = name
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() {
+        return Err("has no name");
+    }
+    Ok(parts)
+}
+
+/// The largest entry count any end of central directory record near the end of the archive
+/// claims, ZIP64 records included. Every record is counted, not only the one a reader would
+/// take, because a reader tries one after another: a record inside a comment or a stored
+/// inner archive is a claim too. Reads at most [`END_RECORD_WINDOW`] bytes, and a locator
+/// and two ZIP64 records per end record that may have one.
+fn claimed_entries<R: Read + Seek>(reader: &mut R) -> Result<u64, ZipError> {
+    const END: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    let len = reader.seek(SeekFrom::End(0)).map_err(end_error)?;
+    let start = len.saturating_sub(END_RECORD_WINDOW);
+    let mut tail = Vec::new();
+    reader.seek(SeekFrom::Start(start)).map_err(end_error)?;
+    reader
+        .by_ref()
+        .take(len - start)
+        .read_to_end(&mut tail)
+        .map_err(end_error)?;
+    let u16_at = |at: usize| u16::from_le_bytes([tail[at], tail[at + 1]]);
+    let u32_at =
+        |at: usize| u32::from_le_bytes([tail[at], tail[at + 1], tail[at + 2], tail[at + 3]]);
+    let mut claimed = 0u64;
+    for at in 0..tail.len().saturating_sub(21) {
+        if tail[at..at + 4] != END {
+            continue;
+        }
+        let end_at = start + at as u64;
+        // A record whose comment runs past the end of the file is no record to a reader.
+        if end_at + 22 + u64::from(u16_at(at + 20)) > len {
+            continue;
+        }
+        let (on_disk, total) = (u16_at(at + 8), u16_at(at + 10));
+        let (cd_size, cd_offset) = (u32_at(at + 12), u32_at(at + 16));
+        let may_be_zip64 = on_disk == u16::MAX
+            || total == u16::MAX
+            || cd_size == u32::MAX
+            || cd_offset == u32::MAX;
+        let claim64 = if may_be_zip64 {
+            claimed_by_zip64(reader, end_at)?
+        } else {
+            None
+        };
+        // With a ZIP64 record, 0xFFFF in the 32-bit record only says "see ZIP64". Without one,
+        // a reader takes the 32-bit count as it is.
+        claimed = claimed.max(claim64.unwrap_or(u64::from(on_disk.max(total))));
+    }
+    reader.seek(SeekFrom::Start(0)).map_err(end_error)?;
+    Ok(claimed)
+}
+
+/// The largest entry count the ZIP64 end record of the end record at `end_at` claims, or None
+/// when there is no ZIP64 locator in front of it.
+///
+/// The ZIP64 record ends at its locator. Without data of its own it is 56 bytes long and
+/// starts where the locator points, or 56 bytes before the locator when bytes in front of
+/// the archive shift it. A locator with a record at neither place fails: a reader would
+/// search the file for that record, and its claim could not be checked first.
+fn claimed_by_zip64<R: Read + Seek>(reader: &mut R, end_at: u64) -> Result<Option<u64>, ZipError> {
+    const LOCATOR: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+    const END64: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+    let Some(locator_at) = end_at.checked_sub(20) else {
+        return Ok(None);
+    };
+    let mut locator = [0u8; 20];
+    if !read_at(reader, locator_at, &mut locator)? || locator[..4] != LOCATOR {
+        return Ok(None);
+    }
+    let u64_in = |b: &[u8], at: usize| {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&b[at..at + 8]);
+        u64::from_le_bytes(word)
+    };
+    let pointed = u64_in(&locator, 8);
+    let mut claimed = None;
+    for record_at in [Some(pointed), locator_at.checked_sub(56)]
+        .into_iter()
+        .flatten()
+    {
+        let mut record = [0u8; 56];
+        if record_at.checked_add(56).is_some_and(|e| e <= locator_at)
+            && read_at(reader, record_at, &mut record)?
+            && record[..4] == END64
+        {
+            claimed = claimed.max(Some(u64_in(&record, 24).max(u64_in(&record, 32))));
+        }
+    }
+    match claimed {
+        Some(count) => Ok(Some(count)),
+        None => Err(ZipError::Damaged(
+            "the ZIP64 end record is not where its locator says".to_string(),
+        )),
+    }
+}
+
+fn end_error(e: io::Error) -> ZipError {
+    ZipError::Damaged(format!("reading the end record: {e}"))
+}
+
+/// Reads `buf.len()` bytes at `at`; false when the file ends before.
+fn read_at<R: Read + Seek>(reader: &mut R, at: u64, buf: &mut [u8]) -> Result<bool, ZipError> {
+    reader.seek(SeekFrom::Start(at)).map_err(end_error)?;
+    match reader.read_exact(buf) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(e) => Err(end_error(e)),
     }
 }
 

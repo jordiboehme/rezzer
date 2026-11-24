@@ -25,4 +25,31 @@ if archive.contains("xl/workbook.xml") {
 
 The archive stays in memory as a byte slice. Nothing is written to disk and no entry is ever run.
 
+## Archives on disk
+
+`SeekArchive` reads an archive through `Read + Seek`, for example a file. It is for archives that are input of their own, like a ZIP in a folder.
+
+- `entries()` lists facts for every entry from the central directory: name, path parts, directory, symbolic link, encrypted, sizes and CRC-32. Nothing is unpacked for that
+- An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8
+- `\` counts as a separator on every platform
+- The entry count the archive claims is checked before its directory is read
+- `copy_to` unpacks one entry into any writer, within caps for the entry size, the compression ratio and what is left of your total budget. On a cap it stops after exactly the allowed bytes
+- An archive that can be read in two ways is refused, as with `Archive`
+
+```rust
+use std::fs::File;
+use zipguard::{Caps, SeekArchive};
+
+# fn demo() -> Result<(), Box<dyn std::error::Error>> {
+let mut archive = SeekArchive::open(File::open("input.zip")?, 10_000)?;
+let caps = Caps { max_entry_bytes: 1 << 30, max_ratio: 100, remaining_total: 4 << 30 };
+for index in 0..archive.entries().len() {
+    if archive.entries()[index].parts.is_ok() {
+        archive.copy_to(index, &mut std::io::sink(), caps)?;
+    }
+}
+# Ok(())
+# }
+```
+
 License: MPL-2.0
