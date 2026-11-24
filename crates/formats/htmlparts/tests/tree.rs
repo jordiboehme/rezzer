@@ -500,6 +500,7 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_work_per_byte, 64);
     assert_eq!(c.max_open_elements, 4096);
     assert_eq!(c.max_formatting_entries, 256);
+    assert_eq!(c.max_pending_table_text, 8192);
     assert_eq!(c.max_tag_attrs, 256);
     assert_eq!(c.max_formatting_attrs, 16);
     assert_eq!(c.max_formatting_attr_bytes, 4 << 10);
@@ -1123,6 +1124,7 @@ fn the_counter_patch_does_not_change_trees() {
         max_nodes: usize::MAX,
         max_open_elements: usize::MAX,
         max_formatting_entries: usize::MAX,
+        max_pending_table_text: usize::MAX,
         ..Caps::default()
     };
     let mut a = String::from("<body>");
@@ -1288,26 +1290,73 @@ fn nested_svg(n: usize) -> String {
     format!("<body><svg>{}<text>end</text>", "<g>".repeat(n))
 }
 
+/// Start tags are dropped once the stack plus the formatting list plus 6 would pass the cap
+/// (`DROP_MARGIN` in parse.rs).
+const DROP_MARGIN: usize = 6;
+
 #[test]
-fn open_elements_cap_cuts_both_ways() {
+fn open_elements_cap_drops_start_tags_both_ways() {
     let caps = Caps::default();
     let max = caps.max_open_elements;
-    // `html`, `body` and `svg` are open below the `g` elements; `text` is one more.
-    let under = parse_with(&nested_svg(max - 4), &caps);
+    // `html`, `body` and `svg` are open below the `g` elements. The last start tag, `text`,
+    // comes with 3 + n open elements and an empty list: it passes while 3 + n + 6 <= max.
+    let whole = max - DROP_MARGIN - 3;
+    let under = parse_with(&nested_svg(whole), &caps);
     assert!(
         under.facts.cut.iter().all(|h| h.cap == "depth"),
         "{:?}",
         under.facts.cut
     );
-    assert_eq!(elements(&under.tree, "g").len(), max - 4);
+    assert_eq!(elements(&under.tree, "g").len(), whole);
+    assert_eq!(elements(&under.tree, "text").len(), 1);
+    let page = nested_svg(whole + 1);
+    let over = parse_with(&page, &caps);
+    // `text` is dropped, with its end tag; its text stays, in the last `g`.
+    let at = page.find("<text>").unwrap() as u64;
+    assert_eq!(
+        hits(&over.facts.cut, "open_elements"),
+        [&CapHit {
+            cap: "open_elements",
+            value: (whole + 4) as u64,
+            max: max as u64,
+            at: Some(at),
+            unread: 0,
+            dropped: 1,
+        }],
+        "{:?}",
+        over.facts.cut
+    );
+    assert!(elements(&over.tree, "text").is_empty());
+    assert!(text(&over.tree, over.tree.document()).ends_with("end"));
+    assert!(hits(&over.facts.cut, "work").is_empty());
+}
+
+/// `<body><svg>` and `n` nested `style` elements. In SVG a `style` is an ordinary element, but
+/// the gate never drops a start tag that may switch the tokenizer to raw text, so the stack
+/// can still pass the cap. The gate then stops the page there.
+fn nested_svg_styles(n: usize) -> String {
+    format!("<body><svg>{}<text>end</text>", "<style>".repeat(n))
+}
+
+#[test]
+fn open_elements_cap_stops_the_page_as_a_backstop() {
+    let caps = Caps::default();
+    let max = caps.max_open_elements;
+    let under = parse_with(&nested_svg_styles(max - 3), &caps);
+    assert!(hits(&under.facts.cut, "open_elements")[0].unread == 0);
     assert!(text(&under.tree, under.tree.document()).ends_with("end"));
-    let over = parse_with(&nested_svg(max - 3), &caps);
+    let page = nested_svg_styles(max - 2);
+    let over = parse_with(&page, &caps);
+    let at = page.find("<text>").unwrap() as u64;
     assert_eq!(
         hits(&over.facts.cut, "open_elements"),
         [&CapHit {
             cap: "open_elements",
             value: max as u64 + 1,
-            max: max as u64
+            max: max as u64,
+            at: Some(at),
+            unread: page.len() as u64 - at,
+            dropped: 0,
         }],
         "{:?}",
         over.facts.cut
@@ -1323,25 +1372,183 @@ fn markers(n: usize) -> String {
 }
 
 #[test]
-fn formatting_entries_cap_cuts_both_ways() {
+fn formatting_entries_cap_drops_start_tags_both_ways() {
     let caps = Caps::default();
     let max = caps.max_formatting_entries;
     let under = parse_with(&markers(max), &caps);
     assert!(under.facts.cut.is_empty(), "{:?}", under.facts.cut);
+    assert_eq!(elements(&under.tree, "object").len(), max);
     assert!(text(&under.tree, under.tree.document()).ends_with("end"));
-    let over = parse_with(&markers(max + 1), &caps);
+    let page = markers(max + 1);
+    let over = parse_with(&page, &caps);
+    let at = ("<body>".len() + max * "<table><object></table>".len() + "<table>".len()) as u64;
     assert_eq!(
-        hits(&over.facts.cut, "formatting_entries"),
-        [&CapHit {
+        over.facts.cut,
+        [CapHit {
             cap: "formatting_entries",
-            value: max as u64 + 1,
-            max: max as u64
+            value: max as u64,
+            max: max as u64,
+            at: Some(at),
+            unread: 0,
+            dropped: 1,
         }],
-        "{:?}",
-        over.facts.cut
     );
-    assert!(!text(&over.tree, over.tree.document()).contains("end"));
-    assert_eq!(over.facts.cut.len(), 1, "{:?}", over.facts.cut);
+    assert_eq!(elements(&over.tree, "object").len(), max);
+    assert!(text(&over.tree, over.tree.document()).ends_with("end"));
+}
+
+/// Re-review 4, M1: a page that leaves a `div` open per item goes past the open-elements
+/// cap. The text after the cap is kept in the deepest kept `div`, in order; tags whose
+/// content the tokenizer reads as raw text are kept, so script code never becomes text.
+#[test]
+fn text_after_the_open_elements_cap_is_kept() {
+    let caps = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    let mut page = String::from("<body>");
+    for i in 0..100 {
+        page.push_str(&format!("<div>x{i:03} "));
+    }
+    page.push_str("<script>if (a<b) { s = \"<p>no</p>\"; }</script>");
+    page.push_str("<textarea>t <i>no</i></textarea><title>T</title>");
+    page.push_str("<b>bold</b> <table><tr><td>cell &amp; more</td></tr></table> end");
+    let p = parse_with(&page, &caps);
+    // `html` and `body` and 24 divs: the 25th comes with 26 open, 26 + 6 = 32 passes; the
+    // 26th comes with 27 and is dropped.
+    let first = page.find("<div>x025").unwrap() as u64;
+    let h = hits(&p.facts.cut, "open_elements");
+    assert_eq!(h.len(), 1, "{:?}", p.facts.cut);
+    assert_eq!(h[0].at, Some(first));
+    assert_eq!(h[0].unread, 0);
+    // 75 divs, the `b`, `table`, `tr` and `td`.
+    assert_eq!(h[0].dropped, 79, "{:?}", h[0]);
+    assert!(hits(&p.facts.cut, "work").is_empty(), "{:?}", p.facts.cut);
+    assert_eq!(elements(&p.tree, "div").len(), 25);
+    let all = text(&p.tree, p.tree.document());
+    let expected: String = (0..100).map(|i| format!("x{i:03} ")).collect();
+    assert!(all.starts_with(&expected), "{all}");
+    let script = elements(&p.tree, "script");
+    assert_eq!(script.len(), 1);
+    assert_eq!(text(&p.tree, script[0]), "if (a<b) { s = \"<p>no</p>\"; }");
+    assert!(elements(&p.tree, "p").is_empty());
+    let textarea = elements(&p.tree, "textarea");
+    assert_eq!(text(&p.tree, textarea[0]), "t <i>no</i>");
+    assert_eq!(text(&p.tree, elements(&p.tree, "title")[0]), "T");
+    assert!(all.ends_with("bold cell & more end"), "{all}");
+}
+
+/// Re-review 4, C2: `<b>` left open under `depth` divs and a `table`, then `x&amp;` `n` times
+/// straight in the table. html5ever holds each piece of text back at no cost (one piece per
+/// run of text and one per character reference) and inserts them all at `</table>`, each with
+/// a walk over the stack to the `b`. A text before earns the allowance the insertion needs.
+fn held_back_text(n: usize, piece: &str) -> String {
+    format!(
+        "<body><p>{}</p><b>{}<table>{}</table>end",
+        "w ".repeat(500_000),
+        "<div>".repeat(4_000),
+        piece.repeat(n)
+    )
+}
+
+#[test]
+fn held_back_table_text_takes_bounded_work() {
+    let caps = Caps::default();
+    let extra = token_work_bound(&caps);
+    // Pieces per repeat: `x`, `&`; and ` x`, `\n`, `&`, ` y`, `\n` (newlines and
+    // character references start new tokens, and whitespace alternates with text).
+    for (piece, per) in [("x&amp;", 2usize), (" x\n&amp; y\n", 5)] {
+        let mut per_byte = Vec::new();
+        // Below the cap the pieces are inserted at `</table>`; above it the gate stops the page
+        // where the held-back text began.
+        for n in [
+            caps.max_pending_table_text / per,
+            10 * caps.max_pending_table_text / per,
+        ] {
+            let page = held_back_text(n, piece);
+            let (spent, p) = counted(&page, &caps);
+            let bound = allowed(&caps, page.len());
+            println!(
+                "held back {piece:?} x {n}: {} bytes, {spent} steps, allowed {bound}, token bound {extra}, {:?}",
+                page.len(),
+                p.facts.cut
+            );
+            assert!(
+                spent <= bound + extra,
+                "{piece:?} {n}: {spent} over {bound} + {extra}"
+            );
+            let held = hits(&p.facts.cut, "pending_table_text");
+            if n * per <= caps.max_pending_table_text {
+                assert!(held.is_empty(), "{:?}", p.facts.cut);
+            } else {
+                let at = page.find("<table>").unwrap() as u64 + "<table>".len() as u64;
+                assert_eq!(held.len(), 1, "{:?}", p.facts.cut);
+                assert_eq!(held[0].at, Some(at));
+                assert_eq!(held[0].unread, page.len() as u64 - at);
+                assert!(!text(&p.tree, p.tree.document()).contains('x'));
+            }
+            per_byte.push(spent as f64 / page.len() as f64);
+        }
+        assert!(
+            per_byte[1] <= per_byte[0],
+            "{piece:?}: {per_byte:?} steps per byte"
+        );
+    }
+}
+
+/// `<body><table>`, then `x&amp;` `n` times and one more `x`: 2n + 1 held-back pieces.
+fn table_text_pieces(n: usize) -> String {
+    format!("<body><table>{}x</table>end", "x&amp;".repeat(n))
+}
+
+#[test]
+fn pending_table_text_cap_cuts_both_ways() {
+    let caps = Caps::default();
+    let max = caps.max_pending_table_text;
+    let under = parse_with(&table_text_pieces((max - 1) / 2), &caps);
+    assert!(under.facts.cut.is_empty(), "{:?}", under.facts.cut);
+    assert!(text(&under.tree, under.tree.document()).ends_with("x&x&xend"));
+    let page = table_text_pieces(max.div_ceil(2));
+    let over = parse_with(&page, &caps);
+    assert_eq!(
+        over.facts.cut,
+        [CapHit {
+            cap: "pending_table_text",
+            value: max as u64 + 1,
+            max: max as u64,
+            at: Some("<body><table>".len() as u64),
+            unread: (page.len() - "<body><table>".len()) as u64,
+            dropped: 0,
+        }],
+    );
+    assert!(!text(&over.tree, over.tree.document()).contains('x'));
+}
+
+/// A broken page from real life: a text of `lines` lines, each with two entities, straight in
+/// a table (a lost `<td>`), after a normal table row.
+fn text_in_table(lines: usize) -> String {
+    let mut s = String::from("<body><table>\n  <tr><td>head</td></tr>\n");
+    for i in 0..lines {
+        s.push_str(&format!(
+            "Line {i} of the text, caf&eacute; and more &ndash; some words to fill it\n"
+        ));
+    }
+    s.push_str("  <tr><td>foot</td></tr>\n</table><p>end</p>");
+    s
+}
+
+#[test]
+fn text_straight_in_a_table_reads_whole() {
+    let p = parse(&text_in_table(300));
+    assert!(p.facts.cut.is_empty(), "{:?}", p.facts.cut);
+    let all = text(&p.tree, p.tree.document());
+    assert!(
+        all.contains("Line 299 of the text, café and more \u{2013} some"),
+        "{all}"
+    );
+    assert!(all.ends_with("end"));
 }
 
 /// Re-review 3, C1: `<i><span>` pairs (Noah's Ark keeps three `i` in the list), a `div` as
@@ -1379,14 +1586,15 @@ fn counted(page: &str, caps: &Caps) -> (u64, Parsed) {
 fn one_token_takes_bounded_work() {
     let caps = Caps::default();
     let extra = token_work_bound(&caps);
-    // With the default caps one token may take at most about 0.4 G steps (doc of
+    // With the default caps one token may take at most about 0.8 G steps (doc of
     // `token_work_bound`).
-    assert!(extra < 1 << 29, "{extra}");
+    assert!(extra < 1 << 30, "{extra}");
     type Shape = (&'static str, fn(usize) -> String, [usize; 2], &'static str);
     let shapes: [Shape; 2] = [
-        // 1,023 pairs fill the stack to the cap of 4,096 when `</b>` arrives, so the costly
-        // token runs at the largest stack the gate lets through; at 4 times that the list
-        // cap stops the page before it.
+        // 1,023 pairs fill the stack to the cap of 4,096 when `</b>` arrives, less the start
+        // tags dropped near it, so the costly token runs at the largest stack the gate lets
+        // through; at 4 times that the later pairs and the `div` are dropped, so `</b>` finds
+        // no furthest block and the page reads to its end.
         ("adoption shifts", adoption_shifts, [1_023, 4_092], "work"),
         ("near-equal b", near_equal_b, [500, 2_000], "work"),
     ];
@@ -1406,9 +1614,16 @@ fn one_token_takes_bounded_work() {
                 spent <= bound + extra,
                 "{name} {n}: {spent} steps over {bound} + {extra}"
             );
-            let gate: Vec<_> = p.facts.cut.iter().filter(|h| h.cap != "depth").collect();
-            assert_eq!(gate.len(), 1, "{name} {n}: {:?}", p.facts.cut);
+            // The gate stopped once; start tags dropped near a list cap do not stop it.
+            let gate: Vec<_> = p
+                .facts
+                .cut
+                .iter()
+                .filter(|h| h.cap != "depth" && h.dropped == 0)
+                .collect();
+            assert!(gate.len() <= 1, "{name} {n}: {:?}", p.facts.cut);
             if n == sizes[0] {
+                assert_eq!(gate.len(), 1, "{name} {n}: {:?}", p.facts.cut);
                 assert_eq!(gate[0].cap, first_cap, "{name} {n}");
             }
             per_byte.push(spent as f64 / page.len() as f64);

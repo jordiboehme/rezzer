@@ -123,6 +123,21 @@ pub struct Caps {
     /// Only hostile pages fill it: distinct formatting tags left open, or `object` markers
     /// that a table leaves behind.
     pub max_formatting_entries: usize,
+    /// Pieces of text html5ever holds back in a table, where text is not allowed (its "in table
+    /// text" mode). Checked like [`Caps::max_open_elements`] (`CapHit "pending_table_text"`).
+    /// Reason: html5ever stores these pieces without work and the next tag or comment inserts
+    /// them all, each with a walk over the stack, so their number bounds the work of that one
+    /// token ([`token_work_bound`]). The tokenizer starts a new piece at every newline,
+    /// character reference and NUL, so one line of text with two entities is about 6 pieces.
+    /// Measured 2026-11-24: the ten real pages of the web-text spike corpus peak at 2
+    /// (whitespace between table tags, MDN and Wikipedia), the deep pages cited at
+    /// [`Caps::max_work_per_byte`] and an e-mail like page in 10 nested tables at 0. A broken
+    /// page with a text of 300 lines straight in a table (a lost `<td>`), each line with two
+    /// entities, holds back 1,802 pieces, and 1,000 such lines 6,003. 8192 keeps about 1,360
+    /// such lines; a page that holds back more without a single tag is hostile or very broken.
+    /// A higher cap costs the bound linearly: about 39,000 steps per piece with the default
+    /// caps.
+    pub max_pending_table_text: usize,
 }
 
 impl Default for Caps {
@@ -140,6 +155,7 @@ impl Default for Caps {
             max_work_per_byte: 64,
             max_open_elements: 4096,
             max_formatting_entries: 256,
+            max_pending_table_text: 8192,
         }
     }
 }
@@ -149,23 +165,67 @@ impl Default for Caps {
 pub struct CapHit {
     /// The cap: `"nodes"`, `"depth"`, `"attrs"`, `"attr_bytes"`, `"data_url_bytes"`,
     /// `"tag_attrs"`, `"formatting_attrs"`, `"formatting_attr_bytes"`, `"work"`,
-    /// `"open_elements"` or `"formatting_entries"`.
+    /// `"open_elements"`, `"formatting_entries"` or `"pending_table_text"`.
     pub cap: &'static str,
     /// What the page asked for. For `"nodes"` the number of nodes the whole page would have
     /// made (text after the cap counted once per run of text); for `"depth"` the deepest
     /// depth; for the attribute caps the largest count or length seen (for `"tag_attrs"` the
     /// count where the scan stopped); for `"work"` the steps spent when the gate closed; for
-    /// `"open_elements"` and `"formatting_entries"` the list's length when the gate closed.
+    /// `"open_elements"`, `"formatting_entries"` and `"pending_table_text"` the longest length
+    /// seen when a start tag was dropped or the gate closed (below `max` when start tags were
+    /// only dropped).
     pub value: u64,
     /// The cap's value; for `"work"` the steps allowed for the bytes fed at that point.
     pub max: u64,
+    /// Where the loss from this cap begins, as a byte offset into the text: the first start tag
+    /// dropped near a list cap, or else the first byte whose content reached no tree when the
+    /// reading stopped (`"work"`, `"open_elements"`, `"formatting_entries"`,
+    /// `"pending_table_text"`, `"tag_attrs"`). `None` for the caps that cut in place without
+    /// a position (the attribute caps, `"nodes"`, `"depth"`). The offset is where html5ever's
+    /// tokenizer had read to, so it is exact to about one token.
+    pub at: Option<u64>,
+    /// Bytes at the end of the text that reached no tree because the reading stopped at this
+    /// cap: the stop is at the text's length less this. 0 when the reading went on (start tags
+    /// near a list cap were dropped and the text after them kept). When tags were dropped
+    /// first, the stop comes after [`CapHit::at`].
+    pub unread: u64,
+    /// Start tags dropped near [`Caps::max_open_elements`] or
+    /// [`Caps::max_formatting_entries`], so the text after them flows into the current element
+    /// (see [`parse_html`]); 0 for every other cap.
+    pub dropped: u64,
 }
 
 /// Records a cap hit once per cap, keeping the largest value, so the list stays as short as
 /// the list of caps.
 pub(crate) fn record(cut: &mut Vec<CapHit>, cap: &'static str, value: u64, max: u64) {
+    record_at(cut, cap, value, max, None, 0, 0);
+}
+
+/// Records a cap hit with the place of its loss: the first offset is kept, the unread bytes
+/// are the largest seen and the dropped tags add up.
+pub(crate) fn record_at(
+    cut: &mut Vec<CapHit>,
+    cap: &'static str,
+    value: u64,
+    max: u64,
+    at: Option<u64>,
+    unread: u64,
+    dropped: u64,
+) {
     match cut.iter_mut().find(|h| h.cap == cap) {
-        Some(h) => h.value = h.value.max(value),
-        None => cut.push(CapHit { cap, value, max }),
+        Some(h) => {
+            h.value = h.value.max(value);
+            h.at = h.at.or(at);
+            h.unread = h.unread.max(unread);
+            h.dropped = h.dropped.saturating_add(dropped);
+        }
+        None => cut.push(CapHit {
+            cap,
+            value,
+            max,
+            at,
+            unread,
+            dropped,
+        }),
     }
 }

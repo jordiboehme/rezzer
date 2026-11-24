@@ -4,16 +4,16 @@
 
 //! Chunked parsing of HTML text through html5ever into the capped [`Tree`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-use html5ever::TokenizerResult;
 use html5ever::buffer_queue::BufferQueue;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
-    StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
+    EndTag, StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use html5ever::tree_builder::{TreeBuilder, TreeBuilderOpts, TreeSink};
+use html5ever::{LocalName, TokenizerResult};
 
 use crate::scan::{Scan, Stop, Switch};
 use crate::sink::{COPY_STEPS_PER_BYTE, Handle, Sink};
@@ -88,15 +88,39 @@ const SINK_CALLS_PER_STEP: u64 = 3;
 /// node reserve of the depth pass and a few name questions.
 const STEPS_PER_ELEMENT: u64 = 16;
 
+/// Counted html5ever steps per held-back piece of table text besides its two stack walks.
+/// Reason: after the first piece reopened the list's elements, a piece's reconstruction stops
+/// at its first check, which is one of the two walks; 2 is spare for the loop steps around it.
+const PIECE_STEPS: u64 = 2;
+
+/// Sink calls per held-back piece of table text besides those of its walks: the foster
+/// parenting append and the append before the table it calls (2), and 2 spare.
+const PIECE_SINK_STEPS: u64 = 4;
+
+/// Pieces one token can add to the held-back table text. Reason: a character token is stored
+/// whole in the "in table text" mode, except that a mode that splits off leading whitespace
+/// (a `colgroup` in a table) stores the rest after the split as a second piece. The debug
+/// check after every token holds it to this.
+const PIECES_PER_TOKEN: u64 = 2;
+
+/// Start tags are dropped once the stack is within the formatting list's length plus this of
+/// [`Caps::max_open_elements`]. Reason: while start tags are dropped, a token can still push
+/// the list's elements that are not open (reconstruction), up to 4 implied elements and one
+/// void or raw text element; 1 is spare.
+const DROP_MARGIN: usize = 6;
+
 /// The most counted work one token can add, from the lengths of html5ever's stack of open
-/// elements and list of active formatting elements when the token starts: `(parser, sink)`.
-/// Not included: 8 steps per attribute byte of the token itself, the children the sink moves
-/// and its child scans (see [`parse_html`]).
-fn token_bound(open: u64, formatting: u64, caps: &Caps) -> (u64, u64) {
-    // A token adds at most one entry to the list (an element or a marker) and pushes at most
-    // the list's elements (reconstruction) plus the implied ones on the stack.
+/// elements, list of active formatting elements and held-back table text when the token
+/// starts: `(parser, sink)`. Not included: 8 steps per attribute byte of the token itself, the
+/// children the sink moves and its child scans (see [`parse_html`]).
+fn token_bound(open: u64, formatting: u64, pending: u64, caps: &Caps) -> (u64, u64) {
+    // A token adds at most one entry to the list (an element or a marker). The flush of the
+    // held-back table text and the token itself may each reopen the list's elements, and the
+    // token pushes at most the implied elements besides.
     let list = formatting.saturating_add(1);
-    let stack = open.saturating_add(list).saturating_add(IMPLIED_ELEMENTS);
+    let stack = open
+        .saturating_add(list.saturating_mul(2))
+        .saturating_add(IMPLIED_ELEMENTS);
     // Every walk and every shift visits or moves at most this many entries.
     let walk = stack.saturating_add(list);
     // The adoption agency's inner loop removes a node from the stack in every step but at
@@ -109,9 +133,9 @@ fn token_bound(open: u64, formatting: u64, caps: &Caps) -> (u64, u64) {
             .saturating_add(ADOPTION_WALKS)
             .saturating_mul(walk),
     );
-    // Reconstruction: per entry one stack walk to see if it is open, one for the insertion
-    // place of its new element and one step more.
-    let reconstruct = list.saturating_mul(3).saturating_mul(walk);
+    // Reconstruction, at most twice (the flush and the token): per entry one stack walk to see
+    // if it is open, one for the insertion place of its new element and one step more.
+    let reconstruct = list.saturating_mul(6).saturating_mul(walk);
     // The Noah's Ark check compares the new tag with every entry; a formatting tag carries at
     // most `max_formatting_attrs` attributes in `max_formatting_attr_bytes`, and html5ever
     // counts the attributes and name bytes once per sort round plus the value bytes.
@@ -125,39 +149,46 @@ fn token_bound(open: u64, formatting: u64, caps: &Caps) -> (u64, u64) {
     let noahs_ark = list.saturating_mul(2).saturating_mul(compare);
     // The tokenizer's duplicate check of the token's own attributes.
     let tag = (caps.max_tag_attrs as u64).saturating_mul(caps.max_tag_attrs as u64) / 2;
+    // The held-back table text, inserted by this token: per piece the reconstruction's check
+    // of the last list entry and the foster parenting search, one stack walk each.
+    let held = pending.saturating_mul(walk.saturating_mul(2).saturating_add(PIECE_STEPS));
     let parser = adoption
         .saturating_add(reconstruct)
         .saturating_add(OTHER_WALKS.saturating_mul(walk))
         .saturating_add(noahs_ark)
-        .saturating_add(tag);
-    // Elements made: up to 4 per outer adoption run, one per reopened entry, the implied ones
-    // and the token's own. All but the last are formatting elements, whose attributes the gate
-    // caps; the token's own attributes are not part of this bound.
+        .saturating_add(tag)
+        .saturating_add(held);
+    // Elements made: up to 4 per outer adoption run, one per reopened entry (twice), the
+    // implied ones and the token's own. All but the last are formatting elements, whose
+    // attributes the gate caps; the token's own attributes are not part of this bound.
     let made = ADOPTION_CALLS
         .saturating_mul(32)
-        .saturating_add(list)
+        .saturating_add(list.saturating_mul(2))
         .saturating_add(IMPLIED_ELEMENTS);
     let per_element = STEPS_PER_ELEMENT
         .saturating_add(attrs)
         .saturating_add(COPY_STEPS_PER_BYTE.saturating_mul(bytes));
     let sink = SINK_CALLS_PER_STEP
         .saturating_mul(parser)
-        .saturating_add(made.saturating_mul(per_element));
+        .saturating_add(made.saturating_mul(per_element))
+        .saturating_add(pending.saturating_mul(PIECE_SINK_STEPS));
     (parser, sink)
 }
 
 /// The most counted work one token can add once the gate has let it through, under `caps`:
 /// the gate's check before each token keeps html5ever's stack of open elements within
-/// [`Caps::max_open_elements`] and its list of active formatting elements within
-/// [`Caps::max_formatting_entries`], so every walk and every shift in the token is bounded,
+/// [`Caps::max_open_elements`], its list of active formatting elements within
+/// [`Caps::max_formatting_entries`] and its held-back table text within
+/// [`Caps::max_pending_table_text`], so every walk and every shift in the token is bounded,
 /// and so is the number of them. Not included, as they are not bounded by the caps: 8 steps per
 /// attribute byte of the token itself, the children the sink moves to a new parent and its
-/// child scans (see [`parse_html`]). With the default caps this is about 0.4 G steps: a few
-/// hundred milliseconds at the very worst, once per page, as the gate closes right after.
+/// child scans (see [`parse_html`]). With the default caps this is about 0.8 G steps, 0.32 G of
+/// them for the held-back table text. It is a bound in steps, not in time.
 pub fn token_work_bound(caps: &Caps) -> u64 {
     let (parser, sink) = token_bound(
         caps.max_open_elements as u64,
         caps.max_formatting_entries as u64,
+        caps.max_pending_table_text as u64,
         caps,
     );
     parser.saturating_add(sink)
@@ -166,6 +197,33 @@ pub fn token_work_bound(caps: &Caps) -> u64 {
 /// The elements html5ever keeps in its list of active formatting elements.
 const FORMATTING: [&str; 14] = [
     "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+
+/// Start tags that put a marker on the list of active formatting elements.
+const MARKERS: [&str; 7] = [
+    "applet", "caption", "marquee", "object", "td", "template", "th",
+];
+
+/// HTML elements that are never left open (void elements, and `frame`, `keygen`, `basefont`
+/// and `bgsound`, which html5ever pops at once too).
+const VOID: [&str; 18] = [
+    "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+    "keygen", "link", "meta", "param", "source", "track", "wbr",
+];
+
+/// Start tags after which the tree builder may switch the tokenizer to raw text, RCDATA or
+/// plaintext. They are never dropped: without its start tag, a script's code would be read
+/// as markup and end up as text.
+const SWITCHES: [&str; 9] = [
+    "script",
+    "style",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "textarea",
+    "title",
+    "plaintext",
 ];
 
 /// Parses `text` as an HTML document (scripting off, so `noscript` holds markup; declarative
@@ -179,36 +237,58 @@ const FORMATTING: [&str; 14] = [
 /// stack of open elements and its list of active formatting elements (markers included), the
 /// entries it moves in them, and the attributes and attribute bytes it compares, through the
 /// work counter of the vendored html5ever (`vendor/html5ever/VENDORED.md`). Before each token
-/// reaches the tree builder, the gate checks three things: the stack is at most
-/// [`Caps::max_open_elements`] long, the list at most [`Caps::max_formatting_entries`], and
+/// reaches the tree builder, the gate checks four things: the stack is at most
+/// [`Caps::max_open_elements`] long, the list at most [`Caps::max_formatting_entries`], the
+/// pieces of table text html5ever holds back at most [`Caps::max_pending_table_text`], and
 /// the counted work at most `max_work_per_byte` times the bytes fed so far plus
 /// [`WORK_ALLOWANCE`]. When one fails, no further token reaches the tree builder, nothing
 /// more is fed, the tree is frozen as it is and the failed check is recorded as a
-/// [`CapHit`] (`"open_elements"`, `"formatting_entries"` or `"work"`).
+/// [`CapHit`] (`"open_elements"`, `"formatting_entries"`, `"pending_table_text"` or
+/// `"work"`) with the byte offset where the loss begins and the bytes from there to the end.
+///
+/// Near the list caps the gate drops start tags instead, so the page goes on: once the stack
+/// is within the list's length plus 6 of its cap, every start tag but those of void elements
+/// and of elements whose content the tokenizer reads as raw text (`script`, `style`, `title`,
+/// `textarea` and the like) is dropped; once the list is full, the start tags that add to it
+/// (formatting elements and the marker elements `td`, `th`, `caption`, `object`, `applet`,
+/// `marquee` and `template`) are dropped. Text, comments and end tags still reach the tree
+/// builder, so the text after the cap flows into the current element, as the depth cap puts
+/// it. An end tag whose name is that of the last dropped start tag still open in the gate's
+/// count is dropped with it; other end tags pass and may close an element that was kept.
+/// The [`CapHit`] names the first dropped tag's offset and the number of dropped tags. While
+/// start tags are dropped, a list can grow only by reopened formatting elements and implied
+/// elements, so the hard caps above are a backstop and the bound below holds unchanged.
 ///
 /// Proven bound: the count stays at most `max_work_per_byte * bytes + WORK_ALLOWANCE` plus
 /// the work of the one token in progress when the gate closes plus the tokenizer's checks
 /// for the rest of the piece. The token's work is:
-/// - at most [`token_work_bound`]`(caps)`, a function of the two list caps and the
+/// - at most [`token_work_bound`]`(caps)`, a function of the three list caps and the
 ///   formatting attribute caps alone. The token starts with a stack of at most O =
-///   `max_open_elements` and a list of at most F = `max_formatting_entries` entries; inside
-///   it, the list grows by at most one entry and the stack by at most the list's elements
-///   (reconstruction) and 4 implied elements, so every walk and every shift touches at most
-///   W = O + 2F + 6 entries. The costliest part is the adoption agency: at most 2 calls of 8
-///   runs, whose inner loops together take at most S + 32 steps (S = O + F + 5, the stack:
-///   each step but 4 per run removes a node), each step a list walk and two shifts, plus 170
-///   other walks per call. Reconstruction adds 3 walks per entry, other rules 64 walks, the
-///   Noah's Ark check one comparison of two tags per entry, and the tokenizer's duplicate
-///   check `max_tag_attrs`^2 / 2. So html5ever's part is at most
-///   2 * (2 * S + 234) * W + (3 * (F + 1) + 64) * W + 2 * (F + 1) * C + `max_tag_attrs`^2 / 2,
-///   with C = (A + B) * (1 + ceil(log2(A + 1))) + B the count for one side of a comparison
-///   (A = [`Caps::max_formatting_attrs`], B = [`Caps::max_formatting_attr_bytes`]):
-///   quadratic in the caps, but a constant for a page. The sink adds at most 3 calls per counted step and at most
+///   `max_open_elements`, a list of at most F = `max_formatting_entries` entries and at most
+///   P = `max_pending_table_text` held-back pieces of table text. Inside it, the list grows by
+///   at most one entry, and the stack by at most twice the list's elements (reconstruction,
+///   once while the held-back text is inserted and once for the token) and 4 implied
+///   elements: S = O + 2(F + 1) + 4, and every walk and every shift touches at most
+///   W = S + F + 1 entries. The costliest part is the adoption agency: at most 2 calls of 8
+///   runs, whose inner loops together take at most S + 32 steps (each step but 4 per run
+///   removes a node), each step a list walk and two shifts, plus 170 other walks per call.
+///   Reconstruction adds 6 walks per entry, other rules 64 walks, the Noah's Ark check one
+///   comparison of two tags per entry, and the tokenizer's duplicate check
+///   `max_tag_attrs`^2 / 2. The deferred term: html5ever stores the text of a table in its
+///   "in table text" mode without work, at most 2 pieces per token, and the next other token
+///   inserts all of them. Each piece goes through reconstruction, which after the first piece
+///   stops at one walk (the first piece reopened every element and the stack only grows while
+///   the pieces are inserted), and through foster parenting, one more walk: 2W + 2 per piece.
+///   So html5ever's part is at most
+///   2 * (2 * S + 234) * W + (6 * (F + 1) + 64) * W + 2 * (F + 1) * C + `max_tag_attrs`^2 / 2
+///   plus P * (2 * W + 2), with C = (A + B) * (1 + ceil(log2(A + 1))) + B the count for one
+///   side of a comparison (A = [`Caps::max_formatting_attrs`], B =
+///   [`Caps::max_formatting_attr_bytes`]): quadratic in the caps, but a constant for a page.
+///   The sink adds at most 3 calls per counted step, 4 calls per held-back piece and at most
 ///   `16 + max_formatting_attrs + 8 * max_formatting_attr_bytes` steps per element it makes,
-///   for at most 2 * 32 + F + 5 elements. With the default caps this is about 0.42 G steps;
-///   the adoption probe at the full stack (4,096 elements) goes 3.1 M over. A debug check
-///   after every token holds each token to this bound for the lengths it started with, so
-///   every test and the fuzz target check it.
+///   for at most 2 * 32 + 2(F + 1) + 4 elements. With the default caps this is about 0.8 G
+///   steps. A debug check after every token holds each token to this bound for the lengths
+///   it started with, so every test and the fuzz target check it;
 /// - plus 8 steps per attribute byte of the token itself (bytes already fed, so at most 1/8
 ///   of what they added to the allowance);
 /// - plus the children the sink moves to a new parent (`reparent_children`, adoption agency
@@ -221,14 +301,19 @@ const FORMATTING: [&str; 14] = [
 ///   by the caps; the moved nodes are the current or recently made nodes, found at or near
 ///   the end.
 ///
+/// The bound is in counted steps. Every counted step is constant real work: a walk step, a
+/// moved entry, or one attribute or byte compared. No worst case in time is claimed. Measured
+/// 2026-11-24 in a release build: the adoption agency at a full stack (4,087 elements) took
+/// 1.4 ms with its whole page, and inserting 8,192 held-back pieces under 4,000 elements about
+/// 20 ms (its 1 MB page took 72 ms, a page of the same shape that the cap stops before the
+/// insertion 52 to 56 ms).
+///
 /// The tokenizer's checks for the rest of the piece are at most `max_tag_attrs` per
 /// attribute, because the byte pre-scan ([`crate::scan`]) stops the page before a tag with
 /// more attributes. The pre-scan is needed for that alone: the tokenizer compares each
 /// attribute with all earlier ones of the same tag before the tag reaches the gate, so one
 /// tag with k attributes would cost k * k / 2 steps that no check between tokens could stop.
-/// Every counted step is constant real work: a walk step, a moved entry, or one attribute or
-/// byte compared. Memory: the attribute bytes in the tree are at most 1/8 of the count; text
-/// is copied once.
+/// Memory: the attribute bytes in the tree are at most 1/8 of the count; text is copied once.
 pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Parsed {
     let opts = TreeBuilderOpts {
         scripting_enabled: false,
@@ -242,9 +327,14 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
         closed: Cell::new(false),
         switch: Cell::new(Switch::Data),
         caps: caps.clone(),
+        queue: BufferQueue::default(),
+        piece_end: Cell::new(0),
+        text_len: text.len() as u64,
+        token_end: Cell::new(0),
+        pending_from: Cell::new(None),
+        dropped: RefCell::new(Vec::new()),
     };
     let tokenizer = Tokenizer::new(gate, TokenizerOpts::default());
-    let queue = BufferQueue::default();
     let bytes = text.as_bytes();
     let mut scan = Scan::new(caps.max_tag_attrs as u64);
     let step = caps.chunk_bytes.clamp(1, MAX_PIECE);
@@ -262,7 +352,8 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
                     .saturating_mul(to as u64)
                     .saturating_add(WORK_ALLOWANCE),
             );
-            feed(&tokenizer, &queue, &text[fed..to]);
+            gate.piece_end.set(to);
+            feed(&tokenizer, &text[fed..to]);
             fed = to;
             if gate.closed.get() {
                 break 'pieces;
@@ -274,9 +365,14 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
                     scan.cdata(gate.adjusted_current_node_present_but_not_in_html_namespace());
                 }
                 Stop::TooMany { attrs } => {
-                    gate.builder
-                        .sink
-                        .cut("tag_attrs", attrs, caps.max_tag_attrs as u64);
+                    gate.builder.sink.cut_at(
+                        "tag_attrs",
+                        attrs,
+                        caps.max_tag_attrs as u64,
+                        to as u64,
+                        (text.len() - to) as u64,
+                        0,
+                    );
                     break 'pieces;
                 }
             }
@@ -297,11 +393,13 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
 
 /// Hands one piece to the tokenizer and lets it run until the piece is used up, as
 /// html5ever's own driver does (a `Script` result only pauses for a script runner, and
-/// Rezzer runs none).
-fn feed(tokenizer: &Tokenizer<Gate>, queue: &BufferQueue, piece: &str) {
+/// Rezzer runs none). The queue lives in the gate, so the gate can tell how far the tokenizer
+/// has read.
+fn feed(tokenizer: &Tokenizer<Gate>, piece: &str) {
     if piece.is_empty() {
         return;
     }
+    let queue = &tokenizer.sink.queue;
     queue.push_back(StrTendril::from_slice(piece));
     while !matches!(tokenizer.feed(queue), TokenizerResult::Done) {}
 }
@@ -313,6 +411,7 @@ struct TokenStart {
     sink: u64,
     open: u64,
     formatting: u64,
+    pending: u64,
     /// Bytes of the token's own attributes, plus one per attribute.
     own: u64,
 }
@@ -330,6 +429,17 @@ struct Gate {
     /// What the tree builder answered to the last start tag, for the pre-scan.
     switch: Cell<Switch>,
     caps: Caps,
+    /// The tokenizer's input: what is left of the piece being fed.
+    queue: BufferQueue,
+    /// The offset in the text where the piece being fed ends.
+    piece_end: Cell<usize>,
+    text_len: u64,
+    /// About where the last token ended: the offset the tokenizer had read to.
+    token_end: Cell<u64>,
+    /// About where the held-back table text began, while there is some.
+    pending_from: Cell<Option<u64>>,
+    /// Names of the start tags dropped near a list cap and not closed yet, for their end tags.
+    dropped: RefCell<Vec<LocalName>>,
 }
 
 impl Gate {
@@ -339,32 +449,100 @@ impl Gate {
         self.builder.sink.spent().saturating_add(parser)
     }
 
-    /// Closes the gate: no further token reaches the tree builder and the tree is frozen.
-    fn close(&self, cap: &'static str, value: u64, max: u64) {
-        self.closed.set(true);
-        self.builder.sink.stop(cap, value, max);
+    /// The offset in the text the tokenizer has read to: the end of the piece less what is
+    /// left in the queue. The tokenizer holds a few characters of a token in progress, so this
+    /// is exact to about one token. Constant work: the queue holds the rest of one piece in at
+    /// most a few buffers.
+    fn offset(&self) -> u64 {
+        let mut rest = Vec::new();
+        while let Some(buf) = self.queue.pop_front() {
+            rest.push(buf);
+        }
+        let left: usize = rest.iter().map(|b| b.len()).sum();
+        for buf in rest.into_iter().rev() {
+            self.queue.push_front(buf);
+        }
+        self.piece_end.get().saturating_sub(left) as u64
     }
 
-    /// The first of html5ever's two lists that is longer than its cap, with its length and
-    /// cap. Checked before every token, so a token starts with both lists within their caps.
+    /// Closes the gate: no further token reaches the tree builder and the tree is frozen. The
+    /// loss begins at `at`, the start of the token that was not let through, or earlier where
+    /// table text that html5ever held back began (it is lost too).
+    fn close(&self, cap: &'static str, value: u64, max: u64, at: u64) {
+        let at = match self.pending_from.get() {
+            Some(from) if self.builder.pending_table_text_len() > 0 => from.min(at),
+            _ => at,
+        };
+        self.closed.set(true);
+        self.builder
+            .sink
+            .stop(cap, value, max, at, self.text_len.saturating_sub(at));
+    }
+
+    /// The first of html5ever's lists that is longer than its cap, with its length and cap.
+    /// Checked before every token, so a token starts with every list within its cap.
     fn list_over(&self) -> Option<(&'static str, u64, u64)> {
-        let open = self.builder.open_elements_len();
-        if open > self.caps.max_open_elements {
-            return Some((
+        let lists = [
+            (
                 "open_elements",
-                open as u64,
-                self.caps.max_open_elements as u64,
-            ));
-        }
-        let formatting = self.builder.active_formatting_len();
-        if formatting > self.caps.max_formatting_entries {
-            return Some((
+                self.builder.open_elements_len(),
+                self.caps.max_open_elements,
+            ),
+            (
                 "formatting_entries",
-                formatting as u64,
-                self.caps.max_formatting_entries as u64,
-            ));
+                self.builder.active_formatting_len(),
+                self.caps.max_formatting_entries,
+            ),
+            (
+                "pending_table_text",
+                self.builder.pending_table_text_len(),
+                self.caps.max_pending_table_text,
+            ),
+        ];
+        lists
+            .into_iter()
+            .find(|&(_, len, cap)| len > cap)
+            .map(|(name, len, cap)| (name, len as u64, cap as u64))
+    }
+
+    /// Drops a start tag near a list cap, and the end tag of the last dropped start tag. True
+    /// when the token is dropped; `at` is where it starts.
+    fn drop_tag(&self, token: &Token, at: u64) -> bool {
+        let Token::TagToken(tag) = token else {
+            return false;
+        };
+        let name = &*tag.name;
+        if tag.kind == EndTag {
+            let mut dropped = self.dropped.borrow_mut();
+            if dropped.last().is_some_and(|d| *d == tag.name) {
+                dropped.pop();
+                return true;
+            }
+            return false;
         }
-        None
+        if VOID.contains(&name) || SWITCHES.contains(&name) {
+            return false;
+        }
+        let open = self.builder.open_elements_len();
+        let list = self.builder.active_formatting_len();
+        let (cap, value, max) = if open.saturating_add(list).saturating_add(DROP_MARGIN)
+            > self.caps.max_open_elements
+        {
+            ("open_elements", open, self.caps.max_open_elements)
+        } else if list >= self.caps.max_formatting_entries
+            && (FORMATTING.contains(&name) || MARKERS.contains(&name))
+        {
+            ("formatting_entries", list, self.caps.max_formatting_entries)
+        } else {
+            return false;
+        };
+        self.builder
+            .sink
+            .cut_at(cap, value as u64, max as u64, at, 0, 1);
+        if !tag.self_closing {
+            self.dropped.borrow_mut().push(tag.name.clone());
+        }
+        true
     }
 
     /// The counters and list lengths when a token starts, and the bytes of its own attributes.
@@ -383,29 +561,41 @@ impl Gate {
             sink: self.builder.sink.call_steps(),
             open: self.builder.open_elements_len() as u64,
             formatting: self.builder.active_formatting_len() as u64,
+            pending: self.builder.pending_table_text_len() as u64,
             own,
         }
     }
 
     /// Checks that one token's counted work stayed within [`token_bound`] for the lengths it
-    /// started with. Every test and the fuzz target run this check after every token.
+    /// started with, and that it held back at most [`PIECES_PER_TOKEN`] pieces of table text.
+    /// Every test and the fuzz target run this check after every token.
     #[cfg(debug_assertions)]
     fn check_token(&self, start: TokenStart) {
-        let (parser, sink) = token_bound(start.open, start.formatting, &self.caps);
+        let (parser, sink) = token_bound(start.open, start.formatting, start.pending, &self.caps);
         let did = html5ever::work_steps().wrapping_sub(start.parser);
         assert!(
             did <= parser,
-            "one token took {did} html5ever steps, over its bound {parser} (stack {}, list {})",
+            "one token took {did} html5ever steps, over its bound {parser} (stack {}, list {}, \
+             held back {})",
             start.open,
-            start.formatting
+            start.formatting,
+            start.pending
         );
         let own = start.own.saturating_mul(COPY_STEPS_PER_BYTE + 1);
         let sank = self.builder.sink.call_steps().wrapping_sub(start.sink);
         assert!(
             sank <= sink.saturating_add(own),
-            "one token took {sank} sink steps, over its bound {sink} + {own} (stack {}, list {})",
+            "one token took {sank} sink steps, over its bound {sink} + {own} (stack {}, list {}, \
+             held back {})",
             start.open,
-            start.formatting
+            start.formatting,
+            start.pending
+        );
+        let pending = self.builder.pending_table_text_len() as u64;
+        assert!(
+            pending <= start.pending + PIECES_PER_TOKEN,
+            "one token held back {} pieces of table text",
+            pending - start.pending
         );
     }
 
@@ -457,6 +647,9 @@ impl TokenSink for Gate {
         if self.closed.get() {
             return TokenSinkResult::Continue;
         }
+        // The token began where the one before it ended.
+        let at = self.token_end.get();
+        self.token_end.set(self.offset());
         let mut token = token;
         let mut start = false;
         if let Token::TagToken(tag) = &mut token {
@@ -470,12 +663,15 @@ impl TokenSink for Gate {
             }
         }
         if let Some((cap, value, max)) = self.list_over() {
-            self.close(cap, value, max);
+            self.close(cap, value, max, at);
             return TokenSinkResult::Continue;
         }
         let spent = self.spent();
         if spent > self.allowed.get() {
-            self.close("work", spent, self.allowed.get());
+            self.close("work", spent, self.allowed.get(), at);
+            return TokenSinkResult::Continue;
+        }
+        if self.drop_tag(&token, at) {
             return TokenSinkResult::Continue;
         }
         #[cfg(debug_assertions)]
@@ -483,6 +679,11 @@ impl TokenSink for Gate {
         let result = self.builder.process_token(token, line_number);
         #[cfg(debug_assertions)]
         self.check_token(before);
+        if self.builder.pending_table_text_len() == 0 {
+            self.pending_from.set(None);
+        } else if self.pending_from.get().is_none() {
+            self.pending_from.set(Some(at));
+        }
         if start {
             self.switch.set(match &result {
                 TokenSinkResult::RawData(RawKind::ScriptData | RawKind::ScriptDataEscaped(_)) => {
@@ -502,7 +703,7 @@ impl TokenSink for Gate {
         }
         // The last token may have grown a list past its cap; the end walks both lists.
         if let Some((cap, value, max)) = self.list_over() {
-            self.close(cap, value, max);
+            self.close(cap, value, max, self.token_end.get());
             return;
         }
         self.builder.end();

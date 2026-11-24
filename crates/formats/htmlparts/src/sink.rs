@@ -17,7 +17,7 @@ use html5ever::{Attribute, LocalName, Namespace, QualName, local_name, ns};
 
 use crate::parse::ParseFacts;
 use crate::tree::{Element, NodeId, NodeKind, Ns, Tree};
-use crate::{Caps, probe, record, work};
+use crate::{Caps, probe, record, record_at, work};
 
 /// Steps the depth pass in `finish` may take per node: one visit in the walk, one when the
 /// node is flattened, one when it is dropped below a fragment. Reserved before the work cap
@@ -201,12 +201,36 @@ impl Sink {
         record(&mut self.inner.borrow_mut().facts.cut, cap, value, max);
     }
 
-    /// A cap of the token gate was reached (`"work"`, `"open_elements"` or
-    /// `"formatting_entries"`): the tree is frozen as it is and the hit recorded.
-    pub(crate) fn stop(&self, cap: &'static str, value: u64, max: u64) {
-        let mut inner = self.inner.borrow_mut();
-        inner.frozen = true;
-        record(&mut inner.facts.cut, cap, value, max);
+    /// Records a cap hit of the token gate with the place of its loss (see [`CapHit`]):
+    /// `unread` bytes from `at` on reached no tree, `dropped` start tags were left out.
+    ///
+    /// [`CapHit`]: crate::CapHit
+    pub(crate) fn cut_at(
+        &self,
+        cap: &'static str,
+        value: u64,
+        max: u64,
+        at: u64,
+        unread: u64,
+        dropped: u64,
+    ) {
+        record_at(
+            &mut self.inner.borrow_mut().facts.cut,
+            cap,
+            value,
+            max,
+            Some(at),
+            unread,
+            dropped,
+        );
+    }
+
+    /// A cap of the token gate was reached (`"work"`, `"open_elements"`,
+    /// `"formatting_entries"` or `"pending_table_text"`): the tree is frozen as it is and the
+    /// hit recorded with the place from which nothing more reached the tree.
+    pub(crate) fn stop(&self, cap: &'static str, value: u64, max: u64, at: u64, unread: u64) {
+        self.inner.borrow_mut().frozen = true;
+        self.cut_at(cap, value, max, at, unread, 0);
     }
 
     /// The attributes that pass the caps, in source order; `existing` attributes are
