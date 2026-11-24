@@ -180,9 +180,10 @@ fn two_converts_on_one_output_refuse_the_second() {
         .unwrap()
         .unwrap();
     let _held = rezzer_collection::RunLock::acquire(&state).unwrap();
+    // Not quiet: a refused run shows no progress line, only why.
     let out = env
         .cmd()
-        .args(["convert", "src", "-o", "out", "--quiet"])
+        .args(["convert", "src", "-o", "out"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
@@ -191,6 +192,7 @@ fn two_converts_on_one_output_refuse_the_second() {
         stderr.starts_with("rezzer: another Rezzer run is using"),
         "{stderr}"
     );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert_eq!(text(&out.stdout), "");
 }
 
@@ -298,10 +300,12 @@ fn complete_units(run: &std::path::Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// A run of `rezzer convert src -o out --quiet --jobs 1` as a child process. Its output is
-/// piped when `piped` is set (with `--quiet` it is a line or two at most), else thrown away.
+/// A run of `rezzer convert src -o out --jobs 1` as a child process, parked at the read of
+/// unit [`PAUSE_AT`] by the test gate `REZZER_TEST_PAUSE_AT` (debug builds only) until the
+/// test stops it. With `quiet` it gets `--quiet`. Its output is piped when `piped` is set (a
+/// few lines at most: plain lines come every 10 s), else thrown away.
 #[cfg(unix)]
-fn spawn_convert(env: &Env, piped: bool) -> std::process::Child {
+fn spawn_convert(env: &Env, quiet: bool, piped: bool) -> std::process::Child {
     let out = || {
         if piped {
             std::process::Stdio::piped()
@@ -309,11 +313,21 @@ fn spawn_convert(env: &Env, piped: bool) -> std::process::Child {
             std::process::Stdio::null()
         }
     };
+    let gate = env.path("gate");
+    std::fs::create_dir_all(&gate).unwrap();
+    let mut args = vec!["convert", "src", "-o", "out", "--jobs", "1"];
+    if quiet {
+        args.push("--quiet");
+    }
     std::process::Command::new(assert_cmd::cargo::cargo_bin!("rezzer"))
-        .args(["convert", "src", "-o", "out", "--quiet", "--jobs", "1"])
+        .args(args)
         .env("HOME", env.path("home"))
         .env("XDG_CONFIG_HOME", env.path("config"))
         .env("REZZER_GENERATED_AT", AT)
+        .env(
+            "REZZER_TEST_PAUSE_AT",
+            format!("{PAUSE_AT}:{}", gate.display()),
+        )
         .current_dir(env.root.path())
         .stdin(std::process::Stdio::null())
         .stdout(out())
@@ -326,34 +340,35 @@ fn spawn_convert(env: &Env, piped: bool) -> std::process::Child {
 #[cfg(unix)]
 const RUN_FILES: usize = 200;
 
-/// The journal lines a run must have written before the test stops it: enough to be sure it
-/// is in the middle of its units, far fewer than [`RUN_FILES`].
+/// The unit whose read the gate holds: the units before it are done when the test stops the
+/// run, far fewer than [`RUN_FILES`].
 #[cfg(unix)]
-const LINES_BEFORE_STOP: usize = 20;
+const PAUSE_AT: usize = 20;
 
-/// The longest time the test waits for the journal lines. It is no measure: it only ends a
-/// test whose child hangs. The poll never sleeps a fixed time, so a slow machine only makes
-/// the wait longer, up to this.
+/// The longest time the test waits for the child. It is no measure: it only ends a test whose
+/// child hangs. The child cannot get past the gate, so a slow machine only makes the wait
+/// longer, up to this.
 #[cfg(unix)]
 const WAIT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// Polls the journal of `out/src` until it holds [`LINES_BEFORE_STOP`] lines. Panics when the
-/// child ended first, since then nothing would test the stop.
+/// Waits until the child is parked at the gate and the journal holds the units before it.
+/// The gate holds the run there, so nothing here races with it.
 #[cfg(unix)]
-fn wait_for_lines(env: &Env, child: &mut std::process::Child) {
+fn wait_parked(env: &Env, child: &mut std::process::Child) {
     let run = env.path("out/src");
+    let parked = env.path("gate/parked");
     let start = std::time::Instant::now();
-    while journal(&run).len() < LINES_BEFORE_STOP {
+    while !parked.exists() || complete_units(&run).len() < PAUSE_AT - 1 {
         if let Some(status) = child.try_wait().unwrap() {
-            panic!("the run ended ({status}) before the test could stop it");
+            panic!("the run ended ({status}) at no gate: is it a debug build?");
         }
-        assert!(start.elapsed() < WAIT_AT_MOST, "the run wrote no journal");
+        assert!(
+            start.elapsed() < WAIT_AT_MOST,
+            "the run did not reach the gate"
+        );
         std::thread::yield_now();
     }
-    assert!(
-        child.try_wait().unwrap().is_none(),
-        "the run ended before the test could stop it"
-    );
+    assert_eq!(complete_units(&run).len(), PAUSE_AT - 1);
 }
 
 /// Every Markdown file in the run folder (outside `.rezzer/`) has frontmatter that parses as
@@ -394,13 +409,13 @@ fn assert_units_parse(run: &std::path::Path) {
 fn a_killed_run_resumes_where_it_stopped() {
     let env = Env::new();
     env.source("src", RUN_FILES);
-    let mut child = spawn_convert(&env, false);
-    wait_for_lines(&env, &mut child);
+    let mut child = spawn_convert(&env, true, false);
+    wait_parked(&env, &mut child);
     // SIGKILL: the run gets no chance to clean up.
     child.kill().unwrap();
     child.wait().unwrap();
     let done = complete_units(&env.path("out/src")).len();
-    assert!(done < RUN_FILES, "{done}");
+    assert_eq!(done, PAUSE_AT - 1);
 
     let out = env
         .cmd()
@@ -421,9 +436,10 @@ fn a_killed_run_resumes_where_it_stopped() {
 fn ctrl_c_stops_the_run_and_says_how_to_resume() {
     let env = Env::new();
     env.source("src", RUN_FILES);
-    let mut child = spawn_convert(&env, true);
-    // The stop handler is set up before the first unit, so it is there once lines are.
-    wait_for_lines(&env, &mut child);
+    // Not quiet: the progress lines are checked too.
+    let mut child = spawn_convert(&env, false, true);
+    // The stop handler is set up before the first unit, so it is there at the gate.
+    wait_parked(&env, &mut child);
     rustix::process::kill_process(
         rustix::process::Pid::from_child(&child),
         rustix::process::Signal::INT,
@@ -431,9 +447,29 @@ fn ctrl_c_stops_the_run_and_says_how_to_resume() {
     .unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{}", out.status);
+    let stderr = text(&out.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    // The last progress line of a stopped run says so, never `done`, and the stopped line
+    // comes once, last.
+    let n = lines.len();
+    assert!(n >= 2, "{stderr}");
     assert_eq!(
-        text(&out.stderr),
-        "rezzer: stopped; run the same command again to resume\n"
+        lines[n - 1],
+        "rezzer: stopped; run the same command again to resume",
+        "{stderr}"
+    );
+    assert!(
+        lines[n - 2].starts_with(&format!("stopped: {} of {RUN_FILES} items", PAUSE_AT - 1)),
+        "{stderr}"
+    );
+    assert!(!lines.iter().any(|l| l.starts_with("done")), "{stderr}");
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("rezzer: stopped"))
+            .count(),
+        1,
+        "{stderr}"
     );
     let run: serde_json::Value =
         serde_json::from_slice(&std::fs::read(env.path("out/src/.rezzer/run.json")).unwrap())
@@ -441,9 +477,9 @@ fn ctrl_c_stops_the_run_and_says_how_to_resume() {
     assert_eq!(run["status"], "stopped", "{run}");
     let tmp = std::fs::read_dir(env.path("out/src/.rezzer/tmp")).unwrap();
     assert_eq!(tmp.count(), 0);
+    // The unit at the gate was cut by the stop: it is not journalled and not read.
     let done = complete_units(&env.path("out/src")).len();
-    assert!(done < RUN_FILES, "{done}");
-    // The summary of a stopped run counts what it read; a unit cut by the stop is not read.
+    assert_eq!(done, PAUSE_AT - 1);
     let summary = text(&out.stdout);
     assert!(
         summary.starts_with(&format!("converted src: {done} read, 0 unchanged")),

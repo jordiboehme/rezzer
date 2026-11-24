@@ -108,8 +108,8 @@ pub struct TestHooks {
     /// Called with `sync <folder path>` after each folder sync of a unit's outputs,
     /// `synced <address>` once a unit's outputs are all synced (on the worker that read it) and
     /// `append <address>` after each journal line of a unit, `remove <output path>` after each
-    /// move into `.rezzer/removed/` and `compact` right before the end's compaction, so a test
-    /// sees their order.
+    /// move into `.rezzer/removed/`, `compact` right before the end's compaction and
+    /// `hash <run leaf>` right before a ZIP source is hashed, so a test sees their order.
     pub events: Option<Hook>,
     /// Called with the planned run leaf after the plan and before the lock, so a test can
     /// change the output in between.
@@ -952,7 +952,25 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         skip,
     } = locked;
     let source_text = plan.source_text.clone();
-    // An archive is hashed once, from the handle the plan opened, for `run.json`.
+    // Checked before anything is written into the run folder, and before an archive on disk
+    // is hashed, so a refused run never leaves `planning`.
+    let previous = RunFile::load(&state)?;
+    if let Some(prev) = &previous
+        && prev.source != source_text
+    {
+        return Err(ConvertError::OtherSource {
+            run: run_path,
+            theirs: prev.source.clone(),
+        });
+    }
+    // An archive is hashed once, from the handle the plan opened, for `run.json`. That can
+    // take a while for a large one, so it is a phase of its own.
+    if !matches!(plan.form, Form::Folder) {
+        opts.progress.update(|p| p.phase = "hashing".to_string());
+        if let Some(hook) = &opts.hooks.events {
+            hook(&format!("hash {}", plan.leaf));
+        }
+    }
     let (source_kind, source_sha256, top) = match plan.form {
         Form::Folder => (SourceKind::Folder, None, None),
         Form::ZipFile(file) => {
@@ -966,22 +984,16 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
             (SourceKind::Zip, Some(sha), Some(Top::Bytes(bytes)))
         }
     };
-    // Checked before anything is written into the run folder. Bytes sent inline have no
-    // place of their own: other bytes under the same name are another source.
-    let previous = RunFile::load(&state)?;
-    if let Some(prev) = &previous {
-        let other_bytes = matches!(top, Some(Top::Bytes(_))) && prev.source_sha256 != source_sha256;
-        if prev.source != source_text || other_bytes {
-            let theirs = if other_bytes {
-                format!("{} with other bytes", prev.source)
-            } else {
-                prev.source.clone()
-            };
-            return Err(ConvertError::OtherSource {
-                run: run_path,
-                theirs,
-            });
-        }
+    // Bytes sent inline have no place of their own: other bytes under the same name are
+    // another source. They are known only once hashed.
+    if let Some(prev) = &previous
+        && matches!(top, Some(Top::Bytes(_)))
+        && prev.source_sha256 != source_sha256
+    {
+        return Err(ConvertError::OtherSource {
+            run: run_path,
+            theirs: format!("{} with other bytes", prev.source),
+        });
     }
     let tmp = lock.open_tmp(&state)?;
     let mut run_file = RunFile {
@@ -1067,7 +1079,10 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     // The counts once more, as the summary ends: a run with nothing to step through shows
     // its losses too.
     opts.progress.advance(0, &r.summary);
-    opts.progress.update(|p| p.phase = "done".to_string());
+    // A stopped run stays in the phase it stopped in (see `Progress::phase`).
+    if status == RunStatus::Done {
+        opts.progress.update(|p| p.phase = "done".to_string());
+    }
     Ok(RunReport {
         run_dir: run_path,
         address: plan.leaf,

@@ -39,7 +39,8 @@ impl ProgressUnit {
 /// How far a run is.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
-    /// The step the run is in: `planning`, `walking`, `reading`, `writing overviews` or `done`.
+    /// The step the run is in: `planning`, `hashing` (a ZIP archive, once the run has passed
+    /// its refusals), `walking`, `reading`, `writing overviews` or `done`.
     /// A stopped or failed run stays in the step it was in: the end is told by
     /// [`ProgressCell::finished`] and the run's status, not by this phase.
     pub phase: String,

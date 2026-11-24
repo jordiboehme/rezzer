@@ -11,8 +11,10 @@
 //! journal names only placed units.
 
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rezzer_collection::{
@@ -35,6 +37,19 @@ const PLANNING: &str = "planning";
 /// a due line and the end of the run are seen.
 const POLL_EVERY: Duration = Duration::from_millis(100);
 
+/// The phase the last progress line of a run that did not end as done shows.
+const STOPPED_PHASE: &str = "stopped";
+
+/// The test gate: `<n>:<folder>` parks the read of the nth unit until `<folder>/go` exists or
+/// the run is stopped, and says so with `<folder>/parked`. The tests of a killed and a stopped
+/// run use it, so they stop the run at a known unit and never race with it. Only a debug
+/// build (the one `cargo test` builds) looks at it; a release build never parks a read,
+/// whatever the environment says.
+const PAUSE_VAR: &str = "REZZER_TEST_PAUSE_AT";
+
+/// How often a read parked at the test gate looks for its way out. Only tests wait there.
+const GATE_POLL: Duration = Duration::from_millis(1);
+
 /// What the Ctrl-C handler does: asks the run to stop. The workers finish or cut the units in
 /// work, the run stores its state as stopped and ends.
 pub(crate) fn on_stop(cancel: &CancelToken) {
@@ -54,6 +69,12 @@ pub(crate) fn run(
         ..Request::default()
     };
     let cancel = request.cancel.clone();
+    let pause = if cfg!(debug_assertions) {
+        std::env::var(PAUSE_VAR).ok()
+    } else {
+        None
+    };
+    let hooks = test_hooks(pause.as_deref(), &cancel)?;
     let opts = ConvertOptions {
         source: ConvertSource::Path(args.source.clone()),
         output: args.output_dir.clone(),
@@ -61,19 +82,84 @@ pub(crate) fn run(
         workers: args.jobs.unwrap_or_else(default_workers),
         include_hidden: args.include_hidden,
         progress: Arc::new(ProgressCell::new()),
-        hooks: TestHooks::default(),
+        hooks,
     };
-    listen_for_stop(cancel)?;
+    let ending = Arc::new(Ending::default());
+    listen_for_stop(cancel, ending.clone())?;
     let stderr = std::io::stderr();
     let show = (!args.quiet).then(|| stderr.is_terminal());
-    let report = watch(&pipeline, &opts, show, &mut stderr.lock()).map_err(|e| e.to_string())?;
-    finish(&report)
+    let result = watch(&pipeline, &opts, show, &ending, &mut stderr.lock());
+    if !ending.claim() {
+        // A second Ctrl-C came first: its handler prints the stopped line and ends the
+        // process, so nothing more is said here.
+        loop {
+            std::thread::park();
+        }
+    }
+    finish(&result.map_err(|e| e.to_string())?)
+}
+
+/// The hooks of a run: the test gate ([`PAUSE_VAR`]) when `pause` is given in a debug build,
+/// else none.
+fn test_hooks(pause: Option<&str>, cancel: &CancelToken) -> Result<TestHooks, String> {
+    let Some(value) = pause.filter(|_| cfg!(debug_assertions)) else {
+        return Ok(TestHooks::default());
+    };
+    let bad = || format!("{PAUSE_VAR} must be <n>:<folder> with n from 1 on, not {value:?}");
+    let (n, folder) = value.split_once(':').ok_or_else(bad)?;
+    let n: u64 = n.parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
+    let folder = PathBuf::from(folder);
+    let cancel = cancel.clone();
+    let seen = AtomicU64::new(0);
+    Ok(TestHooks {
+        before_read: Some(Arc::new(move |_: &str| {
+            if seen.fetch_add(1, Ordering::SeqCst) + 1 != n {
+                return;
+            }
+            let _ = std::fs::write(folder.join("parked"), b"");
+            while !folder.join("go").exists() && !cancel.is_cancelled() {
+                std::thread::sleep(GATE_POLL);
+            }
+        })),
+        ..TestHooks::default()
+    })
+}
+
+/// Who ends the process: the main thread when the run is over, or the second Ctrl-C. Only one
+/// of them prints the stopped line.
+#[derive(Debug, Default)]
+struct Ending {
+    claimed: AtomicBool,
+    /// A progress line on a terminal has no newline yet.
+    line_open: AtomicBool,
+}
+
+impl Ending {
+    /// True for the first caller only.
+    fn claim(&self) -> bool {
+        !self.claimed.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// What a second Ctrl-C prints before it ends the process: the stopped line, after a newline
+/// when a progress line is open on the terminal. `None` when the main thread is ending the
+/// run already and prints the stopped line itself.
+fn second_stop(ending: &Ending) -> Option<String> {
+    if !ending.claim() {
+        return None;
+    }
+    let newline = if ending.line_open.load(Ordering::SeqCst) {
+        "\n"
+    } else {
+        ""
+    };
+    Some(format!("{newline}rezzer: {STOPPED}\n"))
 }
 
 /// Starts the thread that waits for Ctrl-C. The handler is in place when this returns, so a
 /// Ctrl-C from then on stops the run the safe way. The thread is never joined: it ends with
 /// the process.
-fn listen_for_stop(cancel: CancelToken) -> Result<(), String> {
+fn listen_for_stop(cancel: CancelToken, ending: Arc<Ending>) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -90,10 +176,12 @@ fn listen_for_stop(cancel: CancelToken) -> Result<(), String> {
                     return;
                 }
                 on_stop(&cancel);
-                if signal.recv().await.is_some() {
+                if signal.recv().await.is_some()
+                    && let Some(line) = second_stop(&ending)
+                {
                     // Once a handler is in place the system's own Ctrl-C (end the process) is
                     // gone, so the second one ends it here.
-                    let _ = writeln!(std::io::stderr(), "\nrezzer: {STOPPED}");
+                    let _ = std::io::stderr().write_all(line.as_bytes());
                     std::process::exit(1);
                 }
             });
@@ -140,9 +228,10 @@ fn watch(
     pipeline: &Pipeline,
     opts: &ConvertOptions,
     show: Option<bool>,
+    ending: &Arc<Ending>,
     err: &mut impl Write,
 ) -> Result<RunReport, ConvertError> {
-    let mut shown = Shown::new(show);
+    let mut shown = Shown::new(show, ending.clone());
     let started = Instant::now();
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
@@ -163,9 +252,13 @@ fn watch(
             Err(panic) => std::panic::resume_unwind(panic),
         };
         // The run is over, so this snapshot holds the final counts. A run that gave an error
-        // shows none: the error says it all.
-        if result.is_ok() {
-            shown.offer(started.elapsed(), &opts.progress.snapshot(), true, err);
+        // shows none: the error says it all. A run that did not end as done says so.
+        if let Ok(report) = &result {
+            let mut p = opts.progress.snapshot();
+            if report.status != RunStatus::Done {
+                p.phase = STOPPED_PHASE.to_string();
+            }
+            shown.offer(started.elapsed(), &p, true, err);
         }
         shown.end(err);
         result
@@ -178,14 +271,17 @@ struct Shown {
     line: Option<ProgressLine>,
     /// The last line shown, so the final one is not shown twice.
     last: Option<String>,
+    /// Told whether a line is open on the terminal.
+    ending: Arc<Ending>,
 }
 
 impl Shown {
-    fn new(show: Option<bool>) -> Shown {
+    fn new(show: Option<bool>, ending: Arc<Ending>) -> Shown {
         Shown {
             show,
             line: show.map(ProgressLine::new),
             last: None,
+            ending,
         }
     }
 
@@ -229,6 +325,7 @@ impl Shown {
             // Spaces clear what is left of a longer line before.
             let width = self.last.as_ref().map_or(0, |l| l.chars().count());
             let pad = width.saturating_sub(text.chars().count());
+            self.ending.line_open.store(true, Ordering::SeqCst);
             write!(err, "\r{text}{}", " ".repeat(pad))
         } else {
             writeln!(err, "{text}")
@@ -242,6 +339,7 @@ impl Shown {
         if self.show == Some(true) && self.last.is_some() {
             let _ = writeln!(err);
             let _ = err.flush();
+            self.ending.line_open.store(false, Ordering::SeqCst);
         }
     }
 }
@@ -329,8 +427,9 @@ mod tests {
         }));
         let p = pipeline();
         let mut shown = Vec::new();
+        let ending = Arc::new(Ending::default());
         let report = std::thread::scope(|scope| {
-            let run = scope.spawn(|| watch(&p, &opts, Some(false), &mut shown));
+            let run = scope.spawn(|| watch(&p, &opts, Some(false), &ending, &mut shown));
             wait.recv().unwrap();
             on_stop(&token);
             run.join().unwrap()
@@ -340,9 +439,10 @@ mod tests {
         assert_eq!(exit_code(&report), 1);
         let tmp = std::fs::read_dir(report.run_dir.join(".rezzer/tmp")).unwrap();
         assert_eq!(tmp.count(), 0);
-        // The last line shown holds the final counts.
+        // The last line shown holds the final counts, and says the run stopped.
         let shown = String::from_utf8(shown).unwrap();
         let last = shown.lines().last().unwrap();
+        assert!(last.starts_with("stopped: "), "{shown}");
         let p = opts.progress.snapshot();
         assert!(
             last.ends_with(&format!(
@@ -379,7 +479,7 @@ mod tests {
     #[test]
     fn a_terminal_line_is_rewritten_in_place_and_ends_with_a_new_line() {
         let mut out = Vec::new();
-        let mut shown = Shown::new(Some(true));
+        let mut shown = Shown::new(Some(true), Arc::default());
         let mut p = rezzer_collection::Progress {
             phase: "reading".to_string(),
             total: Some(100),
@@ -408,9 +508,108 @@ mod tests {
     #[test]
     fn quiet_shows_nothing() {
         let mut out = Vec::new();
-        let mut shown = Shown::new(None);
+        let mut shown = Shown::new(None, Arc::default());
         shown.offer(Duration::ZERO, &Default::default(), true, &mut out);
         shown.end(&mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_stopped_line_comes_once() {
+        // A second Ctrl-C before the run is over: the handler prints it, the main thread
+        // then says nothing.
+        let ending = Ending::default();
+        assert_eq!(
+            second_stop(&ending).as_deref(),
+            Some("rezzer: stopped; run the same command again to resume\n")
+        );
+        assert!(!ending.claim());
+        // A second Ctrl-C after the main thread began to end the run: nothing from it.
+        let ending = Ending::default();
+        assert!(ending.claim());
+        assert_eq!(second_stop(&ending), None);
+        // An open line on a terminal is ended first.
+        let ending = Ending::default();
+        ending.line_open.store(true, Ordering::SeqCst);
+        assert!(
+            second_stop(&ending)
+                .unwrap()
+                .starts_with("\nrezzer: stopped")
+        );
+    }
+
+    #[test]
+    fn a_terminal_line_is_open_until_it_ends() {
+        let ending = Arc::new(Ending::default());
+        let mut shown = Shown::new(Some(true), ending.clone());
+        let mut out = Vec::new();
+        shown.offer(Duration::ZERO, &Default::default(), false, &mut out);
+        assert!(ending.line_open.load(Ordering::SeqCst));
+        shown.end(&mut out);
+        assert!(!ending.line_open.load(Ordering::SeqCst));
+        // Plain lines are never open.
+        let ending = Arc::new(Ending::default());
+        let mut shown = Shown::new(Some(false), ending.clone());
+        shown.offer(Duration::ZERO, &Default::default(), false, &mut out);
+        assert!(!ending.line_open.load(Ordering::SeqCst));
+    }
+
+    /// The test gate is honoured only by a debug build. Run with `--release`, this checks that
+    /// a release build ignores it.
+    #[test]
+    fn only_a_debug_build_has_the_test_gate() {
+        let hooks = test_hooks(Some("1:/nowhere"), &CancelToken::default()).unwrap();
+        assert_eq!(hooks.before_read.is_some(), cfg!(debug_assertions));
+        assert!(
+            test_hooks(None, &CancelToken::default())
+                .unwrap()
+                .before_read
+                .is_none()
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_gate_parks_the_nth_read_until_go_or_a_stop() {
+        fn wait_for(path: &std::path::Path) {
+            let start = Instant::now();
+            while !path.exists() {
+                assert!(start.elapsed() < WAIT_AT_MOST, "never parked");
+                std::thread::yield_now();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let value = format!("2:{}", dir.path().display());
+        let cancel = CancelToken::default();
+        let hooks = test_hooks(Some(&value), &cancel).unwrap();
+        let hook = hooks.before_read.unwrap();
+        hook("a");
+        assert!(!dir.path().join("parked").exists());
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| hook("b"));
+            wait_for(&dir.path().join("parked"));
+            assert!(!second.is_finished());
+            std::fs::write(dir.path().join("go"), b"").unwrap();
+            second.join().unwrap();
+        });
+        hook("c");
+
+        let dir = tempfile::tempdir().unwrap();
+        let value = format!("1:{}", dir.path().display());
+        let hooks = test_hooks(Some(&value), &cancel).unwrap();
+        let hook = hooks.before_read.unwrap();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| hook("a"));
+            wait_for(&dir.path().join("parked"));
+            on_stop(&cancel);
+            first.join().unwrap();
+        });
+
+        for bad in ["", "0:/x", "x:/x", "3"] {
+            let Err(err) = test_hooks(Some(bad), &CancelToken::default()) else {
+                panic!("{bad:?} was taken");
+            };
+            assert!(err.starts_with(PAUSE_VAR), "{err}");
+        }
     }
 }

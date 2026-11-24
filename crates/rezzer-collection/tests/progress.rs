@@ -372,3 +372,60 @@ fn a_watcher_that_sees_finished_then_snapshots_sees_the_end() {
         assert_eq!((snap.done, snap.total, snap.read), (5, Some(5), 5));
     });
 }
+
+/// A ZIP archive is hashed once the run has passed its refusals (one file, lock, other
+/// source): that step is a phase of its own, so a watcher can show it, and a refused run
+/// never leaves `planning`.
+#[test]
+fn hashing_an_archive_is_a_phase_after_the_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = dir.path().join("docs.zip");
+    std::fs::write(&zip, zip_stored(&[("m.txt", b"member\n")])).unwrap();
+    let out = dir.path().join("out");
+    let (pipe, _) = counting_pipeline("1");
+    let progress = Arc::new(ProgressCell::new());
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (cell, log) = (progress.clone(), seen.clone());
+    let mut o = opts(&zip, &out);
+    o.progress = progress.clone();
+    o.hooks = TestHooks {
+        events: Some(Arc::new(move |what: &str| {
+            if what.starts_with("hash ") {
+                log.lock().unwrap().push(cell.snapshot().phase);
+            }
+        })),
+        ..TestHooks::default()
+    };
+    let first = convert(&pipe, &o).unwrap();
+    assert_eq!(first.status, RunStatus::Done);
+    assert_eq!(*seen.lock().unwrap(), ["hashing"]);
+
+    // The run folder now belongs to another source: refused before the hash.
+    let run = first.run_dir.join(".rezzer/run.json");
+    let text = std::fs::read_to_string(&run).unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["source"] = serde_json::Value::String("/somewhere/else/docs.zip".to_string());
+    std::fs::write(&run, serde_json::to_vec(&v).unwrap()).unwrap();
+    seen.lock().unwrap().clear();
+    assert!(convert(&pipe, &o).is_err());
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(progress.snapshot().phase, "planning");
+}
+
+/// The progress of a stopped run stays in the last phase it was in, as [`Progress::phase`]
+/// says: `done` is only for a run that is done.
+#[test]
+fn a_stopped_run_keeps_its_phase() {
+    let (_dir, src, out) = five();
+    let (pipe, _) = counting_pipeline("1");
+    let mut o = opts(&src, &out);
+    let cancel = o.request.cancel.clone();
+    o.hooks = TestHooks {
+        before_read: Some(Arc::new(move |_| cancel.cancel())),
+        ..TestHooks::default()
+    };
+    let r = convert(&pipe, &o).unwrap();
+    assert_eq!(r.status, RunStatus::Stopped);
+    // It ends its overviews after the stop, then stays there.
+    assert_eq!(o.progress.snapshot().phase, "writing overviews");
+}
