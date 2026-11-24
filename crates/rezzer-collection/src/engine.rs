@@ -131,6 +131,10 @@ pub struct TestHooks {
     /// Called with a member's unit address right before it is unpacked: `Some(error)` makes
     /// the reads of its archive's bytes fail with that I/O error during that unpack.
     pub member_read_error: Option<ErrorHook>,
+    /// Called with a nested archive's address when it is unpacked from its parent:
+    /// `Some(error)` makes the reads of the parent's bytes fail with that I/O error during
+    /// that unpack.
+    pub nested_read_error: Option<ErrorHook>,
     /// Makes the end of a run see a file system that gives no file identity (inode 0), as
     /// some Windows file systems do.
     pub no_file_identity: bool,
@@ -369,6 +373,9 @@ const ARCHIVE_WHAT: &str = "archive";
 struct Shared {
     total: Total,
     lines_left: u64,
+    /// Nested archives that could not be read in this run (an I/O error, a change while
+    /// read): the archives around them keep no stamp, so the next run walks them again.
+    unreadable: Vec<String>,
 }
 
 /// Makes `archive` one not-read line of its parent level (for the run's own archive, the
@@ -1813,6 +1820,7 @@ impl Run<'_> {
             let mut shared = Shared {
                 total: Total::new(limits),
                 lines_left: limits.max_container_entries,
+                unreadable: Vec::new(),
             };
             self.walk_archive(
                 archive,
@@ -1824,6 +1832,16 @@ impl Run<'_> {
                 &mut walked,
                 &mut carried,
             )?;
+            // A nested archive that could not be read may be read next time: no archive
+            // around it is stored as unchanged, so the next run opens them and tries again.
+            if !shared.unreadable.is_empty() {
+                self.containers.retain(|(address, _, _)| {
+                    !shared
+                        .unreadable
+                        .iter()
+                        .any(|lost| at_or_under(lost, address))
+                });
+            }
         }
         walked
             .units
@@ -1896,6 +1914,9 @@ impl Run<'_> {
         let mut open = match opened {
             Ok(open) => open,
             Err(fail) => {
+                if nested && matches!(fail, OpenFail::Unreadable(_)) {
+                    shared.unreadable.push(archive.address.clone());
+                }
                 lose_archive(&archive, fail, shared, walked);
                 return Ok(());
             }
@@ -2043,13 +2064,27 @@ impl Run<'_> {
             return false;
         }
         let registry = ctx.pipeline.registry();
-        self.entries
-            .range::<str, _>((
-                std::ops::Bound::Included(address),
-                std::ops::Bound::Unbounded,
-            ))
-            .take_while(|(k, _)| k.starts_with(address))
-            .filter(|(k, _)| at_or_under(k, address))
+        let under = || {
+            self.entries
+                .range::<str, _>((
+                    std::ops::Bound::Included(address),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(k, _)| k.starts_with(address))
+                .filter(|(k, _)| at_or_under(k, address))
+        };
+        // Archives inside that were not read (one line `<parent>//<leaf>` each): the old lines
+        // under them stay as they were and say nothing about this archive now.
+        let lost: Vec<String> = under()
+            .filter(|(k, e)| {
+                e.kind == JournalKind::NotRead
+                    && e.what.as_deref() == Some(ARCHIVE_WHAT)
+                    && k.contains("//")
+            })
+            .map(|(k, _)| k.replacen("//", "/", 1))
+            .collect();
+        under()
+            .filter(|(k, _)| !lost.iter().any(|l| at_or_under(k, l)))
             .all(|(k, e)| match e.kind {
                 JournalKind::Level => e.settings == ctx.settings,
                 JournalKind::Unit => {

@@ -313,9 +313,26 @@ impl Ctx<'_> {
                     remaining_total: u64::MAX,
                 };
                 let mut bytes = Vec::new();
-                parent
-                    .copy_to(index, &mut bytes, caps)
-                    .map_err(|e| OpenFail::Why(member_why(&e, &shown, Some(size))))?;
+                // As for a member (see `unpack`): an I/O error reading the parent may pass and
+                // is tried again; anything else comes from the bytes and is settled.
+                parent.failed.borrow_mut().take();
+                *parent.inject.borrow_mut() = self
+                    .opts
+                    .hooks
+                    .nested_read_error
+                    .as_ref()
+                    .and_then(|hook| hook(&archive.address));
+                let copied = parent.copy_to(index, &mut bytes, caps);
+                parent.inject.borrow_mut().take();
+                let io = parent.failed.borrow_mut().take();
+                if let Err(e) = copied {
+                    return Err(match io {
+                        Some((_, text)) => {
+                            OpenFail::Unreadable(format!("could not be read: {text}"))
+                        }
+                        None => OpenFail::Why(member_why(&e, &shown, Some(size))),
+                    });
+                }
                 bytes
             }
         };

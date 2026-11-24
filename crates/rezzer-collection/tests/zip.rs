@@ -2069,3 +2069,77 @@ fn a_member_read_error_is_tried_again() {
     assert!(not_read(&r.run_dir).is_empty());
     assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
+
+// Task 9c fix round 3: the walk's unpack of a nested archive.
+
+#[test]
+fn an_io_error_while_the_walk_unpacks_an_inner_archive_is_tried_again() {
+    let (_dir, src, out) = dirs();
+    let inner = zip_stored(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]);
+    let outer = |x: &[u8]| zip_stored(&[("inner.zip", &inner[..]), ("x.txt", x)]);
+    std::fs::write(src.join("outer.zip"), outer(b"one\n")).unwrap();
+    let (p, _) = counting_pipeline("1");
+    run(&p, &opts(&src, &out));
+    // x.txt changes and a new reader version reads every member again, so the walk opens the
+    // outer archive and unpacks the inner one it knows from the journal.
+    std::fs::write(src.join("outer.zip"), outer(b"two\n")).unwrap();
+    let p = counting_pipeline_with("2", Arc::default(), Config::default());
+    let hooks = TestHooks {
+        nested_read_error: Some(Arc::new(|address: &str| {
+            (address == "src/outer.zip/inner.zip").then(|| "bad sector".to_string())
+        })),
+        ..TestHooks::default()
+    };
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/outer.zip//inner.zip");
+    assert!(lines[0].1.starts_with("could not be read"), "{lines:?}");
+    assert!(lines[0].1.contains("bad sector"), "{lines:?}");
+    assert!(out.join("src/outer.zip/inner.zip/a.txt.md").is_file());
+    // Nothing changed since, but the read error may have passed: the walk tries again.
+    let (r, events) = run_events(&p, opts(&src, &out));
+    assert!(
+        events.iter().any(|e| e == "open src/outer.zip/inner.zip"),
+        "{events:?}"
+    );
+    assert!(
+        not_read(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read(&r.run_dir)
+    );
+    assert_eq!(units(&r.run_dir).len(), 3);
+}
+
+#[test]
+fn damaged_inner_bytes_found_by_the_walk_are_settled() {
+    let (_dir, src, out) = dirs();
+    let inner = zip_stored(&[("a.txt", &noise(4096, 51)[..])]);
+    let bytes = zip_stored(&[("inner.zip", &inner[..]), ("x.txt", b"x\n")]);
+    std::fs::write(src.join("outer.zip"), &bytes).unwrap();
+    let (p, _) = counting_pipeline("1");
+    run(&p, &opts(&src, &out));
+    // One byte of the stored inner archive's data flips: the outer directory, and so the
+    // inner archive's member stamp, stay the same, but its CRC fails when it is unpacked.
+    let mut broken = bytes.clone();
+    let at = 30 + "inner.zip".len() + 200;
+    broken[at] ^= 0x5a;
+    std::fs::write(src.join("outer.zip"), &broken).unwrap();
+    // A new reader version reads the members again, so the walk opens the inner archive
+    // instead of carrying it: the journal says it is an archive, and the walk unpacks it.
+    let p = counting_pipeline_with("2", Arc::default(), Config::default());
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/outer.zip//inner.zip");
+    assert!(!lines[0].1.starts_with("could not be read"), "{lines:?}");
+    // The bytes stay damaged: the next run opens nothing.
+    let (_, events) = run_events(&p, opts(&src, &out));
+    assert!(opens(&events).is_empty(), "{events:?}");
+}
