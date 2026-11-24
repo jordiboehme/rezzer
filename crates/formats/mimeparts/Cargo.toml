@@ -10,3 +10,4 @@ repository = "https://github.com/jordiboehme/rezzer"
 [dependencies]
 base64.workspace = true
 mail-parser.workspace = true
+percent-encoding.workspace = true

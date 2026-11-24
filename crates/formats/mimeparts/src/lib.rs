@@ -18,9 +18,12 @@
 #![forbid(unsafe_code)]
 
 mod b64;
+mod cid;
+mod mhtml;
 mod qp;
 mod work;
 
+pub use cid::cid_matches;
 pub use work::work_steps;
 
 use mail_parser::{Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind};
@@ -153,6 +156,8 @@ pub struct Message {
     pub headers: Vec<(String, String)>,
     pub parts: Vec<Part>,
     pub problems: Vec<Problem>,
+    /// Built once from the parts, for [`Message::root_html`] and the lookups.
+    index: mhtml::Index,
 }
 
 impl Message {
@@ -316,10 +321,18 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if walk.unterminated {
         walk.problems.push(Problem::Unterminated);
     }
+    let root_param = |name: &str| {
+        root.is_multipart()
+            .then(|| root.content_type())
+            .flatten()
+            .and_then(|ct| ct.attribute(name))
+    };
+    let index = mhtml::Index::build(&walk.parts, root_param("start"), root_param("type"));
     Ok(Message {
         headers,
         parts: walk.parts,
         problems: walk.problems,
+        index,
     })
 }
 
