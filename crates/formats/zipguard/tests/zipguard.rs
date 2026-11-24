@@ -992,7 +992,12 @@ fn a_flagged_utf8_name_with_bad_bytes_is_reported_per_entry() {
 fn a_cp437_name_and_a_utf8_name_for_one_path_fail_the_archive() {
     let bytes = named(&[&b"\x84pfel.txt"[..], "\u{e4}pfel.txt".as_bytes()], 0);
     match seek_open(&bytes, 10) {
-        Err(ZipError::Damaged(why)) => assert!(why.contains("same name"), "{why}"),
+        // The two names look the same; the numbers and the code page tell them apart.
+        Err(ZipError::Damaged(why)) => assert_eq!(
+            why,
+            "entry 0 \u{e4}pfel.txt (name read as CP437) and entry 1 \u{e4}pfel.txt \
+             have the same name (path \u{e4}pfel.txt)"
+        ),
         other => panic!("expected duplicates, got {:?}", other.map(|_| ())),
     }
 }

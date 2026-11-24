@@ -33,6 +33,8 @@ The archive stays in memory as a byte slice. Nothing is written to disk and no e
 - An unsafe name does not fail the archive. The entry says why it is unsafe: `..`, an absolute path or drive letter, a NUL byte or bytes that are not UTF-8 in a name marked as UTF-8
 - A name without the UTF-8 mark is read as code page 437, the ZIP default, unless it is valid UTF-8
 - A file and a directory with the same path fail the archive, like two files with one name
+- A file next to an entry below a folder of the same name, like `a` and `a/b`, fails the archive too
+- A reason that names two entries gives their numbers, and says when a name was read as code page 437
 - `\` counts as a separator on every platform
 - The entry count the archive claims is checked before its directory is read
 - The archive must start at the first byte. An archive behind other bytes, like a self-extracting program, does not open

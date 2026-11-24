@@ -409,9 +409,9 @@ impl<R: Read + Seek> SeekArchive<R> {
                 let path = parts.join("/");
                 if let Some(&first) = paths.get(&path) {
                     return Err(ZipError::Damaged(format!(
-                        "entries {} and {} have the same name (path {})",
-                        entries[first].name.escape_debug(),
-                        info.name.escape_debug(),
+                        "{} and {} have the same name (path {})",
+                        entry_label(first, &entries[first]),
+                        entry_label(entries.len(), &info),
                         path.escape_debug()
                     )));
                 }
@@ -495,14 +495,25 @@ fn file_used_as_folder(entries: &[EntryInfo]) -> Result<(), ZipError> {
         let at = paths.partition_point(|(p, _)| p.as_str() < folder.as_str());
         if let Some((_, below)) = paths.get(at).filter(|(p, _)| p.starts_with(&folder)) {
             return Err(ZipError::Damaged(format!(
-                "entries {} and {} use path {} as a file and a folder",
-                entries[*file].name.escape_debug(),
-                entries[*below].name.escape_debug(),
+                "{} and {} use path {} as a file and a folder",
+                entry_label(*file, &entries[*file]),
+                entry_label(*below, &entries[*below]),
                 path.escape_debug()
             )));
         }
     }
     Ok(())
+}
+
+/// An entry as a reason names it: its number in archive order and its name, and how the name
+/// was read when that was CP437, so two entries whose names look the same stay apart.
+fn entry_label(index: usize, info: &EntryInfo) -> String {
+    let cp437 = if info.name_cp437 {
+        " (name read as CP437)"
+    } else {
+        ""
+    };
+    format!("entry {index} {}{cp437}", info.name.escape_debug())
 }
 
 /// The path parts of a safe name, or why it is not safe.
