@@ -149,7 +149,9 @@ opt-level = 3
 strip = true
 codegen-units = 1
 
-# html5ever with a work counter (vendor/html5ever/VENDORED.md): the HTML reader caps the
-# parser's work by it. Remove this when an upstream release carries the counter.
+# html5ever and xml5ever with a work counter (vendor/html5ever/VENDORED.md,
+# vendor/xml5ever/VENDORED.md): the HTML reader caps the parsers' work by it. Remove an entry
+# when an upstream release carries the counter.
 [patch.crates-io]
 html5ever = { path = "vendor/html5ever" }
+xml5ever = { path = "vendor/xml5ever" }
