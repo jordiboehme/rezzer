@@ -37,12 +37,17 @@ pub(crate) fn add(n: usize) {
 }
 
 /// Keys a lookup or insert compares in a `BTreeMap` of `entries` keys, at most. The standard
-/// map searches each node from its first key (at most 11 keys per node) and its height is at
-/// most 1 + log6 of the entries, so `11 * (1 + log2(entries + 1))` bounds the keys on the
-/// path; no key is compared twice, so `entries` bounds it too.
+/// map (B = 6 since Rust 1.0) searches each node from its first key, at most 11 keys per node,
+/// and a tree of height h holds at least 2 * 6^(h - 1) - 1 keys, so `11 * h` bounds the keys
+/// on the path; no key is compared twice, so `entries` bounds it too.
 #[inline]
 fn keys_compared(entries: usize) -> usize {
-    let height = 1 + (usize::BITS - entries.leading_zeros()) as usize;
+    let mut height = 1usize;
+    let mut least = 11usize; // keys in a tree of height + 1: 2 * 6^height - 1
+    while least <= entries {
+        height += 1;
+        least = least.saturating_mul(6).saturating_add(5);
+    }
     entries.min(11usize.saturating_mul(height))
 }
 
