@@ -363,7 +363,7 @@ impl State<'_> {
                 continue;
             }
             if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
-                lose(label, "hidden, not read; use --include-hidden");
+                lose(label, super::HIDDEN_WHY);
                 continue;
             }
             let meta = match folder.meta(&name) {

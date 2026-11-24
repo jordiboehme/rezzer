@@ -293,6 +293,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
         what: None,
         why: None,
         time_cut: false,
+        pending: Vec::new(),
     };
     let mut line = serde_json::to_string(&e).unwrap();
     line.push('\n');
@@ -485,11 +486,19 @@ fn a_linked_level_folder_in_the_output_is_not_followed() {
     let r = convert(&p, &opts(&src, &out)).unwrap();
     assert!(elsewhere.join("b.txt.md").is_file());
     assert!(!r.run_dir.join(".rezzer/removed/src/sub/b.txt.md").exists());
-    // The output that could not be moved keeps its line, and the run says so.
-    assert!(entries(&r.run_dir).contains_key("src/sub/b.txt"));
+    // The output that could not be moved keeps a not-read line, and the run says so.
+    let b = &entries(&r.run_dir)["src/sub/b.txt"];
+    assert_eq!(b.kind, JournalKind::NotRead);
+    assert_eq!(b.pending[0].path, "src/sub/b.txt.md");
+    // Not counted while its outputs stay.
     assert_eq!(r.summary.removed, 0);
     let message = r.message.unwrap();
     assert!(message.contains("src/sub/b.txt.md"), "{message}");
+    // The next run says it again.
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.summary.removed, 0);
+    assert!(r.message.unwrap().contains("src/sub/b.txt.md"));
+    assert!(elsewhere.join("b.txt.md").is_file());
 }
 
 /// Hooks that record every event.
@@ -652,9 +661,385 @@ fn an_output_that_is_now_a_link_is_left_and_named() {
             .is_symlink()
     );
     assert!(!r.run_dir.join(".rezzer/removed/src/sub/b.txt.md").exists());
-    let message = r.message.unwrap();
+    // Named with a journal line on every run until it is resolved.
+    for _ in 0..2 {
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        let message = r.message.unwrap();
+        assert!(
+            message.contains("not a regular file any more") && message.contains("src/sub/b.txt.md"),
+            "{message}"
+        );
+        assert_eq!(
+            entries(&r.run_dir)["src/sub/b.txt"].pending[0].path,
+            "src/sub/b.txt.md"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "not Rezzer's");
+    // Once the link is gone, the line goes too.
+    std::fs::remove_file(r.run_dir.join("sub/b.txt.md")).unwrap();
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.message, None);
+    assert!(!entries(&r.run_dir).contains_key("src/sub/b.txt"));
+}
+
+/// Every output a journal line names exists, and no output file in the run folder is unnamed
+/// (as an output or a pending one).
+/// A file's identity as the file system gives it; the path itself where it gives none.
+fn file_id(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path).unwrap();
+        format!("{}:{}", m.dev(), m.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        path.to_string_lossy().into_owned()
+    }
+}
+
+fn all_tracked(run: &Path) {
+    let lines = entries(run);
+    // Asked of the file system: on a case-insensitive one a named path may be listed in
+    // another case.
+    let mut named = std::collections::BTreeSet::new();
+    for e in lines.values() {
+        for o in &e.outputs {
+            let path = run.parent().unwrap().join(&o.path);
+            assert!(path.exists(), "named output missing: {}", o.path);
+            named.insert(file_id(&path));
+        }
+        for o in &e.pending {
+            let path = run.parent().unwrap().join(&o.path);
+            if path.exists() {
+                named.insert(file_id(&path));
+            }
+        }
+    }
+    let leaf = run.file_name().unwrap().to_string_lossy().into_owned();
+    let mut stack = vec![run.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path.strip_prefix(run).unwrap();
+            if rel.starts_with(".rezzer") {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let key = format!("{leaf}/{}", rel.to_string_lossy());
+            assert!(
+                named.contains(&file_id(&path)),
+                "an output no line names: {key}"
+            );
+        }
+    }
+}
+
+/// A source named `name` (with a picture), renamed to `new` between two runs: the fresh
+/// output stays where the file system takes both names for one file.
+fn rename_keeps_fresh_output(name: &str, new: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join(name), "report PIC\n").unwrap();
+    let out = dir.path().join("out");
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    std::fs::rename(src.join(name), src.join(new)).unwrap();
+    let one_file = src.join(name).exists();
+    let r2 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r2.message, None);
+    let fresh = r.run_dir.join(format!("{new}.md"));
+    let text = std::fs::read_to_string(&fresh).unwrap();
+    assert!(text.contains(new), "{text}");
+    if one_file {
+        // The fresh Markdown is the old name's file: it stays. (An assets folder has a name
+        // hash, so the old one is another folder and moves.)
+        let removed = r.run_dir.join(".rezzer/removed/src");
+        let moved_md = removed.exists() && names_in(&removed).iter().any(|n| n.ends_with(".md"));
+        assert!(
+            !moved_md,
+            "the fresh output was moved away: {:?}",
+            names_in(&removed)
+        );
+    } else {
+        eprintln!("SKIP: the file system tells {name} and {new} apart; checked the old name moved");
+        assert!(
+            r.run_dir
+                .join(format!(".rezzer/removed/src/{name}.md"))
+                .is_file()
+        );
+    }
+    // The next run reads nothing and keeps it.
+    let r3 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!((r3.summary.read, r3.message.as_deref()), (0, None));
+    assert!(fresh.is_file());
+    all_tracked(&r.run_dir);
+}
+
+#[test]
+fn a_case_only_rename_with_a_picture_keeps_the_fresh_output() {
+    rename_keeps_fresh_output("Report.txt", "report.txt");
+}
+
+#[test]
+fn a_final_sigma_rename_keeps_the_fresh_output() {
+    // A name rule (lower case per character) takes these apart; APFS takes them for one name.
+    rename_keeps_fresh_output("\u{391}\u{3a3}.txt", "\u{3b1}\u{3c2}.txt");
+}
+
+#[test]
+fn a_partly_failed_removal_keeps_a_not_read_line() {
+    let (_dir, src, out) = tree_with_picture();
+    let (p, reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let b = src.join("sub/b.txt");
+    let when = mtime(&b);
+    let picture = entries(&r.run_dir)["src/sub/b.txt"]
+        .outputs
+        .iter()
+        .map(|o| o.path.clone())
+        .find(|p| p.contains(".assets/"))
+        .unwrap();
+    std::fs::remove_file(&b).unwrap();
+    // A file where the picture's folder in removed/ would be made blocks that move.
+    let removed = r.run_dir.join(".rezzer/removed/src/sub");
+    std::fs::create_dir_all(&removed).unwrap();
+    let assets_dir = Path::new(&picture).parent().unwrap().file_name().unwrap();
+    std::fs::write(removed.join(assets_dir), "blocker").unwrap();
+    let r2 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r2.summary.removed, 0);
+    let message = r2.message.unwrap();
     assert!(
-        message.contains("no longer regular files") && message.contains("src/sub/b.txt.md"),
+        message.contains("src/sub/b.txt: moved src/sub/b.txt.md; stayed ")
+            && message.contains(&picture),
         "{message}"
     );
+    let line = &entries(&r.run_dir)["src/sub/b.txt"];
+    assert_eq!(line.kind, JournalKind::NotRead);
+    assert!(line.outputs.is_empty());
+    let pending: Vec<&str> = line.pending.iter().map(|o| o.path.as_str()).collect();
+    assert_eq!(pending, [picture.as_str()]);
+    // The file comes back with its old stamp: it is read again and its outputs are back.
+    std::fs::write(&b, "bravo PIC\n").unwrap();
+    set_mtime(&b, when);
+    let count = reads.load(Ordering::SeqCst);
+    let r3 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), count + 1);
+    assert_eq!(r3.message, None);
+    assert!(r.run_dir.join("sub/b.txt.md").is_file());
+    assert!(r.run_dir.join(&picture[4..]).is_file());
+    assert_eq!(entries(&r.run_dir)["src/sub/b.txt"].kind, JournalKind::Unit);
+    all_tracked(&r.run_dir);
+}
+
+/// sub/b.txt loses its picture and c.txt changes; run 2 ends early by `how`; run 3 is clean
+/// and moves the old picture.
+fn picture_dropped_then(how: &str) {
+    let (_dir, src, out) = tree_with_picture();
+    std::fs::write(src.join("sub/c.txt"), "charlie\n").unwrap();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let picture = entries(&r.run_dir)["src/sub/b.txt"]
+        .outputs
+        .iter()
+        .map(|o| o.path.clone())
+        .find(|p| p.contains(".assets/"))
+        .unwrap();
+    std::fs::write(src.join("sub/b.txt"), "bravo no picture now\n").unwrap();
+    std::fs::write(src.join("sub/c.txt"), "charlie two\n").unwrap();
+    match how {
+        "cancel" => {
+            let mut o = opts(&src, &out);
+            let cancel = o.request.cancel.clone();
+            o.hooks.events = Some(Arc::new(move |e: &str| {
+                if e == "append src/sub/b.txt" {
+                    cancel.cancel();
+                }
+            }));
+            let r2 = convert(&p, &o).unwrap();
+            assert_eq!(r2.status, RunStatus::Stopped);
+        }
+        "crash" => {
+            let mut o = opts(&src, &out);
+            o.hooks.events = Some(Arc::new(|e: &str| {
+                if e == "append src/sub/b.txt" {
+                    panic!("crash");
+                }
+            }));
+            let crashed =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&p, &o)));
+            assert!(crashed.is_err());
+        }
+        "cut" => {
+            let config = Config {
+                limits: rezzer_limits::Limits {
+                    max_container_entries: 3,
+                    ..rezzer_limits::Limits::default()
+                },
+                ..Config::default()
+            };
+            let cut = counting_pipeline_with("1", Arc::new(AtomicUsize::new(0)), config);
+            let r2 = convert(&cut, &opts(&src, &out)).unwrap();
+            assert!(r2.message.unwrap().contains("entry limit"));
+        }
+        _ => unreachable!(),
+    }
+    // The early end left the old picture in place and named.
+    assert!(r.run_dir.join(&picture[4..]).is_file());
+    assert!(
+        entries(&r.run_dir).values().any(|e| e
+            .outputs
+            .iter()
+            .chain(&e.pending)
+            .any(|o| o.path == picture)),
+        "{how}: the old picture lost its line"
+    );
+    let r3 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r3.status, RunStatus::Done, "{how}");
+    assert_eq!(r3.message, None, "{how}");
+    assert!(!r.run_dir.join(&picture[4..]).exists(), "{how}");
+    assert!(
+        r.run_dir.join(".rezzer/removed").join(&picture).is_file(),
+        "{how}"
+    );
+    assert!(
+        entries(&r.run_dir).values().all(|e| e.pending.is_empty()),
+        "{how}"
+    );
+    all_tracked(&r.run_dir);
+}
+
+#[test]
+fn an_old_picture_moves_after_a_cancelled_run() {
+    picture_dropped_then("cancel");
+}
+
+#[test]
+fn an_old_picture_moves_after_a_crash() {
+    picture_dropped_then("crash");
+}
+
+#[test]
+fn an_old_picture_moves_after_a_cut_walk() {
+    picture_dropped_then("cut");
+}
+
+#[test]
+fn an_old_picture_moves_in_a_complete_run() {
+    let (_dir, src, out) = tree_with_picture();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    std::fs::write(src.join("sub/b.txt"), "bravo no picture now\n").unwrap();
+    let r2 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r2.message, None);
+    assert!(entries(&r.run_dir).values().all(|e| e.pending.is_empty()));
+    all_tracked(&r.run_dir);
+}
+
+#[test]
+fn without_a_file_identity_nothing_moves_and_every_run_says_so() {
+    let (_dir, src, out) = tree();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    std::fs::remove_file(src.join("sub/b.txt")).unwrap();
+    let blind = || ConvertOptions {
+        hooks: TestHooks {
+            no_file_identity: true,
+            ..TestHooks::default()
+        },
+        ..opts(&src, &out)
+    };
+    for run in 0..2 {
+        let r = convert(&p, &blind()).unwrap();
+        assert_eq!(r.summary.removed, 0, "run {run}");
+        let message = r.message.unwrap();
+        assert!(
+            message.contains("no file identity") && message.contains("src/sub/b.txt.md"),
+            "{message}"
+        );
+        assert!(r.run_dir.join("sub/b.txt.md").is_file());
+        assert_eq!(
+            entries(&r.run_dir)["src/sub/b.txt"].pending[0].path,
+            "src/sub/b.txt.md"
+        );
+    }
+    // With identities the next run moves it, and counts the unit then.
+    let r2 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r2.message, None);
+    assert_eq!(r2.summary.removed, 1);
+    assert!(r.run_dir.join(".rezzer/removed/src/sub/b.txt.md").is_file());
+    assert!(!entries(&r.run_dir).contains_key("src/sub/b.txt"));
+}
+
+#[test]
+fn outputs_of_hidden_files_left_out_are_moved_and_counted() {
+    let (_dir, src, out) = tree();
+    std::fs::write(src.join(".notes.txt"), "hidden\n").unwrap();
+    let (p, _reads) = counting_pipeline("1");
+    let mut o = opts(&src, &out);
+    o.include_hidden = true;
+    let r = convert(&p, &o).unwrap();
+    let line = entries(&r.run_dir)
+        .into_values()
+        .find(|e| e.source == ".notes.txt")
+        .unwrap();
+    let outputs = line.outputs.len();
+    assert!(outputs >= 1);
+    let r2 = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r2.summary.removed, 1);
+    let message = r2.message.unwrap();
+    assert!(
+        message.contains(&format!("{outputs} outputs of hidden files")),
+        "{message}"
+    );
+    for o in &line.outputs {
+        let moved = r.run_dir.join(".rezzer/removed").join(&o.path);
+        assert!(moved.is_file(), "{}", o.path);
+    }
+    assert!(src.join(".notes.txt").is_file());
+}
+
+#[test]
+fn an_old_picture_that_cannot_move_keeps_its_line_and_is_named_every_run() {
+    let (_dir, src, out) = tree_with_picture();
+    let (p, _reads) = counting_pipeline("1");
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    let picture = entries(&r.run_dir)["src/sub/b.txt"]
+        .outputs
+        .iter()
+        .map(|o| o.path.clone())
+        .find(|p| p.contains(".assets/"))
+        .unwrap();
+    // A file where the picture's folder in removed/ would be made blocks the move.
+    let blocker = r
+        .run_dir
+        .join(".rezzer/removed")
+        .join(Path::new(&picture).parent().unwrap());
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "blocker").unwrap();
+    std::fs::write(src.join("sub/b.txt"), "bravo no picture now\n").unwrap();
+    for run in 0..2 {
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done);
+        let message = r.message.unwrap();
+        assert!(
+            message.contains("old outputs of files read again") && message.contains(&picture),
+            "run {run}: {message}"
+        );
+        let b = &entries(&r.run_dir)["src/sub/b.txt"];
+        assert_eq!(b.kind, JournalKind::Unit);
+        let pending: Vec<&str> = b.pending.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(pending, [picture.as_str()], "run {run}");
+        assert!(r.run_dir.join(&picture[4..]).is_file());
+    }
+    std::fs::remove_file(&blocker).unwrap();
+    let r = convert(&p, &opts(&src, &out)).unwrap();
+    assert_eq!(r.message, None);
+    assert!(r.run_dir.join(".rezzer/removed").join(&picture).is_file());
+    assert!(entries(&r.run_dir)["src/sub/b.txt"].pending.is_empty());
+    all_tracked(&r.run_dir);
 }

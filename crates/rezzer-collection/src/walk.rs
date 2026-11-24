@@ -114,6 +114,9 @@ pub struct Walked {
     pub unknown_levels: Vec<String>,
 }
 
+/// The reason of a hidden entry's not-read line.
+pub(crate) const HIDDEN_WHY: &str = "hidden, not read; use --include-hidden";
+
 /// What a walk may do.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WalkOptions {

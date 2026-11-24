@@ -96,6 +96,14 @@ pub struct Entry {
     /// other lines keep their bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub time_cut: bool,
+    /// Outputs an earlier line named that this line does not, and that are not moved into
+    /// `.rezzer/removed/` yet: the old picture of a unit read again without it, or the outputs
+    /// of a unit whose source is gone. Written with the line that stops naming them, so a run
+    /// that ends early (a stop, a cut walk, a crash) never loses track of them; the end of a
+    /// run on a complete walk moves them and clears the list. Written only when not empty, so
+    /// the other lines keep their bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<Output>,
 }
 
 impl Entry {
@@ -294,6 +302,7 @@ pub fn rewrite(state: &Folder, entries: &BTreeMap<String, Entry>) -> io::Result<
 
 /// The output paths that `before` names and `after` no longer does, sorted. A path that any
 /// entry of `after` still names stays (a shared output is removed only when nothing names it).
+/// Only `outputs` count on both sides: put the paths to remove into the `outputs` of `before`.
 pub fn removals(before: &BTreeMap<String, Entry>, after: &BTreeMap<String, Entry>) -> Vec<String> {
     let kept: BTreeSet<&str> = after
         .values()

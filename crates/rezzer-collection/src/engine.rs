@@ -16,11 +16,12 @@
 //!
 //! The end of a run, in this order: the journal lines the walk no longer gives are dropped
 //! (never one at or under a level whose contents are unknown), the overviews are written
-//! (Task 8), the outputs no line names any more are moved into `.rezzer/removed/`, and the
-//! journal is compacted. Dropping and removing happen only when the walk saw every entry and
-//! the run ended without a stop.
+//! (Task 8), the outputs no line names any more are moved into `.rezzer/removed/` (see
+//! [`removal`]), and the journal is compacted. Dropping and removing happen only when the walk
+//! saw every entry and the run ended without a stop. A line that stops naming an output names
+//! it in its `pending` list instead, so a run that ends early leaves it to the next one.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -33,15 +34,14 @@ use rezzer_detect::OpenError;
 use rezzer_limits::Clock;
 use rezzer_model::{Completeness, FormatId, Registry};
 use rezzer_pipeline::{
-    EntryKind, Folder, Meta, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
+    EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
     is_plain_component, parts_folder,
 };
 use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
-use unicode_normalization::UnicodeNormalization;
 
 use crate::error::ConvertError;
-use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, removals, rewrite};
+use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite};
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
@@ -50,24 +50,12 @@ use crate::progress::ProgressCell;
 use crate::state::{
     RunFile, RunLock, RunStatus, STATE_DIR, SourceKind, Summary, is_run_state, settings_fingerprint,
 };
-use crate::walk::{At, UnitItem, WalkOptions, file_stamp, walk_folder};
+use crate::walk::{At, HIDDEN_WHY, UnitItem, WalkOptions, file_stamp, walk_folder};
+
+mod removal;
 
 /// The overview of a level, the target of a unit's `member_of` relation (written in Task 8).
 const OVERVIEW_FILE: &str = "_overview.md";
-
-/// The folder in `.rezzer/` that removed outputs are moved into, by their output path.
-const REMOVED_DIR: &str = "removed";
-
-/// The highest number a removed output gets in `.rezzer/removed/` when its name is taken there
-/// (`b.txt (2).md` and so on). Every earlier copy is kept, so this many copies of one output
-/// mean a file that keeps going and coming back; past it the move fails, the output and its
-/// journal line stay, and the run says so. The bound keeps one move from trying names without
-/// end on a file system that keeps saying the name is taken.
-const REMOVED_COPIES_MAX: u32 = 1000;
-
-/// Why a unit whose source is gone gets a not-read line right before its outputs move: a crash
-/// after the move must not leave a unit line that a file with the same stamp would match.
-const REMOVED_WHY: &str = "removed from the source; its outputs move to .rezzer/removed";
 
 /// The run's message when the walk was cut by the entry limit.
 const CUT_WALK_NOTE: &str = "the walk stopped at the entry limit (max_container_entries), so \
@@ -129,6 +117,9 @@ pub struct TestHooks {
     /// (`OpenError::Io`), as a bad sector or a file that grew while read would. The hook may
     /// change the file first.
     pub open_error: Option<ErrorHook>,
+    /// Makes the end of a run see a file system that gives no file identity (inode 0), as
+    /// some Windows file systems do.
+    pub no_file_identity: bool,
 }
 
 /// The options of one run.
@@ -399,8 +390,6 @@ struct Run<'a> {
     /// The folder the walk leaves out (device, inode): the output root, or the run folder
     /// when the output root is the source root.
     skip: Option<(u64, u64)>,
-    /// The journal as the run found it, for the removals at its end.
-    before: BTreeMap<String, Entry>,
     /// What the walk gave, once it is done.
     seen: Option<Seen>,
 }
@@ -413,6 +402,8 @@ struct Seen {
     complete: bool,
     /// Levels whose contents are unknown (see [`crate::Walked::unknown_levels`]).
     unknown: Vec<String>,
+    /// The source paths of the hidden entries the walk left out.
+    hidden: HashSet<String>,
 }
 
 impl Seen {
@@ -428,81 +419,6 @@ impl Seen {
 fn at_or_under(key: &str, level: &str) -> bool {
     key.strip_prefix(level)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// A path's key for comparing names the way a file system may: NFC and lower case. Two paths
-/// with one key may be one file on a case- or normalization-insensitive file system.
-fn fold(path: &str) -> String {
-    path.nfc().flat_map(char::to_lowercase).collect()
-}
-
-/// Whether two entries are the same file. Where the system gives no inode number the two
-/// cannot be told apart and count as one, so a fresh output is never moved away.
-fn same_file(a: &Meta, b: &Meta) -> bool {
-    a.ino == 0 || b.ino == 0 || (a.dev, a.ino) == (b.dev, b.ino)
-}
-
-/// Whether the output path `parts` may be moved into `.rezzer/removed/`: plain segments only
-/// (no `..`, no empty segment, so never a `<level>//<name>` key), under this run's own folder
-/// `leaf` (Q16), and never in its `.rezzer/`.
-fn movable(parts: &[&str], leaf: &str) -> bool {
-    parts.len() >= 2
-        && parts.iter().all(|p| is_plain_component(OsStr::new(p)))
-        && parts[0] == leaf
-        && fold(parts[1]) != fold(STATE_DIR)
-}
-
-/// `name` with ` (<n>)` before its extension: `b.txt.md` gives `b.txt (2).md`.
-fn numbered(name: &str, n: u32) -> String {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{} ({n}){}", &name[..dot], &name[dot..]),
-        _ => format!("{name} ({n})"),
-    }
-}
-
-/// Moves the file `name` of `from` into `to`, under its own name or, when that is taken, the
-/// first free numbered one up to [`REMOVED_COPIES_MAX`]; never replaces anything. Gives the
-/// name it got.
-fn move_aside(from: &Folder, name: &str, to: &Folder) -> io::Result<String> {
-    let mut n = 1;
-    loop {
-        let target = if n == 1 {
-            name.to_string()
-        } else {
-            numbered(name, n)
-        };
-        match from.rename_into(OsStr::new(name), to, &target) {
-            Ok(()) => return Ok(target),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < REMOVED_COPIES_MAX => {
-                n += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    }
-}
-
-/// Opens the folder at `dirs` under `root`, never through a link.
-fn open_dirs(root: &Folder, dirs: &[&str]) -> io::Result<Option<Folder>> {
-    let mut folder: Option<Folder> = None;
-    for d in dirs {
-        folder = Some(folder.as_ref().unwrap_or(root).sub(d, false)?);
-    }
-    Ok(folder)
-}
-
-/// What became of one output to remove.
-enum Removal {
-    /// Moved into `.rezzer/removed/`.
-    Moved,
-    /// Not there any more (a run that crashed after its move, or a stale part the pipeline
-    /// removed itself).
-    Gone,
-    /// Left in place: not a regular file any more (a link is never followed). The run says
-    /// so.
-    Left,
-    /// Left in place: the same file as an output a line still names (a case-only rename on a
-    /// case-insensitive file system).
-    Kept,
 }
 
 /// One unit for a worker: its walk item and its level's title.
@@ -762,7 +678,6 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         ctx: &ctx,
         leaf: plan.leaf.clone(),
         journal: Some(journal),
-        before: loaded.entries.clone(),
         entries: loaded.entries,
         titles: BTreeMap::new(),
         summary: Summary::default(),
@@ -891,6 +806,7 @@ impl Ctx<'_> {
             what: None,
             why: None,
             time_cut: false,
+            pending: Vec::new(),
         }
     }
 
@@ -1355,6 +1271,12 @@ impl Run<'_> {
             present,
             complete: walked.complete,
             unknown: walked.unknown_levels.clone(),
+            hidden: walked
+                .losses
+                .iter()
+                .filter(|l| l.why == HIDDEN_WHY)
+                .map(|l| l.source_rel.clone())
+                .collect(),
         });
 
         let total = walked.units.len() as u64;
@@ -1398,6 +1320,23 @@ impl Run<'_> {
         }
     }
 
+    /// Names in `e.pending` every output the unit's last line named (or still had pending)
+    /// that `e` does not name: the line that stops naming an output keeps track of it until
+    /// the end of a complete run moves it, so no way a run ends loses it.
+    fn carry_pending(&self, e: &mut Entry) {
+        let Some(previous) = self.entries.get(&e.address) else {
+            return;
+        };
+        let named: HashSet<&str> = e.outputs.iter().map(|o| o.path.as_str()).collect();
+        let mut pending: BTreeMap<&str, &Output> = BTreeMap::new();
+        for o in previous.outputs.iter().chain(&previous.pending) {
+            if !named.contains(o.path.as_str()) {
+                pending.entry(o.path.as_str()).or_insert(o);
+            }
+        }
+        e.pending = pending.into_values().cloned().collect();
+    }
+
     /// Journals a unit that was walked but not read.
     fn not_read(&mut self, item: &UnitItem, why: String) -> Result<(), String> {
         let mut e = self.ctx.entry(
@@ -1412,6 +1351,7 @@ impl Run<'_> {
         // not lose them. The unit is read again on the next run (the line is no unit line).
         if let Some(previous) = self.entries.get(&item.address) {
             e.outputs = previous.outputs.clone();
+            e.pending = previous.pending.clone();
         }
         self.record(e)?;
         self.summary.not_read += 1;
@@ -1430,20 +1370,16 @@ impl Run<'_> {
         let clean = clean && !self.ctx.request.cancel.is_cancelled();
         let seen = self.seen.take().filter(|_| clean);
         let mut notes = Vec::new();
-        let mut dropped = BTreeMap::new();
+        let mut dropped = None;
         match &seen {
-            Some(seen) if seen.complete => dropped = self.drop_absent(seen),
+            Some(seen) if seen.complete => dropped = Some(self.drop_absent(seen)),
             Some(_) => notes.push(CUT_WALK_NOTE.to_string()),
             None => {}
         }
         self.write_overviews()?;
-        if let Some(seen) = seen.as_ref().filter(|s| s.complete) {
-            self.remove(state, seen, &mut journal, &mut dropped, &mut notes)?;
+        if let (Some(seen), Some(dropped)) = (&seen, dropped) {
+            self.remove(state, seen, &mut journal, dropped, &mut notes)?;
         }
-        self.summary.removed = dropped
-            .values()
-            .filter(|e| e.kind != JournalKind::Level && !e.address.contains("//"))
-            .count() as u64;
         journal.finish().map_err(journal_error)?;
         // The moves are durable by now: only now does the journal stop naming them.
         self.ctx.event(|| "compact".to_string());
@@ -1470,211 +1406,6 @@ impl Run<'_> {
     /// here: after the absent lines are dropped and before the removals.
     fn write_overviews(&mut self) -> Result<(), String> {
         Ok(())
-    }
-
-    /// Moves every output that the journal named at the start of the run and no line names
-    /// now into `.rezzer/removed/<output path>`, then removes the folders that left empty.
-    ///
-    /// Crash safety: each dropped unit first gets a not-read line (synced), so a crash after a
-    /// move never leaves a unit line that a source file with the old stamp would match. The
-    /// moves are synced (both folders) before the caller compacts the journal, so a crash
-    /// leaves either the line and the file in place, or the file in `removed/` (a line that
-    /// names a missing file is dropped by the next run). An output that cannot be moved puts
-    /// back the lines that name it, and the run says so.
-    fn remove(
-        &mut self,
-        state: &Folder,
-        seen: &Seen,
-        journal: &mut Journal,
-        dropped: &mut BTreeMap<String, Entry>,
-        notes: &mut Vec<String>,
-    ) -> Result<(), String> {
-        let paths = removals(&self.before, &self.entries);
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let journal_error = |e: io::Error| format!("cannot write the journal: {e}");
-        for e in dropped.values().filter(|e| e.kind == JournalKind::Unit) {
-            let mut marker = self.ctx.entry(
-                JournalKind::NotRead,
-                e.address.clone(),
-                e.parent.clone(),
-                e.source.clone(),
-            );
-            marker.what = Some("file".to_string());
-            marker.why = Some(REMOVED_WHY.to_string());
-            marker.outputs = e.outputs.clone();
-            journal.append(&marker).map_err(journal_error)?;
-        }
-        journal.finish().map_err(journal_error)?;
-
-        // The outputs that lines still name, by folded path: a path to remove with the same
-        // key may be one of them on a case-insensitive file system.
-        let mut kept: HashMap<String, Vec<&str>> = HashMap::new();
-        for o in self.entries.values().flat_map(|e| &e.outputs) {
-            kept.entry(fold(&o.path)).or_default().push(&o.path);
-        }
-        let mut removed: Option<Folder> = None;
-        let mut synced_to: BTreeSet<Vec<&str>> = BTreeSet::new();
-        let mut synced_from: BTreeSet<Vec<&str>> = BTreeSet::new();
-        let mut emptied: BTreeSet<Vec<&str>> = BTreeSet::new();
-        let mut failed: Vec<(&str, String)> = Vec::new();
-        let mut left: Vec<&str> = Vec::new();
-        for path in &paths {
-            let parts: Vec<&str> = path.split('/').collect();
-            if !movable(&parts, &self.leaf) || seen.unknown_at(path) {
-                continue;
-            }
-            let Some((name, dirs)) = parts.split_last() else {
-                continue;
-            };
-            match self.remove_one(state, &mut removed, dirs, name, path, &kept) {
-                Ok(Removal::Moved) => {
-                    self.ctx.event(|| format!("remove {path}"));
-                    synced_to.insert(dirs.to_vec());
-                    synced_from.insert(dirs.to_vec());
-                }
-                Ok(Removal::Gone) => {}
-                Ok(Removal::Kept) => continue,
-                Ok(Removal::Left) => {
-                    left.push(path.as_str());
-                    continue;
-                }
-                Err(error) => {
-                    failed.push((path, error));
-                    continue;
-                }
-            }
-            for depth in 2..=dirs.len() {
-                emptied.insert(dirs[..depth].to_vec());
-            }
-        }
-        if let Some(removed) = &removed {
-            for dirs in synced_to.iter().rev() {
-                let folder = open_dirs(removed, dirs)
-                    .map_err(|e| format!("cannot open {}: {e}", removed.path().display()))?;
-                if let Some(folder) = folder {
-                    self.ctx.sync(&folder)?;
-                }
-            }
-        }
-        for dirs in synced_from.iter().rev() {
-            match open_dirs(&self.ctx.out_root, dirs) {
-                Ok(Some(folder)) => self.ctx.sync(&folder)?,
-                Ok(None) => {}
-                Err(e) => {
-                    return Err(format!(
-                        "cannot open {}: {e}",
-                        self.ctx.out_root.path().display()
-                    ));
-                }
-            }
-        }
-        // Deepest first; `remove_dir` leaves a folder with entries alone. Best effort: a
-        // folder left behind holds no file a line names.
-        let mut emptied: Vec<Vec<&str>> = emptied.into_iter().collect();
-        emptied.sort_by_key(|dirs| std::cmp::Reverse(dirs.len()));
-        for dirs in &emptied {
-            let Some((name, parent)) = dirs.split_last() else {
-                continue;
-            };
-            if let Ok(Some(parent)) = open_dirs(&self.ctx.out_root, parent)
-                && parent.remove_dir(name).is_ok()
-            {
-                let _ = self.ctx.sync(&parent);
-            }
-        }
-        if let Some(first) = left.first() {
-            notes.push(format!(
-                "{} removed outputs are no longer regular files and were left in place (first: \
-                 {first})",
-                left.len()
-            ));
-        }
-        if let Some((first, error)) = failed.first() {
-            for (path, _) in &failed {
-                let back: Vec<String> = dropped
-                    .values()
-                    .filter(|e| e.outputs.iter().any(|o| o.path == *path))
-                    .map(|e| e.address.clone())
-                    .collect();
-                for address in back {
-                    if let Some(e) = dropped.remove(&address) {
-                        self.entries.insert(address, e);
-                    }
-                }
-            }
-            notes.push(format!(
-                "{} removed outputs could not be moved to {STATE_DIR}/{REMOVED_DIR} and stay in \
-                 place with their journal lines, the next run tries again (first: {first}: \
-                 {error})",
-                failed.len()
-            ));
-        }
-        Ok(())
-    }
-
-    /// Moves the output `name` in the folder `dirs` of the output root into the same place
-    /// under `.rezzer/removed/` (made with its folders when needed, each new folder's parent
-    /// synced). Never through a link. The error is the reason the output stays.
-    fn remove_one(
-        &self,
-        state: &Folder,
-        removed: &mut Option<Folder>,
-        dirs: &[&str],
-        name: &str,
-        path: &str,
-        kept: &HashMap<String, Vec<&str>>,
-    ) -> Result<Removal, String> {
-        let shown = |e: io::Error| e.to_string();
-        let from = match open_dirs(&self.ctx.out_root, dirs) {
-            Ok(Some(folder)) => folder,
-            Ok(None) => return Ok(Removal::Gone),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Removal::Gone),
-            Err(e) => return Err(shown(e)),
-        };
-        let meta = match from.meta(OsStr::new(name)).map_err(shown)? {
-            None => return Ok(Removal::Gone),
-            Some(meta) if meta.kind != EntryKind::File => return Ok(Removal::Left),
-            Some(meta) => meta,
-        };
-        let same = kept.get(&fold(path)).is_some_and(|others| {
-            others.iter().any(|other| {
-                let parts: Vec<&str> = other.split('/').collect();
-                let Some((other_name, other_dirs)) = parts.split_last() else {
-                    return false;
-                };
-                matches!(
-                    open_dirs(&self.ctx.out_root, other_dirs)
-                        .ok()
-                        .flatten()
-                        .map(|f| f.meta(OsStr::new(other_name))),
-                    Some(Ok(Some(m))) if same_file(&meta, &m)
-                )
-            })
-        });
-        if same {
-            return Ok(Removal::Kept);
-        }
-        if removed.is_none() {
-            let (folder, made) = sub_made(state, REMOVED_DIR).map_err(shown)?;
-            if made {
-                self.ctx.sync(state)?;
-            }
-            *removed = Some(folder);
-        }
-        let mut to: Option<Folder> = None;
-        for d in dirs {
-            let parent = to.as_ref().or(removed.as_ref()).expect("made above");
-            let (next, made) = sub_made(parent, d).map_err(shown)?;
-            if made {
-                self.ctx.sync(parent)?;
-            }
-            to = Some(next);
-        }
-        let to = to.expect("an output path has a folder");
-        move_aside(&from, name, &to).map_err(shown)?;
-        Ok(Removal::Moved)
     }
 }
 
@@ -1770,6 +1501,8 @@ impl<'w> Feed for Feeder<'_, '_, 'w> {
                     unclaimed(out);
                     return;
                 }
+                let mut entry = entry;
+                self.run.carry_pending(&mut entry);
                 let recorded = self.run.record(entry);
                 if !self.journal(recorded) {
                     unclaimed(out);
@@ -1796,105 +1529,5 @@ impl<'w> Feed for Feeder<'_, '_, 'w> {
             Done::Cut | Done::Skipped => self.stopped = true,
             Done::Stop(error) => self.fail(error),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn levels_match_by_whole_segments() {
-        assert!(at_or_under("src/sub", "src/sub"));
-        assert!(at_or_under("src/sub/b.txt", "src/sub"));
-        assert!(at_or_under("src/sub//x", "src/sub"));
-        assert!(at_or_under("src/sub/b.txt.md", "src/sub"));
-        assert!(!at_or_under("src/subway", "src/sub"));
-        assert!(!at_or_under("src", "src/sub"));
-    }
-
-    #[test]
-    fn only_plain_paths_in_the_own_run_folder_move() {
-        let ok = |p: &str| movable(&p.split('/').collect::<Vec<_>>(), "src");
-        assert!(ok("src/a.txt.md"));
-        assert!(ok("src/sub/b.txt.assets/p.png"));
-        for bad in [
-            "src",
-            "mail/k1.md",
-            "src/../x.md",
-            "src//a.txt.md",
-            "/src/a.txt.md",
-            "src/.rezzer/run.json",
-            "src/.REZZER/run.json",
-            "src/sub/../a.md",
-            "src/./a.md",
-        ] {
-            assert!(!ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_taken_name_gets_a_number_before_its_extension() {
-        assert_eq!(numbered("b.txt.md", 2), "b.txt (2).md");
-        assert_eq!(numbered("notes", 3), "notes (3)");
-        assert_eq!(numbered(".hidden", 2), ".hidden (2)");
-    }
-
-    #[test]
-    fn names_that_one_file_system_may_merge_fold_to_one_key() {
-        assert_eq!(fold("src/Report.pdf.md"), fold("src/report.pdf.md"));
-        assert_eq!(fold("src/SUB/a.md"), fold("src/sub/a.md"));
-        // NFD (e and a combining acute) against NFC.
-        assert_eq!(fold("src/Cafe\u{301}.md"), fold("src/caf\u{e9}.md"));
-        assert_ne!(fold("src/a b.md"), fold("src/a_b.md"));
-    }
-
-    fn meta_of(folder: &Folder, name: &str) -> Meta {
-        folder.meta(OsStr::new(name)).unwrap().unwrap()
-    }
-
-    #[test]
-    fn the_same_file_check_tells_links_from_copies() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("one.md"), "x").unwrap();
-        std::fs::write(dir.path().join("copy.md"), "x").unwrap();
-        std::fs::hard_link(dir.path().join("one.md"), dir.path().join("link.md")).unwrap();
-        let folder = Folder::open(dir.path()).unwrap().unwrap();
-        let one = meta_of(&folder, "one.md");
-        assert!(same_file(&one, &meta_of(&folder, "link.md")));
-        assert!(!same_file(&one, &meta_of(&folder, "copy.md")));
-        // Without an inode number the two cannot be told apart: never move.
-        let blind = Meta { ino: 0, ..one };
-        assert!(same_file(&blind, &meta_of(&folder, "copy.md")));
-    }
-
-    /// `name` in `folder` and every numbered name from 2 to `last`.
-    fn taken(folder: &std::path::Path, name: &str, last: u32) {
-        std::fs::write(folder.join(name), "old").unwrap();
-        for n in 2..=last {
-            std::fs::write(folder.join(numbered(name, n)), "old").unwrap();
-        }
-    }
-
-    #[test]
-    fn the_copy_bound_holds_both_ways() {
-        let dir = tempfile::tempdir().unwrap();
-        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
-        std::fs::create_dir_all(&from).unwrap();
-        std::fs::create_dir_all(&to).unwrap();
-        let from_f = Folder::open(&from).unwrap().unwrap();
-        let to_f = Folder::open(&to).unwrap().unwrap();
-        // One name below the bound is free: the move takes the last number.
-        taken(&to, "b.md", REMOVED_COPIES_MAX - 1);
-        std::fs::write(from.join("b.md"), "new").unwrap();
-        let got = move_aside(&from_f, "b.md", &to_f).unwrap();
-        assert_eq!(got, numbered("b.md", REMOVED_COPIES_MAX));
-        assert_eq!(std::fs::read_to_string(to.join(&got)).unwrap(), "new");
-        // Every name up to the bound is taken: the move fails and the file stays.
-        std::fs::write(from.join("b.md"), "newer").unwrap();
-        let err = move_aside(&from_f, "b.md", &to_f).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(from.join("b.md")).unwrap(), "newer");
-        assert_eq!(std::fs::read_to_string(to.join("b.md")).unwrap(), "old");
     }
 }

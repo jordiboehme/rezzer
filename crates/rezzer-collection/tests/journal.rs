@@ -39,6 +39,7 @@ fn e(address: &str) -> Entry {
         what: None,
         why: None,
         time_cut: false,
+        pending: Vec::new(),
     }
 }
 
