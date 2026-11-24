@@ -1064,6 +1064,9 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         .store(&state)
         .map_err(|e| write_error(&state_path, e))?;
     drop(lock);
+    // The counts once more, as the summary ends: a run with nothing to step through shows
+    // its losses too.
+    opts.progress.advance(0, &r.summary);
     opts.progress.update(|p| p.phase = "done".to_string());
     Ok(RunReport {
         run_dir: run_path,
@@ -2253,6 +2256,7 @@ impl Run<'_> {
                 todo.push(item);
             }
         }
+        ctx.opts.progress.start_reading(todo.len() as u64);
         if todo.is_empty() {
             self.stamp_containers()?;
             return Ok(false);

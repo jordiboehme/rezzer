@@ -40,6 +40,8 @@ impl ProgressUnit {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Progress {
     /// The step the run is in: `planning`, `walking`, `reading`, `writing overviews` or `done`.
+    /// A stopped or failed run stays in the step it was in: the end is told by
+    /// [`ProgressCell::finished`] and the run's status, not by this phase.
     pub phase: String,
     /// The units handled so far (read, unchanged or not read).
     pub done: u64,
@@ -64,8 +66,8 @@ pub struct Progress {
 #[derive(Debug, Default)]
 pub struct ProgressCell {
     inner: Mutex<Progress>,
-    /// When the run began; only the ETA reads it.
-    started: Mutex<Option<Instant>>,
+    /// When the units to read began, and how many there are; the ETA's clock and size.
+    reading: Mutex<Option<(Instant, u64)>>,
     finished: AtomicBool,
 }
 
@@ -92,7 +94,9 @@ impl ProgressCell {
     }
 
     /// True once the run has stored its final status and will not change the progress again.
-    /// The run sets it as its last step on every path: done, stopped and failed.
+    /// The run sets it as its last step on every path: done, stopped and failed. A watcher
+    /// reads this first and then takes one more [`snapshot`](ProgressCell::snapshot): that
+    /// snapshot holds the final counts. A snapshot taken before this can miss the last update.
     pub fn finished(&self) -> bool {
         self.finished.load(Ordering::SeqCst)
     }
@@ -100,7 +104,7 @@ impl ProgressCell {
     /// Starts a run: an empty progress in `phase`, the clock of the ETA at zero.
     pub(crate) fn begin(&self, phase: &str) {
         self.finished.store(false, Ordering::SeqCst);
-        *self.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+        *self.reading.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.update(|p| {
             *p = Progress {
                 phase: phase.to_string(),
@@ -111,21 +115,31 @@ impl ProgressCell {
 
     /// Handles `by` more units and takes the counts from `s`, the one place that counts them.
     pub(crate) fn advance(&self, by: u64, s: &Summary) {
-        let elapsed = self
-            .started
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .map(|t| t.elapsed());
+        let reading = *self.reading.lock().unwrap_or_else(PoisonError::into_inner);
         self.update(|p| {
             p.done += by;
             p.read = s.read;
             p.unchanged = s.unchanged;
             p.not_read = s.not_read;
-            p.eta_seconds = match (p.total, elapsed) {
-                (Some(total), Some(elapsed)) => eta(p.done, total, elapsed),
+            // The rate is that of the units read, not of the unchanged ones that finish at
+            // once; the units left are all those not handled yet.
+            p.eta_seconds = match (p.total, reading) {
+                (Some(total), Some((since, to_read))) => eta_reading(
+                    s.read,
+                    to_read,
+                    total.saturating_sub(p.done),
+                    since.elapsed(),
+                ),
                 _ => None,
             };
         });
+    }
+
+    /// The units to read are known (the unchanged and settled ones are counted): the ETA's
+    /// rate starts here.
+    pub(crate) fn start_reading(&self, to_read: u64) {
+        *self.reading.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((Instant::now(), to_read));
     }
 
     /// Marks the run as over. Only the run calls this, as its last step.
@@ -153,6 +167,21 @@ pub fn eta(done: u64, total: u64, elapsed: Duration) -> Option<u64> {
     }
     let left = u128::from(total.saturating_sub(done));
     let seconds = elapsed.as_millis() * left / (u128::from(done) * 1000);
+    Some(u64::try_from(seconds).unwrap_or(u64::MAX))
+}
+
+/// Seconds left when `read` of `to_read` units that need reading are read in `elapsed`, and
+/// `left` units are still to come. The unchanged and settled units of a re-run finish at once
+/// and are no measure of the speed of the rest, so the rate and the 5 percent gate count only
+/// the units that need reading. The 30 s gate is the same as [`eta`]'s.
+pub fn eta_reading(read: u64, to_read: u64, left: u64, elapsed: Duration) -> Option<u64> {
+    if read == 0 || to_read == 0 || read.saturating_mul(ETA_MIN_SHARE) < to_read {
+        return None;
+    }
+    if elapsed < ETA_MIN_ELAPSED {
+        return None;
+    }
+    let seconds = elapsed.as_millis() * u128::from(left) / (u128::from(read) * 1000);
     Some(u64::try_from(seconds).unwrap_or(u64::MAX))
 }
 

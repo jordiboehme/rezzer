@@ -13,7 +13,7 @@ use std::time::Duration;
 use common::{counting_pipeline, mark_encrypted, zip_stored};
 use rezzer_collection::{
     ConvertOptions, ConvertSource, Progress, ProgressCell, ProgressLine, ProgressUnit, RunStatus,
-    Summary, TestHooks, convert, eta, summary_line,
+    Summary, TestHooks, convert, eta, eta_reading, summary_line,
 };
 use rezzer_pipeline::Request;
 
@@ -209,7 +209,7 @@ fn a_failed_run_is_finished_too() {
 }
 
 #[test]
-fn a_reader_panic_still_ends_in_a_finished_run() {
+fn a_reader_panic_is_contained_and_the_run_finishes() {
     let (_dir, src, out) = five();
     std::fs::write(src.join("c.txt"), "PANIC\n").unwrap();
     let (pipe, _) = counting_pipeline("1");
@@ -305,4 +305,70 @@ fn progress_serializes_in_snake_case() {
         serde_json::to_value(ProgressUnit::Bytes).unwrap(),
         serde_json::json!("bytes")
     );
+}
+
+#[test]
+fn eta_counts_only_units_that_are_read() {
+    // 1000 units, 900 unchanged at once, 100 to read at 1 s each. After 30 s: 30 read,
+    // 930 done, 70 left. The rate is 1 unit a second, so 70 s are left, not 2.
+    assert_eq!(eta_reading(30, 100, 70, Duration::from_secs(30)), Some(70));
+    assert_eq!(eta(930, 1000, Duration::from_secs(30)), Some(2));
+    // The gate is 5 percent of the units to read, and 30 s.
+    assert_eq!(eta_reading(4, 100, 96, Duration::from_secs(60)), None);
+    assert_eq!(eta_reading(5, 100, 95, Duration::from_secs(29)), None);
+    assert_eq!(eta_reading(5, 100, 95, Duration::from_secs(30)), Some(570));
+    assert_eq!(eta_reading(0, 100, 100, Duration::from_secs(60)), None);
+    assert_eq!(eta_reading(5, 0, 0, Duration::from_secs(60)), None);
+}
+
+#[test]
+fn a_run_with_only_losses_shows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let mut bytes = zip_stored(&[("secret.txt", b"classified")]);
+    mark_encrypted(&mut bytes, b"secret.txt");
+    std::fs::write(src.join("e.zip"), bytes).unwrap();
+    let (pipe, _) = counting_pipeline("1");
+    let o = opts(&src, &dir.path().join("out"));
+    let progress = o.progress.clone();
+    let r = convert(&pipe, &o).unwrap();
+    assert_eq!(r.summary.not_read, 1);
+    let snap = progress.snapshot();
+    assert_eq!((snap.done, snap.total, snap.not_read), (0, Some(0), 1));
+}
+
+#[test]
+fn a_panic_that_unwinds_through_convert_leaves_the_run_finished() {
+    let (_dir, src, out) = five();
+    let (pipe, _) = counting_pipeline("1");
+    let mut o = opts(&src, &out);
+    o.hooks = TestHooks {
+        after_plan: Some(Arc::new(|_| panic!("a hook on the calling thread"))),
+        ..TestHooks::default()
+    };
+    let progress = o.progress.clone();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| convert(&pipe, &o)));
+    assert!(result.is_err());
+    assert!(progress.finished());
+}
+
+#[test]
+fn a_watcher_that_sees_finished_then_snapshots_sees_the_end() {
+    let (_dir, src, out) = five();
+    let (pipe, _) = counting_pipeline("1");
+    let o = opts(&src, &out);
+    let progress = o.progress.clone();
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            while !progress.finished() {
+                std::thread::yield_now();
+            }
+            progress.snapshot()
+        });
+        convert(&pipe, &o).unwrap();
+        let snap = watcher.join().unwrap();
+        assert_eq!(snap.phase, "done");
+        assert_eq!((snap.done, snap.total, snap.read), (5, Some(5), 5));
+    });
 }
