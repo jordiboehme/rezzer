@@ -324,7 +324,9 @@ pub fn same_document(url: &str, page: Option<&str>) -> bool {
 pub fn stored_href(href: &str) -> String {
     let h = clean(href);
     match split_scheme(&h).map(|(s, r)| (s.to_ascii_lowercase(), r)) {
-        Some((s, _)) if s == "javascript" => "javascript:".to_owned(),
+        Some((s, _)) if matches!(s.as_str(), "javascript" | "vbscript" | "livescript") => {
+            format!("{s}:")
+        }
         Some((s, rest)) if s == "data" => data_form(rest),
         _ => without_userinfo(&h),
     }
@@ -338,10 +340,19 @@ fn data_form(rest: &str) -> String {
     let ty = if is_media_type(ty) { ty } else { "text/plain" };
     work::add(payload.len() as u64);
     let n = if base64 {
-        let c = payload
-            .bytes()
-            .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
-            .count();
+        // Percent escapes are decoded first: `%2B` is the base64 character `+`.
+        let alphabet = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_');
+        let p = payload.as_bytes();
+        let (mut c, mut i) = (0, 0);
+        while i < p.len() {
+            let hex = |k: usize| p.get(i + k).and_then(|&h| char::from(h).to_digit(16));
+            let (byte, step) = match (p[i], hex(1), hex(2)) {
+                (b'%', Some(h), Some(l)) => ((h * 16 + l) as u8, 3),
+                (b, _, _) => (b, 1),
+            };
+            c += usize::from(alphabet(byte));
+            i += step;
+        }
         c * 3 / 4
     } else {
         let b = payload.as_bytes();

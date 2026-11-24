@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The resolver (RFC 3986 section 5.4 as a table, the WHATWG quirks) and the stored forms of
-//! an address.
+//! an address. The work-step assertions run in debug builds only (`work_steps` is `None` in a
+//! release build); the gate runs in debug.
 
 use htmlparts::{
     fragment, host, resolve, same_document, scheme, stored_href, without_userinfo, work_steps,
@@ -308,4 +309,30 @@ fn never_panics_on_odd_text() {
         );
         let _ = same_document(&a, Some(&b));
     }
+}
+
+#[test]
+fn data_payload_is_percent_decoded_before_counting_base64() {
+    // `%2B%2B` is `++`: two base64 characters, one byte. Undecoded it would count as four.
+    assert_eq!(
+        stored_href("data:;base64,%2B%2B"),
+        "data:text/plain;1 bytes"
+    );
+    assert_eq!(
+        stored_href("data:;base64,%2B%2B%2B%2B"),
+        "data:text/plain;3 bytes"
+    );
+    assert_eq!(
+        stored_href("data:;base64,AA%0AAA"),
+        "data:text/plain;3 bytes"
+    );
+    assert_eq!(stored_href("data:;base64,%zz%2"), "data:text/plain;2 bytes");
+}
+
+#[test]
+fn script_schemes_are_stored_without_their_text() {
+    assert_eq!(stored_href("vbscript:msgbox(\"TOKEN\")"), "vbscript:");
+    assert_eq!(stored_href(" VBScript:x"), "vbscript:");
+    assert_eq!(stored_href("live\tscript:x"), "livescript:");
+    assert_eq!(stored_href("javascript:x"), "javascript:");
 }
