@@ -435,7 +435,6 @@ fn ctrl_c_stops_the_run_and_says_how_to_resume() {
         text(&out.stderr),
         "rezzer: stopped; run the same command again to resume\n"
     );
-    assert_eq!(text(&out.stdout), "");
     let run: serde_json::Value =
         serde_json::from_slice(&std::fs::read(env.path("out/src/.rezzer/run.json")).unwrap())
             .unwrap();
@@ -444,6 +443,12 @@ fn ctrl_c_stops_the_run_and_says_how_to_resume() {
     assert_eq!(tmp.count(), 0);
     let done = complete_units(&env.path("out/src")).len();
     assert!(done < RUN_FILES, "{done}");
+    // The summary of a stopped run counts what it read; a unit cut by the stop is not read.
+    let summary = text(&out.stdout);
+    assert!(
+        summary.starts_with(&format!("converted src: {done} read, 0 unchanged")),
+        "{summary}"
+    );
 
     let out = env
         .cmd()

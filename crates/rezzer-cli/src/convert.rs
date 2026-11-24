@@ -189,7 +189,8 @@ impl Shown {
         }
     }
 
-    /// Shows the line for `p` when one is due, and always when `last` is set.
+    /// Shows the line for `p` when one is due, and always when `last` is set (then without
+    /// an ETA).
     fn offer(
         &mut self,
         now: Duration,
@@ -199,6 +200,18 @@ impl Shown {
     ) {
         let (Some(terminal), Some(line)) = (self.show, self.line.as_mut()) else {
             return;
+        };
+        // A finished or stopped run has nothing left: its last count's ETA would say
+        // "about 0 s left".
+        let ended;
+        let p = if last {
+            ended = rezzer_collection::Progress {
+                eta_seconds: None,
+                ..p.clone()
+            };
+            &ended
+        } else {
+            p
         };
         let mut text = line.offer(now, p);
         if text.is_none() && last {
@@ -244,22 +257,21 @@ fn exit_code(report: &RunReport) -> u8 {
     }
 }
 
-/// Says how the run ended: its message on stderr, then the summary on stdout, or the stopped
-/// line when it did not end as done.
+/// Says how the run ended: its message on stderr, the summary on stdout, and the stopped
+/// line on stderr when it did not end as done.
 fn finish(report: &RunReport) -> Result<ExitCode, String> {
     if let Some(message) = &report.message {
         let line = message.split_whitespace().collect::<Vec<_>>().join(" ");
         let _ = writeln!(std::io::stderr(), "rezzer: {line}");
     }
-    let code = exit_code(report);
-    if report.status != RunStatus::Done {
-        return Err(STOPPED.to_string());
-    }
     print(&format!(
         "{}\n",
         summary_line(&report.address, &report.summary)
     ))?;
-    Ok(ExitCode::from(code))
+    if report.status != RunStatus::Done {
+        return Err(STOPPED.to_string());
+    }
+    Ok(ExitCode::from(exit_code(report)))
 }
 
 #[cfg(test)]
@@ -381,6 +393,7 @@ mod tests {
         // The end is always shown, here shorter than the line before.
         p.phase = "done".to_string();
         p.done = 100;
+        p.eta_seconds = Some(0);
         shown.offer(Duration::from_millis(150), &p, true, &mut out);
         shown.end(&mut out);
         let a = "reading: 10 of 100 items, 0 unchanged, 0 not read";
