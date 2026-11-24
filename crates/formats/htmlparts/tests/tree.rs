@@ -1561,6 +1561,86 @@ fn dropped_containers_skip_their_content() {
     assert_eq!(h[0].skipped, (open.len() - from) as u64, "{:?}", h[0]);
 }
 
+/// Re-review 6, N1: a table dropped past the drop point and left open is stale once end tags
+/// bring the stack back down; a table kept later keeps its rows, cells and end tag.
+#[test]
+fn a_table_kept_after_a_dropped_one_keeps_its_cells() {
+    let small = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_pending_table_text: 10,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    for (caps, spans, rows) in [(small, 30, 100), (Caps::default(), 4_090, 9_000)] {
+        let cells: String = (0..rows)
+            .map(|i| format!("<tr><td>c{i} </td></tr>"))
+            .collect();
+        let page = format!(
+            "<body>{}<table>A{}<table>{cells}</table>after",
+            "<span>".repeat(spans),
+            "</span>".repeat(20)
+        );
+        let p = parse_with(&page, &caps);
+        assert!(
+            hits(&p.facts.cut, "pending_table_text").is_empty(),
+            "{spans}: {:?}",
+            p.facts.cut
+        );
+        assert_eq!(elements(&p.tree, "td").len(), rows, "{spans}");
+        let expected: String = (0..rows).map(|i| format!("c{i} ")).collect();
+        // The depth pass breaks a line between the flattened blocks at the default caps.
+        assert_eq!(
+            text(&p.tree, p.tree.document()).replace('\n', ""),
+            format!("A{expected}after"),
+            "{spans}: {:?}",
+            p.facts.cut
+        );
+    }
+}
+
+/// Re-review 6, N2 and N3: past the drop point, a self-closing `<template/>` still opens a
+/// template (HTML ignores the flag on it), and `svg` or `math` inside a skipped template is
+/// foreign content: CDATA is a CDATA section and an SVG `style` is no raw text, so the skip
+/// ends exactly at the real `</template>`.
+#[test]
+fn skipped_templates_end_where_html5ever_ends_them() {
+    let caps = Caps {
+        max_open_elements: 32,
+        max_formatting_entries: 8,
+        max_work_per_byte: 1 << 20,
+        ..Caps::default()
+    };
+    let deep = "<div>".repeat(30);
+    for (tail, want) in [
+        (
+            "x<template/><p>inert1</p></template> mid <template><template/>y</template>\
+             <p>inert2</p></template> after",
+            "x mid  after",
+        ),
+        (
+            "x<template><svg><![CDATA[ > </template> ]]><p>inert</p></svg></template> after",
+            "x after",
+        ),
+        (
+            "x<template><svg><style></template><p>after1</p> after2",
+            "xafter1 after2",
+        ),
+        (
+            "x<template><math><svg/><mi>m</mi></math><script>\"</template>\"</script>\
+             </template> after",
+            "x after",
+        ),
+    ] {
+        let page = format!("<body>{deep}{tail}");
+        let p = parse_with(&page, &caps);
+        assert_eq!(text(&p.tree, p.tree.document()), want, "{tail}");
+        assert!(elements(&p.tree, "template").is_empty(), "{tail}");
+        let h = hits(&p.facts.cut, "open_elements");
+        assert!(h[0].skipped > 0, "{tail}: {:?}", h[0]);
+    }
+}
+
 /// Re-review 4, C2: `<b>` left open under `depth` divs and a `table`, then `x&amp;` `n` times
 /// straight in the table. html5ever holds each piece of text back at no cost (one piece per
 /// run of text and one per character reference) and inserts them all at `</table>`, each with

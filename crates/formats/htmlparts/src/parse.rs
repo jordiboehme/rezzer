@@ -356,6 +356,7 @@ pub fn parse_html(text: &str, caps: &Caps, tick: &mut dyn FnMut() -> bool) -> Pa
         pending_from: Cell::new(None),
         dropped: RefCell::new(Vec::new()),
         skip: Cell::new(None),
+        tables: RefCell::new(Vec::new()),
     };
     let tokenizer = Tokenizer::new(gate, TokenizerOpts::default());
     let bytes = text.as_bytes();
@@ -466,6 +467,8 @@ struct Gate {
     dropped: RefCell<Vec<LocalName>>,
     /// The dropped container whose content is being skipped.
     skip: Cell<Option<Skip>>,
+    /// Where dropped `table` names sit in `dropped`, oldest first.
+    tables: RefCell<Vec<usize>>,
 }
 
 /// A dropped container whose content is skipped (see [`CONTAINERS`]).
@@ -480,6 +483,9 @@ struct Skip {
     /// `svg` or `math`: their content is foreign, so no tag in it switches the tokenizer and
     /// `<![CDATA[` starts a CDATA section.
     foreign: bool,
+    /// Inside a skipped `template`: the `svg` or `math` open in it, with its nesting count;
+    /// its content is foreign too.
+    inner: Option<(LocalName, u32)>,
 }
 
 impl Gate {
@@ -556,6 +562,10 @@ impl Gate {
             let mut dropped = self.dropped.borrow_mut();
             if dropped.last().is_some_and(|d| *d == tag.name) {
                 dropped.pop();
+                let mut tables = self.tables.borrow_mut();
+                if tables.last().is_some_and(|&i| i >= dropped.len()) {
+                    tables.pop();
+                }
                 return true;
             }
             return false;
@@ -565,6 +575,20 @@ impl Gate {
         }
         let open = self.builder.open_elements_len();
         let list = self.builder.active_formatting_len();
+        // Back below the point where a table is kept: dropped tables left open are stale, and
+        // the parts of a table kept from here on must not be dropped as theirs. Each entry is
+        // removed once, so this is constant work per token over the page.
+        if open
+            .saturating_add(list)
+            .saturating_add(DROP_MARGIN + TABLE_SLOTS)
+            <= self.caps.max_open_elements
+        {
+            let mut tables = self.tables.borrow_mut();
+            if let Some(&first) = tables.first() {
+                self.dropped.borrow_mut().truncate(first);
+                tables.clear();
+            }
+        }
         let margin = if name == "table" {
             DROP_MARGIN + TABLE_SLOTS
         } else {
@@ -592,7 +616,9 @@ impl Gate {
         self.builder
             .sink
             .cut_at(cap, value as u64, max as u64, at, 0, 1, 0);
-        if tag.self_closing {
+        // HTML ignores the self-closing flag on a `template` (it is not void): `<template/>`
+        // opens one.
+        if tag.self_closing && name != "template" {
             return true;
         }
         if CONTAINERS.contains(&name) {
@@ -602,9 +628,14 @@ impl Gate {
                 from: at,
                 cap,
                 foreign: name != "template",
+                inner: None,
             }));
         } else {
-            self.dropped.borrow_mut().push(tag.name.clone());
+            let mut dropped = self.dropped.borrow_mut();
+            if name == "table" {
+                self.tables.borrow_mut().push(dropped.len());
+            }
+            dropped.push(tag.name.clone());
         }
         true
     }
@@ -618,17 +649,47 @@ impl Gate {
         match token {
             Token::TagToken(tag) if tag.name == skip.name => {
                 if tag.kind == StartTag {
-                    if !tag.self_closing {
+                    // A `template` opens even when written self-closing.
+                    if !tag.self_closing || !skip.foreign {
                         skip.depth += 1;
                     }
                 } else {
                     skip.depth -= 1;
+                    // html5ever ends a template at its end tag even from inside foreign
+                    // content, so the end tag is matched whatever `inner` says.
                     if skip.depth == 0 {
                         let end = self.token_end.get();
                         self.end_skip(&skip, end);
                         return Some(TokenSinkResult::Continue);
                     }
                 }
+            }
+            // `svg` and `math` inside a skipped `template`: their content is foreign, as for a
+            // skipped `svg` or `math`, so nothing in it switches the tokenizer and `<![CDATA[`
+            // starts a CDATA section. Their nesting is counted by the outer name.
+            Token::TagToken(tag) if !skip.foreign && skip.inner.is_some() => {
+                if let Some((name, depth)) = &mut skip.inner
+                    && tag.name == *name
+                {
+                    if tag.kind == StartTag {
+                        if !tag.self_closing {
+                            *depth += 1;
+                        }
+                    } else {
+                        *depth -= 1;
+                        if *depth == 0 {
+                            skip.inner = None;
+                        }
+                    }
+                }
+            }
+            Token::TagToken(tag)
+                if !skip.foreign
+                    && tag.kind == StartTag
+                    && !tag.self_closing
+                    && matches!(&*tag.name, "svg" | "math") =>
+            {
+                skip.inner = Some((tag.name.clone(), 1));
             }
             // Raw text tags in a skipped `template` still switch the tokenizer, as html5ever
             // would, so markup inside a skipped script stays raw text and is skipped as such.
@@ -851,7 +912,7 @@ impl TokenSink for Gate {
         }
         // Inside a skipped `svg` or `math`, as html5ever would read it.
         let skip = self.skip.take();
-        let foreign = skip.as_ref().map(|s| s.foreign);
+        let foreign = skip.as_ref().map(|s| s.foreign || s.inner.is_some());
         self.skip.set(skip);
         foreign.unwrap_or_else(|| {
             self.builder
