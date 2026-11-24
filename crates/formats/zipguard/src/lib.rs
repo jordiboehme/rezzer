@@ -282,6 +282,10 @@ pub struct EntryInfo {
     /// drive letter, a `..` part, bytes that are not UTF-8 although the name is flagged as
     /// UTF-8, or no parts at all.
     pub parts: Result<Vec<String>, &'static str>,
+    /// Whether the name was read as code page 437: its bytes are not UTF-8 and the UTF-8 flag
+    /// (bit 11) is clear. The letters are then those of the ZIP default code page, which an
+    /// archive from a system with another code page does not use.
+    pub name_cp437: bool,
     /// Whether the entry is a directory (its name ends in a separator, or its Unix mode says
     /// so).
     pub is_dir: bool,
@@ -365,6 +369,7 @@ impl<R: Read + Seek> SeekArchive<R> {
             let raw = entry.name_raw();
             // General purpose bit 11: the name is UTF-8.
             let utf8_flag = entry.flags().as_u16() & 0x0800 != 0;
+            let name_cp437 = !utf8_flag && std::str::from_utf8(raw).is_err();
             let (name, parts) = match (std::str::from_utf8(raw), utf8_flag, entry.name()) {
                 // Valid UTF-8 is taken as UTF-8, with or without the flag, as the zip crate
                 // and Unix zippers do. An Info-ZIP Unicode path field (0x7075) with a matching
@@ -395,6 +400,7 @@ impl<R: Read + Seek> SeekArchive<R> {
                 crc32: entry.crc32(),
                 name,
                 parts,
+                name_cp437,
             };
             // Only safe names can be unpacked, so only they can stand for one path twice. A
             // file and a directory with the same parts are one path too: `a` and `a/` cannot
@@ -413,6 +419,7 @@ impl<R: Read + Seek> SeekArchive<R> {
             }
             entries.push(info);
         }
+        file_used_as_folder(&entries)?;
         Ok(SeekArchive {
             zip,
             entries,
@@ -468,6 +475,34 @@ impl<R: Read + Seek> SeekArchive<R> {
             None => Ok(count),
         }
     }
+}
+
+/// Fails when a file entry's path is also a folder of another entry (`a` and `a/b`): the
+/// archive unpacks two ways then. The safe paths are sorted, so every path below `P/` follows
+/// the lower bound of `P/` directly; the work is a sort and one search per file.
+fn file_used_as_folder(entries: &[EntryInfo]) -> Result<(), ZipError> {
+    let mut paths: Vec<(String, usize)> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| e.parts.as_ref().ok().map(|p| (p.join("/"), i)))
+        .collect();
+    paths.sort_unstable();
+    for (path, file) in &paths {
+        if entries[*file].is_dir {
+            continue;
+        }
+        let folder = format!("{path}/");
+        let at = paths.partition_point(|(p, _)| p.as_str() < folder.as_str());
+        if let Some((_, below)) = paths.get(at).filter(|(p, _)| p.starts_with(&folder)) {
+            return Err(ZipError::Damaged(format!(
+                "entries {} and {} use path {} as a file and a folder",
+                entries[*file].name.escape_debug(),
+                entries[*below].name.escape_debug(),
+                path.escape_debug()
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The path parts of a safe name, or why it is not safe.

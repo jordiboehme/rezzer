@@ -962,11 +962,14 @@ fn a_name_without_the_utf8_flag_is_read_as_cp437() {
         ])
     );
     assert_eq!(infos[1].parts, Ok(vec!["fine.txt".to_string()]));
+    assert!(infos[0].name_cp437);
+    assert!(!infos[1].name_cp437);
     assert_eq!(copy(&mut archive, 0, GENEROUS).0, Ok(4));
     // Valid UTF-8 without the flag stays UTF-8, as Unix and macOS zippers write it.
     let bytes = named(&["\u{e4}pfel.txt".as_bytes()], 0);
     let archive = seek_open(&bytes, 10).unwrap();
     assert_eq!(archive.entries()[0].name, "\u{e4}pfel.txt");
+    assert!(!archive.entries()[0].name_cp437);
 }
 
 #[test]
@@ -979,6 +982,7 @@ fn a_flagged_utf8_name_with_bad_bytes_is_reported_per_entry() {
     for info in &infos[..2] {
         assert_eq!(info.parts, Err("is not valid UTF-8"));
         assert!(info.name.starts_with("bad") && info.name.ends_with(".txt"));
+        assert!(!info.name_cp437);
     }
     assert_eq!(infos[2].parts, Ok(vec!["fine.txt".to_string()]));
     assert_eq!(copy(&mut archive, 2, GENEROUS).0, Ok(4));
@@ -1242,5 +1246,39 @@ fn bytes_in_front_of_the_archive_are_refused() {
              only archives that start at the first byte are read"
         ),
         other => panic!("expected a damaged archive, got {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_file_also_used_as_a_folder_fails_the_archive() {
+    // `a` is a file, and `a/b` needs `a` to be a folder: the archive unpacks two ways.
+    for (one, two) in [
+        (&b"a"[..], &b"a/b"[..]),
+        (b"a/b", b"a"),
+        (b"x\\a", b"x/a/b/c.txt"),
+        (b"x/a/b/", b"x/a"),
+    ] {
+        let bytes = named(&[one, two], 0);
+        match seek_open(&bytes, 10) {
+            Err(ZipError::Damaged(why)) => {
+                let (one, two) = (String::from_utf8_lossy(one), String::from_utf8_lossy(two));
+                assert!(why.contains(&*one.escape_debug().to_string()), "{why}");
+                assert!(why.contains(&*two.escape_debug().to_string()), "{why}");
+                assert!(why.contains("file and a folder"), "{why}");
+            }
+            other => panic!(
+                "{one:?} {two:?}: expected a damaged archive, got {:?}",
+                other.map(|_| ())
+            ),
+        }
+    }
+    // A folder entry and a file below it are fine, and so are names that only share a start.
+    for (one, two) in [
+        (&b"a/"[..], &b"a/b"[..]),
+        (b"a", b"ab/c"),
+        (b"a.txt", b"a/b"),
+    ] {
+        let bytes = named(&[one, two], 0);
+        assert_eq!(seek_open(&bytes, 10).unwrap().entries().len(), 2);
     }
 }
