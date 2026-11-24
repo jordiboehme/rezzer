@@ -299,32 +299,32 @@ fn both_parses_share_one_work_budget() {
 
 #[test]
 fn xml_prefix_cap_cuts_both_ways() {
-    let doc = |n: usize| {
-        let p = "p".repeat(n);
+    let doc = |p: &str| {
         xhtml_doc(&format!(
             "<x xmlns:{p}=\"urn:x\"><{p}:y {p}:a=\"1\">t</{p}:y></x>"
         ))
     };
-    let caps = |c: usize| Caps {
-        max_xml_prefix_bytes: c,
-        ..Caps::default()
-    };
-    let run = |n: usize, c: usize| parse_page(&doc(n), true, &caps(c), &mut || true);
-    let (p, used) = run(8, 8);
+    let caps = Caps::default();
+    assert_eq!(caps.max_xml_prefix_bytes, 32);
+    // The longest real prefix measured (ODF's `presentation`, see the cap's reason) reads as
+    // XML with the default cap.
+    let (p, used) = parse_page(&doc("presentation"), true, &caps, &mut || true);
     assert_eq!(used, ParserUsed::Xml);
     assert!(hits(&p.facts.cut, "xml_prefix_bytes").is_empty());
-    let (p, used) = run(8, 7);
+    // At the cap it still reads as XML; one byte over, the page is read as HTML.
+    let (_, used) = parse_page(&doc(&"p".repeat(32)), true, &caps, &mut || true);
+    assert_eq!(used, ParserUsed::Xml);
+    let (p, used) = parse_page(&doc(&"p".repeat(33)), true, &caps, &mut || true);
     assert_eq!(used, ParserUsed::XmlThenHtml { errors: 1 });
     let h = hits(&p.facts.cut, "xml_prefix_bytes");
     assert_eq!(h.len(), 1, "{:?}", p.facts.cut);
-    assert_eq!((h[0].value, h[0].max), (8, 7));
+    assert_eq!((h[0].value, h[0].max), (33, 32));
     // A declared prefix is a scope key too: over the cap in `xmlns:NAME` alone.
-    let decl = xhtml_doc(&format!("<x xmlns:{}=\"urn:x\">t</x>", "q".repeat(9)));
-    let (_, used) = parse_page(&decl, true, &caps(8), &mut || true);
+    let decl = |n: usize| xhtml_doc(&format!("<x xmlns:{}=\"urn:x\">t</x>", "q".repeat(n)));
+    let (_, used) = parse_page(&decl(33), true, &caps, &mut || true);
     assert_eq!(used, ParserUsed::XmlThenHtml { errors: 1 });
-    let (_, used) = parse_page(&decl, true, &caps(9), &mut || true);
+    let (_, used) = parse_page(&decl(32), true, &caps, &mut || true);
     assert_eq!(used, ParserUsed::Xml);
-    assert_eq!(Caps::default().max_xml_prefix_bytes, 32);
 }
 
 #[test]

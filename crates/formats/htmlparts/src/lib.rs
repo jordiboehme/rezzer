@@ -186,9 +186,15 @@ pub struct Caps {
     /// prefixes as strings in every namespace scope it searches, so this bounds the work of
     /// one lookup ([`xml_token_work_bound`]). A longer prefix stops the XML read as one XML
     /// error (`CapHit "xml_prefix_bytes"`) and the page is read with html5ever, which has no
-    /// namespaces. Reason: real prefixes are short words (`xlink`, `epub`, `xsl`, `dcterms`,
-    /// `openSearch`), about 12 bytes at most; 32 keeps them all, and the bound of one token
-    /// grows linearly with it.
+    /// namespaces. Reason, measured 2026-11-24: the prefixes the specs and editors use are
+    /// short. Spec prefixes: EPUB 3 and OPF `epub` (4), `opf` (3), `ssml` (4), Dublin Core
+    /// `dc` (2) and `dcterms` (7), SVG `svg` (3) with Inkscape's `inkscape` (8) and Sodipodi's
+    /// `sodipodi` (8), MathML `m` and `mml` (3), XLink `xlink` (5), RDF `rdf` (3) and `rdfs`
+    /// (4), XHTML `xhtml` (5). Declared in the XML of the spike corpus's 6 EPUBs and its
+    /// LibreOffice and Microsoft Office files (EPUB, ODF, OOXML): the longest is ODF's
+    /// `presentation` (12), then `officeooo` (9), `dcmitype`, `manifest`, `tableooo` and
+    /// `w16sdtdh` (8). 32 is more than twice the longest, and the bound of one token grows
+    /// linearly with it.
     pub max_xml_prefix_bytes: usize,
     /// Bytes of an encoding label kept in an [`EncodingNote`]. Reason: every label of the
     /// WHATWG Encoding standard is under 20 bytes, so a longer one is not a label; 64 keeps
