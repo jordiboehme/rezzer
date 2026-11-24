@@ -11,6 +11,7 @@ mod engine;
 mod error;
 mod journal;
 mod names;
+pub mod overview;
 mod pool;
 mod progress;
 mod state;

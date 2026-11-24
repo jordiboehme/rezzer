@@ -45,6 +45,7 @@
 
 mod blocks;
 mod bullets;
+mod collection;
 mod describe;
 mod facets;
 mod form;
@@ -64,7 +65,9 @@ use rezzer_model::{Block, Completeness, Document, Inline, SectionKind, plain_tex
 
 use crate::blocks::{Ctx, MAX_DEPTH, Notes};
 
+pub use crate::collection::*;
 pub use crate::frontmatter::source_date;
+pub use crate::paging::estimate_tokens;
 pub use crate::parts::{Output, PartFile, render_output};
 pub use crate::split::{MAIN_NAME_MAX, Unit, split};
 

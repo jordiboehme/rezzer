@@ -24,6 +24,10 @@ use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 
 use super::{Run, Seen, sub_made};
 use crate::journal::{Entry, Journal, JournalKind, Output, removals};
+// Why a unit whose source is gone has a not-read line: written before its outputs move, so a
+// crash after a move never leaves a unit line that a file with the old stamp would match. A
+// level whose overview could not move keeps its line with this reason too.
+use crate::overview::REMOVED_WHY;
 use crate::state::STATE_DIR;
 
 /// The folder in `.rezzer/` that removed outputs are moved into, by their output path.
@@ -44,10 +48,6 @@ const NAME_MAX_BYTES: usize = 255;
 /// How many entries a list in the run's message shows before "and N more", as every capped
 /// list of a run does.
 const LIST_MAX: usize = 20;
-
-/// Why a unit whose source is gone has a not-read line: written before its outputs move, so a
-/// crash after a move never leaves a unit line that a file with the old stamp would match.
-pub(super) const REMOVED_WHY: &str = "removed from the source; its outputs move to .rezzer/removed";
 
 /// Why an output stays: it is a link or a folder now, which Rezzer never follows or moves.
 const NOT_A_FILE: &str = "not a regular file any more";
@@ -214,8 +214,16 @@ fn all_outputs(e: &Entry) -> Vec<Output> {
     all.into_values().cloned().collect()
 }
 
+/// An output that stays, with the reason.
+fn describe(o: &Output, outcomes: &BTreeMap<&str, Outcome>) -> String {
+    match outcomes.get(o.path.as_str()) {
+        Some(Outcome::Stayed(why)) => format!("{} ({why})", o.path),
+        _ => format!("{} (its folder could not be read)", o.path),
+    }
+}
+
 /// `items` joined with `, `, at most [`LIST_MAX`] of them, then "and N more".
-fn capped(items: &[String]) -> String {
+pub(super) fn capped(items: &[String]) -> String {
     let mut text = items
         .iter()
         .take(LIST_MAX)
@@ -303,6 +311,7 @@ impl Run<'_> {
         // A dropped unit whose outputs did not all go keeps a not-read line naming them, so a
         // file that comes back is read again and the next run tries the rest.
         let mut partly = Vec::new();
+        let mut levels_left = Vec::new();
         let mut hidden = 0;
         for (address, e) in dropped {
             let all = all_outputs(&e);
@@ -312,10 +321,21 @@ impl Run<'_> {
                     .filter(|o| outcomes.get(o.path.as_str()) == Some(&Outcome::Moved))
                     .count();
             }
+            let left: Vec<Output> = all.iter().filter(|o| stays(&o.path)).cloned().collect();
             if !unit_keyed(&e) {
+                // A level whose overview could not move keeps its line, naming the overview as
+                // pending, so the next run tries again. The line counts nowhere (see
+                // `crate::overview`) and a level that comes back takes its overview again.
+                if e.kind == JournalKind::Level && !left.is_empty() {
+                    levels_left.extend(left.iter().map(|o| describe(o, &outcomes)));
+                    let mut marker = e;
+                    marker.outputs = Vec::new();
+                    marker.pending = left;
+                    marker.why = Some(REMOVED_WHY.to_string());
+                    self.entries.insert(address, marker);
+                }
                 continue;
             }
-            let left: Vec<Output> = all.iter().filter(|o| stays(&o.path)).cloned().collect();
             if left.is_empty() {
                 // Counted once its outputs are all away: a run that crashed or kept some
                 // leaves the count to the run that finishes it.
@@ -327,13 +347,7 @@ impl Run<'_> {
                 .filter(|o| outcomes.get(o.path.as_str()) == Some(&Outcome::Moved))
                 .map(|o| o.path.as_str())
                 .collect();
-            let stayed: Vec<String> = left
-                .iter()
-                .map(|o| match outcomes.get(o.path.as_str()) {
-                    Some(Outcome::Stayed(why)) => format!("{} ({why})", o.path),
-                    _ => format!("{} (its folder could not be read)", o.path),
-                })
-                .collect();
+            let stayed: Vec<String> = left.iter().map(|o| describe(o, &outcomes)).collect();
             let moved = if moved.is_empty() {
                 "moved none".to_string()
             } else {
@@ -349,6 +363,15 @@ impl Run<'_> {
                  they stay in place with a journal line, and the next run tries again: {}",
                 partly.len(),
                 capped(&partly)
+            ));
+        }
+        if !levels_left.is_empty() {
+            notes.push(format!(
+                "{} overviews of removed folders could not be moved to \
+                 {STATE_DIR}/{REMOVED_DIR}; they stay in place with a journal line, and the next \
+                 run tries again: {}",
+                levels_left.len(),
+                capped(&levels_left)
             ));
         }
         if !stale.is_empty() {

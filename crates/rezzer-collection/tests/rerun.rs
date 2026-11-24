@@ -178,7 +178,8 @@ fn a_new_file_is_added_without_renaming_others() {
     let (p, _reads) = counting_pipeline("1");
     let r = convert(&p, &opts(&src, &out)).unwrap();
     let mut before = snapshot(&r.run_dir);
-    before.retain(|k, _| !k.starts_with(".rezzer"));
+    // The overviews count the new file; every other output keeps its bytes and time.
+    before.retain(|k, _| !k.starts_with(".rezzer") && !k.ends_with("_overview.md"));
     std::fs::write(src.join("sub/d.txt"), "delta\n").unwrap();
     let r = convert(&p, &opts(&src, &out)).unwrap();
     assert_eq!((r.summary.read, r.summary.unchanged), (1, 3));
@@ -234,8 +235,8 @@ fn a_removed_file_moves_its_outputs_to_removed() {
     let removed = r.run_dir.join(".rezzer/removed/src/sub");
     assert_eq!(std::fs::read(removed.join("b.txt.md")).unwrap(), md);
     assert_eq!(names_in(&removed.join(&assets[0])), pictures);
-    // The emptied assets folder and the emptied level folder are gone; the run folder stays.
-    assert!(!sub.exists());
+    // The emptied assets folder is gone; the level folder holds its overview.
+    assert_eq!(names_in(&sub), ["_overview.md"]);
     assert!(r.run_dir.join("a.txt.md").is_file());
     let journal = std::fs::read_to_string(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
     assert!(!journal.contains("b.txt"), "{journal}");
@@ -542,7 +543,7 @@ fn the_moves_are_synced_before_the_journal_drops_their_lines() {
     assert!(
         events[last_remove..compact]
             .iter()
-            .any(|e| e.starts_with("sync ") && Path::new(&e[5..]).ends_with("out/src"))
+            .any(|e| e.starts_with("sync ") && Path::new(&e[5..]).ends_with("out/src/sub"))
     );
     assert!(
         events.contains(&"remove src/sub/b.txt.md".to_string()),
@@ -618,7 +619,10 @@ fn a_case_only_rename_keeps_the_fresh_output() {
     let r2 = convert(&p, &opts(&src, &out)).unwrap();
     let insensitive = r.run_dir.join("REPORT.TXT.MD").exists();
     let names = names_in(&r.run_dir);
-    let fresh: Vec<&String> = names.iter().filter(|n| n.ends_with(".md")).collect();
+    let fresh: Vec<&String> = names
+        .iter()
+        .filter(|n| n.ends_with(".md") && !n.starts_with('_'))
+        .collect();
     assert_eq!(fresh.len(), 1, "{names:?}");
     let text = std::fs::read_to_string(r.run_dir.join(fresh[0])).unwrap();
     assert!(

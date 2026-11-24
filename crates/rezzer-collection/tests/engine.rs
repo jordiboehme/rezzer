@@ -1342,7 +1342,7 @@ fn a_file_that_grew_while_it_was_read_is_not_read_as_changed() {
 }
 
 #[test]
-fn a_level_whose_units_are_all_not_read_gets_no_output_folder() {
+fn a_level_whose_units_are_all_not_read_holds_only_its_overview() {
     let (_dir, src, out) = tree();
     let (p, _) = counting_pipeline("1");
     let hooks = TestHooks {
@@ -1362,8 +1362,13 @@ fn a_level_whose_units_are_all_not_read_gets_no_output_folder() {
     .unwrap();
     assert_eq!((r.summary.read, r.summary.not_read), (1, 2));
     assert!(out.join("src/a.txt.md").is_file());
-    assert!(!out.join("src/sub").exists());
-    // The next run, which reads them, makes it.
+    // Every level has an overview (Task 8); no unit file was left in it.
+    let names: Vec<_> = std::fs::read_dir(out.join("src/sub"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["_overview.md"]);
+    // The next run reads them.
     assert_eq!(convert(&p, &opts(&src, &out)).unwrap().summary.read, 2);
     assert!(out.join("src/sub/b.txt.md").is_file());
 }

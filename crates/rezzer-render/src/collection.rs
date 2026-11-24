@@ -1,0 +1,477 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The pages Rezzer writes itself in a converted collection: the overview of each level
+//! (`_overview.md`) and the not-read pages at the run root (`_not-read.md`, then
+//! `_not-read-<n>.md`). Both hold counted facts only, never prose (spec section 6): every body
+//! line is a heading, a table row, a link line or one of the fixed labels below.
+//!
+//! Every value that comes from a file (a title, an address, a name, a reason) is quoted in the
+//! frontmatter and escaped in the body (link text and table cells through `label`, link
+//! destinations through `destination`). Links are relative paths.
+//!
+//! The frontmatter's `generated:` line is the only line that changes from run to run, so a
+//! page written again with nothing changed compares equal (`Folder::write_atomic` with
+//! `ReplaceIfChanged` leaves the old file as it is).
+
+use crate::blocks::heading_line;
+use crate::frontmatter::{quote, quoted_list, token};
+use crate::parts::{destination, label};
+
+/// The first body line of an overview written by a run that did not finish (stopped, or its
+/// walk was cut by the entry limit): its counts are what the journal held then.
+pub const LABEL_NOT_FINISHED: &str = "Run not finished: counts so far.";
+/// The line after a capped list: `{n}` entries are left out.
+pub const LABEL_AND_MORE: &str = "and {n} more";
+/// A section with nothing to list.
+pub const LABEL_NONE: &str = "None.";
+/// The line after the children an overview shows, when the level has more: `rezzer list`
+/// pages through all of them.
+pub const LABEL_CONTENTS_MORE: &str = "and {n} more; rezzer list {address}";
+/// The line that says which not-read page this is.
+pub const LABEL_PAGE: &str = "Page {n} of {m}";
+/// The link text to the next not-read page.
+pub const LABEL_NEXT_PAGE: &str = "Next page";
+/// The link text to the previous not-read page.
+pub const LABEL_PREVIOUS_PAGE: &str = "Previous page";
+
+/// Every line label above that stands on a line of its own, with its holes: `{n}` and `{m}`
+/// are numbers, `{address}` an address.
+pub const LABELS: &[&str] = &[
+    LABEL_NOT_FINISHED,
+    LABEL_AND_MORE,
+    LABEL_NONE,
+    LABEL_CONTENTS_MORE,
+    LABEL_PAGE,
+];
+
+/// The heading of an overview, before the level's title.
+pub const HEADING_OVERVIEW: &str = "Overview of ";
+/// The heading of a not-read page, before the run's title.
+pub const HEADING_NOT_READ_IN: &str = "Not read in ";
+/// The section headings of an overview, in order.
+pub const SECTION_COUNTS: &str = "Counts";
+pub const SECTION_FORMATS: &str = "Formats";
+pub const SECTION_TIME_RANGE: &str = "Time range";
+pub const SECTION_LARGEST: &str = "Largest";
+pub const SECTION_NEWEST_OLDEST: &str = "Newest and oldest";
+pub const SECTION_CONTENTS: &str = "Contents";
+pub const SECTION_NOT_READ: &str = "Not read";
+
+/// Table labels: column heads and row names.
+pub const COL_FACT: &str = "Fact";
+pub const COL_COUNT: &str = "Count";
+pub const COL_FORMAT: &str = "Format";
+pub const COL_UNITS: &str = "Units";
+pub const COL_FIRST_DATE: &str = "First date";
+pub const COL_LAST_DATE: &str = "Last date";
+pub const COL_UNIT: &str = "Unit";
+pub const COL_SIZE: &str = "Size (bytes)";
+pub const COL_DATE: &str = "Date";
+pub const COL_WHICH: &str = "Which";
+pub const COL_NAME: &str = "Name";
+pub const COL_KIND: &str = "Kind";
+pub const COL_LOSSES: &str = "Losses";
+pub const COL_LIST: &str = "List";
+pub const COL_ADDRESS: &str = "Address";
+pub const COL_SOURCE: &str = "Source";
+pub const COL_WHAT: &str = "What";
+pub const COL_WHY: &str = "Why";
+pub const ROW_UNITS: &str = "Units";
+pub const ROW_LEVELS: &str = "Levels";
+pub const ROW_TOTAL_SIZE: &str = "Total size (bytes)";
+pub const ROW_LOSSES: &str = "Losses";
+pub const ROW_NOT_READ: &str = "Not read";
+pub const ROW_NEWEST: &str = "Newest";
+pub const ROW_OLDEST: &str = "Oldest";
+
+/// How many entries a list in an overview shows before [`LABEL_AND_MORE`] (spec section 6).
+pub const LIST_CAP: usize = 20;
+
+/// How many children an overview shows (Q15). Spec section 6 asks for the first page of the
+/// children listing (100), but with long names that page and the capped lists pass the part
+/// size of 10,000 tokens, Crystalline's budget for a source engram: the worst-case test (100
+/// children with 120-byte names, every list full) measured 14,885. With 50 it stays under the
+/// budget; the rest is one `rezzer list` away.
+pub const OVERVIEW_ITEMS: usize = 50;
+
+/// The file name of not-read page `page` (1-based): `_not-read.md`, then `_not-read-<n>.md`.
+pub fn not_read_file(page: usize) -> String {
+    if page <= 1 {
+        "_not-read.md".to_string()
+    } else {
+        format!("_not-read-{page}.md")
+    }
+}
+
+/// A child of a level, or a unit below it, as an overview lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRef {
+    /// The name shown: the leaf (a unit deeper down is told apart by its link).
+    pub name: String,
+    /// The relative path from the level's folder to the child's file or overview.
+    pub href: String,
+    /// `"unit"` or `"level"`.
+    pub kind: &'static str,
+    /// Bytes: the unit's size, or a level's total.
+    pub size: u64,
+    /// The unit's date, or a level's last date.
+    pub date: Option<String>,
+    /// The unit's losses, or a level's total.
+    pub losses: u64,
+}
+
+/// What Rezzer counted for one level: the whole subtree, except `children`, which is the first
+/// page of the level's direct children.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LevelFacts {
+    pub address: String,
+    pub title: String,
+    pub resource: String,
+    pub units: u64,
+    pub levels: u64,
+    pub total_size: u64,
+    pub losses: u64,
+    pub not_read: u64,
+    /// The relative path to the first not-read page, when `not_read` is not 0.
+    pub not_read_href: Option<String>,
+    /// Units per format name, counts descending, then name bytes.
+    pub by_format: Vec<(String, u64)>,
+    pub first_date: Option<String>,
+    pub last_date: Option<String>,
+    /// The largest units, size descending, then name bytes; at most [`LIST_CAP`].
+    pub largest: Vec<ChildRef>,
+    pub newest: Option<ChildRef>,
+    pub oldest: Option<ChildRef>,
+    /// The first page of the direct children, in address order.
+    pub children: Vec<ChildRef>,
+    /// How many direct children the level has.
+    pub children_total: u64,
+    /// How many pages the children listing has.
+    pub pages: u64,
+}
+
+/// A line of the not-read pages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotReadLine {
+    /// The address of the unit, or of the level that holds the entry.
+    pub address: String,
+    /// The path in the source.
+    pub source: String,
+    /// What was not read (`file`, `folder`, `symbolic link` and so on).
+    pub what: String,
+    /// Why.
+    pub why: String,
+}
+
+fn label_with(template: &str, holes: &[(&str, &str)]) -> String {
+    let mut out = template.to_string();
+    for (hole, value) in holes {
+        out = out.replace(hole, value);
+    }
+    out
+}
+
+/// The `generated:` line, as the document renderer writes it.
+fn generated(generated_at: &str, rezzer_version: &str) -> String {
+    format!(
+        "generated: {{ by: {}, at: {} }}\n",
+        token(&format!("rezzer/{rezzer_version}")),
+        token(generated_at)
+    )
+}
+
+/// A table cell from a file's text: escaped, on one line.
+fn cell(text: &str) -> String {
+    label(text, false)
+}
+
+/// A link with escaped text and an encoded relative destination.
+fn link(text: &str, href: &str) -> String {
+    format!("[{}]({})", label(text, false), destination(href))
+}
+
+fn table(out: &mut String, head: &[&str], rows: &[Vec<String>]) {
+    out.push_str(&format!("| {} |\n", head.join(" | ")));
+    out.push_str(&format!(
+        "| {} |\n",
+        head.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")
+    ));
+    for row in rows {
+        out.push_str(&format!("| {} |\n", row.join(" | ")));
+    }
+}
+
+fn section(out: &mut String, title: &str) {
+    out.push('\n');
+    out.push_str(&heading_line(2, title));
+    out.push_str("\n\n");
+}
+
+fn more(out: &mut String, left_out: u64) {
+    if left_out > 0 {
+        out.push('\n');
+        out.push_str(&label_with(
+            LABEL_AND_MORE,
+            &[("{n}", &left_out.to_string())],
+        ));
+        out.push('\n');
+    }
+}
+
+fn none(out: &mut String) {
+    out.push_str(LABEL_NONE);
+    out.push('\n');
+}
+
+fn child_link(c: &ChildRef) -> String {
+    link(&c.name, &c.href)
+}
+
+/// The overview of one level: frontmatter, then the fixed sections of counted facts. With
+/// `finished == false`, [`LABEL_NOT_FINISHED`] is the first body line.
+pub fn render_level_overview(
+    facts: &LevelFacts,
+    finished: bool,
+    generated_at: &str,
+    rezzer_version: &str,
+) -> String {
+    let f = facts;
+    let title = format!("{HEADING_OVERVIEW}{}", f.title);
+    let mut out = String::from("---\ntype: source\n");
+    out.push_str(&format!("title: {}\n", quote(&title)));
+    let description = format!(
+        "Counted facts of {}: {} units, {} levels, {} not read",
+        f.address, f.units, f.levels, f.not_read
+    );
+    out.push_str(&format!("description: {}\n", quote(&description)));
+    out.push_str(&format!("resource: {}\n", quote(&f.resource)));
+    out.push_str(&format!(
+        "tags: {}\n",
+        quoted_list(&["overview".to_string()])
+    ));
+    out.push_str(&generated(generated_at, rezzer_version));
+    out.push_str("status: stable\n");
+    out.push_str(&format!("address: {}\n", quote(&f.address)));
+    out.push_str(&format!("units: {}\n", f.units));
+    out.push_str(&format!("levels: {}\n", f.levels));
+    out.push_str(&format!("losses: {}\n", f.losses));
+    out.push_str(&format!("not_read: {}\n", f.not_read));
+    out.push_str(&format!("total_size: {}\n", f.total_size));
+    out.push_str(&format!("children: {}\n", f.children_total));
+    out.push_str(&format!("pages: {}\n", f.pages));
+    out.push_str(&format!("run_finished: {finished}\n"));
+    out.push_str("---\n\n");
+    if !finished {
+        out.push_str(LABEL_NOT_FINISHED);
+        out.push_str("\n\n");
+    }
+    out.push_str(&heading_line(1, &label(&title, false)));
+    out.push('\n');
+
+    section(&mut out, SECTION_COUNTS);
+    let not_read = match &f.not_read_href {
+        Some(href) if f.not_read > 0 => link(&f.not_read.to_string(), href),
+        _ => f.not_read.to_string(),
+    };
+    table(
+        &mut out,
+        &[COL_FACT, COL_COUNT],
+        &[
+            vec![ROW_UNITS.into(), f.units.to_string()],
+            vec![ROW_LEVELS.into(), f.levels.to_string()],
+            vec![ROW_TOTAL_SIZE.into(), f.total_size.to_string()],
+            vec![ROW_LOSSES.into(), f.losses.to_string()],
+            vec![ROW_NOT_READ.into(), not_read],
+        ],
+    );
+
+    section(&mut out, SECTION_FORMATS);
+    if f.by_format.is_empty() {
+        none(&mut out);
+    } else {
+        let rows: Vec<Vec<String>> = f
+            .by_format
+            .iter()
+            .take(LIST_CAP)
+            .map(|(name, n)| vec![cell(name), n.to_string()])
+            .collect();
+        table(&mut out, &[COL_FORMAT, COL_UNITS], &rows);
+        more(&mut out, (f.by_format.len() - rows.len()) as u64);
+    }
+
+    section(&mut out, SECTION_TIME_RANGE);
+    match (&f.first_date, &f.last_date) {
+        (None, None) => none(&mut out),
+        (first, last) => table(
+            &mut out,
+            &[COL_FIRST_DATE, COL_LAST_DATE],
+            &[vec![
+                cell(first.as_deref().unwrap_or_default()),
+                cell(last.as_deref().unwrap_or_default()),
+            ]],
+        ),
+    }
+
+    section(&mut out, SECTION_LARGEST);
+    if f.largest.is_empty() {
+        none(&mut out);
+    } else {
+        let rows: Vec<Vec<String>> = f
+            .largest
+            .iter()
+            .take(LIST_CAP)
+            .map(|c| vec![child_link(c), c.size.to_string()])
+            .collect();
+        table(&mut out, &[COL_UNIT, COL_SIZE], &rows);
+        let all = f.units.max(f.largest.len() as u64);
+        more(&mut out, all - rows.len() as u64);
+    }
+
+    section(&mut out, SECTION_NEWEST_OLDEST);
+    let dated: Vec<Vec<String>> = [(ROW_NEWEST, &f.newest), (ROW_OLDEST, &f.oldest)]
+        .into_iter()
+        .filter_map(|(which, c)| {
+            c.as_ref().map(|c| {
+                vec![
+                    which.to_string(),
+                    child_link(c),
+                    cell(c.date.as_deref().unwrap_or_default()),
+                ]
+            })
+        })
+        .collect();
+    if dated.is_empty() {
+        none(&mut out);
+    } else {
+        table(&mut out, &[COL_WHICH, COL_UNIT, COL_DATE], &dated);
+    }
+
+    section(&mut out, SECTION_CONTENTS);
+    if f.children.is_empty() {
+        none(&mut out);
+    } else {
+        let rows: Vec<Vec<String>> = f
+            .children
+            .iter()
+            .take(OVERVIEW_ITEMS)
+            .map(|c| {
+                vec![
+                    child_link(c),
+                    c.kind.to_string(),
+                    c.size.to_string(),
+                    cell(c.date.as_deref().unwrap_or_default()),
+                    c.losses.to_string(),
+                ]
+            })
+            .collect();
+        table(
+            &mut out,
+            &[COL_NAME, COL_KIND, COL_SIZE, COL_DATE, COL_LOSSES],
+            &rows,
+        );
+        let total = f.children_total.max(f.children.len() as u64);
+        let left_out = total - rows.len() as u64;
+        if left_out > 0 {
+            out.push('\n');
+            out.push_str(&label_with(
+                LABEL_CONTENTS_MORE,
+                &[
+                    ("{n}", &left_out.to_string()),
+                    ("{address}", &label(&f.address, false)),
+                ],
+            ));
+            out.push('\n');
+        }
+    }
+
+    section(&mut out, SECTION_NOT_READ);
+    match &f.not_read_href {
+        Some(href) if f.not_read > 0 => table(
+            &mut out,
+            &[ROW_NOT_READ, COL_LIST],
+            &[vec![f.not_read.to_string(), link(&not_read_file(1), href)]],
+        ),
+        _ => none(&mut out),
+    }
+    out
+}
+
+/// One table row of a not-read page, with its newline. The not-read pages are cut by the
+/// size of these rows.
+pub fn not_read_row(line: &NotReadLine) -> String {
+    format!(
+        "| {} | {} | {} | {} |\n",
+        cell(&line.address),
+        cell(&line.source),
+        cell(&line.what),
+        cell(&line.why)
+    )
+}
+
+/// One not-read page (`page` of `pages`, 1-based) with its own frontmatter, the lines as a
+/// table, and links to the previous and the next page.
+pub fn render_not_read(
+    lines: &[NotReadLine],
+    page: usize,
+    pages: usize,
+    run_title: &str,
+    generated_at: &str,
+    rezzer_version: &str,
+) -> String {
+    let heading = format!("{HEADING_NOT_READ_IN}{run_title}");
+    let title = if page > 1 {
+        format!("{heading}, page {page} of {pages}")
+    } else {
+        heading.clone()
+    };
+    let mut out = String::from("---\ntype: source\n");
+    out.push_str(&format!("title: {}\n", quote(&title)));
+    let description = format!(
+        "Entries of {run_title} that were not read, page {page} of {pages}: {} entries",
+        lines.len()
+    );
+    out.push_str(&format!("description: {}\n", quote(&description)));
+    out.push_str(&format!("resource: {}\n", quote(run_title)));
+    out.push_str(&format!(
+        "tags: {}\n",
+        quoted_list(&["not-read".to_string()])
+    ));
+    out.push_str(&generated(generated_at, rezzer_version));
+    out.push_str("status: stable\n");
+    out.push_str(&format!("page: {page}\n"));
+    out.push_str(&format!("pages: {pages}\n"));
+    out.push_str(&format!("entries: {}\n", lines.len()));
+    out.push_str("---\n\n");
+    out.push_str(&heading_line(1, &label(&heading, false)));
+    out.push('\n');
+    if pages > 1 {
+        out.push('\n');
+        out.push_str(&label_with(
+            LABEL_PAGE,
+            &[("{n}", &page.to_string()), ("{m}", &pages.to_string())],
+        ));
+        out.push('\n');
+    }
+    out.push('\n');
+    out.push_str(&format!(
+        "| {} |\n| --- | --- | --- | --- |\n",
+        [COL_ADDRESS, COL_SOURCE, COL_WHAT, COL_WHY].join(" | ")
+    ));
+    for line in lines {
+        out.push_str(&not_read_row(line));
+    }
+    if page > 1 || page < pages {
+        out.push('\n');
+    }
+    if page > 1 {
+        out.push_str(&link(LABEL_PREVIOUS_PAGE, &not_read_file(page - 1)));
+        out.push('\n');
+    }
+    if page < pages {
+        out.push_str(&link(LABEL_NEXT_PAGE, &not_read_file(page + 1)));
+        out.push('\n');
+    }
+    out
+}

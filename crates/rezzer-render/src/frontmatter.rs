@@ -39,7 +39,7 @@ pub(crate) fn quote(value: &str) -> String {
 }
 
 /// A value written plain when it is a simple token (a version, a time stamp), else quoted.
-fn token(value: &str) -> String {
+pub(crate) fn token(value: &str) -> String {
     let simple = !value.is_empty()
         && !value.ends_with(':')
         && value.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -66,7 +66,7 @@ fn yaml_value(value: &Value, depth: usize) -> String {
     }
 }
 
-fn quoted_list(values: &[String]) -> String {
+pub(crate) fn quoted_list(values: &[String]) -> String {
     let items: Vec<String> = values.iter().map(|v| quote(v)).collect();
     format!("[{}]", items.join(", "))
 }

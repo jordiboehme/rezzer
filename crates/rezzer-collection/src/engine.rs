@@ -15,9 +15,12 @@
 //! the journal said about that unit.
 //!
 //! The end of a run, in this order: the journal lines the walk no longer gives are dropped
-//! (never one at or under a level whose contents are unknown), the overviews are written
-//! (Task 8), the outputs no line names any more are moved into `.rezzer/removed/` (see
-//! [`removal`]), and the journal is compacted. Dropping and removing happen only when the walk
+//! (never one at or under a level whose contents are unknown), the overviews and not-read
+//! pages are written (see [`crate::overview`]) and named as outputs of their level lines, the
+//! outputs no line names any more are moved into `.rezzer/removed/` (see [`removal`]), and the
+//! journal is compacted. The overviews are named before the removal step looks, so it never
+//! moves a fresh one. They are written whenever the walk ran, also when the run stopped or the
+//! walk was cut: then each one starts with `rezzer_render::LABEL_NOT_FINISHED`. Dropping and removing happen only when the walk
 //! saw every entry and the run ended without a stop. A line that stops naming an output names
 //! it in its `pending` list instead, so a run that ends early leaves it to the next one.
 
@@ -45,6 +48,7 @@ use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
+use crate::overview::{OVERVIEW_FILE, Pages};
 use crate::pool::{self, Feed};
 use crate::progress::ProgressCell;
 use crate::state::{
@@ -53,9 +57,6 @@ use crate::state::{
 use crate::walk::{At, HIDDEN_WHY, UnitItem, WalkOptions, file_stamp, walk_folder};
 
 mod removal;
-
-/// The overview of a level, the target of a unit's `member_of` relation (written in Task 8).
-const OVERVIEW_FILE: &str = "_overview.md";
 
 /// The run's message when the walk was cut by the entry limit.
 const CUT_WALK_NOTE: &str = "the walk stopped at the entry limit (max_container_entries), so \
@@ -392,6 +393,8 @@ struct Run<'a> {
     skip: Option<(u64, u64)>,
     /// What the walk gave, once it is done.
     seen: Option<Seen>,
+    /// The time the run's own pages carry in `generated.at`, the same for all of them.
+    generated_at: String,
 }
 
 /// What the walk of a run gave, for the end of the run.
@@ -683,6 +686,7 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         summary: Summary::default(),
         skip,
         seen: None,
+        generated_at: generated_at(&ctx.request),
     };
     let ended = r.work();
     let clean = matches!(ended, Ok(false));
@@ -712,6 +716,21 @@ pub fn convert(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         status,
         message,
     })
+}
+
+/// The request's time, else [`rezzer_pipeline::GENERATED_AT_ENV`], else now: as the pipeline
+/// stamps a unit.
+fn generated_at(request: &Request) -> String {
+    request
+        .generated_at
+        .clone()
+        .or_else(|| {
+            std::env::var(rezzer_pipeline::GENERATED_AT_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+        })
+        .or_else(|| rezzer_detect::rfc3339(std::time::SystemTime::now()))
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
 /// The files a read of the unit `leaf` may have placed in its level folder `out`, with their
@@ -1233,6 +1252,12 @@ impl Run<'_> {
                 level.source_rel.clone(),
             );
             e.title = Some(level.title.clone());
+            // The overview stays named until the end of the run writes it again (and a line
+            // that waits for its old overview to move keeps waiting).
+            if let Some(previous) = self.entries.get(&level.address) {
+                e.outputs = previous.outputs.clone();
+                e.pending = previous.pending.clone();
+            }
             self.record(e)?;
         }
         let mut keys = BTreeSet::new();
@@ -1368,6 +1393,8 @@ impl Run<'_> {
         };
         let journal_error = |e: io::Error| format!("cannot write the journal: {e}");
         let clean = clean && !self.ctx.request.cancel.is_cancelled();
+        let walked = self.seen.is_some();
+        let finished = clean && self.seen.as_ref().is_some_and(|s| s.complete);
         let seen = self.seen.take().filter(|_| clean);
         let mut notes = Vec::new();
         let mut dropped = None;
@@ -1376,7 +1403,9 @@ impl Run<'_> {
             Some(_) => notes.push(CUT_WALK_NOTE.to_string()),
             None => {}
         }
-        self.write_overviews()?;
+        if walked {
+            self.write_overviews(finished, &mut notes);
+        }
         if let (Some(seen), Some(dropped)) = (&seen, dropped) {
             self.remove(state, seen, &mut journal, dropped, &mut notes)?;
         }
@@ -1402,10 +1431,45 @@ impl Run<'_> {
             .collect()
     }
 
-    /// The overview step of the end of a run. Task 8 writes the overviews and not-read pages
-    /// here: after the absent lines are dropped and before the removals.
-    fn write_overviews(&mut self) -> Result<(), String> {
-        Ok(())
+    /// Writes the overviews and the not-read pages (counts so far unless `finished`), and
+    /// makes each level line name its pages: what the line named before and no longer does
+    /// (a not-read page that is not written any more) goes into its `pending` list, for the
+    /// removal step.
+    ///
+    /// A page that cannot be written (a level folder that is a link in the output, a full
+    /// disk) does not stop the end of the run: overviews are counted again on every run, so the
+    /// run says which ones it could not write, and that level's line keeps what it named.
+    fn write_overviews(&mut self, finished: bool, notes: &mut Vec<String>) {
+        let ctx = self.ctx;
+        let pages = Pages {
+            out_root: &ctx.out_root,
+            tmp: Some(&ctx.tmp),
+            run_leaf: &self.leaf,
+            part_size: ctx
+                .request
+                .part_size
+                .unwrap_or(ctx.pipeline.config().limits.part_size),
+            generated_at: &self.generated_at,
+            finished,
+        };
+        let (written, failed) = pages.write(&self.entries);
+        if !failed.is_empty() {
+            notes.push(format!(
+                "{} overview or not-read pages could not be written; their levels keep the \
+                 pages they had, and the next run tries again: {}",
+                failed.len(),
+                removal::capped(&failed)
+            ));
+        }
+        for (address, outputs) in written {
+            let Some(previous) = self.entries.get(&address) else {
+                continue;
+            };
+            let mut e = previous.clone();
+            e.outputs = outputs;
+            self.carry_pending(&mut e);
+            self.entries.insert(address, e);
+        }
     }
 }
 
