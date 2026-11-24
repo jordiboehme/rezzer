@@ -483,11 +483,6 @@ struct Head<'a> {
     body: &'a [u8],
 }
 
-/// Bytes of the end of a header kept to find `;base64` when the header is over the cap.
-/// Reason: the standard decides base64 from the end of the header; `;`, white space and
-/// `base64` take a few bytes, and 4096 allows for a long run of spaces between them.
-const HEADER_TAIL_BYTES: usize = 4096;
-
 /// Reads the header: the cleaning of the URL parser without a copy, `data:`, the text up to
 /// the first comma. The header is read as the serialised URL has it: a control or non-ASCII
 /// byte is `%XX` text.
@@ -509,7 +504,7 @@ fn head(url: &str) -> Option<Head<'_>> {
         }
     }
     let mut header: Vec<u8> = Vec::new();
-    let mut tail: Vec<u8> = Vec::new();
+    let mut flag = Base64Flag::default();
     let mut too_long = false;
     let mut body_start = None;
     for (i, c) in it {
@@ -523,10 +518,7 @@ fn head(url: &str) -> Option<Head<'_>> {
             } else {
                 too_long = true;
             }
-            tail.push(x);
-            if tail.len() > 2 * HEADER_TAIL_BYTES {
-                tail.drain(..tail.len() - HEADER_TAIL_BYTES);
-            }
+            flag.feed(x);
         };
         if !(0x20..0x7F).contains(&c) {
             for x in [b'%', HEX[usize::from(c >> 4)], HEX[usize::from(c & 15)]] {
@@ -539,11 +531,12 @@ fn head(url: &str) -> Option<Head<'_>> {
     let body = &b[body_start?..];
     let (mime, base64) = if too_long {
         // Only the type falls back; the flag comes from the end of the header.
-        (FALLBACK_MIME.to_owned(), ends_with_base64(&tail))
+        (FALLBACK_MIME.to_owned(), flag.done())
     } else {
         // The header holds ASCII only (everything else was written as `%XX`).
         let h = std::str::from_utf8(&header).unwrap_or("");
         let (mime_text, base64) = split_base64(h);
+        debug_assert_eq!(base64, flag.done());
         let mime_text = if mime_text.starts_with(';') {
             format!("text/plain{mime_text}")
         } else {
@@ -559,23 +552,49 @@ fn head(url: &str) -> Option<Head<'_>> {
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
-/// True when a header ends in `;base64` (any case, spaces allowed after the `;`, white space
-/// at the end ignored), read from its last bytes.
-fn ends_with_base64(h: &[u8]) -> bool {
-    let end = h
-        .iter()
-        .rposition(|&c| !is_http_space(c))
-        .map_or(0, |i| i + 1);
-    let h = &h[..end];
-    let Some(i) = h.len().checked_sub(6) else {
-        return false;
-    };
-    if !h[i..].eq_ignore_ascii_case(b"base64") {
-        return false;
+/// Decides, byte by byte, whether a header ends in `;base64` (any case, spaces allowed after
+/// the `;`, white space at the end ignored). It keeps a state and no bytes, so a header of any
+/// length is decided exactly: no run of spaces can push the `;` out of a buffer.
+#[derive(Default)]
+struct Base64Flag {
+    state: FlagState,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum FlagState {
+    /// Nothing that can lead to `;base64`.
+    #[default]
+    None,
+    /// A `;` and then only spaces.
+    Semicolon,
+    /// This many characters of `base64` after the `;` and spaces (1 to 5).
+    Matching(u8),
+    /// `;base64` and then only white space.
+    Done,
+}
+
+impl Base64Flag {
+    fn feed(&mut self, c: u8) {
+        const WORD: &[u8; 6] = b"base64";
+        self.state = match (self.state, c) {
+            (_, b';') => FlagState::Semicolon,
+            (FlagState::Semicolon, b' ') => FlagState::Semicolon,
+            (FlagState::Semicolon, c) if c.eq_ignore_ascii_case(&WORD[0]) => FlagState::Matching(1),
+            (FlagState::Matching(n), c) if c.eq_ignore_ascii_case(&WORD[usize::from(n)]) => {
+                if n == 5 {
+                    FlagState::Done
+                } else {
+                    FlagState::Matching(n + 1)
+                }
+            }
+            (FlagState::Done, c) if is_http_space(c) => FlagState::Done,
+            _ => FlagState::None,
+        };
     }
-    let before = &h[..i];
-    let end = before.iter().rposition(|&c| c != b' ').map_or(0, |i| i + 1);
-    before[..end].ends_with(b";")
+
+    fn done(&self) -> bool {
+        self.state == FlagState::Done
+    }
 }
 
 /// The number of base64 characters and of decoded bytes of the payload, or `None` when it is

@@ -108,6 +108,61 @@ fn an_overlong_header_keeps_its_base64_flag() {
 }
 
 #[test]
+fn the_flag_of_a_long_header_does_not_depend_on_white_space_around_it() {
+    let long = "x".repeat(5000);
+    // `;base64` followed by far more spaces than any buffer, and `;` far before `base64`.
+    for gap in [0usize, 1, 4095, 4096, 4097, 9000, 100_000] {
+        let spaces = " ".repeat(gap);
+        let trailing = format!("data:text/plain;name={long};base64{spaces},QUJD");
+        assert!(data_url(&trailing).unwrap().base64, "trailing {gap}");
+        assert_eq!(dec(&trailing).unwrap(), b"ABC", "trailing {gap}");
+        let between = format!("data:text/plain;name={long};{spaces}base64,QUJD");
+        assert!(data_url(&between).unwrap().base64, "between {gap}");
+        assert_eq!(
+            stored_href(&between),
+            "data:text/plain;3 bytes",
+            "between {gap}"
+        );
+        // Tabs and line breaks are dropped by the URL parser; a form feed is `%0C` text, so it
+        // is not white space of the header.
+        let tabs = format!(
+            "data:text/plain;name={long};base64{}\t,QUJD",
+            "\n\t".repeat(gap)
+        );
+        assert!(data_url(&tabs).unwrap().base64, "tabs {gap}");
+        let ff = format!("data:text/plain;name={long};base64\u{c},QUJD");
+        assert!(!data_url(&ff).unwrap().base64);
+        // Something else after `base64` makes it a parameter.
+        let other = format!("data:text/plain;name={long};base64{spaces}x,QUJD");
+        assert!(!data_url(&other).unwrap().base64, "other {gap}");
+        let ff_between = format!("data:text/plain;name={long};\u{c}base64,QUJD");
+        assert!(!data_url(&ff_between).unwrap().base64);
+    }
+    // The long and the short header agree on every shape of the end.
+    for end in [
+        ";base64",
+        "; base64",
+        ";  BASE64 ",
+        ";base64;",
+        ";base6",
+        ";base644",
+        "base64",
+        ";x=base64",
+        ";base 64",
+        ";",
+        ";;base64",
+        ";b;base64",
+        "; ;base64",
+        ";base64 ;base64",
+        ";bbase64",
+    ] {
+        let short = data_url(&format!("data:text/plain{end},QUJD")).map(|d| d.base64);
+        let longer = data_url(&format!("data:text/plain;name={long}{end},QUJD")).map(|d| d.base64);
+        assert_eq!(short, longer, "{end:?}");
+    }
+}
+
+#[test]
 fn quoted_values_are_judged_as_the_standard_judges_them() {
     // A quoted empty value is kept; an unquoted one is skipped.
     assert_eq!(
