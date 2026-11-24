@@ -394,6 +394,11 @@ impl Walk<'_> {
         let (decoded_len, bytes) = if flags.contains(PartFlags::SEARCH_LIMIT) {
             self.problems.push(Problem::SearchCut { part: id.clone() });
             (0, None)
+        } else if flags.contains(PartFlags::HEADER_LIMIT) {
+            // The fields past the header cap may have named the transfer encoding or a
+            // multipart type: the body is not given as if it were decoded. The cut block
+            // is named where the part is visited.
+            (0, None)
         } else if flags.contains(PartFlags::LIMIT_REACHED) {
             // The part cap lets one part more through, so a part within the cap is
             // flagged only by the depth cap.
@@ -477,7 +482,9 @@ impl Walk<'_> {
             .filter(|line| {
                 line.strip_prefix(b"--")
                     .and_then(|l| l.strip_prefix(boundary.as_bytes()))
-                    .is_some_and(|tail| !tail.starts_with(b"--"))
+                    // mail-parser's delimiter rule: the boundary ends the line or is
+                    // followed by white space; `--` after it closes the multipart.
+                    .is_some_and(|tail| matches!(tail, [] | [b'\r' | b' ' | b'\t', ..]))
             })
             .count() as u64;
         read_past + more

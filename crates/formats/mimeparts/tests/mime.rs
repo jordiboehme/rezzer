@@ -221,7 +221,52 @@ fn header_cap_cuts_both_ways() {
     );
     assert_eq!(cut.header("subject"), None);
     assert_eq!(cut.parts[0].charset, None);
-    assert_eq!(cut.parts[0].bytes(), Some(&b"body\r\n"[..]));
+    // The fields past the cap may have held the transfer encoding or a multipart type:
+    // the body is not given as if it were decoded.
+    assert_eq!(cut.parts[0].bytes(), None);
+    assert_eq!(cut.parts[0].decoded_len, 0);
+}
+
+#[test]
+fn a_cut_part_header_withholds_its_bytes() {
+    let mut m = b"Content-Type: multipart/related; boundary=\"B\"\r\n\r\n--B\r\n".to_vec();
+    m.extend_from_slice(format!("X-Pad: {}\r\n", "p".repeat(200)).as_bytes());
+    m.extend_from_slice(b"Content-Transfer-Encoding: base64\r\n\r\naGVsbG8=\r\n--B--\r\n");
+    let caps = Caps {
+        max_header_bytes: 120,
+        ..Caps::default()
+    };
+    let message = parse(&m, &caps).expect("parses");
+    assert!(
+        matches!(
+            message.problems.as_slice(),
+            [Problem::HeaderTooLarge { part, .. }] if part == "1"
+        ),
+        "{:?}",
+        message.problems
+    );
+    assert_eq!(message.parts[0].bytes(), None);
+}
+
+#[test]
+fn parts_after_the_cut_count_only_real_delimiters() {
+    let leaf: (&str, &str, &[u8]) = ("text/plain", "7bit", b"x");
+    let mut m = mime_related(&[leaf; 2]);
+    let close = m.len() - "------MultipartBoundary--abc------\r\n".len();
+    let tail = m.split_off(close);
+    // A line that only starts like a delimiter is not one.
+    m.extend_from_slice(b"------MultipartBoundary--abc----X\r\nnot a part\r\n");
+    m.extend_from_slice(
+        b"------MultipartBoundary--abc----\r\nContent-Type: text/plain\r\n\r\ny\r\n",
+    );
+    m.extend_from_slice(&tail);
+    let caps = Caps {
+        max_parts: 1,
+        ..Caps::default()
+    };
+    let message = parse(&m, &caps).expect("parses");
+    assert_eq!(message.parts.len(), 1);
+    assert_eq!(message.problems, vec![Problem::PartsCut { more: 2 }]);
 }
 
 #[test]
