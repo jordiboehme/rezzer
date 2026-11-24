@@ -294,6 +294,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
         what: None,
         why: None,
         time_cut: false,
+        settled: false,
         pending: Vec::new(),
     };
     let mut line = serde_json::to_string(&e).unwrap();

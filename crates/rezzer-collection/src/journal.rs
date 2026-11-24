@@ -97,6 +97,13 @@ pub struct Entry {
     /// other lines keep their bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub time_cut: bool,
+    /// A not-read line whose reason depends only on the source's bytes (its `stamp`) and the
+    /// settings: an archive member past a limit, with damaged data, or an archive inside that
+    /// cannot be read. It is not read again while its stamp and the settings stay, so an
+    /// unchanged archive is not opened for it. Causes that can pass (an I/O error, a held
+    /// output, a file that changed while read) never set it. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settled: bool,
     /// Outputs an earlier line named that this line does not, and that are not moved into
     /// `.rezzer/removed/` yet: the old picture of a unit read again without it, or the outputs
     /// of a unit whose source is gone. Written with the line that stops naming them, so a run

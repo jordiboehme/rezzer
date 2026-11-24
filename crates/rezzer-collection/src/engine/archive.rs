@@ -100,8 +100,9 @@ pub(super) struct Watched {
     inner: Bytes,
     /// The first I/O error: its kind and text.
     failed: Rc<RefCell<Option<(io::ErrorKind, String)>>>,
-    /// A test's I/O error for every read (`TestHooks::archive_read_error`).
-    inject: Option<String>,
+    /// A test's I/O error for every read while set (`TestHooks::archive_read_error` and
+    /// `TestHooks::member_read_error`).
+    inject: Rc<RefCell<Option<String>>>,
 }
 
 impl Watched {
@@ -118,8 +119,9 @@ impl Watched {
 
 impl Read for Watched {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let r = match &self.inject {
-            Some(error) => Err(io::Error::other(error.clone())),
+        let injected = self.inject.borrow().clone();
+        let r = match injected {
+            Some(error) => Err(io::Error::other(error)),
             None => self.inner.read(buf),
         };
         self.note(r)
@@ -133,8 +135,60 @@ impl Seek for Watched {
     }
 }
 
-/// An open archive of the run.
-pub(super) type Open = ZipContainer<Watched>;
+/// An open archive of the run, with what its reader saw: an I/O error tells a source that
+/// could not be read (which may pass) from bytes that are damaged (which stay so).
+pub(super) struct Open {
+    zip: ZipContainer<Watched>,
+    failed: Rc<RefCell<Option<(io::ErrorKind, String)>>>,
+    inject: Rc<RefCell<Option<String>>>,
+}
+
+impl std::ops::Deref for Open {
+    type Target = ZipContainer<Watched>;
+    fn deref(&self) -> &Self::Target {
+        &self.zip
+    }
+}
+
+impl std::ops::DerefMut for Open {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.zip
+    }
+}
+
+/// Opens `bytes` as an archive at `place` within `max` entries, watching its reads; `inject`
+/// is a test's I/O error.
+fn open_watched(
+    bytes: Bytes,
+    max: usize,
+    place: ZipPlace,
+    inject: Option<String>,
+) -> Result<Open, OpenFail> {
+    let failed = Rc::new(RefCell::new(None));
+    let inject = Rc::new(RefCell::new(inject));
+    let reader = Watched {
+        inner: bytes,
+        failed: failed.clone(),
+        inject: inject.clone(),
+    };
+    match ZipContainer::open(reader, max, place) {
+        Ok(zip) => {
+            // A test's error for the whole archive ends with its open: members read clean.
+            Ok(Open {
+                zip,
+                failed,
+                inject,
+            })
+        }
+        Err(e) => Err(match failed.borrow_mut().take() {
+            Some((kind @ (io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound), _)) => {
+                OpenFail::Unreadable(kind_reason(kind))
+            }
+            Some((_, text)) => OpenFail::Unreadable(format!("could not be read: {text}")),
+            None => OpenFail::Bad(e),
+        }),
+    }
+}
 
 /// Why an archive could not be opened. Either way its contents are unknown, so its old
 /// member outputs stay and its members are tried again on the next run: a damaged or cut
@@ -206,29 +260,15 @@ impl Ctx<'_> {
                 None => return Err(OpenFail::Unreadable("no archive".to_string())),
             },
         };
-        let failed = Rc::new(RefCell::new(None));
         let inject = self
             .opts
             .hooks
             .archive_read_error
             .as_ref()
             .and_then(|hook| hook(&archive.address));
-        let reader = Watched {
-            inner: bytes,
-            failed: failed.clone(),
-            inject,
-        };
         let max = usize::try_from(self.pipeline.config().limits.max_container_entries)
             .unwrap_or(usize::MAX);
-        ZipContainer::open(reader, max, archive.place.clone()).map_err(|e| {
-            match failed.borrow_mut().take() {
-                Some((kind @ (io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound), _)) => {
-                    OpenFail::Unreadable(kind_reason(kind))
-                }
-                Some((_, text)) => OpenFail::Unreadable(format!("could not be read: {text}")),
-                None => OpenFail::Bad(e),
-            }
-        })
+        open_watched(bytes, max, archive.place.clone(), inject)
     }
 }
 
@@ -279,25 +319,15 @@ impl Ctx<'_> {
                 bytes
             }
         };
-        let failed = Rc::new(RefCell::new(None));
         let inject = self
             .opts
             .hooks
             .archive_read_error
             .as_ref()
             .and_then(|hook| hook(&archive.address));
-        let reader = Watched {
-            inner: Bytes::Memory(Cursor::new(Arc::from(bytes))),
-            failed: failed.clone(),
-            inject,
-        };
         let max = usize::try_from(limits.max_container_entries).unwrap_or(usize::MAX);
-        ZipContainer::open(reader, max, archive.place.clone()).map_err(|e| {
-            match failed.borrow_mut().take() {
-                Some((_, text)) => OpenFail::Unreadable(format!("could not be read: {text}")),
-                None => OpenFail::Bad(e),
-            }
-        })
+        let bytes = Bytes::Memory(Cursor::new(Arc::from(bytes)));
+        open_watched(bytes, max, archive.place.clone(), inject)
     }
 }
 
@@ -404,6 +434,9 @@ impl Write for Sink<'_> {
 
 /// What became of a member that could not be unpacked.
 pub(super) enum Unpacked {
+    /// A not-read line that is settled: the reason depends only on the member's bytes and
+    /// the settings (a limit, damaged data), see `Entry::settled`.
+    Settled(String),
     /// A not-read line with this reason; the run goes on.
     NotRead(String),
     /// A temporary file could not be written: an output-side error, the run stops.
@@ -415,9 +448,10 @@ pub(super) enum Unpacked {
 pub(super) fn member_why(e: &ZipError, name: &str, declared: Option<u64>) -> String {
     match e {
         ZipError::Encrypted(_) => "encrypted, no password given".to_string(),
-        ZipError::Limit { what } if what.contains("compression ratio") => {
-            format!("{e}; raise max_ratio in the [limits] section of the config")
-        }
+        ZipError::Limit { what } if what.contains("compression ratio") => format!(
+            "limit reached: {name} exceeds the compression ratio limit; raise max_ratio in the \
+             [limits] section of the config"
+        ),
         ZipError::Limit { what }
             if what.contains("declared size")
                 || (declared.is_some() && what.contains("entry size")) =>
@@ -432,10 +466,12 @@ pub(super) fn member_why(e: &ZipError, name: &str, declared: Option<u64>) -> Str
                 }
             }
         }
-        ZipError::Limit { what } if what.contains("entry size") => {
-            format!("{e}; raise max_file_bytes in the [limits] section of the config")
-        }
-        e => e.to_string(),
+        ZipError::Limit { what } if what.contains("entry size") => format!(
+            "limit reached: {name} exceeds the entry size limit; raise max_file_bytes in the \
+             [limits] section of the config"
+        ),
+        // The text names the entry by its own name; the member's path says where it is.
+        e => format!("{name}: {e}"),
     }
 }
 
@@ -454,6 +490,7 @@ pub(super) fn unpack<'c>(
     (max_file_bytes, max_ratio): (u64, u64),
     cut: u64,
     tmp: &'c Folder,
+    inject: Option<String>,
 ) -> Result<(Member<'c>, bool), Unpacked> {
     let Some(info) = open.entries().get(index) else {
         return Err(Unpacked::NotRead(changed("the archive changed")));
@@ -484,7 +521,12 @@ pub(super) fn unpack<'c>(
         leaf: leaf.to_string(),
         file: None,
     };
-    match open.copy_to(index, &mut sink, caps) {
+    open.failed.borrow_mut().take();
+    *open.inject.borrow_mut() = inject;
+    let copied = open.copy_to(index, &mut sink, caps);
+    open.inject.borrow_mut().take();
+    let io = open.failed.borrow_mut().take();
+    match copied {
         Ok(_) => {}
         Err(ZipError::Write(why)) => {
             return Err(Unpacked::Stop(format!(
@@ -493,8 +535,13 @@ pub(super) fn unpack<'c>(
             )));
         }
         Err(e) => {
+            // An I/O error reading the archive may pass: tried again. Anything else comes
+            // from the member's bytes and the settings: settled.
+            if let Some((_, text)) = io {
+                return Err(Unpacked::NotRead(format!("could not be read: {text}")));
+            }
             let shown = format!("{}{}", archive.prefix, parts.join("/"));
-            return Err(Unpacked::NotRead(member_why(&e, &shown, declared)));
+            return Err(Unpacked::Settled(member_why(&e, &shown, declared)));
         }
     }
     let (payload, spilled) = match sink.file.take() {

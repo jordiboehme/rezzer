@@ -128,6 +128,9 @@ pub struct TestHooks {
     /// Called with an archive's address when it is opened: `Some(error)` makes every read of
     /// the archive's bytes fail with that I/O error, as a bad sector would.
     pub archive_read_error: Option<ErrorHook>,
+    /// Called with a member's unit address right before it is unpacked: `Some(error)` makes
+    /// the reads of its archive's bytes fail with that I/O error during that unpack.
+    pub member_read_error: Option<ErrorHook>,
     /// Makes the end of a run see a file system that gives no file identity (inode 0), as
     /// some Windows file systems do.
     pub no_file_identity: bool,
@@ -590,7 +593,7 @@ fn unchanged(entry: Option<&Entry>, item: &UnitItem, settings: &str, registry: &
 fn settled(entry: Option<&Entry>, item: &UnitItem, settings: &str) -> bool {
     entry.is_some_and(|e| {
         e.kind == JournalKind::NotRead
-            && e.what.as_deref() == Some(ARCHIVE_WHAT)
+            && e.settled
             && e.stamp == item.stamp
             && e.settings == settings
     })
@@ -742,7 +745,7 @@ enum Done<'w> {
     /// Not read for a reason that depends only on the member's bytes and the settings (an
     /// archive inside past a limit, or one zipguard refuses): the line keeps the member's
     /// stamp, and the member is not read again while its stamp and the settings stay.
-    Settled(&'w UnitItem, String),
+    Settled(&'w UnitItem, String, &'static str),
     /// Cut by a cancel: not journalled, the files its read made are removed, read again on
     /// resume.
     Cut,
@@ -1162,6 +1165,7 @@ impl Ctx<'_> {
             what: None,
             why: None,
             time_cut: false,
+            settled: false,
             pending: Vec::new(),
         }
     }
@@ -1220,7 +1224,7 @@ impl Ctx<'_> {
                 // An archive the walk did not take as a level of its own: it says why.
                 Ok(opened) if opened.source().format == FormatId::Zip => {
                     return match self.nested_why(member, opened.source().bytes()) {
-                        Some(why) => Done::Settled(item, why),
+                        Some(why) => Done::Settled(item, why, ARCHIVE_WHAT),
                         None => Done::NotRead(
                             item,
                             "a ZIP archive that could not be unpacked when its archive was \
@@ -1799,8 +1803,7 @@ impl Run<'_> {
             .values()
             .filter(|e| {
                 e.stamp.starts_with("z:")
-                    && (e.kind != JournalKind::NotRead
-                        || (e.what.as_deref() == Some(ARCHIVE_WHAT) && e.settings == ctx.settings))
+                    && (e.kind != JournalKind::NotRead || (e.settled && e.settings == ctx.settings))
             })
             .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
             .collect();
@@ -2011,11 +2014,11 @@ impl Run<'_> {
                 JournalKind::Level => {}
                 JournalKind::NotRead => {
                     let why = e.why.as_deref().unwrap_or_default();
-                    let archive = e.what.as_deref() == Some(ARCHIVE_WHAT);
-                    if archive && !k.contains("//") {
+                    if e.settled && !k.contains("//") {
                         // A member settled as not read: planned like a unit.
                         bytes = bytes.saturating_add(e.size);
-                    } else if archive || why.starts_with(TOTAL_WHY) {
+                    } else if e.what.as_deref() == Some(ARCHIVE_WHAT) || why.starts_with(TOTAL_WHY)
+                    {
                         return None;
                     }
                 }
@@ -2058,9 +2061,7 @@ impl Run<'_> {
                 // not read; a member not read for another reason is tried again.
                 JournalKind::NotRead => {
                     (k.contains("//") && !is_removed_marker(e))
-                        || (e.what.as_deref() == Some(ARCHIVE_WHAT)
-                            && e.stamp.starts_with("z:")
-                            && e.settings == ctx.settings)
+                        || (e.settled && e.settings == ctx.settings)
                 }
             })
     }
@@ -2295,15 +2296,16 @@ impl Run<'_> {
 
     /// Journals a member settled as not read (see [`Done::Settled`]): its stamp, size and the
     /// settings say when it is to be read again.
-    fn not_read_settled(&mut self, item: &UnitItem, why: String) -> Result<(), String> {
+    fn not_read_settled(&mut self, item: &UnitItem, why: String, what: &str) -> Result<(), String> {
         let mut e = self.ctx.entry(
             JournalKind::NotRead,
             item.address.clone(),
             item.parent.clone(),
             item.source_rel.clone(),
         );
-        e.what = Some(ARCHIVE_WHAT.to_string());
+        e.what = Some(what.to_string());
         e.why = Some(why);
+        e.settled = true;
         e.stamp = item.stamp.clone();
         e.size = item.size;
         if let Some(previous) = self.entries.get(&item.address) {
@@ -2581,6 +2583,11 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             (limits.max_file_bytes, u64::from(limits.max_ratio)),
             ctx.cut,
             &ctx.tmp,
+            ctx.opts
+                .hooks
+                .member_read_error
+                .as_ref()
+                .and_then(|hook| hook(&item.address)),
         )?;
         if spilled {
             self.run.spills += 1;
@@ -2695,6 +2702,15 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                         self.run.ctx.opts.progress.update(|p| p.done += 1);
                     }
                 }
+                Err(Unpacked::Settled(why)) => {
+                    if self.journal_broken {
+                        continue;
+                    }
+                    let recorded = self.run.not_read_settled(item, why, "file");
+                    if self.journal(recorded) {
+                        self.run.ctx.opts.progress.update(|p| p.done += 1);
+                    }
+                }
                 Err(Unpacked::Stop(error)) => {
                     self.fail(error);
                     return None;
@@ -2751,11 +2767,11 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 }
                 self.run.ctx.opts.progress.update(|p| p.done += 1);
             }
-            Done::Settled(item, why) => {
+            Done::Settled(item, why, what) => {
                 if self.journal_broken {
                     return;
                 }
-                let recorded = self.run.not_read_settled(item, why);
+                let recorded = self.run.not_read_settled(item, why, what);
                 if self.journal(recorded) {
                     self.run.ctx.opts.progress.update(|p| p.done += 1);
                 }

@@ -1229,7 +1229,7 @@ fn an_archive_that_changes_between_the_walk_and_the_read_is_not_read() {
 }
 
 #[test]
-fn a_member_stopped_by_a_limit_is_tried_again() {
+fn a_member_stopped_by_a_limit_is_settled_until_its_stamp_or_a_limit_changes() {
     let (_dir, src, out) = dirs();
     let zeros = vec![b'a'; 1 << 20];
     std::fs::write(
@@ -1239,6 +1239,7 @@ fn a_member_stopped_by_a_limit_is_tried_again() {
     .unwrap();
     let (p, reads) = counting_pipeline("1");
     run(&p, &opts(&src, &out));
+    // Nothing changed: the archive is not opened, the bomb not unpacked again.
     let (hooks, events) = recorded();
     let r = run(
         &p,
@@ -1247,18 +1248,21 @@ fn a_member_stopped_by_a_limit_is_tried_again() {
             ..opts(&src, &out)
         },
     );
-    assert!(
-        events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| e == "open src/bomb.zip"),
-        "{:?}",
-        events.lock().unwrap()
-    );
+    let events = events.lock().unwrap().clone();
+    assert!(!events.iter().any(|e| e.starts_with("open ")), "{events:?}");
     assert_eq!(not_read(&r.run_dir).len(), 1);
-    // Only the member that was not read is tried; the read one is unchanged.
     assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // A raised ratio limit reads it.
+    let p = counting_pipeline_with("1", reads.clone(), limits_with(|l| l.max_ratio = 100_000));
+    let r = run(&p, &opts(&src, &out));
+    assert!(
+        not_read(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read(&r.run_dir)
+    );
+    // Other settings read every member again: the bomb and ok.txt.
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+    assert_eq!(units(&r.run_dir).len(), 2);
 }
 
 #[test]
@@ -1973,4 +1977,95 @@ fn a_zip_quine_stops_at_the_depth_and_the_total_and_settles() {
             assert!(opens(&events).is_empty(), "{case} {kind}: {events:?}");
         }
     }
+}
+
+// Task 9c fix round 2.
+
+#[test]
+fn ratio_bombs_outside_and_inside_an_inner_archive_are_settled() {
+    let (_dir, src, out) = dirs();
+    let bomb = vec![b'a'; 1 << 20];
+    let inner = zip_of(&[("bomb.txt", &bomb[..]), ("y.txt", b"y\n")]);
+    std::fs::write(
+        src.join("o.zip"),
+        zip_of(&[
+            ("bomb.txt", &bomb[..]),
+            ("x.txt", b"x\n"),
+            ("inner.zip", &inner[..]),
+        ]),
+    )
+    .unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    let keys: Vec<&str> = lines.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(
+        keys,
+        ["src/o.zip/bomb.txt", "src/o.zip/inner.zip/bomb.txt"],
+        "{lines:?}"
+    );
+    // The inner bomb's reason names its path in the outer archive.
+    assert!(lines[1].1.contains("inner.zip/bomb.txt"), "{lines:?}");
+    assert!(!lines[0].1.contains("inner.zip"), "{lines:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+    let (r, events) = run_events(&p, opts(&src, &out));
+    assert!(opens(&events).is_empty(), "{events:?}");
+    assert!(
+        !events.iter().any(|e| e.starts_with("unpack ")),
+        "{events:?}"
+    );
+    assert_eq!(not_read(&r.run_dir), lines);
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_member_with_damaged_data_is_settled() {
+    let (_dir, src, out) = dirs();
+    let mut bytes = zip_of(&[("bad.txt", &noise(4096, 41)[..]), ("ok.txt", b"ok\n")]);
+    // Flip bytes inside bad.txt's compressed data (after its 30-byte header and name).
+    let at = 30 + "bad.txt".len() + 100;
+    for b in &mut bytes[at..at + 8] {
+        *b ^= 0x5a;
+    }
+    std::fs::write(src.join("d.zip"), bytes).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out));
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, "src/d.zip/bad.txt");
+    let (_, events) = run_events(&p, opts(&src, &out));
+    assert!(opens(&events).is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_member_read_error_is_tried_again() {
+    let (_dir, src, out) = dirs();
+    std::fs::write(
+        src.join("m.zip"),
+        zip_of(&[("a.txt", b"a\n"), ("b.txt", b"b\n")]),
+    )
+    .unwrap();
+    let (p, reads) = counting_pipeline("1");
+    let hooks = TestHooks {
+        member_read_error: Some(Arc::new(|address: &str| {
+            (address == "src/m.zip/a.txt").then(|| "the disk went away".to_string())
+        })),
+        ..TestHooks::default()
+    };
+    let r = run(
+        &p,
+        &ConvertOptions {
+            hooks,
+            ..opts(&src, &out)
+        },
+    );
+    let lines = not_read(&r.run_dir);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].1.contains("the disk went away"), "{lines:?}");
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    // An I/O error can pass: the next run opens the archive and reads the member.
+    let (r, events) = run_events(&p, opts(&src, &out));
+    assert!(events.iter().any(|e| e == "open src/m.zip"), "{events:?}");
+    assert!(not_read(&r.run_dir).is_empty());
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
 }
