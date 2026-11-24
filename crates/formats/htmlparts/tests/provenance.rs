@@ -233,3 +233,134 @@ fn never_panics_on_cut_or_odd_input() {
     }
     assert_eq!(provenance(b""), Provenance::default());
 }
+
+#[test]
+fn multi_byte_text_at_any_offset_of_an_address_does_not_panic() {
+    // The reviewer's shapes: a character straddling byte 7 and byte 8 of the address.
+    assert_eq!(saved("<!-- saved from url=(0014)abcdefg\u{e9}x -->"), None);
+    assert_eq!(saved("<!-- saved from url=(0014)abcdef\u{e9}x -->"), None);
+    let p = provenance("<!--\n Page saved with SingleFile\n url: abcdefg\u{e9}x\n-->".as_bytes());
+    assert_eq!(p.singlefile.unwrap().url, None);
+    // A character of 2, 3 and 4 bytes at every offset 0..12 of the address, in both records.
+    for ch in ["\u{e9}", "\u{65e5}", "\u{1f600}"] {
+        for at in 0..12 {
+            let base = "https://host.example/path";
+            let mut url = String::new();
+            for (i, c) in base.chars().enumerate() {
+                if i == at {
+                    url.push_str(ch);
+                }
+                url.push(c);
+            }
+            let a = saved(&format!("<!-- saved from url=(0001){url} -->"));
+            let b = provenance(
+                format!("<!--\n Page saved with SingleFile\n url: {url}\n-->").as_bytes(),
+            )
+            .singlefile
+            .unwrap()
+            .url;
+            assert_eq!(a, b, "{ch:?} at {at}");
+            // Inside the scheme the address is no http address; later it is kept whole.
+            assert_eq!(a.is_some(), at >= 8, "{ch:?} at {at}");
+            if let Some(a) = a {
+                assert_eq!(a, url);
+            }
+        }
+    }
+}
+
+#[test]
+fn abrupt_comments_end_at_once() {
+    let rec = "<!-- saved from url=(0014)http://a/ -->";
+    for open in ["<!-->", "<!--->"] {
+        assert_eq!(
+            saved(&format!("{open}{rec}")).as_deref(),
+            Some("http://a/"),
+            "{open}"
+        );
+    }
+    // `--!>` ends a comment too.
+    assert_eq!(
+        saved(&format!("<!-- x --!>{rec}")).as_deref(),
+        Some("http://a/")
+    );
+    assert_eq!(
+        saved("<!-- saved from url=(0014)http://a/ --!>").as_deref(),
+        Some("http://a/")
+    );
+    let p = provenance(b"<!--><!--\n Page saved with SingleFile\n url: https://h/\n-->".as_slice());
+    assert!(p.singlefile.is_some());
+    // An unfinished comment ends the scan.
+    assert_eq!(saved("<!-- saved from url=(0014)http://a/"), None);
+}
+
+#[test]
+fn a_backslash_in_the_authority_drops_the_address() {
+    assert_eq!(
+        saved("<!-- saved from url=(0001)http://evil.example\\@good.example/ -->"),
+        None
+    );
+    assert_eq!(saved("<!-- saved from url=(0001)https://h\\x -->"), None);
+    // After the authority a backslash is only data.
+    assert_eq!(
+        saved("<!-- saved from url=(0001)https://h/a\\b -->").as_deref(),
+        Some("https://h/a\\b")
+    );
+    assert_eq!(
+        saved("<!-- saved from url=(0001)https://h?q=a\\b -->").as_deref(),
+        Some("https://h?q=a\\b")
+    );
+}
+
+#[test]
+fn mutated_save_records_never_panic_and_keep_their_shape() {
+    let shapes: [&str; 4] = [
+        "<!-- saved from url=(0022)https://u:p@example.com/a?b=1#c -->",
+        BANNER,
+        "<!--><!-- saved from url=(0014)http://a/ --!><!--->",
+        "<!--\n Page saved with SingleFile \n url: http://h:80/x\n saved date: Mon Nov 23 2026\n-->",
+    ];
+    let inserts: [&[u8]; 9] = [
+        "\u{e9}".as_bytes(),
+        "\u{65e5}".as_bytes(),
+        "\u{1f600}".as_bytes(),
+        "\u{2028}".as_bytes(),
+        b"\xC3",
+        b"\xE6\x97",
+        b"\xF0\x9F\x98",
+        b"\xFF",
+        b"\\",
+    ];
+    let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |m: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % m as u64) as usize
+    };
+    for _ in 0..100_000 {
+        let mut b = shapes[next(shapes.len())].as_bytes().to_vec();
+        for _ in 0..=next(3) {
+            let at = next(b.len() + 1);
+            let ins = inserts[next(inserts.len())];
+            b.splice(at..at, ins.iter().copied());
+        }
+        let p = provenance(&b);
+        let urls = p
+            .saved_from
+            .iter()
+            .chain(p.singlefile.iter().filter_map(|f| f.url.as_ref()));
+        for u in urls {
+            let l = u.to_ascii_lowercase();
+            assert!(
+                l.starts_with("http://") || l.starts_with("https://"),
+                "{u:?}"
+            );
+            assert!(
+                !u.contains(|c: char| c.is_ascii_whitespace())
+                    && !u.chars().any(|c| c.is_ascii_control())
+            );
+            assert!(u.len() <= 2048);
+        }
+    }
+}

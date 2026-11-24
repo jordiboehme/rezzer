@@ -31,6 +31,11 @@ const MAX_URL_BYTES: usize = 2048;
 const MAX_DATE_BYTES: usize = 128;
 
 /// What the first bytes of a page say about how it was saved.
+///
+/// The strings are data from the file, raw: quotes, `<`, `>`, `\`, Unicode line separators and
+/// bidirectional controls can be in an address, so every writer escapes them. The digits of
+/// `(NNNN)` in a saved-from comment are not checked: many tools write a wrong number, and a
+/// mismatch is no sign the address is wrong.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Provenance {
     /// The address of a `<!-- saved from url=(NNNN)https://... -->` comment (`http` or
@@ -64,11 +69,28 @@ pub fn provenance(bytes: &[u8]) -> Provenance {
     while let Some(n) = find(&w[pos..], b"<!--") {
         let start = pos + n;
         let body_start = start + 4;
-        let Some(len) = find(&w[body_start..], b"-->") else {
-            break;
+        // The HTML tokenizer ends `<!-->` and `<!--->` at once (an empty comment) and a
+        // comment at `-->` or `--!>`.
+        let (body, next) = if w[body_start..].starts_with(b">") {
+            (&w[..0], body_start + 1)
+        } else if w[body_start..].starts_with(b"->") {
+            (&w[..0], body_start + 2)
+        } else {
+            let end = match (
+                find(&w[body_start..], b"-->"),
+                find(&w[body_start..], b"--!>"),
+            ) {
+                (Some(a), Some(b)) if b < a => Some((b, 4)),
+                (Some(a), _) => Some((a, 3)),
+                (None, Some(b)) => Some((b, 4)),
+                (None, None) => None,
+            };
+            let Some((len, close)) = end else {
+                break;
+            };
+            (&w[body_start..body_start + len], body_start + len + close)
         };
-        let body = &w[body_start..body_start + len];
-        pos = body_start + len + 3;
+        pos = next;
         if !saved_seen
             && start < SAVED_FROM_START
             && let Some(rest) = saved_from_body(body)
@@ -145,16 +167,23 @@ fn clean_url(raw: &[u8]) -> Option<String> {
         return None;
     }
     let s = std::str::from_utf8(raw).ok()?;
-    let scheme_len = if s.len() >= 8 && s[..8].eq_ignore_ascii_case("https://") {
+    // Compared as bytes: a multi-byte character may sit at any offset of the address.
+    let scheme_len = if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(b"https://") {
         8
-    } else if s.len() >= 7 && s[..7].eq_ignore_ascii_case("http://") {
+    } else if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case(b"http://") {
         7
     } else {
         return None;
     };
+    // The scheme is ASCII, so `scheme_len` is a character boundary.
     let rest = &s[scheme_len..];
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let (auth, tail) = rest.split_at(auth_end);
+    // A browser reads `\` as `/` in an http(s) address, so the host it uses is not the one a
+    // plain read gives: such an address is dropped.
+    if tail.starts_with('\\') {
+        return None;
+    }
     let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
     if host.is_empty() || host.starts_with(':') {
         return None;
