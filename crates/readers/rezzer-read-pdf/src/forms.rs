@@ -347,6 +347,7 @@ fn fields(form: &Form, scripts: &[Script], kept: &Kept<'_>, out: &mut Out) {
             flags: f.flag_words.iter().map(|w| (*w).to_string()).collect(),
             options: f.options.iter().map(|o| o.to_string()).collect(),
             pages: f.pages.clone(),
+            group: None,
         };
         let mut reads: Vec<String> = Vec::new();
         for (event, text) in &f.actions {

@@ -54,6 +54,10 @@ pub struct Limits {
     /// model elements, not their size, so one huge paragraph or cell needs its own bound.
     /// See [`Budget::charge_text`].
     pub max_text_bytes: u64,
+    /// The HTML bytes of one page, MHTML root part or mail HTML part, checked before parsing.
+    /// Over the limit the markup is not parsed and the read says so. The default is 128 MiB
+    /// because SingleFile pages carry every picture as `data:` text. A user may lower it.
+    pub max_markup_bytes: u64,
 }
 
 impl Default for Limits {
@@ -70,6 +74,7 @@ impl Default for Limits {
             part_size: DEFAULT_PART_SIZE,
             max_elements: 2_000_000,
             max_text_bytes: 256 * MIB,
+            max_markup_bytes: 128 * MIB,
         }
     }
 }

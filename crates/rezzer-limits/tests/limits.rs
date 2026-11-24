@@ -23,6 +23,17 @@ fn defaults_match_spec() {
 }
 
 #[test]
+fn max_markup_bytes_default_and_config() {
+    assert_eq!(Limits::default().max_markup_bytes, 134_217_728);
+    assert_eq!(Limits::default().max_markup_bytes, 128 * 1024 * 1024);
+    let l: Limits = serde_json::from_str(r#"{"max_markup_bytes": 10}"#).unwrap();
+    assert_eq!(l.max_markup_bytes, 10);
+    assert_eq!(l.max_text_bytes, Limits::default().max_text_bytes);
+    // The neighbours stay refused when misspelled.
+    assert!(serde_json::from_str::<Limits>(r#"{"max_markup_byte": 10}"#).is_err());
+}
+
+#[test]
 fn depth_limit_hits_at_max() {
     let b = Budget::new(Limits {
         max_depth: 3,

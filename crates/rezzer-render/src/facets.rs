@@ -275,6 +275,7 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
             anchor: None,
         });
     }
@@ -322,6 +323,7 @@ pub(crate) fn passage_note(a: &Annotation) -> Block {
     if let Some(q) = a.quoted.as_deref().filter(|q| !q.trim().is_empty()) {
         item.push(Block::Quote {
             blocks: vec![paragraph(vec![text(q)])],
+            cite: None,
             anchor: None,
         });
     }

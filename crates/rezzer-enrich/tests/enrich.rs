@@ -154,6 +154,7 @@ fn references_resolve_through_every_anchor_place() {
                 role: None,
                 anchor: None,
             }],
+            cite: None,
             anchor: Some(a("q1")),
         },
     ];
@@ -980,6 +981,7 @@ fn pages_fact_and_no_page_parts() {
         flags: Vec::new(),
         options: Vec::new(),
         pages: vec![1],
+        group: None,
     }];
     d.facets.signatures = vec![Signature {
         anchor: None,
@@ -1045,6 +1047,7 @@ fn form_field_anchors_and_their_parents_resolve() {
         flags: Vec::new(),
         options: Vec::new(),
         pages: Vec::new(),
+        group: None,
     }];
     let mut f = formula(
         "field:items.0",
@@ -1078,6 +1081,7 @@ fn deep_dotted_field_names_resolve_quickly() {
         flags: Vec::new(),
         options: Vec::new(),
         pages: Vec::new(),
+        group: None,
     }];
     let refs: Vec<String> = (1..200)
         .map(|k| format!("field:{}", &name[..name.len() - 2 * k - 2]))

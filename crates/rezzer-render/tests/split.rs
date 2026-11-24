@@ -1798,6 +1798,7 @@ fn field(name: &str, calc: bool) -> FormField {
         flags: Vec::new(),
         options: Vec::new(),
         pages: Vec::new(),
+        group: None,
     }
 }
 

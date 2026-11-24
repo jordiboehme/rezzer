@@ -32,8 +32,10 @@ pub use document::{
     OverviewPart, Properties, ReaderInfo, SourceInfo,
 };
 pub use facet::{
-    Annotation, Edge, Embedded, Event, Facets, FieldAction, FileFacts, FormField, Formula,
-    FormulaKind, Graph, Node, OutlineEntry, Parameter, Role, Rule, Signature,
+    Annotation, Edge, Embedded, Entity, EntityProperty, Event, Facets, FieldAction, FileFacts,
+    FormField, Formula, FormulaKind, Graph, HeadLink, Landmark, LinkStats, MhtmlFacts, Node,
+    OutlineEntry, Page, PageCounts, PageDate, PageLink, Parameter, PictureNote, Refresh, Role,
+    Rule, SavedBy, Signature, SourceUrl, TableNote,
 };
 pub use format::{Completeness, FormatId};
 pub use geometry::{BoxKind, Geometry, MAX_BOXES, MAX_BOXES_PER_PAGE, PageGeometry, PlacedBox};

@@ -847,6 +847,7 @@ fn rich_document() -> Document {
         },
         Block::Quote {
             blocks: vec![para("Quoted words.")],
+            cite: None,
             anchor: None,
         },
         Block::Task {
@@ -1143,6 +1144,7 @@ fn deep_nesting_is_cut_visibly() {
     for _ in 0..1000 {
         block = Block::Quote {
             blocks: vec![block],
+            cite: None,
             anchor: None,
         };
     }
@@ -3134,6 +3136,7 @@ fn form_field(name: &str, role: Role, calc: Option<u32>, flags: &[&str]) -> Form
         flags: flags.iter().map(|f| f.to_string()).collect(),
         options: Vec::new(),
         pages: vec![1],
+        group: None,
     }
 }
 
@@ -3638,6 +3641,7 @@ fn a_note_too_deep_for_its_passage_stays_in_the_list() {
     for _ in 0..62 {
         inner = Block::Quote {
             blocks: vec![inner],
+            cite: None,
             anchor: None,
         };
     }
@@ -7422,6 +7426,7 @@ fn spatial_empty_lines_and_nesting() {
     assert!(md.contains("\na\\\nb\n"), "{md}");
     let md = body_of(vec![Block::Quote {
         blocks: vec![spatial(&[&[(0, "a"), (3, "b")], &[(0, "c")]])],
+        cite: None,
         anchor: None,
     }]);
     assert!(md.contains("> a   b\\\n> c"), "{md}");
