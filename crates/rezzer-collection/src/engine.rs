@@ -2074,7 +2074,12 @@ impl Run<'_> {
                 .filter(|(k, _)| at_or_under(k, address))
         };
         // Archives inside that were not read (one line `<parent>//<leaf>` each): the old lines
-        // under them stay as they were and say nothing about this archive now.
+        // under them stay as they were and say nothing about this archive now. Leaving them out
+        // is safe because this check runs only after the stamp check above: the archive's
+        // stamp is stored only after a run that walked it, and a run in which an inner archive
+        // was `Unreadable` (an I/O error, a change while read) stores no stamp for any archive
+        // around it (see `walk`). So only a loss that comes from the bytes and the settings
+        // (damaged, past a limit) can be left out here, and that loss stays while they stay.
         let lost: Vec<String> = under()
             .filter(|(k, e)| {
                 e.kind == JournalKind::NotRead
