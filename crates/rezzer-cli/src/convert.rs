@@ -41,7 +41,8 @@ const POLL_EVERY: Duration = Duration::from_millis(100);
 const STOPPED_PHASE: &str = "stopped";
 
 /// The test gate: `<n>:<folder>` parks the read of the nth unit until `<folder>/go` exists or
-/// the run is stopped, and says so with `<folder>/parked`. The tests of a killed and a stopped
+/// the run is stopped, and says so with `<folder>/parked`; `end:<folder>` parks the CLI the
+/// same way once the run is over and the CLI has claimed its ending. The tests of a killed and a stopped
 /// run use it, so they stop the run at a known unit and never race with it. Only a debug
 /// build (the one `cargo test` builds) looks at it; a release build never parks a read,
 /// whatever the environment says.
@@ -96,6 +97,9 @@ pub(crate) fn run(
             std::thread::park();
         }
     }
+    if let Some(folder) = end_gate(pause.as_deref()) {
+        park_at(&folder, &CancelToken::default());
+    }
     finish(&result.map_err(|e| e.to_string())?)
 }
 
@@ -105,7 +109,12 @@ fn test_hooks(pause: Option<&str>, cancel: &CancelToken) -> Result<TestHooks, St
     let Some(value) = pause.filter(|_| cfg!(debug_assertions)) else {
         return Ok(TestHooks::default());
     };
-    let bad = || format!("{PAUSE_VAR} must be <n>:<folder> with n from 1 on, not {value:?}");
+    if end_gate(pause).is_some() {
+        return Ok(TestHooks::default());
+    }
+    let bad = || {
+        format!("{PAUSE_VAR} must be <n>:<folder> with n from 1 on or end:<folder>, not {value:?}")
+    };
     let (n, folder) = value.split_once(':').ok_or_else(bad)?;
     let n: u64 = n.parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
     let folder = PathBuf::from(folder);
@@ -116,13 +125,28 @@ fn test_hooks(pause: Option<&str>, cancel: &CancelToken) -> Result<TestHooks, St
             if seen.fetch_add(1, Ordering::SeqCst) + 1 != n {
                 return;
             }
-            let _ = std::fs::write(folder.join("parked"), b"");
-            while !folder.join("go").exists() && !cancel.is_cancelled() {
-                std::thread::sleep(GATE_POLL);
-            }
+            park_at(&folder, &cancel);
         })),
         ..TestHooks::default()
     })
+}
+
+/// The folder of the test gate `end:<folder>` in a debug build: the CLI parks there once the
+/// run is over and it has claimed the ending, before the summary.
+fn end_gate(pause: Option<&str>) -> Option<PathBuf> {
+    let folder = pause
+        .filter(|_| cfg!(debug_assertions))?
+        .strip_prefix("end:")?;
+    Some(PathBuf::from(folder))
+}
+
+/// Parks at the test gate in `folder`: says so with `folder/parked`, then waits until
+/// `folder/go` exists or `cancel` is cancelled.
+fn park_at(folder: &std::path::Path, cancel: &CancelToken) {
+    let _ = std::fs::write(folder.join("parked"), b"");
+    while !folder.join("go").exists() && !cancel.is_cancelled() {
+        std::thread::sleep(GATE_POLL);
+    }
 }
 
 /// Who ends the process: the main thread when the run is over, or the second Ctrl-C. Only one
@@ -156,6 +180,30 @@ fn second_stop(ending: &Ending) -> Option<String> {
     Some(format!("{newline}rezzer: {STOPPED}\n"))
 }
 
+/// What a Ctrl-C does.
+#[derive(Debug, PartialEq, Eq)]
+enum Signaled {
+    /// Ask the run to stop.
+    Stop,
+    /// End the process with 1 at once, after printing the line, if any.
+    Exit(Option<String>),
+}
+
+/// What a Ctrl-C does: the first one asks the run to stop, a second one ends the process with
+/// the stopped line ([`second_stop`]). Once the main thread has claimed the ending, any Ctrl-C
+/// ends the process with 1 and prints nothing more, so a summary stuck on a full stdout pipe
+/// cannot keep the process alive. The handler claims the ending only to exit, so a claim it
+/// sees is the main thread's.
+fn on_signal(ending: &Ending, first: bool) -> Signaled {
+    if ending.claimed.load(Ordering::SeqCst) {
+        return Signaled::Exit(None);
+    }
+    if first {
+        return Signaled::Stop;
+    }
+    Signaled::Exit(second_stop(ending))
+}
+
 /// Starts the thread that waits for Ctrl-C. The handler is in place when this returns, so a
 /// Ctrl-C from then on stops the run the safe way. The thread is never joined: it ends with
 /// the process.
@@ -172,17 +220,20 @@ fn listen_for_stop(cancel: CancelToken, ending: Arc<Ending>) -> Result<(), Strin
         .name("rezzer-ctrl-c".to_string())
         .spawn(move || {
             runtime.block_on(async move {
-                if signal.recv().await.is_none() {
-                    return;
-                }
-                on_stop(&cancel);
-                if signal.recv().await.is_some()
-                    && let Some(line) = second_stop(&ending)
-                {
-                    // Once a handler is in place the system's own Ctrl-C (end the process) is
-                    // gone, so the second one ends it here.
-                    let _ = std::io::stderr().write_all(line.as_bytes());
-                    std::process::exit(1);
+                let mut first = true;
+                while signal.recv().await.is_some() {
+                    match on_signal(&ending, first) {
+                        Signaled::Stop => on_stop(&cancel),
+                        // Once a handler is in place the system's own Ctrl-C (end the
+                        // process) is gone, so it is ended here.
+                        Signaled::Exit(line) => {
+                            if let Some(line) = line {
+                                let _ = std::io::stderr().write_all(line.as_bytes());
+                            }
+                            std::process::exit(1);
+                        }
+                    }
+                    first = false;
                 }
             });
         })
@@ -610,6 +661,24 @@ mod tests {
                 panic!("{bad:?} was taken");
             };
             assert!(err.starts_with(PAUSE_VAR), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_ctrl_c_after_the_main_thread_claimed_the_ending_exits_silently() {
+        let stopped = "rezzer: stopped; run the same command again to resume\n";
+        // While the run works: stop first, then end with the stopped line.
+        let ending = Ending::default();
+        assert_eq!(on_signal(&ending, true), Signaled::Stop);
+        assert_eq!(
+            on_signal(&ending, false),
+            Signaled::Exit(Some(stopped.to_string()))
+        );
+        // Once the main thread ends the run: any Ctrl-C ends the process, saying nothing.
+        for first in [true, false] {
+            let ending = Ending::default();
+            assert!(ending.claim());
+            assert_eq!(on_signal(&ending, first), Signaled::Exit(None));
         }
     }
 }

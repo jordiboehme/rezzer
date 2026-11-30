@@ -306,6 +306,13 @@ fn complete_units(run: &std::path::Path) -> std::collections::BTreeSet<String> {
 /// few lines at most: plain lines come every 10 s), else thrown away.
 #[cfg(unix)]
 fn spawn_convert(env: &Env, quiet: bool, piped: bool) -> std::process::Child {
+    spawn_gated(env, &PAUSE_AT.to_string(), quiet, piped)
+}
+
+/// As [`spawn_convert`], with the gate at `at`: a unit number, or `end` for the end of the
+/// run (after it is over and before its summary).
+#[cfg(unix)]
+fn spawn_gated(env: &Env, at: &str, quiet: bool, piped: bool) -> std::process::Child {
     let out = || {
         if piped {
             std::process::Stdio::piped()
@@ -324,10 +331,7 @@ fn spawn_convert(env: &Env, quiet: bool, piped: bool) -> std::process::Child {
         .env("HOME", env.path("home"))
         .env("XDG_CONFIG_HOME", env.path("config"))
         .env("REZZER_GENERATED_AT", AT)
-        .env(
-            "REZZER_TEST_PAUSE_AT",
-            format!("{PAUSE_AT}:{}", gate.display()),
-        )
+        .env("REZZER_TEST_PAUSE_AT", format!("{at}:{}", gate.display()))
         .current_dir(env.root.path())
         .stdin(std::process::Stdio::null())
         .stdout(out())
@@ -497,4 +501,51 @@ fn ctrl_c_stops_the_run_and_says_how_to_resume() {
         text(&out.stdout),
         format!("converted src: {read} read, {done} unchanged, 0 removed, 0 not read\n")
     );
+}
+
+/// A Ctrl-C that comes once the run is over and the CLI is ending it (for example while the
+/// summary waits for a full stdout pipe) ends the process at once with 1 and says nothing
+/// more.
+#[cfg(unix)]
+#[test]
+fn a_ctrl_c_while_the_run_ends_exits_at_once() {
+    let env = Env::new();
+    env.source("src", 3);
+    let mut child = spawn_gated(&env, "end", true, true);
+    let parked = env.path("gate/parked");
+    let start = std::time::Instant::now();
+    while !parked.exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the run ended ({status}) at no gate: is it a debug build?");
+        }
+        assert!(
+            start.elapsed() < WAIT_AT_MOST,
+            "the run did not reach the gate"
+        );
+        std::thread::yield_now();
+    }
+    rustix::process::kill_process(
+        rustix::process::Pid::from_child(&child),
+        rustix::process::Signal::INT,
+    )
+    .unwrap();
+    // The child stays at the gate until it is ended: without the exit it would wait for
+    // ever, so the wait is bounded (60 s, far more than an exit takes even on a loaded
+    // machine) and the child killed when it is passed.
+    let start = std::time::Instant::now();
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(60) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("a Ctrl-C after the run did not end the process");
+        }
+        std::thread::yield_now();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", out.status);
+    assert_eq!(text(&out.stderr), "");
+    assert_eq!(text(&out.stdout), "");
 }
