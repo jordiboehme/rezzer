@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod css;
 mod encoding;
 mod parse;
 mod probe;
@@ -43,6 +44,7 @@ mod work;
 mod xml;
 mod xmlscan;
 
+pub use css::{CssFacts, StyleSheet, inline_style_hides, style_sheet};
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
@@ -206,6 +208,23 @@ pub struct Caps {
     /// any near miss readable and bounds what a hostile page can put into a note. A cut
     /// label is only for the note; the encoding is never chosen from it.
     pub max_label_bytes: usize,
+    /// Bytes of one style sheet that the scanner reads (`CapHit "css_bytes"`; the rest is
+    /// not read). Reason: real sheets are tens of KiB, the largest bundled ones a few MiB;
+    /// 8 MiB keeps them whole and bounds the work.
+    pub max_css_bytes: usize,
+    /// Style rules the scanner reads and hiding selectors it keeps, each counted against this
+    /// cap (`CapHit "css_rules"`; the scan stops there). Reason: big sites ship some thousand
+    /// rules; 50,000 is ten times a very large bundle and bounds the index to a few MiB.
+    pub max_css_rules: usize,
+    /// Levels of `@import` that are followed through parts of an archive. Reason: real
+    /// sheets import one or two levels; 4 leaves room and ends chains (the reader also
+    /// never follows a sheet twice).
+    pub max_import_depth: u32,
+    /// Nesting depth of blocks and brackets the style scanner tracks (`CapHit "css_depth"`).
+    /// Reason: real sheets nest a few levels (`@media` in `@supports`, a function in a
+    /// function); 32 is about eight times that and bounds the scanner's stack. Deeper blocks
+    /// are skipped; deeper brackets are matched by count.
+    pub max_css_depth: u32,
 }
 
 impl Default for Caps {
@@ -226,6 +245,10 @@ impl Default for Caps {
             max_pending_table_text: 8192,
             max_xml_prefix_bytes: 32,
             max_label_bytes: 64,
+            max_css_bytes: 8 << 20,
+            max_css_rules: 50_000,
+            max_import_depth: 4,
+            max_css_depth: 32,
         }
     }
 }

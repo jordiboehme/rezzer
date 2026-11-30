@@ -546,6 +546,10 @@ fn prefixed_attribute_copies_are_within_the_token_bound() {
         max_pending_table_text: 5,
         max_xml_prefix_bytes: 6,
         max_label_bytes: 8,
+        max_css_bytes: 256,
+        max_css_rules: 8,
+        max_import_depth: 2,
+        max_css_depth: 4,
     };
     let (_, used) = parse_page(&text, true, &caps, &mut || true);
     assert_ne!(used, ParserUsed::Html);

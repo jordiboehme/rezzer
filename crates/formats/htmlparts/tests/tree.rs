@@ -505,6 +505,10 @@ fn caps_default_values_are_pinned() {
     assert_eq!(c.max_formatting_attrs, 16);
     assert_eq!(c.max_formatting_attr_bytes, 4 << 10);
     assert_eq!(c.max_label_bytes, 64);
+    assert_eq!(c.max_css_bytes, 8 << 20);
+    assert_eq!(c.max_css_rules, 50_000);
+    assert_eq!(c.max_import_depth, 4);
+    assert_eq!(c.max_css_depth, 32);
     assert_eq!(c.max_xml_prefix_bytes, 32);
     assert_eq!(WORK_ALLOWANCE, 1 << 16);
 }
