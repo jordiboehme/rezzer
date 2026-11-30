@@ -18,18 +18,32 @@
 //! - The cascade is not run: specificity, `!important` between rules, `visibility: visible`
 //!   on a child and inheritance are not modelled. Only a later declaration in the same block
 //!   overrides an earlier one (an `!important` one is not overridden by a plain one).
-//! - A rule that would hide the whole page (`*`, `html` or `body` in its selector) is not
-//!   applied: such rules are anti-flicker patterns that a script undoes, and reading them
-//!   would drop everything. They count as unmatched.
+//! - A rule that would hide the whole page (`*`, `html` or `body` as the type of a selector)
+//!   is not applied: such rules are anti-flicker patterns that a script undoes, and reading
+//!   them would drop everything. They count as unmatched. A rule that only reaches the root
+//!   by class or id (`.loading` on `<html class="loading">`) cannot be told apart when the
+//!   sheet is read, so [`StyleSheet::hides`] never hides the `html` and `body` elements, and
+//!   [`StyleSheet::hides_page_root`] tells the caller that such a rule matched, to count it
+//!   with the unmatched ones.
 //!
-//! Selectors read are a type, `.class`, `#id`, `[attr]` and `[attr=value]`, as compounds
-//! and lists. Any other selector (a combinator, a pseudo class, an attribute operator other
-//! than `=`) is not applied; a hiding rule with one counts in [`CssFacts::unmatched_hiding`].
-//! Rules are indexed by one of their keys (the rarest at insertion), so matching a page costs
-//! the keys of each element and the rules in those buckets, never rules times elements.
+//! Selectors read are a type, `.class`, `#id` and attribute tests (`[attr]`, `=`, `~=`, `|=`,
+//! `^=`, `$=` and `*=`; a flag such as `i` is not read), as compounds and lists. Any other
+//! selector (a combinator, a pseudo class) is not applied; a hiding rule with one counts in
+//! [`CssFacts::unmatched_hiding`] (once per rule, not per selector). A compound with more
+//! than `Caps::max_css_parts` classes and attribute tests is not read either (`css_parts`).
+//! Attribute values that HTML compares without case (`type`, `rel`, `lang` and the rest of
+//! the list in the Selectors standard) are compared without case.
+//!
+//! Rules are indexed by one of their keys: an id, a class, an attribute name with its value
+//! (`=`, `~=`, and `|=` by the part before the first `-`), an attribute name (`^=`, `$=`,
+//! `*=` and plain presence) or a type. The key is the one with the fewest rules at insertion.
+//! An element looks up its own keys (each attribute gives a few), so matching costs the
+//! element's keys plus the rules in those buckets, never rules times elements; the caller
+//! charges [`StyleSheet::hides_counted`]'s checks to its work budget.
 //!
 //! The scan is linear in the bytes of the sheet: every byte is passed over a few times (the
-//! rule, its prelude, its block) and counted in [`crate::work_steps`].
+//! rule, its prelude, its block) and counted in [`crate::work_steps`]. Whatever a helper
+//! looks at beyond the cursor is counted too, and an escape is read from its own bytes only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +97,36 @@ const DISPLAY_VALUES: &[&str] = &[
     "-webkit-inline-box",
 ];
 
+/// How an attribute test compares the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Op {
+    /// `[name]`
+    Exists,
+    /// `[name=value]`
+    Eq,
+    /// `[name~=word]`
+    Word,
+    /// `[name|=value]`: the value, or the value followed by `-`.
+    Dash,
+    /// `[name^=value]`
+    Prefix,
+    /// `[name$=value]`
+    Suffix,
+    /// `[name*=value]`
+    Substr,
+}
+
+/// One attribute test of a compound selector.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct AttrTest {
+    /// The attribute name, lower case.
+    name: String,
+    op: Op,
+    /// The value to compare; lower case when the attribute's values are case-insensitive in
+    /// HTML (see [`ci_values`]). Empty for `Exists`.
+    value: String,
+}
+
 /// One compound selector: a type, an id, classes and attribute tests that must all hold.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Compound {
@@ -90,16 +134,74 @@ struct Compound {
     tag: Option<String>,
     id: Option<String>,
     classes: Vec<String>,
-    /// `[name]` is `(name, None)`, `[name=value]` is `(name, Some(value))`; the name is lower
-    /// case.
-    attrs: Vec<(String, Option<String>)>,
+    attrs: Vec<AttrTest>,
+}
+
+/// Attributes whose values HTML compares without case in a selector (the list of the
+/// Selectors standard, for HTML elements).
+fn ci_values(name: &str) -> bool {
+    matches!(
+        name,
+        "accept"
+            | "accept-charset"
+            | "align"
+            | "alink"
+            | "axis"
+            | "bgcolor"
+            | "charset"
+            | "checked"
+            | "clear"
+            | "codetype"
+            | "color"
+            | "compact"
+            | "declare"
+            | "defer"
+            | "dir"
+            | "direction"
+            | "disabled"
+            | "enctype"
+            | "face"
+            | "frame"
+            | "hreflang"
+            | "http-equiv"
+            | "lang"
+            | "language"
+            | "link"
+            | "media"
+            | "method"
+            | "multiple"
+            | "nohref"
+            | "noresize"
+            | "noshade"
+            | "nowrap"
+            | "readonly"
+            | "rel"
+            | "rev"
+            | "rules"
+            | "scope"
+            | "scrolling"
+            | "selected"
+            | "shape"
+            | "target"
+            | "text"
+            | "type"
+            | "valign"
+            | "valuetype"
+            | "vlink"
+    )
+}
+
+/// The part of an attribute value before its first `-`.
+fn first_segment(v: &str) -> &str {
+    v.split('-').next().unwrap_or("")
 }
 
 /// The hiding rules of a style sheet, ready to match elements.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StyleSheet {
     rules: Vec<Compound>,
-    /// Rule indexes by key: `#id`, `.class`, `[attr` or `<tag`.
+    /// Rule indexes by key: `#id`, `.class`, `[name`, `[name=value`, `[name~word`,
+    /// `[name|segment` or `<tag`.
     index: BTreeMap<String, Vec<u32>>,
     seen: BTreeSet<Compound>,
 }
@@ -110,12 +212,17 @@ pub struct CssFacts {
     /// Style rules read (the cap `max_css_rules` counts them).
     pub rules: u32,
     /// Hiding rules with at least one selector that was not applied (see the module docs).
+    /// Counted per rule, not per selector.
     pub unmatched_hiding: u32,
     /// Rules with `position: absolute` or `fixed`.
     pub positioned: u32,
+    /// Hiding rules inside an `@media` block that was skipped (print, a width, `prefers-*`).
+    /// They are not applied; the number says how many rules the reader did not take.
+    pub media_skipped: u32,
     /// The targets of `@import`, as written, never fetched. The caller resolves them.
     pub imports: Vec<String>,
-    /// The caps that were reached: `css_bytes`, `css_rules`, `css_depth`, `css_imports`.
+    /// The caps that were reached: `css_bytes`, `css_rules`, `css_depth`, `css_imports`,
+    /// `css_parts`.
     pub cut: Vec<CapHit>,
 }
 
@@ -131,9 +238,31 @@ impl StyleSheet {
     }
 
     /// True when a hiding rule matches an element with this local name (compared without
-    /// case) and these attributes as (name, value) pairs. Cost: the element's own keys plus
-    /// the rules in their buckets.
+    /// case) and these attributes as (name, value) pairs. The `html` and `body` elements are
+    /// never hidden: a rule that matches them is a page-wide pattern (see
+    /// [`StyleSheet::hides_page_root`]).
     pub fn hides(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
+        self.hides_counted(tag, attrs, &mut 0)
+    }
+
+    /// Like [`StyleSheet::hides`], and adds to `checks` every key looked up and every rule
+    /// tested, so the caller can charge them to its work budget. The cost of one call is the
+    /// element's own keys plus the rules in their buckets.
+    pub fn hides_counted(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> bool {
+        if is_page_root(tag) {
+            return false;
+        }
+        self.probe(tag, attrs, checks)
+    }
+
+    /// True when a hiding rule matches the `html` or `body` element. Such a rule is not
+    /// applied (it would drop the whole page); the caller counts it with the unmatched
+    /// hiding rules.
+    pub fn hides_page_root(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
+        is_page_root(tag) && self.probe(tag, attrs, &mut 0)
+    }
+
+    fn probe(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> bool {
         if self.rules.is_empty() {
             return false;
         }
@@ -141,6 +270,7 @@ impl StyleSheet {
         let mut keys: Vec<String> = vec![format!("<{tag}")];
         for (name, value) in attrs {
             let name = name.to_ascii_lowercase();
+            keys.push(format!("[{name}"));
             if name == "id" {
                 keys.push(format!("#{value}"));
             } else if name == "class" {
@@ -151,30 +281,70 @@ impl StyleSheet {
                     keys.push(format!(".{c}"));
                 }
             }
-            keys.push(format!("[{name}"));
+            if value.len() <= MAX_IDENT_BYTES {
+                let value = if ci_values(&name) {
+                    value.to_ascii_lowercase()
+                } else {
+                    (*value).to_owned()
+                };
+                keys.push(format!("[{name}={value}"));
+                keys.push(format!("[{name}|{}", first_segment(&value)));
+            }
+            for w in value
+                .split(|c: char| c.is_ascii_whitespace())
+                .filter(|w| !w.is_empty() && w.len() <= MAX_IDENT_BYTES)
+            {
+                let w = if ci_values(&name) {
+                    w.to_ascii_lowercase()
+                } else {
+                    w.to_owned()
+                };
+                keys.push(format!("[{name}~{w}"));
+            }
         }
-        keys.iter().any(|k| {
-            self.index.get(k).is_some_and(|b| {
-                b.iter().any(|&i| {
-                    self.rules
-                        .get(i as usize)
-                        .is_some_and(|r| r.matches(&tag, attrs))
-                })
-            })
-        })
+        let mut found = false;
+        for k in &keys {
+            *checks += 1;
+            let Some(bucket) = self.index.get(k) else {
+                continue;
+            };
+            for &i in bucket {
+                *checks += 1;
+                if self
+                    .rules
+                    .get(i as usize)
+                    .is_some_and(|r| r.matches(&tag, attrs))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                break;
+            }
+        }
+        work::add(*checks);
+        found
     }
 
     fn add(&mut self, c: Compound) {
         if !self.seen.insert(c.clone()) {
             return;
         }
-        // The rarest key at this moment: the one with the fewest rules so far.
+        // The rarest key at this moment: the one with the fewest rules so far. An attribute
+        // test with `=`, `~=` or `|=` is keyed by its value, so rules that differ only in the
+        // value fall into different buckets.
         let mut keys: Vec<String> = Vec::new();
         if let Some(id) = &c.id {
             keys.push(format!("#{id}"));
         }
         keys.extend(c.classes.iter().map(|x| format!(".{x}")));
-        keys.extend(c.attrs.iter().map(|(n, _)| format!("[{n}")));
+        keys.extend(c.attrs.iter().map(|t| match t.op {
+            Op::Eq => format!("[{}={}", t.name, t.value),
+            Op::Word => format!("[{}~{}", t.name, t.value),
+            Op::Dash => format!("[{}|{}", t.name, first_segment(&t.value)),
+            Op::Exists | Op::Prefix | Op::Suffix | Op::Substr => format!("[{}", t.name),
+        }));
         if let Some(t) = &c.tag {
             keys.push(format!("<{t}"));
         }
@@ -185,6 +355,36 @@ impl StyleSheet {
         let at = self.rules.len() as u32;
         self.rules.push(c);
         self.index.entry(key).or_default().push(at);
+    }
+}
+
+fn is_page_root(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("html") || tag.eq_ignore_ascii_case("body")
+}
+
+impl AttrTest {
+    fn matches(&self, have: &str) -> bool {
+        let have_lower;
+        let have = if ci_values(&self.name) {
+            have_lower = have.to_ascii_lowercase();
+            have_lower.as_str()
+        } else {
+            have
+        };
+        let want = self.value.as_str();
+        match self.op {
+            Op::Exists => true,
+            Op::Eq => have == want,
+            Op::Word => have
+                .split(|c: char| c.is_ascii_whitespace())
+                .any(|w| w == want),
+            Op::Dash => have
+                .strip_prefix(want)
+                .is_some_and(|r| r.is_empty() || r.starts_with('-')),
+            Op::Prefix => have.starts_with(want),
+            Op::Suffix => have.ends_with(want),
+            Op::Substr => have.contains(want),
+        }
     }
 }
 
@@ -215,11 +415,9 @@ impl Compound {
                 }
             }
         }
-        self.attrs.iter().all(|(n, v)| match (value_of(n), v) {
-            (None, _) => false,
-            (Some(_), None) => true,
-            (Some(have), Some(want)) => have == want,
-        })
+        self.attrs
+            .iter()
+            .all(|t| value_of(&t.name).is_some_and(|have| t.matches(have)))
     }
 }
 
@@ -280,6 +478,15 @@ impl<'a> Scan<'a> {
         };
     }
 
+    /// At a backslash: past it and the character it escapes. A CR LF pair is one line break.
+    fn skip_escape(&mut self) {
+        let escaped = self.peek(1);
+        self.pos = (self.pos + 2).min(self.b.len());
+        if escaped == Some(b'\r') && self.peek(0) == Some(b'\n') {
+            self.pos += 1;
+        }
+    }
+
     /// At a quote: past the closing quote. An unescaped newline ends the string without being
     /// consumed (a bad string), as does the end of the text.
     fn skip_string(&mut self) {
@@ -287,7 +494,7 @@ impl<'a> Scan<'a> {
         self.pos += 1;
         while let Some(c) = self.peek(0) {
             match c {
-                b'\\' => self.pos = (self.pos + 2).min(self.b.len()),
+                b'\\' => self.skip_escape(),
                 c if c == q => {
                     self.pos += 1;
                     return;
@@ -308,15 +515,16 @@ impl<'a> Scan<'a> {
         if rest.len() < 4 || !rest[..4].eq_ignore_ascii_case(b"url(") {
             return false;
         }
-        let next = rest[4..].iter().find(|&&c| !is_ws(c));
-        !matches!(next, Some(b'"' | b'\''))
+        let blanks = rest[4..].iter().take_while(|&&c| is_ws(c)).count();
+        work::add(blanks as u64 + 4);
+        !matches!(rest.get(4 + blanks), Some(b'"' | b'\''))
     }
 
     fn skip_bare_url(&mut self) {
         self.pos += 4;
         while let Some(c) = self.peek(0) {
             match c {
-                b'\\' => self.pos = (self.pos + 2).min(self.b.len()),
+                b'\\' => self.skip_escape(),
                 b')' => {
                     self.pos += 1;
                     return;
@@ -340,7 +548,7 @@ impl<'a> Scan<'a> {
             match c {
                 b'/' if self.peek(1) == Some(b'*') => self.skip_comment(),
                 b'"' | b'\'' => self.skip_string(),
-                b'\\' => self.pos = (self.pos + 2).min(self.b.len()),
+                b'\\' => self.skip_escape(),
                 b'u' | b'U' if self.is_bare_url() => self.skip_bare_url(),
                 b'(' | b'[' | b'{' => {
                     if top_level && stops.contains(&c) {
@@ -415,11 +623,30 @@ impl<'a> Scan<'a> {
                             .filter(|&c| c != '\0')
                             .unwrap_or('\u{FFFD}')
                     } else {
-                        // Any other character stands for itself (it may be multi-byte).
-                        let rest = std::str::from_utf8(&self.b[self.pos..]).ok();
-                        let c = rest.and_then(|r| r.chars().next()).unwrap_or('\u{FFFD}');
-                        self.pos += c.len_utf8().max(1);
-                        c
+                        // Any other character stands for itself (it may be multi-byte): read
+                        // it from its own at most 4 bytes, never from the rest of the text.
+                        let first = self.b[self.pos];
+                        let len = match first {
+                            0xC0..=0xDF => 2,
+                            0xE0..=0xEF => 3,
+                            0xF0..=0xF7 => 4,
+                            _ => 1,
+                        };
+                        let bytes = self.b.get(self.pos..self.pos + len).unwrap_or(&[]);
+                        work::add(len as u64);
+                        match std::str::from_utf8(bytes)
+                            .ok()
+                            .and_then(|t| t.chars().next())
+                        {
+                            Some(c) => {
+                                self.pos += len;
+                                c
+                            }
+                            None => {
+                                self.pos += 1;
+                                '\u{FFFD}'
+                            }
+                        }
                     };
                     let mut buf = [0u8; 4];
                     out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
@@ -560,9 +787,15 @@ pub fn inline_style_hides(style: &str) -> bool {
     fx.hides()
 }
 
-/// Parses a selector list. Each selector is `Ok(compound)` or `Err(())` when it is not read.
-fn selectors(prelude: &[u8], max_depth: usize) -> Vec<Result<Compound, ()>> {
+/// The selectors of a list, each `Ok(compound)` or `Err(())` when it is not read, and the most
+/// classes plus attribute tests one compound had when it was over `max_parts` (else 0).
+fn selectors(
+    prelude: &[u8],
+    max_depth: usize,
+    max_parts: usize,
+) -> (Vec<Result<Compound, ()>>, usize) {
     let mut out = Vec::new();
+    let mut over = 0;
     let mut s = Scan::new(prelude, max_depth);
     loop {
         let start = s.pos;
@@ -570,6 +803,8 @@ fn selectors(prelude: &[u8], max_depth: usize) -> Vec<Result<Compound, ()>> {
         out.push(selector(
             &prelude[start..s.pos.min(prelude.len())],
             max_depth,
+            max_parts,
+            &mut over,
         ));
         if s.peek(0) == Some(b',') {
             s.pos += 1;
@@ -577,10 +812,15 @@ fn selectors(prelude: &[u8], max_depth: usize) -> Vec<Result<Compound, ()>> {
             break;
         }
     }
-    out
+    (out, over)
 }
 
-fn selector(text: &[u8], max_depth: usize) -> Result<Compound, ()> {
+fn selector(
+    text: &[u8],
+    max_depth: usize,
+    max_parts: usize,
+    over: &mut usize,
+) -> Result<Compound, ()> {
     let mut s = Scan::new(text, max_depth);
     s.skip_trivia();
     let mut c = Compound::default();
@@ -625,6 +865,11 @@ fn selector(text: &[u8], max_depth: usize) -> Result<Compound, ()> {
             _ => return Err(()),
         }
         parts += 1;
+        if c.classes.len() + c.attrs.len() > max_parts {
+            // Too many tests for one compound: not read, and the cut says so.
+            *over = (*over).max(c.classes.len() + c.attrs.len());
+            return Err(());
+        }
     }
     let page_wide = matches!(c.tag.as_deref(), Some("html" | "body"));
     if parts == 0 || page_wide {
@@ -633,17 +878,35 @@ fn selector(text: &[u8], max_depth: usize) -> Result<Compound, ()> {
     Ok(c)
 }
 
-fn attribute(inner: &[u8], max_depth: usize) -> Result<(String, Option<String>), ()> {
+fn attribute(inner: &[u8], max_depth: usize) -> Result<AttrTest, ()> {
     let mut s = Scan::new(inner, max_depth);
     s.skip_trivia();
     let name = s.ident().ok_or(())?.to_ascii_lowercase();
     s.skip_trivia();
-    match s.peek(0) {
-        None => return Ok((name, None)),
-        Some(b'=') => s.pos += 1,
-        // `~=`, `|=`, `^=`, `$=`, `*=` and anything else are not read.
+    let op = match s.peek(0) {
+        None => {
+            return Ok(AttrTest {
+                name,
+                op: Op::Exists,
+                value: String::new(),
+            });
+        }
+        Some(b'=') => {
+            s.pos += 1;
+            Op::Eq
+        }
+        Some(c @ (b'~' | b'|' | b'^' | b'$' | b'*')) if s.peek(1) == Some(b'=') => {
+            s.pos += 2;
+            match c {
+                b'~' => Op::Word,
+                b'|' => Op::Dash,
+                b'^' => Op::Prefix,
+                b'$' => Op::Suffix,
+                _ => Op::Substr,
+            }
+        }
         Some(_) => return Err(()),
-    }
+    };
     s.skip_trivia();
     let value = match s.peek(0) {
         Some(q @ (b'"' | b'\'')) => {
@@ -670,7 +933,19 @@ fn attribute(inner: &[u8], max_depth: usize) -> Result<(String, Option<String>),
     if value.len() > MAX_IDENT_BYTES {
         return Err(());
     }
-    Ok((name, Some(value)))
+    // `~=` needs one word; `^=`, `$=` and `*=` with an empty value match nothing.
+    let has_space = value.bytes().any(|c| c.is_ascii_whitespace());
+    match op {
+        Op::Word if value.is_empty() || has_space => return Err(()),
+        Op::Prefix | Op::Suffix | Op::Substr if value.is_empty() => return Err(()),
+        _ => {}
+    }
+    let value = if ci_values(&name) {
+        value.to_ascii_lowercase()
+    } else {
+        value
+    };
+    Ok(AttrTest { name, op, value })
 }
 
 /// Reads the media query list of an `@media` or `@import`: true when the rules apply to every
@@ -698,6 +973,8 @@ struct Sheet<'a> {
     out: StyleSheet,
     facts: CssFacts,
     stopped: bool,
+    /// Above 0 while reading inside a skipped `@media` block: rules are only counted.
+    skipping: u32,
 }
 
 impl Sheet<'_> {
@@ -740,6 +1017,13 @@ impl Sheet<'_> {
         if self.s.peek(0) == Some(b'}') {
             self.s.pos += 1;
         }
+        if self.skipping > 0 {
+            // Inside a skipped `@media`: only counted, never applied or counted as a rule.
+            if declarations(&self.s.b[block_start..block_end], self.depth()).hides() {
+                self.facts.media_skipped = self.facts.media_skipped.saturating_add(1);
+            }
+            return;
+        }
         if self.facts.rules as usize >= self.caps.max_css_rules {
             record_at(
                 &mut self.facts.cut,
@@ -763,7 +1047,24 @@ impl Sheet<'_> {
             return;
         }
         let mut unmatched = false;
-        for sel in selectors(&self.s.b[start..prelude_end], self.depth()) {
+        let (list, over) = selectors(
+            &self.s.b[start..prelude_end],
+            self.depth(),
+            self.caps.max_css_parts,
+        );
+        if over > 0 {
+            record_at(
+                &mut self.facts.cut,
+                "css_parts",
+                over as u64,
+                self.caps.max_css_parts as u64,
+                Some(start as u64),
+                0,
+                0,
+                0,
+            );
+        }
+        for sel in list {
             match sel {
                 Ok(c) => {
                     if self.out.len() >= self.caps.max_css_rules {
@@ -810,6 +1111,11 @@ impl Sheet<'_> {
                 };
                 if read && level < self.depth() {
                     self.rules(level + 1);
+                } else if !read && name == "media" && level < self.depth() {
+                    // Read the rules of a skipped media block to count the hiding ones.
+                    self.skipping += 1;
+                    self.rules(level + 1);
+                    self.skipping -= 1;
                 } else {
                     if read {
                         self.depth_hit();
@@ -822,7 +1128,7 @@ impl Sheet<'_> {
             }
             Some(b';') => {
                 self.s.pos += 1;
-                if name == "import" {
+                if name == "import" && self.skipping == 0 {
                     self.import(prelude);
                 }
             }
@@ -891,7 +1197,7 @@ impl Sheet<'_> {
                 MAX_IMPORTS as u64,
                 Some(self.s.pos as u64),
                 0,
-                0,
+                1,
                 0,
             );
             return;
@@ -917,6 +1223,7 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
         out: StyleSheet::default(),
         facts: CssFacts::default(),
         stopped: false,
+        skipping: 0,
     };
     if end < css.len() {
         record_at(

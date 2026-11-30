@@ -71,7 +71,7 @@ fn descendant_selector_rule_is_unmatched_and_counted() {
         "body",
         "body.loading",
         "html .x",
-        "[a^=x]",
+        "[a=b c]",
         "[a=b i]",
         "&.x",
         "div,",
@@ -443,4 +443,264 @@ fn never_panics_on_odd_text() {
         let _ = style_sheet(&css, &caps);
         let _ = inline_style_hides(&css);
     }
+}
+
+/// Work steps and wall time of one scan; the steps are `None` in a release build.
+fn measure(css: &str) -> (Option<u64>, std::time::Duration) {
+    let before = work_steps();
+    let t = std::time::Instant::now();
+    let _ = scan(css);
+    let took = t.elapsed();
+    (before.zip(work_steps()).map(|(a, b)| b - a), took)
+}
+
+#[test]
+fn escapes_cost_linear_time_not_the_rest_of_the_sheet() {
+    // One escape of a character that is not a hex digit, many times: reading each must not
+    // look at the rest of the sheet. The work counter did not see that once, so time counts too.
+    type Shape = (&'static str, Box<dyn Fn(usize) -> String>);
+    let shapes: [Shape; 4] = [
+        (
+            "selector",
+            Box::new(|n| format!(".a{}{{display:none}}", "\\z".repeat(n / 2))),
+        ),
+        (
+            "declaration name",
+            Box::new(|n| format!("a{{{}:none}}", "\\z".repeat(n / 2))),
+        ),
+        (
+            "attribute",
+            Box::new(|n| format!("[a{}]{{display:none}}", "\\z".repeat(n / 2))),
+        ),
+        (
+            "two-byte character",
+            Box::new(|n| format!(".a{}{{display:none}}", "\\\u{e9}".repeat(n / 3))),
+        ),
+    ];
+    for (name, make) in shapes {
+        let (small, big) = (make(128 << 10), make(512 << 10));
+        let (ws, ts) = measure(&small);
+        let (wb, tb) = measure(&big);
+        if let (Some(ws), Some(wb)) = (ws, wb) {
+            assert!(
+                wb < 8 * big.len() as u64,
+                "{name}: {wb} steps for {} bytes",
+                big.len()
+            );
+            assert!(wb <= 5 * ws.max(1), "{name}: {ws} then {wb}");
+        }
+        // The quadratic version took seconds here; a linear scan takes milliseconds.
+        assert!(
+            tb < std::time::Duration::from_millis(1500),
+            "{name}: {tb:?} (small {ts:?})"
+        );
+    }
+}
+
+#[test]
+fn attribute_rules_are_indexed_by_their_value() {
+    let css: String = (0..40_000)
+        .map(|i| format!("div[data-x=\"{i}\"]{{display:none}}"))
+        .collect();
+    let (s, f) = scan(&css);
+    assert_eq!((s.len(), f.unmatched_hiding), (40_000, 0));
+    let mut checks = 0;
+    assert!(s.hides_counted("div", &[("data-x", "31337")], &mut checks));
+    assert!(checks < 20, "{checks}");
+    for value in ["nope", "40000", ""] {
+        let mut checks = 0;
+        assert!(!s.hides_counted("div", &[("data-x", value), ("class", "a b")], &mut checks));
+        assert!(checks < 30, "value {value:?}: {checks} checks");
+    }
+    // The same for `~=` and `|=`, and for a class next to a value.
+    let css: String = (0..40_000)
+        .map(|i| format!("a[rel~=\"w{i}\"]{{display:none}}b[lang|=\"l{i}-x\"]{{display:none}}"))
+        .collect();
+    let (s, _) = scan(&css);
+    let mut checks = 0;
+    assert!(s.hides_counted("a", &[("rel", "nofollow w123 other")], &mut checks));
+    assert!(s.hides_counted("b", &[("lang", "l77-x-y")], &mut checks));
+    let mut checks = 0;
+    assert!(!s.hides_counted("a", &[("rel", "nofollow noopener")], &mut checks));
+    assert!(!s.hides_counted("b", &[("lang", "q-x")], &mut checks));
+    assert!(checks < 40, "{checks}");
+    // The substring operators keep the name key: they are matched correctly, the bucket is the name.
+    let (s, f) = scan(
+        "[href^=\"http:\"]{display:none} [src$=\".gif\"]{display:none} [alt*=ad]{display:none}",
+    );
+    assert_eq!(f.unmatched_hiding, 0);
+    assert!(s.hides("a", &[("href", "http://x")]) && !s.hides("a", &[("href", "https://x")]));
+    assert!(s.hides("img", &[("src", "a.gif")]) && !s.hides("img", &[("src", "a.gifs")]));
+    assert!(s.hides("img", &[("alt", "a bad ad")]) && !s.hides("img", &[("alt", "a")]));
+    // Operators on their own terms.
+    let (s, _) = scan("[a~=x]{display:none}[b|=en]{display:none}");
+    assert!(s.hides("p", &[("a", "y x z")]) && !s.hides("p", &[("a", "xx")]));
+    assert!(s.hides("p", &[("b", "en")]) && s.hides("p", &[("b", "en-US")]));
+    assert!(!s.hides("p", &[("b", "english")]) && !s.hides("p", &[("b", "e")]));
+    // Empty values for the substring operators match nothing: not read.
+    let (_, f) = scan("[a^=\"\"]{display:none} [a~=\"\"]{display:none} [a~=\"x y\"]{display:none}");
+    assert_eq!(f.unmatched_hiding, 3);
+}
+
+#[test]
+fn html_and_body_are_never_hidden() {
+    let (s, f) = scan(
+        ".loading{display:none} #root{visibility:hidden} [data-x]{display:none} .ok{display:none}",
+    );
+    assert_eq!(f.unmatched_hiding, 0);
+    for tag in ["html", "HTML", "body"] {
+        assert!(!s.hides(tag, &[("class", "loading")]), "{tag}");
+        assert!(!s.hides(tag, &[("id", "root")]));
+        assert!(!s.hides(tag, &[("data-x", "")]));
+        // The caller can see that a rule matched the page root, to count it as unmatched.
+        assert!(s.hides_page_root(tag, &[("class", "loading")]));
+        assert!(!s.hides_page_root(tag, &[("class", "none")]));
+    }
+    assert!(s.hides("div", &[("class", "loading")]));
+    assert!(!s.hides_page_root("div", &[("class", "loading")]));
+}
+
+#[test]
+fn attribute_values_that_html_compares_without_case() {
+    let (s, _) = scan("input[type=hidden]{display:none} a[href=\"X\"]{display:none}");
+    assert!(s.hides("input", &[("type", "HIDDEN")]));
+    assert!(s.hides("input", &[("type", "hidden")]));
+    assert!(s.hides("a", &[("href", "X")]) && !s.hides("a", &[("href", "x")]));
+    let mut checks = 0;
+    assert!(s.hides_counted("input", &[("type", "Hidden")], &mut checks));
+    let (s, _) = scan("[class=A]{display:none} [rel~=NoFollow]{display:none}");
+    assert!(s.hides("p", &[("class", "A")]) && !s.hides("p", &[("class", "a")]));
+    assert!(s.hides("a", &[("rel", "nofollow")]));
+}
+
+#[test]
+fn a_backslash_before_crlf_is_one_line_break() {
+    let hides_b = |css: &str| {
+        let (s, _) = scan(css);
+        hides(&s, "p", &[("class", "b")])
+    };
+    // The string continues over the escaped CR LF pair; the brace in it is not a brace.
+    assert!(hides_b(
+        ".a{content:\"x\\\r\n}\";display:none} .b{display:none}"
+    ));
+    assert!(hides_b(".a{background:url(x\\\r\n) } .b{display:none}"));
+    let (s, _) = scan(".a{content:\"x\\\r\n}\";display:none}");
+    assert!(hides(&s, "p", &[("class", "a")]));
+    // A lone CR or LF after the backslash is one character as well.
+    assert!(hides_b(".a{content:\"x\\\n}\"} .b{display:none}"));
+}
+
+#[test]
+fn skipped_media_rules_are_counted() {
+    let css = "@media print { .p { display:none } .q { color:red } @media all { .n { display:none } } } \
+               @media (min-width: 600px) { .w { visibility:hidden } } .k { display:none }";
+    let (s, f) = scan(css);
+    assert_eq!(f.media_skipped, 3);
+    assert_eq!(
+        (s.len(), f.rules),
+        (1, 1),
+        "skipped rules are not rules read"
+    );
+    assert_eq!(f.unmatched_hiding, 0);
+    assert!(f.imports.is_empty());
+    // Inside a skipped block the depth cap still holds.
+    let caps = Caps {
+        max_css_depth: 1,
+        ..Caps::default()
+    };
+    let (_, f) = style_sheet("@media print { @media print { .x{display:none} } }", &caps);
+    assert!(f.cut.iter().any(|c| c.cap == "css_depth") || f.media_skipped == 0);
+    let (_, f) = scan("@media print { @import \"x.css\"; }");
+    assert!(f.imports.is_empty());
+}
+
+#[test]
+fn lost_imports_are_counted_in_the_cut() {
+    let many: String = (0..300).map(|i| format!("@import \"{i}.css\";")).collect();
+    let (_, f) = scan(&many);
+    let hit = f.cut.iter().find(|c| c.cap == "css_imports").unwrap();
+    assert_eq!((f.imports.len(), hit.dropped, hit.max), (256, 44, 256));
+}
+
+#[test]
+fn compounds_with_too_many_tests_are_cut_and_named() {
+    let caps = Caps {
+        max_css_parts: 3,
+        ..Caps::default()
+    };
+    let (s, f) = style_sheet(".a.b.c{display:none}", &caps);
+    assert_eq!(s.len(), 1);
+    assert!(f.cut.is_empty() && f.unmatched_hiding == 0);
+    let (s, f) = style_sheet(".a.b.c[x].d{display:none}", &caps);
+    assert!(s.is_empty());
+    assert_eq!(f.unmatched_hiding, 1);
+    let hit = f.cut.iter().find(|c| c.cap == "css_parts").unwrap();
+    assert_eq!((hit.value, hit.max), (4, 3));
+    // Attribute tests count with the classes.
+    let (_, f) = style_sheet(".a[x][y][z]{display:none}", &caps);
+    assert!(f.cut.iter().any(|c| c.cap == "css_parts"));
+    // The default keeps ordinary compounds and cuts a hundred thousand classes at once.
+    let long = format!("{}{{display:none}}", ".c".repeat(100_000));
+    let (s, f) = scan(&long);
+    assert!(s.is_empty() && f.cut.iter().any(|c| c.cap == "css_parts"));
+}
+
+#[test]
+fn bracket_depth_is_pinned_at_the_cap() {
+    let caps = Caps {
+        max_css_depth: 3,
+        ..Caps::default()
+    };
+    let rule = |n: usize| {
+        format!(
+            ".a{{x:{}1{}}} .b{{display:none}}",
+            "(".repeat(n),
+            ")".repeat(n)
+        )
+    };
+    let (s, f) = style_sheet(&rule(3), &caps);
+    assert!(f.cut.is_empty(), "{:?}", f.cut);
+    assert!(hides(&s, "p", &[("class", "b")]));
+    let (s, f) = style_sheet(&rule(4), &caps);
+    let hit = f
+        .cut
+        .iter()
+        .find(|c| c.cap == "css_depth")
+        .expect("one over the cap is named");
+    assert_eq!((hit.value, hit.max), (4, 3));
+    // Where it began: the fourth bracket.
+    let text = rule(4);
+    assert_eq!(hit.at, Some(text.find("((((").unwrap() as u64 + 3));
+    assert!(
+        hides(&s, "p", &[("class", "b")]),
+        "the scan goes on past the cap"
+    );
+}
+
+#[test]
+fn a_string_ends_at_carriage_return_and_form_feed() {
+    for end in ["\r", "\u{c}", "\n"] {
+        let (s, _) = scan(&format!(".a{{content:\"x{end}}} .b{{display:none}}"));
+        assert!(hides(&s, "p", &[("class", "b")]), "{end:?}");
+    }
+    // Escaped, the line break stays in the string.
+    let (s, _) = scan(".a{content:\"x\\\u{c}\"} .b{display:none}");
+    assert!(hides(&s, "p", &[("class", "b")]));
+}
+
+#[test]
+fn an_unquoted_url_is_one_token() {
+    // A quote, a semicolon and a brace inside a bare address are part of it.
+    let (s, _) = scan(".a{background:url(x\"y;z}w) } .b{display:none}");
+    assert!(hides(&s, "p", &[("class", "b")]));
+    assert!(!hides(&s, "p", &[("class", "a")]));
+    // A quoted address is a string: its parenthesis does not close the function.
+    let (s, _) = scan(".a{background:url(\"a)b\");display:none} .b{color:red}");
+    assert!(hides(&s, "p", &[("class", "a")]));
+    // `url(` inside a longer name is not a function.
+    let (s, _) = scan(".a{background:myurl(x\"y;z} .b{display:none}");
+    assert!(!hides(&s, "p", &[("class", "b")]));
+    // An escaped parenthesis does not end the bare address.
+    let (s, _) = scan(".a{background:url(x\\)y) } .b{display:none}");
+    assert!(hides(&s, "p", &[("class", "b")]));
 }

@@ -225,6 +225,11 @@ pub struct Caps {
     /// function); 32 is about eight times that and bounds the scanner's stack. Deeper blocks
     /// are skipped; deeper brackets are matched by count.
     pub max_css_depth: u32,
+    /// Class and attribute tests in one compound selector of a style sheet (`CapHit
+    /// "css_parts"`; a compound over it is not read). Reason: real compounds hold a few
+    /// (`.btn.btn-primary[disabled]`); 16 is several times that, and the cost of testing a
+    /// candidate rule against an element grows with it.
+    pub max_css_parts: usize,
 }
 
 impl Default for Caps {
@@ -249,6 +254,7 @@ impl Default for Caps {
             max_css_rules: 50_000,
             max_import_depth: 4,
             max_css_depth: 32,
+            max_css_parts: 16,
         }
     }
 }
