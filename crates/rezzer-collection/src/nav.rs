@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rezzer_limits::Limits;
-use rezzer_pipeline::{EntryKind, Folder, is_plain_component};
+use rezzer_pipeline::{EntryKind, Folder, is_plain_component, parts_folder};
 use rezzer_render::render_level_overview;
 use serde::Serialize;
 
@@ -93,9 +93,7 @@ pub enum NavError {
         advice: &'static str,
     },
     /// The page is not there.
-    #[error(
-        "{address:?} has {pages} pages; page {page} is not there, ask for a page from 1 to {pages}"
-    )]
+    #[error("{}", page_message(.address, *.page, *.pages))]
     PageOutOfRange {
         /// The address.
         address: String,
@@ -128,6 +126,21 @@ pub enum NavError {
         /// What went wrong.
         why: String,
     },
+}
+
+fn page_message(address: &str, page: usize, pages: usize) -> String {
+    let what = if address.is_empty() {
+        "the list of runs".to_string()
+    } else {
+        format!("{address:?}")
+    };
+    if pages == 1 {
+        format!("{what} has 1 page; page {page} is not there, ask for page 1")
+    } else {
+        format!(
+            "{what} has {pages} pages; page {page} is not there, ask for a page from 1 to {pages}"
+        )
+    }
 }
 
 /// What an address is.
@@ -175,8 +188,9 @@ pub struct ListPage {
     /// All children of the address.
     pub total: u64,
     pub items: Vec<ListItem>,
-    /// Journal lines past the read bound: not read, so their children are not in the list.
-    pub entries_not_read: u64,
+    /// The journal has more entries than the limit (or a line longer than the line limit):
+    /// the rest was not read, so its children may be missing from the list.
+    pub journal_cut: bool,
     /// Journal entries skipped because they name a path that is not plain.
     pub entries_skipped: u64,
 }
@@ -202,12 +216,8 @@ impl ListPage {
             "\nPage {} of {}, {} items\n",
             self.page, self.pages, self.total
         );
-        if self.entries_not_read > 0 {
-            let _ = write!(
-                out,
-                "\n{} journal entries were not read because the journal is past the limit of entries; their items are missing here.\n",
-                self.entries_not_read
-            );
+        if self.journal_cut {
+            out.push_str("\nThe journal has more entries than the limit; they were not read.\n");
         }
         if self.entries_skipped > 0 {
             let _ = write!(
@@ -231,10 +241,16 @@ struct RunInfo {
     file: Result<RunFile, String>,
 }
 
+/// Said in a counted overview of a finished run whose overview file cannot be used.
+const MISSING_OVERVIEW: &str = "The overview file of this level is missing or was refused (it is not a regular file). This overview is counted from the journal.";
+
+const LINK_WHY: &str =
+    "it is a link, and Rezzer does not follow links; give the real folder as the output";
+
 /// A journal read for one call.
 struct View {
     entries: BTreeMap<String, Entry>,
-    not_read: u64,
+    cut: bool,
     skipped: u64,
 }
 
@@ -246,6 +262,7 @@ pub struct Nav {
     page_tokens: usize,
     max_entries: u64,
     read: AtomicU64,
+    generated_at: Option<String>,
 }
 
 impl std::fmt::Debug for Nav {
@@ -269,18 +286,14 @@ fn safe(e: &Entry) -> bool {
         && e.outputs.iter().all(|o| all_plain(&o.path))
 }
 
-/// The part address of an output path of a unit, when it is a part file: a Markdown file in a
-/// `.parts` folder.
-fn part_address(path: &str) -> Option<&str> {
-    let stem = path.strip_suffix(".md")?;
-    let (dir, _) = stem.rsplit_once('/')?;
-    dir.ends_with(".parts").then_some(stem)
-}
-
 /// The main Markdown file of a unit: `<address>.md` when it is an output, else the first
-/// Markdown output that is no part (a mail document's file lives in `mail/`).
+/// Markdown output that is in no parts folder (a mail document's file lives in `mail/`).
 fn main_output(e: &Entry) -> Option<&str> {
     let own = format!("{}.md", e.address);
+    let in_parts = |p: &str| {
+        p.rsplit_once('/')
+            .is_some_and(|(dir, _)| dir.ends_with(&parts_folder("")))
+    };
     e.outputs
         .iter()
         .map(|o| o.path.as_str())
@@ -289,8 +302,33 @@ fn main_output(e: &Entry) -> Option<&str> {
             e.outputs
                 .iter()
                 .map(|o| o.path.as_str())
-                .find(|p| p.ends_with(".md") && part_address(p).is_none())
+                .find(|p| p.ends_with(".md") && !in_parts(p))
         })
+}
+
+/// The part files of a unit as `(address, path)`: the Markdown files in the parts folder
+/// of its main file (`<dir>/<parts_folder(stem)>/`), the address being the path without `.md`.
+fn parts_of(e: &Entry) -> Vec<(&str, &str)> {
+    let Some(main) = main_output(e) else {
+        return Vec::new();
+    };
+    let Some((dir, file)) = main.rsplit_once('/') else {
+        return Vec::new();
+    };
+    let stem = file.strip_suffix(".md").unwrap_or(file);
+    let prefix = format!("{dir}/{}/", parts_folder(stem));
+    e.outputs
+        .iter()
+        .map(|o| o.path.as_str())
+        .filter(|p| p.starts_with(&prefix) && !p[prefix.len()..].contains('/'))
+        .filter_map(|p| p.strip_suffix(".md").map(|a| (a, p)))
+        .collect()
+}
+
+/// Whether `path` lies inside the run folder `run` and not in its state folder.
+fn inside_run(path: &str, run: &str) -> bool {
+    let mut parts = path.split('/');
+    parts.next() == Some(run) && parts.all(|p| p != STATE_DIR)
 }
 
 fn page_count(total: usize, per_page: usize) -> usize {
@@ -301,6 +339,16 @@ impl Nav {
     /// Opens the output folder and finds its runs: the subfolders that hold
     /// `.rezzer/run.json`. Keeps `page_tokens` and `max_container_entries` from `limits`.
     pub fn open(output: &Path, limits: &Limits) -> Result<Nav, NavError> {
+        Nav::open_at(output, limits, None)
+    }
+
+    /// As [`Nav::open`], with the time a live overview is stamped with (`generated.at`); with
+    /// `None`, the time of [`rezzer_pipeline::GENERATED_AT_ENV`], else now.
+    pub fn open_at(
+        output: &Path,
+        limits: &Limits,
+        generated_at: Option<String>,
+    ) -> Result<Nav, NavError> {
         let out_err = |why: String| NavError::Output {
             path: output.to_path_buf(),
             why,
@@ -308,21 +356,35 @@ impl Nav {
         let root = Folder::open(output)
             .map_err(|e| out_err(e.to_string()))?
             .ok_or_else(|| out_err("it does not exist".to_string()))?;
-        let mut names: Vec<String> = root
+        let mut names: Vec<(String, EntryKind)> = root
             .entries()
             .map_err(|e| out_err(e.to_string()))?
             .into_iter()
-            .filter(|(_, kind)| *kind == EntryKind::Dir)
-            .filter_map(|(name, _)| name.into_string().ok())
-            .filter(|name| plain(name))
+            .filter(|(_, kind)| *kind != EntryKind::File)
+            .filter_map(|(name, kind)| name.into_string().ok().map(|n| (n, kind)))
+            .filter(|(name, _)| plain(name))
             .collect();
-        names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        names.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         let mut runs = Vec::new();
-        for name in names {
+        for (name, kind) in names {
+            let link = |name: String| RunInfo {
+                file: Err(LINK_WHY.to_string()),
+                name,
+            };
+            if kind != EntryKind::Dir {
+                // A link: never followed. It is listed as refused when it leads to a run.
+                if output.join(&name).join(STATE_DIR).join("run.json").exists() {
+                    runs.push(link(name));
+                }
+                continue;
+            }
             let Ok(folder) = root.sub(&name, false) else {
                 continue;
             };
             let Ok(state) = folder.sub(STATE_DIR, false) else {
+                if folder.kind(OsStr::new(STATE_DIR)).ok().flatten() == Some(EntryKind::Other) {
+                    runs.push(link(name));
+                }
                 continue;
             };
             match RunFile::load(&state) {
@@ -349,6 +411,7 @@ impl Nav {
             page_tokens: limits.page_tokens,
             max_entries: limits.max_container_entries,
             read: AtomicU64::new(0),
+            generated_at,
         })
     }
 
@@ -369,6 +432,9 @@ impl Nav {
         };
         if address.is_empty() {
             return Err(bad("it is empty"));
+        }
+        if address.contains('\0') {
+            return Err(bad("it contains a NUL byte"));
         }
         let parts: Vec<&str> = address.split('/').collect();
         match parts.iter().copied().find(|p| !plain(p)) {
@@ -426,7 +492,7 @@ impl Nav {
             .collect();
         Ok(View {
             entries,
-            not_read: loaded.lines_unread,
+            cut: loaded.cut || loaded.lines_too_long > 0,
             skipped,
         })
     }
@@ -479,11 +545,7 @@ impl Nav {
             .entries
             .values()
             .filter(|e| e.kind == JournalKind::Unit && !is_removed_marker(e))
-            .any(|e| {
-                e.outputs
-                    .iter()
-                    .any(|o| part_address(&o.path) == Some(address))
-            });
+            .any(|e| parts_of(e).iter().any(|(a, _)| *a == address));
         if is_part {
             Ok(Target::Part(address.to_string()))
         } else {
@@ -509,42 +571,77 @@ impl Nav {
         })
     }
 
-    /// The overview of a level. A level of a finished run gives its `_overview.md`; any other
-    /// run gives the overview counted live from the journal, marked as not finished.
+    /// The overview of a level. A level of a finished run gives its `_overview.md`. When that
+    /// file is missing or refused, or the run is not finished, the overview is counted live
+    /// from the journal: marked as not finished only when the run is not.
     pub fn overview(&self, address: Option<&str>, page: usize) -> Result<Paged, NavError> {
-        let level = match address {
-            None => self.root_target(),
-            Some(a) => self.resolve(Some(a))?,
+        let Some(address) = address else {
+            return match self.root_target() {
+                Target::Level(a) => self.level_overview(&a, None, page),
+                _ => self.paged("", page, &self.runs_markdown()),
+            };
         };
-        match level {
-            Target::Root => self.paged("", page, &self.runs_markdown()),
+        let parts = self.split(address)?;
+        let run = self.run(parts[0], address)?;
+        self.run_file(run)?;
+        if parts.len() == 1 {
+            return self.level_overview(address, None, page);
+        }
+        let view = self.view(run)?;
+        match self.resolve_in(&view, address)? {
+            Target::Level(a) => self.level_overview(&a, Some(view), page),
             Target::Unit(a) | Target::Part(a) => Err(NavError::WrongKind {
                 address: a,
                 is: "a file, not a level",
                 advice: "it has no overview; read it with read",
             }),
-            Target::Level(a) => {
-                let name = a.split('/').next().unwrap_or_default();
-                let run = self.run(name, &a)?;
-                let file = self.run_file(run)?;
-                if file.status == RunStatus::Done
-                    && let Some(text) = self.overview_file(&a)
-                {
-                    return self.paged(&a, page, &text);
-                }
-                let view = self.view(run)?;
-                let facts = facts(&view.entries, &a, PAGE_ITEMS);
-                let md = render_level_overview(&facts, false, "", rezzer_pipeline::VERSION);
-                self.paged(&a, page, &md)
-            }
+            Target::Root => unreachable_root(address),
         }
+    }
+
+    fn level_overview(
+        &self,
+        level: &str,
+        view: Option<View>,
+        page: usize,
+    ) -> Result<Paged, NavError> {
+        let name = level.split('/').next().unwrap_or_default();
+        let run = self.run(name, level)?;
+        let done = self.run_file(run)?.status == RunStatus::Done;
+        if done && let Some(text) = self.overview_file(level) {
+            return self.paged(level, page, &text);
+        }
+        let view = match view {
+            Some(v) => v,
+            None => self.view(run)?,
+        };
+        let facts = facts(&view.entries, level, PAGE_ITEMS);
+        let at = self.generated_at();
+        let mut md = render_level_overview(&facts, done, &at, rezzer_pipeline::VERSION);
+        if done && let Some(end) = md.get(4..).and_then(|t| t.find("\n---\n")) {
+            let at = 4 + end + "\n---\n".len();
+            md.insert_str(at, &format!("\n{MISSING_OVERVIEW}\n"));
+        }
+        self.paged(level, page, &md)
+    }
+
+    /// The time a live overview is stamped with.
+    fn generated_at(&self) -> String {
+        self.generated_at
+            .clone()
+            .or_else(|| {
+                std::env::var(rezzer_pipeline::GENERATED_AT_ENV)
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            })
+            .or_else(|| rezzer_detect::rfc3339(std::time::SystemTime::now()))
+            .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
     }
 
     /// The `_overview.md` of a level of a finished run, when it is there and readable.
     fn overview_file(&self, level: &str) -> Option<String> {
         let path = format!("{level}/{OVERVIEW_FILE}");
-        let text = self.read_text(level, &path).ok()?;
-        Some(text)
+        self.read_text(level, &path).ok()
     }
 
     fn runs_markdown(&self) -> String {
@@ -663,7 +760,7 @@ impl Nav {
                     pages,
                     total: total as u64,
                     items,
-                    entries_not_read: 0,
+                    journal_cut: false,
                     entries_skipped: 0,
                 })
             }
@@ -694,25 +791,23 @@ impl Nav {
                     pages,
                     total,
                     items,
-                    entries_not_read: view.not_read,
+                    journal_cut: view.cut,
                     entries_skipped: view.skipped,
                 })
             }
             Target::Unit(a) => {
                 let view = view.unwrap_or(View {
                     entries: BTreeMap::new(),
-                    not_read: 0,
+                    cut: false,
                     skipped: 0,
                 });
                 let mut parts: Vec<(String, String)> = view
                     .entries
                     .get(&a)
                     .map(|e| {
-                        e.outputs
-                            .iter()
-                            .filter_map(|o| {
-                                part_address(&o.path).map(|p| (p.to_string(), o.path.clone()))
-                            })
+                        parts_of(e)
+                            .into_iter()
+                            .map(|(a, p)| (a.to_string(), p.to_string()))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -742,7 +837,7 @@ impl Nav {
                     pages,
                     total: total as u64,
                     items,
-                    entries_not_read: view.not_read,
+                    journal_cut: view.cut,
                     entries_skipped: view.skipped,
                 })
             }
@@ -785,7 +880,24 @@ impl Nav {
                 });
             }
         };
+        if !inside_run(&path, parts[0]) {
+            return Err(NavError::Unreadable {
+                address: address.to_string(),
+                why: format!(
+                    "the journal names {path:?}, which is not inside the run folder {:?} or is in its state folder",
+                    parts[0]
+                ),
+            });
+        }
         let text = self.read_text(address, &path)?;
         self.paged(address, page, &text)
     }
+}
+
+/// `resolve_in` never gives the root; this keeps that from being a panic.
+fn unreachable_root(address: &str) -> Result<Paged, NavError> {
+    Err(NavError::NotFound {
+        address: address.to_string(),
+        hint: String::new(),
+    })
 }

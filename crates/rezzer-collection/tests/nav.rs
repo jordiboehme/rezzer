@@ -177,8 +177,11 @@ fn list_follows_the_parent_key_not_the_folder() {
     let p = nav.list(Some("run/Inbox"), 1).unwrap();
     assert_eq!(p.items.len(), 1);
     assert_eq!(p.items[0].address, "run/mail1");
-    // The unit's file lives in mail/, outside the run folder, and still reads.
-    assert_eq!(nav.read("run/mail1", 1).unwrap().markdown, "# Mail\n");
+    // The unit's file lives in mail/, outside its run folder: a read is refused.
+    assert!(matches!(
+        nav.read("run/mail1", 1),
+        Err(NavError::Unreadable { .. })
+    ));
 }
 
 #[test]
@@ -300,11 +303,27 @@ fn addresses_that_leave_the_output_are_refused() {
         "",
         "run//a",
         "run/./a",
+        "run/a\0b",
     ] {
-        assert!(nav.read(bad, 1).is_err(), "read {bad}");
-        assert!(nav.list(Some(bad), 1).is_err(), "list {bad}");
-        assert!(nav.overview(Some(bad), 1).is_err(), "overview {bad}");
+        assert!(
+            matches!(nav.read(bad, 1), Err(NavError::BadAddress { .. })),
+            "read {bad:?}"
+        );
+        assert!(
+            matches!(nav.list(Some(bad), 1), Err(NavError::BadAddress { .. })),
+            "list {bad:?}"
+        );
+        assert!(
+            matches!(nav.overview(Some(bad), 1), Err(NavError::BadAddress { .. })),
+            "overview {bad:?}"
+        );
+        assert!(
+            matches!(nav.resolve(Some(bad)), Err(NavError::BadAddress { .. })),
+            "resolve {bad:?}"
+        );
     }
+    let text = nav.read("run/a\0b", 1).unwrap_err().to_string();
+    assert!(text.contains("not valid") && text.contains("NUL"), "{text}");
     let text = nav.read("../x", 1).unwrap_err().to_string();
     assert!(text.contains("../x"), "{text}");
     assert!(nav.read("run/a", 1).is_ok());
@@ -392,12 +411,21 @@ fn the_journal_is_read_once_per_call_and_bounded() {
     };
     let nav = Nav::open(dir.path(), &limits).unwrap();
     let p = nav.list(Some("run"), 1).unwrap();
+    // Reading stops at the bound: no scan of the rest, so no count of it.
     assert_eq!(nav.entries_read(), 50);
-    assert_eq!(p.entries_not_read, 197);
+    assert!(p.journal_cut);
     assert!(
         p.to_markdown()
-            .contains("197 journal entries were not read")
+            .contains("The journal has more entries than the limit; they were not read.")
     );
+    // At the bound exactly, nothing is cut.
+    let limits = Limits {
+        max_container_entries: 247,
+        ..Limits::default()
+    };
+    let nav = Nav::open(dir.path(), &limits).unwrap();
+    assert!(!nav.list(Some("run"), 1).unwrap().journal_cut);
+    assert_eq!(nav.entries_read(), 247);
 }
 
 #[test]
@@ -462,4 +490,177 @@ fn a_unit_that_was_not_converted_says_why() {
     let err = nav(dir.path()).read("run/bad", 1).unwrap_err();
     assert!(matches!(err, NavError::NotConverted { .. }));
     assert!(err.to_string().contains("damaged"));
+}
+
+const AT: &str = "2026-03-04T05:06:07Z";
+
+fn nested(status: RunStatus, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    make_run(
+        dir.path(),
+        "run",
+        status,
+        vec![
+            level("run", ""),
+            level("run/sub", "run"),
+            unit("run/sub/a", "run/sub", &["run/sub/a.md"]),
+            unit("run/sub/b", "run/sub", &["run/sub/b.md"]),
+            unit("run/c", "run", &["run/c.md"]),
+        ],
+        files,
+    );
+    dir
+}
+
+fn nav_at(out: &Path) -> Nav {
+    Nav::open_at(out, &Limits::default(), Some(AT.to_string())).unwrap()
+}
+
+#[test]
+fn a_done_run_without_its_overview_file_is_counted_as_finished() {
+    let dir = nested(RunStatus::Done, &[]);
+    let md = nav_at(dir.path())
+        .overview(Some("run/sub"), 1)
+        .unwrap()
+        .markdown;
+    assert!(!md.contains(LABEL_NOT_FINISHED), "{md}");
+    assert!(md.contains("units: 2"), "{md}");
+    assert!(
+        md.contains("overview file of this level is missing or was refused"),
+        "{md}"
+    );
+    assert!(md.contains(AT), "{md}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_done_run_with_a_planted_overview_link_is_counted_and_shows_no_secret() {
+    let dir = nested(RunStatus::Done, &[]);
+    let secret = dir.path().join("secret.md");
+    std::fs::write(&secret, "SECRET\n").unwrap();
+    std::os::unix::fs::symlink(&secret, dir.path().join("run/_overview.md")).unwrap();
+    let md = nav_at(dir.path())
+        .overview(Some("run"), 1)
+        .unwrap()
+        .markdown;
+    assert!(!md.contains("SECRET"), "{md}");
+    assert!(!md.contains(LABEL_NOT_FINISHED), "{md}");
+    assert!(md.contains("missing or was refused"), "{md}");
+}
+
+#[test]
+fn a_live_overview_is_stamped_with_the_given_time_and_still_not_finished() {
+    let dir = nested(RunStatus::Stopped, &[]);
+    let md = nav_at(dir.path())
+        .overview(Some("run"), 1)
+        .unwrap()
+        .markdown;
+    assert!(md.contains(AT), "{md}");
+    assert!(md.contains(LABEL_NOT_FINISHED));
+    assert!(!md.contains("missing or was refused"));
+}
+
+#[test]
+fn an_output_may_be_read_only_inside_its_own_run_and_never_in_the_state_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    make_run(
+        dir.path(),
+        "a",
+        RunStatus::Done,
+        vec![
+            level("a", ""),
+            unit("a/x", "a", &["b/y.md"]),
+            unit("a/z", "a", &["a/.rezzer/note.md"]),
+            unit("a/ok", "a", &["a/ok.md"]),
+        ],
+        &[("a/ok.md", "fine\n"), ("a/.rezzer/note.md", "STATE\n")],
+    );
+    make_run(
+        dir.path(),
+        "b",
+        RunStatus::Done,
+        vec![level("b", "")],
+        &[("b/y.md", "PRIVATE OF B\n")],
+    );
+    let nav = nav(dir.path());
+    for address in ["a/x", "a/z"] {
+        let err = nav.read(address, 1).unwrap_err();
+        assert!(
+            matches!(err, NavError::Unreadable { .. }),
+            "{address}: {err}"
+        );
+        let text = err.to_string();
+        assert!(
+            !text.contains("PRIVATE") && !text.contains("STATE\n"),
+            "{text}"
+        );
+    }
+    assert_eq!(nav.read("a/ok", 1).unwrap().markdown, "fine\n");
+}
+
+#[test]
+fn an_overview_of_a_nested_level_reads_the_journal_once() {
+    for status in [RunStatus::Running, RunStatus::Done] {
+        let dir = nested(status, &[]);
+        let nav = nav_at(dir.path());
+        nav.overview(Some("run/sub"), 1).unwrap();
+        assert_eq!(nav.entries_read(), 5, "{status:?}");
+    }
+    let dir = nested(RunStatus::Running, &[]);
+    let nav = nav_at(dir.path());
+    nav.overview(Some("run"), 1).unwrap();
+    assert_eq!(nav.entries_read(), 5);
+}
+
+#[test]
+fn a_journal_line_over_the_line_bound_is_said_not_silently_dropped() {
+    let dir = nested(RunStatus::Done, &[]);
+    let journal = dir.path().join("run/.rezzer/journal.jsonl");
+    let mut bytes = std::fs::read(&journal).unwrap();
+    bytes.extend(vec![b'x'; 5 * 1024 * 1024]);
+    bytes.push(b'\n');
+    std::fs::write(&journal, bytes).unwrap();
+    let nav = nav(dir.path());
+    let p = nav.list(Some("run"), 1).unwrap();
+    assert!(p.journal_cut);
+    assert_eq!(p.total, 2);
+    assert_eq!(nav.entries_read(), 5);
+}
+
+#[test]
+fn the_page_error_of_the_run_list_is_named_and_counts_one_page() {
+    let dir = tempfile::tempdir().unwrap();
+    make_run(dir.path(), "a", RunStatus::Done, vec![level("a", "")], &[]);
+    make_run(dir.path(), "b", RunStatus::Done, vec![level("b", "")], &[]);
+    let text = nav(dir.path()).list(None, 2).unwrap_err().to_string();
+    assert!(text.contains("the list of runs has 1 page;"), "{text}");
+    assert!(!text.contains("\"\""), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_behind_a_link_is_listed_as_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = tempfile::tempdir().unwrap();
+    make_run(real.path(), "r", RunStatus::Done, vec![level("r", "")], &[]);
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(real.path().join("r"), out.join("linked")).unwrap();
+    let nav = nav(&out);
+    assert_eq!(nav.runs(), ["linked"]);
+    let err = nav.list(Some("linked"), 1).unwrap_err();
+    assert!(matches!(err, NavError::Run { .. }), "{err}");
+    assert!(err.to_string().contains("link"), "{err}");
+    // A run folder whose state folder is a link is refused the same way.
+    let out2 = dir.path().join("out2");
+    make_run(&out2, "q", RunStatus::Done, vec![level("q", "")], &[]);
+    std::fs::rename(out2.join("q/.rezzer"), dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("moved"), out2.join("q/.rezzer")).unwrap();
+    let nav = Nav::open(&out2, &Limits::default()).unwrap();
+    assert!(
+        nav.list(Some("q"), 1)
+            .unwrap_err()
+            .to_string()
+            .contains("link")
+    );
 }

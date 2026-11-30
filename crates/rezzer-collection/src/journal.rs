@@ -225,8 +225,11 @@ pub struct BoundedLoad {
     pub loaded: Loaded,
     /// How many lines were read and parsed (the counted work of one read).
     pub lines_read: u64,
-    /// How many lines past the bound (or longer than the line bound) were not read.
-    pub lines_unread: u64,
+    /// How many lines longer than the line bound were skipped.
+    pub lines_too_long: u64,
+    /// The bound on lines was reached and the file has more: the rest was not scanned, so
+    /// it is not counted (an exact count would need time without a bound).
+    pub cut: bool,
 }
 
 /// Reads the journal: the last line per address wins. An unparsable last line is dropped and
@@ -238,8 +241,8 @@ pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
 
 /// As [`load`], for a journal that someone else may have grown: at most `max_lines` lines are
 /// parsed, and a line longer than `max_line_bytes` is skipped, never held in memory. What was
-/// left out is counted in `lines_unread`, so a caller can say it. The memory held is bounded
-/// by the entries read and one line.
+/// left out is said in `lines_too_long` and `cut`, so a caller can say it. The memory held is bounded
+/// by the entries read and one line, and the time by the bytes up to the line bound.
 pub fn load_bounded(
     state: &Folder,
     max_lines: u64,
@@ -265,6 +268,14 @@ fn load_inner(
     let mut buf = Vec::new();
     let mut index = 0u64;
     loop {
+        if out.lines_read >= max_lines {
+            // Stop here: whether there is more is all that is said.
+            out.cut = !reader
+                .fill_buf()
+                .map_err(|e| state_err(e.to_string()))?
+                .is_empty();
+            break;
+        }
         buf.clear();
         let cap = max_line_bytes.saturating_add(1) as u64;
         let n = (&mut reader)
@@ -279,15 +290,8 @@ fn load_inner(
         if !ended && buf.len() as u64 >= cap {
             // Longer than the bound: skip to its end without holding it.
             skip_line(&mut reader).map_err(|e| state_err(e.to_string()))?;
-            out.lines_unread += 1;
+            out.lines_too_long += 1;
             continue;
-        }
-        if out.lines_read >= max_lines {
-            out.lines_unread += 1;
-            if ended {
-                continue;
-            }
-            break;
         }
         let at_end = reader
             .fill_buf()
