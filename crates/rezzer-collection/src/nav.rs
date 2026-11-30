@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -355,11 +355,19 @@ fn readable_path(path: &str, run: &str, runs: &[&str]) -> bool {
 
 /// The run folders of the output root as they are now (a folder with a state folder), never
 /// from a list kept since `Nav::open`: a run made later counts at once.
-fn current_runs(root: &Folder) -> Vec<(String, Folder)> {
-    let Ok(entries) = root.entries() else {
-        return Vec::new();
-    };
-    entries
+fn current_runs(
+    root: &Folder,
+    listing: io::Result<Vec<(std::ffi::OsString, EntryKind)>>,
+    max_entries: u64,
+) -> Result<Vec<(String, Folder)>, String> {
+    let entries = listing.map_err(|e| format!("the output folder could not be listed: {e}"))?;
+    if entries.len() as u64 > max_entries {
+        return Err(
+            "the output folder has more entries than the limit, so its run folders cannot be listed"
+                .to_string(),
+        );
+    }
+    Ok(entries
         .into_iter()
         .filter(|(_, kind)| *kind == EntryKind::Dir)
         .filter_map(|(name, _)| name.into_string().ok())
@@ -369,7 +377,7 @@ fn current_runs(root: &Folder) -> Vec<(String, Folder)> {
             (folder.kind(OsStr::new(STATE_DIR)).ok().flatten() == Some(EntryKind::Dir))
                 .then_some((name, folder))
         })
-        .collect()
+        .collect())
 }
 
 /// The `(device, inode)` of every state folder and of every run folder but `own`: folders a
@@ -711,8 +719,9 @@ impl Nav {
     /// The `_overview.md` of a level of a finished run, when it is there and readable.
     fn overview_file(&self, level: &str) -> Option<String> {
         let path = format!("{level}/{OVERVIEW_FILE}");
-        self.read_text(level, &path, level.split('/').next().unwrap_or_default())
-            .ok()
+        let own = level.split('/').next().unwrap_or_default();
+        let runs = self.guard_runs(level).ok()?;
+        self.read_text(level, &path, own, &runs).ok()
     }
 
     fn runs_markdown(&self) -> String {
@@ -727,8 +736,31 @@ impl Nav {
         out
     }
 
+    /// The run folders as they are now, for the read guards; an error when the output root
+    /// cannot be listed or the listing is past the bound (a guard that cannot see fails closed).
+    fn guard_runs(&self, address: &str) -> Result<Vec<(String, Folder)>, NavError> {
+        self.guard_runs_with(address, self.root.entries())
+    }
+
+    fn guard_runs_with(
+        &self,
+        address: &str,
+        listing: io::Result<Vec<(std::ffi::OsString, EntryKind)>>,
+    ) -> Result<Vec<(String, Folder)>, NavError> {
+        current_runs(&self.root, listing, self.max_entries).map_err(|why| NavError::Unreadable {
+            address: address.to_string(),
+            why: format!("{why}; check the output folder and try again"),
+        })
+    }
+
     /// Reads the file at `path` (relative to the output root) without following a symlink.
-    fn read_text(&self, address: &str, path: &str, own: &str) -> Result<String, NavError> {
+    fn read_text(
+        &self,
+        address: &str,
+        path: &str,
+        own: &str,
+        runs: &[(String, Folder)],
+    ) -> Result<String, NavError> {
         let unreadable = |why: String| NavError::Unreadable {
             address: address.to_string(),
             why,
@@ -739,7 +771,7 @@ impl Nav {
         if !all_plain(path) {
             return Err(unreadable("its path is not safe".to_string()));
         }
-        let forbidden = forbidden_folders(&current_runs(&self.root), own);
+        let forbidden = forbidden_folders(runs, own);
         let mut folder: Option<Folder> = None;
         for segment in dirs.split('/') {
             let next = folder
@@ -959,11 +991,8 @@ impl Nav {
                 });
             }
         };
-        let now: Vec<String> = current_runs(&self.root)
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
-        let now: Vec<&str> = now.iter().map(String::as_str).collect();
+        let runs = self.guard_runs(address)?;
+        let now: Vec<&str> = runs.iter().map(|(n, _)| n.as_str()).collect();
         if !readable_path(&path, parts[0], &now) {
             return Err(NavError::Unreadable {
                 address: address.to_string(),
@@ -973,7 +1002,7 @@ impl Nav {
                 ),
             });
         }
-        let text = self.read_text(address, &path, parts[0])?;
+        let text = self.read_text(address, &path, parts[0], &runs)?;
         self.paged(address, page, &text)
     }
 }
@@ -989,6 +1018,7 @@ fn unreachable_root(address: &str) -> Result<Paged, NavError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
 
     #[test]
     fn readable_path_names_table() {
@@ -1058,14 +1088,47 @@ mod tests {
     #[test]
     fn the_identity_check_refuses_on_its_own() {
         let (_dir, nav) = folder_with(&["a/ok.md", "b/y.md", "a/.rezzer/note.md"]);
-        assert_eq!(nav.read_text("x", "a/ok.md", "a").unwrap(), "TEXT\n");
+        let runs = nav.guard_runs("x").unwrap();
+        assert_eq!(nav.read_text("x", "a/ok.md", "a", &runs).unwrap(), "TEXT\n");
         for path in ["b/y.md", "a/.rezzer/note.md"] {
-            let err = nav.read_text("x", path, "a").unwrap_err();
+            let err = nav.read_text("x", path, "a", &runs).unwrap_err();
             assert!(
                 err.to_string()
                     .contains("state folder or the folder of another run"),
                 "{path}: {err}"
             );
         }
+    }
+
+    /// A root listing that fails, or is past the bound, refuses the read: a guard that cannot
+    /// see the run folders must not let a read through.
+    #[test]
+    fn a_read_is_refused_when_the_root_cannot_be_listed() {
+        let (_dir, nav) = folder_with(&["a/ok.md"]);
+        let failed: io::Result<Vec<(std::ffi::OsString, EntryKind)>> =
+            Err(io::Error::other("listing failed"));
+        let err = nav.guard_runs_with("a/u", failed).unwrap_err();
+        assert!(matches!(err, NavError::Unreadable { .. }), "{err}");
+        let text = err.to_string();
+        assert!(
+            text.contains("a/u") && text.contains("could not be listed"),
+            "{text}"
+        );
+        // Past the bound (the test Nav has the default bound; shrink it).
+        let mut small = nav;
+        small.max_entries = 1;
+        let many: io::Result<Vec<(std::ffi::OsString, EntryKind)>> = Ok(vec![
+            ("a".into(), EntryKind::Dir),
+            ("b".into(), EntryKind::Dir),
+        ]);
+        let err = small.guard_runs_with("a/u", many).unwrap_err();
+        assert!(
+            err.to_string().contains("more entries than the limit"),
+            "{err}"
+        );
+        // A listing within the bound gives the runs.
+        let ok = small.root.entries();
+        small.max_entries = 100;
+        assert_eq!(small.guard_runs_with("a/u", ok).unwrap().len(), 2);
     }
 }
