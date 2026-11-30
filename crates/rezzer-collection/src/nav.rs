@@ -102,6 +102,14 @@ pub enum NavError {
         /// How many pages there are.
         pages: usize,
     },
+    /// The run folder is a link.
+    #[error(
+        "the run {run:?} is a link (its folder or its state folder), and Rezzer does not follow links; give the real folder as the output folder"
+    )]
+    Link {
+        /// The run folder name.
+        run: String,
+    },
     /// The run's state cannot be read.
     #[error("the run {run:?} cannot be read: {why}; convert the source again to rebuild it")]
     Run {
@@ -239,6 +247,8 @@ struct RunInfo {
     name: String,
     /// `Err` holds why `run.json` could not be read.
     file: Result<RunFile, String>,
+    /// The run folder (or its state folder) is a link: refused, never followed.
+    link: bool,
 }
 
 /// Said in a counted overview of a finished run whose overview file cannot be used.
@@ -332,10 +342,39 @@ const SHARED: [&str; 2] = ["mail", "attachment"];
 /// folder of the output root (unless a run has that name), and never in a state folder.
 /// Another run's folder is refused.
 fn readable_path(path: &str, run: &str, runs: &[&str]) -> bool {
+    // The names are compared without regard to letter case: a file system may ignore it. The
+    // folders reached are also checked by identity in `read_text`.
     let mut parts = path.split('/');
     let first = parts.next().unwrap_or_default();
-    (first == run || (SHARED.contains(&first) && !runs.contains(&first)))
-        && parts.all(|p| p != STATE_DIR)
+    let shared = SHARED.contains(&first)
+        && !runs
+            .iter()
+            .any(|r| r.to_lowercase() == first.to_lowercase());
+    (first == run || shared) && parts.all(|p| !p.eq_ignore_ascii_case(STATE_DIR))
+}
+
+/// The `(device, inode)` of every state folder and of every run folder but `own`: folders a
+/// read of a unit of `own` must never enter, whatever name reached them. Where the system
+/// gives no identity (0), nothing is listed and the names are the only guard.
+fn forbidden_folders(nav: &Nav, own: &str) -> Vec<(u64, u64)> {
+    let mut ids = Vec::new();
+    for run in nav.runs.iter().filter(|r| !r.link) {
+        let Ok(folder) = nav.root.sub(&run.name, false) else {
+            continue;
+        };
+        if run.name != own
+            && let Ok(m) = folder.self_meta()
+        {
+            ids.push((m.dev, m.ino));
+        }
+        if let Ok(state) = folder.sub(STATE_DIR, false)
+            && let Ok(m) = state.self_meta()
+        {
+            ids.push((m.dev, m.ino));
+        }
+    }
+    ids.retain(|(_, ino)| *ino != 0);
+    ids
 }
 
 fn page_count(total: usize, per_page: usize) -> usize {
@@ -376,6 +415,7 @@ impl Nav {
         for (name, kind) in names {
             let link = |name: String| RunInfo {
                 file: Err(LINK_WHY.to_string()),
+                link: true,
                 name,
             };
             if kind != EntryKind::Dir {
@@ -396,11 +436,13 @@ impl Nav {
             };
             match RunFile::load(&state) {
                 Ok(Some(file)) => runs.push(RunInfo {
+                    link: false,
                     name,
                     file: Ok(file),
                 }),
                 Ok(None) => {}
                 Err(e) => runs.push(RunInfo {
+                    link: false,
                     name,
                     file: Err(e.to_string()),
                 }),
@@ -462,6 +504,11 @@ impl Nav {
     }
 
     fn run_file<'a>(&self, run: &'a RunInfo) -> Result<&'a RunFile, NavError> {
+        if run.link {
+            return Err(NavError::Link {
+                run: run.name.clone(),
+            });
+        }
         run.file.as_ref().map_err(|why| NavError::Run {
             run: run.name.clone(),
             why: why.clone(),
@@ -648,7 +695,8 @@ impl Nav {
     /// The `_overview.md` of a level of a finished run, when it is there and readable.
     fn overview_file(&self, level: &str) -> Option<String> {
         let path = format!("{level}/{OVERVIEW_FILE}");
-        self.read_text(level, &path).ok()
+        self.read_text(level, &path, level.split('/').next().unwrap_or_default())
+            .ok()
     }
 
     fn runs_markdown(&self) -> String {
@@ -664,7 +712,7 @@ impl Nav {
     }
 
     /// Reads the file at `path` (relative to the output root) without following a symlink.
-    fn read_text(&self, address: &str, path: &str) -> Result<String, NavError> {
+    fn read_text(&self, address: &str, path: &str, own: &str) -> Result<String, NavError> {
         let unreadable = |why: String| NavError::Unreadable {
             address: address.to_string(),
             why,
@@ -675,6 +723,7 @@ impl Nav {
         if !all_plain(path) {
             return Err(unreadable("its path is not safe".to_string()));
         }
+        let forbidden = forbidden_folders(self, own);
         let mut folder: Option<Folder> = None;
         for segment in dirs.split('/') {
             let next = folder
@@ -682,6 +731,13 @@ impl Nav {
                 .unwrap_or(&self.root)
                 .sub(segment, false)
                 .map_err(|e| unreadable(format!("{segment:?} cannot be opened: {e}")))?;
+            if let Ok(m) = next.self_meta()
+                && forbidden.contains(&(m.dev, m.ino))
+            {
+                return Err(unreadable(format!(
+                    "{segment:?} is a state folder or the folder of another run"
+                )));
+            }
             folder = Some(next);
         }
         let file = folder
@@ -896,7 +952,7 @@ impl Nav {
                 ),
             });
         }
-        let text = self.read_text(address, &path)?;
+        let text = self.read_text(address, &path, parts[0])?;
         self.paged(address, page, &text)
     }
 }

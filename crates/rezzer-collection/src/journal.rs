@@ -225,7 +225,9 @@ pub struct BoundedLoad {
     pub loaded: Loaded,
     /// How many lines were read and parsed (the counted work of one read).
     pub lines_read: u64,
-    /// How many lines longer than the line bound were skipped.
+    /// The bytes taken from the file by line reads (the counted work of the bound on time).
+    pub bytes_read: u64,
+    /// How many lines longer than the line bound were found (the read stops at the first).
     pub lines_too_long: u64,
     /// The bound on lines was reached and the file has more: the rest was not scanned, so
     /// it is not counted (an exact count would need time without a bound).
@@ -240,7 +242,7 @@ pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
 }
 
 /// As [`load`], for a journal that someone else may have grown: at most `max_lines` lines are
-/// parsed, and a line longer than `max_line_bytes` is skipped, never held in memory. What was
+/// parsed, and a line longer than `max_line_bytes` ends the read there (it is never read to its end). What was
 /// left out is said in `lines_too_long` and `cut`, so a caller can say it. The memory held is bounded
 /// by the entries read and one line, and the time by the bytes up to the line bound.
 pub fn load_bounded(
@@ -282,16 +284,18 @@ fn load_inner(
             .take(cap)
             .read_until(b'\n', &mut buf)
             .map_err(|e| state_err(e.to_string()))?;
+        out.bytes_read += n as u64;
         if n == 0 {
             break;
         }
         index += 1;
         let ended = buf.last() == Some(&b'\n');
         if !ended && buf.len() as u64 >= cap {
-            // Longer than the bound: skip to its end without holding it.
-            skip_line(&mut reader).map_err(|e| state_err(e.to_string()))?;
+            // Longer than the bound: the read stops here and never goes to its end, so the
+            // time of one read is bounded by the lines and the line bound, not by the file.
             out.lines_too_long += 1;
-            continue;
+            out.cut = true;
+            break;
         }
         let at_end = reader
             .fill_buf()
@@ -324,26 +328,6 @@ fn load_inner(
         }
     }
     Ok(out)
-}
-
-/// Reads up to and including the next newline, holding nothing.
-fn skip_line(reader: &mut io::BufReader<File>) -> io::Result<()> {
-    loop {
-        let chunk = reader.fill_buf()?;
-        if chunk.is_empty() {
-            return Ok(());
-        }
-        match chunk.iter().position(|b| *b == b'\n') {
-            Some(at) => {
-                reader.consume(at + 1);
-                return Ok(());
-            }
-            None => {
-                let n = chunk.len();
-                reader.consume(n);
-            }
-        }
-    }
 }
 
 /// Rewrites the journal sorted by address, one line per address, atomically (unless it holds

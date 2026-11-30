@@ -646,8 +646,8 @@ fn a_run_behind_a_link_is_listed_as_refused() {
     let nav = nav(&out);
     assert_eq!(nav.runs(), ["linked"]);
     let err = nav.list(Some("linked"), 1).unwrap_err();
-    assert!(matches!(err, NavError::Run { .. }), "{err}");
-    assert!(err.to_string().contains("link"), "{err}");
+    assert!(matches!(err, NavError::Link { .. }), "{err}");
+    assert!(err.to_string().contains("is a link"), "{err}");
     // A run folder whose state folder is a link is refused the same way.
     let out2 = dir.path().join("out2");
     make_run(&out2, "q", RunStatus::Done, vec![level("q", "")], &[]);
@@ -736,4 +736,124 @@ fn a_shared_folder_that_is_a_link_is_refused() {
         );
         assert!(!err.to_string().contains("SECRET"));
     }
+}
+
+/// Whether the file system ignores letter case (the default on macOS and Windows).
+fn ignores_case(dir: &Path) -> bool {
+    let probe = dir.join("case-probe-x");
+    std::fs::write(&probe, "x").unwrap();
+    let same = dir.join("CASE-PROBE-X").exists();
+    std::fs::remove_file(&probe).unwrap();
+    same
+}
+
+#[test]
+fn letter_case_does_not_open_a_state_folder_or_another_runs_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    if !ignores_case(dir.path()) {
+        eprintln!("skipped: this file system keeps letter case apart");
+        return;
+    }
+    make_run(
+        dir.path(),
+        "a",
+        RunStatus::Done,
+        vec![
+            level("a", ""),
+            unit("a/s1", "a", &["a/.REZZER/removed/old.md"]),
+            unit("a/s2", "a", &["mail/.REZZER/x.md"]),
+            unit("a/s3", "a", &["mail/z.md"]),
+        ],
+        &[
+            ("a/.rezzer/removed/old.md", "REMOVED OLD\n"),
+            ("mail/.rezzer/x.md", "MAIL STATE\n"),
+        ],
+    );
+    make_run(
+        dir.path(),
+        "Mail",
+        RunStatus::Done,
+        vec![level("Mail", "")],
+        &[("Mail/z.md", "INSIDE RUN Mail\n")],
+    );
+    let nav = nav(dir.path());
+    for address in ["a/s1", "a/s2", "a/s3"] {
+        let err = nav.read(address, 1).unwrap_err();
+        assert!(
+            matches!(err, NavError::Unreadable { .. }),
+            "{address}: {err}"
+        );
+        let text = err.to_string();
+        assert!(
+            !text.contains("REMOVED") && !text.contains("MAIL STATE") && !text.contains("INSIDE"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_run_named_mail_in_any_case_is_not_the_shared_tree() {
+    for name in ["mail", "attachment", "Mail", "ATTACHMENT"] {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = name.to_lowercase();
+        make_run(
+            dir.path(),
+            "a",
+            RunStatus::Done,
+            vec![
+                level("a", ""),
+                unit("a/u", "a", &[&format!("{shared}/z.md")]),
+            ],
+            &[],
+        );
+        make_run(
+            dir.path(),
+            name,
+            RunStatus::Done,
+            vec![level(name, "")],
+            &[(&format!("{name}/z.md"), "OTHER RUN\n")],
+        );
+        let err = nav(dir.path()).read("a/u", 1).unwrap_err();
+        assert!(matches!(err, NavError::Unreadable { .. }), "{name}: {err}");
+        assert!(!err.to_string().contains("OTHER RUN"));
+    }
+}
+
+#[test]
+fn a_journal_line_over_the_bound_stops_the_read_there() {
+    use rezzer_collection::load_bounded;
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let state = root.sub(".rezzer", true).unwrap();
+    let good = serde_json::to_vec(&level("run", "")).unwrap();
+    let mut bytes = good.clone();
+    bytes.push(b'\n');
+    // A long line without a newline, then more lines that must not be read.
+    bytes.extend(vec![b'x'; 3 * 1024 * 1024]);
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&good);
+    bytes.push(b'\n');
+    std::fs::write(dir.path().join(".rezzer/journal.jsonl"), &bytes).unwrap();
+    let bound = 4096;
+    let b = load_bounded(&state, u64::MAX, bound).unwrap();
+    assert_eq!((b.lines_read, b.lines_too_long, b.cut), (1, 1, true));
+    assert!(
+        b.bytes_read <= (good.len() + 1 + bound + 1) as u64,
+        "{}",
+        b.bytes_read
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_folder_that_is_a_link_says_so_without_the_convert_advice() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = tempfile::tempdir().unwrap();
+    make_run(real.path(), "r", RunStatus::Done, vec![level("r", "")], &[]);
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::os::unix::fs::symlink(real.path().join("r"), out.join("linked")).unwrap();
+    let text = nav(&out).list(Some("linked"), 1).unwrap_err().to_string();
+    assert!(text.contains("is a link"), "{text}");
+    assert!(!text.contains("convert the source again"), "{text}");
 }

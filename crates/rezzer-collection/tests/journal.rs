@@ -340,14 +340,15 @@ fn a_bounded_load_counts_what_it_leaves_out() {
         )
         .unwrap();
     let b = load_bounded(&state, 3, 4096).unwrap();
-    assert_eq!(b.lines_read, 3);
+    assert_eq!(b.lines_read, 2);
     assert_eq!(b.lines_too_long, 1);
     assert!(b.cut);
-    assert_eq!(b.loaded.entries.len(), 3);
+    assert_eq!(b.loaded.entries.len(), 2);
     assert!(!b.loaded.torn);
-    // Without a bound on lines the long line is the only one left out.
-    let b = load_bounded(&state, u64::MAX, 4096).unwrap();
-    assert_eq!((b.lines_read, b.lines_too_long, b.cut), (4, 1, false));
+    // A bound on lines reached before the long line: only the cut is said.
+    let b = load_bounded(&state, 2, 4096).unwrap();
+    assert_eq!((b.lines_read, b.lines_too_long, b.cut), (2, 0, true));
+    assert!(load_bounded(&state, u64::MAX, 1 << 20).is_err());
     // The unbounded load reads the same file, and fails on the long line as before.
     assert!(load(&state).is_err());
 }
