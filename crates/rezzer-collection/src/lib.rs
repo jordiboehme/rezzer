@@ -26,6 +26,7 @@ mod engine;
 mod error;
 mod journal;
 mod names;
+mod nav;
 pub mod overview;
 mod pool;
 mod progress;
@@ -36,13 +37,14 @@ pub use engine::{ConvertOptions, ConvertSource, RunReport, TestHooks, convert, p
 
 pub use error::ConvertError;
 pub use journal::{
-    Entry, JOURNAL_SYNC_EVERY, JOURNAL_SYNC_LINES, Journal, JournalKind, Loaded, Output, compact,
-    load, removals, rewrite,
+    BoundedLoad, Entry, JOURNAL_SYNC_EVERY, JOURNAL_SYNC_LINES, Journal, JournalKind, Loaded,
+    Output, compact, load, load_bounded, removals, rewrite,
 };
 pub use names::{
     NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,
     level_name, plan_names,
 };
+pub use nav::{ListItem, ListPage, Nav, NavError, Paged, Target};
 pub use pool::default_workers;
 pub use progress::{
     Progress, ProgressCell, ProgressLine, ProgressUnit, eta, eta_reading, summary_line,

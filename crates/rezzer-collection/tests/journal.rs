@@ -7,7 +7,8 @@ use std::io::Write;
 use std::time::Duration;
 
 use rezzer_collection::{
-    ConvertError, Entry, Journal, JournalKind, Output, compact, load, removals, rewrite,
+    ConvertError, Entry, Journal, JournalKind, Output, compact, load, load_bounded, removals,
+    rewrite,
 };
 use rezzer_pipeline::{Clock, Folder};
 
@@ -320,4 +321,32 @@ fn a_leftover_compaction_temp_file_lands_in_tmp() {
         .collect();
     names.sort();
     assert_eq!(names, ["journal.jsonl", "tmp"]);
+}
+
+#[test]
+fn a_bounded_load_counts_what_it_leaves_out() {
+    let (_dir, state) = state();
+    let mut bytes = lines_of(&[e("run/a"), e("run/b")]);
+    // A line longer than the bound, then a good one.
+    bytes.extend_from_slice(&vec![b'x'; 5000]);
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&lines_of(&[e("run/c"), e("run/d")]));
+    state
+        .write_atomic(
+            "journal.jsonl",
+            &bytes,
+            rezzer_pipeline::WriteMode::Replace,
+            None,
+        )
+        .unwrap();
+    let b = load_bounded(&state, 3, 4096).unwrap();
+    assert_eq!(b.lines_read, 3);
+    assert_eq!(b.lines_unread, 2);
+    assert_eq!(b.loaded.entries.len(), 3);
+    assert!(!b.loaded.torn);
+    // Without a bound on lines the long line is the only one left out.
+    let b = load_bounded(&state, u64::MAX, 4096).unwrap();
+    assert_eq!((b.lines_read, b.lines_unread), (4, 1));
+    // The unbounded load reads the same file, and fails on the long line as before.
+    assert!(load(&state).is_err());
 }

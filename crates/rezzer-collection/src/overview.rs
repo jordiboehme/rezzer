@@ -364,6 +364,27 @@ pub fn facts(entries: &BTreeMap<String, Entry>, level: &str, page_items: usize) 
     Index::build(&list).facts(level, page_items)
 }
 
+/// One page of the direct children of `level` (units and levels, in address order), `page`
+/// 1-based, with the journal entry of each and how many children the level has.
+pub(crate) fn child_page<'a>(
+    entries: &'a BTreeMap<String, Entry>,
+    level: &str,
+    page_items: usize,
+    page: usize,
+) -> (Vec<(&'a Entry, ChildRef)>, u64) {
+    let list: Vec<&Entry> = entries.values().collect();
+    let index = Index::build(&list);
+    let all = index.children.get(level).map_or(&[][..], Vec::as_slice);
+    let page_items = page_items.max(1);
+    let items = all
+        .iter()
+        .skip(page.saturating_sub(1).saturating_mul(page_items))
+        .take(page_items)
+        .map(|c| (*c, index.child_ref(level, c)))
+        .collect();
+    (items, all.len() as u64)
+}
+
 /// The not-read lines of the journal, in key order. A walk loss shows the level it belongs to,
 /// never its journal key.
 fn not_read_lines<'a>(entries: &[&'a Entry], root_title: &str) -> Vec<(&'a Entry, NotReadLine)> {

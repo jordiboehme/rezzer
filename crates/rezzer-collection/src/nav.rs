@@ -1,0 +1,791 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Overview, list and read over a converted collection (the output folder of one or more
+//! folder runs).
+//!
+//! An address is `/`-separated plain names: the run folder, then the levels and the unit
+//! below it (`run/sub/b`), or a part of a unit (its output path without `.md`). Every
+//! segment must be one plain path component, so an address never leaves the output folder.
+//! Files are reached from the output root one segment at a time without following a
+//! symlink, so a link someone planted reads no byte.
+//!
+//! Children come from the journal's `parent` field, not from a folder scan, so a level can
+//! list documents that live elsewhere (mail documents in `mail/`). The order is by address
+//! bytes.
+//!
+//! The output folder and its journal may have been changed by someone else. A journal entry
+//! whose address, parent or outputs are not plain paths is skipped and counted, never
+//! followed. A journal is read once per call and only up to `max_container_entries` lines;
+//! what is past that is counted and said in the list, never dropped silently. The number of
+//! lines read is the counted work ([`Nav::entries_read`]).
+//!
+//! A page of a list holds [`PAGE_ITEMS`] items. The spec names `page_items` as a setting; it
+//! stays a constant in 0.2.0.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fmt::Write as _;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rezzer_limits::Limits;
+use rezzer_pipeline::{EntryKind, Folder, is_plain_component};
+use rezzer_render::render_level_overview;
+use serde::Serialize;
+
+use crate::journal::{Entry, JournalKind, load_bounded};
+use crate::overview::{OVERVIEW_FILE, PAGE_ITEMS, child_page, facts, is_removed_marker};
+use crate::state::{RunFile, RunStatus, STATE_DIR};
+
+/// The longest journal line read; a longer one is skipped and counted as not read.
+const JOURNAL_LINE_MAX: usize = 4 * 1024 * 1024;
+/// The largest file read for one `read` call.
+const READ_MAX: u64 = 256 * 1024 * 1024;
+
+/// Why an overview, a list or a read failed. Each message names the address and says what to
+/// do.
+#[derive(Debug, thiserror::Error)]
+pub enum NavError {
+    /// The output folder does not exist or cannot be opened.
+    #[error("{} cannot be opened as an output folder ({why}); give the folder a Rezzer run wrote into", path.display())]
+    Output {
+        /// The output folder.
+        path: PathBuf,
+        /// What went wrong.
+        why: String,
+    },
+    /// The output folder holds no run.
+    #[error(
+        "{} holds no converted run; give the output folder a Rezzer folder run wrote into",
+        path.display()
+    )]
+    NoRuns {
+        /// The output folder.
+        path: PathBuf,
+    },
+    /// The address is not a path inside the output.
+    #[error("the address {address:?} is not valid: {why}; use an address from a list")]
+    BadAddress {
+        /// The address as given.
+        address: String,
+        /// Why it is refused.
+        why: String,
+    },
+    /// Nothing is at the address.
+    #[error("nothing is at {address:?}; list the level above it to see its addresses{hint}")]
+    NotFound {
+        /// The address.
+        address: String,
+        /// What exists, when known (starts with `: `), else empty.
+        hint: String,
+    },
+    /// The address is of another kind than the call needs.
+    #[error("{address:?} is {is}; {advice}")]
+    WrongKind {
+        /// The address.
+        address: String,
+        /// What it is.
+        is: &'static str,
+        /// What to do instead.
+        advice: &'static str,
+    },
+    /// The page is not there.
+    #[error(
+        "{address:?} has {pages} pages; page {page} is not there, ask for a page from 1 to {pages}"
+    )]
+    PageOutOfRange {
+        /// The address.
+        address: String,
+        /// The page asked for.
+        page: usize,
+        /// How many pages there are.
+        pages: usize,
+    },
+    /// The run's state cannot be read.
+    #[error("the run {run:?} cannot be read: {why}; convert the source again to rebuild it")]
+    Run {
+        /// The run folder name.
+        run: String,
+        /// What went wrong.
+        why: String,
+    },
+    /// The unit has no output file.
+    #[error("{address:?} was not converted ({why}); see the not-read page of its run")]
+    NotConverted {
+        /// The address.
+        address: String,
+        /// The journal's reason.
+        why: String,
+    },
+    /// A file the journal names cannot be read.
+    #[error("{address:?} cannot be read: {why}; convert the source again to rewrite it")]
+    Unreadable {
+        /// The address.
+        address: String,
+        /// What went wrong.
+        why: String,
+    },
+}
+
+/// What an address is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The output folder with several runs.
+    Root,
+    /// A run root or a level below it.
+    Level(String),
+    /// A converted file or member.
+    Unit(String),
+    /// A part file of a unit.
+    Part(String),
+}
+
+/// One page of Markdown.
+#[derive(Debug, Clone, Serialize)]
+pub struct Paged {
+    pub address: String,
+    /// 1-based.
+    pub page: usize,
+    pub pages: usize,
+    pub markdown: String,
+}
+
+/// One child in a list.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListItem {
+    pub address: String,
+    /// `run`, `level`, `unit` or `part`.
+    pub kind: String,
+    pub name: String,
+    pub size: u64,
+    pub date: Option<String>,
+    pub losses: u64,
+}
+
+/// One page of children.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListPage {
+    pub address: String,
+    /// 1-based.
+    pub page: usize,
+    pub pages: usize,
+    /// All children of the address.
+    pub total: u64,
+    pub items: Vec<ListItem>,
+    /// Journal lines past the read bound: not read, so their children are not in the list.
+    pub entries_not_read: u64,
+    /// Journal entries skipped because they name a path that is not plain.
+    pub entries_skipped: u64,
+}
+
+impl ListPage {
+    /// A table of the items and a line `Page 1 of 3, 245 items`.
+    pub fn to_markdown(&self) -> String {
+        let mut out = format!("# {}\n\n", cell(&self.address));
+        out.push_str("| Address | Kind | Size | Date | Losses |\n|---|---|---|---|---|\n");
+        for i in &self.items {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                cell(&i.address),
+                cell(&i.kind),
+                i.size,
+                i.date.as_deref().map_or_else(String::new, cell),
+                i.losses
+            );
+        }
+        let _ = write!(
+            out,
+            "\nPage {} of {}, {} items\n",
+            self.page, self.pages, self.total
+        );
+        if self.entries_not_read > 0 {
+            let _ = write!(
+                out,
+                "\n{} journal entries were not read because the journal is past the limit of entries; their items are missing here.\n",
+                self.entries_not_read
+            );
+        }
+        if self.entries_skipped > 0 {
+            let _ = write!(
+                out,
+                "\n{} journal entries were skipped because they name a path that is not safe.\n",
+                self.entries_skipped
+            );
+        }
+        out
+    }
+}
+
+/// A table cell: one line, the bar escaped.
+fn cell(text: &str) -> String {
+    text.replace(['\n', '\r'], " ").replace('|', "\\|")
+}
+
+struct RunInfo {
+    name: String,
+    /// `Err` holds why `run.json` could not be read.
+    file: Result<RunFile, String>,
+}
+
+/// A journal read for one call.
+struct View {
+    entries: BTreeMap<String, Entry>,
+    not_read: u64,
+    skipped: u64,
+}
+
+/// Navigation over an output folder.
+pub struct Nav {
+    path: PathBuf,
+    root: Folder,
+    runs: Vec<RunInfo>,
+    page_tokens: usize,
+    max_entries: u64,
+    read: AtomicU64,
+}
+
+impl std::fmt::Debug for Nav {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nav").field("path", &self.path).finish()
+    }
+}
+
+fn plain(segment: &str) -> bool {
+    is_plain_component(OsStr::new(segment))
+}
+
+fn all_plain(path: &str) -> bool {
+    path.split('/').all(plain)
+}
+
+/// Whether the journal line of `e` names only plain paths.
+fn safe(e: &Entry) -> bool {
+    all_plain(&e.address)
+        && (e.parent.is_empty() || all_plain(&e.parent))
+        && e.outputs.iter().all(|o| all_plain(&o.path))
+}
+
+/// The part address of an output path of a unit, when it is a part file: a Markdown file in a
+/// `.parts` folder.
+fn part_address(path: &str) -> Option<&str> {
+    let stem = path.strip_suffix(".md")?;
+    let (dir, _) = stem.rsplit_once('/')?;
+    dir.ends_with(".parts").then_some(stem)
+}
+
+/// The main Markdown file of a unit: `<address>.md` when it is an output, else the first
+/// Markdown output that is no part (a mail document's file lives in `mail/`).
+fn main_output(e: &Entry) -> Option<&str> {
+    let own = format!("{}.md", e.address);
+    e.outputs
+        .iter()
+        .map(|o| o.path.as_str())
+        .find(|p| *p == own)
+        .or_else(|| {
+            e.outputs
+                .iter()
+                .map(|o| o.path.as_str())
+                .find(|p| p.ends_with(".md") && part_address(p).is_none())
+        })
+}
+
+fn page_count(total: usize, per_page: usize) -> usize {
+    total.div_ceil(per_page.max(1)).max(1)
+}
+
+impl Nav {
+    /// Opens the output folder and finds its runs: the subfolders that hold
+    /// `.rezzer/run.json`. Keeps `page_tokens` and `max_container_entries` from `limits`.
+    pub fn open(output: &Path, limits: &Limits) -> Result<Nav, NavError> {
+        let out_err = |why: String| NavError::Output {
+            path: output.to_path_buf(),
+            why,
+        };
+        let root = Folder::open(output)
+            .map_err(|e| out_err(e.to_string()))?
+            .ok_or_else(|| out_err("it does not exist".to_string()))?;
+        let mut names: Vec<String> = root
+            .entries()
+            .map_err(|e| out_err(e.to_string()))?
+            .into_iter()
+            .filter(|(_, kind)| *kind == EntryKind::Dir)
+            .filter_map(|(name, _)| name.into_string().ok())
+            .filter(|name| plain(name))
+            .collect();
+        names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        let mut runs = Vec::new();
+        for name in names {
+            let Ok(folder) = root.sub(&name, false) else {
+                continue;
+            };
+            let Ok(state) = folder.sub(STATE_DIR, false) else {
+                continue;
+            };
+            match RunFile::load(&state) {
+                Ok(Some(file)) => runs.push(RunInfo {
+                    name,
+                    file: Ok(file),
+                }),
+                Ok(None) => {}
+                Err(e) => runs.push(RunInfo {
+                    name,
+                    file: Err(e.to_string()),
+                }),
+            }
+        }
+        if runs.is_empty() {
+            return Err(NavError::NoRuns {
+                path: output.to_path_buf(),
+            });
+        }
+        Ok(Nav {
+            path: output.to_path_buf(),
+            root,
+            runs,
+            page_tokens: limits.page_tokens,
+            max_entries: limits.max_container_entries,
+            read: AtomicU64::new(0),
+        })
+    }
+
+    /// How many journal lines were read by all calls so far: the counted work.
+    pub fn entries_read(&self) -> u64 {
+        self.read.load(Ordering::Relaxed)
+    }
+
+    /// The names of the runs, in address order.
+    pub fn runs(&self) -> Vec<&str> {
+        self.runs.iter().map(|r| r.name.as_str()).collect()
+    }
+
+    fn split<'a>(&self, address: &'a str) -> Result<Vec<&'a str>, NavError> {
+        let bad = |why: &str| NavError::BadAddress {
+            address: address.to_string(),
+            why: why.to_string(),
+        };
+        if address.is_empty() {
+            return Err(bad("it is empty"));
+        }
+        let parts: Vec<&str> = address.split('/').collect();
+        match parts.iter().copied().find(|p| !plain(p)) {
+            None => Ok(parts),
+            Some("") => Err(bad("it has an empty part")),
+            Some(p) => Err(bad(&format!("{p:?} is not a plain name"))),
+        }
+    }
+
+    fn run(&self, name: &str, address: &str) -> Result<&RunInfo, NavError> {
+        self.runs
+            .iter()
+            .find(|r| r.name == name)
+            .ok_or_else(|| NavError::NotFound {
+                address: address.to_string(),
+                hint: format!(": the runs are {}", self.runs().join(", ")),
+            })
+    }
+
+    fn run_file<'a>(&self, run: &'a RunInfo) -> Result<&'a RunFile, NavError> {
+        run.file.as_ref().map_err(|why| NavError::Run {
+            run: run.name.clone(),
+            why: why.clone(),
+        })
+    }
+
+    /// Reads the journal of `run` once, bounded, and drops the entries that are not safe.
+    fn view(&self, run: &RunInfo) -> Result<View, NavError> {
+        let run_err = |why: String| NavError::Run {
+            run: run.name.clone(),
+            why,
+        };
+        let folder = self
+            .root
+            .sub(&run.name, false)
+            .map_err(|e| run_err(e.to_string()))?;
+        let state = folder
+            .sub(STATE_DIR, false)
+            .map_err(|e| run_err(e.to_string()))?;
+        let loaded = load_bounded(&state, self.max_entries, JOURNAL_LINE_MAX)
+            .map_err(|e| run_err(e.to_string()))?;
+        self.read.fetch_add(loaded.lines_read, Ordering::Relaxed);
+        let mut skipped = 0;
+        let entries = loaded
+            .loaded
+            .entries
+            .into_iter()
+            .filter(|(_, e)| {
+                let ok = safe(e);
+                if !ok {
+                    skipped += 1;
+                }
+                ok
+            })
+            .collect();
+        Ok(View {
+            entries,
+            not_read: loaded.lines_unread,
+            skipped,
+        })
+    }
+
+    /// What `address` is. With no address: the only run's root, or with several runs the
+    /// listing of runs.
+    pub fn resolve(&self, address: Option<&str>) -> Result<Target, NavError> {
+        let Some(address) = address else {
+            return Ok(self.root_target());
+        };
+        let parts = self.split(address)?;
+        let run = self.run(parts[0], address)?;
+        self.run_file(run)?;
+        if parts.len() == 1 {
+            return Ok(Target::Level(address.to_string()));
+        }
+        let view = self.view(run)?;
+        self.resolve_in(&view, address)
+    }
+
+    fn root_target(&self) -> Target {
+        match self.runs.as_slice() {
+            [only] => Target::Level(only.name.clone()),
+            _ => Target::Root,
+        }
+    }
+
+    fn resolve_in(&self, view: &View, address: &str) -> Result<Target, NavError> {
+        let not_found = || NavError::NotFound {
+            address: address.to_string(),
+            hint: String::new(),
+        };
+        if !address.contains('/') {
+            return Ok(Target::Level(address.to_string()));
+        }
+        if let Some(e) = view.entries.get(address) {
+            if is_removed_marker(e) {
+                return Err(not_found());
+            }
+            return match e.kind {
+                JournalKind::Level => Ok(Target::Level(address.to_string())),
+                JournalKind::Unit => Ok(Target::Unit(address.to_string())),
+                JournalKind::NotRead => Err(NavError::NotConverted {
+                    address: address.to_string(),
+                    why: e.why.clone().unwrap_or_else(|| "not read".to_string()),
+                }),
+            };
+        }
+        let is_part = view
+            .entries
+            .values()
+            .filter(|e| e.kind == JournalKind::Unit && !is_removed_marker(e))
+            .any(|e| {
+                e.outputs
+                    .iter()
+                    .any(|o| part_address(&o.path) == Some(address))
+            });
+        if is_part {
+            Ok(Target::Part(address.to_string()))
+        } else {
+            Err(not_found())
+        }
+    }
+
+    fn paged(&self, address: &str, page: usize, markdown: &str) -> Result<Paged, NavError> {
+        let pages = rezzer_render::paginate(markdown, self.page_tokens);
+        let count = pages.len().max(1);
+        if page == 0 || page > count {
+            return Err(NavError::PageOutOfRange {
+                address: address.to_string(),
+                page,
+                pages: count,
+            });
+        }
+        Ok(Paged {
+            address: address.to_string(),
+            page,
+            pages: count,
+            markdown: pages.into_iter().nth(page - 1).unwrap_or_default(),
+        })
+    }
+
+    /// The overview of a level. A level of a finished run gives its `_overview.md`; any other
+    /// run gives the overview counted live from the journal, marked as not finished.
+    pub fn overview(&self, address: Option<&str>, page: usize) -> Result<Paged, NavError> {
+        let level = match address {
+            None => self.root_target(),
+            Some(a) => self.resolve(Some(a))?,
+        };
+        match level {
+            Target::Root => self.paged("", page, &self.runs_markdown()),
+            Target::Unit(a) | Target::Part(a) => Err(NavError::WrongKind {
+                address: a,
+                is: "a file, not a level",
+                advice: "it has no overview; read it with read",
+            }),
+            Target::Level(a) => {
+                let name = a.split('/').next().unwrap_or_default();
+                let run = self.run(name, &a)?;
+                let file = self.run_file(run)?;
+                if file.status == RunStatus::Done
+                    && let Some(text) = self.overview_file(&a)
+                {
+                    return self.paged(&a, page, &text);
+                }
+                let view = self.view(run)?;
+                let facts = facts(&view.entries, &a, PAGE_ITEMS);
+                let md = render_level_overview(&facts, false, "", rezzer_pipeline::VERSION);
+                self.paged(&a, page, &md)
+            }
+        }
+    }
+
+    /// The `_overview.md` of a level of a finished run, when it is there and readable.
+    fn overview_file(&self, level: &str) -> Option<String> {
+        let path = format!("{level}/{OVERVIEW_FILE}");
+        let text = self.read_text(level, &path).ok()?;
+        Some(text)
+    }
+
+    fn runs_markdown(&self) -> String {
+        let mut out = String::from("# Runs\n\n| Run | Status |\n|---|---|\n");
+        for r in &self.runs {
+            let status = match &r.file {
+                Ok(f) => format!("{:?}", f.status).to_lowercase(),
+                Err(_) => "unreadable".to_string(),
+            };
+            let _ = writeln!(out, "| {} | {status} |", cell(&r.name));
+        }
+        out
+    }
+
+    /// Reads the file at `path` (relative to the output root) without following a symlink.
+    fn read_text(&self, address: &str, path: &str) -> Result<String, NavError> {
+        let unreadable = |why: String| NavError::Unreadable {
+            address: address.to_string(),
+            why,
+        };
+        let (dirs, name) = path
+            .rsplit_once('/')
+            .ok_or_else(|| unreadable("its path has no folder".to_string()))?;
+        if !all_plain(path) {
+            return Err(unreadable("its path is not safe".to_string()));
+        }
+        let mut folder: Option<Folder> = None;
+        for segment in dirs.split('/') {
+            let next = folder
+                .as_ref()
+                .unwrap_or(&self.root)
+                .sub(segment, false)
+                .map_err(|e| unreadable(format!("{segment:?} cannot be opened: {e}")))?;
+            folder = Some(next);
+        }
+        let file = folder
+            .as_ref()
+            .unwrap_or(&self.root)
+            .open_file(OsStr::new(name))
+            .map_err(|e| unreadable(e.to_string()))?
+            .ok_or_else(|| unreadable("it is a link or not a regular file".to_string()))?;
+        let mut bytes = Vec::new();
+        file.take(READ_MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| unreadable(e.to_string()))?;
+        if bytes.len() as u64 > READ_MAX {
+            return Err(unreadable(format!("it is larger than {READ_MAX} bytes")));
+        }
+        String::from_utf8(bytes).map_err(|_| unreadable("it is not UTF-8 text".to_string()))
+    }
+
+    /// The size of the file at `path` in bytes; 0 when it cannot be opened.
+    fn file_size(&self, path: &str) -> u64 {
+        let Some((dirs, name)) = path.rsplit_once('/') else {
+            return 0;
+        };
+        let mut folder: Option<Folder> = None;
+        for segment in dirs.split('/') {
+            let Ok(next) = folder.as_ref().unwrap_or(&self.root).sub(segment, false) else {
+                return 0;
+            };
+            folder = Some(next);
+        }
+        folder
+            .as_ref()
+            .unwrap_or(&self.root)
+            .open_file(OsStr::new(name))
+            .ok()
+            .flatten()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len())
+    }
+
+    /// A page of the children of `address`: the runs at the root, the units and levels of a
+    /// level (from the journal's `parent`), the parts of a unit.
+    pub fn list(&self, address: Option<&str>, page: usize) -> Result<ListPage, NavError> {
+        let (target, view) = match address {
+            None => (self.root_target(), None),
+            Some(a) => {
+                let parts = self.split(a)?;
+                let run = self.run(parts[0], a)?;
+                self.run_file(run)?;
+                let view = self.view(run)?;
+                (self.resolve_in(&view, a)?, Some(view))
+            }
+        };
+        let bad_page = |address: &str, pages: usize| NavError::PageOutOfRange {
+            address: address.to_string(),
+            page,
+            pages,
+        };
+        match target {
+            Target::Root => {
+                let total = self.runs.len();
+                let pages = page_count(total, PAGE_ITEMS);
+                if page == 0 || page > pages {
+                    return Err(bad_page("", pages));
+                }
+                let items = self
+                    .runs
+                    .iter()
+                    .skip((page - 1) * PAGE_ITEMS)
+                    .take(PAGE_ITEMS)
+                    .map(|r| ListItem {
+                        address: r.name.clone(),
+                        kind: "run".to_string(),
+                        name: r.name.clone(),
+                        size: 0,
+                        date: None,
+                        losses: 0,
+                    })
+                    .collect();
+                Ok(ListPage {
+                    address: String::new(),
+                    page,
+                    pages,
+                    total: total as u64,
+                    items,
+                    entries_not_read: 0,
+                    entries_skipped: 0,
+                })
+            }
+            Target::Level(a) => {
+                let view = match view {
+                    Some(v) => v,
+                    None => self.view(self.run(a.split('/').next().unwrap_or_default(), &a)?)?,
+                };
+                let (children, total) = child_page(&view.entries, &a, PAGE_ITEMS, page.max(1));
+                let pages = page_count(total as usize, PAGE_ITEMS);
+                if page == 0 || page > pages {
+                    return Err(bad_page(&a, pages));
+                }
+                let items = children
+                    .into_iter()
+                    .map(|(e, c)| ListItem {
+                        address: e.address.clone(),
+                        kind: c.kind.to_string(),
+                        name: c.name,
+                        size: c.size,
+                        date: c.date,
+                        losses: c.losses,
+                    })
+                    .collect();
+                Ok(ListPage {
+                    address: a,
+                    page,
+                    pages,
+                    total,
+                    items,
+                    entries_not_read: view.not_read,
+                    entries_skipped: view.skipped,
+                })
+            }
+            Target::Unit(a) => {
+                let view = view.unwrap_or(View {
+                    entries: BTreeMap::new(),
+                    not_read: 0,
+                    skipped: 0,
+                });
+                let mut parts: Vec<(String, String)> = view
+                    .entries
+                    .get(&a)
+                    .map(|e| {
+                        e.outputs
+                            .iter()
+                            .filter_map(|o| {
+                                part_address(&o.path).map(|p| (p.to_string(), o.path.clone()))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                parts.sort();
+                parts.dedup();
+                let total = parts.len();
+                let pages = page_count(total, PAGE_ITEMS);
+                if page == 0 || page > pages {
+                    return Err(bad_page(&a, pages));
+                }
+                let items = parts
+                    .into_iter()
+                    .skip((page - 1) * PAGE_ITEMS)
+                    .take(PAGE_ITEMS)
+                    .map(|(address, path)| ListItem {
+                        name: address.rsplit('/').next().unwrap_or_default().to_string(),
+                        size: self.file_size(&path),
+                        address,
+                        kind: "part".to_string(),
+                        date: None,
+                        losses: 0,
+                    })
+                    .collect();
+                Ok(ListPage {
+                    address: a,
+                    page,
+                    pages,
+                    total: total as u64,
+                    items,
+                    entries_not_read: view.not_read,
+                    entries_skipped: view.skipped,
+                })
+            }
+            Target::Part(a) => Err(NavError::WrongKind {
+                address: a,
+                is: "a part of a file",
+                advice: "it has no children; read it with read",
+            }),
+        }
+    }
+
+    /// A page of the main file of a unit, or of a part file.
+    pub fn read(&self, address: &str, page: usize) -> Result<Paged, NavError> {
+        let parts = self.split(address)?;
+        let run = self.run(parts[0], address)?;
+        self.run_file(run)?;
+        let view = self.view(run)?;
+        let path = match self.resolve_in(&view, address)? {
+            Target::Unit(a) => {
+                let entry = &view.entries[&a];
+                match main_output(entry) {
+                    Some(path) => path.to_string(),
+                    None => {
+                        return Err(NavError::NotConverted {
+                            address: a,
+                            why: entry
+                                .why
+                                .clone()
+                                .unwrap_or_else(|| "it has no output".to_string()),
+                        });
+                    }
+                }
+            }
+            Target::Part(a) => format!("{a}.md"),
+            Target::Level(_) | Target::Root => {
+                return Err(NavError::WrongKind {
+                    address: address.to_string(),
+                    is: "a level, not a file",
+                    advice: "list it with list or read its overview with overview",
+                });
+            }
+        };
+        let text = self.read_text(address, &path)?;
+        self.paged(address, page, &text)
+    }
+}

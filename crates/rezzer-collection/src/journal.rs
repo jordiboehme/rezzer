@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use rezzer_limits::Clock;
@@ -218,54 +218,128 @@ fn parse(line: &str) -> Result<Entry, String> {
     Ok(e)
 }
 
+/// The journal read back with a bound on its lines (see [`load_bounded`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoundedLoad {
+    /// The lines that were read.
+    pub loaded: Loaded,
+    /// How many lines were read and parsed (the counted work of one read).
+    pub lines_read: u64,
+    /// How many lines past the bound (or longer than the line bound) were not read.
+    pub lines_unread: u64,
+}
+
 /// Reads the journal: the last line per address wins. An unparsable last line is dropped and
 /// sets `torn`; so does a last line without its newline. An unparsable line elsewhere is
 /// [`ConvertError::State`] naming the line.
 pub fn load(state: &Folder) -> Result<Loaded, ConvertError> {
+    load_inner(state, u64::MAX, usize::MAX).map(|b| b.loaded)
+}
+
+/// As [`load`], for a journal that someone else may have grown: at most `max_lines` lines are
+/// parsed, and a line longer than `max_line_bytes` is skipped, never held in memory. What was
+/// left out is counted in `lines_unread`, so a caller can say it. The memory held is bounded
+/// by the entries read and one line.
+pub fn load_bounded(
+    state: &Folder,
+    max_lines: u64,
+    max_line_bytes: usize,
+) -> Result<BoundedLoad, ConvertError> {
+    load_inner(state, max_lines, max_line_bytes)
+}
+
+fn load_inner(
+    state: &Folder,
+    max_lines: u64,
+    max_line_bytes: usize,
+) -> Result<BoundedLoad, ConvertError> {
     let state_err = |what: String| ConvertError::State(format!("{JOURNAL_FILE}: {what}"));
     let file = match state.open_file(JOURNAL_FILE.as_ref()) {
         Ok(Some(file)) => file,
-        Ok(None) => return Ok(Loaded::default()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::default()),
+        Ok(None) => return Ok(BoundedLoad::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BoundedLoad::default()),
         Err(e) => return Err(state_err(e.to_string())),
     };
-    let mut bytes = Vec::new();
-    {
-        let mut file = file;
-        file.read_to_end(&mut bytes)
+    let mut reader = io::BufReader::new(file);
+    let mut out = BoundedLoad::default();
+    let mut buf = Vec::new();
+    let mut index = 0u64;
+    loop {
+        buf.clear();
+        let cap = max_line_bytes.saturating_add(1) as u64;
+        let n = (&mut reader)
+            .take(cap)
+            .read_until(b'\n', &mut buf)
             .map_err(|e| state_err(e.to_string()))?;
-    }
-    let mut loaded = Loaded {
-        torn: !bytes.is_empty() && bytes.last() != Some(&b'\n'),
-        ..Loaded::default()
-    };
-    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    // The split gives an empty piece after a final newline.
-    let count = if bytes.last() == Some(&b'\n') {
-        lines.len() - 1
-    } else {
-        lines.len()
-    };
-    for (index, raw) in lines.into_iter().take(count).enumerate() {
-        let last = index + 1 == count;
+        if n == 0 {
+            break;
+        }
+        index += 1;
+        let ended = buf.last() == Some(&b'\n');
+        if !ended && buf.len() as u64 >= cap {
+            // Longer than the bound: skip to its end without holding it.
+            skip_line(&mut reader).map_err(|e| state_err(e.to_string()))?;
+            out.lines_unread += 1;
+            continue;
+        }
+        if out.lines_read >= max_lines {
+            out.lines_unread += 1;
+            if ended {
+                continue;
+            }
+            break;
+        }
+        let at_end = reader
+            .fill_buf()
+            .map_err(|e| state_err(e.to_string()))?
+            .is_empty();
+        let last = at_end;
+        if !ended {
+            out.loaded.torn = true;
+        }
+        let raw = if ended {
+            &buf[..buf.len() - 1]
+        } else {
+            &buf[..]
+        };
         let parsed = std::str::from_utf8(raw)
             .map_err(|e| e.to_string())
             .and_then(parse);
+        out.lines_read += 1;
         match parsed {
             Ok(entry) => {
-                loaded.entries.insert(entry.address.clone(), entry);
+                out.loaded.entries.insert(entry.address.clone(), entry);
             }
-            Err(_) if last => loaded.torn = true,
+            Err(_) if last => out.loaded.torn = true,
             Err(why) => {
                 return Err(state_err(format!(
-                    "line {}: {why}. The journal cannot be read past this line. Deleting \
-                     {STATE_DIR}/{JOURNAL_FILE} makes the next run convert everything again",
-                    index + 1
+                    "line {index}: {why}. The journal cannot be read past this line. Deleting \
+                     {STATE_DIR}/{JOURNAL_FILE} makes the next run convert everything again"
                 )));
             }
         }
     }
-    Ok(loaded)
+    Ok(out)
+}
+
+/// Reads up to and including the next newline, holding nothing.
+fn skip_line(reader: &mut io::BufReader<File>) -> io::Result<()> {
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => {
+                reader.consume(at + 1);
+                return Ok(());
+            }
+            None => {
+                let n = chunk.len();
+                reader.consume(n);
+            }
+        }
+    }
 }
 
 /// Rewrites the journal sorted by address, one line per address, atomically (unless it holds
