@@ -37,6 +37,7 @@ fuzz_target!(|data: &[u8]| {
         max_import_depth: 2,
         max_css_depth: 4,
         max_css_parts: 3,
+        max_css_bucket: 4,
     };
     let mut ticks = 0u32;
     let (parsed, used) = parse_page(&text, xml, &caps, &mut || {

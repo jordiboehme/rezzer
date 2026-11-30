@@ -30,13 +30,16 @@
 //! `^=`, `$=` and `*=`; a flag such as `i` is not read), as compounds and lists. Any other
 //! selector (a combinator, a pseudo class) is not applied; a hiding rule with one counts in
 //! [`CssFacts::unmatched_hiding`] (once per rule, not per selector). A compound with more
-//! than `Caps::max_css_parts` classes and attribute tests is not read either (`css_parts`).
+//! than `Caps::max_css_parts` classes and attribute tests together is not read either
+//! (`css_parts`; an id and a type come on top, so a compound can have two more tests).
 //! Attribute values that HTML compares without case (`type`, `rel`, `lang` and the rest of
 //! the list in the Selectors standard) are compared without case.
 //!
 //! Rules are indexed by one of their keys: an id, a class, an attribute name with its value
 //! (`=`, `~=`, and `|=` by the part before the first `-`), an attribute name (`^=`, `$=`,
-//! `*=` and plain presence) or a type. The key is the one with the fewest rules at insertion.
+//! `*=` and plain presence) or a type. The key is the one with the fewest rules at insertion;
+//! when even that bucket holds `Caps::max_css_bucket` rules, the rule is dropped (`css_bucket`)
+//! and counted as unmatched.
 //! An element looks up its own keys (each attribute gives a few), so matching costs the
 //! element's keys plus the rules in those buckets, never rules times elements; the caller
 //! charges [`StyleSheet::hides_counted`]'s checks to its work budget.
@@ -216,9 +219,12 @@ pub struct CssFacts {
     pub unmatched_hiding: u32,
     /// Rules with `position: absolute` or `fixed`.
     pub positioned: u32,
-    /// Hiding rules inside an `@media` block that was skipped (print, a width, `prefers-*`).
-    /// They are not applied; the number says how many rules the reader did not take.
-    pub media_skipped: u32,
+    /// Hiding rules inside a conditional block that was skipped and so not applied: `@media`
+    /// (print, a width, `prefers-*`, `not`), `@supports not (...)`, `@container`, `@scope`, and
+    /// any such block (or `@media` or `@supports` that would be read) below `max_css_depth`,
+    /// where only the rules at the block's own level are counted. The number says how many
+    /// rules the reader did not take; it does not count rules in other unread at-rules.
+    pub conditional_skipped: u32,
     /// The targets of `@import`, as written, never fetched. The caller resolves them.
     pub imports: Vec<String>,
     /// The caps that were reached: `css_bytes`, `css_rules`, `css_depth`, `css_imports`,
@@ -256,8 +262,9 @@ impl StyleSheet {
     }
 
     /// True when a hiding rule matches the `html` or `body` element. Such a rule is not
-    /// applied (it would drop the whole page); the caller counts it with the unmatched
-    /// hiding rules.
+    /// applied (it would drop the whole page). The caller counts it once per page, as a flag
+    /// (one more unmatched hiding rule when any `html` or `body` element gives true), not as a
+    /// number of rules.
     pub fn hides_page_root(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
         is_page_root(tag) && self.probe(tag, attrs, &mut 0)
     }
@@ -327,9 +334,11 @@ impl StyleSheet {
         found
     }
 
-    fn add(&mut self, c: Compound) {
-        if !self.seen.insert(c.clone()) {
-            return;
+    /// Keeps a compound. `Err(size)` when its rarest bucket already holds `max_bucket` rules
+    /// (`size` of them): it is dropped, so the cost of matching an element stays bounded.
+    fn add(&mut self, c: Compound, max_bucket: usize) -> Result<(), usize> {
+        if self.seen.contains(&c) {
+            return Ok(());
         }
         // The rarest key at this moment: the one with the fewest rules so far. An attribute
         // test with `=`, `~=` or `|=` is keyed by its value, so rules that differ only in the
@@ -352,9 +361,15 @@ impl StyleSheet {
             .into_iter()
             .min_by_key(|k| self.index.get(k).map_or(0, Vec::len))
             .unwrap_or_default();
+        let size = self.index.get(&key).map_or(0, Vec::len);
+        if size >= max_bucket {
+            return Err(size);
+        }
+        self.seen.insert(c.clone());
         let at = self.rules.len() as u32;
         self.rules.push(c);
         self.index.entry(key).or_default().push(at);
+        Ok(())
     }
 }
 
@@ -419,6 +434,43 @@ impl Compound {
             .iter()
             .all(|t| value_of(&t.name).is_some_and(|have| t.matches(have)))
     }
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static LARGEST_DECODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Reads the first character of `bytes`. The only place where an escaped character is
+/// decoded: the caller hands it the character's own bytes (at most 4), it adds their number to
+/// the work count, and a debug build remembers the largest slice it was given, so a test can
+/// see a decoder that looks at more than it should.
+fn decode_char(bytes: &[u8]) -> Option<char> {
+    work::add(bytes.len() as u64);
+    #[cfg(debug_assertions)]
+    LARGEST_DECODE.with(|l| l.set(l.get().max(bytes.len())));
+    std::str::from_utf8(bytes).ok()?.chars().next()
+}
+
+/// The largest slice the escape decoder was given on this thread since the last
+/// [`reset_largest_decode_slice`]; `None` in a release build. For tests.
+#[doc(hidden)]
+pub fn largest_decode_slice() -> Option<usize> {
+    #[cfg(debug_assertions)]
+    {
+        Some(LARGEST_DECODE.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// Sets the value of [`largest_decode_slice`] back to 0. For tests.
+#[doc(hidden)]
+pub fn reset_largest_decode_slice() {
+    #[cfg(debug_assertions)]
+    LARGEST_DECODE.with(|l| l.set(0));
 }
 
 fn is_ident_byte(c: u8) -> bool {
@@ -633,11 +685,7 @@ impl<'a> Scan<'a> {
                             _ => 1,
                         };
                         let bytes = self.b.get(self.pos..self.pos + len).unwrap_or(&[]);
-                        work::add(len as u64);
-                        match std::str::from_utf8(bytes)
-                            .ok()
-                            .and_then(|t| t.chars().next())
-                        {
+                        match decode_char(bytes) {
                             Some(c) => {
                                 self.pos += len;
                                 c
@@ -966,6 +1014,43 @@ fn media_applies(prelude: &[u8]) -> bool {
     })
 }
 
+/// Counts the rules of a block that hide, reading its own level only (nested blocks are
+/// stepped over). Used where the depth cap forbids reading further.
+fn hiding_rules_flat(block: &[u8], max_depth: usize) -> u32 {
+    let mut n = 0u32;
+    let mut s = Scan::new(block, max_depth);
+    loop {
+        s.skip_trivia();
+        match s.peek(0) {
+            None => return n,
+            Some(b'}') => s.pos += 1,
+            Some(b'@') => {
+                s.pos += 1;
+                if s.skip_to(b";{}") == Some(b'{') {
+                    s.pos += 1;
+                    s.skip_to(b"}");
+                    s.pos = (s.pos + 1).min(block.len());
+                } else if s.peek(0) == Some(b';') {
+                    s.pos += 1;
+                }
+            }
+            Some(_) => {
+                if s.skip_to(b"{") != Some(b'{') {
+                    return n;
+                }
+                s.pos += 1;
+                let from = s.pos;
+                s.skip_to(b"}");
+                let to = s.pos.min(block.len());
+                s.pos = (s.pos + 1).min(block.len());
+                if declarations(&block[from..to], max_depth).hides() {
+                    n = n.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
 /// The scanner state of one sheet.
 struct Sheet<'a> {
     s: Scan<'a>,
@@ -1020,7 +1105,7 @@ impl Sheet<'_> {
         if self.skipping > 0 {
             // Inside a skipped `@media`: only counted, never applied or counted as a rule.
             if declarations(&self.s.b[block_start..block_end], self.depth()).hides() {
-                self.facts.media_skipped = self.facts.media_skipped.saturating_add(1);
+                self.facts.conditional_skipped = self.facts.conditional_skipped.saturating_add(1);
             }
             return;
         }
@@ -1081,7 +1166,20 @@ impl Sheet<'_> {
                         self.stopped = true;
                         return;
                     }
-                    self.out.add(c);
+                    if let Err(size) = self.out.add(c, self.caps.max_css_bucket) {
+                        // The bucket of its rarest key is full: not applied, and counted.
+                        unmatched = true;
+                        record_at(
+                            &mut self.facts.cut,
+                            "css_bucket",
+                            size as u64 + 1,
+                            self.caps.max_css_bucket as u64,
+                            Some(start as u64),
+                            0,
+                            1,
+                            0,
+                        );
+                    }
                 }
                 Err(()) => unmatched = true,
             }
@@ -1100,6 +1198,8 @@ impl Sheet<'_> {
         match stop {
             Some(b'{') => {
                 self.s.pos += 1;
+                let conditional =
+                    matches!(name.as_str(), "media" | "supports" | "container" | "scope");
                 let read = match name.as_str() {
                     "media" => media_applies(prelude),
                     "supports" => !value_text(prelude)
@@ -1109,17 +1209,32 @@ impl Sheet<'_> {
                     "layer" => true,
                     _ => false,
                 };
-                if read && level < self.depth() {
+                if level >= self.depth() {
+                    // Too deep: the block is cut. Its hiding rules at its own level are
+                    // counted as skipped.
+                    if read {
+                        self.depth_hit();
+                    }
+                    let from = self.s.pos;
+                    self.s.skip_to(b"}");
+                    let to = self.s.pos.min(self.s.b.len());
+                    if self.s.peek(0) == Some(b'}') {
+                        self.s.pos += 1;
+                    }
+                    if read || conditional {
+                        let n = hiding_rules_flat(&self.s.b[from..to], self.depth());
+                        self.facts.conditional_skipped =
+                            self.facts.conditional_skipped.saturating_add(n);
+                    }
+                } else if read {
                     self.rules(level + 1);
-                } else if !read && name == "media" && level < self.depth() {
-                    // Read the rules of a skipped media block to count the hiding ones.
+                } else if conditional {
+                    // Read the rules of a skipped conditional block only to count the
+                    // hiding ones.
                     self.skipping += 1;
                     self.rules(level + 1);
                     self.skipping -= 1;
                 } else {
-                    if read {
-                        self.depth_hit();
-                    }
                     self.s.skip_to(b"}");
                     if self.s.peek(0) == Some(b'}') {
                         self.s.pos += 1;

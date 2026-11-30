@@ -44,7 +44,10 @@ mod work;
 mod xml;
 mod xmlscan;
 
-pub use css::{CssFacts, StyleSheet, inline_style_hides, style_sheet};
+pub use css::{
+    CssFacts, StyleSheet, inline_style_hides, largest_decode_slice, reset_largest_decode_slice,
+    style_sheet,
+};
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
@@ -230,6 +233,15 @@ pub struct Caps {
     /// (`.btn.btn-primary[disabled]`); 16 is several times that, and the cost of testing a
     /// candidate rule against an element grows with it.
     pub max_css_parts: usize,
+    /// Rules the style scanner keeps under one index key (`CapHit "css_bucket"`; the rest of
+    /// that bucket are not applied and count as unmatched hiding rules). Reason: matching an
+    /// element tests every rule under the element's keys, so the bucket size bounds the work
+    /// per element. Real sheets put a handful of hiding rules under one key (`.hidden`,
+    /// `[hidden]`, `a`), while thousands under one attribute name (`[href^=...]` x 40,000)
+    /// are hostile; 256 is a round bound well above a handful, and keeps the checks per
+    /// element at a few hundred. (Not measured on a corpus: the hiding rules of real pages
+    /// are few.)
+    pub max_css_bucket: usize,
 }
 
 impl Default for Caps {
@@ -255,6 +267,7 @@ impl Default for Caps {
             max_import_depth: 4,
             max_css_depth: 32,
             max_css_parts: 16,
+            max_css_bucket: 256,
         }
     }
 }

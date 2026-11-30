@@ -454,12 +454,11 @@ fn measure(css: &str) -> (Option<u64>, std::time::Duration) {
     (before.zip(work_steps()).map(|(a, b)| b - a), took)
 }
 
-#[test]
-fn escapes_cost_linear_time_not_the_rest_of_the_sheet() {
-    // One escape of a character that is not a hex digit, many times: reading each must not
-    // look at the rest of the sheet. The work counter did not see that once, so time counts too.
-    type Shape = (&'static str, Box<dyn Fn(usize) -> String>);
-    let shapes: [Shape; 4] = [
+/// The shapes of the escape bug: one escape of a character that is not a hex digit, many times.
+type MakeCss = Box<dyn Fn(usize) -> String>;
+
+fn escape_shapes() -> Vec<(&'static str, MakeCss)> {
+    vec![
         (
             "selector",
             Box::new(|n| format!(".a{}{{display:none}}", "\\z".repeat(n / 2))),
@@ -476,11 +475,28 @@ fn escapes_cost_linear_time_not_the_rest_of_the_sheet() {
             "two-byte character",
             Box::new(|n| format!(".a{}{{display:none}}", "\\\u{e9}".repeat(n / 3))),
         ),
-    ];
-    for (name, make) in shapes {
+        (
+            "three-byte character",
+            Box::new(|n| format!(".a{}{{display:none}}", "\\\u{65e5}".repeat(n / 4))),
+        ),
+        (
+            "four-byte character",
+            Box::new(|n| format!(".a{}{{display:none}}", "\\\u{1f600}".repeat(n / 5))),
+        ),
+    ]
+}
+
+#[test]
+fn escapes_are_decoded_from_their_own_bytes_and_counted() {
+    for (name, make) in escape_shapes() {
         let (small, big) = (make(128 << 10), make(512 << 10));
-        let (ws, ts) = measure(&small);
-        let (wb, tb) = measure(&big);
+        htmlparts::reset_largest_decode_slice();
+        let (ws, _) = measure(&small);
+        let (wb, _) = measure(&big);
+        if let Some(largest) = htmlparts::largest_decode_slice() {
+            // The decoder is never handed more than one character.
+            assert!(largest <= 4, "{name}: a decode looked at {largest} bytes");
+        }
         if let (Some(ws), Some(wb)) = (ws, wb) {
             assert!(
                 wb < 8 * big.len() as u64,
@@ -489,10 +505,19 @@ fn escapes_cost_linear_time_not_the_rest_of_the_sheet() {
             );
             assert!(wb <= 5 * ws.max(1), "{name}: {ws} then {wb}");
         }
-        // The quadratic version took seconds here; a linear scan takes milliseconds.
+    }
+}
+
+/// The second net, by the clock: the counted test cannot see work that nobody reports.
+#[test]
+#[ignore = "wall time; run with --ignored"]
+fn escapes_take_milliseconds_not_seconds() {
+    for (name, make) in escape_shapes() {
+        let big = make(1 << 20);
+        let (_, took) = measure(&big);
         assert!(
-            tb < std::time::Duration::from_millis(1500),
-            "{name}: {tb:?} (small {ts:?})"
+            took < std::time::Duration::from_millis(1500),
+            "{name}: {took:?}"
         );
     }
 }
@@ -595,7 +620,7 @@ fn skipped_media_rules_are_counted() {
     let css = "@media print { .p { display:none } .q { color:red } @media all { .n { display:none } } } \
                @media (min-width: 600px) { .w { visibility:hidden } } .k { display:none }";
     let (s, f) = scan(css);
-    assert_eq!(f.media_skipped, 3);
+    assert_eq!(f.conditional_skipped, 3);
     assert_eq!(
         (s.len(), f.rules),
         (1, 1),
@@ -609,7 +634,10 @@ fn skipped_media_rules_are_counted() {
         ..Caps::default()
     };
     let (_, f) = style_sheet("@media print { @media print { .x{display:none} } }", &caps);
-    assert!(f.cut.iter().any(|c| c.cap == "css_depth") || f.media_skipped == 0);
+    assert_eq!(
+        f.conditional_skipped, 1,
+        "counted at the level where it was cut"
+    );
     let (_, f) = scan("@media print { @import \"x.css\"; }");
     assert!(f.imports.is_empty());
 }
@@ -703,4 +731,134 @@ fn an_unquoted_url_is_one_token() {
     // An escaped parenthesis does not end the bare address.
     let (s, _) = scan(".a{background:url(x\\)y) } .b{display:none}");
     assert!(hides(&s, "p", &[("class", "b")]));
+}
+
+#[test]
+fn a_full_index_bucket_drops_the_rule_and_names_it() {
+    let rules = |n: usize| {
+        (0..n)
+            .map(|i| format!("[data-x^=\"{i}\"]{{display:none}}"))
+            .collect::<String>()
+    };
+    let (s, f) = scan(&rules(256));
+    assert_eq!((s.len(), f.unmatched_hiding), (256, 0));
+    assert!(f.cut.is_empty());
+    let (s, f) = scan(&rules(257));
+    assert_eq!(s.len(), 256);
+    assert_eq!(f.unmatched_hiding, 1);
+    let hit = f.cut.iter().find(|c| c.cap == "css_bucket").unwrap();
+    assert_eq!((hit.value, hit.max, hit.dropped), (257, 256, 1));
+    // The same with a small cap, both ways.
+    let caps = Caps {
+        max_css_bucket: 2,
+        ..Caps::default()
+    };
+    let (s, f) = style_sheet(&rules(2), &caps);
+    assert_eq!((s.len(), f.cut.is_empty()), (2, true));
+    let (s, f) = style_sheet(&rules(3), &caps);
+    assert_eq!((s.len(), f.cut.len()), (2, 1));
+    // A rule with another, emptier key is kept even when one of its keys is full.
+    let (s, _) = style_sheet(
+        "[a^=\"1\"]{display:none}[a^=\"2\"]{display:none}.c[a^=\"3\"]{display:none}",
+        &caps,
+    );
+    assert_eq!(s.len(), 3);
+    // An identical rule is not another rule.
+    let (s, f) = style_sheet(&"[a^=\"1\"]{display:none}".repeat(10), &caps);
+    assert_eq!((s.len(), f.cut.is_empty()), (1, true));
+}
+
+#[test]
+fn shared_keys_cost_a_bounded_number_of_checks() {
+    // 40,000 rules under one attribute name, for each operator that cannot be keyed by value.
+    let shapes: [(&str, MakeCss); 4] = [
+        (
+            "^=",
+            Box::new(|i| format!("a[href^=\"/p{i}/\"]{{display:none}}")),
+        ),
+        (
+            "$=",
+            Box::new(|i| format!("a[href$=\"{i}.png\"]{{display:none}}")),
+        ),
+        (
+            "*=",
+            Box::new(|i| format!("a[href*=\"k{i}k\"]{{display:none}}")),
+        ),
+        (
+            "|=",
+            Box::new(|i| format!("a[href|=\"en-{i}\"]{{display:none}}")),
+        ),
+    ];
+    for (op, rule) in shapes {
+        let css: String = (0..40_000).map(&rule).collect();
+        let (s, f) = scan(&css);
+        // A rule `a[...]` has two keys (the name and the type), so two full buckets at most.
+        assert_eq!(s.len(), 512, "{op}");
+        assert_eq!(f.unmatched_hiding, 40_000 - 512, "{op}");
+        let mut checks = 0;
+        assert!(!s.hides_counted("a", &[("href", "/other")], &mut checks));
+        assert!(checks <= 520, "{op}: {checks} checks");
+    }
+    // A shared class with distinct attribute values: the rarest key is the value, so all stay.
+    let css: String = (0..1000)
+        .map(|i| format!(".btn[data-i=\"{i}\"]{{display:none}}"))
+        .collect();
+    let (s, f) = scan(&css);
+    assert_eq!((s.len(), f.unmatched_hiding), (1000, 0));
+    let mut checks = 0;
+    assert!(s.hides_counted("a", &[("class", "btn x"), ("data-i", "512")], &mut checks));
+    assert!(!s.hides_counted("a", &[("class", "btn"), ("data-i", "none")], &mut checks));
+    assert!(checks < 40, "{checks}");
+}
+
+#[test]
+fn escapes_of_wide_characters_decode_whole() {
+    for (css, class) in [
+        (".a\\\u{e9}{display:none}", "a\u{e9}"),
+        (".a\\\u{65e5}b{display:none}", "a\u{65e5}b"),
+        (".\\\u{1f600}{display:none}", "\u{1f600}"),
+        (".\\\u{65e5}\\\u{65e5}{display:none}", "\u{65e5}\u{65e5}"),
+    ] {
+        let (s, _) = scan(css);
+        assert!(hides(&s, "p", &[("class", class)]), "{css}");
+        assert!(!hides(&s, "p", &[("class", "x")]), "{css}");
+    }
+    // A hex escape of the same character reads the same.
+    let (s, _) = scan(".a\\65e5 {display:none}");
+    assert!(hides(&s, "p", &[("class", "a\u{65e5}")]));
+}
+
+#[test]
+fn bracket_kinds_are_not_tracked_below_the_cap() {
+    // Cap 2: the third bracket is only counted, so the `)` that follows it closes it and the
+    // block still ends at its own brace. Typed to a third level it would not.
+    let caps = Caps {
+        max_css_depth: 2,
+        ..Caps::default()
+    };
+    let (s, _) = style_sheet(".a{x:(([)))} .b{display:none}", &caps);
+    assert!(hides(&s, "p", &[("class", "b")]));
+}
+
+#[test]
+fn every_skipped_conditional_block_is_counted() {
+    let css = "@media print { .a{display:none} } @supports not (display:grid) { .b{display:none} } \
+               @container (min-width:1px) { .c{visibility:hidden} .d{color:red} } \
+               @scope (.x) { .e{display:none} } @media screen { .f{display:none} } \
+               @keyframes k { from { display:none } } @font-face { display:none }";
+    let (s, f) = scan(css);
+    assert_eq!(f.conditional_skipped, 4);
+    assert_eq!(s.len(), 1);
+    // Blocks cut by the depth cap count the rules at their own level.
+    let caps = Caps {
+        max_css_depth: 1,
+        ..Caps::default()
+    };
+    let deep = "@media all { @media all { .a{display:none} .b{color:red} @media all { .z{display:none} } .c{display:none} } }";
+    let (s, f) = style_sheet(deep, &caps);
+    assert!(s.is_empty());
+    assert_eq!(f.conditional_skipped, 2);
+    assert!(f.cut.iter().any(|c| c.cap == "css_depth"));
+    let (_, f) = style_sheet("@media print { @media print { .a{display:none} } }", &caps);
+    assert_eq!(f.conditional_skipped, 1);
 }
