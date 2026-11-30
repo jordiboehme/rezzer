@@ -11,8 +11,9 @@ fn scan(css: &str) -> (StyleSheet, CssFacts) {
     style_sheet(css, &Caps::default())
 }
 
+/// The yes or no of a complete answer; a test that expects a stop checks it itself.
 fn hides(sheet: &StyleSheet, tag: &str, attrs: &[(&str, &str)]) -> bool {
-    sheet.hides(tag, attrs)
+    sheet.hides_counted(tag, attrs, &mut 0).hidden
 }
 
 #[test]
@@ -547,14 +548,14 @@ fn attribute_rules_are_indexed_by_their_value() {
         "[href^=\"http:\"]{display:none} [src$=\".gif\"]{display:none} [alt*=ad]{display:none}",
     );
     assert_eq!(f.unmatched_hiding, 0);
-    assert!(s.hides("a", &[("href", "http://x")]) && !s.hides("a", &[("href", "https://x")]));
-    assert!(s.hides("img", &[("src", "a.gif")]) && !s.hides("img", &[("src", "a.gifs")]));
-    assert!(s.hides("img", &[("alt", "a bad ad")]) && !s.hides("img", &[("alt", "a")]));
+    assert!(hides(&s, "a", &[("href", "http://x")]) && !hides(&s, "a", &[("href", "https://x")]));
+    assert!(hides(&s, "img", &[("src", "a.gif")]) && !hides(&s, "img", &[("src", "a.gifs")]));
+    assert!(hides(&s, "img", &[("alt", "a bad ad")]) && !hides(&s, "img", &[("alt", "a")]));
     // Operators on their own terms.
     let (s, _) = scan("[a~=x]{display:none}[b|=en]{display:none}");
-    assert!(s.hides("p", &[("a", "y x z")]) && !s.hides("p", &[("a", "xx")]));
-    assert!(s.hides("p", &[("b", "en")]) && s.hides("p", &[("b", "en-US")]));
-    assert!(!s.hides("p", &[("b", "english")]) && !s.hides("p", &[("b", "e")]));
+    assert!(hides(&s, "p", &[("a", "y x z")]) && !hides(&s, "p", &[("a", "xx")]));
+    assert!(hides(&s, "p", &[("b", "en")]) && hides(&s, "p", &[("b", "en-US")]));
+    assert!(!hides(&s, "p", &[("b", "english")]) && !hides(&s, "p", &[("b", "e")]));
     // Empty values for the substring operators match nothing: not read.
     let (_, f) = scan("[a^=\"\"]{display:none} [a~=\"\"]{display:none} [a~=\"x y\"]{display:none}");
     assert_eq!(f.unmatched_hiding, 3);
@@ -567,31 +568,31 @@ fn html_and_body_are_never_hidden() {
     );
     assert_eq!(f.unmatched_hiding, 0);
     for tag in ["html", "HTML", "body"] {
-        assert!(!s.hides(tag, &[("class", "loading")]), "{tag}");
-        assert!(!s.hides(tag, &[("id", "root")]));
-        assert!(!s.hides(tag, &[("data-x", "")]));
+        assert!(!hides(&s, tag, &[("class", "loading")]), "{tag}");
+        assert!(!hides(&s, tag, &[("id", "root")]));
+        assert!(!hides(&s, tag, &[("data-x", "")]));
         // The caller can see that a rule matched the page root, to count it as unmatched.
-        assert!(s.hides_page_root(tag, &[("class", "loading")]));
-        assert!(!s.hides_page_root(tag, &[("class", "none")]));
+        assert!(s.hides_page_root(tag, &[("class", "loading")]).hidden);
+        assert!(!s.hides_page_root(tag, &[("class", "none")]).hidden);
     }
-    assert!(s.hides("div", &[("class", "loading")]));
-    assert!(!s.hides_page_root("div", &[("class", "loading")]));
+    assert!(hides(&s, "div", &[("class", "loading")]));
+    assert!(!s.hides_page_root("div", &[("class", "loading")]).hidden);
 }
 
 #[test]
 fn attribute_values_that_html_compares_without_case() {
     let (s, _) = scan("input[type=hidden]{display:none} a[href=\"X\"]{display:none}");
-    assert!(s.hides("input", &[("type", "HIDDEN")]));
-    assert!(s.hides("input", &[("type", "hidden")]));
-    assert!(s.hides("a", &[("href", "X")]) && !s.hides("a", &[("href", "x")]));
+    assert!(hides(&s, "input", &[("type", "HIDDEN")]));
+    assert!(hides(&s, "input", &[("type", "hidden")]));
+    assert!(hides(&s, "a", &[("href", "X")]) && !hides(&s, "a", &[("href", "x")]));
     let mut checks = 0;
     assert!(
         s.hides_counted("input", &[("type", "Hidden")], &mut checks)
             .hidden
     );
     let (s, _) = scan("[class=A]{display:none} [rel~=NoFollow]{display:none}");
-    assert!(s.hides("p", &[("class", "A")]) && !s.hides("p", &[("class", "a")]));
-    assert!(s.hides("a", &[("rel", "nofollow")]));
+    assert!(hides(&s, "p", &[("class", "A")]) && !hides(&s, "p", &[("class", "a")]));
+    assert!(hides(&s, "a", &[("rel", "nofollow")]));
 }
 
 #[test]
@@ -1008,4 +1009,77 @@ fn a_list_of_millions_of_selectors_is_not_collected() {
     let css = format!("{}.z{{display:none}}", ".a,".repeat((8 << 20) / 3 - 100));
     let (s, f) = scan(&css);
     assert_eq!((s.len(), f.rules), (2, 1));
+}
+
+#[test]
+fn a_dash_match_rule_finds_a_long_value() {
+    let (s, _) = scan("[data-x|=a]{display:none}");
+    let long = format!("a-{}", "x".repeat(300));
+    for (value, want) in [
+        ("a", true),
+        ("a-xx", true),
+        (long.as_str(), true),
+        (&format!("a-{}", "x".repeat(254)), true),
+        (&format!("a-{}", "x".repeat(255)), true),
+        (&format!("a-{}", "x".repeat(256)), true),
+        (&format!("ab-{}", "x".repeat(300)), false),
+        (&format!("{}-x", "a".repeat(300)), false),
+    ] {
+        let got = s.hides_counted("div", &[("data-x", value)], &mut 0);
+        assert_eq!(got.hidden, want, "value of {} bytes", value.len());
+        assert!(got.complete(), "nothing was left unchecked: {got:?}");
+    }
+    // Case-insensitive attribute values still fold a long value.
+    let (s, _) = scan("[lang|=EN]{display:none}");
+    let long = format!("en-{}", "X".repeat(400));
+    assert!(s.hides_counted("p", &[("lang", &long)], &mut 0).hidden);
+}
+
+#[test]
+fn the_page_root_answer_reports_an_early_stop() {
+    let caps = Caps {
+        max_css_checks: 3,
+        ..Caps::default()
+    };
+    let css: String = (0..5)
+        .map(|i| format!("[a^=\"{i}\"]{{display:none}}"))
+        .collect();
+    let (s, _) = style_sheet(&css, &caps);
+    let got = s.hides_page_root("html", &[("a", "zz")]);
+    assert!(!got.hidden && got.not_checked, "{got:?}");
+    // Any other element gives the empty answer.
+    assert_eq!(
+        s.hides_page_root("div", &[("a", "zz")]),
+        htmlparts::HideCheck::default()
+    );
+}
+
+#[test]
+fn the_work_of_a_probe_grows_with_its_checks_and_its_text() {
+    let Some(_) = work_steps() else { return };
+    // Ten checks and three bytes of attribute text in a small element.
+    let css: String = (1..=5)
+        .map(|i| format!("p[a^=\"{i}\"]{{display:none}}"))
+        .collect();
+    let (s, _) = scan(&css);
+    let before = work_steps().unwrap();
+    let mut checks = 0;
+    let _ = s.hides_counted("p", &[("a", "zz")], &mut checks);
+    let spent = work_steps().unwrap() - before;
+    assert_eq!(checks, 10);
+    assert!(
+        spent >= checks + 3,
+        "{spent} steps for {checks} checks and 3 bytes of text"
+    );
+    // A long attribute value is charged by its bytes, even with almost no checks.
+    let text = "w ".repeat(20_000);
+    let before = work_steps().unwrap();
+    let mut few = 0;
+    let _ = s.hides_counted("p", &[("class", &text)], &mut few);
+    let spent = work_steps().unwrap() - before;
+    assert!(
+        spent >= text.len() as u64,
+        "{spent} steps for {} bytes",
+        text.len()
+    );
 }

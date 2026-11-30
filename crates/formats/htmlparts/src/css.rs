@@ -22,7 +22,7 @@
 //!   is not applied: such rules are anti-flicker patterns that a script undoes, and reading
 //!   them would drop everything. They count as unmatched. A rule that only reaches the root
 //!   by class or id (`.loading` on `<html class="loading">`) cannot be told apart when the
-//!   sheet is read, so [`StyleSheet::hides`] never hides the `html` and `body` elements, and
+//!   sheet is read, so [`StyleSheet::hides_counted`] never hides the `html` and `body` elements, and
 //!   [`StyleSheet::hides_page_root`] tells the caller that such a rule matched, to count it
 //!   with the unmatched ones.
 //!
@@ -288,16 +288,10 @@ impl StyleSheet {
         self.rules.is_empty()
     }
 
-    /// True when a hiding rule matches an element with this local name (compared without
-    /// case) and these attributes as (name, value) pairs. The `html` and `body` elements are
-    /// never hidden: a rule that matches them is a page-wide pattern (see
-    /// [`StyleSheet::hides_page_root`]). This ignores the per-element limits' report; use
-    /// [`StyleSheet::hides_counted`] to learn that the answer is not complete.
-    pub fn hides(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
-        self.hides_counted(tag, attrs, &mut 0).hidden
-    }
-
-    /// Like [`StyleSheet::hides`] with the full answer, and adds to `checks` every key looked
+    /// Whether a hiding rule matches an element with this local name (compared without case)
+    /// and these attributes as (name, value) pairs, with the report of the per-element limits.
+    /// There is no plain yes or no on purpose: an element that reached a limit has an answer
+    /// that is not complete (see [`HideCheck`]), and the caller must count that.    /// Adds to `checks` every key looked
     /// up and every rule tested, so the caller can charge them to its work budget. One element
     /// costs at most `Caps::max_css_checks` checks and looks up at most `Caps::max_css_keys`
     /// class words and attribute names; what was left unchecked is in the answer.
@@ -308,12 +302,17 @@ impl StyleSheet {
         self.probe(tag, attrs, checks)
     }
 
-    /// True when a hiding rule matches the `html` or `body` element. Such a rule is not
-    /// applied (it would drop the whole page). The caller counts it once per page, as a flag
-    /// (one more unmatched hiding rule when any `html` or `body` element gives true), not as a
-    /// number of rules.
-    pub fn hides_page_root(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
-        is_page_root(tag) && self.probe(tag, attrs, &mut 0).hidden
+    /// The answer for the `html` or `body` element, where a matching rule is not applied (it
+    /// would drop the whole page); any other element gives the empty answer. The caller counts
+    /// the page once, as a flag (one more unmatched hiding rule when `hidden` or `not_checked`
+    /// is true for any `html` or `body` element: an element that stopped early may have had a
+    /// match), not as a number of rules.
+    pub fn hides_page_root(&self, tag: &str, attrs: &[(&str, &str)]) -> HideCheck {
+        if is_page_root(tag) {
+            self.probe(tag, attrs, &mut 0)
+        } else {
+            HideCheck::default()
+        }
     }
 
     fn probe(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> HideCheck {
@@ -499,15 +498,26 @@ impl Prober<'_> {
             if self.look(&format!("[{name}"), out) {
                 return;
             }
+            // `=` matches the whole value, so a value over the length limit has no key; `|=`
+            // matches on the part before the first `-`, which is short whatever the value.
             if value.len() <= MAX_IDENT_BYTES {
                 let v = if ci_values(&name) {
                     value.to_ascii_lowercase()
                 } else {
                     value.to_owned()
                 };
-                if self.look(&format!("[{name}={v}"), out)
-                    || self.look(&format!("[{name}|{}", first_segment(&v)), out)
-                {
+                if self.look(&format!("[{name}={v}"), out) {
+                    return;
+                }
+            }
+            let segment = first_segment(value);
+            if segment.len() <= MAX_IDENT_BYTES {
+                let seg = if ci_values(&name) {
+                    segment.to_ascii_lowercase()
+                } else {
+                    segment.to_owned()
+                };
+                if self.look(&format!("[{name}|{seg}"), out) {
                     return;
                 }
             }

@@ -25,9 +25,9 @@ fuzz_target!(|data: &[u8]| {
     let mut checks = 0;
     let _got = sheet.hides_counted("div", &[("class", "a b"), ("id", "x"), ("hidden", "")], &mut checks);
     assert!(checks <= caps.max_css_checks as u64 + 1);
-    let _ = sheet.hides("", &[]);
+    let _ = sheet.hides_counted("", &[], &mut 0);
     let _ = inline_style_hides(&css);
     // The whole text under the default caps too.
     let (full, _) = style_sheet(&css, &Caps::default());
-    let _ = full.hides("p", &[("class", "a")]);
+    let _ = full.hides_counted("p", &[("class", "a")], &mut 0);
 });

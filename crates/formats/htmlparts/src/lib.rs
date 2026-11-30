@@ -251,7 +251,9 @@ pub struct Caps {
     /// the buckets an element reaches; 2,048 is ten times the checks of an ordinary element
     /// with two full buckets (about 520) and costs a few microseconds. The bucket number 256
     /// is a round bound, not measured on a corpus; the measure task checks it against the
-    /// hiding rules per key of the corpus pages.
+    /// hiding rules per key of the corpus pages. An element that reaches the cap costs about
+    /// 50 microseconds, so a page of N elements costs at most N times that: the caller
+    /// charges the checks of each element to its work budget, not once per page.
     pub max_css_checks: usize,
 }
 
