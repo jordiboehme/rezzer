@@ -44,10 +44,7 @@ mod work;
 mod xml;
 mod xmlscan;
 
-pub use css::{
-    CssFacts, StyleSheet, inline_style_hides, largest_decode_slice, reset_largest_decode_slice,
-    style_sheet,
-};
+pub use css::{CssFacts, HideCheck, StyleSheet, inline_style_hides, style_sheet};
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
@@ -242,6 +239,20 @@ pub struct Caps {
     /// element at a few hundred. (Not measured on a corpus: the hiding rules of real pages
     /// are few.)
     pub max_css_bucket: usize,
+    /// Class words and attribute names of one element that a style sheet looks up (`CapHit
+    /// "css_keys"`; the rest are not looked up and are counted in the answer). Reason: real
+    /// elements carry a few classes and a few attributes (a utility-class page has up to
+    /// about 30 classes); 64 is twice that, and each key can reach a full bucket, so this
+    /// bounds the work of one element together with [`Caps::max_css_checks`].
+    pub max_css_keys: usize,
+    /// Checks (keys looked up plus rules tested) for one element against a style sheet
+    /// (`CapHit "css_checks"`). An element that reaches it is reported as "hiding not
+    /// checked", never as visible. Reason: the bucket cap bounds one bucket (256 rules), not
+    /// the buckets an element reaches; 2,048 is ten times the checks of an ordinary element
+    /// with two full buckets (about 520) and costs a few microseconds. The bucket number 256
+    /// is a round bound, not measured on a corpus; the measure task checks it against the
+    /// hiding rules per key of the corpus pages.
+    pub max_css_checks: usize,
 }
 
 impl Default for Caps {
@@ -268,6 +279,8 @@ impl Default for Caps {
             max_css_depth: 32,
             max_css_parts: 16,
             max_css_bucket: 256,
+            max_css_keys: 64,
+            max_css_checks: 2048,
         }
     }
 }

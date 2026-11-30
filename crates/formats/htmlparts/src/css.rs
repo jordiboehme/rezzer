@@ -200,13 +200,47 @@ fn first_segment(v: &str) -> &str {
 }
 
 /// The hiding rules of a style sheet, ready to match elements.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleSheet {
     rules: Vec<Compound>,
     /// Rule indexes by key: `#id`, `.class`, `[name`, `[name=value`, `[name~word`,
     /// `[name|segment` or `<tag`.
     index: BTreeMap<String, Vec<u32>>,
     seen: BTreeSet<Compound>,
+    /// Compounds dropped because their bucket was full, up to `Caps::max_css_rules`, so a
+    /// repeated one is counted once.
+    refused: BTreeSet<Compound>,
+    /// The per-element limits of [`Caps`] this sheet was built with.
+    max_keys: usize,
+    max_checks: usize,
+}
+
+impl Default for StyleSheet {
+    fn default() -> Self {
+        let caps = Caps::default();
+        StyleSheet::with_limits(caps.max_css_keys, caps.max_css_checks)
+    }
+}
+
+/// The answer of [`StyleSheet::hides_counted`] for one element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HideCheck {
+    /// A hiding rule matched.
+    pub hidden: bool,
+    /// The element reached `Caps::max_css_checks` before every key was looked at, so the
+    /// answer is not complete: "hiding not checked". Never read it as visible. The caller
+    /// records `CapHit "css_checks"` and counts the element once.
+    pub not_checked: bool,
+    /// Class words and attribute names past `Caps::max_css_keys` that were not looked up.
+    /// The caller records `CapHit "css_keys"` and counts them.
+    pub keys_dropped: u32,
+}
+
+impl HideCheck {
+    /// True when every key of the element was looked at.
+    pub fn complete(&self) -> bool {
+        !self.not_checked && self.keys_dropped == 0
+    }
 }
 
 /// What a scan found besides the rules.
@@ -233,6 +267,17 @@ pub struct CssFacts {
 }
 
 impl StyleSheet {
+    fn with_limits(max_keys: usize, max_checks: usize) -> Self {
+        StyleSheet {
+            rules: Vec::new(),
+            index: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            refused: BTreeSet::new(),
+            max_keys,
+            max_checks,
+        }
+    }
+
     /// Number of selectors kept.
     pub fn len(&self) -> usize {
         self.rules.len()
@@ -246,17 +291,19 @@ impl StyleSheet {
     /// True when a hiding rule matches an element with this local name (compared without
     /// case) and these attributes as (name, value) pairs. The `html` and `body` elements are
     /// never hidden: a rule that matches them is a page-wide pattern (see
-    /// [`StyleSheet::hides_page_root`]).
+    /// [`StyleSheet::hides_page_root`]). This ignores the per-element limits' report; use
+    /// [`StyleSheet::hides_counted`] to learn that the answer is not complete.
     pub fn hides(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
-        self.hides_counted(tag, attrs, &mut 0)
+        self.hides_counted(tag, attrs, &mut 0).hidden
     }
 
-    /// Like [`StyleSheet::hides`], and adds to `checks` every key looked up and every rule
-    /// tested, so the caller can charge them to its work budget. The cost of one call is the
-    /// element's own keys plus the rules in their buckets.
-    pub fn hides_counted(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> bool {
+    /// Like [`StyleSheet::hides`] with the full answer, and adds to `checks` every key looked
+    /// up and every rule tested, so the caller can charge them to its work budget. One element
+    /// costs at most `Caps::max_css_checks` checks and looks up at most `Caps::max_css_keys`
+    /// class words and attribute names; what was left unchecked is in the answer.
+    pub fn hides_counted(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> HideCheck {
         if is_page_root(tag) {
-            return false;
+            return HideCheck::default();
         }
         self.probe(tag, attrs, checks)
     }
@@ -266,79 +313,66 @@ impl StyleSheet {
     /// (one more unmatched hiding rule when any `html` or `body` element gives true), not as a
     /// number of rules.
     pub fn hides_page_root(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
-        is_page_root(tag) && self.probe(tag, attrs, &mut 0)
+        is_page_root(tag) && self.probe(tag, attrs, &mut 0).hidden
     }
 
-    fn probe(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> bool {
+    fn probe(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> HideCheck {
+        let mut out = HideCheck::default();
         if self.rules.is_empty() {
-            return false;
+            return out;
         }
+        // The element once: attribute names in lower case (the first of a name counts), the
+        // class words as a set. Every byte of the attribute text is charged to the work count.
         let tag = tag.to_ascii_lowercase();
-        let mut keys: Vec<String> = vec![format!("<{tag}")];
-        for (name, value) in attrs {
-            let name = name.to_ascii_lowercase();
-            keys.push(format!("[{name}"));
-            if name == "id" {
-                keys.push(format!("#{value}"));
-            } else if name == "class" {
-                for c in value
-                    .split(|c: char| c.is_ascii_whitespace())
-                    .filter(|c| !c.is_empty())
-                {
-                    keys.push(format!(".{c}"));
-                }
-            }
-            if value.len() <= MAX_IDENT_BYTES {
-                let value = if ci_values(&name) {
-                    value.to_ascii_lowercase()
-                } else {
-                    (*value).to_owned()
-                };
-                keys.push(format!("[{name}={value}"));
-                keys.push(format!("[{name}|{}", first_segment(&value)));
-            }
-            for w in value
-                .split(|c: char| c.is_ascii_whitespace())
-                .filter(|w| !w.is_empty() && w.len() <= MAX_IDENT_BYTES)
-            {
-                let w = if ci_values(&name) {
-                    w.to_ascii_lowercase()
-                } else {
-                    w.to_owned()
-                };
-                keys.push(format!("[{name}~{w}"));
-            }
+        let mut by_name: BTreeMap<String, &str> = BTreeMap::new();
+        let mut text = 0u64;
+        for (n, v) in attrs {
+            text += (n.len() + v.len()) as u64;
+            by_name.entry(n.to_ascii_lowercase()).or_insert(*v);
         }
-        let mut found = false;
-        for k in &keys {
-            *checks += 1;
-            let Some(bucket) = self.index.get(k) else {
-                continue;
-            };
-            for &i in bucket {
-                *checks += 1;
-                if self
-                    .rules
-                    .get(i as usize)
-                    .is_some_and(|r| r.matches(&tag, attrs))
-                {
-                    found = true;
-                    break;
-                }
-            }
-            if found {
-                break;
-            }
-        }
-        work::add(*checks);
-        found
+        work::add(text);
+        let classes: BTreeSet<&str> = by_name
+            .get("class")
+            .map(|c| {
+                c.split(|c: char| c.is_ascii_whitespace())
+                    .filter(|w| !w.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let view = View {
+            tag: &tag,
+            attrs: &by_name,
+            classes: &classes,
+        };
+        let mut p = Prober {
+            sheet: self,
+            view: &view,
+            used: 0,
+            found: false,
+            stopped: false,
+        };
+        p.run(attrs, &mut out);
+        *checks += p.used as u64;
+        work::add(p.used as u64);
+        out.hidden = p.found;
+        out
     }
 
-    /// Keeps a compound. `Err(size)` when its rarest bucket already holds `max_bucket` rules
-    /// (`size` of them): it is dropped, so the cost of matching an element stays bounded.
-    fn add(&mut self, c: Compound, max_bucket: usize) -> Result<(), usize> {
+    /// Keeps a compound. `Err(Some(size))` when its rarest bucket already holds `max_bucket`
+    /// rules (`size` of them): it is dropped, so the cost of matching an element stays
+    /// bounded. `Err(None)` when the same compound was dropped before (tracked up to
+    /// `max_rules` of them, so the count of dropped rules is of distinct rules).
+    fn add(
+        &mut self,
+        c: Compound,
+        max_bucket: usize,
+        max_rules: usize,
+    ) -> Result<(), Option<usize>> {
         if self.seen.contains(&c) {
             return Ok(());
+        }
+        if self.refused.contains(&c) {
+            return Err(None);
         }
         // The rarest key at this moment: the one with the fewest rules so far. An attribute
         // test with `=`, `~=` or `|=` is keyed by its value, so rules that differ only in the
@@ -363,13 +397,134 @@ impl StyleSheet {
             .unwrap_or_default();
         let size = self.index.get(&key).map_or(0, Vec::len);
         if size >= max_bucket {
-            return Err(size);
+            if self.refused.len() < max_rules {
+                self.refused.insert(c);
+            }
+            return Err(Some(size));
         }
         self.seen.insert(c.clone());
         let at = self.rules.len() as u32;
         self.rules.push(c);
         self.index.entry(key).or_default().push(at);
         Ok(())
+    }
+}
+
+/// An element prepared for matching.
+struct View<'a> {
+    tag: &'a str,
+    /// Attribute values by lower-case name.
+    attrs: &'a BTreeMap<String, &'a str>,
+    classes: &'a BTreeSet<&'a str>,
+}
+
+/// One element's walk over the index, with its checks counted against the cap.
+struct Prober<'a> {
+    sheet: &'a StyleSheet,
+    view: &'a View<'a>,
+    used: usize,
+    found: bool,
+    stopped: bool,
+}
+
+impl Prober<'_> {
+    /// Looks up one key and tests the rules under it. `true` when the walk is over: a rule
+    /// matched, or the checks of this element ran out.
+    fn look(&mut self, key: &str, out: &mut HideCheck) -> bool {
+        if self.stopped {
+            return true;
+        }
+        self.used += 1;
+        if self.used > self.sheet.max_checks {
+            self.stopped = true;
+            out.not_checked = true;
+            return true;
+        }
+        let Some(bucket) = self.sheet.index.get(key) else {
+            return false;
+        };
+        for &i in bucket {
+            self.used += 1;
+            if self.used > self.sheet.max_checks {
+                self.stopped = true;
+                out.not_checked = true;
+                return true;
+            }
+            if self
+                .sheet
+                .rules
+                .get(i as usize)
+                .is_some_and(|r| r.matches(self.view))
+            {
+                self.found = true;
+                self.stopped = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn run(&mut self, attrs: &[(&str, &str)], out: &mut HideCheck) {
+        let mut keys = 0usize;
+        if self.look(&format!("<{}", self.view.tag), out) {
+            return;
+        }
+        if let Some(id) = self.view.attrs.get("id")
+            && self.look(&format!("#{id}"), out)
+        {
+            return;
+        }
+        for w in self.view.classes {
+            if keys >= self.sheet.max_keys {
+                out.keys_dropped = out.keys_dropped.saturating_add(1);
+                continue;
+            }
+            keys += 1;
+            if self.look(&format!(".{w}"), out) {
+                return;
+            }
+        }
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for (name, _) in attrs {
+            let name = name.to_ascii_lowercase();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            if keys >= self.sheet.max_keys {
+                out.keys_dropped = out.keys_dropped.saturating_add(1);
+                continue;
+            }
+            keys += 1;
+            let value = self.view.attrs.get(&name).copied().unwrap_or("");
+            if self.look(&format!("[{name}"), out) {
+                return;
+            }
+            if value.len() <= MAX_IDENT_BYTES {
+                let v = if ci_values(&name) {
+                    value.to_ascii_lowercase()
+                } else {
+                    value.to_owned()
+                };
+                if self.look(&format!("[{name}={v}"), out)
+                    || self.look(&format!("[{name}|{}", first_segment(&v)), out)
+                {
+                    return;
+                }
+            }
+            for w in value
+                .split(|c: char| c.is_ascii_whitespace())
+                .filter(|w| !w.is_empty() && w.len() <= MAX_IDENT_BYTES)
+            {
+                let w = if ci_values(&name) {
+                    w.to_ascii_lowercase()
+                } else {
+                    w.to_owned()
+                };
+                if self.look(&format!("[{name}~{w}"), out) {
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -404,35 +559,25 @@ impl AttrTest {
 }
 
 impl Compound {
-    fn matches(&self, tag: &str, attrs: &[(&str, &str)]) -> bool {
-        let value_of = |name: &str| {
-            attrs
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, v)| *v)
-        };
-        if self.tag.as_deref().is_some_and(|t| t != tag) {
+    fn matches(&self, view: &View<'_>) -> bool {
+        if self.tag.as_deref().is_some_and(|t| t != view.tag) {
             return false;
         }
         if let Some(id) = &self.id
-            && value_of("id") != Some(id.as_str())
+            && view.attrs.get("id") != Some(&id.as_str())
         {
             return false;
         }
-        if !self.classes.is_empty() {
-            let class = value_of("class").unwrap_or("");
-            for want in &self.classes {
-                if !class
-                    .split(|c: char| c.is_ascii_whitespace())
-                    .any(|c| c == want)
-                {
-                    return false;
-                }
-            }
+        if !self
+            .classes
+            .iter()
+            .all(|c| view.classes.contains(c.as_str()))
+        {
+            return false;
         }
         self.attrs
             .iter()
-            .all(|t| value_of(&t.name).is_some_and(|have| t.matches(have)))
+            .all(|t| view.attrs.get(&t.name).is_some_and(|have| t.matches(have)))
     }
 }
 
@@ -450,27 +595,6 @@ fn decode_char(bytes: &[u8]) -> Option<char> {
     #[cfg(debug_assertions)]
     LARGEST_DECODE.with(|l| l.set(l.get().max(bytes.len())));
     std::str::from_utf8(bytes).ok()?.chars().next()
-}
-
-/// The largest slice the escape decoder was given on this thread since the last
-/// [`reset_largest_decode_slice`]; `None` in a release build. For tests.
-#[doc(hidden)]
-pub fn largest_decode_slice() -> Option<usize> {
-    #[cfg(debug_assertions)]
-    {
-        Some(LARGEST_DECODE.with(std::cell::Cell::get))
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        None
-    }
-}
-
-/// Sets the value of [`largest_decode_slice`] back to 0. For tests.
-#[doc(hidden)]
-pub fn reset_largest_decode_slice() {
-    #[cfg(debug_assertions)]
-    LARGEST_DECODE.with(|l| l.set(0));
 }
 
 fn is_ident_byte(c: u8) -> bool {
@@ -835,32 +959,36 @@ pub fn inline_style_hides(style: &str) -> bool {
     fx.hides()
 }
 
-/// The selectors of a list, each `Ok(compound)` or `Err(())` when it is not read, and the most
-/// classes plus attribute tests one compound had when it was over `max_parts` (else 0).
+/// Reads the selectors of a list one at a time and hands each to `f` as `Ok(compound)` or
+/// `Err(())` when it is not read; `f` returns false to stop. Also sets `over` to the most
+/// classes plus attribute tests one compound had when it was over `max_parts`. Nothing is
+/// collected, so a list of millions of selectors costs no memory beyond what `f` keeps.
 fn selectors(
     prelude: &[u8],
     max_depth: usize,
     max_parts: usize,
-) -> (Vec<Result<Compound, ()>>, usize) {
-    let mut out = Vec::new();
-    let mut over = 0;
+    over: &mut usize,
+    f: &mut dyn FnMut(Result<Compound, ()>) -> bool,
+) {
     let mut s = Scan::new(prelude, max_depth);
     loop {
         let start = s.pos;
         s.skip_to(b",");
-        out.push(selector(
+        let one = selector(
             &prelude[start..s.pos.min(prelude.len())],
             max_depth,
             max_parts,
-            &mut over,
-        ));
+            over,
+        );
+        if !f(one) {
+            return;
+        }
         if s.peek(0) == Some(b',') {
             s.pos += 1;
         } else {
-            break;
+            return;
         }
     }
-    (out, over)
 }
 
 fn selector(
@@ -1132,57 +1260,75 @@ impl Sheet<'_> {
             return;
         }
         let mut unmatched = false;
-        let (list, over) = selectors(
-            &self.s.b[start..prelude_end],
+        let b = self.s.b;
+        let (depth, parts, max_rules, max_bucket) = (
             self.depth(),
             self.caps.max_css_parts,
+            self.caps.max_css_rules,
+            self.caps.max_css_bucket,
+        );
+        let mut over = 0;
+        selectors(
+            &b[start..prelude_end],
+            depth,
+            parts,
+            &mut over,
+            &mut |sel| {
+                match sel {
+                    Ok(c) => {
+                        if self.out.len() >= max_rules {
+                            record_at(
+                                &mut self.facts.cut,
+                                "css_rules",
+                                self.out.len() as u64 + 1,
+                                max_rules as u64,
+                                Some(start as u64),
+                                (b.len() - start) as u64,
+                                0,
+                                0,
+                            );
+                            self.stopped = true;
+                            return false;
+                        }
+                        match self.out.add(c, max_bucket, max_rules) {
+                            Ok(()) => {}
+                            Err(why) => {
+                                // The bucket of its rarest key is full: not applied, and counted.
+                                unmatched = true;
+                                if let Some(size) = why {
+                                    record_at(
+                                        &mut self.facts.cut,
+                                        "css_bucket",
+                                        size as u64 + 1,
+                                        max_bucket as u64,
+                                        Some(start as u64),
+                                        0,
+                                        1,
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(()) => unmatched = true,
+                }
+                true
+            },
         );
         if over > 0 {
             record_at(
                 &mut self.facts.cut,
                 "css_parts",
                 over as u64,
-                self.caps.max_css_parts as u64,
+                parts as u64,
                 Some(start as u64),
                 0,
                 0,
                 0,
             );
         }
-        for sel in list {
-            match sel {
-                Ok(c) => {
-                    if self.out.len() >= self.caps.max_css_rules {
-                        record_at(
-                            &mut self.facts.cut,
-                            "css_rules",
-                            self.out.len() as u64 + 1,
-                            self.caps.max_css_rules as u64,
-                            Some(start as u64),
-                            (self.s.b.len() - start) as u64,
-                            0,
-                            0,
-                        );
-                        self.stopped = true;
-                        return;
-                    }
-                    if let Err(size) = self.out.add(c, self.caps.max_css_bucket) {
-                        // The bucket of its rarest key is full: not applied, and counted.
-                        unmatched = true;
-                        record_at(
-                            &mut self.facts.cut,
-                            "css_bucket",
-                            size as u64 + 1,
-                            self.caps.max_css_bucket as u64,
-                            Some(start as u64),
-                            0,
-                            1,
-                            0,
-                        );
-                    }
-                }
-                Err(()) => unmatched = true,
-            }
+        if self.stopped {
+            return;
         }
         if unmatched {
             self.facts.unmatched_hiding += 1;
@@ -1335,7 +1481,7 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
     let mut sheet = Sheet {
         s: Scan::new(&css.as_bytes()[..end], caps.max_css_depth as usize),
         caps,
-        out: StyleSheet::default(),
+        out: StyleSheet::with_limits(caps.max_css_keys, caps.max_css_checks),
         facts: CssFacts::default(),
         stopped: false,
         skipping: 0,
@@ -1366,4 +1512,96 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
         );
     }
     (sheet.out, sheet.facts)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shapes of the escape bug: one escape of a character that is not a hex digit, many times.
+    type Make = Box<dyn Fn(usize) -> String>;
+
+    fn shapes() -> Vec<(&'static str, Make)> {
+        vec![
+            (
+                "selector",
+                Box::new(|n| format!(".a{}{{display:none}}", "\\z".repeat(n / 2))),
+            ),
+            (
+                "declaration name",
+                Box::new(|n| format!("a{{{}:none}}", "\\z".repeat(n / 2))),
+            ),
+            (
+                "attribute",
+                Box::new(|n| format!("[a{}]{{display:none}}", "\\z".repeat(n / 2))),
+            ),
+            (
+                "two-byte",
+                Box::new(|n| format!(".a{}{{display:none}}", "\\\u{e9}".repeat(n / 3))),
+            ),
+            (
+                "three-byte",
+                Box::new(|n| format!(".a{}{{display:none}}", "\\\u{65e5}".repeat(n / 4))),
+            ),
+            (
+                "four-byte",
+                Box::new(|n| format!(".a{}{{display:none}}", "\\\u{1f600}".repeat(n / 5))),
+            ),
+        ]
+    }
+
+    fn largest() -> usize {
+        LARGEST_DECODE.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn escapes_are_decoded_from_their_own_bytes_and_counted() {
+        for (name, make) in shapes() {
+            let (small, big) = (make(128 << 10), make(512 << 10));
+            LARGEST_DECODE.with(|l| l.set(0));
+            let steps = |css: &str| {
+                let before = crate::work_steps();
+                let _ = style_sheet(css, &Caps::default());
+                before.zip(crate::work_steps()).map(|(a, b)| b - a)
+            };
+            let (ws, wb) = (steps(&small), steps(&big));
+            // The decoder is never handed more than one character.
+            #[cfg(debug_assertions)]
+            assert!(
+                largest() <= 4,
+                "{name}: a decode looked at {} bytes",
+                largest()
+            );
+            if let (Some(ws), Some(wb)) = (ws, wb) {
+                assert!(
+                    wb < 8 * big.len() as u64,
+                    "{name}: {wb} steps for {} bytes",
+                    big.len()
+                );
+                assert!(wb <= 5 * ws.max(1), "{name}: {ws} then {wb}");
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_decoder_charges_the_bytes_it_looks_at() {
+        let before = crate::work_steps().unwrap();
+        assert_eq!(decode_char("\u{65e5}".as_bytes()), Some('\u{65e5}'));
+        assert_eq!(crate::work_steps().unwrap() - before, 3);
+        let before = crate::work_steps().unwrap();
+        assert_eq!(decode_char(b"z"), Some('z'));
+        assert_eq!(decode_char(&[0xE6, 0x97]), None);
+        assert_eq!(crate::work_steps().unwrap() - before, 3);
+        // Work grows with the escapes of a sheet.
+        let work = |n: usize| {
+            let before = crate::work_steps().unwrap();
+            let _ = style_sheet(
+                &format!(".a{}{{display:none}}", "\\z".repeat(n)),
+                &Caps::default(),
+            );
+            crate::work_steps().unwrap() - before
+        };
+        assert!(work(2000) > work(1000) + 1000);
+    }
 }

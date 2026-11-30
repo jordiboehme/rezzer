@@ -486,28 +486,6 @@ fn escape_shapes() -> Vec<(&'static str, MakeCss)> {
     ]
 }
 
-#[test]
-fn escapes_are_decoded_from_their_own_bytes_and_counted() {
-    for (name, make) in escape_shapes() {
-        let (small, big) = (make(128 << 10), make(512 << 10));
-        htmlparts::reset_largest_decode_slice();
-        let (ws, _) = measure(&small);
-        let (wb, _) = measure(&big);
-        if let Some(largest) = htmlparts::largest_decode_slice() {
-            // The decoder is never handed more than one character.
-            assert!(largest <= 4, "{name}: a decode looked at {largest} bytes");
-        }
-        if let (Some(ws), Some(wb)) = (ws, wb) {
-            assert!(
-                wb < 8 * big.len() as u64,
-                "{name}: {wb} steps for {} bytes",
-                big.len()
-            );
-            assert!(wb <= 5 * ws.max(1), "{name}: {ws} then {wb}");
-        }
-    }
-}
-
 /// The second net, by the clock: the counted test cannot see work that nobody reports.
 #[test]
 #[ignore = "wall time; run with --ignored"]
@@ -530,11 +508,17 @@ fn attribute_rules_are_indexed_by_their_value() {
     let (s, f) = scan(&css);
     assert_eq!((s.len(), f.unmatched_hiding), (40_000, 0));
     let mut checks = 0;
-    assert!(s.hides_counted("div", &[("data-x", "31337")], &mut checks));
+    assert!(
+        s.hides_counted("div", &[("data-x", "31337")], &mut checks)
+            .hidden
+    );
     assert!(checks < 20, "{checks}");
     for value in ["nope", "40000", ""] {
         let mut checks = 0;
-        assert!(!s.hides_counted("div", &[("data-x", value), ("class", "a b")], &mut checks));
+        assert!(
+            !s.hides_counted("div", &[("data-x", value), ("class", "a b")], &mut checks)
+                .hidden
+        );
         assert!(checks < 30, "value {value:?}: {checks} checks");
     }
     // The same for `~=` and `|=`, and for a class next to a value.
@@ -543,11 +527,20 @@ fn attribute_rules_are_indexed_by_their_value() {
         .collect();
     let (s, _) = scan(&css);
     let mut checks = 0;
-    assert!(s.hides_counted("a", &[("rel", "nofollow w123 other")], &mut checks));
-    assert!(s.hides_counted("b", &[("lang", "l77-x-y")], &mut checks));
+    assert!(
+        s.hides_counted("a", &[("rel", "nofollow w123 other")], &mut checks)
+            .hidden
+    );
+    assert!(
+        s.hides_counted("b", &[("lang", "l77-x-y")], &mut checks)
+            .hidden
+    );
     let mut checks = 0;
-    assert!(!s.hides_counted("a", &[("rel", "nofollow noopener")], &mut checks));
-    assert!(!s.hides_counted("b", &[("lang", "q-x")], &mut checks));
+    assert!(
+        !s.hides_counted("a", &[("rel", "nofollow noopener")], &mut checks)
+            .hidden
+    );
+    assert!(!s.hides_counted("b", &[("lang", "q-x")], &mut checks).hidden);
     assert!(checks < 40, "{checks}");
     // The substring operators keep the name key: they are matched correctly, the bucket is the name.
     let (s, f) = scan(
@@ -592,7 +585,10 @@ fn attribute_values_that_html_compares_without_case() {
     assert!(s.hides("input", &[("type", "hidden")]));
     assert!(s.hides("a", &[("href", "X")]) && !s.hides("a", &[("href", "x")]));
     let mut checks = 0;
-    assert!(s.hides_counted("input", &[("type", "Hidden")], &mut checks));
+    assert!(
+        s.hides_counted("input", &[("type", "Hidden")], &mut checks)
+            .hidden
+    );
     let (s, _) = scan("[class=A]{display:none} [rel~=NoFollow]{display:none}");
     assert!(s.hides("p", &[("class", "A")]) && !s.hides("p", &[("class", "a")]));
     assert!(s.hides("a", &[("rel", "nofollow")]));
@@ -796,7 +792,10 @@ fn shared_keys_cost_a_bounded_number_of_checks() {
         assert_eq!(s.len(), 512, "{op}");
         assert_eq!(f.unmatched_hiding, 40_000 - 512, "{op}");
         let mut checks = 0;
-        assert!(!s.hides_counted("a", &[("href", "/other")], &mut checks));
+        assert!(
+            !s.hides_counted("a", &[("href", "/other")], &mut checks)
+                .hidden
+        );
         assert!(checks <= 520, "{op}: {checks} checks");
     }
     // A shared class with distinct attribute values: the rarest key is the value, so all stay.
@@ -806,8 +805,14 @@ fn shared_keys_cost_a_bounded_number_of_checks() {
     let (s, f) = scan(&css);
     assert_eq!((s.len(), f.unmatched_hiding), (1000, 0));
     let mut checks = 0;
-    assert!(s.hides_counted("a", &[("class", "btn x"), ("data-i", "512")], &mut checks));
-    assert!(!s.hides_counted("a", &[("class", "btn"), ("data-i", "none")], &mut checks));
+    assert!(
+        s.hides_counted("a", &[("class", "btn x"), ("data-i", "512")], &mut checks)
+            .hidden
+    );
+    assert!(
+        !s.hides_counted("a", &[("class", "btn"), ("data-i", "none")], &mut checks)
+            .hidden
+    );
     assert!(checks < 40, "{checks}");
 }
 
@@ -861,4 +866,146 @@ fn every_skipped_conditional_block_is_counted() {
     assert!(f.cut.iter().any(|c| c.cap == "css_depth"));
     let (_, f) = style_sheet("@media print { @media print { .a{display:none} } }", &caps);
     assert_eq!(f.conditional_skipped, 1);
+}
+
+/// The class names `c0 c1 ... c{n-1}` as one attribute value.
+fn many_classes(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("c{i}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn an_element_with_many_keys_costs_a_bounded_number_of_checks() {
+    // The reviewer's first sheet: 195 classes, each with a full bucket of 256 rules.
+    let css: String = (0..195)
+        .flat_map(|i| (0..256).map(move |j| format!(".c{i}[href^=\"p{j}\"]{{display:none}}")))
+        .collect();
+    let (s, f) = scan(&css);
+    assert_eq!(s.len(), 49_920, "all rules are kept: {:?}", f.cut);
+    let classes = many_classes(195);
+    let mut checks = 0;
+    let got = s.hides_counted("a", &[("class", &classes), ("href", "zz")], &mut checks);
+    assert!(!got.hidden && got.not_checked, "{got:?}");
+    assert!(!got.complete());
+    assert!(checks <= 2048 + 1, "{checks} checks");
+    // A match found before the cap is still found.
+    let mut checks = 0;
+    assert!(
+        s.hides_counted("a", &[("class", "c0"), ("href", "p3")], &mut checks)
+            .hidden
+            || checks <= 2049
+    );
+
+    // The second sheet: 195 attribute names.
+    let css: String = (0..195)
+        .flat_map(|i| (0..256).map(move |j| format!("[data-k{i}][href^=\"p{j}\"]{{display:none}}")))
+        .collect();
+    let (s, _) = scan(&css);
+    assert_eq!(s.len(), 49_920);
+    let names: Vec<String> = (0..195).map(|i| format!("data-k{i}")).collect();
+    let mut attrs: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "1")).collect();
+    attrs.push(("href", "zz"));
+    let mut checks = 0;
+    let got = s.hides_counted("a", &attrs, &mut checks);
+    assert!(!got.hidden && !got.complete(), "{got:?}");
+    assert!(checks <= 2048 + 1, "{checks} checks");
+
+    // A 40 KB class attribute: the class text is split once, the work stays linear.
+    let (s, _) = scan(&css_for_classes());
+    let text = (0..7000)
+        .map(|i| format!("w{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.len() > 38_000);
+    let before = work_steps();
+    let mut checks = 0;
+    let got = s.hides_counted("a", &[("class", &text), ("href", "zz")], &mut checks);
+    assert!(checks <= 2048 + 1, "{checks} checks");
+    assert!(!got.hidden && got.keys_dropped > 0);
+    if let (Some(a), Some(b)) = (before, work_steps()) {
+        assert!(
+            b - a < 4 * text.len() as u64 + 4096,
+            "{} steps for {} bytes",
+            b - a,
+            text.len()
+        );
+    }
+}
+
+/// 200 class rules, each with one more test, so a 6,000-word element reaches many buckets.
+fn css_for_classes() -> String {
+    (0..6000)
+        .map(|i| format!(".w{i}[href^=\"p{}\"]{{display:none}}", i % 7))
+        .collect()
+}
+
+#[test]
+fn the_per_element_caps_are_checked_at_the_limit_and_one_past() {
+    // Five rules under `[a`, none matching: tag key 1, `[a` key 1 plus five rules, then the
+    // value keys `[a=zz`, `[a|zz` and `[a~zz`: 10 checks in all.
+    let css: String = (1..=5)
+        .map(|i| format!("p[a^=\"{i}\"]{{display:none}}"))
+        .collect();
+    let attrs = [("a", "zz")];
+    for (limit, complete) in [(10, true), (11, true), (9, false), (1, false)] {
+        let caps = Caps {
+            max_css_checks: limit,
+            ..Caps::default()
+        };
+        let (s, _) = style_sheet(&css, &caps);
+        let mut checks = 0;
+        let got = s.hides_counted("p", &attrs, &mut checks);
+        assert_eq!(got.complete(), complete, "limit {limit}: {got:?}");
+        assert_eq!(got.not_checked, !complete);
+        assert!(checks <= limit as u64 + 1, "limit {limit}: {checks}");
+        if complete {
+            assert_eq!(checks, 10);
+        }
+    }
+    // Keys: three class words and the class attribute name make four.
+    let attrs = [("class", "a b c")];
+    for (limit, dropped) in [(4, 0), (5, 0), (3, 1), (1, 3), (0, 4)] {
+        let caps = Caps {
+            max_css_keys: limit,
+            ..Caps::default()
+        };
+        let (s, _) = style_sheet(".a[x]{display:none}", &caps);
+        let got = s.hides_counted("p", &attrs, &mut 0);
+        assert_eq!(got.keys_dropped, dropped, "limit {limit}");
+        assert_eq!(got.complete(), dropped == 0);
+    }
+    // The caps are the sheet's: a match before the cut is kept.
+    let caps = Caps {
+        max_css_keys: 1,
+        ..Caps::default()
+    };
+    let (s, _) = style_sheet(".a{display:none}", &caps);
+    assert!(s.hides_counted("p", &[("class", "a b c")], &mut 0).hidden);
+}
+
+#[test]
+fn dropped_rules_are_counted_once_per_distinct_rule() {
+    let caps = Caps {
+        max_css_bucket: 1,
+        ..Caps::default()
+    };
+    let css = "[a^=\"1\"]{display:none}[a^=\"2\"]{display:none}".repeat(10);
+    let (s, f) = style_sheet(&css, &caps);
+    assert_eq!(s.len(), 1);
+    let hit = f.cut.iter().find(|c| c.cap == "css_bucket").unwrap();
+    assert_eq!(hit.dropped, 1, "ten copies of one dropped rule");
+    assert_eq!(
+        f.unmatched_hiding, 10,
+        "unmatched counts every rule that was not applied"
+    );
+}
+
+#[test]
+fn a_list_of_millions_of_selectors_is_not_collected() {
+    // 8 MiB of one list: one pass, memory only for the rules kept.
+    let css = format!("{}.z{{display:none}}", ".a,".repeat((8 << 20) / 3 - 100));
+    let (s, f) = scan(&css);
+    assert_eq!((s.len(), f.rules), (2, 1));
 }

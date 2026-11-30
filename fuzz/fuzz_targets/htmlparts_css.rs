@@ -22,7 +22,9 @@ fuzz_target!(|data: &[u8]| {
     assert!(sheet.len() <= caps.max_css_rules);
     assert!(facts.rules as usize <= caps.max_css_rules);
     assert!(facts.imports.len() <= 256);
-    let _ = sheet.hides("div", &[("class", "a b"), ("id", "x"), ("hidden", "")]);
+    let mut checks = 0;
+    let _got = sheet.hides_counted("div", &[("class", "a b"), ("id", "x"), ("hidden", "")], &mut checks);
+    assert!(checks <= caps.max_css_checks as u64 + 1);
     let _ = sheet.hides("", &[]);
     let _ = inline_style_hides(&css);
     // The whole text under the default caps too.
