@@ -857,3 +857,31 @@ fn a_run_folder_that_is_a_link_says_so_without_the_convert_advice() {
     assert!(text.contains("is a link"), "{text}");
     assert!(!text.contains("convert the source again"), "{text}");
 }
+
+#[test]
+fn a_run_folder_made_after_open_is_still_not_the_shared_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    if !ignores_case(dir.path()) {
+        eprintln!("skipped: this file system keeps letter case apart");
+        return;
+    }
+    make_run(
+        dir.path(),
+        "a",
+        RunStatus::Done,
+        vec![level("a", ""), unit("a/s3", "a", &["mail/z.md"])],
+        &[],
+    );
+    let nav = nav(dir.path());
+    // A run made while the Nav is open, with a name that only differs in letter case.
+    make_run(
+        dir.path(),
+        "Mail",
+        RunStatus::Done,
+        vec![level("Mail", "")],
+        &[("Mail/z.md", "INSIDE RUN Mail\n")],
+    );
+    let err = nav.read("a/s3", 1).unwrap_err();
+    assert!(matches!(err, NavError::Unreadable { .. }), "{err}");
+    assert!(!err.to_string().contains("INSIDE"), "{err}");
+}

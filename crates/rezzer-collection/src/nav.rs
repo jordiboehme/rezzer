@@ -353,16 +353,32 @@ fn readable_path(path: &str, run: &str, runs: &[&str]) -> bool {
     (first == run || shared) && parts.all(|p| !p.eq_ignore_ascii_case(STATE_DIR))
 }
 
+/// The run folders of the output root as they are now (a folder with a state folder), never
+/// from a list kept since `Nav::open`: a run made later counts at once.
+fn current_runs(root: &Folder) -> Vec<(String, Folder)> {
+    let Ok(entries) = root.entries() else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .filter(|(_, kind)| *kind == EntryKind::Dir)
+        .filter_map(|(name, _)| name.into_string().ok())
+        .filter(|name| plain(name))
+        .filter_map(|name| {
+            let folder = root.sub(&name, false).ok()?;
+            (folder.kind(OsStr::new(STATE_DIR)).ok().flatten() == Some(EntryKind::Dir))
+                .then_some((name, folder))
+        })
+        .collect()
+}
+
 /// The `(device, inode)` of every state folder and of every run folder but `own`: folders a
 /// read of a unit of `own` must never enter, whatever name reached them. Where the system
 /// gives no identity (0), nothing is listed and the names are the only guard.
-fn forbidden_folders(nav: &Nav, own: &str) -> Vec<(u64, u64)> {
+fn forbidden_folders(runs: &[(String, Folder)], own: &str) -> Vec<(u64, u64)> {
     let mut ids = Vec::new();
-    for run in nav.runs.iter().filter(|r| !r.link) {
-        let Ok(folder) = nav.root.sub(&run.name, false) else {
-            continue;
-        };
-        if run.name != own
+    for (name, folder) in runs {
+        if name != own
             && let Ok(m) = folder.self_meta()
         {
             ids.push((m.dev, m.ino));
@@ -723,7 +739,7 @@ impl Nav {
         if !all_plain(path) {
             return Err(unreadable("its path is not safe".to_string()));
         }
-        let forbidden = forbidden_folders(self, own);
+        let forbidden = forbidden_folders(&current_runs(&self.root), own);
         let mut folder: Option<Folder> = None;
         for segment in dirs.split('/') {
             let next = folder
@@ -943,7 +959,12 @@ impl Nav {
                 });
             }
         };
-        if !readable_path(&path, parts[0], &self.runs()) {
+        let now: Vec<String> = current_runs(&self.root)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let now: Vec<&str> = now.iter().map(String::as_str).collect();
+        if !readable_path(&path, parts[0], &now) {
             return Err(NavError::Unreadable {
                 address: address.to_string(),
                 why: format!(
@@ -963,4 +984,88 @@ fn unreachable_root(address: &str) -> Result<Paged, NavError> {
         address: address.to_string(),
         hint: String::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readable_path_names_table() {
+        let runs = ["a", "Mail", "b"];
+        let ok = [
+            ("a/x.md", "a"),
+            ("a/sub/x.md", "a"),
+            ("attachment/h.md", "a"),
+            ("mail/sub/k.md", "b"),
+        ];
+        // `mail` is a run in this table only where listed below.
+        let no_mail = ["a", "b"];
+        for (path, run) in ok {
+            assert!(readable_path(path, run, &no_mail), "{path}");
+        }
+        let refused: [(&str, &str, &[&str]); 12] = [
+            ("a/.rezzer/x.md", "a", &no_mail),
+            ("a/.REZZER/x.md", "a", &no_mail),
+            ("a/.Rezzer/x.md", "a", &no_mail),
+            ("mail/.REZZER/x.md", "a", &no_mail),
+            ("attachment/.rezzer/x.md", "a", &no_mail),
+            ("b/x.md", "a", &no_mail),
+            ("MAIL/x.md", "a", &no_mail),
+            ("mail/z.md", "a", &runs),
+            ("attachment/z.md", "a", &["a", "ATTACHMENT"]),
+            ("attachment/z.md", "a", &["a", "attachment"]),
+            ("mail/z.md", "a", &["MAIL"]),
+            ("mailbox/z.md", "a", &no_mail),
+        ];
+        for (path, run, runs) in refused {
+            assert!(!readable_path(path, run, runs), "{path} with {runs:?}");
+        }
+        // A run reads its own folder even when it is named like a shared one.
+        assert!(readable_path("mail/x.md", "mail", &["mail"]));
+    }
+
+    fn folder_with(files: &[&str]) -> (tempfile::TempDir, Nav) {
+        let dir = tempfile::tempdir().unwrap();
+        for run in ["a", "b"] {
+            std::fs::create_dir_all(dir.path().join(run).join(STATE_DIR)).unwrap();
+            let f = RunFile {
+                v: RunFile::VERSION,
+                source: "/s".to_string(),
+                source_kind: crate::state::SourceKind::Folder,
+                source_sha256: None,
+                settings: "s".to_string(),
+                status: RunStatus::Done,
+                message: None,
+                last: None,
+            };
+            let state = Folder::open(&dir.path().join(run).join(STATE_DIR))
+                .unwrap()
+                .unwrap();
+            f.store(&state).unwrap();
+        }
+        for f in files {
+            let p = dir.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "TEXT\n").unwrap();
+        }
+        let nav = Nav::open(dir.path(), &Limits::default()).unwrap();
+        (dir, nav)
+    }
+
+    /// `read_text` alone, with no name guard in front of it: only the identity check can
+    /// refuse another run's folder or a state folder.
+    #[test]
+    fn the_identity_check_refuses_on_its_own() {
+        let (_dir, nav) = folder_with(&["a/ok.md", "b/y.md", "a/.rezzer/note.md"]);
+        assert_eq!(nav.read_text("x", "a/ok.md", "a").unwrap(), "TEXT\n");
+        for path in ["b/y.md", "a/.rezzer/note.md"] {
+            let err = nav.read_text("x", path, "a").unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("state folder or the folder of another run"),
+                "{path}: {err}"
+            );
+        }
+    }
 }
