@@ -325,10 +325,17 @@ fn parts_of(e: &Entry) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Whether `path` lies inside the run folder `run` and not in its state folder.
-fn inside_run(path: &str, run: &str) -> bool {
+/// The folders every run shares at the output root (mail design, section 4).
+const SHARED: [&str; 2] = ["mail", "attachment"];
+
+/// Whether a unit of run `run` may read `path`: inside its own run folder or under a shared
+/// folder of the output root (unless a run has that name), and never in a state folder.
+/// Another run's folder is refused.
+fn readable_path(path: &str, run: &str, runs: &[&str]) -> bool {
     let mut parts = path.split('/');
-    parts.next() == Some(run) && parts.all(|p| p != STATE_DIR)
+    let first = parts.next().unwrap_or_default();
+    (first == run || (SHARED.contains(&first) && !runs.contains(&first)))
+        && parts.all(|p| p != STATE_DIR)
 }
 
 fn page_count(total: usize, per_page: usize) -> usize {
@@ -880,11 +887,11 @@ impl Nav {
                 });
             }
         };
-        if !inside_run(&path, parts[0]) {
+        if !readable_path(&path, parts[0], &self.runs()) {
             return Err(NavError::Unreadable {
                 address: address.to_string(),
                 why: format!(
-                    "the journal names {path:?}, which is not inside the run folder {:?} or is in its state folder",
+                    "the journal names {path:?}, which is not inside the run folder {:?}, nor in the shared mail or attachment folder, or is in a state folder",
                     parts[0]
                 ),
             });

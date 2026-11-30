@@ -177,11 +177,8 @@ fn list_follows_the_parent_key_not_the_folder() {
     let p = nav.list(Some("run/Inbox"), 1).unwrap();
     assert_eq!(p.items.len(), 1);
     assert_eq!(p.items[0].address, "run/mail1");
-    // The unit's file lives in mail/, outside its run folder: a read is refused.
-    assert!(matches!(
-        nav.read("run/mail1", 1),
-        Err(NavError::Unreadable { .. })
-    ));
+    // The unit's file lives in the shared mail/ folder and reads.
+    assert_eq!(nav.read("run/mail1", 1).unwrap().markdown, "# Mail\n");
 }
 
 #[test]
@@ -663,4 +660,80 @@ fn a_run_behind_a_link_is_listed_as_refused() {
             .to_string()
             .contains("link")
     );
+}
+
+#[test]
+fn shared_mail_and_attachment_documents_read_but_no_other_outside_path() {
+    let dir = tempfile::tempdir().unwrap();
+    make_run(
+        dir.path(),
+        "a",
+        RunStatus::Done,
+        vec![
+            level("a", ""),
+            unit("a/m", "a", &["mail/k1.md"]),
+            unit("a/t", "a", &["attachment/h1.md"]),
+            unit("a/o", "a", &["b/y.md"]),
+            unit("a/s", "a", &["a/.rezzer/note.md"]),
+            unit("a/n", "a", &["mailbox/k.md"]),
+        ],
+        &[
+            ("mail/k1.md", "mail\n"),
+            ("attachment/h1.md", "attached\n"),
+            ("mailbox/k.md", "NOT SHARED\n"),
+            ("a/.rezzer/note.md", "STATE\n"),
+        ],
+    );
+    make_run(
+        dir.path(),
+        "b",
+        RunStatus::Done,
+        vec![level("b", "")],
+        &[("b/y.md", "PRIVATE OF B\n")],
+    );
+    let nav = nav(dir.path());
+    assert_eq!(nav.read("a/m", 1).unwrap().markdown, "mail\n");
+    assert_eq!(nav.read("a/t", 1).unwrap().markdown, "attached\n");
+    for address in ["a/o", "a/s", "a/n"] {
+        let err = nav.read(address, 1).unwrap_err();
+        assert!(
+            matches!(err, NavError::Unreadable { .. }),
+            "{address}: {err}"
+        );
+        assert!(!err.to_string().contains("PRIVATE"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shared_folder_that_is_a_link_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let secret = dir.path().join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("k1.md"), "SECRET\n").unwrap();
+    std::fs::write(secret.join("h1.md"), "SECRET\n").unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    make_run(
+        &out,
+        "a",
+        RunStatus::Done,
+        vec![
+            level("a", ""),
+            unit("a/m", "a", &["mail/k1.md"]),
+            unit("a/t", "a", &["attachment/h1.md"]),
+        ],
+        &[],
+    );
+    std::os::unix::fs::symlink(&secret, out.join("mail")).unwrap();
+    std::os::unix::fs::symlink(&secret, out.join("attachment")).unwrap();
+    let nav = nav(&out);
+    for address in ["a/m", "a/t"] {
+        let err = nav.read(address, 1).unwrap_err();
+        assert!(
+            matches!(err, NavError::Unreadable { .. }),
+            "{address}: {err}"
+        );
+        assert!(!err.to_string().contains("SECRET"));
+    }
 }
