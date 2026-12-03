@@ -684,3 +684,29 @@ fn shown(c: &RawCell, dates: &HashMap<(u32, u32), u32>, system: DateSystem) -> S
         Val::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
     }
 }
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::Quoting;
+
+    /// The guard stays as a defence for unquoted text (calamine 0.38 wrote `Q1-2024!$A$1`).
+    #[test]
+    fn unquoted_name_that_ends_in_another_sheet_is_ambiguous() {
+        let quoting = Quoting::new(&["Q1-2024", "Calc", "2024"]);
+        assert_eq!(quoting.apply("Q1-2024!$A$1*2"), Err("Q1-2024".to_string()));
+    }
+
+    #[test]
+    fn unquoted_name_without_a_lookalike_is_quoted_once() {
+        let quoting = Quoting::new(&["Bob's", "Calc"]);
+        assert_eq!(
+            quoting.apply("Bob's!$A$1*2").as_deref(),
+            Ok("'Bob''s'!$A$1*2")
+        );
+        // Text that is already quoted is left as it is.
+        assert_eq!(
+            quoting.apply("'Bob''s'!$A$1*2").as_deref(),
+            Ok("'Bob''s'!$A$1*2")
+        );
+    }
+}
