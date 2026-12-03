@@ -43,11 +43,11 @@ rust-version = "1.99.1"
 
 [workspace.dependencies]
 rmcp = { version = "=3.11.0", default-features = false }
-clap = "=4.6.7"
+clap = "=4.6.10"
 serde = "=1.0.229"
 serde_json = "=1.0.154"
 thiserror = "=2.0.21"
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 memmap2 = "=0.9.12"
 chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
@@ -57,7 +57,7 @@ whatlang = "=0.18.0"
 tokio = "=1.54.1"
 schemars = "=1.2.3"
 toml = "=1.2.2"
-saphyr-parser = "=0.4.0"
+saphyr-parser = "=0.4.1"
 anyhow = "=1.0.105"
 insta = "=1.49.0"
 tempfile = "=3.27.0"
@@ -73,7 +73,7 @@ base64 = "=0.23.1"
 percent-encoding = "=2.3.2"
 # NFC file names and links (ruling P5-W); already in the tree through stringprep.
 unicode-normalization = "=0.1.26"
-formualizer-parse = { version = "=4.2.0", default-features = false }
+formualizer-parse = { version = "=4.3.0", default-features = false }
 quick-xml = "=0.42.0"
 calamine = { version = "=0.38.0", default-features = false }
 lopdf = { version = "=0.47.0", default-features = false }
