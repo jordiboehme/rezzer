@@ -789,6 +789,45 @@ fn config_unknown_key_names_file_and_key() {
     }
 }
 
+/// A crafted config file must give an error, never a stack overflow (which aborts the process).
+/// toml 1.2.2 fixed the overflow on deeply nested values and toml 1.2.3 the one on many
+/// dotted keys, so the test pins the pin.
+#[test]
+fn config_crafted_toml_gives_an_error_not_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let deep = 100_000;
+    let dotted = 100_000;
+    let cases = [
+        (
+            "nested arrays",
+            format!("cache = {}{}\n", "[".repeat(deep), "]".repeat(deep)),
+        ),
+        (
+            "nested inline tables",
+            format!("cache = {}1{}\n", "{a=".repeat(deep), "}".repeat(deep)),
+        ),
+        (
+            "nested array tables",
+            format!("[[{}]]\n", vec!["a"; dotted].join(".")),
+        ),
+        (
+            "many dotted keys",
+            format!("{} = 1\n", vec!["a"; dotted].join(".")),
+        ),
+        (
+            "many dotted keys in a known table",
+            format!("[read]\nnotes.{} = 1\n", vec!["a"; dotted].join(".")),
+        ),
+    ];
+    for (what, text) in cases {
+        std::fs::write(&path, text).unwrap();
+        let err = Config::load_from(&path).expect_err(what).to_string();
+        assert!(err.contains(path.to_str().unwrap()), "{what}: {err}");
+        assert!(!err.contains('\n'), "{what}: one line: {err}");
+    }
+}
+
 #[test]
 fn config_rejects_unknown_passes_and_relative_cache_dir() {
     let dir = tempfile::tempdir().unwrap();
