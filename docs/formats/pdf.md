@@ -271,13 +271,13 @@ Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `un
 
 The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of pictures and pages read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`. A table or figure that Rezzer read from the text layer counts in neither number: the model's reading of it is an extra. When that reading fails, its loss is an info note that says nothing of the file is missing, and the result stays complete.
 
-A watchdog stops one model call after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal call takes 10 to 30 seconds. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
+A watchdog stops the reading of one page, one picture or one piece of a large picture after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal reading takes 10 to 30 seconds. The watchdog does not cover the search for the text regions on a scanned page. While the model takes in the picture, it cannot be stopped: the watchdog stops it when that step is done. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
 
 - `limit`: the call ran past its time limit and was stopped, or the vision job was cancelled
 - `unsupported`: the model cannot take the picture at this size, or it gave no text. An ID that names no part of the file is listed here too, as an info note
 - `internal`: the model failed
 
-Before the model loads, Rezzer checks that the machine has the memory for it. If not, the run fails with a message.
+Before the model loads, Rezzer checks the memory. On Linux it checks the memory that is free. On macOS it checks the memory built into the machine, so the check passes even when other programs use much of it. If there is too little, the run fails with a message.
 
 ## Example
 

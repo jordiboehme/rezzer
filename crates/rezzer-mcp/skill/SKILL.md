@@ -100,7 +100,7 @@ Rezzer reads one file per call, and each file comes back as one document. To rea
 ## Limits
 
 - Size: a file given by `path` may be up to 2 GiB. A file sent inline as `file` may be up to 32 MiB. Give a large file by `path`.
-- Time: reading a file stops after 120 seconds. Vision has no total time limit, but one model call stops after 5 minutes and that part gets a `limit` loss.
+- Time: reading a file stops after 120 seconds. Vision has no total time limit, but the reading of one page, one picture or one piece of a large picture stops after 5 minutes and that part gets a `limit` loss.
 - `page_tokens`: an answer longer than 20000 tokens comes in pages. Ask for the next page with `page`.
 - `part_size`: the largest part in tokens when Rezzer writes files, 10000 by default.
 - The user can change these limits in Rezzer's config file (`max_file_bytes`, `max_inline_bytes`, `max_time`, `page_tokens` and `part_size`).
