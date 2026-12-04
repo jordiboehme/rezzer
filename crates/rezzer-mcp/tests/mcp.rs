@@ -1472,10 +1472,11 @@ async fn every_served_method_answers_after_initialize_in_every_version() {
 }
 
 /// The server advertises tools, whose list changes when the vision model is installed or
-/// removed, and the tasks extension for long vision calls. Resources and skills come with the
-/// skill and its handlers.
+/// removed, the tasks extension for long vision calls, and resources with the skills extension
+/// for the skill that says how to read the output. The skill never changes while the server
+/// runs, so resources have no listChanged and no subscribe.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_tools_with_list_changed_and_tasks_are_advertised() {
+async fn tools_resources_skills_and_tasks_are_advertised() {
     for version in HANDSHAKE_VERSIONS {
         let raw = Raw::connect(version).await;
         let caps = &raw.capabilities;
@@ -1484,11 +1485,19 @@ async fn only_tools_with_list_changed_and_tasks_are_advertised() {
             .unwrap_or_else(|| panic!("{version}: {caps}"))
             .keys()
             .collect();
-        assert_eq!(keys, ["extensions", "tools"], "{version}: {caps}");
+        assert_eq!(
+            keys,
+            ["extensions", "resources", "tools"],
+            "{version}: {caps}"
+        );
         assert_eq!(caps["tools"], json!({ "listChanged": true }), "{version}");
+        assert_eq!(caps["resources"], json!({}), "{version}");
         assert_eq!(
             caps["extensions"],
-            json!({ "io.modelcontextprotocol/tasks": {} }),
+            json!({
+                "io.modelcontextprotocol/skills": {},
+                "io.modelcontextprotocol/tasks": {}
+            }),
             "{version}"
         );
     }
@@ -1502,8 +1511,6 @@ async fn methods_of_unadvertised_capabilities_are_method_not_found() {
         let mut raw = Raw::connect(version).await;
         for (method, params) in [
             ("prompts/list", json!({})),
-            ("resources/list", json!({})),
-            ("resources/templates/list", json!({})),
             (
                 "completion/complete",
                 json!({

@@ -2931,6 +2931,7 @@ dependencies = [
  "rezzer-cli",
  "rezzer-derez",
  "rezzer-limits",
+ "rezzer-mcp",
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",

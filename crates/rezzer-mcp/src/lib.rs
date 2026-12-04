@@ -19,7 +19,11 @@
 //! when the request has a progress token, and runs as a task (the tasks extension) for a
 //! 2026-07-28 client that declares it. Vision jobs run one at a time; the engine is dropped
 //! after [`rezzer_vision::IDLE_UNLOAD`] without use.
+//!
+//! The server also serves one skill, [`skill::SKILL_URI`], as a resource and through the
+//! skills extension: it tells an agent how to read the output and when vision is worth it.
 
+pub mod skill;
 pub mod tools;
 pub mod transport;
 pub mod vision;
@@ -33,9 +37,11 @@ use rmcp::handler::server::common::schema_for_type;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::model::{
     CacheScope, CallToolResponse, CallToolResult, CancelTaskParams, ContentBlock, CreateTaskResult,
-    GetTaskParams, GetTaskResult, Implementation, JsonObject, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
-    ServerNotification, SubscriptionFilter, Tool, ToolListChangedNotification,
+    GetSkillRequestParams, GetSkillResult, GetTaskParams, GetTaskResult, Implementation,
+    JsonObject, ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult,
+    ListToolsResult, PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, ResourceContents, ResultType, ServerCapabilities,
+    ServerConfig, ServerNotification, SubscriptionFilter, Tool, ToolListChangedNotification,
 };
 use rmcp::service::{Peer, RequestContext, ServerInitializeError, SubscriptionContext};
 use rmcp::task_manager::{TaskExit, TaskManager, TaskOptions};
@@ -336,6 +342,8 @@ impl ServerHandler for RezzerServer {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_tool_list_changed()
+                .enable_resources()
+                .enable_skills()
                 .enable_tasks()
                 .build(),
         )
@@ -403,6 +411,72 @@ impl ServerHandler for RezzerServer {
         context.cancelled().await;
         lock(&self.listing).remove(id);
         Ok(())
+    }
+
+    /// The one skill: how to read the output and when vision is worth it.
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        self.check_flip(&context.peer).await;
+        Ok(ListSkillsResult::with_all_items(vec![skill::skill()]))
+    }
+
+    /// The skill at its URI; any other URI is invalid params (-32602).
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        self.check_flip(&context.peer).await;
+        if request.uri == skill::SKILL_URI {
+            Ok(GetSkillResult::new(skill::skill()))
+        } else {
+            Err(ErrorData::invalid_params(
+                format!("unknown skill {}", request.uri),
+                None,
+            ))
+        }
+    }
+
+    /// The skill's `SKILL.md`, the only resource.
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        self.check_flip(&context.peer).await;
+        Ok(ListResourcesResult::with_all_items(vec![skill::resource()]))
+    }
+
+    /// No resource templates; served so the request repeats the install check too.
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        self.check_flip(&context.peer).await;
+        Ok(ListResourceTemplatesResult::with_all_items(Vec::new()))
+    }
+
+    /// The skill text. Any other URI is not found: rmcp answers -32002 before 2026-07-28 and
+    /// -32602 from then on.
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.check_flip(&context.peer).await;
+        if request.uri != skill::SKILL_URI {
+            return Err(ErrorData::resource_not_found(
+                format!("no resource {}", request.uri),
+                None,
+            ));
+        }
+        let contents = ResourceContents::text(skill::SKILL_MD, skill::SKILL_URI)
+            .with_mime_type(skill::MIME_TYPE);
+        Ok(ReadResourceResult::new(vec![contents]).into())
     }
 
     async fn get_task(

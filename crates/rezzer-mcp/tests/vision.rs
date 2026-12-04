@@ -16,6 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use pagevision::model::{ALL_FILES, ModelFiles};
 use pagevision::{PageError, PageResult, Region, Regions, StopHook};
 use rezzer_limits::{Budget, CancelToken};
+use rezzer_mcp::skill::{SKILL_MD, SKILL_URI};
 use rezzer_model::{
     Anchor, Asset, Block, Completeness, Document, FormatId, Png, ReadOptions, ReadOutcome, Reader,
     Registry, SectionKind, Source, TargetKind, VisionTarget, source_info,
@@ -912,6 +913,107 @@ async fn a_wrong_vision_value_is_a_failed_result_that_names_the_rule() {
         );
     }
     assert_eq!(vision.loads(), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The skill that says how to read the output and when vision is worth it.
+
+/// Asks for the skill in every way a client can, and checks each answer.
+async fn check_the_skill(raw: &mut Raw, label: &str) {
+    let list = raw.request("skills/list", json!({})).await;
+    let skills = list["result"]["skills"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: {list}"));
+    assert_eq!(skills.len(), 1, "{label}: {list}");
+    let skill = &skills[0];
+    assert_eq!(skill["uri"], SKILL_URI, "{label}");
+    assert_eq!(skill["frontmatter"]["name"], "rezzer", "{label}");
+    let files: Vec<rmcp::model::SkillResource> =
+        serde_json::from_value(skill["resources"].clone()).unwrap();
+    assert_eq!(files.len(), 1, "{label}");
+    assert_eq!(files[0].uri, SKILL_URI, "{label}");
+    files[0]
+        .verify(SKILL_MD.as_bytes())
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+
+    let got = raw.request("skills/get", json!({ "uri": SKILL_URI })).await;
+    assert_eq!(&got["result"]["skill"], skill, "{label}: {got}");
+
+    let resources = raw.request("resources/list", json!({})).await;
+    let listed = resources["result"]["resources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}: {resources}"));
+    assert_eq!(listed.len(), 1, "{label}: {resources}");
+    assert_eq!(listed[0]["uri"], SKILL_URI, "{label}");
+    assert_eq!(listed[0]["mimeType"], "text/markdown", "{label}");
+
+    let read = raw
+        .request("resources/read", json!({ "uri": SKILL_URI }))
+        .await;
+    let contents = &read["result"]["contents"];
+    assert_eq!(contents[0]["uri"], SKILL_URI, "{label}: {read}");
+    assert_eq!(contents[0]["text"], SKILL_MD, "{label}");
+    assert_eq!(contents[0]["mimeType"], "text/markdown", "{label}");
+
+    let unknown = raw
+        .request("skills/get", json!({ "uri": "skill://other/SKILL.md" }))
+        .await;
+    assert_eq!(
+        unknown["error"]["code"],
+        json!(-32602),
+        "{label}: {unknown}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_skill_is_listed_and_served() {
+    let vision = Vision::new(vec![], None, None);
+    for version in HANDSHAKE_VERSIONS {
+        let mut raw = Raw::initialize(&vision, version, false).await;
+        check_the_skill(&mut raw, version).await;
+        // A resource the server does not have: -32002 before 2026-07-28.
+        let unknown = raw
+            .request("resources/read", json!({ "uri": "skill://other/SKILL.md" }))
+            .await;
+        assert_eq!(
+            unknown["error"]["code"],
+            json!(-32002),
+            "{version}: {unknown}"
+        );
+    }
+    let mut raw = Raw::inline(&vision, false);
+    check_the_skill(&mut raw, INLINE).await;
+    // From 2026-07-28 on an unknown resource is -32602.
+    let unknown = raw
+        .request("resources/read", json!({ "uri": "skill://other/SKILL.md" }))
+        .await;
+    assert_eq!(unknown["error"]["code"], json!(-32602), "{unknown}");
+    assert_eq!(vision.loads(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_skill_requests_see_a_flip() {
+    // Each skill and resource request repeats the install check, as the tool requests do.
+    for (method, params) in [
+        ("skills/list", json!({})),
+        ("skills/get", json!({ "uri": SKILL_URI })),
+        ("resources/list", json!({})),
+        ("resources/templates/list", json!({})),
+        ("resources/read", json!({ "uri": SKILL_URI })),
+    ] {
+        let vision = Vision::new(vec![], None, None);
+        let mut raw = Raw::initialize(&vision, "2025-11-25", false).await;
+        raw.request("tools/list", json!({})).await;
+        vision.install();
+        let answer = raw.request(method, params).await;
+        assert!(answer["result"].is_object(), "{method}: {answer}");
+        assert_eq!(raw.count(LIST_CHANGED), 1, "{method}");
+    }
+}
+
+#[test]
+fn the_instructions_point_to_the_skill() {
+    assert!(rezzer_mcp::INSTRUCTIONS.contains(SKILL_URI));
 }
 
 #[test]

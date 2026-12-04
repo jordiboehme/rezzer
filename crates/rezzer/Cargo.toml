@@ -38,6 +38,8 @@ rezzer-derez = { path = "../rezzer-derez" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }
+# The skill text that `rezzer skill` prints.
+rezzer-mcp = { path = "../rezzer-mcp" }
 insta.workspace = true
 sha2.workspace = true
 assert_cmd.workspace = true

@@ -517,6 +517,58 @@ fn formats_lists_text_markdown_csv() {
     }
 }
 
+/// `rezzer skill` prints the skill the MCP server serves, byte for byte, without the config: a
+/// broken config file does not stop it.
+#[test]
+fn rezzer_skill_prints_the_skill() {
+    let env = Env::new();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD))
+        .stderr(predicate::str::is_empty());
+    let config = env.root.path().join("config/rezzer/config.toml");
+    std::fs::write(&config, "colour = \"red\"\n").unwrap();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD));
+}
+
+/// Every command (`rezzer ...`) the skill names runs, and every flag (`--...`) it names is in
+/// the help of `rezzer read`.
+#[test]
+fn the_skill_names_only_commands_and_flags_that_exist() {
+    let env = Env::new();
+    let out = env.cmd().args(["read", "--help"]).output().expect("help");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout).to_string();
+    let spans: Vec<&str> = rezzer_mcp::skill::SKILL_MD
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    let mut checked = 0;
+    for span in spans {
+        if let Some(command) = span.strip_prefix("rezzer ") {
+            let mut args: Vec<&str> = command.split_whitespace().collect();
+            args.push("--help");
+            env.cmd().args(&args).assert().code(0);
+            checked += 1;
+        } else if span.starts_with("--") {
+            let flag = span.split('=').next().unwrap();
+            let listed = help
+                .split_whitespace()
+                .any(|w| w.trim_end_matches(',') == flag || w.starts_with(&format!("{flag}[")));
+            assert!(listed, "{flag} is not a flag of rezzer read");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the skill names commands");
+}
+
 #[test]
 fn version_and_help_exit_0() {
     let env = Env::new();

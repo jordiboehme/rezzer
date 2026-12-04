@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats`, `model` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats`, `model`, `mcp` and
+//! `skill`.
 //!
 //! Exit codes: 0 complete, 2 partial, 1 failed or any error (usage errors too, so 2 always
 //! means a partial read). Errors go to stderr as one line `rezzer: <message>`.
@@ -14,6 +15,7 @@ mod formats;
 mod inspect;
 mod model;
 mod read;
+mod skill;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -68,6 +70,8 @@ enum Command {
     /// Run the MCP server on stdio. A file sent inline as a data: URI may be up to
     /// limits.max_inline_bytes (32 MiB by default); give a larger file by path.
     Mcp,
+    /// Print the skill for AI agents: how to read Rezzer's output and when vision is worth it.
+    Skill,
     // A hidden command that runs programs on the grid of a read file.
     // Hidden on purpose (Jordi, 2026-10-27): it stays out of help, docs and release notes.
     #[command(hide = true)]
@@ -281,6 +285,7 @@ fn run(
         Command::Formats => formats::run(&registry),
         Command::Model { command } => model::run(command, &load_config()?, vision.is_some()),
         Command::Mcp => mcp(load_config()?, registry, vision),
+        Command::Skill => skill::run(),
         Command::Derez(args) => {
             derez::check(&args)?;
             derez::run(load_config()?, registry, &args)
