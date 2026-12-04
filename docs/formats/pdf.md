@@ -247,6 +247,37 @@ What stays under "Not read", with the reason:
 - Bounds: 10 seconds a picture, a quarter of the time limit for the file, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
 - A PDF with a user password is read with `--password-stdin` (command line) or the `password` option (MCP). The password never shows up in the output, in the logs or in the cache
 
+### Local vision
+
+Some parts of a PDF hold no text that Rezzer can read: a scanned page, a photo, a chart or a diagram drawn as a picture. With local vision a model on your machine reads them. It is off until you run `rezzer model pull` once. Then `rezzer read file.pdf --vision` (or the `vision` option of `rez` over MCP) reads them.
+
+- What is read: with `needs` (the default of `--vision`), every page and picture marked "Needs vision" and each region of text kept as laid out. With `all`, also every table and every figure that Rezzer found in the layout. With a list of IDs, only those parts. A page ID like `page-3` reads all parts of that page. A picture marked "No vision needed" is read only when an ID names it
+- A page without a text layer is read as a whole. The model finds the headings, paragraphs, lists and tables on it, and they become the text of that page. They take part in the sections, the pages of the answer and the overview like any other text
+- A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid and a table as a Markdown table. The picture link stays
+- A picture too large for one model call is read in pieces. When the pieces stand side by side, a note in the reading says so
+- A table that Rezzer read from the text layer keeps its values. The model's table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. When a table has merged cells, the cells are not compared and a note says so
+- The model's text is never mixed into the text of the file
+
+Three markers show the state of each picture. Each picture carries one of them:
+
+- `:status[Needs vision]{yellow}`: the picture may hold content that is not in the text
+- `:status[Read by model]{blue}`: the local model read it. The reading starts with a line like "Read by a local model (qwen3.5-4b-q4_k_m), certainty 0.82. This is a reading, not the file's text."
+- `:status[No vision needed]{grey}`: a logo, a code that Rezzer read or a picture repeated on many pages
+
+On a scanned page the marker stands on the first block and on each heading and table the model read.
+
+Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `uncertain` loss that names the part.
+
+The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of parts read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`.
+
+A watchdog stops one model call after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal call takes 10 to 30 seconds. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
+
+- `limit`: the call ran past its time limit and was stopped, or the vision job was cancelled
+- `unsupported`: the model cannot take the picture at this size, or it gave no text. An ID that names no part of the file is listed here too, as an info note
+- `internal`: the model failed
+
+Before the model loads, Rezzer checks that the machine has the memory for it. If not, the run fails with a message.
+
 ## Example
 
 Real output of `rezzer read` for two files of the test corpus, cut to the parts that show the form logic and an annotation. From `pdfjs-text-field-calc.pdf` (the empty page markers and the Embedded section are cut):
@@ -331,7 +362,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - A word space is left out where a file prints a line in pieces and starts each piece where the space before it starts, in two places of the line or more. A piece that starts inside the space keeps it. A line with only one such place keeps the space, also when no gap is printed there
 - Some line breaks are joined: lines of verse with five words or more, two-line blocks that are aligned right, label pairs and lines like "Suite 200 of the / Old Mill Building". No text is lost
 - Tables on pages with form fields and tables inside pictures are not rebuilt
-- Scans without a text layer need OCR. OCR is a separate, optional part of Rezzer. Until then the page is rendered and listed as needing vision
+- Without local vision (see above), a page without a text layer is rendered and listed as needing vision. Its text is not read. The Windows build has no vision in this release
 - A page render cannot stop in the middle of a page. A page whose pictures would take too much memory is not rendered, and the output says so
 - A small picture in a corner or in the top or bottom band is taken as a logo, even when it shows content. It is listed with its box, but not marked as needing vision
 - A QR code with a logo over more than about 15 % of its area cannot be read. The error correction does not reach that far
@@ -372,7 +403,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 ## How it is tested
 
-The corpus has 41 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, NIST and arXiv. 39 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
+The corpus has 42 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. 40 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
 
 Extreme cases that were held, at the default limits unless a limit is named. Figures from the release build. The case of 100,000 pages is measured as the speed below. The other cases were measured on 2026-10-21 with the development version before the layout engine:
 

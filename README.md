@@ -131,6 +131,29 @@ Its `[read]` table sets your defaults for reading, for example `table_style = "r
 
 Notes cost your agent tokens, and many of them only say how Rezzer read a part. So by default (`--notes brief`) Rezzer leaves those out. Where it leaves out rows of "Not read", one line there says how many. Every note that touches a value or says that something is missing stays where it is. `--notes full` shows all notes. `--notes none` shows no notes and says so in one line where it leaves something out. The frontmatter and `--json` are the same at every level.
 
+### Local vision
+
+Some parts of a file hold no text: a scanned page, a photo, a chart or a diagram. Rezzer can read them with a vision model that runs on your machine. Vision is off until you turn it on, and nothing is downloaded without `rezzer model pull`. In this release vision reads PDF files.
+
+```sh
+rezzer model pull                 # shows the model files and their licences, then downloads them (about 3.6 GB)
+rezzer model status               # says whether the model is installed and verified
+rezzer read scan.pdf --vision     # reads what Rezzer cannot read itself
+rezzer read report.pdf --vision=page-3,page-7-pic-2   # reads only these parts
+```
+
+`rezzer model pull` first lists the four model files with their size, licence and source. Then it asks you to accept the licences. All four are Apache-2.0. `--yes` accepts them without the question. The list is still printed. The files go to the folder that `rezzer model path` prints. `rezzer model verify` checks them against their SHA-256 sums, and `rezzer model remove` deletes them.
+
+`--vision` alone reads what Rezzer cannot read itself (`needs`). `--vision=all` reads every picture, chart and table. A list of IDs reads only those parts. The IDs are the ones in the output, like `page-3` or `page-7-pic-2`.
+
+What the model reads stays apart from the text of the file. Each reading is marked "Read by a local model" with the model name and its certainty. A picture or chart gets its reading right below it. A diagram comes as Mermaid and a table as a Markdown table. A table that Rezzer read itself keeps its values: the model's table goes beside it with a list of the cells that differ. On a scanned page the model's text becomes the text of the page. A part the model could not read is listed under "Not read" with the reason.
+
+Each picture or page takes 10 to 30 seconds. One model call stops after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). Before the model loads, Rezzer checks that the machine has the memory for it.
+
+Over MCP, `rez` has a `vision` option with the same values. It is listed only while the model is installed and verified, and the server updates its tool list when that changes. The server also serves a skill (`skill://rezzer/SKILL.md`). It tells the agent how to read Rezzer's output and when vision is worth the time. `rezzer skill` prints the same text, for agents that use the command line.
+
+The macOS and Linux builds have vision. The Windows build has no vision in this release.
+
 ## Why
 
 Ask an agent to read a `.docx`, an old `.xls` or a PDF form and watch what happens. It writes a Python script, installs a library, tries again and in the end gets a wall of text. The tables are broken, the formulas are gone and the comments never made it. Next session it does the same thing again. Groundhog Day, but with `pip install`.
@@ -363,7 +386,7 @@ Clients that support MCP tasks can follow the job natively. All others use the j
 
 These come as opt-in features or as a prebuilt image. The core stays small.
 
-- **OCR in tiers.** First the PDF text layer, when there is one. Then the operating system's own text recognition, or a small local model. For hard cases (handwriting, complex tables, diagrams) a larger local vision model that you download once. Everything runs on your machine.
+- **OCR in tiers.** First the PDF text layer, when there is one. For scans, pictures, charts and diagrams there is now local vision, a model that you download once (see [Local vision](#local-vision)). Next come quicker tiers for simple scans: the operating system's own text recognition, or a small local model. Everything runs on your machine.
 - **A printer for your agent.** Rezzer can show up as a network printer (AirPrint and IPP). Print from your phone or any app and the document lands with your agent. Rezzer only accepts print jobs that keep their text, so a print job doesn't turn into an OCR job. First PDF, then PostScript as soon as Rezzer reads its text.
 
 ## How it fits
