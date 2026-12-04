@@ -548,6 +548,12 @@ jobs:
           fi
           cargo auditable "$build" --release --frozen --target "$TARGET" -p rezzer ${features[@]+"${features[@]}"}
 
+      # The llama.cpp build options (.cargo/config.toml, cmake/llama-no-subprocess.cmake):
+      # no subprocesses, no video input, no OpenSSL (AGENTS.md: no external processes).
+      - name: Check the llama.cpp build options
+        if: ${{ matrix.vision == 'yes' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
+
       - name: Smoke test
         shell: bash
         env:

@@ -545,7 +545,9 @@ Notes:
   (`disallowed-methods`), and the build turns the code off. llama-cpp-sys-2 passes every
   `CMAKE_*` environment variable to CMake, so .cargo/config.toml sets `CMAKE_PROJECT_INCLUDE` to
   cmake/llama-no-subprocess.cmake, which sets `LLAMA_SUBPROCESS` and `MTMD_VIDEO` OFF (cache,
-  FORCE) and `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`. Checked on 2026-12-04 with a fresh
+  FORCE); .cargo/config.toml itself sets `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`. In CI the
+  rust-cache key includes the hash of both files, and scripts/ci/check-llama-cmake.sh fails a
+  job whose llama.cpp CMake cache has either option on or found an OpenSSL library. Checked on 2026-12-04 with a fresh
   release build on macOS: the CMake cache has `LLAMA_SUBPROCESS:BOOL=OFF`, `MTMD_VIDEO:BOOL=OFF`
   and `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON` and no OpenSSL library (before: ON, ON and
   /opt/homebrew/lib/libssl.dylib found); libmtmd.a has no posix_spawn and no "ffprobe" string

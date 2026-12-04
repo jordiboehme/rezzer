@@ -199,6 +199,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: clippy
+          # The llama.cpp build options are in .cargo/config.toml and the cmake file, which
+          # llama-cpp-sys-2's build script does not track; rust-cache uses config.toml only
+          # after its restore key, so a fallback restore could bring back an old llama.cpp.
+          key: llama-${{ hashFiles('.cargo/config.toml', 'cmake/llama-no-subprocess.cmake') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # llama.cpp needs cmake and a C++ compiler, bindgen needs libclang.
@@ -213,6 +217,14 @@ jobs:
       - name: cargo clippy
         if: ${{ runner.os != 'Windows' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
+      # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
+      # built with subprocesses on. This fails on such a build (AGENTS.md: no external
+      # processes).
+      - name: Check the llama.cpp build options
+        if: ${{ runner.os != 'Windows' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
 
       # Windows has no vision: rezzer without its default features, then the rest.
       - name: cargo clippy (without vision)
@@ -373,6 +385,10 @@ jobs:
         with:
           # The musl leg has its own cache, so it does not replace the glibc one.
           shared-key: ${{ matrix.libc == 'musl' && 'test-musl' || 'test' }}
+          # The llama.cpp build options are in .cargo/config.toml and the cmake file, which
+          # llama-cpp-sys-2's build script does not track; rust-cache uses config.toml only
+          # after its restore key, so a fallback restore could bring back an old llama.cpp.
+          key: llama-${{ hashFiles('.cargo/config.toml', 'cmake/llama-no-subprocess.cmake') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The build step compiles the test binaries, so its time shows alone. The run
@@ -400,6 +416,14 @@ jobs:
           cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-run
           cargo zigbuild test -p rezzer --locked --target "$TARGET" --no-run
 
+      # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
+      # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
+      # built with subprocesses on. This fails on such a build (AGENTS.md: no external
+      # processes).
+      - name: Check the llama.cpp build options
+        if: ${{ runner.os != 'Windows' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
+
       # --no-tests=warn: a workspace whose crates have no tests yet is not an
       # error. --no-fail-fast: one red run shows every failing test, at no cost
       # when all pass.
@@ -424,8 +448,9 @@ jobs:
         if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
         run: cargo nextest run -p rezzer-vision --features fake,pull --locked --no-tests=warn --no-fail-fast
 
-      # --show-output keeps the memory figures of the hostile tests in the log, as nextest's
-      # success-output does on the other legs.
+      # --show-output keeps the printed figures in the log. Under cargo test the memory
+      # figures come from corpus.rs and are for the whole test process (getrusage
+      # RUSAGE_SELF, all test threads together), not for one test as under nextest.
       - name: run tests (musl)
         if: ${{ matrix.libc == 'musl' }}
         env:
