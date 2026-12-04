@@ -24,6 +24,7 @@ The `rez` result lists the IDs of these pictures in `needs_vision`. The Embedded
 
 - If `rez` lists the `vision` option, call `rez` again on the same file. Set `vision` to a list of only the IDs you need, for example `page-3` and `page-7-pic-2`. Also set `page` or `sections`, because the second call returns the whole document again.
 - If `rez` does not list the `vision` option, the local model is not installed. Look at the picture file yourself, or tell the user that `rezzer model pull` in a terminal turns on local vision.
+- On the command line there is no tool list. Run `rezzer model status` to see whether the model is installed. Write the IDs with an equals sign, for example `--vision=page-3,page-7-pic-2`, or put the file path first. Otherwise the path is taken as the value.
 
 Rules for the `vision` option:
 
@@ -101,5 +102,5 @@ Rezzer reads one file per call, and each file comes back as one document. To rea
 - `page_tokens`: an answer longer than 20000 tokens comes in pages. Ask for the next page with `page`.
 - `part_size`: the largest part in tokens when Rezzer writes files, 10000 by default.
 - The user can change these limits in Rezzer's config file (`max_file_bytes`, `max_inline_bytes`, `max_time`, `page_tokens` and `part_size`).
-- A `partial` result is correct for what it holds, but something is missing. The Not read section says what and why. Do not guess the missing part: tell the user it is missing.
+- A `partial` result is correct for what it holds, but something is missing. The Not read section says what and why. Do not guess the missing part: tell the user it is missing. On the command line a partial read ends with exit code 2.
 - A `failed` result has nothing to use. Its message says why.
