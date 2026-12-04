@@ -3,14 +3,38 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Vision is opt-in. This crate holds what the rest of Rezzer needs to know about it without
-//! linking an engine: the `[vision]` settings, the model folder, the install check and the
-//! engine types.
+//! linking an engine: the `[vision]` settings, the model folder, the install check, the engine
+//! types, the selection of targets and the vision step. Only the `engine` feature links one.
 
-#![forbid(unsafe_code)]
+// The one exception is the memory check on macOS (`memory::mem_size`).
+#![deny(unsafe_code)]
 
+mod clock;
 mod config;
 mod engine;
+#[cfg(feature = "fake")]
+mod fake;
 mod files;
+mod memory;
+#[cfg(feature = "engine")]
+mod real;
+mod select;
+mod service;
+mod step;
+mod tiles;
+
+pub use clock::{ManualHandle, VisionClock};
+#[cfg(feature = "fake")]
+pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};
+pub use memory::{WORK_ROOM_BYTES, available_memory, check_memory, mem_available, model_need};
+#[cfg(feature = "engine")]
+pub use real::load_engine;
+pub use select::{Selected, select};
+pub use service::{MemoryProbe, VisionService, WAITING};
+pub use step::{
+    ProgressFn, StepOptions, StepReport, TargetFailure, TargetOutcome, VisionProgress, run_step,
+};
+pub use tiles::{TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles, tiles_with};
 
 pub use config::{DEFAULT_CALL_TIMEOUT_SECS, VisionConfig, models_dir, models_dir_from};
 pub use engine::{EngineLoader, VisionEngine, VisionError};

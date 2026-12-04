@@ -3143,7 +3143,11 @@ dependencies = [
 name = "rezzer-vision"
 version = "0.1.1"
 dependencies = [
+ "image",
+ "libc",
  "pagevision",
+ "rezzer-limits",
+ "rezzer-model",
  "serde",
  "serde_json",
  "sha2",

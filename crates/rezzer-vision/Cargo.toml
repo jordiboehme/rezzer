@@ -6,14 +6,38 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = []
+# A scripted engine for tests, here and in the crates that run the vision step.
+fake = ["dep:sha2"]
+# The real engine: pagevision's detectors and Qwen through llama.cpp. Native code, off by
+# default; only the `rezzer` binary turns it on.
+engine = ["pagevision/engine"]
+
 [dependencies]
-# Only the types and the model facts: no engine, so no native code. The serde feature is for
-# the Fingerprint in the install marker.
+# The types, the model facts and the crop helpers. The serde feature is for the Fingerprint
+# in the install marker.
 pagevision = { path = "../formats/pagevision", features = ["serde"] }
+rezzer-limits = { path = "../rezzer-limits" }
+rezzer-model = { path = "../rezzer-model" }
+image.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
+
+# The memory check reads hw.memsize through sysctlbyname.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 sha2.workspace = true
+
+[[test]]
+name = "step"
+required-features = ["fake"]
+
+[[test]]
+name = "service"
+required-features = ["fake"]

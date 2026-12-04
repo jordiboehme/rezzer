@@ -46,6 +46,9 @@ pub enum VisionError {
     Memory { need: u64, have: u64 },
     #[error("Cannot load the vision model: {0}")]
     Load(String),
+    /// The job was cancelled before it got the engine.
+    #[error("The vision job was cancelled.")]
+    Cancelled,
 }
 
 fn gb(bytes: u64) -> String {
@@ -69,5 +72,9 @@ mod tests {
             .contains("6.0 GB")
         );
         assert!(VisionError::Load("x".into()).to_string().ends_with(": x"));
+        assert_eq!(
+            VisionError::Cancelled.to_string(),
+            "The vision job was cancelled."
+        );
     }
 }
