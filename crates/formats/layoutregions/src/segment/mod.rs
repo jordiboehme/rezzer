@@ -192,7 +192,7 @@ impl Segments {
 ///     pictures: Vec::new(),
 ///     codes: Vec::new(),
 ///     given: Vec::new(),
-///     face: crate::FaceIn::Unjudged,
+///     face: layoutregions::FaceIn::Unjudged,
 /// };
 /// let s = segment_page(&page, &Limits::default(), &|| false);
 /// assert_eq!(s.all[s.root.0 as usize].source, Source::Page);
