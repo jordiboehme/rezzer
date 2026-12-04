@@ -1119,6 +1119,7 @@ fn anchor_of(block: &Block) -> Option<&Anchor> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref(),
     }
 }

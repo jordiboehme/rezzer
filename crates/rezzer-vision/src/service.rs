@@ -90,13 +90,7 @@ impl VisionService {
         waiting: &ProgressFn,
         job: impl FnOnce(&mut dyn VisionEngine) -> R,
     ) -> Result<R, VisionError> {
-        let Some(loader) = self.loader else {
-            return Err(VisionError::NoVisionBuild);
-        };
-        let dir = models_dir(&self.cfg).ok_or(VisionError::NotInstalled)?;
-        if install_state(&dir) != InstallState::Verified {
-            return Err(VisionError::NotInstalled);
-        }
+        let (loader, dir) = self.ready()?;
         if cancel.is_cancelled() {
             return Err(VisionError::Cancelled);
         }
@@ -112,6 +106,24 @@ impl VisionService {
             }
         };
         Ok(job(engine.as_mut()))
+    }
+
+    /// The checks [`VisionService::run`] makes before it loads anything: a build with vision
+    /// (`NoVisionBuild`) and a verified model (`NotInstalled`). A run that has nothing to read
+    /// makes only these, so it fails as a run with targets would, but loads no model.
+    pub fn check(&self) -> Result<(), VisionError> {
+        self.ready().map(drop)
+    }
+
+    fn ready(&self) -> Result<(EngineLoader, std::path::PathBuf), VisionError> {
+        let Some(loader) = self.loader else {
+            return Err(VisionError::NoVisionBuild);
+        };
+        let dir = models_dir(&self.cfg).ok_or(VisionError::NotInstalled)?;
+        if install_state(&dir) != InstallState::Verified {
+            return Err(VisionError::NotInstalled);
+        }
+        Ok((loader, dir))
     }
 
     /// The engine slot, after any job that holds it. A job that panicked leaves an engine in

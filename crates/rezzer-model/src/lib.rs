@@ -53,5 +53,8 @@ pub use region::{RegionAlternative, RegionKind, RegionNote};
 pub use registry::Registry;
 pub use sheet::{CellArea, locate_cells, table_headings};
 pub use value::Value;
-pub use vision::{Png, TargetKind, VisionSelection, VisionTarget};
+pub use vision::{
+    CellDiff, ModelMark, Png, TargetKind, VISION_NOTE_ROLE, VisionFacts, VisionFailure,
+    VisionSelection, VisionTarget,
+};
 pub use work::work_steps;

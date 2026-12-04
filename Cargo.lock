@@ -3021,7 +3021,9 @@ name = "rezzer-pipeline"
 version = "0.1.1"
 dependencies = [
  "fileattrs",
+ "image",
  "libc",
+ "pagevision",
  "percent-encoding",
  "rezzer-detect",
  "rezzer-enrich",

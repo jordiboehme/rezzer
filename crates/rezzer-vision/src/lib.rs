@@ -4,7 +4,8 @@
 
 //! Vision is opt-in. This crate holds what the rest of Rezzer needs to know about it without
 //! linking an engine: the `[vision]` settings, the model folder, the install check, the engine
-//! types, the selection of targets and the vision step. Only the `engine` feature links one.
+//! types, the selection of targets, the vision step and how its readings go into the document.
+//! Only the `engine` feature links one.
 
 // The one exception is the memory check on macOS (`memory::mem_size`).
 #![deny(unsafe_code)]
@@ -16,6 +17,7 @@ mod engine;
 mod fake;
 mod files;
 mod memory;
+mod merge;
 #[cfg(feature = "engine")]
 mod real;
 mod select;
@@ -27,6 +29,7 @@ pub use clock::{ManualHandle, VisionClock};
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};
 pub use memory::{WORK_ROOM_BYTES, available_memory, check_memory, mem_available, model_need};
+pub use merge::{CERTAINTY_FLOOR, apply};
 #[cfg(feature = "engine")]
 pub use real::load_engine;
 pub use select::{IN_SCAN, Selected, select};

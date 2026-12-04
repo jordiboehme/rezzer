@@ -3,10 +3,14 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! What a reader offers a vision model: the parts of a file it can show as pictures, with
-//! the render each one is cut from. Never serialized and never cached, like [`crate::Blob`].
+//! the render each one is cut from (never serialized and never cached, like [`crate::Blob`]),
+//! and what a vision run put into the document.
 
 use std::fmt;
 use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::inline::Anchor;
 
@@ -93,3 +97,53 @@ pub struct VisionTarget {
     /// The anchor of the block a model's result goes after: the media block, or the table.
     pub after: Option<Anchor>,
 }
+
+/// A cell of a table Rezzer read whose text the model read otherwise: the row and column
+/// (0-based, in the grid of each table, spans not counted) and both texts. Neither is changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct CellDiff {
+    pub row: usize,
+    pub column: usize,
+    pub text_layer: String,
+    pub model: String,
+}
+
+/// A block of a scanned page that a local model read: the block's anchor and the model's
+/// certainty for it. The renderer marks such blocks as read by a model.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct ModelMark {
+    pub anchor: Anchor,
+    pub certainty: f32,
+}
+
+/// A vision target the model could not read, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct VisionFailure {
+    /// The target's ID (`page-3`, `page-3/table-1`).
+    pub id: String,
+    pub reason: String,
+}
+
+/// What a vision run did to the document.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct VisionFacts {
+    /// The model's ID; empty when the run had nothing to read and loaded no model.
+    pub model: String,
+    /// The IDs of the targets read, in the order read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// The targets the model could not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<VisionFailure>,
+    /// The blocks of scanned pages the model read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<ModelMark>,
+}
+
+/// The role of a paragraph that says how a model reading was made (for example that a wide
+/// picture was read in pieces). It is no text of the file and no text of the model.
+pub const VISION_NOTE_ROLE: &str = "vision-note";

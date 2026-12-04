@@ -332,6 +332,15 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
         out.push_str(&format!("document_date: {}\n", quote(&found.date)));
         out.push_str(&format!("document_date_from: {}\n", quote(&found.from)));
     }
+    // What a vision run read, after every other key; only after a run.
+    if let Some(v) = &doc.vision {
+        if !v.model.is_empty() {
+            out.push_str(&format!("vision_model: {}\n", quote(&v.model)));
+        }
+        out.push_str(&format!("vision_read: {}\n", v.read.len()));
+        let open = doc.assets.iter().filter(|a| a.needs_vision).count();
+        out.push_str(&format!("needs_vision: {open}\n"));
+    }
     out.push_str("---\n");
     out
 }

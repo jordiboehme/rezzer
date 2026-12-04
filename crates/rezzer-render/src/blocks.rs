@@ -14,8 +14,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rezzer_model::{
-    Align, Annotation, Asset, Barcode, Block, CalloutKind, Cell, Inline, SectionKind, StatusColor,
-    TaskState, column_letter, plain_text, sheet_cell,
+    Align, Annotation, Asset, Barcode, Block, CalloutKind, Cell, CellDiff, Document, Inline,
+    SectionKind, StatusColor, TaskState, VisionFacts, column_letter, plain_text, sheet_cell,
 };
 
 mod inline;
@@ -67,6 +67,89 @@ pub(crate) struct Ctx<'a> {
     pub column_numbers: bool,
     /// Which notes the content shows.
     pub level: crate::NoteLevel,
+    /// What a vision run read.
+    pub vision: Vision<'a>,
+}
+
+/// What a vision run read, for the markers: the targets read and the marks of the blocks of
+/// scanned pages, by anchor.
+#[derive(Default)]
+pub(crate) struct Vision<'a> {
+    facts: Option<&'a VisionFacts>,
+    marks: HashMap<&'a str, f32>,
+}
+
+impl<'a> Vision<'a> {
+    pub(crate) fn of(doc: &'a Document) -> Vision<'a> {
+        let facts = doc.vision.as_ref();
+        let marks = facts
+            .iter()
+            .flat_map(|f| &f.marks)
+            .map(|m| (m.anchor.0.as_str(), m.certainty))
+            .collect();
+        Vision { facts, marks }
+    }
+
+    /// True when the model read the asset `id` whole.
+    fn read(&self, id: &str) -> bool {
+        self.facts.is_some_and(|f| f.read.iter().any(|r| r == id))
+    }
+
+    /// The model's certainty for the block anchored `anchor`, when a model read it.
+    fn mark(&self, anchor: Option<&str>) -> Option<f32> {
+        self.marks.get(anchor?).copied()
+    }
+
+    fn model(&self) -> &str {
+        self.facts.map_or("", |f| f.model.as_str())
+    }
+}
+
+/// The marker of what a model read: `:status[Read by model]{blue} Read by a local model
+/// (<model>), certainty 0.82.`, with `reading` the sentence that says it is no text of the file.
+fn model_status(model: &str, certainty: f32, reading: bool) -> Block {
+    let mut words = format!(" Read by a local model ({model}), certainty {certainty:.2}.");
+    if reading {
+        words.push_str(" This is a reading, not the file's text.");
+    }
+    Block::paragraph(vec![
+        Inline::Status {
+            text: "Read by model".into(),
+            color: StatusColor::Blue,
+        },
+        Inline::plain(words),
+    ])
+}
+
+/// A model's reading as a quote block: its marker, the reading, then the cells that differ
+/// from the table Rezzer read.
+fn model_read(model: &str, certainty: f32, inner: &[Block], differs: &[CellDiff]) -> Block {
+    let mut list = vec![model_status(model, certainty, true)];
+    list.extend(inner.iter().cloned());
+    if !differs.is_empty() {
+        list.push(Block::paragraph(vec![Inline::plain("Cells that differ:")]));
+        list.push(Block::List {
+            ordered: false,
+            start: None,
+            items: differs
+                .iter()
+                .map(|d| {
+                    vec![Block::paragraph(vec![Inline::plain(format!(
+                        "row {}, column {}: text layer \"{}\", model \"{}\"",
+                        d.row + 1,
+                        d.column + 1,
+                        d.text_layer,
+                        d.model
+                    ))])]
+                })
+                .collect(),
+            anchor: None,
+        });
+    }
+    Block::Quote {
+        blocks: list,
+        anchor: None,
+    }
 }
 
 /// The annotations of a document by the anchor they stand at, and which of them the content
@@ -152,6 +235,7 @@ fn passage_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }
@@ -310,6 +394,8 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
     // Blocks kept as laid out that stand in the same columns are written once, as one
     // aligned block where the first of them stands.
     let runs = rezzer_model::spatial_runs(list);
+    // Whether a block a model read was written already.
+    let mut marked = false;
     let mut in_run: HashMap<usize, Option<&[usize]>> = HashMap::new();
     for run in &runs {
         for (i, &k) in run.iter().enumerate() {
@@ -410,6 +496,26 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         if text.is_empty() {
             continue;
         }
+        // A block of a scanned page that a model read: its marker stands after the first such
+        // block of the list and after every heading, and before every table.
+        let text = match ctx.vision.mark(passage_anchor(item)) {
+            Some(certainty) => {
+                let first = !std::mem::replace(&mut marked, true);
+                let status = block(
+                    &model_status(ctx.vision.model(), certainty, false),
+                    ctx,
+                    depth,
+                    level,
+                );
+                match item {
+                    Block::Table { .. } => format!("{status}\n\n{text}"),
+                    Block::Heading { .. } => format!("{text}\n\n{status}"),
+                    _ if first => format!("{text}\n\n{status}"),
+                    _ => text,
+                }
+            }
+            None => text,
+        };
         if !out.is_empty() {
             // A list that starts late after a paragraph line needs the blank line; after a
             // list or a task it starts a list of its own.
@@ -539,6 +645,18 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         }
         Block::Rule { .. } => "---".into(),
         Block::Task { state, inlines, .. } => task(*state, inlines, false),
+        Block::ModelRead {
+            model,
+            certainty,
+            blocks: inner,
+            differs,
+            ..
+        } => block(
+            &model_read(model, *certainty, inner, differs),
+            ctx,
+            depth,
+            level,
+        ),
     }
 }
 
@@ -1260,7 +1378,7 @@ fn media(id: &str, place: Option<&str>, ctx: &Ctx) -> String {
 }
 
 /// The inlines of a picture by its asset `id` (see [`media`]): the picture, or why it is not
-/// extracted, its caption, and whether it needs vision.
+/// extracted, its caption, and whether it needs vision, a model read it, or why it needs none.
 fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
     let mut parts: Vec<Inline> = Vec::new();
     let text = Inline::plain;
@@ -1296,12 +1414,30 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                     strike: false,
                 });
             }
-            if asset.needs_vision {
+            // A model read it; else it needs a look, or the reader says why it needs none.
+            if ctx.vision.read(&asset.id) {
+                parts.push(text(" ".into()));
+                parts.push(Inline::Status {
+                    text: "Read by model".into(),
+                    color: StatusColor::Blue,
+                });
+            } else if asset.needs_vision {
                 parts.push(text(" ".into()));
                 parts.push(Inline::Status {
                     text: "Needs vision".into(),
                     color: StatusColor::Yellow,
                 });
+            } else if let Some(note) = asset
+                .vision_note
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+            {
+                parts.push(text(" ".into()));
+                parts.push(Inline::Status {
+                    text: "No vision needed".into(),
+                    color: StatusColor::Grey,
+                });
+                parts.push(text(format!(" ({})", note.trim())));
             }
         }
     }

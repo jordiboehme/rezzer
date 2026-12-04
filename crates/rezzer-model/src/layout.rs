@@ -498,6 +498,7 @@ fn block_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }
@@ -694,7 +695,7 @@ fn block_chars(block: &Block) -> usize {
                 .flat_map(|l| &l.pieces)
                 .map(|p| count(&p.text))
                 .sum(),
-            Block::Quote { blocks, .. } => {
+            Block::Quote { blocks, .. } | Block::ModelRead { blocks, .. } => {
                 stack.extend(blocks);
                 0
             }

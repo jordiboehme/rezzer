@@ -3237,3 +3237,295 @@ fn geometry_request_skips_cache() {
     assert!(paragraphs(&later.document.unwrap()).is_empty());
     assert_eq!(cache_files(dir.path()).len(), 1);
 }
+
+// ---------------------------------------------------------------------------------------
+// The vision step
+
+mod vision {
+    use super::*;
+
+    use std::io::Cursor;
+    use std::sync::Mutex;
+
+    use pagevision::model::{ALL_FILES, ModelFiles};
+    use pagevision::{BBox, Content};
+    use rezzer_model::{Anchor, Png, SectionKind, TargetKind, VisionSelection, VisionTarget};
+    use rezzer_pipeline::{VisionConfig, VisionService};
+    use rezzer_vision::{
+        FakeAnswer, FakeEngine, NOT_INSTALLED, VisionClock, VisionEngine, VisionError, write_marker,
+    };
+
+    /// A white PNG.
+    fn png() -> Png {
+        let img = image::RgbImage::from_pixel(200, 280, image::Rgb([255, 255, 255]));
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        Png(out.into())
+    }
+
+    /// A reader of one scanned page: the page picture `p1:m1` and, when asked, its target.
+    struct Scan {
+        asked: Arc<Mutex<Vec<Option<VisionSelection>>>>,
+    }
+
+    impl Reader for Scan {
+        fn id(&self) -> &'static str {
+            "scan"
+        }
+        fn version(&self) -> &'static str {
+            "1.0.0"
+        }
+        fn formats(&self) -> &'static [FormatId] {
+            &[FormatId::Text]
+        }
+        fn read(&self, src: &Source, opts: &ReadOptions, _budget: &Budget) -> ReadOutcome {
+            self.asked.lock().unwrap().push(opts.vision.clone());
+            let mut doc = Document::new(source_info(src));
+            doc.assets.push(Asset {
+                id: "page-1".to_string(),
+                path: None,
+                sha256: "0".repeat(64),
+                mime: "image/png".to_string(),
+                caption: None,
+                alt: None,
+                needs_vision: true,
+                codes: Vec::new(),
+                code_unread: false,
+                shows: None,
+                vision_note: None,
+            });
+            doc.body.push(Block::Section {
+                kind: SectionKind::Page,
+                title: None,
+                anchor: Some(Anchor("p1".to_string())),
+                blocks: vec![Block::Media {
+                    asset: "page-1".to_string(),
+                    alt: None,
+                    anchor: Some(Anchor("p1:m1".to_string())),
+                }],
+            });
+            let targets = match opts.vision {
+                Some(_) => vec![VisionTarget {
+                    id: "page-1".to_string(),
+                    part: "page-1".to_string(),
+                    page: 1,
+                    kind: TargetKind::ScanPage,
+                    render: png(),
+                    bbox_px: None,
+                    needs_vision: true,
+                    skip: None,
+                    after: Some(Anchor("p1:m1".to_string())),
+                }],
+                None => Vec::new(),
+            };
+            ReadOutcome {
+                blobs: Vec::new(),
+                targets,
+                document: doc,
+                completeness: Completeness::Complete,
+            }
+        }
+    }
+
+    fn scan() -> (Registry, Arc<Mutex<Vec<Option<VisionSelection>>>>) {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = Registry::new();
+        registry.register(Box::new(Scan {
+            asked: asked.clone(),
+        }));
+        (registry, asked)
+    }
+
+    /// A model folder with small files and a marker that matches them.
+    fn installed_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ALL_FILES {
+            std::fs::write(dir.path().join(f.local), f.local).unwrap();
+        }
+        write_marker(dir.path()).unwrap();
+        dir
+    }
+
+    const ENGLISH: &str = "The council met on Monday to talk about the new library. Everyone \
+        agreed that the old building is too small for the many children who come to read \
+        after school, and that the town should find the money for a larger one next year. \
+        The mayor said that she would ask the bank and the school board for help, and that \
+        a first plan for the new rooms should be ready before the summer holidays begin.";
+
+    fn pv(content: Content) -> pagevision::Block {
+        pagevision::Block {
+            bbox: BBox {
+                x0: 0,
+                y0: 0,
+                x1: 1000,
+                y1: 1000,
+            },
+            certainty: 0.9,
+            content,
+            markdown: "x".to_string(),
+        }
+    }
+
+    static LOADS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A fake engine that reads a heading and an English paragraph, once per load.
+    fn heading_loader(
+        _: &ModelFiles,
+        _: &VisionConfig,
+    ) -> Result<Box<dyn VisionEngine>, VisionError> {
+        LOADS.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(FakeEngine::new(vec![FakeAnswer::Blocks(vec![
+            pv(Content::Heading {
+                level: 1,
+                text: "Library plans".to_string(),
+            }),
+            pv(Content::Paragraph {
+                text: ENGLISH.to_string(),
+            }),
+        ])])))
+    }
+
+    /// A loader for runs that must not load a model.
+    fn never_loader(
+        _: &ModelFiles,
+        _: &VisionConfig,
+    ) -> Result<Box<dyn VisionEngine>, VisionError> {
+        panic!("a run with nothing to read loaded the model");
+    }
+
+    fn service_with(dir: &Path, loader: rezzer_vision::EngineLoader) -> Arc<VisionService> {
+        let cfg = VisionConfig {
+            model_dir: Some(dir.to_path_buf()),
+            ..VisionConfig::default()
+        };
+        Arc::new(
+            VisionService::new(Some(loader), cfg, VisionClock::manual().0)
+                .with_memory_probe(|| None),
+        )
+    }
+
+    fn service(dir: &Path) -> Arc<VisionService> {
+        service_with(dir, heading_loader)
+    }
+
+    fn needs() -> Request {
+        Request {
+            vision: Some(VisionSelection::Needs),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn vision_runs_after_the_read_and_before_enrich() {
+        let models = installed_dir();
+        let (registry, asked) = scan();
+        let pipeline = Pipeline::new(config(None), registry).with_vision(service(models.path()));
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert_eq!(
+            out.completeness,
+            Completeness::Complete,
+            "{:?}",
+            out.message
+        );
+        assert_eq!(*asked.lock().unwrap(), [Some(VisionSelection::Needs)]);
+        let doc = out.document.unwrap();
+        // Enrich saw the model's text: it found the language from it.
+        assert_eq!(doc.properties.language.as_deref(), Some("en"));
+        let md = out.markdown_pages.concat();
+        // The model's heading is a heading of the document, with its mark after it.
+        assert!(
+            md.lines()
+                .any(|l| l.starts_with('#') && l.trim_start_matches('#') == " Library plans"),
+            "{md}"
+        );
+        assert!(md.contains("Read by a local model (fake-vision)"), "{md}");
+        let v = doc.vision.unwrap();
+        assert_eq!(v.read, ["page-1"]);
+        assert!(md.contains("vision_read: 1\nneeds_vision: 0\n---"), "{md}");
+    }
+
+    #[test]
+    fn a_vision_run_skips_the_result_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let models = installed_dir();
+        let (registry, asked) = scan();
+        let pipeline =
+            Pipeline::new(config(Some(cache.path())), registry).with_vision(service(models.path()));
+        let plain = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &request());
+        assert!(plain.document.unwrap().vision.is_none());
+        assert_eq!(cache_files(cache.path()).len(), 1);
+        let before = LOADS.load(Ordering::SeqCst);
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        // The file was read again and the engine ran.
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert!(LOADS.load(Ordering::SeqCst) > before);
+        assert!(out.markdown_pages.concat().contains("Library plans"));
+        // Nothing of the vision run was stored: a plain run gets the old entry.
+        assert_eq!(cache_files(cache.path()).len(), 1);
+        let again = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &request());
+        assert_eq!(asked.lock().unwrap().len(), 2);
+        assert!(again.document.unwrap().vision.is_none());
+    }
+
+    #[test]
+    fn vision_without_a_service_fails_with_the_install_message() {
+        let (registry, _) = scan();
+        let pipeline = Pipeline::new(config(None), registry);
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert_eq!(out.completeness, Completeness::Failed);
+        assert_eq!(out.message.as_deref(), Some(NOT_INSTALLED));
+    }
+
+    #[test]
+    fn vision_with_a_service_but_no_model_fails_with_the_install_message() {
+        let empty = tempfile::tempdir().unwrap();
+        let (registry, _) = scan();
+        let pipeline = Pipeline::new(config(None), registry).with_vision(service(empty.path()));
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert_eq!(out.completeness, Completeness::Failed);
+        assert_eq!(out.message.as_deref(), Some(NOT_INSTALLED));
+    }
+
+    #[test]
+    fn vision_on_a_text_file_reads_nothing_and_fails_nothing() {
+        let models = installed_dir();
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        // The model is never loaded: the loader panics.
+        let pipeline = Pipeline::new(config(None), registry)
+            .with_vision(service_with(models.path(), never_loader));
+        let out = pipeline.run_bytes("a.txt", b"hello".to_vec(), None, &needs());
+        assert_eq!(
+            out.completeness,
+            Completeness::Complete,
+            "{:?}",
+            out.message
+        );
+        let doc = out.document.unwrap();
+        assert!(doc.losses.is_empty(), "{:?}", doc.losses);
+        assert!(doc.vision.unwrap().read.is_empty());
+        let md = out.markdown_pages.concat();
+        assert!(md.contains("vision_read: 0\nneeds_vision: 0\n---"), "{md}");
+        assert!(!md.contains("vision_model:"), "{md}");
+        // Without a model nothing reads either way: the install message.
+        let empty = tempfile::tempdir().unwrap();
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        let pipeline = Pipeline::new(config(None), registry)
+            .with_vision(service_with(empty.path(), never_loader));
+        let out = pipeline.run_bytes("a.txt", b"hello".to_vec(), None, &needs());
+        assert_eq!(out.message.as_deref(), Some(NOT_INSTALLED));
+    }
+
+    #[test]
+    fn the_request_prints_only_whether_progress_is_set() {
+        let req = Request {
+            progress: Some(Arc::new(|_| {})),
+            ..needs()
+        };
+        let shown = format!("{req:?}");
+        assert!(shown.contains("progress: true"), "{shown}");
+        assert!(shown.contains("vision: Some(Needs)"), "{shown}");
+    }
+}

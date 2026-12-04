@@ -193,7 +193,8 @@ pub(super) fn walk<'x>(list: &'x [Block], depth: usize, f: &mut dyn FnMut(Node<'
         match b {
             Block::Section { blocks, .. }
             | Block::Quote { blocks, .. }
-            | Block::Callout { blocks, .. } => walk(blocks, depth + 1, f),
+            | Block::Callout { blocks, .. }
+            | Block::ModelRead { blocks, .. } => walk(blocks, depth + 1, f),
             Block::List { items, .. } => {
                 for item in items {
                     walk(item, depth + 1, f);
@@ -278,6 +279,7 @@ fn block_anchor(b: &Block) -> Option<&str> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor, .. }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref().map(|a| a.0.as_str()),
     }
 }
