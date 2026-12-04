@@ -126,28 +126,38 @@ pub fn download_with(
     timeouts: PullTimeouts,
     out: &mut dyn Write,
 ) -> Result<(), PullError> {
+    download_from(
+        dir,
+        files,
+        url,
+        timeouts,
+        &rustls_native_certs::load_native_certs,
+        out,
+    )
+}
+
+/// [`download_with`] with the root certificates from `native`.
+fn download_from(
+    dir: &Path,
+    files: &[HubFile],
+    url: &dyn Fn(&HubFile) -> String,
+    timeouts: PullTimeouts,
+    native: &dyn Fn() -> rustls_native_certs::CertificateResult,
+    out: &mut dyn Write,
+) -> Result<(), PullError> {
     let folder_err = |source| PullError::Folder {
         dir: dir.display().to_string(),
         source,
     };
     fs::create_dir_all(dir).map_err(folder_err)?;
-    // A marker from an earlier install must not vouch for files this run replaces.
-    match fs::remove_file(dir.join(MARKER)) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(folder_err(e)),
-    }
     let urls: Vec<String> = files.iter().map(url).collect();
     let https = urls.iter().any(|u| u.starts_with("https://"));
-    let roots = if https {
-        roots(rustls_native_certs::load_native_certs())?
-    } else {
-        Vec::new()
-    };
+    let roots = if https { roots(native())? } else { Vec::new() };
     let agent = agent(https, &roots, timeouts);
     for (f, url) in files.iter().zip(&urls) {
         fetch_file(&agent, dir, f, url, out)?;
     }
+    // Every file is here and matches its pin, whether it was kept or fetched.
     write_marker(dir).map_err(|source| PullError::Io {
         name: MARKER.to_string(),
         source,
@@ -237,6 +247,18 @@ fn fetch_file(
     if is_complete(&target, f).map_err(io_err)? {
         let _ = writeln!(out, "{} is already here.", f.local);
         return Ok(());
+    }
+    // A marker from an earlier install must not vouch for a file this run replaces. It goes
+    // only now: a pull that fails before it replaces anything leaves a good install as it was.
+    match fs::remove_file(dir.join(MARKER)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(PullError::Folder {
+                dir: dir.display().to_string(),
+                source: e,
+            });
+        }
     }
     let part = part_path(dir, f);
     let _ = writeln!(out, "Downloading {} ({}) ...", f.local, size_gb(f.size));
@@ -353,6 +375,7 @@ fn range_start(value: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pagevision::model::ALL_FILES;
 
     #[test]
     fn an_empty_store_is_an_error_that_names_it() {
@@ -403,6 +426,37 @@ mod tests {
         let t = PullTimeouts::default();
         assert_eq!(t.connect, CONNECT_TIMEOUT);
         assert_eq!(t.per_read, READ_TIMEOUT);
+    }
+
+    /// A pull that fails before it replaces a file (here: no root certificates) leaves a
+    /// good, verified install as it was.
+    #[test]
+    fn a_pull_that_fails_early_keeps_a_verified_install() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in &ALL_FILES {
+            fs::write(dir.path().join(f.local), f.local).unwrap();
+        }
+        crate::write_marker(dir.path()).unwrap();
+        assert_eq!(
+            crate::install_state(dir.path()),
+            crate::InstallState::Verified
+        );
+        let url = |f: &HubFile| format!("https://127.0.0.1:9/{}", f.local);
+        let mut out = Vec::new();
+        let err = download_from(
+            dir.path(),
+            &ALL_FILES,
+            &url,
+            PullTimeouts::default(),
+            &rustls_native_certs::CertificateResult::default,
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(err, PullError::NoCertificates(_)), "{err}");
+        assert_eq!(
+            crate::install_state(dir.path()),
+            crate::InstallState::Verified
+        );
     }
 
     #[test]
