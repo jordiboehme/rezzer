@@ -38,10 +38,18 @@ fn fits(width: u32, height: u32, rule: &ImageRule, max_tokens: u32) -> bool {
     }
 }
 
+/// The fewest grid rows a band can have: one to move on by and one to overlap the next band.
+/// A crop so wide that its full width leaves fewer is cut side by side.
+pub const MIN_BAND_ROWS: u32 = 2;
+
 /// The boxes (`x0, y0, x1, y1` in crop pixels) one call each reads: the whole crop when it
-/// fits `max_tokens`, else tiles along the long side over the whole short side. Each tile has
-/// as many grid rows as the cap allows; the next starts `overlap_share` of a tile (rounded up
-/// to `rule.multiple`) before the end of the last, and the last ends at the crop's end.
+/// fits `max_tokens`, else bands over the full width, so each text line stays whole. Each band
+/// has as many grid rows as the cap allows; the next starts `overlap_share` of a band (rounded
+/// up to `rule.multiple`) before the end of the last, and the last ends at the crop's end.
+///
+/// Only a crop so wide that a band would have fewer than [`MIN_BAND_ROWS`] rows is cut into
+/// side-by-side pieces first (left to right, each with its own bands). Lines that cross such a
+/// cut are cut too: the readings of side-by-side pieces are never joined.
 pub fn tiles_with(
     width: u32,
     height: u32,
@@ -54,44 +62,63 @@ pub fn tiles_with(
         return vec![[0, 0, width, height]];
     }
     let m = rule.multiple.max(1);
-    let vertical = height >= width;
-    let (long, short) = if vertical {
-        (height, width)
-    } else {
-        (width, height)
-    };
-    let rows = (max_tokens / short.div_ceil(m)).max(1);
-    let len = rows.saturating_mul(m).min(long);
+    let max_columns = (max_tokens / MIN_BAND_ROWS).max(1);
+    if width.div_ceil(m) <= max_columns {
+        return bands(0, width, height, rule, max_tokens, overlap_share);
+    }
+    let piece = max_columns.saturating_mul(m);
+    let mut out = Vec::new();
+    let mut x0 = 0;
+    while x0 < width {
+        let x1 = x0.saturating_add(piece).min(width);
+        if fits(x1 - x0, height, rule, max_tokens) {
+            out.push([x0, 0, x1, height]);
+        } else {
+            out.extend(bands(x0, x1, height, rule, max_tokens, overlap_share));
+        }
+        x0 = x1;
+    }
+    out
+}
+
+/// Overlapping bands over the columns `x0..x1` of a crop `height` tall.
+fn bands(
+    x0: u32,
+    x1: u32,
+    height: u32,
+    rule: &ImageRule,
+    max_tokens: u32,
+    overlap_share: f32,
+) -> Vec<[u32; 4]> {
+    let m = rule.multiple.max(1);
+    let rows = (max_tokens / (x1 - x0).div_ceil(m)).max(1);
+    let len = rows.saturating_mul(m).min(height);
     let share = if overlap_share.is_finite() {
         overlap_share.clamp(0.0, 1.0)
     } else {
         0.0
     };
     let overlap = ((len as f32 * share) / m as f32).ceil() as u32 * m;
-    // At least one grid row forward, so the tiles always reach the end.
+    // At least one grid row forward, so the bands always reach the end.
     let step = len.saturating_sub(overlap).max(m.min(len));
     let mut out = Vec::new();
     let mut start = 0u32;
     loop {
-        let end = start.saturating_add(len).min(long);
-        out.push(if vertical {
-            [0, start, width, end]
-        } else {
-            [start, 0, end, height]
-        });
-        if end >= long {
+        let end = start.saturating_add(len).min(height);
+        out.push([x0, start, x1, end]);
+        if end >= height {
             return out;
         }
         start += step;
     }
 }
 
-/// `next` after `text`, with the lines `next` repeats from the end of `text` once; `None` when
-/// they share no line at the seam.
-fn join_lines(text: &str, next: &str) -> Option<String> {
+/// `next` after `text`, with the lines `next` repeats from the end of `text` once; at most
+/// `max` lines count as repeated. `None` when they share no line at the seam.
+fn join_lines(text: &str, next: &str, max: usize) -> Option<String> {
     let a: Vec<&str> = text.lines().collect();
     let b: Vec<&str> = next.lines().collect();
-    for k in (1..=a.len().min(b.len())).rev() {
+    for k in (1..=a.len().min(b.len()).min(max)).rev() {
         let tail = &a[a.len() - k..];
         let same = tail.iter().zip(&b[..k]).all(|(x, y)| x.trim() == y.trim());
         if same && tail.iter().any(|l| !l.trim().is_empty()) {
@@ -126,11 +153,68 @@ fn union(a: BBox, b: BBox) -> BBox {
     }
 }
 
-/// Adds the blocks of the next tile: blocks that repeat the last blocks so far are dropped,
-/// and a paragraph cut by the seam is joined with the lines both tiles read once.
-fn append(blocks: &mut Vec<Block>, mut next: Vec<Block>) {
-    let key = |b: &Block| b.markdown.trim().to_string();
-    let repeated = (1..=blocks.len().min(next.len())).rev().find(|&k| {
+/// A block of a band with its rows in crop pixels, `top..bottom`.
+struct Placed {
+    block: Block,
+    top: u64,
+    bottom: u64,
+}
+
+fn place(block: Block, tile: [u32; 4], width: u32, height: u32) -> Placed {
+    let (t0, th) = (u64::from(tile[1]), u64::from(tile[3] - tile[1]));
+    let top = t0 + u64::from(block.bbox.y0) * th / 1000;
+    let bottom = t0 + (u64::from(block.bbox.y1) * th).div_ceil(1000);
+    let block = Block {
+        bbox: on_crop(block.bbox, tile, width, height),
+        ..block
+    };
+    Placed { block, top, bottom }
+}
+
+/// The rows two bands share, `start..end` in crop pixels.
+type Band = (u64, u64);
+
+fn in_band(top: u64, bottom: u64, band: Band) -> bool {
+    top < band.1 && bottom > band.0
+}
+
+/// How many lines of a paragraph at the end (`from_end`) or the start lie in `band`, with its
+/// lines spread evenly over the block's rows: only those can have been read by both bands.
+fn lines_in_band(p: &Placed, lines: usize, band: Band, from_end: bool) -> usize {
+    let n = lines.max(1) as u64;
+    let h = p.bottom.saturating_sub(p.top);
+    let line = |i: u64| (p.top + i * h / n, p.top + (i + 1) * h / n);
+    let order: Vec<u64> = if from_end {
+        (0..n).rev().collect()
+    } else {
+        (0..n).collect()
+    };
+    order
+        .into_iter()
+        .take_while(|&i| {
+            let (t, b) = line(i);
+            in_band(t, b, band)
+        })
+        .count()
+}
+
+/// Adds the blocks of the next band. Only what lies in the rows both bands share can repeat:
+/// blocks at the end of the last band and the start of the next with the same text there are
+/// kept once, and a paragraph cut by the seam is joined with the lines it repeats there once.
+/// Anything outside the shared rows is kept, even with the same text: a line read twice is
+/// better than a value lost.
+fn append(blocks: &mut Vec<Placed>, mut next: Vec<Placed>, band: Band) {
+    let key = |p: &Placed| p.block.markdown.trim().to_string();
+    let tail_in = blocks
+        .iter()
+        .rev()
+        .take_while(|p| in_band(p.top, p.bottom, band))
+        .count();
+    let head_in = next
+        .iter()
+        .take_while(|p| in_band(p.top, p.bottom, band))
+        .count();
+    let repeated = (1..=tail_in.min(head_in)).rev().find(|&k| {
         let tail = &blocks[blocks.len() - k..];
         tail.iter().zip(&next[..k]).all(|(x, y)| key(x) == key(y))
             && tail.iter().any(|x| !key(x).is_empty())
@@ -140,38 +224,64 @@ fn append(blocks: &mut Vec<Block>, mut next: Vec<Block>) {
     }
     if let (Some(last), Some(first)) = (blocks.last_mut(), next.first())
         && let (Content::Paragraph { text: a }, Content::Paragraph { text: b }) =
-            (&last.content, &first.content)
-        && let Some(joined) = join_lines(a, b)
+            (&last.block.content, &first.block.content)
     {
-        last.bbox = union(last.bbox, first.bbox);
-        last.certainty = last.certainty.min(first.certainty);
-        last.markdown = joined.clone();
-        last.content = Content::Paragraph { text: joined };
-        next.remove(0);
+        let max = lines_in_band(last, a.lines().count(), band, true).min(lines_in_band(
+            first,
+            b.lines().count(),
+            band,
+            false,
+        ));
+        if let Some(joined) = join_lines(a, b, max) {
+            last.block.bbox = union(last.block.bbox, first.block.bbox);
+            last.block.certainty = last.block.certainty.min(first.block.certainty);
+            last.block.markdown = joined.clone();
+            last.block.content = Content::Paragraph { text: joined };
+            last.top = last.top.min(first.top);
+            last.bottom = last.bottom.max(first.bottom);
+            next.remove(0);
+        }
     }
     blocks.extend(next);
 }
 
 /// One reading of a crop from the readings of its tiles (`tile` boxes in crop pixels), in
-/// tile order. Tiles without a reading are left out; `None` when none has one.
+/// tile order. Tiles without a reading are left out; `None` when none has one. Bands of the
+/// same columns are joined at their seams; side-by-side pieces are kept apart, one after the
+/// other, never joined.
 pub(crate) fn join_tiles(
     parts: Vec<([u32; 4], PageResult)>,
     width: u32,
     height: u32,
 ) -> Option<PageResult> {
     let mut parts = parts.into_iter();
-    let (tile, first) = parts.next()?;
-    let mut joined = first;
-    for b in &mut joined.blocks {
-        b.bbox = on_crop(b.bbox, tile, width, height);
-    }
-    joined.width_px = width;
-    joined.height_px = height;
-    for (tile, mut part) in parts {
-        for b in &mut part.blocks {
-            b.bbox = on_crop(b.bbox, tile, width, height);
+    let (first_tile, mut joined) = parts.next()?;
+    let mut done: Vec<Block> = Vec::new();
+    let mut column: Vec<Placed> = std::mem::take(&mut joined.blocks)
+        .into_iter()
+        .map(|b| place(b, first_tile, width, height))
+        .collect();
+    let mut last_tile = first_tile;
+    for (tile, part) in parts {
+        let placed: Vec<Placed> = part
+            .blocks
+            .into_iter()
+            .map(|b| place(b, tile, width, height))
+            .collect();
+        let same_columns = (tile[0], tile[2]) == (last_tile[0], last_tile[2]);
+        if same_columns && tile[1] < last_tile[3] {
+            append(
+                &mut column,
+                placed,
+                (u64::from(tile[1]), u64::from(last_tile[3])),
+            );
+        } else if same_columns {
+            column.extend(placed);
+        } else {
+            done.extend(column.drain(..).map(|p| p.block));
+            column = placed;
         }
-        append(&mut joined.blocks, part.blocks);
+        last_tile = tile;
         joined.truncated |= part.truncated;
         let (s, t) = (&mut joined.stats, &part.stats);
         s.prompt_tokens += t.prompt_tokens;
@@ -184,6 +294,10 @@ pub(crate) fn join_tiles(
             (a, b) => a.or(b),
         };
     }
+    done.extend(column.into_iter().map(|p| p.block));
+    joined.blocks = done;
+    joined.width_px = width;
+    joined.height_px = height;
     joined.markdown = joined
         .blocks
         .iter()
@@ -191,6 +305,17 @@ pub(crate) fn join_tiles(
         .collect::<Vec<_>>()
         .join("\n\n");
     Some(joined)
+}
+
+/// The note of a reading from side-by-side pieces; `{n}` is their count.
+pub const SIDE_BY_SIDE: &str = "The picture is too wide for one band, so it was read in {n} side-by-side pieces. The text of each piece follows the one before it; lines that cross from one piece to the next are cut and not joined.";
+
+/// The number of side-by-side pieces of the tiles.
+pub(crate) fn pieces(boxes: &[[u32; 4]]) -> usize {
+    1 + boxes
+        .windows(2)
+        .filter(|w| (w[0][0], w[0][2]) != (w[1][0], w[1][2]))
+        .count()
 }
 
 #[cfg(test)]
@@ -213,13 +338,14 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_picture_is_cut_across() {
+    fn a_wide_picture_is_cut_in_bands() {
         let boxes = tiles(9000, 400, &RULE);
         assert!(boxes.len() >= 2, "{boxes:?}");
-        assert!(boxes.iter().all(|b| b[1] == 0 && b[3] == 400));
-        assert_eq!(boxes[0][0], 0);
-        assert_eq!(boxes.last().unwrap()[2], 9000);
-        assert!(boxes.windows(2).all(|w| w[1][0] < w[0][2]));
+        assert!(boxes.iter().all(|b| b[0] == 0 && b[2] == 9000));
+        assert_eq!(boxes[0][1], 0);
+        assert_eq!(boxes.last().unwrap()[3], 400);
+        assert!(boxes.windows(2).all(|w| w[1][1] < w[0][3]));
+        assert_eq!(pieces(&boxes), 1);
     }
 
     #[test]
@@ -231,56 +357,50 @@ mod tests {
                 "{w}x{h}"
             );
             assert!(boxes.windows(2).all(|p| p[1][1] < p[0][3]), "{w}x{h}");
+            assert!(boxes.iter().all(|b| b[0] == 0 && b[2] == w), "{w}x{h}");
             assert_eq!(boxes.last().unwrap()[3], h);
         }
     }
 
     #[test]
     fn seams_join_once() {
-        assert_eq!(join_lines("a\nb", "b\nc").as_deref(), Some("a\nb\nc"));
+        assert_eq!(join_lines("a\nb", "b\nc", 9).as_deref(), Some("a\nb\nc"));
         assert_eq!(
-            join_lines("a\nb\nc", "b\nc\nd").as_deref(),
+            join_lines("a\nb\nc", "b\nc\nd", 9).as_deref(),
             Some("a\nb\nc\nd")
         );
-        assert_eq!(join_lines("a\nb", "c\nd"), None);
-        assert_eq!(join_lines("a\n", "\nb"), None);
+        assert_eq!(join_lines("a\nb\nc", "b\nc\nd", 1), None);
+        assert_eq!(join_lines("a\nb", "c\nd", 9), None);
+        assert_eq!(join_lines("a\n", "\nb", 9), None);
+        assert_eq!(join_lines("a\nb", "b\nc", 0), None);
     }
 
     #[test]
-    fn a_repeated_block_at_the_seam_is_dropped() {
-        let block = |content: Content, markdown: &str| Block {
-            bbox: BBox {
-                x0: 0,
-                y0: 0,
-                x1: 1000,
-                y1: 1000,
+    fn a_repeated_block_in_the_overlap_is_kept_once() {
+        let heading = |y0, y1| Block {
+            content: Content::Heading {
+                level: 2,
+                text: "Part".into(),
             },
-            certainty: 0.9,
-            content,
-            markdown: markdown.to_string(),
+            markdown: "## Part".into(),
+            ..para("", y0, y1)
         };
-        let heading = || {
-            block(
-                Content::Heading {
-                    level: 2,
-                    text: "Part".into(),
-                },
-                "## Part",
-            )
-        };
-        let mut blocks = vec![
-            block(Content::Paragraph { text: "x".into() }, "x"),
-            heading(),
-        ];
-        append(
-            &mut blocks,
+        // The heading lies at px 920 to 980, inside the overlap 900 to 1000 of both bands.
+        let out = joined(
             vec![
-                heading(),
-                block(Content::Paragraph { text: "y".into() }, "y"),
+                (
+                    [0, 0, 100, 1000],
+                    vec![para("x", 0, 900), heading(920, 980)],
+                ),
+                (
+                    [0, 900, 100, 2000],
+                    vec![heading(18, 72), para("y", 100, 1000)],
+                ),
             ],
+            100,
+            2000,
         );
-        let md: Vec<&str> = blocks.iter().map(|b| b.markdown.as_str()).collect();
-        assert_eq!(md, ["x", "## Part", "y"]);
+        assert_eq!(out, ["x", "## Part", "y"]);
     }
 
     #[test]
@@ -296,5 +416,129 @@ mod tests {
             (moved.x0, moved.y0, moved.x1, moved.y1),
             (0, 500, 1000, 750)
         );
+    }
+
+    fn para(text: &str, y0: u16, y1: u16) -> Block {
+        Block {
+            bbox: BBox {
+                x0: 0,
+                y0,
+                x1: 1000,
+                y1,
+            },
+            certainty: 0.9,
+            content: Content::Paragraph {
+                text: text.to_string(),
+            },
+            markdown: text.to_string(),
+        }
+    }
+
+    fn reading(blocks: Vec<Block>) -> PageResult {
+        PageResult {
+            width_px: 0,
+            height_px: 0,
+            markdown: String::new(),
+            blocks,
+            truncated: false,
+            stats: Default::default(),
+            fingerprint: Default::default(),
+            raw: None,
+        }
+    }
+
+    fn joined(parts: Vec<([u32; 4], Vec<Block>)>, w: u32, h: u32) -> Vec<String> {
+        let parts = parts.into_iter().map(|(t, b)| (t, reading(b))).collect();
+        join_tiles(parts, w, h)
+            .unwrap()
+            .blocks
+            .iter()
+            .map(|b| b.markdown.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_seam_drops_no_more_than_the_overlap_holds() {
+        // Tile 1 reads 12 "Yes" lines over 1000 px, tile 2 starts 100 px before its end and
+        // reads 11: only the line in the 100 px overlap is read twice; the longest match
+        // (11 lines) would lose 10 values.
+        let yes = |n: usize| vec!["Yes"; n].join("\n");
+        let out = joined(
+            vec![
+                ([0, 0, 100, 1000], vec![para(&yes(12), 0, 1000)]),
+                ([0, 900, 100, 2000], vec![para(&yes(11), 0, 1000)]),
+            ],
+            100,
+            2000,
+        );
+        assert_eq!(out, [yes(22)]);
+    }
+
+    #[test]
+    fn a_repeated_line_outside_the_overlap_stays_twice() {
+        // The overlap (px 900 to 1000) holds no text: "Total" printed twice is kept twice.
+        let out = joined(
+            vec![
+                ([0, 0, 100, 1000], vec![para("x\nTotal", 0, 500)]),
+                ([0, 900, 100, 2000], vec![para("Total\ny", 500, 1000)]),
+            ],
+            100,
+            2000,
+        );
+        assert_eq!(out, ["x\nTotal", "Total\ny"]);
+        let out = joined(
+            vec![
+                (
+                    [0, 0, 100, 1000],
+                    vec![para("x", 0, 400), para("Total", 400, 500)],
+                ),
+                (
+                    [0, 900, 100, 2000],
+                    vec![para("Total", 500, 600), para("y", 600, 1000)],
+                ),
+            ],
+            100,
+            2000,
+        );
+        assert_eq!(out, ["x", "Total", "Total", "y"]);
+    }
+
+    #[test]
+    fn a_landscape_crop_is_cut_in_full_width_bands() {
+        let boxes = tiles(3000, 2000, &RULE);
+        assert!(boxes.len() >= 2, "{boxes:?}");
+        assert!(boxes.iter().all(|b| b[0] == 0 && b[2] == 3000), "{boxes:?}");
+        assert!(boxes.iter().all(|b| tokens(b) <= TILE_MAX_TOKENS));
+        assert_eq!(boxes.last().unwrap()[3], 2000);
+    }
+
+    #[test]
+    fn side_by_side_only_when_no_band_fits() {
+        // A cap of 12 tokens: 6 columns still give a band of two rows, 7 do not.
+        let bands = tiles_with(6 * 32, 320, &RULE, 12, TILE_OVERLAP_SHARE);
+        assert!(bands.iter().all(|b| b[0] == 0 && b[2] == 192), "{bands:?}");
+        assert_eq!(pieces(&bands), 1);
+        let cut = tiles_with(7 * 32, 320, &RULE, 12, TILE_OVERLAP_SHARE);
+        assert_eq!(pieces(&cut), 2, "{cut:?}");
+        assert!(cut.iter().all(|b| tokens(b) <= 12), "{cut:?}");
+        assert_eq!(cut.iter().map(|b| b[2]).max(), Some(224));
+        // Each piece is in bands of at least MIN_BAND_ROWS rows, or the rest of the crop.
+        assert!(
+            cut.iter()
+                .all(|b| b[3] - b[1] >= MIN_BAND_ROWS * 32 || b[3] == 320)
+        );
+    }
+
+    #[test]
+    fn side_by_side_pieces_are_not_joined() {
+        let out = joined(
+            vec![
+                ([0, 0, 100, 1000], vec![para("a\nb", 0, 1000)]),
+                ([100, 0, 200, 1000], vec![para("b\nc", 0, 1000)]),
+            ],
+            200,
+            1000,
+        );
+        assert_eq!(out, ["a\nb", "b\nc"]);
     }
 }

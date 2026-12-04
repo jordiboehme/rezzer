@@ -197,3 +197,24 @@ fn too_little_memory_is_a_clear_error() {
     );
     assert_eq!(MEMORY_LOADS.load(Ordering::SeqCst), 0);
 }
+
+static PANIC_LOADS: AtomicUsize = AtomicUsize::new(0);
+fn panic_loader(f: &ModelFiles, c: &VisionConfig) -> Result<Box<dyn VisionEngine>, VisionError> {
+    PANIC_LOADS.fetch_add(1, Ordering::SeqCst);
+    fake(f, c)
+}
+
+#[test]
+fn a_job_that_panicked_costs_one_reload_not_one_per_job() {
+    let dir = installed_dir();
+    let s = service(panic_loader, dir.path());
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.run(&CancelToken::default(), &quiet(), |_| panic!("job failed"))
+    }));
+    assert!(panicked.is_err());
+    for _ in 0..2 {
+        s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    }
+    // The first load, then one after the panic.
+    assert_eq!(PANIC_LOADS.load(Ordering::SeqCst), 2);
+}

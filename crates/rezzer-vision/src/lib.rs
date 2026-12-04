@@ -34,7 +34,9 @@ pub use service::{MemoryProbe, VisionService, WAITING};
 pub use step::{
     ProgressFn, StepOptions, StepReport, TargetFailure, TargetOutcome, VisionProgress, run_step,
 };
-pub use tiles::{TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles, tiles_with};
+pub use tiles::{
+    MIN_BAND_ROWS, SIDE_BY_SIDE, TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles, tiles_with,
+};
 
 pub use config::{DEFAULT_CALL_TIMEOUT_SECS, VisionConfig, models_dir, models_dir_from};
 pub use engine::{EngineLoader, VisionEngine, VisionError};

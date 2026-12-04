@@ -16,7 +16,7 @@ use pagevision::{BBox, PageError, PageResult, Region, RegionKind, StopHook, Stop
 use rezzer_limits::CancelToken;
 use rezzer_model::{TargetKind, VisionTarget};
 
-use crate::tiles::{join_tiles, tiles};
+use crate::tiles::{SIDE_BY_SIDE, join_tiles, pieces, tiles};
 use crate::{Selected, VisionClock, VisionEngine};
 
 /// How the step runs.
@@ -75,6 +75,9 @@ impl fmt::Display for TargetFailure {
 pub struct TargetOutcome {
     pub target: VisionTarget,
     pub result: Result<PageResult, TargetFailure>,
+    /// What a reader of the result must know about how it was read, for example that the
+    /// picture was read in side-by-side pieces whose lines are not joined.
+    pub notes: Vec<String>,
 }
 
 /// What the step did: the outcomes in the order read, and what the selection left out.
@@ -115,19 +118,25 @@ pub fn run_step(
             outcomes.push(TargetOutcome {
                 target,
                 result: Err(TargetFailure::Cancelled),
+                notes: Vec::new(),
             });
             continue;
         }
         let head = format!("vision {} of {total}: {}", i + 1, target.part);
         tell(progress, i as f64 + 0.5, total, head.clone());
-        let result = read_target(&target, engine, opts);
+        let mut notes = Vec::new();
+        let result = read_target(&target, engine, opts, &mut notes);
         let message = match &result {
             Ok(_) => format!("{head} done"),
             Err(why) => format!("{head} failed: {why}"),
         };
         tell(progress, (i + 1) as f64, total, message);
         cancelled |= result == Err(TargetFailure::Cancelled);
-        outcomes.push(TargetOutcome { target, result });
+        outcomes.push(TargetOutcome {
+            target,
+            result,
+            notes,
+        });
     }
     StepReport {
         model,
@@ -192,6 +201,7 @@ fn read_target(
     target: &VisionTarget,
     engine: &mut dyn VisionEngine,
     opts: &StepOptions,
+    notes: &mut Vec<String>,
 ) -> Result<PageResult, TargetFailure> {
     let kind = match target.kind {
         TargetKind::ScanPage => None,
@@ -204,7 +214,7 @@ fn read_target(
             let crop = cut(&target.render.0, Some(b))?;
             scan(engine, &encode(&crop)?, opts)
         }
-        (Some(kind), b) => read_crop(engine, &cut(&target.render.0, b)?, kind, opts),
+        (Some(kind), b) => read_crop(engine, &cut(&target.render.0, b)?, kind, opts, notes),
     }?;
     if has_text(&result) {
         Ok(result)
@@ -247,12 +257,14 @@ fn encode(img: &RgbImage) -> Result<Vec<u8>, TargetFailure> {
 }
 
 /// A crop read as the page, with one region over all of it; in tiles when it is too large
-/// for one call. A tile without text adds nothing; any other failure fails the target.
+/// for one call. A tile without text adds nothing; any other failure fails the target. A crop
+/// read in side-by-side pieces gets the [`SIDE_BY_SIDE`] note.
 fn read_crop(
     engine: &mut dyn VisionEngine,
     crop: &RgbImage,
     kind: RegionKind,
     opts: &StepOptions,
+    notes: &mut Vec<String>,
 ) -> Result<PageResult, TargetFailure> {
     let region = Region {
         bbox: BBox {
@@ -271,6 +283,7 @@ fn read_crop(
     if let [_] = boxes[..] {
         return call(engine, &encode(crop)?, &regions, opts);
     }
+    let n = pieces(&boxes);
     let mut parts = Vec::with_capacity(boxes.len());
     for b in boxes {
         let tile = image::imageops::crop_imm(crop, b[0], b[1], b[2] - b[0], b[3] - b[1]).to_image();
@@ -280,5 +293,9 @@ fn read_crop(
             Err(e) => return Err(e),
         }
     }
-    join_tiles(parts, w, h).ok_or(TargetFailure::Empty)
+    let joined = join_tiles(parts, w, h).ok_or(TargetFailure::Empty)?;
+    if n > 1 {
+        notes.push(SIDE_BY_SIDE.replace("{n}", &n.to_string()));
+    }
+    Ok(joined)
 }

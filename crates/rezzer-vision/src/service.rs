@@ -4,7 +4,7 @@
 
 //! The engine service: loads the model on first use and runs one job at a time.
 
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use pagevision::model::ModelFiles;
@@ -115,25 +115,26 @@ impl VisionService {
     }
 
     /// The engine slot, after any job that holds it. A job that panicked leaves an engine in
-    /// an unknown state: it is dropped and loaded again.
+    /// an unknown state: it is dropped, the lock is made usable again and the next job loads
+    /// the engine once more.
     fn take_turn(&self, waiting: &ProgressFn) -> MutexGuard<'_, Slot> {
-        match self.engine.try_lock() {
-            Ok(slot) => slot,
-            Err(TryLockError::Poisoned(p)) => unpoison(p),
+        let held = match self.engine.try_lock() {
+            Ok(slot) => return slot,
+            Err(TryLockError::Poisoned(p)) => Err(p),
             Err(TryLockError::WouldBlock) => {
                 waiting(VisionProgress {
                     progress: 0.0,
                     total: 0,
                     message: WAITING.to_string(),
                 });
-                self.engine.lock().unwrap_or_else(unpoison)
+                self.engine.lock()
             }
-        }
+        };
+        held.unwrap_or_else(|p| {
+            let mut slot = p.into_inner();
+            *slot = None;
+            self.engine.clear_poison();
+            slot
+        })
     }
-}
-
-fn unpoison(p: PoisonError<MutexGuard<'_, Slot>>) -> MutexGuard<'_, Slot> {
-    let mut slot = p.into_inner();
-    *slot = None;
-    slot
 }

@@ -659,3 +659,47 @@ fn a_scanned_page_is_read_whole_and_once() {
     );
     assert_eq!(parts(&sel.read), ["page-5-pic-1"]);
 }
+
+#[test]
+fn a_very_wide_picture_is_read_in_side_by_side_pieces_with_a_note() {
+    let rule = QWEN35_4B.image;
+    let (w, h) = (41_000, 100);
+    let boxes = tiles(w, h, &rule);
+    assert!(boxes.iter().any(|b| b[0] > 0), "{boxes:?}");
+    // Every call answers its own text; the first piece ends with "y", the second starts with it.
+    let first_of_second = boxes.iter().position(|b| b[0] > 0).unwrap();
+    let mut answers: Vec<FakeAnswer> = (0..boxes.len())
+        .map(|i| FakeAnswer::Blocks(vec![paragraph(&format!("p{i}"))]))
+        .collect();
+    answers[first_of_second - 1] = FakeAnswer::Blocks(vec![paragraph("x\ny")]);
+    answers[first_of_second] = FakeAnswer::Blocks(vec![paragraph("y\nz")]);
+    let mut engine = FakeEngine::new(answers);
+    let mut t = target("page-1-pic-1", "page-1-pic-1", 1, TargetKind::Picture, None);
+    t.render = render(w, h);
+    let report = run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+    let outcome = &report.outcomes[0];
+    let read = outcome.result.as_ref().unwrap();
+    let md: Vec<&str> = read.blocks.iter().map(|b| b.markdown.as_str()).collect();
+    assert!(md.contains(&"x\ny") && md.contains(&"y\nz"), "{md:?}");
+    assert_eq!(outcome.notes.len(), 1, "{:?}", outcome.notes);
+    assert!(
+        outcome.notes[0].contains("side-by-side"),
+        "{:?}",
+        outcome.notes
+    );
+}
+
+#[test]
+fn a_tall_picture_has_no_note() {
+    let mut engine = FakeEngine::new(vec![
+        FakeAnswer::Blocks(vec![paragraph("a\nb")]),
+        FakeAnswer::Blocks(vec![paragraph("b\nc")]),
+    ]);
+    let report = run_step(
+        read_all(vec![long_picture()]),
+        &mut engine,
+        &opts(),
+        &quiet(),
+    );
+    assert!(report.outcomes[0].notes.is_empty());
+}
