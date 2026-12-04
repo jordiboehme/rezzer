@@ -9,7 +9,6 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use pagevision::Fingerprint;
 use pagevision::model::{ALL_FILES, HubFile, file_sha256, hub_url};
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +21,12 @@ pub const MARKER: &str = "verified.json";
 pub enum InstallState {
     /// No usable marker: nothing was verified here.
     Missing,
-    /// The marker matches the files and this build.
+    /// The marker matches the files and the pins of this build.
     Verified,
-    /// There is a marker, but a file or this build differs from it.
+    /// There is a marker, but a file differs from it: its size or modification time.
     Changed,
+    /// There is a marker, but for other model files than this Rezzer version pins.
+    Outdated,
 }
 
 /// One file as the marker remembers it. Seconds and nanoseconds are separate numbers so the
@@ -38,10 +39,35 @@ struct MarkedFile {
     modified_nanos: u32,
 }
 
+/// One pinned model file the marker vouches for: its local name, size and SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Pin {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+/// The marker holds the pins of the model files only, not pagevision's whole fingerprint: a
+/// change of a prompt or a rule makes cached readings stale (their key has the fingerprint),
+/// but the files are still the verified ones. A marker without pins (an older form) is
+/// outdated.
 #[derive(Debug, Serialize, Deserialize)]
 struct Marker {
-    fingerprint: Fingerprint,
+    #[serde(default)]
+    pins: Vec<Pin>,
     files: Vec<MarkedFile>,
+}
+
+/// The pins of the model files this build uses.
+fn pins() -> Vec<Pin> {
+    ALL_FILES
+        .iter()
+        .map(|f| Pin {
+            name: f.local.to_string(),
+            size: f.size,
+            sha256: f.sha256.to_ascii_lowercase(),
+        })
+        .collect()
 }
 
 /// The size and modification time of a file, or `None` when it is missing, not a file or has
@@ -69,8 +95,8 @@ pub fn install_state(dir: &Path) -> InstallState {
     let Ok(marker) = serde_json::from_str::<Marker>(&text) else {
         return InstallState::Missing;
     };
-    if marker.fingerprint != pagevision::fingerprint() {
-        return InstallState::Changed;
+    if marker.pins != pins() {
+        return InstallState::Outdated;
     }
     let same = ALL_FILES
         .iter()
@@ -82,8 +108,8 @@ pub fn install_state(dir: &Path) -> InstallState {
     }
 }
 
-/// Writes the marker for the four files in `dir`: the fingerprint of this build plus each
-/// file's size and modification time. Written to a temporary file, then renamed.
+/// Writes the marker for the four files in `dir`: the pins of this build plus each file's size
+/// and modification time. Written to a temporary file, then renamed.
 pub fn write_marker(dir: &Path) -> io::Result<()> {
     let files = ALL_FILES
         .iter()
@@ -97,7 +123,7 @@ pub fn write_marker(dir: &Path) -> io::Result<()> {
         })
         .collect::<io::Result<Vec<_>>>()?;
     let marker = Marker {
-        fingerprint: pagevision::fingerprint(),
+        pins: pins(),
         files,
     };
     let text = serde_json::to_string_pretty(&marker).map_err(io::Error::other)?;

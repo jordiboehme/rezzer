@@ -121,8 +121,10 @@ fn a_broken_marker_is_not_installed() {
     assert_eq!(install_state(dir.path()), InstallState::Changed);
 }
 
+/// The marker vouches for the model files only. A change in Rezzer's prompts or rules (the
+/// rest of pagevision's fingerprint) invalidates cached readings, not the install.
 #[test]
-fn a_marker_of_another_fingerprint_is_changed() {
+fn a_marker_of_another_prompt_stays_verified() {
     let dir = tempfile::tempdir().unwrap();
     tiny_files(dir.path());
     write_marker(dir.path()).unwrap();
@@ -130,8 +132,24 @@ fn a_marker_of_another_fingerprint_is_changed() {
     let text = std::fs::read_to_string(&marker).unwrap();
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     json["fingerprint"]["preprocess"] = serde_json::json!(9999);
+    json["fingerprint"]["prompt_sha256"] = serde_json::json!("0".repeat(64));
     std::fs::write(&marker, json.to_string()).unwrap();
-    assert_eq!(install_state(dir.path()), InstallState::Changed);
+    assert_eq!(install_state(dir.path()), InstallState::Verified);
+}
+
+/// A marker for other pinned model files (this Rezzer pins new ones) is outdated, not
+/// "changed": the files on disk did not change.
+#[test]
+fn a_marker_of_other_pins_is_outdated() {
+    let dir = tempfile::tempdir().unwrap();
+    tiny_files(dir.path());
+    write_marker(dir.path()).unwrap();
+    let marker = dir.path().join(MARKER);
+    let text = std::fs::read_to_string(&marker).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["pins"][0]["sha256"] = serde_json::json!("0".repeat(64));
+    std::fs::write(&marker, json.to_string()).unwrap();
+    assert_eq!(install_state(dir.path()), InstallState::Outdated);
 }
 
 #[test]

@@ -44,6 +44,9 @@ fn status(dir: &Path, has_vision: bool) -> Result<ExitCode, String> {
         InstallState::Verified => "installed and verified",
         InstallState::Missing => "not installed",
         InstallState::Changed => "files changed since the last check (run rezzer model verify)",
+        InstallState::Outdated => {
+            "this Rezzer version needs other model files (run rezzer model pull)"
+        }
     };
     let total: u64 = ALL_FILES.iter().map(|f| f.size).sum();
     print(&format!(
