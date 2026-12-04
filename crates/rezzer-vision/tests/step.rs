@@ -613,3 +613,49 @@ fn an_empty_tile_adds_nothing_and_a_failed_tile_fails_the_target() {
     );
     assert_eq!(report.outcomes[0].result, Err(TargetFailure::Empty));
 }
+
+/// A scanned page 5 with a table box and a small picture of its own.
+fn scanned_page() -> Vec<VisionTarget> {
+    let mut table = target(
+        "page-5",
+        "page-5/table-1",
+        5,
+        TargetKind::Table,
+        Some([0, 0, 900, 300]),
+    );
+    table.needs_vision = false;
+    vec![
+        target("page-5", "page-5", 5, TargetKind::ScanPage, None),
+        table,
+        picture("page-5-pic-1", 5),
+        picture("page-6-pic-1", 6),
+    ]
+}
+
+#[test]
+fn a_scanned_page_is_read_whole_and_once() {
+    let in_scan = |part: &str| (part.to_string(), rezzer_vision::IN_SCAN.to_string());
+    let sel = select(
+        scanned_page(),
+        &VisionSelection::Ids(vec!["page-5".to_string()]),
+    );
+    assert_eq!(parts(&sel.read), ["page-5"]);
+    assert_eq!(
+        sel.skipped,
+        [in_scan("page-5/table-1"), in_scan("page-5-pic-1")]
+    );
+
+    let sel = select(scanned_page(), &VisionSelection::Needs);
+    assert_eq!(parts(&sel.read), ["page-5", "page-6-pic-1"]);
+    assert_eq!(sel.skipped, [in_scan("page-5-pic-1")]);
+
+    // An ID that names the picture still reads it; without its page the scan is not read.
+    let ids = ["page-5", "page-5-pic-1"].map(String::from).to_vec();
+    let sel = select(scanned_page(), &VisionSelection::Ids(ids));
+    assert_eq!(parts(&sel.read), ["page-5", "page-5-pic-1"]);
+    let sel = select(
+        scanned_page(),
+        &VisionSelection::Ids(vec!["page-5-pic-1".to_string()]),
+    );
+    assert_eq!(parts(&sel.read), ["page-5-pic-1"]);
+}

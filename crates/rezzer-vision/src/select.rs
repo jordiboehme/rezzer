@@ -6,7 +6,10 @@
 
 use std::collections::HashSet;
 
-use rezzer_model::{VisionSelection, VisionTarget};
+use rezzer_model::{TargetKind, VisionSelection, VisionTarget};
+
+/// Why a target of a scanned page that is read whole is not read on its own.
+pub const IN_SCAN: &str = "read with the scanned page";
 
 /// The targets a run reads, those it leaves out on purpose and the IDs that name nothing.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -37,17 +40,22 @@ fn page_of(id: &str) -> Option<u32> {
 /// A target a reader marks to skip is not read; it goes to `skipped` with its reason when the
 /// selection reaches it. Only an ID that names it directly (not its page) reads it: the caller
 /// asked for that picture.
+///
+/// A scanned page that is read is read whole, so the other targets of its page go to `skipped`
+/// with [`IN_SCAN`] unless an ID names them directly: their content would be read twice.
 pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected {
     targets.sort_by_key(|t| t.page);
     let mut out = Selected::default();
     let mut seen: HashSet<String> = HashSet::new();
+    // The targets to read, each with whether an ID named it directly.
+    let mut read: Vec<(VisionTarget, bool)> = Vec::new();
     let mut take = |t: VisionTarget, direct: bool, out: &mut Selected| {
         if !seen.insert(t.part.clone()) {
             return;
         }
         match (&t.skip, direct) {
             (Some(why), false) => out.skipped.push((t.part.clone(), why.clone())),
-            _ => out.read.push(t),
+            _ => read.push((t, direct)),
         }
     };
     match sel {
@@ -84,6 +92,18 @@ pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected
                     out.unknown.push(id.clone());
                 }
             }
+        }
+    }
+    let scans: HashSet<u32> = read
+        .iter()
+        .filter(|(t, _)| t.kind == TargetKind::ScanPage)
+        .map(|(t, _)| t.page)
+        .collect();
+    for (t, direct) in read {
+        if t.kind != TargetKind::ScanPage && scans.contains(&t.page) && !direct {
+            out.skipped.push((t.part, IN_SCAN.to_string()));
+        } else {
+            out.read.push(t);
         }
     }
     out

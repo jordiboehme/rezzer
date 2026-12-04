@@ -29,7 +29,7 @@ pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};
 pub use memory::{WORK_ROOM_BYTES, available_memory, check_memory, mem_available, model_need};
 #[cfg(feature = "engine")]
 pub use real::load_engine;
-pub use select::{Selected, select};
+pub use select::{IN_SCAN, Selected, select};
 pub use service::{MemoryProbe, VisionService, WAITING};
 pub use step::{
     ProgressFn, StepOptions, StepReport, TargetFailure, TargetOutcome, VisionProgress, run_step,
