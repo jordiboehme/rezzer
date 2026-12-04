@@ -192,6 +192,10 @@ pub struct Asset {
     /// it to read what the lines of that block cannot say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<Anchor>,
+    /// Why a picture needs no vision, in a few words (`logo`, `code read`, `repeated on 4
+    /// pages`), when `needs_vision` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_note: Option<String>,
 }
 
 /// A barcode or QR code read from a picture. Its payload is data from the file: it is never

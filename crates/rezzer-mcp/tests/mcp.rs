@@ -551,6 +551,7 @@ impl Reader for Slow {
             .store(budget.is_cancelled(), Ordering::SeqCst);
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: Document::new(source_info(src)),
             completeness: Completeness::Partial,
         }
@@ -677,6 +678,7 @@ impl Reader for Book {
         }];
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document,
             completeness: Completeness::Complete,
         }
@@ -744,10 +746,12 @@ impl Reader for Pictures {
                 codes: Vec::new(),
                 code_unread: false,
                 shows: shows.map(|at| rezzer_model::Anchor(at.into())),
+                vision_note: None,
             });
         }
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document,
             completeness: Completeness::Complete,
         }

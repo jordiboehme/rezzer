@@ -487,6 +487,7 @@ fn links_follow_their_targets_across_parts() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     d.body.push(heading(2, "Alpha"));
     d.body.push(para(&words(5_000)));
@@ -597,6 +598,7 @@ fn asset_rule_counts_import_length() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -653,6 +655,7 @@ fn known_limit_pictures_kept_under_another_note_pass_the_part_size() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -1862,6 +1865,7 @@ fn counted_doc(n: usize, formulas: usize) -> Document {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.losses.push(loss(&format!("thing {i}")));
     }

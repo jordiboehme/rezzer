@@ -400,6 +400,7 @@ fn full_document() -> Document {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     doc.losses.push(Loss {
         location: "Costs!D1".into(),
@@ -728,12 +729,14 @@ fn read_options_debug_hides_password() {
         password: Some("secret".into()),
         extract_assets: true,
         geometry: true,
+        vision: Some(rezzer_model::VisionSelection::All),
     };
     let debug = format!("{opts:?}");
     assert!(!debug.contains("secret"));
     assert!(debug.contains("redacted"));
     assert!(debug.contains("extract_assets: true"));
     assert!(debug.contains("geometry: true"));
+    assert!(debug.contains("vision: Some(All)"));
 }
 
 #[test]

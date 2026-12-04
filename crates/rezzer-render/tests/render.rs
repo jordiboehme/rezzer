@@ -898,6 +898,7 @@ fn rich_document() -> Document {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.facets.formulas = vec![formula("Sheet 1!B2", "=A2*2", &["Sheet 1!A2"], None)];
     d.facets.annotations = vec![Annotation {
@@ -2942,6 +2943,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         },
         Asset {
             id: "img2".into(),
@@ -2954,6 +2956,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         },
     ];
     let md = render(&d, Completeness::Complete, &opts());
@@ -3047,6 +3050,7 @@ fn asset(id: &str, path: Option<&str>, mime: &str, needs_vision: bool) -> Asset 
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }
 }
 
@@ -3763,6 +3767,7 @@ fn coded(texts: &[&str], places: usize) -> String {
             .collect(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.body = (0..places)
         .map(|k| Block::Media {
@@ -3797,6 +3802,7 @@ fn code_place_in_words() {
         }],
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.body = vec![Block::Media {
         asset: "page-1".into(),
@@ -6441,6 +6447,7 @@ fn vision_asset(id: &str) -> Asset {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }
 }
 
@@ -7885,6 +7892,7 @@ fn a_picture_in_a_table_cell_is_written_in_its_cell_with_its_codes() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     let cell = |text: &str, media: bool| {
         let mut c = rezzer_model::Cell::new(vec![Inline::plain(text)]);

@@ -87,6 +87,7 @@ impl Reader for Counting {
         });
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: doc,
             completeness: Completeness::Complete,
         }
@@ -521,6 +522,7 @@ impl Reader for OwnTimeShare {
         assert!(budget.check_time().is_ok());
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: Document::new(source_info(src)),
             completeness: Completeness::Complete,
         }
@@ -1171,6 +1173,7 @@ impl Reader for Pictures {
                 codes: Vec::new(),
                 code_unread: false,
                 shows: None,
+                vision_note: None,
             });
             blobs.push(Blob {
                 asset: id.to_string(),
@@ -1179,6 +1182,7 @@ impl Reader for Pictures {
         }
         ReadOutcome {
             blobs,
+            targets: Vec::new(),
             document: doc,
             completeness: Completeness::Complete,
         }
@@ -1841,6 +1845,7 @@ impl Reader for Chapters {
                     codes: Vec::new(),
                     code_unread: false,
                     shows: None,
+                    vision_note: None,
                 });
                 blobs.push(Blob {
                     asset: id,
@@ -1850,6 +1855,7 @@ impl Reader for Chapters {
         }
         ReadOutcome {
             blobs,
+            targets: Vec::new(),
             document: doc,
             completeness: Completeness::Complete,
         }
@@ -3196,6 +3202,7 @@ impl Reader for GeometrySeen {
         }
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document,
             completeness: Completeness::Complete,
         }

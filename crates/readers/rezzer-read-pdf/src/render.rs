@@ -91,6 +91,12 @@ pub(crate) struct Vision {
     pub regions: Vec<Region>,
     /// How many more such parts there are, past those in `regions`: not checked.
     pub past: usize,
+    /// Rezzer cannot read the page's text: it has none, only an invisible one, or glyphs
+    /// without a Unicode mapping. A vision model reads the page whole.
+    pub scan: bool,
+    /// The picture boxes a vision model reads one by one when the page is no scan
+    /// ([`crate::targets::page_pictures`]).
+    pub pictures: Vec<crate::targets::Shown>,
 }
 
 /// A part of a page that is rendered on its own to be read for codes.
@@ -205,6 +211,11 @@ impl PageRun {
             self.last = self.last.max(n);
         }
         self.count += 1;
+    }
+
+    /// How many pages.
+    pub(crate) fn count(&self) -> usize {
+        self.count
     }
 
     /// As words: `page 3`, `pages 1 and 2`, `pages 1 to 12` or, with gaps, `9 of the pages 1
@@ -466,12 +477,12 @@ fn looks_like_code(items: &PageItems, k: usize) -> bool {
 
 /// Pictures closer than this share of the page width and height (1 %) are one figure: a
 /// picture in a logo place that is part of a figure reaching out of it is no logo.
-const FIGURE_GAP: f32 = 0.01;
+pub(crate) const FIGURE_GAP: f32 = 0.01;
 
 /// Pictures of one page (256) past which none is a logo of the template by its place:
 /// finding the figures would take too long, so the pictures count toward the share as they
 /// are. Those in a logo place are still called logos when the page does not need vision.
-const FIGURE_PICTURES: usize = 256;
+pub(crate) const FIGURE_PICTURES: usize = 256;
 
 /// The visible part of box `b` on a page `width` by `height` points, in square points.
 fn visible_in(b: &[f32; 4], width: f32, height: f32) -> f32 {
@@ -597,13 +608,15 @@ fn logos(
 /// pictures, without the page furniture `skip` and the logos of the template (see
 /// [`logos`]), cover at least 2 % of it. Otherwise each of its pictures of at least 1 cm2 is
 /// a small picture of its own, marked as a logo when it is one. At most `cap` small pictures
-/// are kept, the first the page draws.
+/// are kept, the first the page draws. With `boxes` a page that needs vision as a whole has
+/// its picture boxes for vision targets (`Vision::pictures`).
 pub(crate) fn vision(
     info: &PageInfo,
     items: &PageItems,
     skip: &Spots,
     everywhere: &Everywhere,
     cap: usize,
+    boxes: bool,
 ) -> Option<Seen> {
     let (width, height) = (info.width, info.height);
     let area = (width * height).max(1.0);
@@ -624,6 +637,7 @@ pub(crate) fn vision(
         !(skip.holds(b, id) && visible(b) < FURNITURE_SHARE * area)
     });
     let logo = logos(info, items, &shown_at, everywhere);
+    let is_logo: Vec<bool> = logo.iter().map(|&(logo, _)| logo).collect();
     let pictured = (shown_at
         .iter()
         .zip(&logo)
@@ -704,11 +718,43 @@ pub(crate) fn vision(
         // Past the parts rendered again, many are kept to be checked, the rest counted.
         let past = regions.len().saturating_sub(PAGE_REGIONS + KEPT_REGIONS);
         regions.truncate(PAGE_REGIONS + KEPT_REGIONS);
+        // The page's text cannot be read: the page is read whole. Else each picture is read
+        // on its own, logos and page furniture of at least 1 cm2 named to be skipped.
+        let scan = !visible_text && covered > SCAN_SHARE
+            || items.mapped == 0 && items.unmapped_visible > 0;
+        let pictures = if scan || !boxes {
+            Vec::new()
+        } else {
+            let listed = |k: &usize| visible(&items.images[*k]) >= SMALL_PICTURE;
+            let content: Vec<usize> = shown_at
+                .iter()
+                .zip(&is_logo)
+                .filter(|(_, logo)| !**logo)
+                .map(|(&k, _)| k)
+                .collect();
+            let logos: Vec<usize> = shown_at
+                .iter()
+                .zip(&is_logo)
+                .filter(|(k, logo)| **logo && listed(k))
+                .map(|(&k, _)| k)
+                .collect();
+            let furniture: Vec<(usize, Option<usize>)> = furniture
+                .iter()
+                .filter(|k| listed(k))
+                .map(|&k| {
+                    let id = items.images_id.get(k).copied().unwrap_or(0);
+                    (k, skip.spot(&items.images[k], id).map(|f| f.pages.count()))
+                })
+                .collect();
+            crate::targets::page_pictures(items, (width, height), &content, &logos, &furniture)
+        };
         return Some(Seen::Page(Vision {
             alt: words.join(", "),
             first,
             regions,
             past,
+            scan,
+            pictures,
         }));
     }
     // Page furniture of at least 1 cm2 is read for codes too, once: a code on every page is
@@ -786,6 +832,12 @@ pub(crate) fn vision(
         return None;
     }
     Some(Seen::Small(list, more, unread))
+}
+
+/// Whether picture box `b` on a page of `size` points is large enough (1 cm2 visible, see
+/// [`SMALL_PICTURE`]) to be listed on its own.
+pub(crate) fn listed_size(b: &[f32; 4], size: (f32, f32)) -> bool {
+    visible_in(b, size.0, size.1) >= SMALL_PICTURE
 }
 
 /// How many pictures page `info` draws, in part or whole within the page, that are smaller
@@ -1218,6 +1270,7 @@ pub(crate) fn picture_asset(
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }
 }
 
@@ -1450,9 +1503,27 @@ pub(crate) fn render_pages(
 ) -> Scans {
     let files = opts.extract_assets;
     let mut scans = Scans::new(budget);
-    if needs.is_empty() {
+    // What the vision targets want rendered (see `crate::targets`).
+    let mut targets = out.targets.take();
+    if let Some(t) = targets.as_deref_mut() {
+        t.plan(needs, out);
+    }
+    out.targets = targets;
+    let for_targets = out
+        .targets
+        .as_deref()
+        .map(|t| t.plan.all_pages())
+        .unwrap_or_default();
+    if needs.is_empty() && for_targets.is_empty() {
         return scans;
     }
+    // A page rendered only for targets says once why the renderer could not start.
+    let targets_not_rendered = |out: &mut Out, why: &str, reason: LossReason| {
+        let needed: HashSet<u32> = needs.iter().map(|n| n.page).collect();
+        for &n in for_targets.iter().filter(|n| !needed.contains(n)) {
+            crate::targets::not_rendered(n, reason, why, out);
+        }
+    };
     // Without files a page is rendered only to be read for codes: what is not is a gap in
     // that reading, not in the text, and the page still says it needs vision.
     let severity = if files {
@@ -1484,6 +1555,7 @@ pub(crate) fn render_pages(
                 LossReason::Limit,
             );
         }
+        targets_not_rendered(out, &why, LossReason::Limit);
         return scans;
     };
     let opened = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -1509,6 +1581,7 @@ pub(crate) fn render_pages(
                     LossReason::Damaged,
                 );
             }
+            targets_not_rendered(out, &why, LossReason::Damaged);
             return scans;
         }
     };
@@ -1645,14 +1718,25 @@ pub(crate) fn render_pages(
                 if printed.is_some() && late() {
                     scans.halt_time(n, budget);
                 }
-                if files {
+                // A vision target wants the render too: the PNG is written once.
+                let wanted = out
+                    .targets
+                    .as_deref()
+                    .is_some_and(|t| t.plan.pages.contains(&n));
+                if files || wanted {
+                    let (transform, size) =
+                        (page.transform, (page.pixmap.width(), page.pixmap.height()));
                     match encode(page.pixmap) {
                         Ok(png) => {
-                            if let Err(why) = keep(png, asset, out) {
+                            if wanted {
+                                crate::targets::keep_page(&png, n, transform, size, out);
+                            }
+                            if files && let Err(why) = keep(png, asset, out) {
                                 left_out = Some(LeftOut::page(n, why, files));
                             }
                         }
-                        Err(why) => fail(LossReason::Damaged, why, out),
+                        Err(why) if files => fail(LossReason::Damaged, why, out),
+                        Err(why) => crate::targets::not_rendered(n, LossReason::Damaged, &why, out),
                     }
                 } else {
                     drop(page);
@@ -1724,7 +1808,115 @@ pub(crate) fn render_pages(
     if files {
         unwritten(needs, &counted, &failed, out);
     }
+    target_renders(&mut pages, &mut rendered, files, &failed, out);
     scans
+}
+
+/// Renders what the vision targets still want (`crate::targets::Plan`): pages that need no
+/// vision but the selection reaches, pages the renders above left out, and the crops of
+/// small pictures not cut there. These renders are not read for codes, so the document stays
+/// as it is without targets. With files a small picture's file is its crop. A page that
+/// already said why it is not rendered (`failed`) says nothing again.
+fn target_renders(
+    pages: &mut Pages<'_>,
+    rendered: &mut usize,
+    files: bool,
+    failed: &HashMap<u32, LossReason>,
+    out: &mut Out,
+) {
+    let Some(t) = out.targets.as_deref() else {
+        return;
+    };
+    for n in t.plan.all_pages() {
+        let Some(t) = out.targets.as_deref().filter(|t| !t.stopped) else {
+            return;
+        };
+        let want_page = t.plan.pages.contains(&n) && !t.pages.contains_key(&n);
+        let mut crops: Vec<(usize, [f32; 4])> = t
+            .plan
+            .crops
+            .iter()
+            .filter(|c| c.0 == n && !t.crops.contains_key(&c.1))
+            .map(|c| (c.1, c.2))
+            .collect();
+        let seed = t.seeds.get(&n).map(|s| (s.origin, s.unrendered));
+        if files {
+            // A small picture written is its own crop.
+            let written: Vec<(usize, Vec<u8>)> = crops
+                .iter()
+                .filter_map(|&(asset, _)| {
+                    let id = &out.doc.assets.get(asset)?.id;
+                    let blob = out.blobs.iter().find(|b| b.asset == *id)?;
+                    Some((asset, blob.bytes.clone()))
+                })
+                .collect();
+            crops.retain(|c| !written.iter().any(|w| w.0 == c.0));
+            for (asset, png) in written {
+                crate::targets::keep_crop(&png, n, asset, out);
+            }
+        }
+        if !want_page && crops.is_empty() || failed.contains_key(&n) {
+            continue;
+        }
+        let Some((origin, unrendered)) = seed else {
+            continue;
+        };
+        if let Some((why, what)) = unrendered {
+            crate::targets::not_rendered(n, why, what, out);
+            continue;
+        }
+        if *rendered >= MAX_RENDERS {
+            crate::targets::not_rendered(
+                n,
+                LossReason::Limit,
+                &format!("a file renders at most {MAX_RENDERS} pages"),
+                out,
+            );
+            return;
+        }
+        let page = match pages.page(n) {
+            Ok(page) => page,
+            Err(Failed::Limit(why)) => {
+                crate::targets::not_rendered(n, LossReason::Limit, &why, out);
+                return;
+            }
+            Err(Failed::Room(why)) => {
+                crate::targets::not_rendered(n, LossReason::Limit, &why, out);
+                continue;
+            }
+            Err(Failed::Damaged(why)) => {
+                crate::targets::not_rendered(n, LossReason::Damaged, &why, out);
+                continue;
+            }
+        };
+        *rendered += 1;
+        let held = u64::from(page.pixmap.width()) * u64::from(page.pixmap.height()) * 4;
+        for (asset, b) in crops {
+            let user = [
+                b[0] + origin.0,
+                b[1] + origin.1,
+                b[2] + origin.0,
+                b[3] + origin.1,
+            ];
+            // As a crop is cut for its file: within the render room, or not at all.
+            let Some(rect) = crop_rect(&page, user, CROP_MARGIN)
+                .filter(|r| held + r.pixels() * cost::PNG_BYTES <= pages.room)
+            else {
+                continue;
+            };
+            match encode(crop(&page, rect)) {
+                Ok(png) => crate::targets::keep_crop(&png, n, asset, out),
+                Err(why) => crate::targets::not_rendered(n, LossReason::Damaged, &why, out),
+            }
+        }
+        if want_page {
+            let (transform, size) = (page.transform, (page.pixmap.width(), page.pixmap.height()));
+            match encode(page.pixmap) {
+                Ok(png) => crate::targets::keep_page(&png, n, transform, size, out),
+                Err(why) => crate::targets::not_rendered(n, LossReason::Damaged, &why, out),
+            }
+        }
+    }
 }
 
 /// Small pictures most named in the loss for those that have no file.
@@ -2029,17 +2221,26 @@ impl PixelRect {
 /// with `margin` pixels on each side, clipped to the page. `None` when the box lies outside
 /// the page.
 pub(crate) fn crop_rect(page: &Rendered, b: [f32; 4], margin: u32) -> Option<PixelRect> {
+    let size = (page.pixmap.width(), page.pixmap.height());
+    pixel_rect(page.transform, size, b, margin)
+}
+
+/// [`crop_rect`] in a render of `size` pixels whose transform from user space is
+/// `transform`.
+pub(crate) fn pixel_rect(
+    transform: Affine,
+    size: (u16, u16),
+    b: [f32; 4],
+    margin: u32,
+) -> Option<PixelRect> {
     let corners = [(b[0], b[1]), (b[2], b[1]), (b[0], b[3]), (b[2], b[3])]
-        .map(|(x, y)| page.transform * kurbo::Point::new(f64::from(x), f64::from(y)));
+        .map(|(x, y)| transform * kurbo::Point::new(f64::from(x), f64::from(y)));
     let xs = corners.map(|p| p.x);
     let ys = corners.map(|p| p.y);
     let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
     let max = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
     let m = f64::from(margin);
-    let (pw, ph) = (
-        f64::from(page.pixmap.width()),
-        f64::from(page.pixmap.height()),
-    );
+    let (pw, ph) = (f64::from(size.0), f64::from(size.1));
     // Rounded to a hundredth first, so a box on whole pixels does not grow by one.
     let snap = |v: f64| (v * 100.0).round() / 100.0;
     let x0 = (snap(min(xs)).floor() - m).clamp(0.0, pw);
@@ -3457,6 +3658,17 @@ pub(crate) fn apply_codes(scans: Option<Scans>, places: Vec<(usize, Places)>, ou
         }
         p.read = read;
         a.alt = Some(p.alt());
+        // Why it needs no vision, from the decision just made: its codes were read, it is
+        // page furniture on several pages, or a logo.
+        a.vision_note = if a.needs_vision {
+            None
+        } else if !a.codes.is_empty() {
+            Some("code read".to_string())
+        } else if p.furniture && on.count > 1 {
+            Some(format!("repeated on {} pages", on.count))
+        } else {
+            Some("logo".to_string())
+        };
     }
     // Pages that need vision as a whole keep it, and list their codes; their alt says what
     // looks like a code there and gave none.
@@ -3607,7 +3819,7 @@ mod tests {
         };
         let none = furniture(std::iter::empty());
         let every = on_every_page(std::iter::empty(), 1);
-        match vision(&info, &items, &none, &every, 0) {
+        match vision(&info, &items, &none, &every, 0, false) {
             Some(Seen::Small(list, more, unread)) => {
                 assert!(list.is_empty());
                 assert_eq!((more, unread), (3 + crate::codes::MAX_REGIONS, 2));
@@ -3615,7 +3827,7 @@ mod tests {
             _ => panic!("the counts are not said"),
         }
         // With room, the same page lists them.
-        match vision(&info, &items, &none, &every, 100) {
+        match vision(&info, &items, &none, &every, 100, false) {
             Some(Seen::Small(list, more, unread)) => {
                 assert_eq!(
                     (list.len(), more, unread),
@@ -3630,7 +3842,7 @@ mod tests {
             mapped: 10,
             ..PageItems::default()
         };
-        assert!(vision(&info, &bare, &none, &every, 0).is_none());
+        assert!(vision(&info, &bare, &none, &every, 0, false).is_none());
     }
 
     /// The furniture of a file does not depend on the order its pages are handed in (the

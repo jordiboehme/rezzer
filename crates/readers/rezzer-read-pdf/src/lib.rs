@@ -35,6 +35,7 @@ mod render;
 mod scan;
 mod symbol;
 mod tables;
+mod targets;
 mod text;
 mod work;
 
@@ -386,6 +387,10 @@ fn read_pdf_in(
     });
     let mut out = Out::new(Document::new(info));
     out.blob_room = blob_room;
+    out.targets = opts
+        .vision
+        .clone()
+        .map(|sel| Box::new(targets::Targets::new(sel)));
     // Filled page by page as the pages are laid out (see `geometry::page_geometry`).
     out.doc.geometry = opts.geometry.then(Box::default);
     let (pdf, mut out) = match open::open(src.bytes(), opts.password.as_deref(), budget, out) {
@@ -420,6 +425,7 @@ fn read_pdf_in(
     );
     let scans = render::render_pages(&pdf, &needs, opts, budget, &mut out);
     render::apply_codes(Some(scans), places, &mut out);
+    targets::build(&needs, &mut out);
     drop(needs);
     annots::read(&annots, placed, budget, &room, &mut out);
     drop(annots);
@@ -914,6 +920,46 @@ fn page_box(b: layoutregions::Bounds, items: &PageItems, w: f32, h: f32) -> [f32
     ]
 }
 
+/// The tables and figure regions of a page as vision targets (`targets::BoxSeed`), with
+/// their notes `notes` (one for each of `regions`): each in the visible page box, at the
+/// block it became. A figure region that holds a picture listed as a target of its own is
+/// none: on a page that needs vision as a whole (`whole`) every picture is in one, on
+/// another page a picture of at least 1 cm2 is its own asset.
+fn vision_boxes(
+    regions: &[layoutregions::Region],
+    notes: &[rezzer_model::RegionNote],
+    items: &PageItems,
+    size: (f32, f32),
+    whole: bool,
+) -> Vec<targets::BoxSeed> {
+    regions
+        .iter()
+        .zip(notes)
+        .filter_map(|(r, note)| {
+            let kind = match r.kind {
+                layoutregions::Kind::Table => rezzer_model::TargetKind::Table,
+                layoutregions::Kind::Figure => rezzer_model::TargetKind::Diagram,
+                _ => return None,
+            };
+            let pictured = r.prims.iter().any(|p| match *p {
+                layoutregions::PrimId::Picture(k) => items
+                    .images
+                    .get(k as usize)
+                    .is_some_and(|b| whole || render::listed_size(b, size)),
+                _ => false,
+            });
+            if kind == rezzer_model::TargetKind::Diagram && pictured {
+                return None;
+            }
+            Some(targets::BoxSeed {
+                kind,
+                b: page_box(r.bounds, items, size.0, size.1),
+                anchor: Some(note.anchor.clone()),
+            })
+        })
+        .collect()
+}
+
 /// The height of the page in the frame of its runs.
 fn frame_height(page: &PageInfo, items: Option<&PageItems>) -> f32 {
     frame_size(page, items).1
@@ -1133,7 +1179,14 @@ fn lay_out(
                         links.available() / (PICTURE_WORK + PLACE_COST + PLACE_WORDS),
                     )
                     .unwrap_or(usize::MAX);
-                    let seen = render::vision(info, &items, &furniture, &everywhere, cap);
+                    let seen = render::vision(
+                        info,
+                        &items,
+                        &furniture,
+                        &everywhere,
+                        cap,
+                        out.targets.is_some(),
+                    );
                     let mut work = 0;
                     if let Some(render::Seen::Small(list, more, unread)) = &seen {
                         if *unread > 0 {
@@ -1591,6 +1644,9 @@ fn lay_out(
                                             .collect(),
                                     });
                                     out.doc.assets.push(render::asset(n, v.alt, caption));
+                                    if let Some(t) = out.targets.as_deref_mut() {
+                                        t.whole(n, v.scan, std::mem::take(&mut v.pictures));
+                                    }
                                 }
                                 Err(hit) => out.loss(
                                     format!("p{n}"),
@@ -1762,11 +1818,22 @@ fn lay_out(
                         region.host =
                             figure_host(media, inked.get(k).copied().unwrap_or(false), region.host);
                     }
-                    out.doc.regions.extend(rezzer_layout::pdf::pdf_regions(
+                    let notes = rezzer_layout::pdf::pdf_regions(
                         std::slice::from_ref(&page_regions),
                         &|_, host| anchors.get(host as usize).cloned().flatten(),
                         &|_, b| page_box(b, &items, info.width, info.height),
-                    ));
+                    );
+                    if let Some(t) = out.targets.as_deref_mut() {
+                        let boxes = vision_boxes(
+                            &page_regions.regions,
+                            &notes,
+                            &items,
+                            (info.width, info.height),
+                            page_media.is_some(),
+                        );
+                        t.page(n, &items, boxes);
+                    }
+                    out.doc.regions.extend(notes);
                     if let (Some(all), Some(mut report)) = (regions.as_deref_mut(), report) {
                         // The hosts past the page's blocks: the rows of a table begun on an earlier
                         // page (a table), then the media blocks.
@@ -2849,6 +2916,8 @@ pub(crate) struct Out {
     /// The title the head of page 1 gives; it is the document's title when the Info
     /// dictionary and XMP give none.
     pub found_title: Option<String>,
+    /// The vision targets, when the read asks for them.
+    pub targets: Option<Box<targets::Targets>>,
 }
 
 impl Out {
@@ -2859,6 +2928,7 @@ impl Out {
             blobs: Vec::new(),
             blob_room: 0,
             found_title: None,
+            targets: None,
         }
     }
 
@@ -2913,6 +2983,7 @@ impl Out {
         }
         ReadOutcome {
             blobs: self.blobs,
+            targets: self.targets.map(|t| t.found).unwrap_or_default(),
             document: self.doc,
             completeness: if self.partial {
                 Completeness::Partial
@@ -2925,6 +2996,7 @@ impl Out {
     pub fn failed(self) -> ReadOutcome {
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: self.doc,
             completeness: Completeness::Failed,
         }

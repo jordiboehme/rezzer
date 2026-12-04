@@ -643,6 +643,8 @@ impl Pipeline {
             extract_assets: req.output_dir.is_some(),
             password: req.password.clone(),
             geometry: req.geometry,
+            // The pipeline asks for vision targets once it runs a vision step (a later task).
+            vision: None,
         };
         match panics::contained(|| reader.read(src, &opts, &budget)) {
             Ok(outcome) => (

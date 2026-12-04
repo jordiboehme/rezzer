@@ -21,6 +21,7 @@ mod registry;
 mod sheet;
 pub mod text;
 mod value;
+mod vision;
 mod work;
 
 pub use block::{
@@ -52,4 +53,5 @@ pub use region::{RegionAlternative, RegionKind, RegionNote};
 pub use registry::Registry;
 pub use sheet::{CellArea, locate_cells, table_headings};
 pub use value::Value;
+pub use vision::{Png, TargetKind, VisionSelection, VisionTarget};
 pub use work::work_steps;

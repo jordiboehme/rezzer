@@ -8,7 +8,8 @@ source: crates/rezzer/tests/corpus.rs
       "id": "page-1-pic-1",
       "mime": "image/png",
       "needs_vision": false,
-      "sha256": ""
+      "sha256": "",
+      "vision_note": "logo"
     }
   ],
   "body": [

@@ -68,6 +68,7 @@ fn units_with_their_part_overhead_stay_within_the_part_size() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
     }
     for c in 0..8 {
