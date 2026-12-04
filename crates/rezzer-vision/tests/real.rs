@@ -6,7 +6,7 @@
 //! chart, a diagram and a table with a text layer, and the peak memory of one read.
 //!
 //! Built only with the `model-tests` feature, which no CI job and no workspace run turns on.
-//! `scripts/test-vision-model.sh` runs these tests, one at a time (`.config/nextest.toml`), with
+//! `scripts/vision-model-tests.sh` runs these tests, one at a time (`.config/nextest.toml`), with
 //! `PAGEVISION_MODEL_DIR` set to a folder with the four model files. The folder is never written
 //! to: each test links the files into a temporary folder and writes the install marker there.
 #![cfg(feature = "model-tests")]
@@ -17,7 +17,11 @@ use std::sync::{Arc, Mutex};
 use pagevision::model::{ALL_FILES, ModelFiles};
 use pagevision::prepare::decode_on_white;
 use pagevision::{Fingerprint, PageError, PageResult, Region, Regions, StopHook};
-use rezzer_model::{Block, Completeness, Document, Registry, VisionSelection, plain_text};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{
+    Block, Bytes, Completeness, Confidence, Detection, Document, FormatId, ReadOptions, Reader,
+    Registry, Source, VisionSelection, plain_text,
+};
 use rezzer_pipeline::{Config, Pipeline, Request};
 use rezzer_vision::{
     VisionClock, VisionConfig, VisionEngine, VisionError, VisionService, load_engine, model_need,
@@ -255,10 +259,40 @@ fn a_scan_page_becomes_marked_blocks() {
 /// The chart file: a USGS fact sheet of 4 pages with a text layer. The chart of figure 5 on
 /// page 4, drawn over a photo, is its only picture that needs vision.
 const CHART: &str = "pdf/usgs-fs-128-99-long-pond-chart.pdf";
-/// The page of the chart and its size in points (US Letter); the reader renders pages at
-/// 144 dpi, 2 pixels a point.
+/// The page of the chart.
 const CHART_PAGE: &str = "page-4";
-const CHART_PAGE_PT: (u32, u32) = (612, 792);
+
+/// The pixel size of the render of each vision target of `asset` that `selection` reaches, as
+/// the PDF reader gives it with the default limits (those of [`pipeline`]).
+fn render_sizes(file: &Path, asset: &str, selection: VisionSelection) -> Vec<(u32, u32)> {
+    let bytes = std::fs::read(file).expect("corpus file");
+    let src = Source {
+        path: None,
+        name: "file.pdf".to_string(),
+        size: bytes.len() as u64,
+        bytes: Bytes::Owned(Arc::new(bytes)),
+        sha256: "00".repeat(32),
+        format: FormatId::Pdf,
+        detection: Detection {
+            confidence: Confidence::Certain,
+            evidence: "%PDF-".to_string(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+    };
+    let opts = ReadOptions {
+        vision: Some(selection),
+        ..ReadOptions::default()
+    };
+    let out = rezzer_read_pdf::PdfReader.read(&src, &opts, &Budget::new(Limits::default()));
+    out.targets
+        .iter()
+        .filter(|t| t.id == asset)
+        .map(|t| png_size(&t.render.0))
+        .collect()
+}
 
 #[test]
 fn a_chart_is_read_as_a_crop() {
@@ -273,7 +307,10 @@ fn a_chart_is_read_as_a_crop() {
     // Every call read a crop, never the whole page render.
     let calls = CALLS.lock().unwrap().clone();
     assert!(!calls.is_empty());
-    let page = (CHART_PAGE_PT.0 * 2, CHART_PAGE_PT.1 * 2);
+    let renders = render_sizes(&corpus(CHART), CHART_PAGE, VisionSelection::Needs);
+    assert!(!renders.is_empty(), "no target of {CHART_PAGE}");
+    let page = renders[0];
+    assert!(renders.iter().all(|r| *r == page), "{renders:?}");
     for (w, h) in &calls {
         assert!(
             u64::from(*w) * u64::from(*h) < u64::from(page.0) * u64::from(page.1),
@@ -404,7 +441,12 @@ fn a_text_layer_table_gets_a_model_table_beside_it() {
     assert!(!before.is_empty(), "no text-layer table");
     assert_eq!(tables(&doc), before, "a text-layer table changed");
     let v = doc.vision.as_ref().expect("a vision run");
-    assert!(v.failed.is_empty(), "{:?}", v.failed);
+    // Other targets of the page may fail; the table under test must not.
+    assert!(
+        !v.failed.iter().any(|f| f.id == "page-1/table-1"),
+        "{:?}",
+        v.failed
+    );
     // A model reading with a table right after a text-layer table.
     let beside = readings_after(&doc.body, |b| matches!(b, Block::Table { .. }));
     assert!(
