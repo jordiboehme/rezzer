@@ -91,6 +91,7 @@ fn facts(read: &[&str], marks: &[&str]) -> VisionFacts {
                 certainty: 0.82,
             })
             .collect(),
+        skipped: Vec::new(),
     }
 }
 
@@ -380,4 +381,42 @@ fn an_asset_with_a_failed_part_still_needs_vision() {
     assert!(line[0].ends_with(":status[Needs vision]{yellow}"), "{md}");
     assert!(md.contains("vision_read: 0\nneeds_vision: 1\n---"), "{md}");
     assert!(!md.contains("picture read by the model"), "{md}");
+}
+
+/// The parts a vision run left out on purpose (a logo under `all`, a picture of a page read as
+/// a scan) get a note with the reason: a table in the Embedded section, no loss.
+#[test]
+fn parts_left_out_by_the_vision_run_are_listed_with_the_reason() {
+    use rezzer_vision::{StepReport, apply};
+    let mut d = doc();
+    d.assets = vec![asset("page-1-pic-1", true, None)];
+    d.body = vec![page(vec![media("page-1-pic-1")])];
+    apply(
+        &mut d,
+        StepReport {
+            model: String::new(),
+            outcomes: Vec::new(),
+            skipped: vec![
+                ("page-2/picture-2".into(), "logo".into()),
+                ("page-1-pic-1".into(), rezzer_vision::IN_SCAN.to_string()),
+            ],
+            unknown: Vec::new(),
+        },
+    );
+    let md = render(&d, Completeness::Complete, &opts());
+    let at = md
+        .find("### Parts the vision run left out")
+        .unwrap_or_else(|| panic!("{md}"));
+    let table = &md[at..];
+    assert!(table.contains("| page-2/picture-2 | logo |"), "{md}");
+    assert!(
+        table.contains("| page-1-pic-1 | read with the scanned page |"),
+        "{md}"
+    );
+    assert!(d.losses.is_empty(), "{:?}", d.losses);
+    // Without a skip there is no such table.
+    let mut d = doc();
+    d.vision = Some(facts(&[], &[]));
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("left out"), "{md}");
 }

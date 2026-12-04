@@ -256,6 +256,7 @@ Some parts of a PDF hold no text that Rezzer can read: a scanned page, a photo, 
 - A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid. A table in the reading becomes a Markdown table under the same rule as on a scanned page. Its cells are not compared, because there is no table from the text layer to compare with. The picture link stays
 - A picture too large for one model call is read in pieces. When the pieces stand side by side, a note in the reading says so
 - A table that Rezzer read from the text layer keeps its values. The model reads the table cut out of the page, and its Markdown table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. When a table has merged cells, the cells are not compared and a note says so. When the model's answer holds no valid table, its text is kept as it is, a note says so, the cells are not compared and an `uncertain` loss names the table
+- A part the run leaves out on purpose is listed in the Embedded section under "Parts the vision run left out", with the reason. Examples are a logo or a picture repeated on many pages under `all`, and a picture on a scanned page that is read as a whole. This is a note, not a loss
 - The model's text is never mixed into the text of the file
 
 A picture can carry one of three markers:

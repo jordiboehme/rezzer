@@ -145,6 +145,19 @@ pub struct VisionFacts {
     /// The blocks of scanned pages the model read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<ModelMark>,
+    /// The targets the run left out on purpose, by their part ID, with the reason (`logo`,
+    /// `read with the scanned page`). A note, not a loss: nothing was lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<VisionSkip>,
+}
+
+/// A vision target a run left out on purpose, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct VisionSkip {
+    /// The target's ID (`page-3/picture-2`, `page-3-pic-1`).
+    pub id: String,
+    pub reason: String,
 }
 
 /// The role of a paragraph that says how a model reading was made (for example that a wide

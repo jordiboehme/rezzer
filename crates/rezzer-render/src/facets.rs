@@ -429,10 +429,15 @@ pub(crate) fn changes(doc: &Document) -> Option<String> {
 
 /// `## Embedded`: scripts, macros, objects and references (never run or followed) with the
 /// texts of the scripts ([`form::scripts`]), then the pictures the calling agent should look
-/// at. `link_base` goes before every asset path in a link (see `Ctx::link_base`).
+/// at, then the parts a vision run left out on purpose. `link_base` goes before every asset
+/// path in a link (see `Ctx::link_base`).
 pub(crate) fn embedded(doc: &Document, link_base: &str) -> Option<String> {
     let vision: Vec<_> = doc.assets.iter().filter(|a| a.needs_vision).collect();
-    if doc.facets.embedded.is_empty() && vision.is_empty() {
+    let skipped = doc
+        .vision
+        .as_ref()
+        .map_or(&[][..], |v| v.skipped.as_slice());
+    if doc.facets.embedded.is_empty() && vision.is_empty() && skipped.is_empty() {
         return None;
     }
     let mut parts = vec!["## Embedded".to_string()];
@@ -502,6 +507,14 @@ pub(crate) fn embedded(doc: &Document, link_base: &str) -> Option<String> {
             &[],
             &rows,
         ));
+    }
+    if !skipped.is_empty() {
+        parts.push("### Parts the vision run left out".into());
+        let rows: Vec<Vec<String>> = skipped
+            .iter()
+            .map(|s| vec![cell_text(&s.id), cell_text(&s.reason)])
+            .collect();
+        parts.push(pipe_table(&header(&["Part", "Why"]), &[], &rows));
     }
     Some(parts.join("\n\n"))
 }

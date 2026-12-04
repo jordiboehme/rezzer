@@ -706,7 +706,14 @@ fn skipped_targets_are_no_losses() {
     r.skipped = vec![("page-1/picture-1".to_string(), "logo".to_string())];
     assert!(!apply(&mut d, r));
     assert!(d.losses.is_empty());
-    assert!(d.vision.is_some());
+    let v = d.vision.as_ref().unwrap();
+    assert_eq!(
+        v.skipped,
+        [rezzer_model::VisionSkip {
+            id: "page-1/picture-1".to_string(),
+            reason: "logo".to_string(),
+        }]
+    );
 }
 
 #[test]

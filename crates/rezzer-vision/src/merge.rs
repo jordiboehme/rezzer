@@ -12,7 +12,7 @@ use pagevision::{Content, PageResult, Table};
 use rezzer_model::{
     Anchor, Block, Cell, CellDiff, Document, Inline, Loss, LossReason, ModelMark, READ_BY_MODEL,
     SectionKind, Severity, TargetKind, UNMAPPED_GLYPHS, VISION_NOTE_ROLE, VisionFacts,
-    VisionFailure, VisionTarget, plain_text,
+    VisionFailure, VisionSkip, VisionTarget, plain_text,
 };
 
 use crate::{StepReport, TargetFailure, TargetOutcome};
@@ -47,6 +47,7 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
         read: Vec::new(),
         failed: Vec::new(),
         marks: Vec::new(),
+        skipped: Vec::new(),
     };
     let mut warned = false;
     let mut taken = anchors(&doc.body);
@@ -144,6 +145,13 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
             severity: Severity::Info,
         });
     }
+    // A part left out on purpose (a logo, a picture of a page read as a scan) gets a note with
+    // the reason, not a loss: nothing of the file was lost.
+    facts.skipped = report
+        .skipped
+        .into_iter()
+        .map(|(id, reason)| VisionSkip { id, reason })
+        .collect();
     doc.vision = Some(facts);
     warned
 }

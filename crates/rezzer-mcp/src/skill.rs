@@ -168,6 +168,7 @@ mod tests {
             read: vec!["page-1-pic-2".into()],
             failed: Vec::new(),
             marks: Vec::new(),
+            skipped: Vec::new(),
         });
         let opts = RenderOptions {
             generated_at: "2026-12-04T12:00:00Z".into(),
