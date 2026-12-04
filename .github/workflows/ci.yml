@@ -218,6 +218,13 @@ jobs:
         if: ${{ runner.os != 'Windows' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The real-model tests are behind the model-tests feature, which no workspace build turns
+      # on. clippy builds them here so they keep compiling; it runs no test and needs no model
+      # files. They run locally only (scripts/vision-model-tests.sh).
+      - name: cargo clippy (real-model tests, built only)
+        if: ${{ runner.os != 'Windows' }}
+        run: cargo clippy -p pagevision -p rezzer-vision --features pagevision/model-tests,rezzer-vision/model-tests --all-targets --locked -- -D warnings
+
       # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
       # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
       # built with subprocesses on. This fails on such a build (AGENTS.md: no external
@@ -236,7 +243,8 @@ jobs:
   # pagevision's detect feature alone: the layout and text line detectors on Candle, pure
   # Rust, without llama.cpp. The workspace jobs build pagevision with its engine feature
   # (detect and llama), turned on by rezzer's default `vision` feature, on ubuntu and macOS.
-  # Tests that need the model files are ignored everywhere in CI; they run locally only.
+  # Tests that need the model files are behind pagevision's model-tests feature: the clippy
+  # job builds them without running them, no CI job runs them, and they run locally only.
   pagevision-detect:
     name: pagevision-detect
     timeout-minutes: 30
@@ -282,15 +290,15 @@ jobs:
       - name: cargo clippy
         run: cargo clippy -p pagevision --features detect --all-targets --locked -- -D warnings
 
-      # The tests that need the model files are ignored here; they run locally.
+      # The tests that need the model files are not built here (feature model-tests).
       - name: run tests
         run: cargo nextest run -p pagevision --features detect --locked --no-tests=warn --no-fail-fast
 
   # The ubuntu and macOS legs build and test the workspace with rezzer's default features,
   # vision among them (llama.cpp and ring); this is the CI job that builds and tests vision on
   # each release target. The Windows leg leaves vision out, as the Windows release does. Tests
-  # that need the model files are ignored everywhere in CI and no step sets
-  # PAGEVISION_MODEL_DIR: real-model tests run only locally.
+  # that need the model files are behind the model-tests feature, which no step here turns
+  # on, and no step sets PAGEVISION_MODEL_DIR: real-model tests run only locally.
   test:
     name: test (${{ matrix.os }}${{ matrix.libc == 'musl' && ', musl' || '' }})
     # 75, not 60: a cold Windows build (a pull request restores the cache but never saves it),

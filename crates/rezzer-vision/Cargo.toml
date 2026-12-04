@@ -17,7 +17,7 @@ engine = ["pagevision/engine"]
 # ring compiles C and assembly, so only vision builds turn this on (through rezzer's `vision`).
 pull = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
 # Builds tests/real.rs, which loads the real model files from `PAGEVISION_MODEL_DIR`. No CI job
-# and no workspace run turns it on; `scripts/test-vision-model.sh` does, when asked.
+# and no workspace run turns it on; `scripts/vision-model-tests.sh` does, when asked.
 model-tests = ["engine"]
 
 [dependencies]

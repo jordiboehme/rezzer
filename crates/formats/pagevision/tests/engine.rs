@@ -4,7 +4,7 @@
 
 //! The page handle on the public pages, with the real models. Built only with the
 //! `model-tests` feature, which no CI job and no workspace run turns on; run them with
-//! `scripts/test-vision-model.sh` and `PAGEVISION_MODEL_DIR`.
+//! `scripts/vision-model-tests.sh` and `PAGEVISION_MODEL_DIR`.
 #![cfg(feature = "model-tests")]
 
 use std::path::PathBuf;

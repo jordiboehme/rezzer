@@ -12,7 +12,7 @@ use crate::VisionError;
 /// `pagevision::model::MAX_CONTEXT_TOKENS` and the image buffers. 1 GiB to start. The
 /// measurement is pending: `peak_memory_fits_the_check` in `tests/real.rs` prints the peak
 /// resident memory of one read with the real model, and this value is set from it with a
-/// margin once those tests have run (`scripts/test-vision-model.sh`).
+/// margin once those tests have run (`scripts/vision-model-tests.sh`).
 pub const WORK_ROOM_BYTES: u64 = 1 << 30;
 
 /// The memory a load needs: the pinned sizes of the four model files plus [`WORK_ROOM_BYTES`].

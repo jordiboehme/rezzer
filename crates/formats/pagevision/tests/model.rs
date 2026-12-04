@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Tests that run the real model. Built only with the `model-tests` feature, which no CI job
-//! and no workspace run turns on; run them with `scripts/test-vision-model.sh` and
+//! and no workspace run turns on; run them with `scripts/vision-model-tests.sh` and
 //! `PAGEVISION_MODEL_DIR`. The information run stays ignored: it asserts nothing.
 #![cfg(feature = "model-tests")]
 

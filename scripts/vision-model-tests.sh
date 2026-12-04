@@ -6,7 +6,7 @@
 # `rezzer model path` prints after `rezzer model pull`). The tests never write to it.
 # Each test loads the model (about 3.6 GB); .config/nextest.toml runs them one at a time.
 # Extra arguments go to cargo nextest, for example a test name filter.
-# Usage: PAGEVISION_MODEL_DIR=<folder> scripts/test-vision-model.sh [nextest arguments]
+# Usage: PAGEVISION_MODEL_DIR=<folder> scripts/vision-model-tests.sh [nextest arguments]
 set -eu
 
 if [ -z "${PAGEVISION_MODEL_DIR:-}" ]; then

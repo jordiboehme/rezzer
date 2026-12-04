@@ -22,7 +22,7 @@ detect = ["dep:candle-core", "dep:candle-nn", "dep:serde_json", "serde"]
 # The page handle: the detectors plus Qwen through llama.cpp. Native code, off by default.
 engine = ["llama", "detect"]
 # Builds the tests that load the real model files from `PAGEVISION_MODEL_DIR`. No CI job and no
-# workspace run turns it on; `scripts/test-vision-model.sh` does, when asked.
+# workspace run turns it on; `scripts/vision-model-tests.sh` does, when asked.
 model-tests = ["engine"]
 
 [dependencies]

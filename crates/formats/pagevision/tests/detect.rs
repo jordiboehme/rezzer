@@ -5,7 +5,7 @@
 //! The detectors against the ONNX Runtime CPU reference of the runtime spike.
 //!
 //! All tests are built only with the `model-tests` feature, which no CI job and no workspace
-//! run turns on (`scripts/test-vision-model.sh` runs them). They need the model files in
+//! run turns on (`scripts/vision-model-tests.sh` runs them). They need the model files in
 //! `PAGEVISION_MODEL_DIR`. The public tests compare with `tests/fixtures/detect/`. The private
 //! tests also need `PAGEVISION_SPIKE_OUT` (the spike's `out` folder: the ONNX Runtime
 //! reference in `ort/` and, for the layout order, the spike's Candle output in `candle-cpu/`) and
