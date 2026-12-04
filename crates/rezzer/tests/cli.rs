@@ -1621,10 +1621,27 @@ fn vision_without_the_model_says_how_to_install() {
         );
 }
 
+/// The install is checked before the file is read, as over MCP: a missing model says so even
+/// when the file is missing too, and nothing is read or rendered first.
+#[cfg(feature = "vision")]
+#[test]
+fn vision_checks_the_install_before_the_file_is_read() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
 #[test]
 fn vision_values_parse() {
     // The parse is checked by clap before anything is read, so a missing file shows that
-    // the value was accepted: the error is about the file, not about the value.
+    // the value was accepted: the error is about the install or the file, not about the
+    // value.
     let env = Env::new();
     for args in [
         &["--vision"][..],

@@ -29,6 +29,9 @@ pub(crate) fn run(
             return Err(NO_VISION_BUILD.to_string());
         };
         let service = VisionService::new(Some(loader), config.vision, VisionClock::real());
+        // The install is checked before the file is read, as over MCP: a missing model fails
+        // at once, not after the whole file was read and rendered.
+        service.check().map_err(|e| e.to_string())?;
         pipeline = pipeline.with_vision(Arc::new(service));
     }
     let password = if args.password_stdin {
