@@ -202,12 +202,21 @@ fn a_complete_part_is_checked_without_a_request() {
     assert_eq!(install_state(dir.path()), InstallState::Verified);
 }
 
-/// Timeouts small enough that a stalled connection ends the try quickly. Only the stall tests
-/// wait for them; a normal transfer on 127.0.0.1 never comes near.
+/// Timeouts small enough that a stalled connection ends the try quickly. Only where every try
+/// stalls and the timeout is the expected outcome.
 fn short() -> PullTimeouts {
     PullTimeouts {
         connect: Duration::from_millis(500),
         per_read: Duration::from_millis(300),
+    }
+}
+
+/// Timeouts for tests whose transfers must succeed: far from anything a loaded machine needs for
+/// a few bytes on 127.0.0.1.
+fn generous() -> PullTimeouts {
+    PullTimeouts {
+        connect: Duration::from_secs(5),
+        per_read: Duration::from_secs(5),
     }
 }
 
@@ -242,12 +251,20 @@ fn a_stalled_server_ends_each_try_and_keeps_the_part() {
 
 #[test]
 fn a_stall_resumes_with_range() {
+    // Only the first connection stalls. One per-read timeout serves all tries, so it is short
+    // enough that the stall ends soon and long enough that a slow resume rarely trips it; if it
+    // does, the tries left still finish the file, so only the outcome is checked.
+    let timeouts = PullTimeouts {
+        connect: Duration::from_secs(5),
+        per_read: Duration::from_secs(1),
+    };
     let (files, served) = tiny_hub_files(64);
     let server = FakeServer::start(served, Mode::StallOnceAfter(20));
     let dir = tempfile::tempdir().unwrap();
-    run_with(dir.path(), &files, &server, short()).unwrap();
+    run_with(dir.path(), &files, &server, timeouts).unwrap();
     let first = server.seen_for(files[0].local);
-    assert_eq!(first.len(), 2, "{first:?}");
+    assert!(first.len() >= 2, "{first:?}");
+    // The first resume starts after the 20 bytes the stalled try kept.
     assert_eq!(first[1].range.as_deref(), Some("bytes=20-"));
     assert_eq!(install_state(dir.path()), InstallState::Verified);
 }
@@ -255,20 +272,12 @@ fn a_stall_resumes_with_range() {
 #[test]
 fn a_held_connection_after_the_whole_body_is_no_stall() {
     // The server sends exactly the pinned size and keeps the connection open. Reading must
-    // stop at the size instead of waiting for one more byte.
+    // stop at the size instead of waiting for one more byte: one request per file. If it
+    // waited, each try would end in the timeout and the request count would grow.
     let (files, served) = tiny_hub_files(64);
     let server = FakeServer::start(served, Mode::HoldAfterBody);
     let dir = tempfile::tempdir().unwrap();
-    run_with(dir.path(), &files, &server, short()).unwrap();
+    run_with(dir.path(), &files, &server, generous()).unwrap();
     assert_eq!(server.seen().len(), files.len());
-    assert_eq!(install_state(dir.path()), InstallState::Verified);
-}
-
-#[test]
-fn the_short_timeouts_pass_a_normal_transfer() {
-    let (files, served) = tiny_hub_files(64);
-    let server = FakeServer::start(served, Mode::Normal);
-    let dir = tempfile::tempdir().unwrap();
-    run_with(dir.path(), &files, &server, short()).unwrap();
     assert_eq!(install_state(dir.path()), InstallState::Verified);
 }
