@@ -2,9 +2,11 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The Markdown pipe tables in a model's text answer. pagevision reads a table target as a
-//! text region, and its text parse keeps a pipe table as the text of a paragraph. This finds
-//! the tables in that text, so a table reading can be compared cell by cell.
+//! The Markdown pipe tables in a model's text answer. pagevision's text parse keeps a pipe
+//! table as the text of a paragraph, and its drawing parse keeps it in a picture's
+//! description. This finds the tables in that text, so a reading of any target (a scanned
+//! page, a picture, a table) gives real tables, and a table reading can be compared cell by
+//! cell.
 //!
 //! A table is a header row, a delimiter row with the same number of cells (each `---`, with
 //! an optional `:` at either end) and the body rows after it, up to an empty line or a line

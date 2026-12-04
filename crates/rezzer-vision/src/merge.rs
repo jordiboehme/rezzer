@@ -142,7 +142,10 @@ fn read(
     notes: Vec<String>,
 ) {
     let note_blocks: Vec<Block> = notes.iter().map(|n| note(n)).collect();
-    let pv_blocks = result.blocks;
+    // pagevision reads a text region as text and a drawing as a description: a pipe table in
+    // the answer comes as text. A strictly valid one becomes a table here, for every kind of
+    // target; a ragged one stays text.
+    let (pv_blocks, found) = recover_tables(result.blocks);
     let new: Vec<Block> = if target.kind == TargetKind::ScanPage {
         let mut out = Vec::new();
         for (i, b) in pv_blocks.iter().enumerate() {
@@ -179,27 +182,20 @@ fn read(
             doc.losses.push(uncertain(target, certainty, None));
         }
         let mut inner = note_blocks;
-        // pagevision reads a table target as text: a pipe table in the answer comes as the
-        // text of a paragraph. It becomes a table here, so the cells can be compared.
-        let pv_blocks = if target.kind == TargetKind::Table {
-            let (blocks, found) = recover_tables(pv_blocks);
-            if !found {
-                inner.push(note(NO_TABLE));
-                doc.losses.push(Loss {
-                    location: target.part.clone(),
-                    what: format!(
-                        "the vision model gave no table in its reading of {}, so its cells \
-                         are not compared",
-                        target.part
-                    ),
-                    why: LossReason::Uncertain,
-                    severity: Severity::Info,
-                });
-            }
-            blocks
-        } else {
-            pv_blocks
-        };
+        // Only a table target has cells to compare: without a table in its answer it says so.
+        if target.kind == TargetKind::Table && !found {
+            inner.push(note(NO_TABLE));
+            doc.losses.push(Loss {
+                location: target.part.clone(),
+                what: format!(
+                    "the vision model gave no table in its reading of {}, so its cells \
+                     are not compared",
+                    target.part
+                ),
+                why: LossReason::Uncertain,
+                severity: Severity::Info,
+            });
+        }
         let differs = match target.kind {
             TargetKind::Table => {
                 let model = pv_blocks.iter().find_map(|b| match &b.content {
@@ -247,13 +243,15 @@ fn read(
     place(&mut doc.body, target, new);
 }
 
-/// The blocks of a table reading with each pipe table in a paragraph's text as a table, and
-/// whether a table is among them. A paragraph without a valid pipe table stays as it is.
+/// The blocks of a reading with each pipe table in a paragraph's text or a picture's
+/// description as a table, and whether a table is among them. A block without a valid pipe
+/// table stays as it is.
 fn recover_tables(blocks: Vec<pagevision::Block>) -> (Vec<pagevision::Block>, bool) {
     let mut out = Vec::new();
     for b in blocks {
         let parts = match &b.content {
             Content::Paragraph { text } => crate::pipetable::split(text),
+            Content::Picture { description } => crate::pipetable::split(description),
             _ => None,
         };
         match parts {

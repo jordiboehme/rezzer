@@ -252,8 +252,8 @@ What stays under "Not read", with the reason:
 Some parts of a PDF hold no text that Rezzer can read: a scanned page, a photo, a chart or a diagram drawn as a picture. With local vision a model on your machine reads them. It is off until you run `rezzer model pull` once. Then `rezzer read file.pdf --vision` (or the `vision` option of `rez` over MCP) reads them.
 
 - What is read: with `needs` (the default of `--vision`), every page and picture marked "Needs vision" and each region of text kept as laid out. With `all`, also every table and every figure that Rezzer found in the layout. With a list of IDs, only those parts. A page ID like `page-3` reads all parts of that page. A picture marked "No vision needed" is read only when an ID names it
-- A page without a text layer is read as a whole. The model finds the headings, paragraphs and lists on it, and they become the text of that page. A table on a scanned page stays text in this release. They take part in the sections, the pages of the answer and the overview like any other text
-- A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid. The picture link stays
+- A page without a text layer is read as a whole. The model finds the headings, paragraphs, lists and tables on it, and they become the text of that page. A table becomes a Markdown table when each of its rows has the cells of its header. Otherwise it stays text. They take part in the sections, the pages of the answer and the overview like any other text
+- A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid. A table in the reading becomes a Markdown table under the same rule as on a scanned page. Its cells are not compared, because there is no table from the text layer to compare with. The picture link stays
 - A picture too large for one model call is read in pieces. When the pieces stand side by side, a note in the reading says so
 - A table that Rezzer read from the text layer keeps its values. The model reads the table cut out of the page, and its Markdown table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. When a table has merged cells, the cells are not compared and a note says so. When the model's answer holds no valid table, its text is kept as it is, a note says so, the cells are not compared and an `uncertain` loss names the table
 - The model's text is never mixed into the text of the file
@@ -264,7 +264,7 @@ A picture can carry one of three markers:
 - `:status[Read by model]{blue}`: the local model read it. The reading starts with a line like "Read by a local model (qwen3.5-4b-q4_k_m), certainty 0.82. This is a reading, not the file's text."
 - `:status[No vision needed]{grey}`: Rezzer knows why the picture needs no look, for example a logo, a code that Rezzer read or a picture repeated on many pages. The reason follows in brackets
 
-A picture without a marker needs no vision, and Rezzer has no reason to show for it. On a scanned page the marker stands on the first block and on each heading the model read.
+A picture without a marker needs no vision, and Rezzer has no reason to show for it. On a scanned page the marker stands on the first block and on each heading and table the model read.
 
 Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `uncertain` loss that names the part.
 

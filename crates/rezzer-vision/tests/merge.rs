@@ -441,11 +441,16 @@ fn an_answer_without_a_valid_pipe_table_stays_text_with_a_note() {
     }
 }
 
-/// A picture is not a table target: a pipe table in its answer stays as the model wrote it.
+/// A picture crop is read as a drawing: its answer goes through pagevision's sketch parse,
+/// which keeps a pipe table in the description. A strictly valid table becomes a table; no
+/// cells are compared (there is no table read from the file), and an answer without a table
+/// gets no note and no loss.
 #[test]
-fn a_pipe_table_in_a_picture_answer_is_left_as_text() {
+fn a_pipe_table_in_a_picture_answer_becomes_a_table() {
     let mut d = doc();
-    let content = pagevision::parse::parse_text("| a | 1 |\n| --- | --- |\n| b | 3 |");
+    let content = pagevision::parse::parse_sketch(
+        "A bar chart of fruit.\n\n| a | 1 |\n| --- | --- |\n| b | 3 |",
+    );
     apply(
         &mut d,
         report(vec![read(
@@ -454,11 +459,116 @@ fn a_pipe_table_in_a_picture_answer_is_left_as_text() {
         )]),
     );
     let blocks = page_blocks(&d);
-    let Block::ModelRead { blocks: inner, .. } = &blocks[1] else {
+    let Block::ModelRead {
+        blocks: inner,
+        differs,
+        ..
+    } = &blocks[1]
+    else {
         panic!("{blocks:#?}");
     };
-    assert!(!inner.iter().any(|b| matches!(b, Block::Table { .. })));
+    assert!(differs.is_empty(), "{differs:?}");
+    assert!(
+        inner.iter().any(|b| matches!(
+            b,
+            Block::Table { header_rows: 1, rows, .. } if *rows == cells(&[["a", "1"], ["b", "3"]])
+        )),
+        "{inner:#?}"
+    );
+    assert!(
+        inner.iter().any(
+            |b| matches!(b, Block::Paragraph { inlines, .. } if plain_text(inlines) == "A bar chart of fruit.")
+        ),
+        "{inner:#?}"
+    );
     assert!(d.losses.is_empty(), "{:?}", d.losses);
+
+    // A ragged table and plain prose stay text, with no note and no loss.
+    for answer in ["| a | 1 |\n| --- | --- |\n| b | 3 | 4 |", "A red house"] {
+        let mut d = doc();
+        let content = pagevision::parse::parse_sketch(answer);
+        apply(
+            &mut d,
+            report(vec![read(
+                target(TargetKind::Picture, "p1:m1"),
+                vec![block(content, 0.9)],
+            )]),
+        );
+        let Block::ModelRead { blocks: inner, .. } = &page_blocks(&d)[1] else {
+            panic!("{answer}");
+        };
+        assert!(
+            !inner.iter().any(|b| matches!(b, Block::Table { .. })),
+            "{answer}: {inner:#?}"
+        );
+        assert!(
+            !inner
+                .iter()
+                .any(|b| matches!(b, Block::Paragraph { role: Some(_), .. })),
+            "{answer}: {inner:#?}"
+        );
+        assert!(d.losses.is_empty(), "{answer}: {:?}", d.losses);
+    }
+}
+
+/// A scanned page's text regions go through pagevision's text parse, which keeps a pipe table
+/// as a paragraph. A strictly valid one becomes a table block of the page with its own mark.
+#[test]
+fn a_pipe_table_on_a_scanned_page_becomes_a_marked_table() {
+    let mut d = doc();
+    let content =
+        pagevision::parse::parse_text("Prices\n\n| Fruit | Price |\n|---|---|\n| Pears | 0.80 |");
+    let added = apply(
+        &mut d,
+        report(vec![read(
+            target(TargetKind::ScanPage, "p1:m1"),
+            vec![block(content, 0.9)],
+        )]),
+    );
+    assert!(!added);
+    let blocks = page_blocks(&d);
+    assert!(
+        matches!(&blocks[1], Block::Paragraph { inlines, role: None, .. } if plain_text(inlines) == "Prices"),
+        "{blocks:#?}"
+    );
+    assert!(
+        matches!(&blocks[2], Block::Table { header_rows: 1, rows, .. } if *rows == cells(&[["Fruit", "Price"], ["Pears", "0.80"]])),
+        "{blocks:#?}"
+    );
+    let marks: Vec<&str> = d
+        .vision
+        .as_ref()
+        .unwrap()
+        .marks
+        .iter()
+        .map(|m| m.anchor.0.as_str())
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            anchor_of(&blocks[1]).unwrap(),
+            anchor_of(&blocks[2]).unwrap()
+        ]
+    );
+    assert!(d.losses.is_empty(), "{:?}", d.losses);
+
+    // A ragged table stays the text of a paragraph.
+    let mut d = doc();
+    let content = pagevision::parse::parse_text("| a | 1 |\n| --- | --- |\n| b | 3 | 4 |");
+    apply(
+        &mut d,
+        report(vec![read(
+            target(TargetKind::ScanPage, "p1:m1"),
+            vec![block(content, 0.9)],
+        )]),
+    );
+    let blocks = page_blocks(&d);
+    assert!(matches!(&blocks[1], Block::Paragraph { .. }), "{blocks:#?}");
+    assert!(
+        !blocks
+            .iter()
+            .any(|b| matches!(b, Block::Table { anchor: Some(a), .. } if a.0.starts_with("p1:v")))
+    );
 }
 
 fn uncertain_losses(certainty: f32) -> usize {

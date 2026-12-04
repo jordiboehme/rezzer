@@ -68,7 +68,7 @@ Each picture carries one of three markers: `:status[Needs vision]{yellow}`, `:st
 - A model reading sits in a quote block right below its picture. It starts with `:status[Read by model]{blue}` and a line like "Read by a local model (name), certainty 0.82. This is a reading, not the file's text."
 - A reading is not the file's text. When you use it, say that a local model read it. Text that Rezzer read from the file is the better source.
 - Certainty goes from 0 to 1. Treat a reading below 0.5 as a guess. It also gets an `uncertain` loss.
-- Diagrams come as Mermaid and tables as Markdown tables. The link to the picture stays.
+- Diagrams come as Mermaid. A table in a reading comes as a Markdown table when each of its rows has the cells of its header. Otherwise it stays text. The link to the picture stays.
 - On a scanned page the model's headings, paragraphs and tables are the page content. The marker stands on the first block and on each heading and table.
 - A table that Rezzer read from the file keeps its values. The model's table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. Trust the text layer value and mention the difference when it matters.
 
