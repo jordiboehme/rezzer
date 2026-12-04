@@ -1728,11 +1728,14 @@ pub(crate) fn render_pages(
                         (page.transform, (page.pixmap.width(), page.pixmap.height()));
                     match encode(page.pixmap) {
                         Ok(png) => {
-                            if wanted {
-                                crate::targets::keep_page(&png, n, transform, size, out);
-                            }
+                            // The file is kept first: a target's render never takes the room
+                            // of a file the read writes.
+                            let copy = wanted.then(|| png.clone());
                             if files && let Err(why) = keep(png, asset, out) {
                                 left_out = Some(LeftOut::page(n, why, files));
+                            }
+                            if let Some(png) = copy {
+                                crate::targets::keep_page(&png, n, transform, size, out);
                             }
                         }
                         Err(why) if files => fail(LossReason::Damaged, why, out),
@@ -1812,6 +1815,46 @@ pub(crate) fn render_pages(
     scans
 }
 
+/// The most pages a file renders, for targets too ([`MAX_RENDERS`]); a test may set fewer.
+fn target_render_cap() -> usize {
+    #[cfg(test)]
+    if let Some(cap) = TARGET_RENDER_CAP.with(std::cell::Cell::get) {
+        return cap;
+    }
+    MAX_RENDERS
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller [`MAX_RENDERS`] for the renders of targets, in tests.
+    pub(crate) static TARGET_RENDER_CAP: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Cuts the crop of a small picture at `user` (points in user space) out of `page` and
+/// writes it as PNG, as a crop is cut for its file: with [`CROP_MARGIN`], and only when the
+/// render, the crop and its PNG fit `room` bytes. Else why not.
+fn cut_crop(page: &Rendered, user: [f32; 4], room: u64) -> Result<Vec<u8>, (LossReason, String)> {
+    let held = u64::from(page.pixmap.width()) * u64::from(page.pixmap.height()) * 4;
+    let Some(rect) = crop_rect(page, user, CROP_MARGIN) else {
+        return Err((
+            LossReason::Damaged,
+            "its box lies outside the rendered page".into(),
+        ));
+    };
+    let takes = held + rect.pixels() * cost::PNG_BYTES;
+    if takes > room {
+        return Err((
+            LossReason::Limit,
+            format!(
+                "that would take {takes} bytes, more than the {room} bytes a render may take (a \
+                 quarter of the memory limit)"
+            ),
+        ));
+    }
+    encode(crop(page, rect)).map_err(|why| (LossReason::Damaged, why))
+}
+
 /// Renders what the vision targets still want (`crate::targets::Plan`): pages that need no
 /// vision but the selection reaches, pages the renders above left out, and the crops of
 /// small pictures not cut there. These renders are not read for codes, so the document stays
@@ -1827,7 +1870,11 @@ fn target_renders(
     let Some(t) = out.targets.as_deref() else {
         return;
     };
-    for n in t.plan.all_pages() {
+    let all: Vec<u32> = t.plan.all_pages().into_iter().collect();
+    let cap = target_render_cap();
+    for (i, &n) in all.iter().enumerate() {
+        // The pages planned from this one on, which a stop here leaves without a render.
+        let rest = all.len() - i;
         let Some(t) = out.targets.as_deref().filter(|t| !t.stopped) else {
             return;
         };
@@ -1865,11 +1912,12 @@ fn target_renders(
             crate::targets::not_rendered(n, why, what, out);
             continue;
         }
-        if *rendered >= MAX_RENDERS {
-            crate::targets::not_rendered(
+        if *rendered >= cap {
+            crate::targets::not_rendered_from(
                 n,
+                rest,
                 LossReason::Limit,
-                &format!("a file renders at most {MAX_RENDERS} pages"),
+                &format!("a file renders at most {cap} pages"),
                 out,
             );
             return;
@@ -1877,7 +1925,7 @@ fn target_renders(
         let page = match pages.page(n) {
             Ok(page) => page,
             Err(Failed::Limit(why)) => {
-                crate::targets::not_rendered(n, LossReason::Limit, &why, out);
+                crate::targets::not_rendered_from(n, rest, LossReason::Limit, &why, out);
                 return;
             }
             Err(Failed::Room(why)) => {
@@ -1890,7 +1938,6 @@ fn target_renders(
             }
         };
         *rendered += 1;
-        let held = u64::from(page.pixmap.width()) * u64::from(page.pixmap.height()) * 4;
         for (asset, b) in crops {
             let user = [
                 b[0] + origin.0,
@@ -1898,15 +1945,17 @@ fn target_renders(
                 b[2] + origin.0,
                 b[3] + origin.1,
             ];
-            // As a crop is cut for its file: within the render room, or not at all.
-            let Some(rect) = crop_rect(&page, user, CROP_MARGIN)
-                .filter(|r| held + r.pixels() * cost::PNG_BYTES <= pages.room)
-            else {
-                continue;
-            };
-            match encode(crop(&page, rect)) {
+            match cut_crop(&page, user, pages.room) {
                 Ok(png) => crate::targets::keep_crop(&png, n, asset, out),
-                Err(why) => crate::targets::not_rendered(n, LossReason::Damaged, &why, out),
+                Err((why, what)) => {
+                    let id = out
+                        .doc
+                        .assets
+                        .get(asset)
+                        .map_or("", |a| a.id.as_str())
+                        .to_string();
+                    crate::targets::not_cut(n, &id, why, &what, out);
+                }
             }
         }
         if want_page {
@@ -3763,6 +3812,30 @@ pub(crate) fn page_figures(pdf: &Pdf) -> HashMap<u32, Vec<Figure>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crop_for_a_target_is_cut_only_within_the_render_room() {
+        let page = Rendered {
+            pixmap: Pixmap::new(200, 200),
+            transform: Affine::IDENTITY,
+            scale: 1.0,
+        };
+        // A box of 10 by 10 pixels and the margin of 8 on each side: 26 by 26 pixels, next
+        // to the render's 200 by 200 at 4 bytes each.
+        let takes = 200 * 200 * 4 + 26 * 26 * cost::PNG_BYTES;
+        let at = [50.0, 50.0, 60.0, 60.0];
+        let png = cut_crop(&page, at, takes).expect("it fits");
+        assert!(png.starts_with(b"\x89PNG"));
+        let (why, what) = cut_crop(&page, at, takes - 1).expect_err("one byte short");
+        assert_eq!(why, LossReason::Limit);
+        assert!(
+            what.starts_with(&format!("that would take {takes} bytes")),
+            "{what}"
+        );
+        // A box off the render.
+        let (why, _) = cut_crop(&page, [500.0, 500.0, 510.0, 510.0], u64::MAX).expect_err("off");
+        assert_eq!(why, LossReason::Damaged);
+    }
 
     #[test]
     fn a_read_cut_short_never_finds_a_picture_on_every_page() {

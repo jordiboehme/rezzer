@@ -5888,3 +5888,36 @@ fn a_page_of_glyphs_without_a_mapping_is_a_scan_target() {
         [(TargetKind::ScanPage, "page-1".into(), "page-1".into())]
     );
 }
+
+#[test]
+fn a_lone_picture_under_the_size_floor_is_a_small_icon() {
+    // A large picture makes the page need vision; a second picture far from it is a small
+    // icon below 1 cm2 (803.6 square points) and needs vision from it on: 28 by 28 points
+    // (784) is under, 29 by 29 (841) over.
+    let pictures = [gray(10), gray(90)];
+    let targets_with = |side: f32| {
+        let draws = vec![vec![
+            (100.0, 400.0, 200.0, 150.0, 0),
+            (400.0, 300.0, side, side, 1),
+        ]];
+        read_vision(
+            &picture_pages(&draws, &pictures),
+            Some(VisionSelection::All),
+            Limits::default(),
+        )
+        .targets
+    };
+    let under = targets_with(28.0);
+    let parts: Vec<&str> = under.iter().map(|t| t.part.as_str()).collect();
+    assert_eq!(parts, ["page-1/picture-1", "page-1/picture-2"]);
+    assert!(under[0].needs_vision && under[0].skip.is_none());
+    assert!(!under[1].needs_vision, "{:?}", under[1]);
+    assert_eq!(under[1].skip.as_deref(), Some("small icon"));
+    let over = targets_with(29.0);
+    assert_eq!(over.len(), 2, "{over:#?}");
+    assert!(
+        over[1].needs_vision && over[1].skip.is_none(),
+        "{:?}",
+        over[1]
+    );
+}

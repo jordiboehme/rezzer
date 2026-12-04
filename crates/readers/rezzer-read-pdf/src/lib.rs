@@ -3504,6 +3504,148 @@ mod tests {
         assert_eq!(out.document.assets[0].codes.len(), 1);
     }
 
+    /// A one-page A4 file with a line of text above a gray picture of 451 by 421 points:
+    /// the page needs vision for its picture.
+    fn figure_file() -> Vec<u8> {
+        let mut b = fixtures::Builder::default();
+        let catalog = b.reserve();
+        let tree = b.reserve();
+        let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let pixels: Vec<u8> = (0..40 * 40).map(|i| (i * 7 % 256) as u8).collect();
+        let image = b.stream(
+            "/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8",
+            &pixels,
+        );
+        let c = b.stream(
+            "",
+            b"BT /F1 12 Tf 72 780 Td (Above the picture.) Tj ET\nq 451 0 0 421 72 300 cm /Im1 Do Q\n",
+        );
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R >> /XObject << /Im1 {image} 0 R >> >> \
+             /Contents {c} 0 R >>"
+        ));
+        b.set(
+            tree,
+            format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+        );
+        b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+        b.finish(catalog)
+    }
+
+    #[test]
+    fn with_files_a_page_render_is_a_blob_and_a_target_and_takes_the_room_twice() {
+        let bytes = figure_file();
+        let src = fixtures::source(&bytes);
+        let opts = ReadOptions {
+            extract_assets: true,
+            vision: Some(rezzer_model::VisionSelection::Needs),
+            ..ReadOptions::default()
+        };
+        let read = |room: u64| {
+            let budget = Budget::new(Limits::default());
+            read_pdf_in(&PdfReader, &src, &opts, &budget, &|| false, room, None)
+        };
+        // With room for both, the page's file and the target's render are the same PNG.
+        let out = read(u64::MAX / 2);
+        assert_eq!(out.blobs.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(out.blobs[0].asset, "page-1");
+        assert_eq!(out.targets.len(), 1, "{:#?}", out.targets);
+        let png = &out.blobs[0].bytes;
+        assert_eq!(&out.targets[0].render.0[..], &png[..]);
+        assert_eq!(out.targets[0].part, "page-1/picture-1");
+        // The file and the render each take from the room: the file first. With room for
+        // one and a half, the file is written and the render is not kept, with one loss.
+        let size = png.len() as u64;
+        let out = read(size + size / 2);
+        assert_eq!(out.blobs.len(), 1);
+        assert!(out.targets.is_empty(), "{:#?}", out.targets);
+        let lost: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(lost[0].location, "p1");
+        assert!(
+            lost[0]
+                .what
+                .starts_with("the renders for vision are not kept from page 1 on: "),
+            "{}",
+            lost[0].what
+        );
+        assert_eq!(lost[0].why, LossReason::Limit);
+        // A file of the page is not lost for vision: the read stays complete.
+        assert_eq!(out.completeness, Completeness::Complete);
+        // With room for two the render is kept too.
+        let out = read(2 * size);
+        assert_eq!((out.blobs.len(), out.targets.len()), (1, 1));
+    }
+
+    #[test]
+    fn the_render_cap_for_targets_names_every_page_left() {
+        // Three pages with a region kept as laid out each: without files only a vision run
+        // renders them.
+        let rows = |p: usize| {
+            let mut c = String::new();
+            for (k, (a, b)) in [("Linde Nord", "Ahorn West"), ("Birke Ost", "Erle Mitte")]
+                .iter()
+                .enumerate()
+            {
+                let y = 600.0 - 10.0 * k as f32;
+                c += &show("F1", 8.0, 40.0, y, &format!("{a} {p}"));
+                c += &show("F1", 8.0, 300.0, y, b);
+            }
+            Page::text(c)
+        };
+        let bytes = pdf(&[rows(1), rows(2), rows(3)], "");
+        let src = fixtures::source(&bytes);
+        let opts = ReadOptions {
+            vision: Some(rezzer_model::VisionSelection::Needs),
+            ..ReadOptions::default()
+        };
+        let read = |cap: usize| {
+            let before = render::TARGET_RENDER_CAP.with(|c| c.replace(Some(cap)));
+            let budget = Budget::new(Limits::default());
+            let out = read_pdf(&PdfReader, &src, &opts, &budget, &|| false, None);
+            render::TARGET_RENDER_CAP.with(|c| c.set(before));
+            out
+        };
+        let all = read(3);
+        let pages: Vec<u32> = all.targets.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [1, 2, 3], "{:#?}", all.targets);
+        let out = read(1);
+        let pages: Vec<u32> = out.targets.iter().map(|t| t.page).collect();
+        assert_eq!(pages, [1]);
+        let lost: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{:#?}", out.document.losses);
+        assert_eq!(lost[0].location, "p2");
+        assert_eq!(
+            lost[0].what,
+            "2 pages are not rendered for vision, from page 2 on: a file renders at most 1 pages"
+        );
+        // One page left is named alone.
+        let out = read(2);
+        let lost: Vec<&str> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("for vision"))
+            .map(|l| l.what.as_str())
+            .collect();
+        assert_eq!(
+            lost,
+            ["page 3 is not rendered for vision: a file renders at most 2 pages"]
+        );
+    }
+
     #[test]
     fn crops_stop_when_the_blob_room_is_spent() {
         let bytes = crate::fixtures::small_pictures_twin(2_000);

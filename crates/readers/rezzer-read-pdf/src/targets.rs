@@ -273,6 +273,31 @@ pub(crate) fn keep_crop(png: &[u8], n: u32, asset: usize, out: &mut Out) {
     }
 }
 
+/// Says that the `rest` pages planned from page `n` on are not rendered for vision, and why:
+/// a stop that leaves every later page without a render too.
+pub(crate) fn not_rendered_from(n: u32, rest: usize, why: LossReason, what: &str, out: &mut Out) {
+    if rest <= 1 {
+        not_rendered(n, why, what, out);
+        return;
+    }
+    out.loss_info(
+        format!("p{n}"),
+        format!("{rest} pages are not rendered for vision, from page {n} on: {what}"),
+        why,
+        Severity::Warning,
+    );
+}
+
+/// Says that small picture `id` is not cut out of page `n` for vision, and why.
+pub(crate) fn not_cut(n: u32, id: &str, why: LossReason, what: &str, out: &mut Out) {
+    out.loss_info(
+        format!("p{n}"),
+        format!("picture {id} is not cut out of page {n} for vision: {what}"),
+        why,
+        Severity::Warning,
+    );
+}
+
 /// Says that page `n` is not rendered for vision, and why.
 pub(crate) fn not_rendered(n: u32, why: LossReason, what: &str, out: &mut Out) {
     out.loss_info(
@@ -283,14 +308,17 @@ pub(crate) fn not_rendered(n: u32, why: LossReason, what: &str, out: &mut Out) {
     );
 }
 
+/// Why a model skips a picture under the size a picture is listed at.
+pub(crate) const SMALL_ICON: &str = "small icon";
+
 /// The picture boxes of a page that needs vision as a whole (`render::vision`), in the order
 /// the page draws them. `content` are the pictures that count toward the page's need; those
 /// that touch (closer than `render::FIGURE_GAP` of the page, the gap `render::logos` joins a
 /// figure by) are one box, when there are at most `render::FIGURE_PICTURES` of them, as there
-/// the figures are looked for; past that the content is one box around all of it. `logos`
-/// and `furniture` are each a box of their own with why a model skips it: `logo`, or
-/// `repeated on N pages`. Of them at most `render::FIGURE_PICTURES` are listed: they are
-/// skipped anyway.
+/// the figures are looked for; past that the content is one box around all of it. A box of
+/// content under 1 cm2 is skipped as a `small icon`. `logos` and `furniture` are each a box
+/// of their own with why a model skips it: `logo`, or `repeated on N pages`. Of them at most
+/// `render::FIGURE_PICTURES` are listed: they are skipped anyway.
 pub(crate) fn page_pictures(
     items: &PageItems,
     size: (f32, f32),
@@ -324,6 +352,12 @@ pub(crate) fn page_pictures(
             },
         )
     };
+    // A box of content under the size a picture is listed at (1 cm2, `render::SMALL_PICTURE`)
+    // is a small icon: it needs no vision.
+    let content_box = |b: [f32; 4]| Shown {
+        b,
+        skip: (!render::listed_size(&b, size)).then(|| SMALL_ICON.to_string()),
+    };
     // Each box with the first picture it holds, by the order the page draws.
     let mut boxes: Vec<(usize, Shown)> = Vec::new();
     if content.len() <= render::FIGURE_PICTURES {
@@ -333,22 +367,10 @@ pub(crate) fn page_pictures(
         for group in groups {
             let ks: Vec<usize> = group.iter().map(|&i| content[i]).collect();
             let first = ks.iter().copied().min().unwrap_or(0);
-            boxes.push((
-                first,
-                Shown {
-                    b: union(&ks),
-                    skip: None,
-                },
-            ));
+            boxes.push((first, content_box(union(&ks))));
         }
     } else if let Some(&first) = content.iter().min() {
-        boxes.push((
-            first,
-            Shown {
-                b: union(content),
-                skip: None,
-            },
-        ));
+        boxes.push((first, content_box(union(content))));
     }
     let skipped = logos
         .iter()
