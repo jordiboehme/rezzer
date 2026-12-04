@@ -39,7 +39,8 @@ pub enum VisionError {
     #[error("{}", NO_VISION_BUILD)]
     NoVisionBuild,
     #[error(
-        "Not enough memory for the vision model: it needs {} GB and {} GB are free.",
+        "Not enough memory for the vision model: it needs {} GB and the check found {} GB (the \
+         free memory on Linux, the installed memory on macOS).",
         gb(*need),
         gb(*have)
     )]
@@ -71,6 +72,14 @@ mod tests {
             .to_string()
             .contains("6.0 GB")
         );
+        // What the check measures differs by system, and the message says so.
+        let memory = VisionError::Memory {
+            need: 6_000_000_000,
+            have: 2_500_000_000,
+        }
+        .to_string();
+        assert!(memory.contains("free memory on Linux"), "{memory}");
+        assert!(memory.contains("installed memory on macOS"), "{memory}");
         assert!(VisionError::Load("x".into()).to_string().ends_with(": x"));
         assert_eq!(
             VisionError::Cancelled.to_string(),
