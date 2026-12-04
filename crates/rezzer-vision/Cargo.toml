@@ -26,6 +26,11 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
+# `rezzer model pull`. Not behind a feature: every build has the command, and a build
+# without the engine refuses it at run time.
+ureq.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 
 # The memory check reads hw.memsize through sysctlbyname.
 [target.'cfg(target_os = "macos")'.dependencies]

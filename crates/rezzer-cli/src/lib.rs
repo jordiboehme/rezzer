@@ -78,6 +78,12 @@ enum Command {
 enum ModelCommand {
     /// Say whether the model is installed and verified (the default).
     Status,
+    /// Download the model files (about 3.6 GB) after you accept their licences.
+    Pull {
+        /// Accept the licences without the question. The list is still printed.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Check all model files against their SHA-256 sums.
     Verify,
     /// Print the model folder.

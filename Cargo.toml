@@ -115,6 +115,18 @@ llama-cpp-2 = { version = "=0.1.161", default-features = false }
 # Candle for the pagevision detect feature (CPU only). Pure Rust, off by default.
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
+# The HTTP client for `rezzer model pull`. No default features: `rustls` would bring the
+# bundled webpki-roots list (CDLA-Permissive-2.0) and `gzip` would ask for compressed bodies,
+# which breaks Range requests. Certificates come from the operating system (Jordi, 2026-12-04),
+# through rustls-native-certs below. Not the platform-verifier feature: rustls-platform-verifier
+# brings webpki-root-certs (CDLA-Permissive-2.0) for wasm32.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider"] }
+# The TLS stack under ureq, with ring as its crypto provider (aws-lc-rs would add a large C
+# library and a cmake build).
+rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+# The root certificates of the operating system: the keychain on macOS, the certificate store on
+# Windows, the CA files (SSL_CERT_FILE, SSL_CERT_DIR, /etc/ssl) on Linux.
+rustls-native-certs = "=0.8.5"
 
 # The time-limit tests push tens of megabytes through the pipeline. Unoptimized code would
 # measure the build profile, not the limit, so debug and test builds are lightly optimized.

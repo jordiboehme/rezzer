@@ -1440,6 +1440,67 @@ fn model_verify_in_a_build_without_vision_says_so() {
         ));
 }
 
+#[cfg(feature = "vision")]
+#[test]
+fn model_pull_without_a_terminal_and_without_yes_names_yes() {
+    let (env, models) = vision_env();
+    // A proxy that would see any download: ureq reads these variables. The listener never
+    // answers, so a wrong connection fails the check below instead of reaching the internet.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let out = env
+        .cmd()
+        .args(["model", "pull"])
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("https_proxy", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        // Only a guard so a wrong build cannot hang the test run; nothing is timed.
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    for f in pagevision::model::ALL_FILES {
+        assert!(stdout.contains(f.local), "{stdout}");
+    }
+    assert!(stdout.contains("Apache-2.0"), "{stdout}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "rezzer model pull needs your yes to the licences: run it in a terminal, or pass --yes to accept them."
+        ),
+        "{stderr}"
+    );
+    let empty = std::fs::read_dir(&models).map_or(true, |mut d| d.next().is_none());
+    assert!(empty, "the model folder is not empty");
+    proxy.set_nonblocking(true).unwrap();
+    assert_eq!(
+        proxy.accept().map(|_| ()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "pull made a connection"
+    );
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_pull_in_a_build_without_vision_says_so() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "pull", "--yes"])
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+    assert!(!models.exists());
+}
+
 #[test]
 fn a_bad_vision_config_is_one_line_error() {
     let (env, _) = vision_env();

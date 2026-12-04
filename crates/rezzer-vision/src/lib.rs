@@ -19,6 +19,7 @@ mod fake;
 mod files;
 mod memory;
 mod merge;
+mod pull;
 #[cfg(feature = "engine")]
 mod real;
 mod select;
@@ -32,6 +33,7 @@ pub use clock::{ManualHandle, VisionClock};
 pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};
 pub use memory::{WORK_ROOM_BYTES, available_memory, check_memory, mem_available, model_need};
 pub use merge::{CERTAINTY_FLOOR, apply};
+pub use pull::{PULL_TRIES, PullError, download, pull};
 #[cfg(feature = "engine")]
 pub use real::load_engine;
 pub use select::{IN_SCAN, Selected, select};

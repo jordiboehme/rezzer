@@ -402,3 +402,54 @@ checked on crates.io and none is yanked: rmcp 3.9.0, toml 1.2.1+spec-1.1.0, zip 
 1.1.11, formualizer-parse 4.2.0, lopdf 0.47.0, brotli-decompressor 6.3.1, rxing 0.9.4, skrifa
 0.50.0 and read-fonts 0.47.0. This replaces the date in "Release age and the dependabot
 cooldown" above.
+
+## HTTP client for `rezzer model pull` (2026-12-04)
+
+`rezzer model pull` downloads the four vision model files from Hugging Face. Jordi decided on
+2026-12-04: "add ISC to deny.toml; use the operating system's certificates instead". ISC is
+now in the general allow list of deny.toml and in `accepted` of about.toml, last in both so
+cargo-about keeps picking MIT for "Apache-2.0 OR ISC OR MIT". The single ISC exception for
+libloading is gone, as the allow list covers it.
+
+Checked on crates.io on 2026-12-04 (none yanked, no RUSTSEC advisory, `cargo deny` passes):
+
+| Crate | Pin | Released | Licence | Why |
+|---|---|---|---|---|
+| ureq | =3.5.2 | 2026-11-12 | MIT OR Apache-2.0 | blocking HTTP/1.1 client, pure Rust; no default features, only `rustls-no-provider` |
+| rustls | =0.23.48 | 2026-12-03 | Apache-2.0 OR ISC OR MIT | TLS; features `ring`, `std`, `tls12` |
+| rustls-native-certs | =0.8.5 | 2026-10-13 | Apache-2.0 OR ISC OR MIT | the root certificates of the operating system |
+
+New crates in the lock through them: ring 0.17.14 (Apache-2.0 AND ISC, 2025-03-11, the newest
+release), untrusted 0.9.0 (ISC), rustls-webpki 0.103.17 (ISC), subtle 2.6.1 (BSD-3-Clause),
+rustls-pki-types 1.16.0, ureq-proto 0.7.1, utf8-zero 0.8.1, http 1.6.0, httparse 1.10.1,
+getrandom 0.2.17, openssl-probe 0.2.2 (Linux), security-framework 3.7.0,
+security-framework-sys 2.17.0 and core-foundation 0.10.1 (macOS), schannel 0.1.30 (MIT,
+Windows), windows-sys 0.52.0 and windows-targets 0.52.6 with its windows_* crates (Windows);
+all of those without a licence named here are MIT OR Apache-2.0.
+
+Certificates: rustls-native-certs reads the keychain on macOS, the certificate store on
+Windows and the CA files on Linux (SSL_CERT_FILE, SSL_CERT_DIR, then the usual /etc/ssl
+places through openssl-probe). There is no bundled list: `webpki-roots` and
+`webpki-root-certs` (CDLA-Permissive-2.0) are not in the graph (`cargo tree -i` finds neither,
+also with `--target x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` and `all`). When the
+store holds no certificate, `pull` fails with a message that names it.
+
+Not chosen:
+
+- ureq's `rustls` feature: it brings webpki-roots.
+- ureq's `platform-verifier` feature: rustls-platform-verifier 0.7.1 brings webpki-root-certs
+  for wasm32, and cargo-deny checks all targets, so the licence check fails.
+- rustls' default aws-lc-rs provider: a large C library (aws-lc-sys) for what ring gives.
+
+Notes:
+
+- rustls 0.23.48 marks `rustls::crypto::ring::default_provider` deprecated ("no support for
+  post-quantum algorithms"). The files are public and pinned by SHA-256, so the download needs
+  integrity, not long-term secrecy; the call has `#[allow(deprecated)]` with that reason.
+  Look again when rustls 0.24 is out, where the providers move.
+- ring compiles C and assembly in its build script. This is the first C code in the default
+  binary. Cross checks from macOS for linux-gnu and windows-msvc fail without a C cross
+  toolchain; the release builds run on native runners.
+- rustls 0.23.48 was one day old on 2026-12-04, inside the 7-day dependabot cooldown.
+- Two new duplicates: getrandom 0.2.17 and windows-sys 0.52.0, both through ring 0.17.14. Not
+  added to the skip list.
