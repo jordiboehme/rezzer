@@ -12,24 +12,25 @@ Rezzer reads a file and returns what it knows as Markdown with frontmatter. Over
 Call `rez` with the file and no `vision`. In most cases the Markdown is the answer. Text, tables, formulas, comments and codes read from pictures are already in it.
 
 - Do not look at a linked picture with your own vision when the text already holds its content.
-- Never look at a picture marked `:status[No vision needed]{grey}`. It is a logo, a small icon, a code that Rezzer read or a picture repeated on many pages. The note after the marker says which: "logo", "small icon", "code read" or "repeated on 12 pages".
+- Never look at a picture marked `:status[No vision needed]{grey}`. It is a logo, a code that Rezzer read or a picture repeated on many pages. The note after the marker says which: "logo", "code read" or "repeated on 12 pages".
 - A picture marked `:status[Read by model]{blue}` was read by Rezzer's local model. The reading is right below it.
 - Only a picture marked `:status[Needs vision]{yellow}` may hold content that is not in the text.
+- An ID like `page-2-region-1` is a picture of text that Rezzer kept as laid out. Its text is already in the Markdown. Look at such a region only when the layout itself matters.
 
 ## When a second step is worth it
 
 Take a second step only when the answer depends on a picture marked `:status[Needs vision]{yellow}` and its content is not in the text. Examples are a chart, a diagram or a scanned page. If the answer does not depend on it, answer from the text and stop.
 
-The `rez` result lists the IDs of these pictures in `needs_vision`. The Embedded section has a table "Pictures that need vision" with each ID and its file.
+The `rez` result lists in `needs_vision` the IDs of all pictures and regions that still need vision. The Embedded section has a table "Pictures that need vision" with each ID and its file. Picture files exist only when you set `output_dir` (`-o` on the command line). Without it the table says "not extracted".
 
-- If `rez` lists the `vision` option, call `rez` again on the same file. Set `vision` to a list of only the IDs you need, for example `page-3` and `page-7-pic-2`. Also set `page` or `sections`, because the second call returns the whole document again.
-- If `rez` does not list the `vision` option, the local model is not installed. Look at the picture file yourself, or tell the user that `rezzer model pull` in a terminal turns on local vision.
-- On the command line there is no tool list. Run `rezzer model status` to see whether the model is installed. Write the IDs with an equals sign, for example `--vision=page-3,page-7-pic-2`, or put the file path first. Otherwise the path is taken as the value.
+- If `rez` lists the `vision` option, call `rez` again on the same file. Set `vision` to a list of only the IDs you need, for example `page-3` and `page-7-pic-2`. The second call returns the whole document again. Note that `page` there is the page of the answer, not a page of the file. To keep the answer short, set `sections`, or follow the paging line at the end of each page of the answer until you find the reading. The IDs in `vision_read` in the result show which pictures the model read.
+- If `rez` does not list the `vision` option, the local model is not installed. Look at the picture file yourself (read the file again with `output_dir` to get it), or tell the user that `rezzer model pull` in a terminal turns on local vision.
+- On the command line there is no tool list. Run `rezzer model status`. Vision works only when it shows both "Vision model: installed and verified" and "This build has vision: yes". Write the IDs with an equals sign, for example `--vision=page-3,page-7-pic-2`, or put the file path first. Otherwise the path is taken as the value.
 
 Rules for the `vision` option:
 
 - Do not ask for `all` unless the task is a full transcription of the file. It reads every picture, chart and table, and each one takes 10 to 30 seconds.
-- `needs` reads every picture that is still marked `:status[Needs vision]{yellow}`. Use it only when the task needs all of them.
+- `needs` reads every part that is still marked `:status[Needs vision]{yellow}`, regions of text included. Use it only when the task needs all of them.
 - A page ID such as `page-3` reads every picture, table and diagram of that page. On a scanned page it reads the page.
 - Do not ask again for a picture that is already marked `:status[Read by model]{blue}`.
 

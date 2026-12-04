@@ -537,8 +537,8 @@ fn rezzer_skill_prints_the_skill() {
         .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD));
 }
 
-/// Every command (`rezzer ...`) the skill names runs, and every flag (`--...`) it names is in
-/// the help of `rezzer read`.
+/// Every command (`rezzer ...`) the skill names runs, and every flag (`--...` or `-o`) it names
+/// is in the help of `rezzer read`.
 #[test]
 fn the_skill_names_only_commands_and_flags_that_exist() {
     let env = Env::new();
@@ -557,7 +557,7 @@ fn the_skill_names_only_commands_and_flags_that_exist() {
             args.push("--help");
             env.cmd().args(&args).assert().code(0);
             checked += 1;
-        } else if span.starts_with("--") {
+        } else if span.starts_with('-') {
             let flag = span.split('=').next().unwrap();
             let listed = help
                 .split_whitespace()
@@ -567,6 +567,21 @@ fn the_skill_names_only_commands_and_flags_that_exist() {
         }
     }
     assert!(checked > 0, "the skill names commands");
+    // The two lines of `rezzer model status` the skill quotes.
+    let skill = rezzer_mcp::skill::SKILL_MD;
+    let out = env
+        .cmd()
+        .args(["model", "status"])
+        .output()
+        .expect("status");
+    let status = String::from_utf8_lossy(&out.stdout).to_string();
+    for (line, quoted) in [
+        ("Vision model: ", "\"Vision model: installed and verified\""),
+        ("This build has vision: ", "\"This build has vision: yes\""),
+    ] {
+        assert!(status.contains(line), "{status}");
+        assert!(skill.contains(quoted), "the skill quotes {quoted}");
+    }
 }
 
 #[test]

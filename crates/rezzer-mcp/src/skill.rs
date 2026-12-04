@@ -207,12 +207,12 @@ mod tests {
         }
     }
 
-    /// `page-3` or `page-7-pic-2`.
+    /// `page-3`, `page-7-pic-2` or `page-2-region-1`.
     fn is_id(span: &str) -> bool {
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         match span.split('-').collect::<Vec<_>>()[..] {
             ["page", n] => number(n),
-            ["page", n, "pic", k] => number(n) && number(k),
+            ["page", n, "pic" | "region", k] => number(n) && number(k),
             _ => false,
         }
     }
@@ -325,7 +325,7 @@ mod tests {
                 || span == SKILL_URI
                 // Commands and flags: the CLI test checks them against the help.
                 || span.starts_with("rezzer ")
-                || span.starts_with("--");
+                || span.starts_with('-');
             assert!(known, "SKILL.md names `{span}`, which Rezzer does not have");
         }
         // Each marker it shows, in code or in plain text, is one the renderer writes.
