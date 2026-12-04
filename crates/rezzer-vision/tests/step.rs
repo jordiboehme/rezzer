@@ -713,3 +713,23 @@ fn a_tall_picture_has_no_note() {
     );
     assert!(report.outcomes[0].notes.is_empty());
 }
+
+/// A part ID as `vision_failed` prints it (`page-5/table-1`) names that part directly: it is
+/// read on its own, even inside a scanned page, and it is no unknown ID.
+#[test]
+fn a_part_id_names_its_part() {
+    let sel = select(
+        scanned_page(),
+        &VisionSelection::Ids(vec!["page-5/table-1".to_string()]),
+    );
+    assert_eq!(parts(&sel.read), ["page-5/table-1"]);
+    assert!(sel.unknown.is_empty(), "{:?}", sel.unknown);
+
+    // A part ID of a page that has no such part is unknown.
+    let sel = select(
+        scanned_page(),
+        &VisionSelection::Ids(vec!["page-5/table-9".to_string()]),
+    );
+    assert!(sel.read.is_empty());
+    assert_eq!(sel.unknown, ["page-5/table-9"]);
+}

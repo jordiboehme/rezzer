@@ -960,6 +960,26 @@ async fn a_failed_optional_reading_keeps_the_result_complete() {
     assert_eq!(failed[0]["id"], "page-1/table-1");
 }
 
+/// A read table of a page without a page asset counts as no asset read, and the part ID
+/// printed in `vision_failed` asks for that part again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_id_reads_its_part_and_lists_no_asset() {
+    let vision = Vision::installed(vec![read_ok()], None, None);
+    let (_dir, path) = file();
+    let mut raw = Raw::initialize_with(table_page(), &vision, "2025-11-25", false).await;
+    let answer = raw
+        .rez(json!({ "path": path, "vision": ["page-1/table-1"] }))
+        .await;
+    let s = &answer["result"]["structuredContent"];
+    assert_eq!(s["status"], "complete", "{answer}");
+    assert_eq!(s["vision_read"], json!([]), "{answer}");
+    assert_eq!(s["vision_failed"], json!([]), "{answer}");
+    assert_eq!(vision.reads(), ["ok"]);
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("vision_read: 0\n"), "{text}");
+    assert!(!text.contains("no part of the file"), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_without_vision_stays_a_plain_quick_call() {
     let vision = Vision::installed(vec![], None, None);

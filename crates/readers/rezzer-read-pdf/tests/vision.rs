@@ -5670,6 +5670,31 @@ fn a_page_id_on_a_text_page_reaches_its_tables() {
     assert!(other.targets.is_empty(), "{:#?}", other.targets);
 }
 
+/// The part ID that `vision_failed` prints for a table reaches its page: the page is rendered
+/// and the table is offered, so the ID can be asked for again.
+#[test]
+fn a_part_id_reaches_its_page() {
+    let file = ruled_table_page();
+    let out = read_vision(
+        &file,
+        Some(VisionSelection::Ids(vec!["page-1/table-1".into()])),
+        Limits::default(),
+    );
+    assert_eq!(
+        target_parts(&out),
+        [(TargetKind::Table, "page-1".into(), "page-1/table-1".into())]
+    );
+    // A part of another page reaches nothing here, and neither does a look-alike ID.
+    for id in ["page-2/table-1", "page-1x/table-1", "page-12/table-1"] {
+        let other = read_vision(
+            &file,
+            Some(VisionSelection::Ids(vec![id.into()])),
+            Limits::default(),
+        );
+        assert!(other.targets.is_empty(), "{id}: {:#?}", other.targets);
+    }
+}
+
 #[test]
 fn a_logo_gets_a_note_and_a_skip() {
     // A small picture in the bottom right corner, on one page only: a logo, no page

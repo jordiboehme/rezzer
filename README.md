@@ -144,7 +144,7 @@ rezzer read report.pdf --vision=page-3,page-7-pic-2   # reads only these parts
 
 `rezzer model pull` first lists the four model files with their size, licence and source. Then it asks you to accept the licences. All four are Apache-2.0. `--yes` accepts them without the question. The list is still printed. The files go to the folder that `rezzer model path` prints. `rezzer model verify` checks them against their SHA-256 sums, and `rezzer model remove` deletes them.
 
-`--vision` alone reads what Rezzer cannot read itself (`needs`). `--vision=all` reads every picture, chart and table. A list of IDs reads only those parts. The IDs are the ones in the output, like `page-3` or `page-7-pic-2`.
+`--vision` alone reads what Rezzer cannot read itself (`needs`). `--vision=all` reads every picture, chart and table. A list of IDs reads only those parts. The IDs are the ones in the output, like `page-3` or `page-7-pic-2`. A part the model could not read is named like `page-3/table-1`, and you can ask for that ID again.
 
 What the model reads stays apart from the text of the file. Each reading is marked "Read by a local model" with the model name and its certainty. A picture or chart gets its reading right below it. A diagram comes as Mermaid. A table in a reading comes as a Markdown table when each row has the cells of its header. Otherwise it stays text. A table that Rezzer read itself keeps its values: the model's table goes beside it with a list of the cells that differ. When the model gives no valid table, its text is kept and a note says so. On a scanned page the model's text becomes the text of the page. A part the model could not read is listed under "Not read" with the reason.
 

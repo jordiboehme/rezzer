@@ -34,8 +34,9 @@ fn page_of(id: &str) -> Option<u32> {
 /// Picks the targets `sel` asks for, in page order, each `part` once:
 /// - `Needs`: the targets that need vision;
 /// - `All`: every target;
-/// - `Ids`: the targets whose `id` is one of the IDs, and for a page ID (`page-3`) every target
-///   of that page.
+/// - `Ids`: the targets whose `id` or `part` is one of the IDs, and for a page ID (`page-3`)
+///   every target of that page. A part ID (`page-3/table-1`) is printed in `vision_failed`, so
+///   it can be asked for again.
 ///
 /// A target a reader marks to skip is not read; it goes to `skipped` with its reason when the
 /// selection reaches it. Only an ID that names it directly (not its page) reads it: the caller
@@ -76,7 +77,7 @@ pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected
                 let (mut direct, mut reached) = (false, false);
                 for (i, id) in ids.iter().enumerate() {
                     let by_page = pages[i] == Some(t.page);
-                    let by_id = pages[i].is_none() && *id == t.id;
+                    let by_id = pages[i].is_none() && (*id == t.id || *id == t.part);
                     if by_page || by_id {
                         found[i] = true;
                         reached = true;

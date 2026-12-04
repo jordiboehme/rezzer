@@ -135,6 +135,24 @@ impl Targets {
         seed.pictures = if scan { Vec::new() } else { pictures };
     }
 
+    /// Whether the selection reaches the render of page `n`: [`Targets::reaches`], or a part
+    /// ID of that page (`page-3/table-1`, as `vision_failed` prints it). A part ID never names
+    /// a small picture's own crop, so it does not reach those.
+    fn reaches_page(&self, n: u32, ids: &[&str]) -> bool {
+        let part_of_page = |w: &String| {
+            w.strip_prefix("page-")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(digits, _)| {
+                    digits.parse::<u32>().ok() == Some(n)
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                })
+        };
+        match &self.sel {
+            VisionSelection::Ids(want) => want.iter().any(part_of_page) || self.reaches(n, ids),
+            _ => self.reaches(n, ids),
+        }
+    }
+
     /// Whether the selection reaches page `n` or one of the `ids` on it.
     fn reaches(&self, n: u32, ids: &[&str]) -> bool {
         match &self.sel {
@@ -175,7 +193,7 @@ impl Targets {
             let wanted = match &self.sel {
                 VisionSelection::Needs => needed,
                 VisionSelection::All => offers,
-                VisionSelection::Ids(_) => offers && self.reaches(n, ids),
+                VisionSelection::Ids(_) => offers && self.reaches_page(n, ids),
             };
             if wanted {
                 plan.pages.insert(n);
@@ -195,7 +213,7 @@ impl Targets {
         }
         // Pages with tables or figures and nothing that needs vision.
         for (&n, seed) in &self.seeds {
-            if !seed.boxes.is_empty() && self.reaches(n, &[]) {
+            if !seed.boxes.is_empty() && self.reaches_page(n, &[]) {
                 plan.pages.insert(n);
             }
         }
