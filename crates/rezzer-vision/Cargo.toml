@@ -13,6 +13,9 @@ fake = []
 # The real engine: pagevision's detectors and Qwen through llama.cpp. Native code, off by
 # default; only the `rezzer` binary turns it on.
 engine = ["pagevision/engine"]
+# `rezzer model pull`: the HTTP client, TLS with ring and the operating system's certificates.
+# ring compiles C and assembly, so only vision builds turn this on (through rezzer's `vision`).
+pull = ["dep:ureq", "dep:rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 # The types, the model facts and the crop helpers. The serde feature is for the Fingerprint
@@ -26,11 +29,10 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
-# `rezzer model pull`. Not behind a feature: every build has the command, and a build
-# without the engine refuses it at run time.
-ureq.workspace = true
-rustls.workspace = true
-rustls-native-certs.workspace = true
+# `rezzer model pull`, behind the `pull` feature.
+ureq = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
 
 # The memory check reads hw.memsize through sysctlbyname.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -49,3 +51,7 @@ required-features = ["fake"]
 [[test]]
 name = "service"
 required-features = ["fake"]
+
+[[test]]
+name = "pull"
+required-features = ["pull"]

@@ -7,10 +7,13 @@
 mod common;
 
 use std::path::Path;
+use std::time::Duration;
 
 use common::{FakeServer, Mode};
 use pagevision::model::{ALL_FILES, HubFile};
-use rezzer_vision::{InstallState, MARKER, PULL_TRIES, install_state, pull};
+use rezzer_vision::{
+    InstallState, MARKER, PULL_TRIES, PullTimeouts, install_state, pull, pull_with,
+};
 use sha2::{Digest, Sha256};
 
 /// The four model files under their local names, with small contents and their own sizes and
@@ -196,5 +199,76 @@ fn a_complete_part_is_checked_without_a_request() {
     run(dir.path(), &files, &server).unwrap();
     assert!(server.seen_for(files[0].local).is_empty());
     assert!(!part(dir.path(), &files[0]).exists());
+    assert_eq!(install_state(dir.path()), InstallState::Verified);
+}
+
+/// Timeouts small enough that a stalled connection ends the try quickly. Only the stall tests
+/// wait for them; a normal transfer on 127.0.0.1 never comes near.
+fn short() -> PullTimeouts {
+    PullTimeouts {
+        connect: Duration::from_millis(500),
+        per_read: Duration::from_millis(300),
+    }
+}
+
+fn run_with(
+    dir: &Path,
+    files: &[HubFile],
+    server: &FakeServer,
+    timeouts: PullTimeouts,
+) -> Result<String, String> {
+    let port = server.port;
+    let url = move |f: &HubFile| format!("http://127.0.0.1:{port}/{}", f.local);
+    let mut out = Vec::new();
+    let result = pull_with(dir, files, &url, timeouts, &mut out);
+    let text = String::from_utf8(out).unwrap();
+    result.map(|()| text).map_err(|e| e.to_string())
+}
+
+#[test]
+fn a_stalled_server_ends_each_try_and_keeps_the_part() {
+    let (files, served) = tiny_hub_files(64);
+    let server = FakeServer::start(served, Mode::StallAlways);
+    let dir = tempfile::tempdir().unwrap();
+    let err = run_with(dir.path(), &files, &server, short()).unwrap_err();
+    assert!(err.contains(files[0].local), "{err}");
+    assert_eq!(server.seen().len(), PULL_TRIES as usize);
+    let kept = std::fs::metadata(part(dir.path(), &files[0]))
+        .unwrap()
+        .len();
+    assert!(kept > 0 && kept < files[0].size, "{kept}");
+    assert!(!dir.path().join(MARKER).exists());
+}
+
+#[test]
+fn a_stall_resumes_with_range() {
+    let (files, served) = tiny_hub_files(64);
+    let server = FakeServer::start(served, Mode::StallOnceAfter(20));
+    let dir = tempfile::tempdir().unwrap();
+    run_with(dir.path(), &files, &server, short()).unwrap();
+    let first = server.seen_for(files[0].local);
+    assert_eq!(first.len(), 2, "{first:?}");
+    assert_eq!(first[1].range.as_deref(), Some("bytes=20-"));
+    assert_eq!(install_state(dir.path()), InstallState::Verified);
+}
+
+#[test]
+fn a_held_connection_after_the_whole_body_is_no_stall() {
+    // The server sends exactly the pinned size and keeps the connection open. Reading must
+    // stop at the size instead of waiting for one more byte.
+    let (files, served) = tiny_hub_files(64);
+    let server = FakeServer::start(served, Mode::HoldAfterBody);
+    let dir = tempfile::tempdir().unwrap();
+    run_with(dir.path(), &files, &server, short()).unwrap();
+    assert_eq!(server.seen().len(), files.len());
+    assert_eq!(install_state(dir.path()), InstallState::Verified);
+}
+
+#[test]
+fn the_short_timeouts_pass_a_normal_transfer() {
+    let (files, served) = tiny_hub_files(64);
+    let server = FakeServer::start(served, Mode::Normal);
+    let dir = tempfile::tempdir().unwrap();
+    run_with(dir.path(), &files, &server, short()).unwrap();
     assert_eq!(install_state(dir.path()), InstallState::Verified);
 }

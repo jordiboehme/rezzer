@@ -10,6 +10,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 /// How the server misbehaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +31,19 @@ pub enum Mode {
     Corrupt,
     /// The Range header is ignored: every answer is a 200 with the whole file.
     IgnoreRange,
+    /// The first request gets this many body bytes, then nothing, and the connection stays
+    /// open. Later requests are normal.
+    StallOnceAfter(usize),
+    /// Every request gets half of what it asked for (at least one byte), then nothing, and
+    /// the connection stays open.
+    StallAlways,
+    /// Every answer is complete, then the connection stays open without more bytes.
+    HoldAfterBody,
 }
+
+/// How long a stalled connection is held open: far longer than any timeout a test injects.
+/// The test process ends before it runs out.
+const HOLD: Duration = Duration::from_secs(600);
 
 /// One request as the server saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,12 +64,16 @@ impl FakeServer {
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
-        let count = AtomicUsize::new(0);
+        let count = Arc::new(AtomicUsize::new(0));
+        let files = Arc::new(files);
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let n = count.fetch_add(1, Ordering::SeqCst);
-                answer(stream, &files, mode, n, &log);
+                // One thread per connection, so a held connection does not block the next.
+                let files = Arc::clone(&files);
+                let log = Arc::clone(&log);
+                thread::spawn(move || answer(stream, &files, mode, n, &log));
             }
         });
         FakeServer { port, seen }
@@ -149,10 +166,20 @@ fn answer(
         Mode::DropOnceAfter(k) if n == 0 => Some(k.min(rest.len())),
         Mode::DropAlways => Some(half),
         Mode::DropFirst(k) if n < k => Some(half),
+        Mode::StallOnceAfter(k) if n == 0 => Some(k.min(rest.len())),
+        Mode::StallAlways => Some(half),
         _ => None,
     };
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&rest[..cut.unwrap_or(rest.len())]);
     let _ = stream.flush();
+    let hold = match mode {
+        Mode::StallOnceAfter(_) => n == 0,
+        Mode::StallAlways | Mode::HoldAfterBody => true,
+        _ => false,
+    };
+    if hold {
+        thread::sleep(HOLD);
+    }
     // Dropping the stream closes the connection, also in the middle of a body.
 }

@@ -122,8 +122,9 @@ candle-nn = { version = "=0.11.1", default-features = false }
 # brings webpki-root-certs (CDLA-Permissive-2.0) for wasm32.
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider"] }
 # The TLS stack under ureq, with ring as its crypto provider (aws-lc-rs would add a large C
-# library and a cmake build).
-rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+# library). Jordi, 2026-12-04: ring stays the provider. Held at 0.23.46: 0.23.47 is inside the
+# 7-day cooldown and 0.23.48 deprecates the ring provider. Look again when rustls drops ring.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 # The root certificates of the operating system: the keychain on macOS, the certificate store on
 # Windows, the CA files (SSL_CERT_FILE, SSL_CERT_DIR, /etc/ssl) on Linux.
 rustls-native-certs = "=0.8.5"

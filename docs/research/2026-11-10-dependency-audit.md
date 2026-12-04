@@ -411,12 +411,17 @@ now in the general allow list of deny.toml and in `accepted` of about.toml, last
 cargo-about keeps picking MIT for "Apache-2.0 OR ISC OR MIT". The single ISC exception for
 libloading is gone, as the allow list covers it.
 
-Checked on crates.io on 2026-12-04 (none yanked, no RUSTSEC advisory, `cargo deny` passes):
+Checked on crates.io on 2026-12-04 (none yanked, no RUSTSEC advisory, `cargo deny` passes).
+All three are optional dependencies of rezzer-vision behind its `pull` feature; rezzer-cli's
+`pull` feature and rezzer's `vision` feature turn it on. Default and `--no-default-features`
+builds of rezzer have no ureq, rustls or ring (`cargo tree -p rezzer -e normal | grep -cE
+' ring v[0-9]'` is 0 there, 2 with `--features vision`). Without the feature `rezzer model
+pull` says "This build of Rezzer has no vision."
 
 | Crate | Pin | Released | Licence | Why |
 |---|---|---|---|---|
 | ureq | =3.5.2 | 2026-11-12 | MIT OR Apache-2.0 | blocking HTTP/1.1 client, pure Rust; no default features, only `rustls-no-provider` |
-| rustls | =0.23.48 | 2026-12-03 | Apache-2.0 OR ISC OR MIT | TLS; features `ring`, `std`, `tls12` |
+| rustls | =0.23.46 | 2026-10-14 | Apache-2.0 OR ISC OR MIT | TLS; features `ring`, `std`, `tls12` |
 | rustls-native-certs | =0.8.5 | 2026-10-13 | Apache-2.0 OR ISC OR MIT | the root certificates of the operating system |
 
 New crates in the lock through them: ring 0.17.14 (Apache-2.0 AND ISC, 2025-03-11, the newest
@@ -441,15 +446,21 @@ Not chosen:
   for wasm32, and cargo-deny checks all targets, so the licence check fails.
 - rustls' default aws-lc-rs provider: a large C library (aws-lc-sys) for what ring gives.
 
+Crypto provider: ring. Jordi decided on 2026-12-04 to keep ring as the rustls crypto provider,
+as an exception to the spec's "pure Rust with rustls". ring compiles C and assembly in its
+build script; its licence is Apache-2.0 AND ISC. It is only in builds with the `pull` feature,
+that is vision builds. rustls is pinned to 0.23.46, a version before the ring deprecation:
+0.23.48 (2026-12-03) marks `rustls::crypto::ring::default_provider` deprecated ("no support for
+post-quantum algorithms"), and 0.23.47 (2026-12-02) is inside the 7-day dependabot cooldown.
+0.23.46 meets ureq 3.5.2's `^0.23.46`. Look at the provider choice again when rustls drops ring.
+
 Notes:
 
-- rustls 0.23.48 marks `rustls::crypto::ring::default_provider` deprecated ("no support for
-  post-quantum algorithms"). The files are public and pinned by SHA-256, so the download needs
-  integrity, not long-term secrecy; the call has `#[allow(deprecated)]` with that reason.
-  Look again when rustls 0.24 is out, where the providers move.
-- ring compiles C and assembly in its build script. This is the first C code in the default
-  binary. Cross checks from macOS for linux-gnu and windows-msvc fail without a C cross
-  toolchain; the release builds run on native runners.
-- rustls 0.23.48 was one day old on 2026-12-04, inside the 7-day dependabot cooldown.
-- Two new duplicates: getrandom 0.2.17 and windows-sys 0.52.0, both through ring 0.17.14. Not
-  added to the skip list.
+- Cross checks from macOS for linux-gnu and windows-msvc with the `pull` feature fail without a
+  C cross toolchain (ring's build script); without the feature they run.
+- Two new duplicates in vision builds: getrandom 0.2.17 and windows-sys 0.52.0, both through
+  ring 0.17.14. Not added to the skip list.
+- Requests have a connect timeout of 30 s and a per-read timeout of 60 s, never a limit on the
+  whole transfer. An https download refuses a redirect to plain http (`https_only`).
+- about.toml lists cargo-about's `ring` workaround for ring's LICENSE-BoringSSL and
+  LICENSE-other-bits.

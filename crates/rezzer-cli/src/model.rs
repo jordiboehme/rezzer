@@ -4,11 +4,11 @@
 
 //! `rezzer model`: status, pull, verify, path and remove for the vision model files.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 
-use pagevision::model::{ALL_FILES, hub_url};
+use pagevision::model::ALL_FILES;
 use rezzer_pipeline::Config;
 use rezzer_vision::{InstallState, NO_VISION_BUILD, licence_list, models_dir, size_gb};
 
@@ -69,9 +69,10 @@ fn verify(dir: &Path, has_vision: bool) -> Result<ExitCode, String> {
 const NEEDS_YES: &str = "rezzer model pull needs your yes to the licences: run it in a terminal, or pass --yes to accept them.";
 
 /// The licence list first, then the question in a terminal, then the download. Without a
-/// terminal only `--yes` accepts the licences; nothing connects before that.
+/// terminal only `--yes` accepts the licences; nothing connects before that. A build without
+/// vision (or without the `pull` feature) refuses before it prints anything.
 fn pull(dir: &Path, has_vision: bool, yes: bool) -> Result<ExitCode, String> {
-    if !has_vision {
+    if !has_vision || !cfg!(feature = "pull") {
         return Err(NO_VISION_BUILD.to_string());
     }
     print(&licence_list(&ALL_FILES))?;
@@ -89,10 +90,22 @@ fn pull(dir: &Path, has_vision: bool, yes: bool) -> Result<ExitCode, String> {
             return Err("Nothing was downloaded: the licences were not accepted.".to_string());
         }
     }
-    let mut out = std::io::stdout().lock();
-    rezzer_vision::download(dir, &ALL_FILES, &hub_url, &mut out).map_err(|e| e.to_string())?;
-    let _ = out.flush();
-    drop(out);
+    download(dir)?;
     print("Vision model: installed and verified\n")?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// The download of the four files, progress on stdout.
+#[cfg(feature = "pull")]
+fn download(dir: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let result = rezzer_vision::download(dir, &ALL_FILES, &pagevision::model::hub_url, &mut out);
+    let _ = out.flush();
+    result.map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "pull"))]
+fn download(_dir: &Path) -> Result<(), String> {
+    Err(NO_VISION_BUILD.to_string())
 }

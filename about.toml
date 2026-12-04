@@ -43,4 +43,6 @@ private = { ignore = true }
 # Built-in clarifications for crates in the tree whose license files confuse the scan:
 # chrono (two license texts in one file), cocoa (core-foundation-sys on macOS) and
 # rustix (rustix and linux-raw-sys ship a COPYRIGHT file).
-workarounds = ["chrono", "cocoa", "rustix"]
+# ring (vision builds, through `rezzer model pull`) has its licence texts in LICENSE-BoringSSL and
+# LICENSE-other-bits, which cargo-about reads through its ring workaround.
+workarounds = ["chrono", "cocoa", "ring", "rustix"]

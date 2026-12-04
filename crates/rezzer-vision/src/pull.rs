@@ -10,6 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use pagevision::model::{HubFile, file_sha256};
 use ureq::Agent;
@@ -53,6 +54,34 @@ pub enum PullError {
     NoCertificates(String),
 }
 
+/// How long `pull` waits before it gives up on one try. Each timeout ends only the try; the
+/// next try resumes with a Range request, within [`PULL_TRIES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PullTimeouts {
+    /// For the TCP and TLS connection to the server.
+    pub connect: Duration,
+    /// For each read of the answer: the headers and every piece of the body. Never a limit on
+    /// the whole transfer, which takes as long as the line needs for 3.6 GB.
+    pub per_read: Duration,
+}
+
+/// A server that has not accepted the connection after 30 seconds is down or unreachable; a
+/// working one answers within a second or two, also over a slow line.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Sixty seconds without a single byte is a stalled connection: even a very slow line delivers
+/// some bytes every few seconds. Short enough that a stall costs a minute, not the evening.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+impl Default for PullTimeouts {
+    fn default() -> Self {
+        PullTimeouts {
+            connect: CONNECT_TIMEOUT,
+            per_read: READ_TIMEOUT,
+        }
+    }
+}
+
 /// Prints the licence list of `files` to `out`, then downloads them into `dir` (see
 /// [`download`]).
 pub fn pull(
@@ -61,9 +90,20 @@ pub fn pull(
     url: &dyn Fn(&HubFile) -> String,
     out: &mut dyn Write,
 ) -> Result<(), PullError> {
+    pull_with(dir, files, url, PullTimeouts::default(), out)
+}
+
+/// [`pull`] with given timeouts.
+pub fn pull_with(
+    dir: &Path,
+    files: &[HubFile],
+    url: &dyn Fn(&HubFile) -> String,
+    timeouts: PullTimeouts,
+    out: &mut dyn Write,
+) -> Result<(), PullError> {
     // A closed output stream must not stop the download.
     let _ = out.write_all(licence_list(files).as_bytes());
-    download(dir, files, url, out)
+    download_with(dir, files, url, timeouts, out)
 }
 
 /// Downloads `files` from `url(file)` into `dir`, one after the other, and writes the marker
@@ -73,6 +113,17 @@ pub fn download(
     dir: &Path,
     files: &[HubFile],
     url: &dyn Fn(&HubFile) -> String,
+    out: &mut dyn Write,
+) -> Result<(), PullError> {
+    download_with(dir, files, url, PullTimeouts::default(), out)
+}
+
+/// [`download`] with given timeouts.
+pub fn download_with(
+    dir: &Path,
+    files: &[HubFile],
+    url: &dyn Fn(&HubFile) -> String,
+    timeouts: PullTimeouts,
     out: &mut dyn Write,
 ) -> Result<(), PullError> {
     let folder_err = |source| PullError::Folder {
@@ -87,7 +138,13 @@ pub fn download(
         Err(e) => return Err(folder_err(e)),
     }
     let urls: Vec<String> = files.iter().map(url).collect();
-    let agent = agent(urls.iter().any(|u| u.starts_with("https://")))?;
+    let https = urls.iter().any(|u| u.starts_with("https://"));
+    let roots = if https {
+        roots(rustls_native_certs::load_native_certs())?
+    } else {
+        Vec::new()
+    };
+    let agent = agent(https, &roots, timeouts);
     for (f, url) in files.iter().zip(&urls) {
         fetch_file(&agent, dir, f, url, out)?;
     }
@@ -98,27 +155,24 @@ pub fn download(
 }
 
 /// The HTTP agent. Status codes come back as answers, not errors, so `fetch_once` can treat
-/// 206, 200 and 416 each in its own way. For https the roots are the operating system's.
-fn agent(https: bool) -> Result<Agent, PullError> {
-    let roots = if https {
-        roots(rustls_native_certs::load_native_certs())?
-    } else {
-        Vec::new()
-    };
-    // rustls 0.23.48 marks the ring provider deprecated because ring has no post-quantum key
-    // exchange. The files are public and pinned by SHA-256, so the download needs integrity,
-    // not long-term secrecy; aws-lc-rs would add a large C library for that.
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
+/// 206, 200 and 416 each in its own way. With `https`, `roots` are the operating system's and
+/// a redirect to plain http is refused.
+fn agent(https: bool, roots: &[Certificate<'static>], timeouts: PullTimeouts) -> Agent {
     let tls = TlsConfig::builder()
-        .root_certs(RootCerts::new_with_certs(&roots))
-        .unversioned_rustls_crypto_provider(Arc::new(provider))
+        .root_certs(RootCerts::new_with_certs(roots))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .build();
-    Ok(Agent::config_builder()
+    Agent::config_builder()
         .http_status_as_error(false)
+        // An https download never follows a redirect to plain http.
+        .https_only(https)
+        // Per read and for the connection only: a limit on the whole call would cut a slow
+        // 3.6 GB transfer that is still moving.
+        .timeout_connect(Some(timeouts.connect))
+        .timeout_per_read(Some(timeouts.per_read))
         .tls_config(tls)
         .build()
-        .new_agent())
+        .new_agent()
 }
 
 /// The root certificates found in the operating system, or the error that names the missing
@@ -309,6 +363,46 @@ mod tests {
         assert!(text.contains("certificate store"), "{text}");
         assert!(text.contains("ca-certificates"), "{text}");
         assert!(text.contains("SSL_CERT_FILE"), "{text}");
+    }
+
+    #[test]
+    fn an_https_agent_refuses_plain_http() {
+        // What a redirect from https to http meets: the request fails before any connection
+        // (port 9 on 127.0.0.1 is never asked).
+        let timeouts = PullTimeouts::default();
+        let err = agent(true, &[], timeouts)
+            .get("http://127.0.0.1:9/model")
+            .call()
+            .unwrap_err();
+        assert!(matches!(err, ureq::Error::RequireHttpsOnly(_)), "{err}");
+        assert!(agent(true, &[], timeouts).config().https_only());
+        assert!(!agent(false, &[], timeouts).config().https_only());
+    }
+
+    #[test]
+    fn the_agent_carries_the_timeouts() {
+        let timeouts = PullTimeouts {
+            connect: Duration::from_secs(7),
+            per_read: Duration::from_secs(11),
+        };
+        let agent = agent(false, &[], timeouts);
+        let t = agent.config().timeouts();
+        assert_eq!(t.connect, Some(Duration::from_secs(7)));
+        assert_eq!(
+            agent.config().timeout_per_read(),
+            Some(Duration::from_secs(11))
+        );
+        // Never a limit on the whole transfer.
+        assert_eq!(t.global, None);
+        assert_eq!(t.recv_body, None);
+        assert_eq!(t.per_call, None);
+    }
+
+    #[test]
+    fn the_default_timeouts_are_the_constants() {
+        let t = PullTimeouts::default();
+        assert_eq!(t.connect, CONNECT_TIMEOUT);
+        assert_eq!(t.per_read, READ_TIMEOUT);
     }
 
     #[test]
