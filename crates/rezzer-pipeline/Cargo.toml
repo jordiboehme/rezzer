@@ -12,6 +12,7 @@ rezzer-limits = { path = "../rezzer-limits" }
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-enrich = { path = "../rezzer-enrich" }
 rezzer-render = { path = "../rezzer-render" }
+rezzer-vision = { path = "../rezzer-vision" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

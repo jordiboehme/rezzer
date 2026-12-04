@@ -772,6 +772,30 @@ fn config_reads_its_keys() {
     assert_eq!(cfg.enrich.disabled, ["language"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn config_reads_the_vision_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[vision]\nmodel_dir = \"/m\"\ncall_timeout_secs = 60\n",
+    )
+    .unwrap();
+    let cfg = Config::load_from(&path).unwrap();
+    assert_eq!(cfg.vision.model_dir, Some("/m".into()));
+    assert_eq!(cfg.vision.call_timeout_secs, 60);
+    assert_eq!(Config::default().vision.call_timeout_secs, 300);
+    for text in [
+        "[vision]\nmodel_dir = \"rel\"\n",
+        "[vision]\ncall_timeout_secs = 0\n",
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("vision."), "{err}");
+    }
+}
+
 #[test]
 fn config_unknown_key_names_file_and_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -780,6 +804,7 @@ fn config_unknown_key_names_file_and_key() {
         ("cache = true\ncolour = \"red\"\n", "colour"),
         ("[limits]\nmax_pages = 3\n", "max_pages"),
         ("[enrich]\nskip = []\n", "skip"),
+        ("[vision]\nmodel = \"x\"\n", "model"),
     ] {
         std::fs::write(&path, text).unwrap();
         let err = Config::load_from(&path).unwrap_err().to_string();

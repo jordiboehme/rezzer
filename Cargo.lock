@@ -2908,12 +2908,14 @@ name = "rezzer-cli"
 version = "0.1.1"
 dependencies = [
  "clap",
+ "pagevision",
  "rezzer-derez",
  "rezzer-limits",
  "rezzer-mcp",
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-render",
+ "rezzer-vision",
  "tokio",
 ]
 
@@ -3030,6 +3032,7 @@ dependencies = [
  "rezzer-read-sheet",
  "rezzer-read-text",
  "rezzer-render",
+ "rezzer-vision",
  "rustix",
  "serde",
  "serde_json",
@@ -3134,6 +3137,18 @@ dependencies = [
  "rezzer-read-markdown",
  "saphyr-parser",
  "serde_json",
+]
+
+[[package]]
+name = "rezzer-vision"
+version = "0.1.1"
+dependencies = [
+ "pagevision",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

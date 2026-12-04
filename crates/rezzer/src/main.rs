@@ -13,7 +13,7 @@ use rezzer_model::Registry;
 static ALLOCATOR: rezzer_limits::Allocator = rezzer_limits::Allocator;
 
 fn main() -> std::process::ExitCode {
-    rezzer_cli::main_with(registry(), greetings::after_read)
+    rezzer_cli::main_with(registry(), greetings::after_read, None)
 }
 
 /// The readers of this build, chosen by the `fmt-*` cargo features.

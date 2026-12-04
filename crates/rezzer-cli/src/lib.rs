@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `inspect`, `formats`, `model` and `mcp`.
 //!
 //! Exit codes: 0 complete, 2 partial, 1 failed or any error (usage errors too, so 2 always
 //! means a partial read). Errors go to stderr as one line `rezzer: <message>`.
@@ -12,6 +12,7 @@
 mod derez;
 mod formats;
 mod inspect;
+mod model;
 mod read;
 
 use std::io::Write;
@@ -22,6 +23,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use rezzer_model::Registry;
 use rezzer_pipeline::{Config, NoteLevel, OutputSection, TableStyle};
+use rezzer_vision::EngineLoader;
 
 /// What `-V` and `--version` print: the version, the copyright with the license and the
 /// source link, in the same three lines as Crystalline. clap puts the program name in front
@@ -58,6 +60,11 @@ enum Command {
     },
     /// List the formats this build can read.
     Formats,
+    /// Show or manage the vision model files.
+    Model {
+        #[command(subcommand)]
+        command: Option<ModelCommand>,
+    },
     /// Run the MCP server on stdio. A file sent inline as a data: URI may be up to
     /// limits.max_inline_bytes (32 MiB by default); give a larger file by path.
     Mcp,
@@ -65,6 +72,18 @@ enum Command {
     // Hidden on purpose (Jordi, 2026-10-27): it stays out of help, docs and release notes.
     #[command(hide = true)]
     Derez(DerezArgs),
+}
+
+#[derive(Debug, Clone, Copy, Subcommand)]
+enum ModelCommand {
+    /// Say whether the model is installed and verified (the default).
+    Status,
+    /// Check all model files against their SHA-256 sums.
+    Verify,
+    /// Print the model folder.
+    Path,
+    /// Delete the model files.
+    Remove,
 }
 
 #[derive(Debug, Args)]
@@ -150,12 +169,17 @@ fn part_size(text: &str) -> Result<usize, String> {
 
 /// Runs the command line with the readers of this build.
 pub fn main(registry: Registry) -> ExitCode {
-    main_with(registry, |_| {})
+    main_with(registry, |_| {}, None)
 }
 
 /// Like [`main`], and `after_read` gets the path of a file once `rezzer read` has finished
-/// with it, as the last thing the command does.
-pub fn main_with(registry: Registry, after_read: fn(&std::path::Path)) -> ExitCode {
+/// with it, as the last thing the command does. `vision` loads the vision engine; a build
+/// without vision gives `None`.
+pub fn main_with(
+    registry: Registry,
+    after_read: fn(&std::path::Path),
+    vision: Option<EngineLoader>,
+) -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -171,7 +195,7 @@ pub fn main_with(registry: Registry, after_read: fn(&std::path::Path)) -> ExitCo
     // A panic outside the pipeline's contained stages goes through the normal panic hook,
     // then ends as one `rezzer: internal error` line and exit 1.
     match rezzer_limits::contain(std::panic::AssertUnwindSafe(|| {
-        run(cli, registry, after_read)
+        run(cli, registry, after_read, vision)
     })) {
         Ok(Ok(code)) => code,
         Ok(Err(message)) => fail(&message),
@@ -218,7 +242,12 @@ fn hide_suggestion(e: clap::Error) -> clap::Error {
     out
 }
 
-fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result<ExitCode, String> {
+fn run(
+    cli: Cli,
+    registry: Registry,
+    after_read: fn(&std::path::Path),
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
     match cli.command {
         Command::Read(args) => {
             let mut config = load_config()?;
@@ -231,6 +260,7 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
         }
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
+        Command::Model { command } => model::run(command, &load_config()?, vision.is_some()),
         Command::Mcp => mcp(load_config()?, registry),
         Command::Derez(args) => {
             derez::check(&args)?;

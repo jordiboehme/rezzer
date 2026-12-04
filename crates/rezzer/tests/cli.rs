@@ -1366,3 +1366,95 @@ fn a_short_alignment_field_is_a_named_loss() {
             "| document | the whole file: the package could not be opened: damaged ZIP archive: Alignment extra field too short | damaged | error |",
         ));
 }
+
+/// An environment whose config file points `[vision] model_dir` at a temp folder.
+fn vision_env() -> (Env, PathBuf) {
+    let env = Env::new();
+    let models = env.root.path().join("models");
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[vision]\nmodel_dir = {:?}\n",
+        models.to_str().unwrap()
+    ));
+    std::fs::write(&config, text).unwrap();
+    (env, models)
+}
+
+#[test]
+fn model_status_says_not_installed() {
+    let (env, models) = vision_env();
+    let vision = if cfg!(feature = "vision") {
+        "yes"
+    } else {
+        "no"
+    };
+    env.cmd()
+        .args(["model", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"))
+        .stdout(predicate::str::contains(models.to_str().unwrap()))
+        .stdout(predicate::str::contains(format!(
+            "This build has vision: {vision}"
+        )));
+    // No subcommand is status.
+    env.cmd()
+        .arg("model")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"));
+}
+
+#[test]
+fn model_path_prints_the_folder() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", models.display()));
+}
+
+#[test]
+fn model_remove_without_files_succeeds() {
+    let (env, _) = vision_env();
+    env.cmd().args(["model", "remove"]).assert().success();
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_verify_in_a_build_without_vision_says_so() {
+    let (env, _) = vision_env();
+    env.cmd()
+        .args(["model", "verify"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+}
+
+#[test]
+fn a_bad_vision_config_is_one_line_error() {
+    let (env, _) = vision_env();
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("colour = \"red\"\n");
+    std::fs::write(&config, text).unwrap();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("colour"));
+}

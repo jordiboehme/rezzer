@@ -19,6 +19,8 @@ fmt-csv = ["dep:rezzer-read-csv"]
 fmt-xlsx = ["dep:rezzer-read-sheet", "rezzer-read-sheet/xlsx"]
 fmt-ods = ["dep:rezzer-read-sheet", "rezzer-read-sheet/ods"]
 fmt-pdf = ["dep:rezzer-read-pdf"]
+# The vision engine. Declared now so the cfg is known; Task 11 of the opt-in plan wires it.
+vision = []
 
 [dependencies]
 rezzer-limits = { path = "../rezzer-limits" }
