@@ -690,12 +690,14 @@ fn a_very_wide_picture_is_read_in_side_by_side_pieces_with_a_note() {
     let read = outcome.result.as_ref().unwrap();
     let md: Vec<&str> = read.blocks.iter().map(|b| b.markdown.as_str()).collect();
     assert!(md.contains(&"x\ny") && md.contains(&"y\nz"), "{md:?}");
-    assert_eq!(outcome.notes.len(), 1, "{:?}", outcome.notes);
+    // Each band answers its own text, so the seams inside a piece do not join either.
+    assert_eq!(outcome.notes.len(), 2, "{:?}", outcome.notes);
     assert!(
         outcome.notes[0].contains("side-by-side"),
         "{:?}",
         outcome.notes
     );
+    assert_eq!(outcome.notes[1], rezzer_vision::SEAM_UNSURE);
 }
 
 #[test]
@@ -732,4 +734,31 @@ fn a_part_id_names_its_part() {
     );
     assert!(sel.read.is_empty());
     assert_eq!(sel.unknown, ["page-5/table-9"]);
+}
+
+/// When the text at a seam does not match, both copies stay (no value is lost), and a note
+/// says that lines near a seam may appear twice. A seam that joins gets no note.
+#[test]
+fn a_seam_that_does_not_join_gets_a_note() {
+    let mut engine = FakeEngine::new(vec![
+        FakeAnswer::Blocks(vec![paragraph("a\nb")]),
+        FakeAnswer::Blocks(vec![paragraph("b.\nc")]),
+    ]);
+    let report = run_step(
+        read_all(vec![long_picture()]),
+        &mut engine,
+        &opts(),
+        None,
+        &quiet(),
+    );
+    let outcome = &report.outcomes[0];
+    let read = outcome.result.as_ref().unwrap();
+    let md: Vec<&str> = read.blocks.iter().map(|b| b.markdown.as_str()).collect();
+    assert_eq!(md, ["a\nb", "b.\nc"]);
+    assert_eq!(outcome.notes.len(), 1, "{:?}", outcome.notes);
+    assert!(
+        outcome.notes[0].contains("may appear twice"),
+        "{:?}",
+        outcome.notes
+    );
 }

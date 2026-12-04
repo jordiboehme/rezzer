@@ -49,7 +49,8 @@ pub use step::{
     run_step,
 };
 pub use tiles::{
-    MIN_BAND_ROWS, SIDE_BY_SIDE, TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles, tiles_with,
+    MIN_BAND_ROWS, SEAM_UNSURE, SIDE_BY_SIDE, TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles,
+    tiles_with,
 };
 
 pub use config::{DEFAULT_CALL_TIMEOUT_SECS, VisionConfig, models_dir, models_dir_from};

@@ -203,7 +203,11 @@ fn lines_in_band(p: &Placed, lines: usize, band: Band, from_end: bool) -> usize 
 /// kept once, and a paragraph cut by the seam is joined with the lines it repeats there once.
 /// Anything outside the shared rows is kept, even with the same text: a line read twice is
 /// better than a value lost.
-fn append(blocks: &mut Vec<Placed>, mut next: Vec<Placed>, band: Band) {
+///
+/// Returns true when the seam is unsure: both bands have blocks in the shared rows, but no
+/// block and no line there matched, so both copies are kept and a line near the seam may
+/// appear twice.
+fn append(blocks: &mut Vec<Placed>, mut next: Vec<Placed>, band: Band) -> bool {
     let key = |p: &Placed| p.block.markdown.trim().to_string();
     let tail_in = blocks
         .iter()
@@ -222,6 +226,7 @@ fn append(blocks: &mut Vec<Placed>, mut next: Vec<Placed>, band: Band) {
     if let Some(k) = repeated {
         next.drain(..k);
     }
+    let mut joined_lines = false;
     if let (Some(last), Some(first)) = (blocks.last_mut(), next.first())
         && let (Content::Paragraph { text: a }, Content::Paragraph { text: b }) =
             (&last.block.content, &first.block.content)
@@ -240,20 +245,22 @@ fn append(blocks: &mut Vec<Placed>, mut next: Vec<Placed>, band: Band) {
             last.top = last.top.min(first.top);
             last.bottom = last.bottom.max(first.bottom);
             next.remove(0);
+            joined_lines = true;
         }
     }
     blocks.extend(next);
+    tail_in > 0 && head_in > 0 && repeated.is_none() && !joined_lines
 }
 
 /// One reading of a crop from the readings of its tiles (`tile` boxes in crop pixels), in
 /// tile order. Tiles without a reading are left out; `None` when none has one. Bands of the
 /// same columns are joined at their seams; side-by-side pieces are kept apart, one after the
-/// other, never joined.
+/// other, never joined. The flag is true when a seam was unsure (see [`append`]).
 pub(crate) fn join_tiles(
     parts: Vec<([u32; 4], PageResult)>,
     width: u32,
     height: u32,
-) -> Option<PageResult> {
+) -> Option<(PageResult, bool)> {
     let mut parts = parts.into_iter();
     let (first_tile, mut joined) = parts.next()?;
     let mut done: Vec<Block> = Vec::new();
@@ -262,6 +269,7 @@ pub(crate) fn join_tiles(
         .map(|b| place(b, first_tile, width, height))
         .collect();
     let mut last_tile = first_tile;
+    let mut unsure = false;
     for (tile, part) in parts {
         let placed: Vec<Placed> = part
             .blocks
@@ -270,7 +278,7 @@ pub(crate) fn join_tiles(
             .collect();
         let same_columns = (tile[0], tile[2]) == (last_tile[0], last_tile[2]);
         if same_columns && tile[1] < last_tile[3] {
-            append(
+            unsure |= append(
                 &mut column,
                 placed,
                 (u64::from(tile[1]), u64::from(last_tile[3])),
@@ -304,8 +312,12 @@ pub(crate) fn join_tiles(
         .map(|b| b.markdown.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    Some(joined)
+    Some((joined, unsure))
 }
+
+/// The note of a reading whose seam did not join: the text in the rows two pieces share did not
+/// match, so both copies were kept.
+pub const SEAM_UNSURE: &str = "The picture is too large for one model call, so it was read in overlapping pieces. At a seam the pieces did not match, so both were kept: lines near a seam may appear twice.";
 
 /// The note of a reading from side-by-side pieces; `{n}` is their count.
 pub const SIDE_BY_SIDE: &str = "The picture is too wide for one band, so it was read in {n} side-by-side pieces. The text of each piece follows the one before it; lines that cross from one piece to the next are cut and not joined.";
@@ -451,6 +463,7 @@ mod tests {
         let parts = parts.into_iter().map(|(t, b)| (t, reading(b))).collect();
         join_tiles(parts, w, h)
             .unwrap()
+            .0
             .blocks
             .iter()
             .map(|b| b.markdown.clone())

@@ -18,7 +18,7 @@ use pagevision::{
 use rezzer_limits::CancelToken;
 use rezzer_model::{TargetKind, VisionTarget};
 
-use crate::tiles::{SIDE_BY_SIDE, join_tiles, pieces, tiles};
+use crate::tiles::{SEAM_UNSURE, SIDE_BY_SIDE, join_tiles, pieces, tiles};
 use crate::{Selected, VisionCache, VisionClock, VisionEngine};
 
 /// How the step runs.
@@ -296,7 +296,8 @@ fn encode(img: &RgbImage) -> Result<Vec<u8>, TargetFailure> {
 
 /// A crop read as the page, with one region over all of it; in tiles when it is too large
 /// for one call. A tile without text adds nothing; any other failure fails the target. A crop
-/// read in side-by-side pieces gets the [`SIDE_BY_SIDE`] note.
+/// read in side-by-side pieces gets the [`SIDE_BY_SIDE`] note, one with a seam whose text did
+/// not match the [`SEAM_UNSURE`] note.
 fn read_crop(
     engine: &mut dyn VisionEngine,
     crop: &RgbImage,
@@ -332,9 +333,12 @@ fn read_crop(
             Err(e) => return Err(e),
         }
     }
-    let joined = join_tiles(parts, w, h).ok_or(TargetFailure::Empty)?;
+    let (joined, unsure) = join_tiles(parts, w, h).ok_or(TargetFailure::Empty)?;
     if n > 1 {
         notes.push(SIDE_BY_SIDE.replace("{n}", &n.to_string()));
+    }
+    if unsure {
+        notes.push(SEAM_UNSURE.to_string());
     }
     Ok(joined)
 }
