@@ -58,6 +58,8 @@ enum Frame<'b> {
     },
     List {
         ordered: bool,
+        /// The number of the first item when it is not 1 (see `Block::List`).
+        start: Option<u32>,
         items: Vec<Vec<Block>>,
         _guard: DepthGuard<'b>,
     },
@@ -389,6 +391,10 @@ impl<'b> Builder<'b> {
                 if let Some(_guard) = self.enter() {
                     self.stack.push(Frame::List {
                         ordered: start.is_some(),
+                        // CommonMark reads at most nine digits, so any start fits.
+                        start: start
+                            .filter(|&n| n != 1)
+                            .and_then(|n| u32::try_from(n).ok()),
                         items: Vec::new(),
                         _guard,
                     });

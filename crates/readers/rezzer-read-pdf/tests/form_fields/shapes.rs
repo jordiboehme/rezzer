@@ -82,13 +82,13 @@ pub(crate) type Expect = (&'static str, Result<Option<&'static str>, ()>);
 
 /// A page being built: its template, its data lines, the values to find (each as often as it
 /// is listed), the fields to expect, the columns a section must hold (its title and its values
-/// from the top), and the raised markers labels carry.
+/// from the top), and the raised markers labels carry (each label with its marker).
 pub(crate) struct Built {
     pub page: FormPage,
     pub values: Vec<String>,
     pub fields: Vec<Expect>,
     pub columns: Vec<(&'static str, Vec<&'static str>)>,
-    pub markers: Vec<&'static str>,
+    pub markers: Vec<(&'static str, &'static str)>,
 }
 
 impl Built {
@@ -245,7 +245,7 @@ pub(crate) fn strip_f1(g: &Geo, b: &mut Built, top: f32, overflow: bool, one_run
         0.71 * g.label,
         "8",
     );
-    b.markers.push("8");
+    b.markers.push(("Satz %", "8"));
     if g.fewer {
         b.page.template += &label(lab(g.k(56)), base, g.label, "Tage");
     } else if one_run {
@@ -617,7 +617,7 @@ pub(crate) fn header_grid(g: &Geo, b: &mut Built, top: f32) -> f32 {
         }
         g.values(b, rule - 2.23 * g.data, &parts);
     }
-    b.markers.push("1");
+    b.markers.push(("Stkl", "1"));
     top - h * HEADER.len() as f32
 }
 

@@ -1246,6 +1246,56 @@ fn empty_block_scalar_reads_as_empty_text() {
 }
 
 #[test]
+fn block_scalars_with_content_read_their_values() {
+    // The span of a block scalar changed in saphyr-parser 0.4.0 (it starts at the indicator);
+    // Rezzer ignores spans, so every value must stay the same across the bump.
+    let out = read(concat!(
+        "---\n",
+        "lit: |\n  one\n  two\n\n",
+        "fold: >\n  one\n  two\n\n  three\n",
+        "lit_strip: |-\n  one\n  two\n\n",
+        "lit_keep: |+\n  one\n\n",
+        "fold_keep: >+\n  one\n  two\n\n",
+        "fold_strip: >-\n  one\n  two\n",
+        "---\n\nBody\n"
+    ));
+    let p = &out.document.properties;
+    assert_eq!(p.custom["lit"], text("one\ntwo\n"));
+    assert_eq!(p.custom["fold"], text("one two\nthree\n"));
+    assert_eq!(p.custom["lit_strip"], text("one\ntwo"));
+    assert_eq!(p.custom["lit_keep"], text("one\n\n"));
+    assert_eq!(p.custom["fold_keep"], text("one two\n\n"));
+    assert_eq!(p.custom["fold_strip"], text("one two"));
+    assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
+fn block_scalar_in_a_nested_map_and_a_list_reads_its_value() {
+    let out = read(concat!(
+        "---\n",
+        "outer:\n",
+        "  inner: |\n    first\n    second\n",
+        "  note: >-\n    a\n    b\n",
+        "  after: x\n",
+        "items:\n",
+        "  - |\n    li\n    ne\n",
+        "  - plain\n",
+        "---\n\nBody\n"
+    ));
+    let p = &out.document.properties;
+    assert_eq!(p.custom["outer.inner"], text("first\nsecond\n"));
+    assert_eq!(p.custom["outer.note"], text("a b"));
+    assert_eq!(p.custom["outer.after"], text("x"));
+    assert_eq!(
+        p.custom["items"],
+        Value::List {
+            value: vec![text("li\nne\n"), text("plain")]
+        }
+    );
+    assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
 fn byte_order_mark_inside_frontmatter_is_a_loss() {
     // A byte order mark at the start of a file is not text, but inside a YAML document it
     // is an error. The frontmatter is then not read and the loss says why.
@@ -1297,4 +1347,30 @@ fn flow_mapping_in_a_pair_keeps_its_keys() {
         }
     );
     assert_eq!(out.completeness, Completeness::Complete);
+}
+
+#[test]
+fn an_ordered_list_keeps_its_start() {
+    let start_of = |text: &str| {
+        let out = read(text);
+        let Block::List { ordered, start, .. } = &out.document.body[0] else {
+            panic!("{:?}", out.document.body);
+        };
+        assert!(*ordered);
+        *start
+    };
+    assert_eq!(start_of("16. Alpha\n17. Beta\n"), Some(16));
+    assert_eq!(start_of("1. Alpha\n"), None);
+    assert_eq!(start_of("0. Alpha\n"), Some(0));
+    assert_eq!(start_of("999999999) Alpha\n"), Some(999_999_999));
+    // A bullet list has no start.
+    let out = read("- Alpha\n");
+    assert!(matches!(
+        &out.document.body[0],
+        Block::List {
+            ordered: false,
+            start: None,
+            ..
+        }
+    ));
 }

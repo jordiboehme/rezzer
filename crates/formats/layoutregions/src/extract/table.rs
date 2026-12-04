@@ -68,6 +68,12 @@ pub const RUNS_INTO_CELL: &str = "it runs over the side of its cell into the tex
 /// not written in its cells.
 pub const SENTENCE_ACROSS: &str = "it reads as a sentence across the columns of its row";
 
+/// Why the runs of a drawn row are in no cell: the row is kept whole for want of evidence that
+/// its lines are records, and a run of it cannot be set on one line of the row for sure (see
+/// [`lines::slot_lines`]). The text stays where it stands, as laid out.
+pub const LINES_UNSURE: &str =
+    "its lines cannot be set beside the lines of the other cells of its row";
+
 /// Why a line of a table without rules is in no cell: it stands between two rows and runs over
 /// the gutter between two columns (a note between rows).
 pub(crate) const RUNS_OVER_COLUMNS: &str = "it stands between two rows and runs over their columns";
@@ -83,6 +89,32 @@ pub const CROSSES_LINES: &str = "its text crosses its lines";
 
 /// Why cells are no table's. Cells of long text: prose, not values.
 pub const LONG_TEXT: &str = "its cells hold long text";
+
+/// Why lines without rules are no table: they are the lines of tall cells in drawn rows (see
+/// `grid::by_drawn_row`), but the lines of a drawn row cannot be set beside each other for sure
+/// (see [`lines::slot_lines`]). Read as paragraphs, the lines of its cells would be interleaved:
+/// the reader keeps the text as laid out.
+pub const DRAWN_LINES_UNSURE: &str =
+    "its drawn rows hold tall cells whose lines cannot be set beside each other for sure";
+
+/// Why lines without rules are no table: a white stretch inside their pieces is bound by more
+/// than half of the lines but not by most (see `grid::Gutters::Unsure`): it may be a column
+/// bound or a word gap, and a value could stand in the wrong cell either way. The reader keeps
+/// the text as laid out.
+pub const GUTTERS_UNSURE: &str =
+    "some lines show a column bound inside their text that other lines do not";
+
+/// Why lines without rules are no table: the look for column bounds inside their pieces passed
+/// its work bound (see `grid::GUTTER_WORK`). The reader keeps the text as laid out and notes the
+/// limit.
+pub const GUTTERS_STOPPED: &str =
+    "the look for column bounds inside its lines stopped at its work bound";
+
+/// Why lines without rules are no table: the look for a band of head stacks over drawn boxes
+/// passed its work bound (see `grid::HEAD_WORK`). The reader keeps the text as laid out and notes
+/// the limit.
+pub const HEADS_STOPPED: &str =
+    "the look for heads over drawn boxes above its lines stopped at its work bound";
 
 /// Why cells are no table's. Cells whose text goes on into the cell below like prose.
 pub const RUNS_ON: &str = "its text runs on from row to row like prose";
@@ -130,6 +162,17 @@ pub struct TableOut {
     /// shows that they go on it (see `grid::grid_cells`): each may be a row of its own. The
     /// reader says so with the table.
     pub unsure_lines: usize,
+    /// Rows written by their line slots (see [`lines::slot_lines`]): drawn rows kept whole
+    /// though nothing proves that their lines are one record, and the rows of a grid without
+    /// rules joined into the tall cells of their drawn row (see `grid::by_drawn_row`).
+    pub slotted: Vec<usize>,
+    /// Rows where the table goes on after a drawn row it left out as laid out (see
+    /// [`LINES_UNSURE`]), from the top: the rows from each are a part of their own, read after
+    /// the text of that row, under the table's header again.
+    pub parts: Vec<usize>,
+    /// The rows of a ruled table part one cell of the drawing (see `ruled::parts_drawn_cell`):
+    /// a piece of the cell's text stands in another row. The reader refuses such a grid.
+    pub parts_a_cell: bool,
 }
 
 /// What an extractor makes of the lines or the grid it is given.
@@ -194,7 +237,11 @@ pub fn header_of<R: LineRun>(rows: &[Vec<&[R]>]) -> usize {
 /// For each line number of `runs`, how many of its runs hold text, wherever they stand.
 pub fn texted_per_line<R: LineRun>(runs: &[R]) -> HashMap<u32, u32> {
     let mut out: HashMap<u32, u32> = HashMap::new();
-    for r in runs.iter().filter(|r| !r.text().trim().is_empty()) {
+    // A run the engine cannot read (see `TextRun::usable`) is not counted.
+    for r in runs
+        .iter()
+        .filter(|r| !r.text().trim().is_empty() && crate::line::usable_run(*r))
+    {
         *out.entry(r.line()).or_default() += 1;
     }
     out
@@ -219,18 +266,28 @@ pub struct RunRange {
 pub fn run_ranges<R: LineRun>(runs: &[R]) -> Vec<RunRange> {
     crate::work::add(runs.len() as u64);
     let mut out: Vec<RunRange> = Vec::new();
+    // A run the engine cannot read (see `TextRun::usable`) is in no range: it ends the range
+    // it stands in, and the runs of its line after it start a new one.
+    let mut broken = false;
     for (i, r) in runs.iter().enumerate() {
+        if !crate::line::usable_run(r) {
+            broken = true;
+            continue;
+        }
         match out.last_mut() {
-            Some(l) if runs[l.start].line() == r.line() => {
+            Some(l) if !std::mem::take(&mut broken) && runs[l.start].line() == r.line() => {
                 l.end = i + 1;
                 l.size = l.size.max(r.size());
             }
-            _ => out.push(RunRange {
-                start: i,
-                end: i + 1,
-                y: r.y(),
-                size: r.size().max(1.0),
-            }),
+            _ => {
+                broken = false;
+                out.push(RunRange {
+                    start: i,
+                    end: i + 1,
+                    y: r.y(),
+                    size: r.size().max(1.0),
+                });
+            }
         }
     }
     out

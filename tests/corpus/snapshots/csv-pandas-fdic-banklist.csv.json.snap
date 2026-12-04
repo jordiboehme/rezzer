@@ -1554,7 +1554,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-pandas-fdic-banklist.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "b33f2443e72c52ed02c8f9bbd4969d69590373f75c1b0f3b07e3693127c48423",
     "size": 41417

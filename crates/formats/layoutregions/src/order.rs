@@ -674,7 +674,8 @@ impl Frames {
 
 /// The body em of a page: the text size most ink characters are set in (sizes less than
 /// [`SIZE_STEP`] above the smallest of a group count as one), or a share of the page height on
-/// a page with no text.
+/// a page with no text. Sizes that are no normal number (0, subnormal or not finite) are left
+/// out, as are sizes of no ink.
 fn body_em(page: &PageIn) -> f32 {
     work::add(page.texts.len() as u64);
     let mut sizes: Vec<(f32, usize)> = page
@@ -684,15 +685,19 @@ fn body_em(page: &PageIn) -> f32 {
             let ink = t.text.chars().filter(|c| !c.is_whitespace()).count();
             (t.size.abs(), ink)
         })
-        .filter(|(s, n)| s.is_finite() && *s > 0.0 && *n > 0)
+        // A text size is a normal number: a subnormal size would make an em in which every
+        // gap is a gutter, and one step of `SIZE_STEP` above it would round back to it.
+        .filter(|(s, n)| crate::input::text_size(*s) && *n > 0)
         .collect();
     sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut best: Option<(usize, f32)> = None;
     let mut k = 0;
     while k < sizes.len() {
         let first = sizes[k].0;
-        let mut n = 0;
-        let mut j = k;
+        // The class holds its first size even where one step above it would round back to it,
+        // so each class takes one size at least and the search ends.
+        let mut n = sizes[k].1;
+        let mut j = k + 1;
         while j < sizes.len() && sizes[j].0 < first * SIZE_STEP {
             n += sizes[j].1;
             j += 1;
@@ -1534,6 +1539,67 @@ impl Cx<'_> {
 mod tests {
     use super::*;
 
+    /// A page of 660 points whose runs have the sizes and ink counts of `sizes`.
+    fn sized_page(sizes: &[(f32, usize)]) -> PageIn {
+        PageIn {
+            page: 1,
+            size: [500.0, 660.0],
+            turn: 0,
+            texts: sizes
+                .iter()
+                .enumerate()
+                .map(|(k, &(size, ink))| crate::TextRun {
+                    text: "x".repeat(ink),
+                    x: 50.0,
+                    y: 600.0 - 20.0 * k as f32,
+                    w: 40.0,
+                    h: size,
+                    size,
+                    font: 1,
+                    font_kind: crate::FontKind::Proportional,
+                    bold: false,
+                    italic: false,
+                    color: None,
+                    shift: crate::Shift::Base,
+                    line: k as u32,
+                    off_axis: false,
+                    gaps: Vec::new(),
+                })
+                .collect(),
+            rules: Vec::new(),
+            boxes: Vec::new(),
+            pictures: Vec::new(),
+            codes: Vec::new(),
+            given: Vec::new(),
+            face: crate::FaceIn::Unjudged,
+        }
+    }
+
+    /// A size so small that one step of `SIZE_STEP` above it rounds back to it (a subnormal
+    /// number) is no text size: it is left out, and the search for the body em ends. Found by
+    /// fuzzing: the search ran without end. Run on a thread, so a read that does not end fails
+    /// the test instead of holding the run.
+    #[test]
+    fn body_em_leaves_out_subnormal_sizes() {
+        let tiny = f32::from_bits(5);
+        assert_eq!(tiny * SIZE_STEP, tiny);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let em = |s: &[(f32, usize)]| body_em(&sized_page(s));
+            let _ = tx.send((
+                em(&[(tiny, 4), (12.0, 1)]),
+                em(&[(tiny, 1), (12.0, 4)]),
+                em(&[(f32::MIN_POSITIVE, 3), (tiny, 4)]),
+                em(&[(tiny, 2), (tiny, 2), (12.0, 3)]),
+                em(&[(tiny, 2), (tiny, 2)]),
+            ));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("body_em ends");
+        assert_eq!(got, (12.0, 12.0, f32::MIN_POSITIVE, 12.0, 10.0));
+    }
+
     /// Whether a drawn box, or four rules, frame `b`, as it was asked by a plain scan: every
     /// box and every rule near an edge looked at.
     fn frame_one_by_one(
@@ -1603,6 +1669,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: crate::FaceIn::Unjudged,
             };
             for _ in 0..12 {
                 let (x0, y0, x1, y1) = place(seed);

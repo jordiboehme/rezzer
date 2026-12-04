@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use layoutregions::extract::text::Demotion;
 use layoutregions::file::FileFacts;
 use layoutregions::segment::drawn::{Grids, Unsearched};
+use layoutregions::segment::mono::Edges;
 use layoutregions::segment::{SegId, Segments, Source};
 use layoutregions::typers::{FileIndex, PageFacts, Typed};
 use layoutregions::{
@@ -50,11 +51,13 @@ pub(super) enum Class {
     Spatial,
     /// A table the tag tree states, read with its rows across pages.
     Tagged,
+    /// Lines kept as written, with the white space at their start: code.
+    Code,
 }
 
 impl Class {
     /// Every class, in the order of their index.
-    pub(super) const ALL: [Class; 7] = [
+    pub(super) const ALL: [Class; 8] = [
         Class::Text,
         Class::Header,
         Class::Footer,
@@ -62,6 +65,7 @@ impl Class {
         Class::Table,
         Class::Spatial,
         Class::Tagged,
+        Class::Code,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -134,6 +138,11 @@ impl Decided {
     pub(super) fn class(&self, k: usize, tagged: bool) -> Class {
         let kind = self.decisions[k].kind;
         match self.pre.get(k).copied().flatten() {
+            // Text a reader refused is laid out by the walk, but for the runs it keeps as laid
+            // out, aligned (given as a spatial region).
+            Some((_, true)) if matches!(self.source(k), Source::Given(Kind::Spatial)) => {
+                return Class::Spatial;
+            }
             Some((_, true)) => return Class::Text,
             Some((_, false)) => return Class::Table,
             None => {}
@@ -148,6 +157,7 @@ impl Decided {
                 Kind::FootnoteLegend if !tagged => Class::Legend,
                 Kind::Table | Kind::LabelValue | Kind::Totals => Class::Table,
                 Kind::Spatial => Class::Spatial,
+                Kind::Preformatted => Class::Code,
                 _ => Class::Text,
             },
         }
@@ -216,15 +226,16 @@ pub(super) type Pre<'a> = (&'a HashMap<u32, usize>, &'a dyn Fn(usize) -> (Signal
 pub(super) fn decide(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
-    file: (&FileFacts, &FileIndex),
+    file: (&FileFacts, &FileIndex, Edges),
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> Decided {
+    let edges = file.2;
     let Some(order) = layoutregions::RunOrder::of(page) else {
         let facts = PageFacts::of(file.0, file.1, page.page);
-        return decide_in_order(page, grids, facts, ends_in_amount, pre, limits, stop);
+        return decide_in_order(page, grids, edges, facts, ends_in_amount, pre, limits, stop);
     };
     let pre_of: HashMap<u32, usize> = pre
         .0
@@ -238,6 +249,7 @@ pub(super) fn decide(
     let mut d = decide_in_order(
         &order.page,
         grids,
+        edges,
         PageFacts {
             file: file.0,
             index: file.1,
@@ -264,9 +276,11 @@ pub(super) fn decide(
 
 /// [`decide`] on a page whose runs stand in the order of their places, with the facts of its
 /// file and the page's own legend named by the ids of `page`.
+#[allow(clippy::too_many_arguments)]
 fn decide_in_order(
     page: &PageIn,
     grids: &Result<Grids, Unsearched>,
+    edges: Edges,
     facts: PageFacts<'_>,
     ends_in_amount: &dyn Fn(&str) -> bool,
     pre: Pre<'_>,
@@ -274,7 +288,25 @@ fn decide_in_order(
     stop: &dyn Fn() -> bool,
 ) -> Decided {
     let margins = Margins::of(limits);
-    let (segs, drawn) = layoutregions::segment::segment_page_drawn(page, grids, limits, stop);
+    // A page the engine judges itself (the path of the engine alone) is judged once here,
+    // without its running headers and footers, and the runs that leave the face with the
+    // judgement are taken out of it before the segmentation, as the read does with its pages
+    // (see `mono::judge_page`); a page the read judged keeps its judgement.
+    let running = if matches!(page.face, layoutregions::FaceIn::Unjudged)
+        && page
+            .texts
+            .iter()
+            .any(|t| t.font_kind == layoutregions::FontKind::Monospace)
+    {
+        facts.index.running_lines(&page.texts, page.size[1])
+    } else {
+        Vec::new()
+    };
+    let judged = layoutregions::segment::mono::judge_page(page, edges, &running);
+    let page: &PageIn = &judged;
+    let (segs, drawn) = layoutregions::segment::segment_page_drawn_edges(
+        page, grids, edges, &running, limits, stop,
+    );
     let untyped = drawn.is_none();
     let (segs, typed) = match drawn {
         Some(drawn) => {
@@ -1670,6 +1702,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: layoutregions::FaceIn::Unjudged,
             };
             let unsure: Vec<bool> = (0..regions.len()).map(|_| roll(3) != 0).collect();
             let ink: Vec<Option<Ink>> = regions.iter().map(|p| Ink::of(&page, p)).collect();
@@ -1823,6 +1856,7 @@ mod tests {
                     role: None,
                     group: None,
                 }],
+                face: layoutregions::FaceIn::Unjudged,
             }
         };
         let signal = |_: usize| {
@@ -1850,7 +1884,7 @@ mod tests {
             let d = decide(
                 &page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),
@@ -1935,6 +1969,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
         }
     }
 
@@ -1959,7 +1994,7 @@ mod tests {
             let d = decide(
                 page,
                 &grids,
-                (&facts, &index),
+                (&facts, &index, Edges::default()),
                 &|_| false,
                 (&pre, &signal),
                 &Limits::default(),

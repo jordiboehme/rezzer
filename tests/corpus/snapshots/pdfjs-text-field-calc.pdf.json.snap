@@ -230,7 +230,7 @@ assertion_line: 294
     "path": "<corpus>/pdf/pdfjs-text-field-calc.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "b307ec462e469e7fdc7acc2630641f41ef9da4dadf8dd5c736720c60ee19248c",
     "size": 1797

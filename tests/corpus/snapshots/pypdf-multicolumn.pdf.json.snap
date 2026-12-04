@@ -981,7 +981,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pypdf-multicolumn.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "bdb495e95b3e1afae95013099dc59b0cea047f1fa70f677ee9cb33f10faa1c6c",
     "size": 78657

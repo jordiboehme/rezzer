@@ -16,7 +16,7 @@ source_sha256: "0000000000000000000000000000000000000000000000000000000000000000
 source_size: 9097
 format: pdf
 detected_by: "%PDF-"
-reader: "pdf/0.1.0"
+reader: "pdf/0.1.1"
 completeness: complete
 losses: 1
 pages: 2

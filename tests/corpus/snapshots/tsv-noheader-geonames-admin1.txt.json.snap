@@ -965,7 +965,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/tsv-noheader-geonames-admin1.txt",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "b577baa3476bbe94f0454545e517e1835401d79c5b1105c8e02cf1d4a505e8ec",
     "size": 151583

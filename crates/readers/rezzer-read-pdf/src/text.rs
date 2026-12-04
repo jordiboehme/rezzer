@@ -1047,6 +1047,59 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 )
             }),
         );
+        // The backgrounds of code in lines of text are no boxes or rules of the page: they
+        // part no text and make no cell.
+        let (backgrounds, short) = code_backgrounds(&dev.glyphs, &texts, &dev.rules, self.stop);
+        if short {
+            notes.push(Note::Limit(format!(
+                "the drawn backgrounds of code on page {n} are looked for only in part: the page \
+                 draws too many boxes for its text; the boxes past that are read as boxes of the \
+                 page"
+            )));
+        }
+        if backgrounds.iter().any(|b| *b) {
+            let mut k = 0;
+            dev.rules.retain(|_| {
+                k += 1;
+                !backgrounds[k - 1]
+            });
+        }
+        // A box for one mark (a check box) is a shape beside the text: it parts no cell of a
+        // ruled table (see `RuleKind::MarkSide`).
+        let (ink, sizes): (Vec<(f32, f32)>, Vec<f32>) = dev
+            .glyphs
+            .iter()
+            .filter(|g| !g.invisible)
+            .map(|g| {
+                let size = g.size.max(0.1);
+                (
+                    (
+                        g.x + g.dx * 0.25 * size,
+                        g.y + g.dy * 0.25 * size + 0.25 * size,
+                    ),
+                    g.size,
+                )
+            })
+            .unzip();
+        let rules: Vec<layoutregions::RuleIn> =
+            dev.rules.iter().map(crate::engine::rule_in).collect();
+        let (mark, short) =
+            layoutregions::segment::drawn::glyph_boxes(&rules, &ink, &sizes, self.stop);
+        drop((ink, sizes, rules));
+        if short {
+            notes.push(Note::Limit(format!(
+                "the check boxes drawn as lines on page {n} are not looked for: the page draws \
+                 too many short lines for its text; all its lines are read as lines of the page"
+            )));
+        }
+        for (r, mark) in dev.rules.iter_mut().zip(mark) {
+            use crate::tables::RuleKind;
+            r.kind = match r.kind {
+                RuleKind::Line if mark => RuleKind::MarkSide,
+                RuleKind::Rect if mark => RuleKind::MarkBox,
+                kind => kind,
+            };
+        }
         let found = regions::structure(n, &dev.rules, (width, height), &fields, &inked);
         drop(inked);
         drop(fields);
@@ -2060,6 +2113,250 @@ fn tag_hash(tag: &[u8]) -> u64 {
     h.finish()
 }
 
+/// How much taller than the size of the code it holds a drawn box may be to be the background
+/// of one line of code: twice. A browser draws the background of a code span a little taller
+/// than its line of text; a box of two lines or more is no background of a span.
+const SPAN_BOX_LINES: f32 = 2.0;
+
+/// How far from a drawn box a rule may stand to be a side of it, as a share of the size of the
+/// code in the box: a tenth. A browser draws the border of a code span a hairline to a point
+/// wide, at a code size of 8 to 12 points; a rule further off is a rule of its own (an
+/// underline, the box of the next span). A share of the size keeps the reach when the page is
+/// scaled.
+const BOX_SIDE: f32 = 0.1;
+
+/// How far past the edge of a drawn box a glyph may stand and still be in it, as a share of
+/// its size: a twentieth, half a point at a size of 10. The writer rounds the places of glyphs
+/// and boxes; a glyph of the text beside the box starts a word space off.
+const IN_BOX_TIE: f32 = 0.05;
+
+/// How far apart the baselines of two glyphs may be to be one baseline, as a share of the
+/// size: a tenth. Glyphs of one line are set on one baseline, with rounding; the next line is
+/// a size or more away.
+const ONE_BASELINE: f32 = 0.1;
+
+/// The most steps the look for the backgrounds of code may take on a page, for each glyph and
+/// each rule of the page: sixteen. The glyphs are looked up by place, so a box costs the
+/// glyphs in it and beside it on its baseline; on a page each glyph is in one box at most and
+/// beside a few. A page that takes more is built against the look: the boxes it did not look
+/// at stay boxes of the page, as on a page without code, and a note says so.
+const BACKGROUND_WORK: u64 = 16;
+
+/// The inked glyphs of a page by their baseline, and on one baseline by their left edge:
+/// the glyphs a box holds or has beside it are found by a search, not by a walk of every
+/// glyph. Each look counts its steps.
+struct ByPlace<'a> {
+    glyphs: Vec<&'a Gl>,
+    steps: u64,
+}
+
+impl<'a> ByPlace<'a> {
+    fn new(glyphs: Vec<&'a Gl>) -> ByPlace<'a> {
+        let mut glyphs = glyphs;
+        glyphs.retain(|g| g.x.is_finite() && g.y.is_finite());
+        glyphs.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        crate::work::add(glyphs.len() as u64);
+        ByPlace { glyphs, steps: 0 }
+    }
+
+    /// The glyphs on each baseline from `y0` to `y1`, each baseline as the range of its glyphs.
+    fn baselines(&mut self, y0: f32, y1: f32) -> Vec<std::ops::Range<usize>> {
+        let g = &self.glyphs;
+        let mut at = g.partition_point(|x| x.y < y0);
+        let mut out = Vec::new();
+        while at < g.len() && g[at].y <= y1 {
+            let y = g[at].y;
+            let end = at + g[at..].partition_point(|x| x.y <= y);
+            out.push(at..end);
+            at = end;
+            self.steps += 1;
+        }
+        out
+    }
+
+    /// The glyphs from `y0` to `y1` whose left edge is from `x0` to `x1`.
+    fn within(&mut self, (x0, y0): (f32, f32), (x1, y1): (f32, f32)) -> Vec<&'a Gl> {
+        let mut out = Vec::new();
+        for line in self.baselines(y0, y1) {
+            let row = &self.glyphs[line];
+            let from = row.partition_point(|g| g.x < x0);
+            for g in &row[from..] {
+                self.steps += 1;
+                if g.x > x1 {
+                    break;
+                }
+                out.push(*g);
+            }
+        }
+        out
+    }
+
+    /// The glyph in another face than the monospaced one nearest left of `x` on the baselines
+    /// from `y0` to `y1`.
+    fn text_before(&mut self, x: f32, y0: f32, y1: f32) -> Option<&'a Gl> {
+        let mut best: Option<&'a Gl> = None;
+        for line in self.baselines(y0, y1) {
+            let row = &self.glyphs[line];
+            let to = row.partition_point(|g| g.x < x);
+            for g in row[..to].iter().rev() {
+                self.steps += 1;
+                if best.is_some_and(|b| b.x >= g.x) {
+                    break;
+                }
+                if !is_monospaced(g.family) {
+                    best = Some(*g);
+                    break;
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Which of `rules` are the backgrounds of code in a line of text, or a side of one: a drawn
+/// rectangle at most [`SPAN_BOX_LINES`] times as tall as the code it holds, whose glyphs with
+/// ink are all in a monospaced face, on one baseline ([`ONE_BASELINE`]), with a glyph of text
+/// in another face on their baseline beside the box, within
+/// [`layoutregions::segment::mono::SPAN_GAP`] of its size and no smaller than the code
+/// ([`layoutregions::segment::mono::CODE_SIZE_TIE`]), the text before the box ending in no
+/// colon. A form's value in a box is set larger than its label, or a cell gap from it, or after
+/// a label that ends in a colon: that box stays a cell. A rule within [`BOX_SIDE`] of such a
+/// box is a side of it.
+///
+/// And whether the look stopped short: past [`BACKGROUND_WORK`] steps for each glyph and rule,
+/// or when `stop` says so, the rules not looked at stay rules of the page.
+fn code_backgrounds(
+    glyphs: &[Gl],
+    text: &Texts<'_>,
+    rules: &[crate::tables::Rule],
+    stop: &dyn Fn() -> bool,
+) -> (Vec<bool>, bool) {
+    use layoutregions::segment::mono::{CODE_SIZE_TIE, SPAN_GAP};
+    let mut out = vec![false; rules.len()];
+    if !glyphs.iter().any(|g| is_monospaced(g.family)) {
+        return (out, false);
+    }
+    let inked: Vec<&Gl> = glyphs
+        .iter()
+        .filter(|g| !g.invisible && !text.of(g).trim().is_empty())
+        .collect();
+    // The largest size of a glyph of the face and of any glyph: a box taller than
+    // SPAN_BOX_LINES of the first holds no line of code alone, and no text beside a box stands
+    // further than SPAN_GAP of the second from it.
+    let code_size = inked
+        .iter()
+        .filter(|g| is_monospaced(g.family))
+        .map(|g| g.size)
+        .fold(0.0f32, f32::max);
+    let any_size = inked.iter().map(|g| g.size).fold(0.0f32, f32::max);
+    let advance = |g: &Gl| g.adv.unwrap_or(0.5 * g.size);
+    let widest = inked.iter().map(|g| advance(g)).fold(0.0f32, f32::max);
+    let budget = BACKGROUND_WORK.saturating_mul(inked.len() as u64 + rules.len() as u64);
+    let mut by = ByPlace::new(inked);
+    let mut short = false;
+    // Each box found, with the size of its code.
+    let mut found: Vec<([f32; 4], f32)> = Vec::new();
+    for (k, r) in rules.iter().enumerate() {
+        if !r.kind.rect() {
+            continue;
+        }
+        by.steps += 1;
+        if by.steps > budget || (k % 256 == 0 && stop()) {
+            short = true;
+            break;
+        }
+        let (x0, y0, x1, y1) = (
+            r.x0.min(r.x1),
+            r.y0.min(r.y1),
+            r.x0.max(r.x1),
+            r.y0.max(r.y1),
+        );
+        if y1 - y0 > SPAN_BOX_LINES * code_size {
+            continue;
+        }
+        // A glyph is in the box when its whole advance is: a comma set right after the box
+        // starts in its padding.
+        let tie = IN_BOX_TIE * code_size.max(any_size);
+        let inside: Vec<&Gl> = by
+            .within((x0 - tie, y0), (x1 + tie, y1))
+            .into_iter()
+            .filter(|g| {
+                let tie = IN_BOX_TIE * g.size;
+                g.x >= x0 - tie && g.x + advance(g) <= x1 + tie
+            })
+            .collect();
+        let Some(first) = inside.first() else {
+            continue;
+        };
+        let size = first.size.max(0.1);
+        if !inside
+            .iter()
+            .all(|g| is_monospaced(g.family) && (g.y - first.y).abs() <= ONE_BASELINE * size)
+            || y1 - y0 > SPAN_BOX_LINES * size
+        {
+            continue;
+        }
+        let reach = SPAN_GAP * any_size + widest;
+        let tie = CODE_SIZE_TIE * any_size;
+        let beside = by
+            .within((x0 - reach, first.y - tie), (x1 + reach, first.y + tie))
+            .into_iter()
+            .any(|g| {
+                if is_monospaced(g.family)
+                    || (g.y - first.y).abs() > CODE_SIZE_TIE * g.size.max(0.1)
+                {
+                    return false;
+                }
+                let gap = (g.x - x1).max(x0 - (g.x + advance(g)));
+                gap >= -IN_BOX_TIE * g.size
+                    && gap <= SPAN_GAP * g.size
+                    && size <= g.size * (1.0 + CODE_SIZE_TIE)
+            });
+        // The text right before the box: a label that ends in a colon names a form field.
+        let near = ONE_BASELINE * size;
+        let label = by
+            .text_before(x0, first.y - near, first.y + near)
+            .is_some_and(|g| text.of(g).trim_end().ends_with(':'));
+        if beside && !label {
+            out[k] = true;
+            found.push(([x0, y0, x1, y1], size));
+        }
+    }
+    // The sides of a background drawn as rules of their own: the boxes by their lower edge,
+    // each rule looks at those that can reach it.
+    if !found.is_empty() && !short {
+        found.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+        let reach = found.iter().map(|b| BOX_SIDE * b.1).fold(0.0f32, f32::max);
+        let tallest = found.iter().map(|b| b.0[3] - b.0[1]).fold(0.0f32, f32::max);
+        for (k, r) in rules.iter().enumerate() {
+            if by.steps > budget || (k % 256 == 0 && stop()) {
+                short = true;
+                break;
+            }
+            let (x0, y0, x1, y1) = (
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            );
+            let lo = found.partition_point(|b| b.0[1] < y1 - reach - tallest);
+            let hi = found.partition_point(|b| b.0[1] <= y0 + reach);
+            by.steps += 1;
+            for (b, size) in found.get(lo..hi).unwrap_or(&[]) {
+                by.steps += 1;
+                let side = BOX_SIDE * size;
+                if x0 >= b[0] - side && x1 <= b[2] + side && y0 >= b[1] - side && y1 <= b[3] + side
+                {
+                    out[k] = true;
+                    break;
+                }
+            }
+        }
+    }
+    crate::work::add(by.steps);
+    (out, short)
+}
+
 /// The family of a font by its name (in small letters, without a subset prefix): the name up
 /// to its first `-` or `,` (a style follows there), without the style words and the `mt` or
 /// `ps` marks it may end with, as a hash. A bold and a regular font of one family have the same
@@ -2077,11 +2374,137 @@ pub(crate) fn family_of(name: &str) -> u32 {
     if base.is_empty() {
         return 0;
     }
-    // FNV-1a: no family hashes to 0.
+    // FNV-1a: no family hashes to 0, and none has the bit of a monospaced face.
     let h = base.bytes().fold(0x811c_9dc5u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
     });
-    h.max(1)
+    (h & !MONOSPACED).max(1)
+}
+
+/// The bit of a family key that says the face is monospaced (see [`fixed_pitch`]). It is in
+/// the key so that a run keeps it without growing: a run stays 80 bytes. A monospaced face
+/// and a proportional face of one name are two families, as they are two faces.
+pub(crate) const MONOSPACED: u32 = 1 << 31;
+
+/// Whether the family key `family` is that of a monospaced face.
+pub(crate) fn is_monospaced(family: u32) -> bool {
+    family & MONOSPACED != 0
+}
+
+/// The fewest glyphs of one width a simple font's `/Widths` must give, and of them the fewest
+/// letters, for the font to be monospaced by its widths. Most proportional faces set the ten
+/// digits in one width (so tables align), so a subset of digits and a few signs says nothing:
+/// letters must share that width too. Three letters of one width are rare in a proportional
+/// face (`i`, `m` and `o` differ in every one) unless the face is monospaced.
+const SAME_WIDTHS: usize = 8;
+const SAME_LETTERS: usize = 3;
+
+/// The fewest glyphs of one width a CID font's `/W` must give for the font to be monospaced
+/// by its widths. Its glyphs are not known as characters, so a subset of digits and the
+/// signs of numbers (ten digits and at most five signs) must not reach it.
+const SAME_CID_WIDTHS: usize = 16;
+
+/// The most items of a `/W` array, and of a list in it, that are looked at: more than a font
+/// has glyphs.
+const MAX_W_ITEMS: usize = 65_536;
+
+/// An item of a CID font's `/W` array.
+#[derive(Debug, Clone, PartialEq)]
+enum WItem {
+    Number(f32),
+    List(Vec<f32>),
+    Other,
+}
+
+/// Whether the widths of a CID font's `/W` array (`first [w1 w2 ...]` and `first last w`) are
+/// all one width, for at least [`SAME_CID_WIDTHS`] glyphs. An array that is not well formed
+/// gives the widths before the fault.
+fn same_cid_widths(items: &[WItem]) -> bool {
+    let (mut width, mut same) = (None, 0usize);
+    let mut add = |w: f32, n: usize| {
+        if w <= 0.0 || n == 0 {
+            return true;
+        }
+        if width.is_some_and(|v| v != w) {
+            return false;
+        }
+        width = Some(w);
+        same = same.saturating_add(n);
+        true
+    };
+    let mut k = 0;
+    while k < items.len() {
+        match (&items[k], items.get(k + 1), items.get(k + 2)) {
+            (WItem::Number(_), Some(WItem::List(list)), _) => {
+                if !list.iter().all(|w| add(*w, 1)) {
+                    return false;
+                }
+                k += 2;
+            }
+            (WItem::Number(first), Some(WItem::Number(last)), Some(WItem::Number(w))) => {
+                let n = (last - first + 1.0).clamp(0.0, MAX_W_ITEMS as f32) as usize;
+                if !add(*w, n) {
+                    return false;
+                }
+                k += 3;
+            }
+            _ => break,
+        }
+    }
+    same >= SAME_CID_WIDTHS
+}
+
+/// Whether a font is monospaced: the descriptor's FixedPitch flag says so, or every glyph its
+/// widths give has the same width with enough glyphs to tell (see [`SAME_WIDTHS`] and
+/// [`SAME_CID_WIDTHS`]). A font of the standard 14 without widths of its own is Courier by
+/// its widths, which the standard fixes for those 14 faces: it is monospaced when its name is
+/// one of the four Courier faces. The name of any other font says nothing.
+fn fixed_pitch(font: &Dict<'_>, flags: i64, descendant: Option<&Dict<'_>>, name: &str) -> bool {
+    if flags & 1 != 0 {
+        return true;
+    }
+    if let Some(d) = descendant {
+        let items: Vec<WItem> = d
+            .get::<Array<'_>>(b"W")
+            .map(|w| {
+                w.iter::<Object<'_>>()
+                    .take(MAX_W_ITEMS)
+                    .map(|o| match o {
+                        Object::Number(n) => WItem::Number(n.as_f32()),
+                        Object::Array(list) => {
+                            WItem::List(list.iter::<f32>().take(MAX_W_ITEMS).collect())
+                        }
+                        _ => WItem::Other,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return same_cid_widths(&items);
+    }
+    if let Some(w) = font.get::<Array<'_>>(b"Widths") {
+        let first = font.get::<i64>(b"FirstChar").unwrap_or(0);
+        let mut width = None;
+        let (mut same, mut letters) = (0usize, 0usize);
+        for (k, w) in w.iter::<f32>().take(256).enumerate() {
+            if w <= 0.0 {
+                continue;
+            }
+            if width.is_some_and(|v| v != w) {
+                return false;
+            }
+            width = Some(w);
+            same += 1;
+            let code = first + k as i64;
+            if (65..=90).contains(&code) || (97..=122).contains(&code) {
+                letters += 1;
+            }
+        }
+        return same >= SAME_WIDTHS && letters >= SAME_LETTERS;
+    }
+    matches!(
+        name,
+        "courier" | "courier-bold" | "courier-oblique" | "courier-boldoblique"
+    )
 }
 
 /// Whether a font name (in small letters, without a subset prefix) is a bold font of the TeX
@@ -2172,10 +2595,11 @@ fn font_info(font: &Dict<'_>) -> FontInfo {
             _ => None,
         }
     });
+    let mono = fixed_pitch(font, flags, descendant.as_ref(), &name);
     FontInfo {
         bold,
         italic,
-        family: family_of(&name),
+        family: family_of(&name) | if mono { MONOSPACED } else { 0 },
         vertical,
         embedded,
         program: None,
@@ -4347,6 +4771,204 @@ pub(crate) fn ocr_reasons(items: &PageItems, width: f32, height: f32) -> Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Glyphs of `words` (text, x, monospaced) on one baseline at 10 points, 6 points each,
+    /// and their text.
+    fn line_glyphs(words: &[(&str, f32, bool)]) -> (Vec<Gl>, String) {
+        let mut text = String::new();
+        let mut out = Vec::new();
+        for &(word, x, mono) in words {
+            for (k, c) in word.chars().enumerate() {
+                let start = text.len() as u32;
+                text.push(c);
+                out.push(Gl {
+                    start,
+                    len: c.len_utf8() as u32,
+                    x: x + 6.0 * k as f32,
+                    y: 700.0,
+                    dx: 1.0,
+                    dy: 0.0,
+                    size: 10.0,
+                    adv: Some(6.0),
+                    bold: false,
+                    italic: false,
+                    family: if mono { MONOSPACED | 1 } else { 2 },
+                    mcid: None,
+                    invisible: false,
+                    layer: None,
+                    vertical: false,
+                    joined: false,
+                    head: false,
+                    actual: None,
+                    link: None,
+                });
+            }
+        }
+        (out, text)
+    }
+
+    fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> crate::tables::Rule {
+        crate::tables::Rule {
+            x0,
+            y0,
+            x1,
+            y1,
+            kind: crate::tables::RuleKind::Rect,
+        }
+    }
+
+    #[test]
+    fn the_background_of_code_in_a_line_of_text_is_no_box() {
+        let look = |glyphs: &[Gl], texts: &Texts<'_>, rules: &[crate::tables::Rule]| {
+            let (found, short) = code_backgrounds(glyphs, texts, rules, &|| false);
+            assert!(!short);
+            found
+        };
+        // `see` then the code `key_name` from 100 on a box that pads it by 1.5 points.
+        let (glyphs, text) = line_glyphs(&[("see", 76.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        let boxed = |h: f32| rect(98.5, 697.5, 149.5, 697.5 + h);
+        // A box a line tall: a background, with its side drawn as a bar of its own.
+        let side = crate::tables::Rule {
+            kind: crate::tables::RuleKind::Line,
+            ..rect(98.5, 697.5, 149.5, 698.0)
+        };
+        let found = look(&glyphs, &texts, &[boxed(12.0), side]);
+        assert_eq!(found, [true, true]);
+        // A bar off the box: within BOX_SIDE of the code's size a side of it, further off a
+        // rule of its own (the code is set at 10).
+        let off = |by: f32| crate::tables::Rule {
+            kind: crate::tables::RuleKind::Line,
+            ..rect(98.5, 697.5 - by, 149.5, 698.0 - by)
+        };
+        let reach = BOX_SIDE * 10.0;
+        let found = look(&glyphs, &texts, &[boxed(12.0), off(reach * 0.8)]);
+        assert_eq!(found, [true, true]);
+        let found = look(&glyphs, &texts, &[boxed(12.0), off(reach * 1.5)]);
+        assert_eq!(found, [true, false]);
+        // Taller than SPAN_BOX_LINES sizes: a box of its own.
+        let tall = 10.0 * SPAN_BOX_LINES * 1.1;
+        assert_eq!(look(&glyphs, &texts, &[boxed(tall)]), [false]);
+        let near = 10.0 * SPAN_BOX_LINES * 0.9;
+        assert_eq!(look(&glyphs, &texts, &[boxed(near)]), [true]);
+        // A comma of the text right after the code, from 148 to 154: in the box when the box
+        // ends less than IN_BOX_TIE of its size before the comma's end, and then the box holds
+        // more than code; further before it, the comma stands beside the box.
+        let (glyphs, text) = line_glyphs(&[
+            ("see", 76.0, false),
+            ("key_name", 100.0, true),
+            (",", 148.0, false),
+        ]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        let narrow = |by: f32| rect(98.5, 697.5, 154.0 - by, 709.5);
+        let tie = 10.0 * IN_BOX_TIE;
+        assert_eq!(look(&glyphs, &texts, &[narrow(tie * 0.8)]), [false]);
+        assert_eq!(look(&glyphs, &texts, &[narrow(tie * 1.5)]), [true]);
+        // After a label that ends in a colon: a form's field.
+        let (glyphs, text) = line_glyphs(&[("Name:", 64.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        assert_eq!(look(&glyphs, &texts, &[boxed(12.0)]), [false]);
+        // A cell gap from the text: a form's value in its box.
+        let (glyphs, text) = line_glyphs(&[("see", 40.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        assert_eq!(look(&glyphs, &texts, &[boxed(12.0)]), [false]);
+        // Code on two baselines in one box: no background of one line.
+        let (mut glyphs, text) = line_glyphs(&[("see", 76.0, false), ("key_name", 100.0, true)]);
+        glyphs[5].y += 10.0 * ONE_BASELINE * 1.5;
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        assert_eq!(look(&glyphs, &texts, &[boxed(12.0)]), [false]);
+        glyphs[5].y = 700.0 + 10.0 * ONE_BASELINE * 0.5;
+        assert_eq!(look(&glyphs, &texts, &[boxed(12.0)]), [true]);
+    }
+
+    #[test]
+    fn the_look_for_backgrounds_stops_past_background_work_steps() {
+        // `n` glyphs of the face, each on a baseline of its own within a tenth of a point, under
+        // `n` boxes over all of them: each box walks every baseline in its three looks (in it,
+        // beside it, before it), about 3 n * n steps against a bound of BACKGROUND_WORK * 2n, so
+        // the look stops short from about n = 2 * BACKGROUND_WORK / 3 on.
+        let short = |n: usize| {
+            let word = "k".repeat(n);
+            let (mut glyphs, text) = line_glyphs(&[(word.as_str(), 100.0, true)]);
+            for (k, g) in glyphs.iter_mut().enumerate() {
+                g.x = 100.0;
+                g.y = 700.0 + 0.1 * k as f32 / n as f32;
+            }
+            let texts = Texts {
+                text: &text,
+                actuals: &[],
+            };
+            let boxes = vec![rect(98.0, 699.0, 108.0, 711.0); n];
+            code_backgrounds(&glyphs, &texts, &boxes, &|| false).1
+        };
+        let even = 2 * BACKGROUND_WORK as usize / 3;
+        assert!(!short(even / 3));
+        assert!(short(even * 3));
+    }
+
+    #[test]
+    fn the_look_for_backgrounds_stops_at_its_bound_and_says_so() {
+        let (glyphs, text) = line_glyphs(&[("see", 76.0, false), ("key_name", 100.0, true)]);
+        let texts = Texts {
+            text: &text,
+            actuals: &[],
+        };
+        let boxed = rect(98.5, 697.5, 149.5, 709.5);
+        let (found, short) = code_backgrounds(&glyphs, &texts, &[boxed], &|| true);
+        assert!(short);
+        assert_eq!(found, [false]);
+    }
+
+    #[test]
+    fn a_cid_font_is_monospaced_by_its_widths_with_enough_glyphs() {
+        use WItem::{List, Number};
+        let n = SAME_CID_WIDTHS as f32;
+        // `first last w` and `first [w ...]` of one width, enough glyphs: monospaced.
+        assert!(same_cid_widths(&[
+            Number(3.0),
+            Number(3.0 + n - 3.0),
+            Number(600.0),
+            Number(40.0),
+            List(vec![600.0, 600.0, 0.0]),
+        ]));
+        // One glyph fewer: a subset of digits and signs may share one width.
+        assert!(!same_cid_widths(&[
+            Number(3.0),
+            Number(3.0 + n - 4.0),
+            Number(600.0),
+            Number(40.0),
+            List(vec![600.0, 600.0]),
+        ]));
+        // One other width among many: proportional.
+        let mut list = vec![600.0; 2 * SAME_CID_WIDTHS];
+        list.push(500.0);
+        assert!(!same_cid_widths(&[Number(1.0), List(list)]));
+        // A fault in the array ends it.
+        assert!(!same_cid_widths(&[Number(1.0), WItem::Other]));
+    }
+
+    #[test]
+    fn the_family_of_a_name_never_has_the_bit_of_a_monospaced_face() {
+        for name in ["helvetica", "courier", "notosans", "x", "zz-top"] {
+            assert!(!is_monospaced(family_of(name)), "{name}");
+            assert_ne!(family_of(name), 0, "{name}");
+        }
+    }
 
     #[test]
     fn a_link_on_glyphs_but_on_no_run_is_named() {

@@ -7,7 +7,7 @@ title: "one-variable.xlsx"
 description: "XLSX, 1 sheet, 2013-11-01. 3 tables, 5 formulas."
 resource: "<corpus>/office/one-variable.xlsx"
 tags: ["rezzer", "xlsx"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,7 +16,7 @@ source_size: 9018
 file_modified: <modified>
 format: xlsx
 detected_by: "zip with [Content_Types].xml main part spreadsheetml"
-reader: "sheet/0.1.0"
+reader: "sheet/0.1.1"
 completeness: complete
 losses: 0
 authors: ["Kohei Yoshida"]

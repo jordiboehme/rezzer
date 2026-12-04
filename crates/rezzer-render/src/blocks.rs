@@ -288,6 +288,9 @@ struct Prev {
     task: bool,
     /// A paragraph, list or task: a following list may join it tightly.
     tight_lead: bool,
+    /// An ordered list written with list numbers whose first number is not 1. CommonMark lets
+    /// such a list break into a paragraph only after a blank line.
+    late_start: bool,
 }
 
 /// Renders a block sequence. `level` is the heading level for titled sections; `tight`
@@ -302,6 +305,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         alt: false,
         task: false,
         tight_lead: false,
+        late_start: false,
     };
     // Blocks kept as laid out that stand in the same columns are written once, as one
     // aligned block where the first of them stands.
@@ -329,6 +333,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt: false,
                         task: false,
                         tight_lead: false,
+                        late_start: false,
                     },
                 )
             }
@@ -351,11 +356,18 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt,
                         task: true,
                         tight_lead: true,
+                        late_start: false,
                     },
                 )
             }
-            Block::List { ordered, items, .. } => {
-                let same = if *ordered {
+            Block::List {
+                ordered,
+                start,
+                items,
+                ..
+            } => {
+                let numbers = list_numbers(*ordered, *start, items.len());
+                let same = if numbers.is_some() {
                     PrevKind::Ordered
                 } else {
                     PrevKind::Bullet
@@ -363,7 +375,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                 let alt = prev.kind == same && !prev.alt;
                 (
                     with_notes(
-                        list_block(*ordered, items, alt, ctx, depth, level),
+                        list_block(*ordered, *start, items, alt, ctx, depth, level),
                         passage_anchor(item),
                         ctx,
                         depth,
@@ -374,6 +386,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                         alt,
                         task: false,
                         tight_lead: true,
+                        late_start: numbers.is_some_and(|first| first != 1),
                     },
                 )
             }
@@ -390,6 +403,7 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
                     alt: false,
                     task: false,
                     tight_lead: matches!(other, Block::Paragraph { .. }),
+                    late_start: false,
                 },
             ),
         };
@@ -397,8 +411,13 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
             continue;
         }
         if !out.is_empty() {
+            // A list that starts late after a paragraph line needs the blank line; after a
+            // list or a task it starts a list of its own.
             let joins_tight = (prev.task && now.task)
-                || (tight && prev.tight_lead && now.kind != PrevKind::Other);
+                || (tight
+                    && prev.tight_lead
+                    && now.kind != PrevKind::Other
+                    && !(now.late_start && prev.kind == PrevKind::Other));
             out.push_str(if joins_tight { "\n" } else { "\n\n" });
         }
         if out.is_empty() {
@@ -455,7 +474,12 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         Block::Paragraph {
             inlines: content, ..
         } => paragraph(content),
-        Block::List { ordered, items, .. } => list_block(*ordered, items, false, ctx, depth, level),
+        Block::List {
+            ordered,
+            start,
+            items,
+            ..
+        } => list_block(*ordered, *start, items, false, ctx, depth, level),
         Block::Table {
             caption,
             header_rows,
@@ -642,8 +666,48 @@ fn hang(first: &str, body: &str, indent: usize) -> String {
     out
 }
 
+/// The highest number CommonMark reads as a list number: it reads at most nine digits.
+const MAX_LIST_NUMBER: u64 = 999_999_999;
+
+/// The first number of an ordered list of `len` items that starts at `start` (`None` is 1),
+/// when the list is written with list numbers: `None` for a bullet list and for an ordered
+/// list whose last number passes nine digits, which is written as bullets with each item's
+/// number as its first text.
+fn list_numbers(ordered: bool, start: Option<u32>, len: usize) -> Option<u64> {
+    let first = u64::from(start.unwrap_or(1));
+    let last = first.saturating_add(u64::try_from(len).unwrap_or(u64::MAX).saturating_sub(1));
+    (ordered && last <= MAX_LIST_NUMBER).then_some(first)
+}
+
+/// A list written with list numbers that does not start at 1: it needs a blank line after a
+/// paragraph line.
+fn starts_late(b: &Block) -> bool {
+    match b {
+        Block::List {
+            ordered,
+            start,
+            items,
+            ..
+        } => list_numbers(*ordered, *start, items.len()).is_some_and(|first| first != 1),
+        _ => false,
+    }
+}
+
+/// An item of an ordered list written as bullets: its number `n` as the first text of its
+/// first paragraph, or as a paragraph of its own before a first block of another kind.
+fn numbered_item(n: u64, item: &[Block]) -> Vec<Block> {
+    let number = Inline::plain(format!("{n}. "));
+    let mut out = item.to_vec();
+    match out.first_mut() {
+        Some(Block::Paragraph { inlines, .. }) => inlines.insert(0, number),
+        _ => out.insert(0, Block::paragraph(vec![Inline::plain(format!("{n}."))])),
+    }
+    out
+}
+
 pub(crate) fn list_block(
     ordered: bool,
+    start: Option<u32>,
     items: &[Vec<Block>],
     alt: bool,
     ctx: &Ctx,
@@ -665,12 +729,22 @@ pub(crate) fn list_block(
             !(lead && listy)
         })
     });
+    let numbers = list_numbers(ordered, start, items.len());
+    let first = u64::from(start.unwrap_or(1));
     let rendered: Vec<String> = items
         .iter()
         .enumerate()
         .map(|(i, item)| {
-            let marker = if ordered {
-                format!("{}{} ", i + 1, if alt { ')' } else { '.' })
+            let n = first.saturating_add(u64::try_from(i).unwrap_or(u64::MAX));
+            let as_text;
+            let item = if ordered && numbers.is_none() {
+                as_text = numbered_item(n, item);
+                &as_text[..]
+            } else {
+                &item[..]
+            };
+            let marker = if numbers.is_some() {
+                format!("{n}{} ", if alt { ')' } else { '.' })
             } else if alt {
                 "* ".to_string()
             } else {
@@ -682,10 +756,14 @@ pub(crate) fn list_block(
                 let first = format!("{marker}[{}] ", task_mark(*state));
                 let head = paragraph(inlines);
                 let rest = blocks(&item[1..], ctx, depth + 1, level, !loose);
-                let tight_next =
-                    !loose && matches!(item.get(1), Some(Block::List { .. } | Block::Task { .. }));
+                let tight_next = !loose
+                    && matches!(item.get(1), Some(Block::List { .. } | Block::Task { .. }))
+                    && !item.get(1).is_some_and(starts_late);
                 let body = match (head.is_empty(), rest.is_empty()) {
                     (_, true) => head,
+                    // A check box without text is paragraph text to plain CommonMark, which a
+                    // late list cannot break into.
+                    (true, false) if item.get(1).is_some_and(starts_late) => format!("\n\n{rest}"),
                     (true, false) => format!("\n{rest}"),
                     (false, false) if tight_next => format!("{head}\n{rest}"),
                     (false, false) => format!("{head}\n\n{rest}"),

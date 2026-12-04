@@ -28,6 +28,7 @@ use layoutregions::extract::pairs::{
 use super::*;
 
 pub(crate) use boxes::box_pairs;
+pub(in crate::tables) use strips::titles_over_values;
 pub(crate) use strips::{Frame, field_frames, form_drawn};
 pub(super) use strips::{
     Top, field_cuts, field_strips, frame_tops, frames, holds_values, taken_by_grids,
@@ -69,8 +70,10 @@ pub(super) fn pairs_table(
         row_span: 1,
         col_span: 1,
         status,
+        slotted: false,
     };
     Some(Planned {
+        released: Vec::new(),
         at: flow.at[*first],
         top,
         rows: fields

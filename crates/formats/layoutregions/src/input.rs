@@ -18,6 +18,22 @@ pub struct PageIn {
     pub pictures: Vec<PictureIn>,
     pub codes: Vec<CodeIn>,
     pub given: Vec<GivenRegion>,
+    /// How the page uses its monospaced face, as the host hands it over (see [`FaceIn`]).
+    pub face: FaceIn,
+}
+
+/// How the page uses its monospaced face (see [`crate::segment::mono::page_face`]), judged
+/// once: every part of the engine reads that one judgement, and none judges again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum FaceIn {
+    /// The host has not judged the page: the segmentation judges it once, on the runs in the
+    /// order of their places (see [`crate::segment::mono::judged`]).
+    #[default]
+    Unjudged,
+    /// The host judged the page: it has no run in the face.
+    NoFace,
+    /// The host judged the page once: its ids are the ids of [`PageIn::texts`].
+    Judged(crate::segment::mono::PageFace),
 }
 
 /// One run of text.
@@ -33,7 +49,11 @@ pub struct TextRun {
     /// Rendered height.
     pub h: f32,
     pub size: f32,
-    /// Family key, 0 when not known.
+    /// Family key, 0 when not known. It names the family only: the face (monospaced or not)
+    /// is `font_kind` and nothing else. The engine compares the keys of runs to tell one family
+    /// from another, and it takes runs out of the monospaced face by `font_kind` alone (see
+    /// [`crate::segment::mono::judge_page`]); a key that carried the face would keep such a
+    /// run apart from the runs of its own family.
     pub font: u32,
     pub font_kind: FontKind,
     pub bold: bool,
@@ -125,4 +145,93 @@ pub enum PrimId {
     Box(u32),
     Picture(u32),
     Code(u32),
+}
+
+/// Whether every value is a finite number. The one test of places and extents the engine
+/// shares.
+pub(crate) fn finite(v: &[f32]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+/// Whether `s` is a text size the engine reads: a normal number above 0. Not 0, not negative,
+/// not subnormal (one step of the size classes above a subnormal size rounds back to it, and
+/// an em of one makes every gap a gutter), not infinite, not a NaN. The one test of sizes the
+/// engine shares (the page gate and the em).
+pub(crate) fn text_size(s: f32) -> bool {
+    s.is_normal() && s > 0.0
+}
+
+impl TextRun {
+    /// A run the engine can read: its size is a normal number above 0 and its place and
+    /// extent are finite. Any other run is damage the host handed in; the engine leaves it out
+    /// of the segments, the facts of the file, the page view of the typers, the spatial grid
+    /// and the arbitration (an offer that holds it is refused), and says so (see
+    /// [`PageIn::unusable`]).
+    pub fn usable(&self) -> bool {
+        text_size(self.size) && finite(&[self.x, self.y, self.w, self.h])
+    }
+}
+
+impl RuleIn {
+    /// A rule the engine can read: every end is a finite number.
+    pub fn usable(&self) -> bool {
+        finite(&[self.x0, self.y0, self.x1, self.y1])
+    }
+}
+
+impl crate::region::Bounds {
+    /// Every edge is a finite number.
+    pub fn usable(&self) -> bool {
+        finite(&[self.x0, self.y0, self.x1, self.y1])
+    }
+}
+
+impl PageIn {
+    /// Whether the engine can read the piece `p` of the page: a run, rule, box, picture or
+    /// code whose numbers are finite (and a run's size a normal number above 0). A piece the
+    /// page lacks is not usable.
+    pub fn usable(&self, p: PrimId) -> bool {
+        match p {
+            PrimId::Text(i) => self.texts.get(i as usize).is_some_and(TextRun::usable),
+            PrimId::Rule(i) => self.rules.get(i as usize).is_some_and(RuleIn::usable),
+            PrimId::Box(i) => self
+                .boxes
+                .get(i as usize)
+                .is_some_and(|b| b.bounds.usable()),
+            PrimId::Picture(i) => self
+                .pictures
+                .get(i as usize)
+                .is_some_and(|b| b.bounds.usable()),
+            PrimId::Code(i) => self
+                .codes
+                .get(i as usize)
+                .is_some_and(|b| b.bounds.usable()),
+        }
+    }
+
+    /// The pieces of the page the engine cannot read (see [`PageIn::usable`]), in `PrimId`
+    /// order. The engine leaves them out of the segments, the facts of the file and the drawn
+    /// structure, and the segments of the page carry one `Damaged` issue with their count.
+    pub fn unusable(&self) -> Vec<PrimId> {
+        crate::work::add(
+            (self.texts.len()
+                + self.rules.len()
+                + self.boxes.len()
+                + self.pictures.len()
+                + self.codes.len()) as u64,
+        );
+        let mut out = Vec::new();
+        let ids = (0..self.texts.len() as u32)
+            .map(PrimId::Text)
+            .chain((0..self.rules.len() as u32).map(PrimId::Rule))
+            .chain((0..self.boxes.len() as u32).map(PrimId::Box))
+            .chain((0..self.pictures.len() as u32).map(PrimId::Picture))
+            .chain((0..self.codes.len() as u32).map(PrimId::Code));
+        for p in ids {
+            if !self.usable(p) {
+                out.push(p);
+            }
+        }
+        out
+    }
 }

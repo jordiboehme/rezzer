@@ -14,7 +14,7 @@ mod ruled;
 mod side;
 mod tagged;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use layoutregions::Bounds;
 use layoutregions::segment::drawn::{self, Grids};
@@ -55,6 +55,29 @@ pub(crate) struct Rule {
 pub(crate) enum RuleKind {
     Line,
     Rect,
+    /// A line that is a side of a box for one mark, as a check box (see
+    /// `layoutregions::segment::drawn::GLYPH_BOX`): a line everywhere, but it parts no cell of
+    /// a ruled table (see `ruled::without_mark_edges`).
+    MarkSide,
+    /// A rectangle that is a box for one mark: a rectangle everywhere, but it parts no cell.
+    MarkBox,
+}
+
+impl RuleKind {
+    /// Whether the rule is a line (a side of a box for one mark too).
+    pub(crate) fn line(self) -> bool {
+        matches!(self, RuleKind::Line | RuleKind::MarkSide)
+    }
+
+    /// Whether the rule is a rectangle (a box for one mark too).
+    pub(crate) fn rect(self) -> bool {
+        matches!(self, RuleKind::Rect | RuleKind::MarkBox)
+    }
+
+    /// Whether the rule draws a box for one mark: a shape beside the text of a cell.
+    pub(crate) fn mark(self) -> bool {
+        matches!(self, RuleKind::MarkSide | RuleKind::MarkBox)
+    }
 }
 
 /// A horizontal rule of the page, its pieces joined: its height `y`, its ends and its
@@ -108,6 +131,10 @@ pub(crate) struct Planned {
     /// The pictures in its cells: row, cell and the picture, by its place among
     /// the page's pictures (`layoutregions::PrimId::Picture`).
     pub pictures: Vec<(usize, usize, u32)>,
+    /// Rows whose runs left the table before its cells were filled (see
+    /// `release_unsure_slots`): their text is kept as laid out where it stands, and the writer
+    /// leaves the empty row out.
+    pub released: Vec<usize>,
 }
 
 /// The detector, or the class of a detector, that found a table: its region's signal id and
@@ -226,6 +253,59 @@ impl Detector {
 }
 
 impl Planned {
+    /// Leaves out the rows whose runs were released before the cells were filled (see
+    /// [`Planned::released`]), as the table is written: each is empty, and its text stands where
+    /// it stood. A row stays (an empty row of the table) when a cell over several rows reaches
+    /// into it or starts in it (leaving it out would shift the cells of the rows such a cell
+    /// reaches over), or when it still holds a run or a picture. The rows of the header and the
+    /// pictures of the cells keep their rows.
+    pub(crate) fn leave_out_released(&mut self) {
+        if self.released.is_empty() {
+            return;
+        }
+        // The rows a cell over several rows of an earlier row reaches into.
+        let mut reached = vec![false; self.rows.len()];
+        for (r, row) in self.rows.iter().enumerate() {
+            for c in row {
+                for below in reached
+                    .iter_mut()
+                    .skip(r + 1)
+                    .take(c.row_span.max(1) as usize - 1)
+                {
+                    *below = true;
+                }
+            }
+        }
+        let mut out: Vec<usize> = self
+            .released
+            .iter()
+            .copied()
+            .filter(|&r| {
+                r < self.rows.len()
+                    && !reached[r]
+                    && self.pictures.iter().all(|p| p.0 != r)
+                    && self.rows[r]
+                        .iter()
+                        .all(|c| c.runs.is_empty() && c.row_span <= 1)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        for &r in out.iter().rev() {
+            self.rows.remove(r);
+            if r < self.trs.len() {
+                self.trs.remove(r);
+            }
+            if r < self.header_rows {
+                self.header_rows -= 1;
+            }
+        }
+        for p in &mut self.pictures {
+            p.0 -= out.partition_point(|&o| o < p.0);
+        }
+        self.released.clear();
+    }
+
     /// Whether the table is one of labels and values that the field reader made: from drawn
     /// boxes, rows of fields or the totals of a column beside a section. Its rows are label
     /// and value, also where column titles stand over one row of items.
@@ -250,6 +330,9 @@ pub(crate) struct PlannedCell {
     pub col_span: u32,
     /// What the cell says when it has no runs: a field left empty is a grey status.
     pub status: Option<&'static str>,
+    /// The cell's row is written by its line slots (see
+    /// `layoutregions::extract::table::lines::slot_lines`).
+    pub slotted: bool,
 }
 
 /// What a detector found on a page besides tables: a region that may be a table and is left as
@@ -279,7 +362,7 @@ pub(crate) struct Found {
     /// Grids and bands with text refused without a note: where each stands in the reading
     /// order, why and what it is. Their text is free for the detector without rules. The
     /// layout writes them as losses, one per kind and page.
-    pub quiet: Vec<(usize, &'static str, Refused)>,
+    pub quiet: Vec<Quiet>,
     /// Text a detector left as it stands, unsure what it is: the layout writes each as an
     /// Info `Uncertain` loss.
     pub uncertain: Vec<String>,
@@ -307,6 +390,11 @@ pub(crate) struct Found {
     /// Grids, bands, regions, rows of fields and boxes refused with a note or a loss that
     /// keep their text as it stands: the ids of their runs (see [`Flow::ids`]) and why.
     pub doubts: Doubts,
+    /// The runs of refused grids and rows of fields whose cells of several lines stand beside
+    /// cells of one line, by their ids (see [`Flow::ids`]): a subset of the runs of `doubts`,
+    /// kept as laid out, aligned, not as paragraphs (see
+    /// `layoutregions::extract::table::lines::laid_out_runs`).
+    pub laid: Vec<u32>,
     /// The runs of blocks side by side that a paragraph wrapped in one of them shows (see
     /// `paragraph_columns`), by their ids (see [`Flow::ids`]): each line of such a block
     /// stays a line of its own, never joined to the line over it. Sorted when read.
@@ -317,15 +405,34 @@ pub(crate) struct Found {
 /// ids of its runs (see [`Flow::ids`]) and why.
 pub(crate) type Doubts = Vec<(Vec<u32>, &'static str)>;
 
+/// A grid, band or region refused without a note: where it stands in the reading order of its
+/// area, why, what it is, and where it stands on the page (see [`quiet_place`]), which names it
+/// whatever table area of the page reads it (each area holds runs of its own, the drawn rules
+/// are the page's).
+pub(crate) type Quiet = (usize, &'static str, Refused, [i32; 4]);
+
+/// The place of a refused grid, band or region of bounds `b` (x0, y0, x1, y1), in whole
+/// points: the same rules give the same bounds in every area, and two grids apart differ.
+pub(crate) fn quiet_place(b: [f32; 4]) -> [i32; 4] {
+    b.map(|v| v.round() as i32)
+}
+
 /// What a refusal without a note refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Refused {
     /// A grid of drawn rules.
     Grid,
+    /// A grid of drawn rules whose text is kept as laid out, aligned, where no table without
+    /// rules takes it (see `ruled::MARK_COLUMNS` and `ruled::PARTS_A_CELL`).
+    Laid,
     /// A header band and the lines below it.
     Band,
     /// A block of lines in columns without rules.
     Region,
+    /// A block of lines in columns without rules kept as laid out, aligned (see
+    /// [`table::DRAWN_LINES_UNSURE`], [`table::GUTTERS_UNSURE`], [`table::GUTTERS_STOPPED`] and
+    /// [`table::HEADS_STOPPED`]).
+    LaidRegion,
 }
 
 /// Reasons said of several grids or bands: how many have each and why, as `2 (they cover
@@ -366,6 +473,20 @@ pub(crate) fn plural(why: &str) -> &str {
         "it is too tall for a header over lines" => "they are too tall for headers over lines",
         "its cells hold too few column titles" => "their cells hold too few column titles",
         RUNS_ON => "their text runs on from row to row like prose",
+        table::DRAWN_LINES_UNSURE => {
+            "their drawn rows hold tall cells whose lines cannot be set beside each other for sure"
+        }
+        table::GUTTERS_UNSURE => {
+            "some of their lines show a column bound inside their text that other lines do not"
+        }
+        table::GUTTERS_STOPPED => {
+            "the look for column bounds inside their lines stopped at its work bound"
+        }
+        table::HEADS_STOPPED => {
+            "the look for heads over drawn boxes above their lines stopped at its work bound"
+        }
+        ruled::MARK_COLUMNS => "their many columns are the sides of check boxes",
+        ruled::PARTS_A_CELL => "their rows would part the lines of one drawn cell",
         "some of its text stands between its columns" => {
             "some of their text stands between their columns"
         }
@@ -448,7 +569,7 @@ pub(crate) fn untagged(
     height: f32,
     stop: &dyn Fn() -> bool,
 ) -> Found {
-    untagged_marked(page, flow, drawn, segments, height, stop).0
+    untagged_marked(page, flow, drawn, segments, height, &HashSet::new(), stop).0
 }
 
 /// How much of each list of a [`Found`] the readers on drawn rules made: what follows is the
@@ -462,13 +583,16 @@ pub(crate) struct Ruled {
     pub doubts: usize,
 }
 
-/// [`untagged`], with how much of each list the readers on drawn rules made.
+/// [`untagged`], with how much of each list the readers on drawn rules made. `grid_code` are
+/// the ids of the runs the page's face marks as code that stand in a grid of drawn lines (and
+/// so stay for the grid's cells, see `layoutregions::segment::mono::code_text`).
 pub(crate) fn untagged_marked(
     page: u32,
     flow: &mut Flow,
     drawn: &Drawn<'_>,
     segments: &Segments,
     height: f32,
+    grid_code: &HashSet<u32>,
     stop: &dyn Fn() -> bool,
 ) -> (Found, Ruled) {
     let mut found = Found::default();
@@ -494,6 +618,21 @@ pub(crate) fn untagged_marked(
             &mut found,
         );
     }
+    // Code in a grid refused quietly keeps its code mark: the grid's cells are not read, so
+    // the exception that kept its lines for the cells (see `code_text`) no longer holds, and
+    // no reader without rules reads them as a table (the gaps between the tokens of lines of
+    // code line up from line to line and would read as columns). Their lines are held, as the
+    // lines of a grid refused with a note are, and kept as laid out with the grid's text.
+    if !grid_code.is_empty() && found.quietly.iter().any(|q| *q) {
+        for i in 0..flow.ids.len() {
+            if found.quietly.get(i).copied().unwrap_or(false) && grid_code.contains(&flow.ids[i]) {
+                if found.held.len() < flow.ids.len() {
+                    found.held.resize(flow.ids.len(), false);
+                }
+                found.held[i] = true;
+            }
+        }
+    }
     let mark = Ruled {
         unsure: found.unsure.len(),
         skipped: found.skipped.len(),
@@ -518,10 +657,24 @@ pub(crate) fn untagged_marked(
         })
         .collect();
     hsegs.sort_by(|a, b| a.at.total_cmp(&b.at));
+    // The drawn rectangles of the page: the boxes a stack of head lines may stand over.
+    let boxes: Vec<[f32; 4]> = drawn
+        .rules
+        .iter()
+        .filter(|r| r.kind.rect())
+        .map(|r| {
+            [
+                r.x0.min(r.x1),
+                r.y0.min(r.y1),
+                r.x0.max(r.x1),
+                r.y0.max(r.y1),
+            ]
+        })
+        .collect();
     borderless::borderless(
         page,
         flow,
-        (&table_areas(segments), &hsegs),
+        (&table_areas(segments), &hsegs, &boxes),
         &area,
         stop,
         &mut found,
@@ -541,12 +694,14 @@ fn end_rules(rules: &[Rule]) -> Vec<HRule> {
             continue;
         }
         match r.kind {
-            RuleKind::Line => lines.push(layoutregions::segment::drawn::Line {
-                at: (y0 + y1) / 2.0,
-                from: x0,
-                to: x1,
-            }),
-            RuleKind::Rect => out.push(HRule {
+            RuleKind::Line | RuleKind::MarkSide => {
+                lines.push(layoutregions::segment::drawn::Line {
+                    at: (y0 + y1) / 2.0,
+                    from: x0,
+                    to: x1,
+                })
+            }
+            RuleKind::Rect | RuleKind::MarkBox => out.push(HRule {
                 y: (y0 + y1) / 2.0,
                 x0,
                 x1,
@@ -582,6 +737,67 @@ type Target = Option<(u32, u32, u32)>;
 
 /// The row of a [`Target`] that sends a run to the table's caption.
 const CAPTION_ROW: u32 = u32::MAX;
+
+/// Releases from their tables the runs of each row of `planned` written by its line slots whose
+/// runs, in the order of the flow (the order `fill` puts them in), cannot all be set on one slot
+/// for sure (see `layoutregions::extract::table::lines::slot_lines`): written line by line
+/// instead, a value could stand beside another record's line. Their text stays where it stands,
+/// kept as laid out with the reason (see [`Found::laid`]), and the row is left without runs and
+/// named in [`Planned::released`], so the writer leaves it out.
+/// The engine slots such a row only when it is sure, on the same runs, so no shape is known
+/// that reaches this; it is the release build's guard for the writer's assertion.
+fn release_unsure_slots(
+    planned: &mut [Planned],
+    flow: &Flow,
+    target: &mut [Target],
+    found: &mut Found,
+) {
+    // The flow places of the runs of each slotted row, cell by cell.
+    let mut rows: HashMap<(u32, u32), Vec<Vec<usize>>> = HashMap::new();
+    for (i, t) in target.iter().enumerate() {
+        let Some((t, r, c)) = *t else { continue };
+        if r == CAPTION_ROW {
+            continue;
+        }
+        let Some(row) = planned.get(t as usize).and_then(|p| p.rows.get(r as usize)) else {
+            continue;
+        };
+        if !row.iter().any(|c| c.slotted) {
+            continue;
+        }
+        let cells = rows
+            .entry((t, r))
+            .or_insert_with(|| vec![Vec::new(); row.len()]);
+        if let Some(cell) = cells.get_mut(c as usize) {
+            cell.push(i);
+        }
+    }
+    let mut unsure: Vec<(u32, u32)> = Vec::new();
+    for (&(t, r), cells) in &rows {
+        let runs: Vec<Vec<&Run>> = cells
+            .iter()
+            .map(|c| c.iter().filter_map(|&i| flow.runs.get(i)).collect())
+            .collect();
+        let runs: Vec<&[&Run]> = runs.iter().map(Vec::as_slice).collect();
+        if layoutregions::extract::table::lines::slot_lines(&runs).is_none() {
+            unsure.push((t, r));
+        }
+    }
+    unsure.sort_unstable();
+    for (t, r) in unsure {
+        let mut ids = Vec::new();
+        for i in rows[&(t, r)].iter().flatten() {
+            target[*i] = None;
+            ids.push(flow.ids[*i]);
+        }
+        for c in &mut planned[t as usize].rows[r as usize] {
+            c.slotted = false;
+        }
+        planned[t as usize].released.push(r as usize);
+        found.laid.extend(&ids);
+        found.doubts.push((ids, table::LINES_UNSURE));
+    }
+}
 
 /// Moves the runs `target` names out of `flow` into the cells of `planned`. Each cell is sized
 /// for its runs first: a list grown one run at a time keeps room for four.
@@ -651,13 +867,15 @@ fn planned_rows(table: &TableOut) -> Vec<Vec<PlannedCell>> {
     table
         .rows
         .iter()
-        .map(|r| {
+        .enumerate()
+        .map(|(k, r)| {
             r.iter()
                 .map(|c| PlannedCell {
                     runs: Vec::new(),
                     row_span: c.row_span,
                     col_span: c.col_span,
                     status: c.status,
+                    slotted: table.slotted.contains(&k),
                 })
                 .collect()
         })
@@ -679,6 +897,7 @@ mod tests {
 
     fn planned(kind: layoutregions::Kind, found_by: Option<&'static str>) -> Planned {
         Planned {
+            released: Vec::new(),
             at: 0,
             top: 0.0,
             rows: Vec::new(),
@@ -695,6 +914,82 @@ mod tests {
             drawn: None,
             pictures: Vec::new(),
         }
+    }
+
+    /// The rows released before the cells were filled are left out as the table is written:
+    /// an empty released row goes, and the rows under it, the header and the pictures move up
+    /// with it. A released row stays when a cell over two rows reaches into it, when it holds a
+    /// picture, or when it holds a run.
+    #[test]
+    fn released_rows_are_left_out_where_no_cell_reaches_into_them() {
+        let cell = |row_span: u32, text: &str| PlannedCell {
+            runs: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![Run {
+                    page: 1,
+                    text: text.into(),
+                    x: 0.0,
+                    y: 0.0,
+                    w: 6.0,
+                    h: 10.0,
+                    size: 10.0,
+                    bold: false,
+                    italic: false,
+                    family: 0,
+                    mcid: None,
+                    uri: None,
+                    line: 0,
+                    off_axis: false,
+                    note: false,
+                    gaps: crate::layout::Gaps::new(Vec::new()),
+                }]
+            },
+            row_span,
+            col_span: 1,
+            status: None,
+            slotted: false,
+        };
+        let texts = |p: &Planned| -> Vec<String> {
+            p.rows
+                .iter()
+                .map(|r| {
+                    r.iter()
+                        .map(|c| c.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                })
+                .collect()
+        };
+        let mut p = planned(layoutregions::Kind::Table, None);
+        p.rows = vec![
+            vec![cell(1, ""), cell(1, "")],
+            vec![cell(1, "Plim"), cell(1, "Wex")],
+            vec![cell(2, "Gorm"), cell(1, "Zarn")],
+            vec![cell(1, "")],
+            vec![cell(1, ""), cell(1, "")],
+            vec![cell(1, "Tolt"), cell(1, "")],
+        ];
+        p.header_rows = 2;
+        p.pictures = vec![(2, 1, 7), (4, 0, 8)];
+        p.released = vec![0, 3, 4, 5];
+        p.leave_out_released();
+        // Row 0 goes; row 3 stays (the cell over two rows above reaches into it), row 4 stays
+        // (a picture), row 5 stays (a run).
+        assert_eq!(texts(&p), ["Plim|Wex", "Gorm|Zarn", "", "|", "Tolt|"]);
+        assert_eq!(p.header_rows, 1);
+        assert_eq!(p.pictures, [(1, 1, 7), (3, 0, 8)]);
+        assert!(p.released.is_empty());
+        // Without the picture the empty row 4 goes too.
+        let mut q = planned(layoutregions::Kind::Table, None);
+        q.rows = vec![
+            vec![cell(1, "Plim")],
+            vec![cell(1, "")],
+            vec![cell(1, "Gorm")],
+        ];
+        q.released = vec![1];
+        q.leave_out_released();
+        assert_eq!(texts(&q), ["Plim", "Gorm"]);
     }
 
     /// A detector of one kind of table gives its regions that kind; the others keep the
@@ -785,6 +1080,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
         }
     }
 

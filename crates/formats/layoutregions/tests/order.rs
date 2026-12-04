@@ -31,6 +31,7 @@ impl Page {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: layoutregions::FaceIn::Unjudged,
             },
             regions: Vec::new(),
         }

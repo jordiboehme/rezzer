@@ -70,6 +70,9 @@ pub enum RegionKind {
     Totals,
     Figure,
     Code,
+    /// Lines kept as written, with the white space at their start (code in a monospaced
+    /// face).
+    Preformatted,
     FootnoteLegend,
     Spatial,
 }

@@ -440,7 +440,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-spectrum-empty.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "f868c0f521228d5afc2c21eac9ad98729d2db969b98126105be844856d9b952a",
     "size": 19

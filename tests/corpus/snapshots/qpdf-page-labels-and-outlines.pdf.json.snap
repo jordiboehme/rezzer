@@ -837,7 +837,7 @@ assertion_line: 294
     "path": "<corpus>/pdf/qpdf-page-labels-and-outlines.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "08b0f999c02abb75cae0854eb042f4ed75ad0b65017a0a584276b90d5e8194b7",
     "size": 15986

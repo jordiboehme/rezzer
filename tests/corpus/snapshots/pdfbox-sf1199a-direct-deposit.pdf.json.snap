@@ -1464,7 +1464,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pdfbox-sf1199a-direct-deposit.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "61d5dd9542b40b7dcff2e23f217e12d7c930ca2fb7a62cfdd4177711f5b47567",
     "size": 79004

@@ -2951,7 +2951,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/ex012.PVT_z_factor.xlsm",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "7bd2d64555c861c2c611bfe09c4471716b99cd36c77cde040a0c8bd3b719226b",
     "size": 129660

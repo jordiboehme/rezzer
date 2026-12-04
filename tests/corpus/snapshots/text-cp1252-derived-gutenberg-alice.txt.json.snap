@@ -192,7 +192,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/text-cp1252-derived-gutenberg-alice.txt",
     "reader": {
       "id": "text",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "233b828e6dd75253e67925d33bb427209250ba40eedce0d3b25262b89ff74047",
     "size": 167712

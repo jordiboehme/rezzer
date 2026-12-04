@@ -592,7 +592,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-spectrum-comma_in_quotes.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "f7654bf8e69586c8fe7f7f89392d2ed551be0e468e7101187bb482357d9a7815",
     "size": 68

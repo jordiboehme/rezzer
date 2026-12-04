@@ -76,6 +76,18 @@ fn read(bytes: &[u8]) -> ReadOutcome {
     read_with(bytes, &Budget::new(hostile()))
 }
 
+/// [`read`] with no time stop a busy machine could reach (see `common::NO_TIME_STOP`), for the
+/// tests that hold a read by its counted work: the load then cannot change what it gives.
+fn read_untimed(bytes: &[u8]) -> ReadOutcome {
+    read_with(
+        bytes,
+        &Budget::new(Limits {
+            max_time: common::NO_TIME_STOP,
+            ..hostile()
+        }),
+    )
+}
+
 fn read_with(bytes: &[u8], budget: &Budget) -> ReadOutcome {
     common::read_in(bytes, &ReadOptions::default(), budget)
 }
@@ -1747,15 +1759,27 @@ fn the_cells_of_36000_small_tables_are_charged() {
     not(debug_assertions),
     ignore = "work steps are counted in debug builds only"
 )]
-fn one_huge_glyph_does_not_widen_the_caption_search() {
-    // The caption band once came from the largest size on the page: one glyph as high as the
-    // page made every region look at every line.
+fn one_huge_glyph_beside_many_small_tables_costs_what_the_tables_cost() {
+    // One glyph as high as the page beside 36,000 small tables, against the same tables with
+    // the glyph at the size of their text. A size of the page once widened the caption search
+    // of every table to every line of the page; that search is held by its own count now
+    // (`a_page_high_size_does_not_widen_the_caption_search` in layoutregions, the red there
+    // is the clamp of the size). The tables of this page no longer pass through the caption
+    // search one by one (a band as wide as the page moves the count by a few steps), so this
+    // page has no known red path: it guards only as a twin ratio, against any look that the
+    // largest size on the page would widen (2026-11-16: 20,955,151 steps against a twin of
+    // 20,940,158).
+    let (_, twin) = counted(|| read_untimed(&tiny_tables(36_000, false)));
     let start = Cpu::now();
-    let (out, steps) = counted(|| read(&tiny_tables(36_000, true)));
+    let (out, steps) = counted(|| read_untimed(&tiny_tables(36_000, true)));
     assert_runaway(start);
-    // The count measured when the bound was set (2026-11-11: 15,956,114), with half of it
-    // again as margin; a caption search over every line of the page would take far more.
-    assert_steps_under("36,000 tiny tables and one huge glyph", steps, 24_000_000);
+    assert_steps_within(
+        "36,000 tiny tables and one huge glyph",
+        steps,
+        twin,
+        2,
+        STEP_SLACK,
+    );
     assert!(
         page(&out, 1)
             .iter()
@@ -4760,14 +4784,16 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // Whether a row of boxes heads lines below it is looked at with the page's lines built
     // once (they are counted where they are built), in steps of work: against the same boxes
     // apart, which make no rows, the ratio measured when the bound was set (2026-11-13:
-    // 33,274,696 against 45,221,722, 0.74 times: the boxes apart are each placed alone by
-    // the reading order, the rows as one region each; 4.2 times before the engine placed the regions) with half
+    // 33,274,696 against 45,221,722, 0.74 times; 2026-11-16: 33,410,010 against
+    // 100,353,669, 0.33 times: the boxes apart are each placed alone by the reading order,
+    // the rows as one region each; 4.2 times before the engine placed the regions) with half
     // of it again as margin and rounded up to a whole; against the page at half its size
-    // (750 rows over 85,000 runs), [`DOUBLE`].
-    let (_, twin) = counted(|| read(&rows_of_field_boxes(true)));
-    let (_, half) = counted(|| read(&rows_of_field_boxes_n(false, 750, 85_000)));
+    // (750 rows over 85,000 runs), [`DOUBLE`]. The reads have no time stop a busy machine
+    // could reach, so only the counts decide.
+    let (_, twin) = counted(|| read_untimed(&rows_of_field_boxes(true)));
+    let (_, half) = counted(|| read_untimed(&rows_of_field_boxes_n(false, 750, 85_000)));
     let start = Cpu::now();
-    let (out, steps) = counted(|| read(&rows_of_field_boxes(false)));
+    let (out, steps) = counted(|| read_untimed(&rows_of_field_boxes(false)));
     assert_runaway(start);
     assert_steps_within("1,500 rows of field boxes", steps, twin, 2, STEP_SLACK);
     assert_steps_within("1,500 against 750 rows", steps, half, DOUBLE, STEP_SLACK);
@@ -4776,10 +4802,10 @@ fn many_rows_of_field_boxes_beside_dense_text_cost_about_what_their_text_costs()
     // of boxes against every line at their edge. That work was not counted:
     // 15,785,201,608 steps for 1,500 rows once it was, about 40 s of the 43 s this test
     // took. Now a box looks at the ends near its own and a pair at the lines that reach
-    // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; this test
-    // takes about 7 s). What is left for each region is one pass over the page's boxes and
-    // lines, at most 4,096 boxes a page.
-    let (_, twin_half) = counted(|| read(&rows_of_field_boxes_n(true, 750, 85_000)));
+    // between them (98,173,608 steps against 43,619,732 for 750 rows, 2.25 times; 2026-11-16:
+    // 100,353,669 against 44,762,867, 2.24 times). What is left for each region is one pass
+    // over the page's boxes and lines, at most 4,096 boxes a page.
+    let (_, twin_half) = counted(|| read_untimed(&rows_of_field_boxes_n(true, 750, 85_000)));
     assert_steps_within(
         "1,500 against 750 rows of boxes apart",
         twin,
@@ -4863,25 +4889,33 @@ fn labels_over_dates(n: usize, label: &str) -> Vec<u8> {
     ignore = "work steps are counted in debug builds only"
 )]
 fn many_date_labels_on_page_1_cost_about_what_their_text_costs() {
-    // 50,000 date labels, each over a date alone on its line, read at the default limits
-    // (the hostile memory limit holds fewer glyphs on a page): the value of each label is
-    // found by the baselines near it, so the page costs about what the same lines cost with a
-    // word that is no date label. No date is taken: the dates are a list.
-    let at_default = |bytes: &[u8]| read_with(bytes, &Budget::new(Limits::default()));
-    // In steps, and in the thread's CPU time against the twin's for a look-around a label
-    // causes that no counter sees (see `a_line_of_stops_costs_about_as_much_as_its_text`).
-    let twin_start = Cpu::now();
-    let (_, twin) = counted(|| at_default(&labels_over_dates(50_000, "Daten")));
-    let twin_cpu = twin_start.elapsed();
+    // 5,000 date labels, each over a date alone on its line: the value of each label is found
+    // among the few pieces after it and by the baselines near it, so the page costs about what
+    // the same lines cost with a word that is no date label. No date is taken: the dates are
+    // a list. Each piece a label looks at is a step (the pieces after it, those near the
+    // baseline of its value, the dates of the page against its own), so a look that walks
+    // the page for each label shows in the count: 5,000 labels over 10,000 pieces are
+    // 50,000,000 steps, against a twin of about 4 million (2026-11-16: 4,087,612 against
+    // 3,987,643). The count needs no larger page: the page of 50,000 labels this test once
+    // read took 40 s for the same proof, and its CPU time against the twin's stood in for
+    // the pieces after a label, which were not counted then.
+    let (_, twin) = counted(|| read_untimed(&labels_over_dates(5_000, "Daten")));
+    let (_, half) = counted(|| read_untimed(&labels_over_dates(2_500, "Datum")));
     let start = Cpu::now();
-    let (out, steps) = counted(|| at_default(&labels_over_dates(50_000, "Datum")));
+    let (out, steps) = counted(|| read_untimed(&labels_over_dates(5_000, "Datum")));
     assert_runaway(start);
-    assert_steps_within("50,000 date labels", steps, twin, 2, STEP_SLACK);
-    assert_cpu_within(start, twin_cpu);
-    // The page of 750,000 glyphs takes about 520 MiB at the default limits; the dates add
-    // no copy of the page.
-    let peak = heap_peak_bytes();
-    assert!(peak < 768 << 20, "heap peak {} MiB", peak >> 20);
+    assert_steps_within("5,000 date labels", steps, twin, 2, STEP_SLACK);
+    assert_steps_within(
+        "5,000 against 2,500 date labels",
+        steps,
+        half,
+        DOUBLE,
+        STEP_SLACK,
+    );
+    // No heap bound: the heap peak of these reads is reached before the dates are looked at
+    // (2026-11-16: 58,004 KiB for the labels and for the twin, and the same with a copy of
+    // the page's runs kept through the date reader), so a peak cannot show a copy there. The
+    // date reader is held by its work alone.
     assert!(out.document.properties.document_date.is_none());
     assert!(text(page(&out, 1)).contains("Datum"));
 }
@@ -5567,3 +5601,206 @@ fn the_look_at_the_clock_of_the_plain_lines_moves_where_the_read_ends() {
 
 /// The value of `PLAIN_CHECK` in the reader.
 const PLAIN_CHECK_PAGES: u32 = 64;
+
+/// `file` with every offset of its classic cross-reference table moved by `by` bytes, and its
+/// `startxref` moved by `start_by`.
+fn shift_xref(file: &[u8], by: i64, start_by: i64) -> Vec<u8> {
+    let at = file
+        .windows(6)
+        .rposition(|w| w == b"\nxref\n")
+        .expect("a classic table")
+        + 1;
+    let (head, tail) = file.split_at(at);
+    let mut out = String::new();
+    for line in std::str::from_utf8(tail).expect("an ASCII table").lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        if fields.len() == 4 && fields[2] == "n" && fields[0].len() == 10 {
+            let o: i64 = fields[0].parse().expect("an offset");
+            out.push_str(&format!("{:010} {} n ", o + by, fields[1]));
+        } else if let Ok(o) = line.parse::<i64>() {
+            out.push_str(&(o + start_by).to_string());
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    [head, out.as_bytes()].concat()
+}
+
+#[test]
+fn a_table_with_wrong_offsets_is_rebuilt_with_a_note() {
+    let file = one_page(b"BT /F1 12 Tf 72 700 Td (Velmorn quisk) Tj ET", nothing);
+    for (by, start_by) in [(0, 0), (5, 0), (-3, 0), (0, 7)] {
+        let out = read(&shift_xref(&file, by, start_by));
+        assert!(
+            body_text(&out.document.body).contains("Velmorn quisk"),
+            "{by} {start_by}: {:#?}",
+            out.document.losses
+        );
+        let rebuilt: Vec<&Loss> = out
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("rebuilt from a file scan"))
+            .collect();
+        if (by, start_by) == (0, 0) {
+            assert!(rebuilt.is_empty(), "{rebuilt:#?}");
+            continue;
+        }
+        assert_eq!(
+            rebuilt.len(),
+            1,
+            "{by} {start_by}: {:#?}",
+            out.document.losses
+        );
+        assert_eq!(rebuilt[0].location, "document");
+        assert_eq!(rebuilt[0].why, LossReason::Damaged);
+        assert_eq!(rebuilt[0].severity, Severity::Warning);
+    }
+}
+
+/// A page of `n` small filled rectangles in rows and as many glyphs in rows just over them,
+/// with one glyph in a monospaced face (`mono`) or in Helvetica: every rectangle may be the
+/// background of code, and none is.
+fn boxes_and_glyphs(n: usize, mono: bool) -> Vec<u8> {
+    let mut c = Vec::new();
+    let face = if mono { "F3" } else { "F1" };
+    c.extend(format!("BT /{face} 9 Tf 72 800 Td (x) Tj ET\n").as_bytes());
+    for k in 0..n {
+        let x = 20.0 + (k % 100) as f32 * 5.0;
+        let y = 20.0 + (k / 100) as f32 * 9.0;
+        c.extend(format!("{x} {y} 3 3 re f\n").as_bytes());
+    }
+    let row: String = (0..100).map(|k| (b'a' + (k % 26) as u8) as char).collect();
+    for r in 0..n / 100 {
+        let y = 24.0 + r as f32 * 9.0;
+        c.extend(format!("BT /F1 4 Tf 20 {y} Td ({row}) Tj ET\n").as_bytes());
+    }
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let desc = b.add(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>",
+    );
+    let widths = vec!["600"; 95].join(" ");
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{widths}] /FontDescriptor {desc} 0 R \
+         /Encoding /WinAnsiEncoding >>"
+    ));
+    let cs = b.stream("/Filter /FlateDecode", &deflate(&c));
+    let kid = b.add(format!(
+        "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+         /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
+    ));
+    b.set(
+        tree,
+        format!("<< /Type /Pages /Kids [{kid} 0 R] /Count 1 >>"),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn drawn_boxes_on_a_page_with_code_cost_about_as_much_as_without_it() {
+    // 4,000 small boxes under 4,000 glyphs (16,000 straight lines, under the bound of the grid
+    // search): the look for the backgrounds of code (one glyph of the page is in a monospaced
+    // face) costs about as much as the page without it, and twice the boxes and glyphs about
+    // twice the steps (`DOUBLE`). Measured when the bound was set (2026-11-15): 64,699,649
+    // steps against 691,487 for 8,000 boxes before the glyphs were looked up by place.
+    let (_, twin) = counted(|| read(&boxes_and_glyphs(4_000, false)));
+    let (_, half) = counted(|| read(&boxes_and_glyphs(2_000, true)));
+    let start = Cpu::now();
+    let (out, steps) = counted(|| read(&boxes_and_glyphs(4_000, true)));
+    assert_runaway(start);
+    assert_steps_within(
+        "4,000 boxes on a page with code",
+        steps,
+        twin,
+        2,
+        STEP_SLACK,
+    );
+    assert_steps_within(
+        "4,000 against 2,000 boxes on a page with code",
+        steps,
+        half,
+        DOUBLE,
+        STEP_SLACK,
+    );
+    assert!(text(page(&out, 1)).contains("abc"));
+}
+
+/// A file of `pages` pages of 100 lines of 40 words each shown on its own, with one word in a
+/// monospaced face on page 1 (`mono`) or none.
+fn word_pages(pages: usize, mono: bool) -> Vec<u8> {
+    let mut b = Builder::default();
+    let catalog = b.reserve();
+    let tree = b.reserve();
+    let font = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let desc = b.add(
+        "<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 \
+         /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 \
+         /CapHeight 700 /StemV 80 >>",
+    );
+    let widths = vec!["600"; 95].join(" ");
+    let mono_font = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 \
+         /LastChar 126 /Widths [{widths}] /FontDescriptor {desc} 0 R \
+         /Encoding /WinAnsiEncoding >>"
+    ));
+    let mut kids = Vec::new();
+    for p in 0..pages {
+        let mut c = Vec::new();
+        for line in 0..100 {
+            let y = 800 - line * 7;
+            for w in 0..40 {
+                let face = if mono && p == 0 && line == 0 && w == 0 {
+                    "F3"
+                } else {
+                    "F1"
+                };
+                c.extend(
+                    format!("BT /{face} 5 Tf {} {y} Td (abc) Tj ET\n", 20 + w * 14).as_bytes(),
+                );
+            }
+        }
+        let cs = b.stream("/Filter /FlateDecode", &deflate(&c));
+        let kid = b.add(format!(
+            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+             /Resources << /Font << /F1 {font} 0 R /F3 {mono_font} 0 R >> >> /Contents {cs} 0 R >>"
+        ));
+        kids.push(format!("{kid} 0 R"));
+    }
+    b.set(
+        tree,
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        ),
+    );
+    b.set(catalog, format!("<< /Type /Catalog /Pages {tree} 0 R >>"));
+    b.finish(catalog)
+}
+
+#[test]
+fn one_monospaced_word_copies_no_page_but_its_own() {
+    // 60 pages of 4,000 runs each, with one word in a monospaced face on page 1: the look for
+    // listings that go on over a page break copies the runs of the pages with a run in the
+    // face only, so the read takes about the heap of the same file without that word.
+    let ((), twin) = peak_of(|| drop(read(&word_pages(60, false))));
+    let (out, peak) = peak_of(|| read(&word_pages(60, true)));
+    eprintln!("peak {peak} against a twin of {twin}");
+    assert!(
+        peak <= twin + 4 * 1024 * 1024,
+        "{peak} bytes of heap at the peak against {twin} of the twin"
+    );
+    assert!(text(page(&out, 2)).contains("abc"));
+}

@@ -405,7 +405,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/md-yaml-frontmatter-github-docs-about-readmes.md",
     "reader": {
       "id": "markdown",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "5a3dfd2042720a4cc1f0ff77660cf21714eb98b127932d7a44976663f9509d3b",
     "size": 3532

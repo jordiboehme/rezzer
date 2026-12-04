@@ -1871,7 +1871,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/table_1_01.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "1ad53bb04a8ac5144b55efa97dec3678035826ce9f04a3833fe061bf322b840d",
     "size": 20505

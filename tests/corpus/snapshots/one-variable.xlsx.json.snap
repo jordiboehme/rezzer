@@ -806,7 +806,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/one-variable.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "97b284e9800fbf8e3a64be33877d98763a857ba1087858bd2d156f2dd89252ae",
     "size": 9018

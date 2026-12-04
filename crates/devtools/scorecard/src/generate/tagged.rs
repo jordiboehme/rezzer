@@ -6,7 +6,8 @@
 //! tree states (regions the file states, certainty `exact`) give the truth: the rows of its
 //! tables, its headings, the order of its paragraphs within one flow. The same file read with its tags taken
 //! out (see [`crate::strip`]) is then scored against them: the layout engine on real pages
-//! with known answers. Blocks the reader found by layout give no facts.
+//! with known answers. Blocks the reader found by layout give no facts. An item of an ordered
+//! list is named with its number (`16. Plain wages`), as the view gives it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -353,12 +354,16 @@ pub fn tagged(doc: &Document) -> Vec<Fact> {
             RegionKind::Paragraph | RegionKind::List => {
                 let words = unit.text.split(' ').count();
                 if words >= 3 {
-                    texts.push(Fact::text(Term::contains(&lead(&unit.text, 10))));
+                    texts.push(Fact::text(Term::contains(&lead(
+                        &unit.said(),
+                        super::LEAD_WORDS,
+                    ))));
                 }
             }
             _ => continue,
         }
-        let start = lead(&unit.text, 6);
+        // A list item is named with its number, so that a read with another number fails it.
+        let start = lead(&unit.said(), 6);
         if start.contains(' ') && start.len() >= 8 && count_words(&view.stream, &start) == 1 {
             let heading = *kind == RegionKind::Heading;
             flow.push((
@@ -388,7 +393,7 @@ pub fn tagged(doc: &Document) -> Vec<Fact> {
     let mut out = Vec::new();
     for list in [rows, apart, under, headings, order, texts, links] {
         let mut list = distinct(list);
-        list.retain(|fact| check(&view, fact).pass);
+        list.retain(|fact| check(&view, fact).pass());
         out.extend(sample(list, CAP));
     }
     distinct(out)

@@ -1164,7 +1164,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/NST-EST2023-POP.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "aec49456a006a06bdaba1ec90f032e0412617da40cdda26709074fbc6bb528e6",
     "size": 14964

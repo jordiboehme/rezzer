@@ -142,6 +142,20 @@ Handwritten test pages for `pagevision-eval`, with their ground truth (`*.txt`, 
 | vision/diag2.regions | made for https://github.com/jordiboehme/rezzer : region truth of vision/diag2.png, drawn by the author | MPL-2.0 | aec1d3bd63cf718d24fe2407908ef2a3b1c8f823cfaa2678998fff0f141c83a4 |
 | vision/diag3.regions | made for https://github.com/jordiboehme/rezzer : region truth of vision/diag3.png, drawn by the author | MPL-2.0 | 672dbffda8026c4fbac757b7e20fb35ae9fecfd5ab91b7bbafba88dbfd4764a8 |
 
+## Pages with code (`code/`)
+
+Generated PDF pages with code in a monospaced face, made for Rezzer and dedicated to the public domain (CC0-1.0): listings with their indentation, code spans in paragraphs (one drawn in two runs), a listing over a page break, a code page over a ruled table, a page whose use of the face is unsure and two pages of data in the face. All names in them are invented. The test `the_measured_code_pages_are_what_the_generators_write` checks that the files are what the generator writes, and writes them again with `REZZER_WRITE_CODE_PAGES` set. Their facts are written by hand in `../scorecard/code/`; `scripts/measure/scorecard.sh` scores them as the set `code`.
+
+| File | Source | License | SHA-256 |
+|---|---|---|---|
+| code/code-block.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | 735a9e30bd91880c073e9b879488dfb026e400747d0c9404003bd318b0e18ba4 |
+| code/code-data-form.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | a7d8a2ecf8bd482c21be39b80ac5e4f5a017979e7af162762a1e628590f0e84d |
+| code/code-data-rows.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | 85b8e79808e9d11e39205855327656af9317b3f97c3b0a812b4f47ce79d2a620 |
+| code/code-listing-break.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | e8d01e3812c99ffc7e4cd1b2557a198c162c9a483f14e889f843808f8948a8bd |
+| code/code-ruled-table.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | 60b723954b8c9ff2ad4b96f7556e1722ae97a450eb5a930d5eafade191a9b8a4 |
+| code/code-split-spans.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | 773f172dd4ec54da569083e013c0b18f1a2c14e1c50327ce75ec7b8e991ca0bf |
+| code/code-unsure.pdf | made for https://github.com/jordiboehme/rezzer : written by `measured_pages` in `crates/readers/rezzer-read-pdf/tests/code_blocks.rs` | CC0-1.0 | daf32661dd250e21a9c9206178785a4b6cb61fda34ea6defb7b0f0436489686e |
+
 ## Scorecard assertion files (`../scorecard/corpus/`)
 
 `tests/scorecard/corpus/<file>.pdf.facts` holds relational facts about the corpus file `pdf/<file>.pdf`: rows of its tables, its headings, the order of its paragraphs, label and value pairs and link targets. They are written by `scripts/measure/truth.sh` from the file itself (its tags, its invoice XML, its filled form fields) and hold short excerpts of its text. Each assertion file is derived from its PDF file and keeps the license of that file, as listed above. Assertion files exist only for files of this manifest. The two files of `remote.tsv` are US government work (NIST) and CC BY 4.0 (arXiv); only the NIST file has an assertion file.

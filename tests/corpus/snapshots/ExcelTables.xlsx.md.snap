@@ -7,7 +7,7 @@ title: "ExcelTables.xlsx"
 description: "XLSX, 1 sheet, 2013-07-16. 2 tables, 6 formulas."
 resource: "<corpus>/office/ExcelTables.xlsx"
 tags: ["rezzer", "xlsx"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: explicit
 status: stable
@@ -16,7 +16,7 @@ source_size: 9457
 file_modified: <modified>
 format: xlsx
 detected_by: "zip with [Content_Types].xml main part spreadsheetml"
-reader: "sheet/0.1.0"
+reader: "sheet/0.1.1"
 completeness: complete
 losses: 0
 created: "2006-09-21T08:52:22Z"

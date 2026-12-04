@@ -199,7 +199,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/text-utf8-gutenberg-faust.txt",
     "reader": {
       "id": "text",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "fed2a58edd6910ee96d27ada614d34bcc41f03750d86541c41246bb74c564ff7",
     "size": 218440

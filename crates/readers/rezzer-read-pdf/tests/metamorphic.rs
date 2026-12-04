@@ -33,6 +33,8 @@ fn pages_of(name: &str) -> (Vec<layoutregions::PageIn>, bool) {
         .map(|p| {
             let mut input = p.input;
             input.given.clear();
+            // The face names the reader's runs; a change of the runs is judged anew.
+            input.face = layoutregions::FaceIn::Unjudged;
             input
         })
         .collect();
@@ -346,6 +348,7 @@ fn page_with_notes(n: u32, pad: bool) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -422,6 +425,7 @@ fn page_with_ink_out_of_place(n: u32) -> layoutregions::PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -463,4 +467,35 @@ fn the_facts_of_a_corpus_page_out_of_place_order_are_the_same_in_both_orders() {
         "{name}: pages the reader hands over out of place order"
     );
     assert_facts_in_both_orders(name, &pages, tagged);
+}
+
+/// The grid of tall cells in drawn rows (`common::drawn_rows_page`), rebuilt by its drawn rows:
+/// every change that keeps its meaning (scale, shift, jitter, runs split or joined, rules in
+/// pieces or as bars, primitives in another order) keeps the engine's read of it as a table,
+/// with no break.
+#[test]
+fn a_grid_of_tall_cells_in_drawn_rows_reads_the_same_under_every_change() {
+    let bytes = common::drawn_rows_page(common::DrawnRows::Rules);
+    let (_, pages) = common::read_engine_pages(&bytes);
+    let inputs: Vec<layoutregions::PageIn> = pages
+        .into_iter()
+        .map(|p| {
+            let mut input = p.input;
+            input.given.clear();
+            input.face = layoutregions::FaceIn::Unjudged;
+            input
+        })
+        .collect();
+    let decide = |p: &[layoutregions::PageIn]| -> Vec<Decisions> {
+        rezzer_read_pdf::engine_decisions(p, false)
+    };
+    let base = decide(&inputs);
+    assert!(
+        base[0].iter().any(|d| d.0 == layoutregions::Kind::Table),
+        "{:?}",
+        base[0].iter().map(|d| d.0).collect::<Vec<_>>()
+    );
+    let findings = meta::sweep(&inputs, &Transform::ALL, &decide);
+    let broken: Vec<String> = meta::break_lines("drawn rows", &findings);
+    assert_eq!(broken, [""; 0], "{findings:#?}");
 }

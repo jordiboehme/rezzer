@@ -71,6 +71,8 @@ pub(super) struct Reading {
     pub unsure: Vec<(Family, Unsure)>,
     /// The text the readers refused and keep as it stands: the ids of its runs and why.
     pub doubts: Vec<(Family, Vec<u32>, &'static str)>,
+    /// The runs of `doubts` kept as laid out, aligned (see `tables::Found::laid`).
+    pub laid: Vec<u32>,
     /// What a bound or the stop cut short in the segments the readers read by.
     pub issues: Vec<layoutregions::Issue>,
     /// The cells of rows of fields the ruled pass read apart: the ids of each cell's runs
@@ -129,6 +131,19 @@ pub(super) fn read(
             .map(|(t, _)| t.run)
             .collect()
     };
+    // Code is no table and holds no pairs, so no reader here sees it: not the lines of a
+    // preformatted block, and on a page whose monospaced face is code or unsure, no line with
+    // code in its text (the engine reads them as code and as text with code spans). Text in a
+    // grid of drawn lines is the text of its cells, and a value in the face a cell gap from its
+    // label is data: both stay (see `layoutregions::segment::mono::code_text`).
+    let code = code_text(page_in, &grid_frames(drawn));
+    // The code that stays for the cells of a grid: the reader of drawn grids may refuse it.
+    let grid_code: std::collections::HashSet<u32> =
+        code_text(page_in, &[]).difference(&code).copied().collect();
+    if !code.is_empty() {
+        let ids = copy.ids.clone();
+        let _ = copy.take(|i, _| code.contains(&ids[i]));
+    }
     // The footnote legend of an untagged page: a legend set in columns is no table.
     if cx.tree.is_none() {
         let _ = footnotes::take(page, &mut copy, cx.style.legends.get(&page));
@@ -192,7 +207,8 @@ pub(super) fn read(
         &rezzer_layout::pdf::engine_limits(cx.budget),
         stop,
     );
-    let (found, mark) = tables::untagged_marked(page, &mut copy, drawn, &segments, height, stop);
+    let (found, mark) =
+        tables::untagged_marked(page, &mut copy, drawn, &segments, height, &grid_code, stop);
     out.issues = segments.issues;
     let by = |k: usize, ruled: usize| {
         if k < ruled {
@@ -202,6 +218,7 @@ pub(super) fn read(
         }
     };
     out.tables.extend(found.tables);
+    out.laid = found.laid;
     out.cells = found.cells;
     out.own_lines = found.own_lines;
     out.unsure.extend(
@@ -242,4 +259,57 @@ pub(super) fn read(
     }
     out.left = copy;
     out
+}
+
+/// The block of each run of `page` that stands in a preformatted block (see
+/// [`layoutregions::segment::mono::block_of_runs`]), by the run's id: the index of its block on
+/// the page, as the page's one judgement of its face ([`PageIn::face`]) names them.
+pub(super) fn code_blocks(page: &PageIn) -> std::collections::HashMap<u32, u32> {
+    layoutregions::segment::mono::block_of_runs(judged_face(page), page.texts.len())
+        .into_iter()
+        .enumerate()
+        .filter(|(_, b)| *b != u32::MAX)
+        .map(|(i, b)| (i as u32, b))
+        .collect()
+}
+
+/// The ids of the runs of `page` that are code no reader of tables or pairs reads (see
+/// [`layoutregions::segment::mono::code_text`]), by the page's one judgement of its face
+/// ([`PageIn::face`]). `grids` are the frames of the page's grids of drawn lines.
+pub(super) fn code_text(
+    page: &PageIn,
+    grids: &[layoutregions::Bounds],
+) -> std::collections::HashSet<u32> {
+    layoutregions::segment::mono::code_text(judged_face(page), &page.texts, grids)
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c)
+        .map(|(i, _)| i as u32)
+        .collect()
+}
+
+/// The frames of the grids of drawn lines of two cells or more on the page (see
+/// [`layoutregions::segment::drawn::grid_frame`]): the grids the engine segments as grids.
+pub(super) fn grid_frames(drawn: &Drawn<'_>) -> Vec<layoutregions::Bounds> {
+    let Ok(g) = drawn.grids() else {
+        return Vec::new();
+    };
+    g.groups
+        .iter()
+        .filter_map(|group| layoutregions::segment::drawn::grid_frame(g, group))
+        .map(|(b, _, _)| b)
+        .collect()
+}
+
+/// The page's one judgement of its face ([`PageIn::face`]), which the reader always gives (see
+/// `judge_face`).
+fn judged_face(page: &PageIn) -> Option<&layoutregions::segment::mono::PageFace> {
+    match &page.face {
+        layoutregions::FaceIn::Judged(face) => Some(face),
+        layoutregions::FaceIn::NoFace => None,
+        layoutregions::FaceIn::Unjudged => {
+            debug_assert!(false, "the reader judges the face of every page it reads");
+            None
+        }
+    }
 }

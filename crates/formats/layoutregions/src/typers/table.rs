@@ -33,20 +33,23 @@ use crate::extract::table::banded::{
     long_or_prose,
 };
 use crate::extract::table::caption::{FIGURE_NEAR, caption_inside, captions_near};
-use crate::extract::table::grid::{Piece, Shape, amount, grid_cells, set_full, titles_over_values};
+use crate::extract::table::grid::{
+    Around, Piece, Shape, amount, grid_cells_with, rules_across, set_full, titles_over_values,
+};
 use crate::extract::table::ruled::{
     RuledIn, boxed_field, edges, hanging_rows, ruled_cells, sentence_across,
 };
 use crate::extract::table::sections::sections;
 use crate::extract::table::{
-    CONTENTS, CROSSES_LINES, Cells, EMPTY_CELLS, LONG_TEXT, MAX_SQUARES, NO_ROWS_AND_COLUMNS,
-    ROWS_ALIKE, RUNS_ON, RunRange, SHORT_CELL, TableOut, header_of, middle,
+    CONTENTS, CROSSES_LINES, Cells, DRAWN_LINES_UNSURE, EMPTY_CELLS, GUTTERS_STOPPED,
+    GUTTERS_UNSURE, HEADS_STOPPED, LONG_TEXT, MAX_SQUARES, NO_ROWS_AND_COLUMNS, ROWS_ALIKE,
+    RUNS_ON, RunRange, SHORT_CELL, TableOut, header_of, middle,
 };
 use crate::input::{PrimId, TextRun};
 use crate::line::LineRun;
 use crate::region::{Bounds, Kind, Signal};
 use crate::segment::cut::SIZE_STEP;
-use crate::segment::drawn::{Grids, Line, SNAP, grid_frame};
+use crate::segment::drawn::{Grids, Line, SNAP, grid_frame, merged};
 use crate::segment::{Segment, Source};
 use crate::typers::{Lined, PageView, Typed, lined, seg_runs, signal, text_alone};
 
@@ -70,6 +73,14 @@ pub const TOTALS_UNDER: u16 = 900;
 pub const TOTALS_LABELS: u16 = 100;
 /// `totals.end_rule`: a rule across the money columns stands between the table and them.
 pub const TOTALS_RULE: u16 = 50;
+
+/// A filled box wider than high and no higher than this many points is a rule drawn as a box
+/// (as a producer draws a thin line, or a host gives one): it states a drawn row as a line
+/// does. The PDF reader takes a rect so thin as a rule too (`hsegs` in its tables), with the
+/// same bound, the snap of drawn lines. A rule's thickness does not follow the size of the text
+/// beside it, so the bound is in points, not a share of the text size; a shaded band behind a
+/// row is as high as its line of text or more, and is no rule.
+const RULE_BAR: f32 = SNAP;
 
 /// Why a reading is refused because a paragraph set full (justified) stands in pieces.
 const SET_FULL: &str = "its lines are a paragraph set full";
@@ -254,7 +265,8 @@ fn speaks_for(why: &'static str) -> Option<Speaks> {
         LONG_TEXT | RUNS_ON | SET_FULL | ADDRESS_TEXT | SENTENCE_TEXT => Some(Speaks::Paragraph),
         ON_PICTURE | TINY_TEXT | FIGURE_NEAR => Some(Speaks::Figure),
         PAGE_FRAME | MANY_COLUMNS | EMPTY_CELLS | NO_ROWS_AND_COLUMNS | CROSSES_LINES | COMB
-        | ROWS_ALIKE | CONTENTS | SIDE_BLOCKS | ALTERNATING | INTERLEAVED | STRIP_INSIDE => {
+        | ROWS_ALIKE | CONTENTS | SIDE_BLOCKS | ALTERNATING | INTERLEAVED | STRIP_INSIDE
+        | DRAWN_LINES_UNSURE | GUTTERS_UNSURE | GUTTERS_STOPPED | HEADS_STOPPED => {
             Some(Speaks::Spatial)
         }
         _ => None,
@@ -971,7 +983,39 @@ fn lines(view: &PageView<'_>, seg: &Segment, given: bool) -> Find {
         return refused(Speaks::Figure, FIGURE_NEAR);
     }
     let rows_needed = if table_caption { 2 } else { 3 };
-    match grid_cells(&runs, &pieces, rows_needed, table_caption) {
+    // The drawn rules across the whole width of the lines, top to bottom: the drawn rows a
+    // grid of cut tall cells stands in. Ends meet within the snap of the drawn lines. A filled
+    // bar no higher than [`RULE_BAR`] is a rule drawn as a box: it states a row as a line does.
+    let bars = view.page.boxes.iter().filter_map(|x| {
+        let (w, h) = (x.bounds.x1 - x.bounds.x0, x.bounds.y1 - x.bounds.y0);
+        (x.filled && !x.widget && h <= RULE_BAR && w > h).then_some(Line {
+            at: (x.bounds.y0 + x.bounds.y1) / 2.0,
+            from: x.bounds.x0,
+            to: x.bounds.x1,
+        })
+    });
+    let drawn = merged(view.hs().iter().copied().chain(bars).collect());
+    let rules = rules_across(&drawn, b[0], b[2]);
+    // The lines that hold code the face marks: no look for gutters cuts them.
+    let face_code = view.face_code();
+    let code: Vec<bool> = pieces
+        .iter()
+        .map(|line| {
+            line.iter().any(|p| {
+                (p.start..p.end).any(|k| face_code.get(prim(k) as usize).copied().unwrap_or(false))
+            })
+        })
+        .collect();
+    let around = Around {
+        rules: &rules,
+        code: &code,
+        ..Around::default()
+    };
+    let read = grid_cells_with(&runs, &pieces, around, rows_needed, table_caption);
+    if read.as_ref().err() == Some(&GUTTERS_STOPPED) {
+        view.gutters_stopped();
+    }
+    match read {
         Ok(t) => {
             if !given && let Some(why) = view.area().refuses(b, &sizes) {
                 return refused_for(why);
@@ -1442,6 +1486,20 @@ fn lone_pair_of(mut runs: Vec<&crate::input::TextRun>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Drawn rows of tall cells whose lines cannot be set beside each other are kept as laid
+    /// out: the refusal speaks for the spatial reading, as the reader keeps the text.
+    #[test]
+    fn unsure_lines_of_tall_cells_speak_for_the_text_as_laid_out() {
+        assert_eq!(
+            super::speaks_for(super::DRAWN_LINES_UNSURE),
+            Some(super::Speaks::Spatial)
+        );
+        assert_eq!(
+            super::speaks_for(super::RUNS_ON),
+            Some(super::Speaks::Paragraph)
+        );
+    }
+
     /// The grids a line is tested against are all the grids the
     /// test of every grid accepted by their place across (`sentences_across` before the
     /// indexed search looked at every grid of two rows and two columns): 60 seeded pages of grids of
@@ -1488,6 +1546,8 @@ mod tests {
                 root: SegId(0),
                 issues: Vec::new(),
                 short: Vec::new(),
+                edges: Default::default(),
+                face: None,
             };
             let grids = GridsAcross::of(&segs);
             for _ in 0..100 {

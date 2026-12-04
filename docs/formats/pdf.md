@@ -57,7 +57,7 @@ A PDF page has no paragraphs and no tables. It has pieces of text at places, dra
 Regions:
 
 - Rezzer cuts each page into regions. It cuts at the boxes and grids the page draws, at the white space between columns and blocks and where the style of the text changes. Every piece of text ends in exactly one region
-- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, footnotes, running header or running footer. The title on page 1 is a kind of its own
+- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, code, footnotes, running header or running footer. The title on page 1 is a kind of its own
 - A kind needs evidence. Each kind looks for its own signs in the region. For a table these are drawn cells, a header row and columns that the rows share. The signs add up to a score from 0 to 1000. A kind wins only when its score is high enough and clearly ahead of the next kind
 - Where it can, Rezzer measures against the file itself, not against fixed numbers: its body text size, its heading sizes, the gaps between its lines. So a page set larger or smaller is read by the same rules
 - In a tagged PDF a region that the tags state keeps the kind the tags give it
@@ -67,8 +67,24 @@ Reading order:
 - Columns are read one after the other, each from top to bottom. A title, a picture or a table across the columns parts them into bands
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
+- One line with a colon alone is not enough. It is a pair only when its value is a number, a date or a code, when a gap stands before the value, when a line right over or under it has a label too, or when the page holds other pairs or a table. A title like `Rules in Eta: A Short Guide` stays text
 - The rows of a table stay in order, a heading stands before its section and a caption stays with its picture
 - The order of blocks that do not depend on each other has no meaning: an address beside a date box, boxes at the side, the columns of a footer. It can differ from the order you would read them in
+
+Code:
+
+- Code is often set in a monospaced font, where every character has the same width. Rezzer knows such a font by its flag in the file or by its widths. The name of the font does not count
+- A listing is all lines in a monospaced font with no line of other text between them. Blank lines between its parts do not end it. A gap of more than about three blank lines does. Rezzer reads the listing as a whole. It becomes one code block when some of its lines start one or more characters further right than the others and it is not the rows of a table. Lines at the left edge, a comment that wraps to the next line and comments set in a column after their values are part of the block. A blank gap between two parts becomes one empty line. A listing on one page is one block, also when it stands on a drawn background, and every line keeps its indent from the leftmost line of the listing. The block keeps its lines and the spaces at their start, so the indent of YAML or Python stays. Rezzer does not read pairs, tables or lists in it. It does not guess the language
+- A listing that goes on over a page break is read across the break. The running header, the footer and the page number do not end it. When the part on one page is code, the part on the other page is code too, even a single line. Each page gets its own block
+- On a page where the monospaced font is used for code, Rezzer never reads pairs or tables in its code, at any length. A line all in that font between lines of text is a code block, even a single line. A monospaced word or statement inside a line of text is inline code, also when it fills most of the line. A paragraph with inline code stays one paragraph
+- A table drawn with lines is a table on every page. Text in its cells is the text of the cells, also when it is set in a monospaced font, so a page with code keeps its tables whole. A value in that font a cell gap away from its label or from the other cells of its row is data too, and lines all in that font that are set in columns stay a table. Such pairs and tables read as on a page without code
+- A forms page or an invoice often sets its values, an address or a whole page in a monospaced font. Those lines are no code. Rezzer decides first, for each page, whether the font is used for code, for data or whether that is not clear. It is code only on a page with text in another font and only where it is not set larger than that text. A form sets its values larger than its labels. On top of that, at least half of the lines in that font must stand in indented listings, or, on a page with no such line, the font must stand inside running text, a word space from the words beside it. A form sets its values a cell gap away from their labels
+- It is data on the signs of a form or a print run: the page has no running text in another font, or the font is set larger than the text right around it, or its lines are set in columns, or a value stands a cell gap from its label. Such a page reads as any other
+- When neither is clear (a page with running text and lines in that font, but no indented listing), Rezzer does not guess. A line all in that font is kept as laid out, with a note, and is never read as pairs or a table. Code inside a line of text stays plain text of its paragraph
+- A listing that goes on from a page of code at the head of the next page is code there too, whatever that page is
+- A browser draws a light box behind inline code. Such a box is no cell and no part of a table, and it does not split the paragraph. A box after a label that ends in a colon, or a cell gap away from the text, stays a form field. Lines in a column of a wider line, lines that end in one column like amounts and the rows of a table with wide gaps between its cells are no code either
+- A monospaced word or statement inside a line of text becomes inline code, but only on a page where the font is used for code. It must be set on the same baseline as the text, not larger than it and about a word space away from it. A value that a form prints into a line of labels is set larger, off the baseline or a cell gap away, so it stays plain text. A number, an amount or a date stays plain text too. Inline code that goes over the end of a line stays one piece
+- In the JSON the region of a code block has the kind `preformatted`
 
 A region that no kind is clear for:
 
@@ -100,7 +116,7 @@ How many notes you get:
 Regions in the JSON:
 
 - The JSON model lists the regions of every page in `regions`. The Markdown does not show this list
-- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code`, `footnote_legend` or `spatial` (a region kept as laid out)
+- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code` (a barcode), `preformatted` (a code block), `footnote_legend` or `spatial` (a region kept as laid out)
 - `page` and `anchor`: the page and the block or table the region became, like `p1:b30` or `p1:t2`
 - `bounds`: the box of the region on the page in points, as `x0, y0, x1, y1` from the lower left corner
 - `certainty`: `exact` (the file states it), `rule` (found from the layout) or `unsure`. A region that is `unsure` with the kind `spatial` is kept as laid out. Text that a table finder did not read is `unsure` too, but it keeps its kind and is written as usual

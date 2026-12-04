@@ -9,7 +9,7 @@ mod common;
 
 use common::*;
 use rezzer_model::Document;
-use scorecard::check::{Place, check};
+use scorecard::check::{Place, Verdict, check};
 use scorecard::doc::View;
 use scorecard::facts::parse;
 use serde_json::json;
@@ -23,8 +23,24 @@ fn outcome(doc: &Document, line: &str) -> (bool, Place) {
     let facts = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
     assert_eq!(facts.len(), 1, "{line}");
     let outcome = check(&View::of(doc), &facts[0].fact);
-    (outcome.pass, outcome.place)
+    (outcome.pass(), outcome.place)
 }
+
+/// What the read says about the one fact of `line`.
+fn verdict(doc: &Document, line: &str) -> Verdict {
+    let facts = parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    assert_eq!(facts.len(), 1, "{line}");
+    check(&View::of(doc), &facts[0].fact).verdict
+}
+
+/// Each line with its verdict.
+fn judge(doc: &Document, lines: &[(&str, Verdict)]) {
+    for (line, want) in lines {
+        assert_eq!(verdict(doc, line), *want, "{line}");
+    }
+}
+
+use Verdict::{Held, Missing, Wrong};
 
 /// Each line with whether it holds.
 fn expect(doc: &Document, lines: &[(&str, bool)]) {
@@ -619,4 +635,810 @@ fn a_fact_written_twice_counts_once() {
     assert_eq!(score.classes[&Class::Pair].passed, 1);
     assert_eq!(score.classes[&Class::Text].total, 1);
     assert_eq!(score.failing.len(), 1);
+}
+
+// Held, missing and wrong for every kind. All words are invented.
+
+/// A two-cell table, a line pair and two loose paragraphs.
+fn pairs() -> Document {
+    doc(vec![
+        table("p1:t1", 0, &[&["Colour", "Teal"], &["Size", "Large"]]),
+        paragraph("p1:b1", "Shade: Amber"),
+        paragraph("p1:b2", "Weight"),
+        paragraph("p1:b3", "Heavy"),
+    ])
+}
+
+#[test]
+fn pair_held() {
+    judge(
+        &pairs(),
+        &[
+            ("pair: Colour == Teal [pair]", Held),
+            ("pair: Shade == Amber [pair]", Held),
+        ],
+    );
+}
+
+#[test]
+fn pair_wrong() {
+    judge(
+        &pairs(),
+        &[
+            // The label with another value.
+            ("pair: Colour == Large [pair]", Wrong),
+            ("pair: Shade == Heavy [pair]", Wrong),
+            // The value with another label.
+            ("pair: Weight == Teal [pair]", Wrong),
+            ("pair: Weight == Amber [pair]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn pair_missing() {
+    judge(&pairs(), &[("pair: Weight == Heavy [pair]", Missing)]);
+}
+
+#[test]
+fn pair_lost_is_wrong() {
+    judge(
+        &pairs(),
+        &[
+            ("pair: Weight == Feather [pair]", Wrong),
+            ("pair: * == Feather [pair]", Wrong),
+        ],
+    );
+}
+
+/// A table with a marked header row and two loose paragraphs.
+fn fruit() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            1,
+            &[&["Name", "Count"], &["Apple", "7"], &["Pear", "9"]],
+        ),
+        paragraph("p1:b1", "Plum"),
+        paragraph("p1:b2", "Fig"),
+    ])
+}
+
+#[test]
+fn row_held() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Apple | 7 [table]", Held),
+            ("same_row: 9 | Pear [table]", Held),
+        ],
+    );
+}
+
+#[test]
+fn row_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Apple | 9 [table]", Wrong),
+            ("row: 7 | Apple [table]", Wrong),
+            ("same_row: Apple | 9 [table]", Wrong),
+            ("row: Apple | Quince [table]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn row_missing() {
+    judge(
+        &fruit(),
+        &[
+            ("row: Plum | Fig [table]", Missing),
+            ("row: Apple | Plum [table]", Missing),
+            ("row: Plum [table]", Missing),
+            ("same_row: Plum | Fig [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn cell_under_held() {
+    judge(&fruit(), &[("cell_under: Count => 7 [table]", Held)]);
+    // A table that marks no header row has its first row as one.
+    let unmarked = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Name", "Count"], &["Apple", "7"]],
+    )]);
+    judge(&unmarked, &[("cell_under: Count => 7 [table]", Held)]);
+}
+
+#[test]
+fn cell_under_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("cell_under: Count => Apple [table]", Wrong),
+            ("cell_under: Count => Quince [table]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn cell_under_missing() {
+    judge(
+        &fruit(),
+        &[
+            ("cell_under: Plum => Fig [table]", Missing),
+            ("cell_under: Count => Fig [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_held() {
+    judge(&fruit(), &[("not_row: Apple | 9 [table]", Held)]);
+}
+
+#[test]
+fn not_row_wrong() {
+    judge(
+        &fruit(),
+        &[
+            ("not_row: Apple | 7 [table]", Wrong),
+            // A lost text never holds a fact, not even one that says something is not so.
+            ("not_row: Apple | Quince [table]", Wrong),
+        ],
+    );
+}
+
+/// A value glued to the label after it on its line, as a reader that joins two runs reads it.
+fn glued_pay() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            0,
+            &[
+                &["Brim", "Nay Quill", "", "3"],
+                &["Dorn", "1 Tarn", "", "101"],
+            ],
+        ),
+        paragraph("p1:b1", "Wick: 5,00 Moss"),
+    ])
+}
+
+/// The same lines read right: each text in a cell of its own, and a line `LABEL: VALUE`.
+fn apart_pay() -> Document {
+    doc(vec![
+        table(
+            "p1:t1",
+            0,
+            &[
+                &["Brim", "Nay", "Quill", "3"],
+                &["Dorn", "1", "Tarn", "101"],
+            ],
+        ),
+        paragraph("p1:b1", "Wick: 5,00"),
+        paragraph("p1:b2", "Moss"),
+    ])
+}
+
+#[test]
+fn not_cell_wrong_on_a_value_glued_to_the_next_label() {
+    judge(
+        &glued_pay(),
+        &[
+            ("not_cell: Nay | Quill [pair]", Wrong),
+            ("not_cell: Quill | Nay [pair]", Wrong),
+            ("not_cell: #1 | Tarn [pair]", Wrong),
+            // One pair value of a line `LABEL: VALUE` holds both.
+            ("not_cell: #5 | Moss [pair]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_held_when_both_texts_stand_apart() {
+    judge(
+        &apart_pay(),
+        &[
+            ("not_cell: Nay | Quill [pair]", Held),
+            ("not_cell: #1 | Tarn [pair]", Held),
+            ("not_cell: #5 | Moss [pair]", Held),
+            // One row holds both, in two cells: that is no glued cell.
+            ("not_cell: Brim | 3 [pair]", Held),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_missing_when_a_text_is_lost() {
+    judge(
+        &apart_pay(),
+        &[
+            ("not_cell: Nay | Fehlt [pair]", Missing),
+            ("not_cell: Fehlt | Quill [pair]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_reads_back_as_written() {
+    let facts = parse("not_cell: ~A b | #1.5 [pair]").unwrap();
+    assert_eq!(facts[0].fact.to_string(), "not_cell: ~A b | #1.5 [pair]");
+    assert!(facts[0].fact.is_negative());
+}
+
+/// A heading and a paragraph.
+fn headed() -> Document {
+    doc(vec![
+        heading("p1:b1", 2, "Overview"),
+        paragraph("p1:b2", "Summary"),
+    ])
+}
+
+#[test]
+fn heading_held() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Overview [heading]", Held),
+            ("heading: Overview level 2 [heading]", Held),
+        ],
+    );
+}
+
+#[test]
+fn heading_wrong() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Overview level 3 [heading]", Wrong),
+            ("heading: Outline [heading]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn heading_missing() {
+    judge(
+        &headed(),
+        &[
+            ("heading: Summary [heading]", Missing),
+            ("heading: Summary level 2 [heading]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn order_held_and_wrong() {
+    judge(
+        &headed(),
+        &[
+            ("order: Overview << Summary [order]", Held),
+            ("order: Summary << Overview [order]", Wrong),
+            ("order: Summary << Summary [order]", Wrong),
+            ("order: Outline << Summary [order]", Wrong),
+        ],
+    );
+}
+
+#[test]
+fn text_held() {
+    judge(&headed(), &[("text: Summary [text]", Held)]);
+}
+
+#[test]
+fn text_lost_is_wrong() {
+    judge(&headed(), &[("text: Outline [text]", Wrong)]);
+}
+
+#[test]
+fn link_held_and_missing() {
+    let linked = doc(vec![spatial(
+        "p1:b1",
+        &[&["Contact"]],
+        &["https://example.org/a"],
+    )]);
+    judge(
+        &linked,
+        &[
+            ("link: https://example.org/a [link]", Held),
+            ("link: https://example.org/b [link]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn the_line_pairs_are_read_once_per_view() {
+    use scorecard::check::line_pairs_of;
+    let view = View::of(&pairs());
+    let first = line_pairs_of(&view);
+    assert_eq!(first, &[("Shade".to_string(), "Amber".to_string())]);
+    // The second call gives the same list, not a new one.
+    assert!(std::ptr::eq(first, line_pairs_of(&view)));
+}
+
+// A text over adjacent units, hyphens, bullets and a short value in several columns. All
+// words are invented.
+
+#[test]
+fn a_text_over_two_adjacent_units_is_split_and_missing() {
+    let d = doc(vec![table("p1:t1", 0, &[&["Amount due:", "12.34"]])]);
+    judge(&d, &[("text: Amount due: 12.34 [text]", Missing)]);
+}
+
+#[test]
+fn a_split_over_a_row_with_a_third_cell_is_lost() {
+    let d = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Amount due:", "12.34", "Brim"]],
+    )]);
+    judge(&d, &[("text: Amount due: 12.34 [text]", Wrong)]);
+}
+
+#[test]
+fn a_text_glued_to_other_text_is_still_lost() {
+    let d = doc(vec![
+        paragraph("p1:b1", "Filed as"),
+        paragraph("p1:b2", "alone, b Further sums"),
+    ]);
+    judge(&d, &[("text: ~Filed as alone, [text]", Wrong)]);
+}
+
+#[test]
+fn a_whole_block_must_end_where_the_term_ends() {
+    let ends = doc(vec![
+        paragraph("p1:b1", "Swirl"),
+        paragraph("p1:b2", "Lorem ipsum dolor sit amet"),
+    ]);
+    judge(
+        &ends,
+        &[("text: Swirl Lorem ipsum dolor sit amet [text]", Missing)],
+    );
+    let runs_on = doc(vec![
+        paragraph("p1:b1", "Swirl"),
+        paragraph("p1:b2", "Lorem ipsum dolor sit amet more"),
+    ]);
+    judge(
+        &runs_on,
+        &[("text: Swirl Lorem ipsum dolor sit amet [text]", Wrong)],
+    );
+}
+
+#[test]
+fn a_long_lead_may_end_inside_its_last_unit() {
+    let d = doc(vec![
+        paragraph("p1:b1", "Wimble trent sorrow quell"),
+        paragraph(
+            "p1:b2",
+            "dorn brask varrow plinth zimble fenwick and so it goes",
+        ),
+    ]);
+    judge(
+        &d,
+        &[(
+            "text: ~Wimble trent sorrow quell dorn brask varrow plinth zimble fenwick [text]",
+            Missing,
+        )],
+    );
+}
+
+#[test]
+fn a_soft_hyphen_and_a_line_end_hyphen_read_alike() {
+    use scorecard::text::norm;
+    let cell = doc(vec![table("p1:t1", 0, &[&["QUILL-\nWORK"]])]);
+    judge(&cell, &[("row: QUILL-WORK [table]", Held)]);
+    let lines = doc(vec![paragraph("p1:b1", "the quill-\nwork goes on")]);
+    judge(
+        &lines,
+        &[
+            ("text: the quill\u{AD} work goes on [text]", Held),
+            ("text: the quill-work goes on [text]", Held),
+        ],
+    );
+    assert_eq!(norm("a - b"), "a - b");
+    assert_eq!(norm("mid\u{AD}way"), "midway");
+}
+
+#[test]
+fn a_leading_bullet_is_no_text() {
+    use scorecard::text::norm;
+    let d = doc(vec![
+        json!({ "type": "list", "ordered": false, "anchor": "p1:b1",
+        "items": [[paragraph("p1:b2", "Guide 17")]] }),
+    ]);
+    judge(&d, &[("text: \u{2022} Guide 17 [text]", Held)]);
+    assert_eq!(norm("a \u{2022} b"), "a \u{2022} b");
+}
+
+#[test]
+fn cell_under_a_value_in_two_columns_is_wrong() {
+    // The header and the value are cells of one table, and no cell under the header holds
+    // the value: the read says otherwise, however often the value stands.
+    let twice = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Test A", "Test B", "Test C"], &["", "7.", "7."]],
+    )]);
+    judge(&twice, &[("cell_under: Test A => 7. [table]", Wrong)]);
+    let once = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Test A", "Test B"], &["", "7."]],
+    )]);
+    judge(&once, &[("cell_under: Test A => 7. [table]", Wrong)]);
+}
+
+#[test]
+fn a_word_broken_at_the_end_of_a_unit_is_split() {
+    // A line-end hyphen joins the next block as it joins the next line (see `norm`).
+    let d = doc(vec![
+        paragraph("p1:b1", "BRIM QUILL-"),
+        paragraph("p1:b2", "WORK"),
+        paragraph("p1:b3", "Fenwick"),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: BRIM QUILL-WORK [text]", Missing),
+            ("row: BRIM QUILL-WORK | Fenwick [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_on_a_split_text_is_missing() {
+    // No row holds both: the read does not say them as one text, so it does not say the fact.
+    let d = doc(vec![
+        paragraph("p1:b1", "(1A) Varrow pay to"),
+        paragraph("p1:b2", "the plinth"),
+        paragraph("p1:b3", "Dorn"),
+    ]);
+    judge(
+        &d,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Missing)],
+    );
+}
+
+#[test]
+fn a_label_cut_over_two_rows_is_lost_for_a_row() {
+    // The read cuts the label over two rows and sets its second half beside the value.
+    let d = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Brim", "Amount"], &["due", "12.34"]],
+    )]);
+    judge(
+        &d,
+        &[
+            ("row: Amount due | 12.34 [table]", Wrong),
+            // As a text it stands, cut over cells: missing.
+            ("text: Amount due 12.34 [text]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_row_with_the_head_of_a_text_in_a_row_is_wrong() {
+    // A row holds Dorn and the head of the other text.
+    let cut = doc(vec![table(
+        "p1:t1",
+        0,
+        &[&["Dorn", "Varrow pay to"], &["the plinth", ""]],
+    )]);
+    judge(
+        &cut,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Wrong)],
+    );
+    let out_of_table = doc(vec![
+        table("p1:t1", 0, &[&["Dorn", "Varrow pay to"]]),
+        paragraph("p1:b1", "the plinth"),
+    ]);
+    judge(
+        &out_of_table,
+        &[("not_row: Dorn | Varrow pay to the plinth [table]", Wrong)],
+    );
+}
+
+#[test]
+fn a_text_cut_into_two_cells_is_lost_for_a_structure_fact() {
+    // A structure fact names a cell by its whole text: a read that has it only cut into two
+    // cells has no such cell. A text fact takes the cut as missing.
+    let d = doc(vec![table(
+        "p1:t1",
+        1,
+        &[&["Brim", ""], &["Amount due:", "12.34"]],
+    )]);
+    judge(
+        &d,
+        &[
+            ("cell_under: Brim => Amount due: 12.34 [table]", Wrong),
+            ("row: Amount due: 12.34 [table]", Wrong),
+            ("text: Amount due: 12.34 [text]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn a_suspended_hyphen_stays_apart() {
+    use scorecard::text::norm;
+    // A hyphen and a space inside one line are text: only a line or block end joins.
+    assert_eq!(norm("Brim- und Quill"), "Brim- und Quill");
+    let glued = doc(vec![paragraph("p1:b1", "Brim-und Quill")]);
+    judge(&glued, &[("text: Brim- und Quill [text]", Wrong)]);
+    let apart = doc(vec![paragraph("p1:b1", "Brim- und Quill")]);
+    judge(&apart, &[("text: Brim- und Quill [text]", Held)]);
+}
+
+#[test]
+fn a_list_item_is_matched_with_and_without_its_number() {
+    let d = doc(vec![list(
+        "p1:l1",
+        Some(16),
+        &["Plain wages", "Brim share"],
+    )]);
+    judge(
+        &d,
+        &[
+            ("text: 16. Plain wages [text]", Held),
+            ("text: Plain wages [text]", Held),
+            ("text: 17. Brim share [text]", Held),
+            // The read gives another number: it says something else.
+            ("text: 1. Plain wages [text]", Wrong),
+            ("order: 16. Plain wages << 17. Brim share [order]", Held),
+        ],
+    );
+    // A bullet list gives no number.
+    let bullets = doc(vec![list("p1:l1", None, &["Plain wages"])]);
+    judge(
+        &bullets,
+        &[
+            ("text: Plain wages [text]", Held),
+            ("text: 1. Plain wages [text]", Wrong),
+        ],
+    );
+    // A term that names a line is compared with that line alone.
+    let lined = doc(vec![list("p1:l1", Some(3), &["Plain wages\nof the yard"])]);
+    judge(
+        &lined,
+        &[
+            ("text: 3. Plain wages of the yard [text]", Held),
+            ("text: Plain wages of the yard [text]", Held),
+        ],
+    );
+}
+
+#[test]
+fn a_table_text_with_a_number_is_missing_beside_a_list_item() {
+    let d = doc(vec![
+        list("p1:l1", Some(1), &["Period"]),
+        paragraph("p1:b1", "from - to"),
+    ]);
+    judge(&d, &[("row: 1. Period | from - to [table]", Missing)]);
+}
+
+#[test]
+fn a_closing_parenthesis_number_reads_as_a_point() {
+    use scorecard::text::norm;
+    assert_eq!(norm("22) Ink"), "22. Ink");
+    assert_eq!(norm("123456789) Ink"), "123456789. Ink");
+    // Ten digits, no space after it, a letter or text before it: no list number.
+    assert_eq!(norm("1234567890) Ink"), "1234567890) Ink");
+    assert_eq!(norm("22)Ink"), "22)Ink");
+    assert_eq!(norm("a) Ink"), "a) Ink");
+    assert_eq!(norm("Ink 22) Ink"), "Ink 22) Ink");
+    // A list label and a cell that prints the number with a parenthesis compare alike.
+    let d = doc(vec![
+        list("p1:l1", Some(22), &["Ink"]),
+        table("p1:t1", 0, &[&["22) Ink", "Quill"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: 22) Ink [text]", Held),
+            ("row: 22. Ink | Quill [table]", Held),
+        ],
+    );
+}
+
+#[test]
+fn a_list_number_is_no_amount_and_no_text_of_its_own() {
+    // The amount 10 is lost; only an item numbered 10 stands.
+    let d = doc(vec![
+        list("p1:l1", Some(10), &["Plain wages"]),
+        table("p1:t1", 0, &[&["Brim", "7"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("text: #10 [text]", Wrong),
+            ("text: 10. [text]", Wrong),
+            ("not_row: Brim | #10 [table]", Wrong),
+            ("not_row: Brim | 10. [table]", Wrong),
+            ("order: #10 << Brim [order]", Wrong),
+            ("order: 10. << Brim [order]", Wrong),
+            ("row: Brim | #10 [table]", Wrong),
+            ("row: Brim | 10. [table]", Wrong),
+            // A fact that names the item's text with its number still sees it.
+            ("text: 10. Plain wages [text]", Held),
+            ("not_row: 10. Plain wages | Brim [table]", Held),
+            ("order: 10. Plain wages << Brim [order]", Held),
+        ],
+    );
+    // A lost cell value that is a bare number is not found in a list label.
+    let d = doc(vec![
+        list("p1:l1", Some(1), &["Plain wages"]),
+        table("p1:t1", 1, &[&["Brim"], &["Quill"]]),
+    ]);
+    judge(
+        &d,
+        &[
+            ("cell_under: Brim => 1. [table]", Wrong),
+            ("cell_under: Brim => #1 [table]", Wrong),
+        ],
+    );
+    // An order term that is only the number of an item is not found in its label.
+    let d = doc(vec![
+        list("p1:l1", Some(3), &["Plain wages"]),
+        paragraph("p1:b1", "Brim"),
+    ]);
+    judge(&d, &[("order: 3. << Brim [order]", Wrong)]);
+}
+
+// A table kept as laid out, aligned, one block a line: a cell of several lines stands down one
+// stack of pieces. All words are invented.
+
+/// A cell of three lines beside a cell of one line, and a short piece under that one.
+fn kept_grid() -> Document {
+    doc(laid_run(
+        "p1:b1",
+        &[
+            &[(0, "Mark if"), (20, "(a) Aye")],
+            &[(0, "kept by"), (20, "(b) Bee")],
+            &[(0, "you"), (40, "Brim")],
+        ],
+    ))
+}
+
+#[test]
+fn a_cell_text_down_one_stack_is_missing_not_lost() {
+    judge(
+        &kept_grid(),
+        &[("text: Mark if kept by you [text]", Missing)],
+    );
+}
+
+#[test]
+fn a_stack_never_makes_a_fact_held() {
+    judge(
+        &kept_grid(),
+        &[
+            ("text: Mark if kept by you [text]", Missing),
+            (
+                "row: Mark if kept by you | (a) Aye (b) Bee [table]",
+                Missing,
+            ),
+            ("cell_under: Mark if kept by you => Brim [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn a_term_may_start_at_a_later_piece_of_its_stack() {
+    judge(
+        &kept_grid(),
+        &[
+            ("text: kept by you [text]", Missing),
+            ("text: (b) Bee [text]", Held),
+            // A whole text still ends where a piece ends.
+            ("text: Mark if kept [text]", Wrong),
+            ("text: ~Mark if kept [text]", Missing),
+        ],
+    );
+}
+
+/// A side note laid out in its column beside a column of heads, each head of one or more
+/// lines; the lines of the two columns interleave, so some lines have text in one column only.
+fn noted_heads() -> Document {
+    doc(laid_run(
+        "p1:b1",
+        &[
+            &[(0, "Brood"), (30, "Kin 1")],
+            &[(0, "(see notes)"), (14, "(1) First tag")],
+            &[(14, "(2) Last tag")],
+            &[(0, "Should many"), (14, "(3) Mark")],
+            &[(0, "wards appear,"), (14, "sign")],
+            &[(0, "see notes")],
+            &[(14, "(5) Tick if")],
+            &[(0, "and tick"), (14, "dwelt here")],
+            &[(0, "there")],
+            &[(14, "half year")],
+        ],
+    ))
+}
+
+#[test]
+fn a_line_with_text_only_in_another_column_does_not_break_a_stack() {
+    judge(
+        &noted_heads(),
+        &[
+            (
+                "text: ~Should many wards appear, see notes and tick there [text]",
+                Missing,
+            ),
+            ("text: (3) Mark sign [text]", Missing),
+            ("text: (5) Tick if dwelt here half year [text]", Missing),
+            ("text: ~Brood (see notes) [text]", Missing),
+        ],
+    );
+}
+
+/// The lines of `noted_heads` read as paragraphs, line by line: the side note mixed into the
+/// heads.
+fn mixed_heads() -> Document {
+    doc(vec![
+        paragraph(
+            "p1:b1",
+            "Brood Kin 1 (see notes) (1) First tag (2) Last tag Should many (3) Mark",
+        ),
+        paragraph("p1:b2", "wards appear, sign"),
+        paragraph("p1:b3", "and tick dwelt here"),
+    ])
+}
+
+#[test]
+fn not_cell_wrong_when_one_paragraph_holds_both() {
+    judge(
+        &mixed_heads(),
+        &[
+            ("not_cell: ~Should many | ~(3) Mark [table]", Wrong),
+            ("not_cell: ~and tick | ~dwelt here [table]", Wrong),
+            ("not_cell: ~Brood | ~Kin 1 [table]", Wrong),
+            // Two paragraphs: apart.
+            ("not_cell: ~Should many | ~dwelt here [table]", Held),
+            ("not_cell: ~Should many | ~Fehlt [table]", Missing),
+        ],
+    );
+}
+
+#[test]
+fn not_cell_sees_no_paragraph_in_a_laid_out_line() {
+    // A line kept as laid out holds both in two columns: no paragraph, no cell.
+    judge(
+        &noted_heads(),
+        &[
+            ("not_cell: ~Should many | ~(3) Mark [table]", Held),
+            ("not_cell: ~and tick | ~dwelt here [table]", Held),
+        ],
+    );
+}
+
+#[test]
+fn a_row_over_a_laid_out_run_is_missing() {
+    judge(
+        &kept_grid(),
+        &[
+            (
+                "row: Mark if kept by you | (a) Aye (b) Bee [table]",
+                Missing,
+            ),
+            (
+                "same_row: (a) Aye (b) Bee | Mark if kept by you [table]",
+                Missing,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_stack_needs_a_run_of_blocks_in_one_grid() {
+    // The same lines as blocks that are no run (no grid): no stack, the cell's text is lost.
+    let lone = doc(vec![
+        spatial("p1:b1", &[&["Mark if", "(a) Aye"]], &[]),
+        spatial("p1:b2", &[&["kept by", "(b) Bee"]], &[]),
+        spatial("p1:b3", &[&["you", "", "Brim"]], &[]),
+    ]);
+    judge(&lone, &[("text: Mark if kept by you [text]", Wrong)]);
 }

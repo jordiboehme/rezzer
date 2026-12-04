@@ -74,8 +74,26 @@ pub trait LineRun {
     fn page(&self) -> u32 {
         0
     }
+    /// The run is set in a monospaced face. False when the reader does not know.
+    fn mono(&self) -> bool {
+        false
+    }
+    /// Whether the run is raised or lowered off its line: a footnote reference is raised; the
+    /// base line when the reader does not know.
+    fn shift(&self) -> crate::input::Shift {
+        if self.note() {
+            crate::input::Shift::Raised
+        } else {
+            crate::input::Shift::Base
+        }
+    }
     /// The white space between its words, from the glyphs, in order (see [`GapIn`]).
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_;
+}
+
+/// Whether the engine can read `r` (as [`TextRun::usable`]).
+pub(crate) fn usable_run<R: LineRun>(r: &R) -> bool {
+    crate::input::text_size(r.size()) && crate::input::finite(&[r.x(), r.y(), r.w(), r.h()])
 }
 
 impl LineRun for TextRun {
@@ -111,6 +129,12 @@ impl LineRun for TextRun {
     }
     fn off_axis(&self) -> bool {
         self.off_axis
+    }
+    fn mono(&self) -> bool {
+        self.font_kind == crate::input::FontKind::Monospace
+    }
+    fn shift(&self) -> crate::input::Shift {
+        self.shift
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.gaps.iter().copied()
@@ -157,6 +181,12 @@ impl<R: LineRun> LineRun for &R {
     }
     fn page(&self) -> u32 {
         (**self).page()
+    }
+    fn mono(&self) -> bool {
+        (**self).mono()
+    }
+    fn shift(&self) -> crate::input::Shift {
+        (**self).shift()
     }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         (**self).gaps()
@@ -257,9 +287,15 @@ pub fn text_line<R: LineRun>(runs: &[R]) -> TextLine<'_, R> {
             before = Some(r);
         }
     }
-    // The run with the most characters sets the size and the baseline.
+    // The run with the most characters sets the size and the baseline. Code in a line of text
+    // (a run in a monospaced face beside text in another one, set smaller as code is) does
+    // not: the text around it does.
+    let text_runs = runs
+        .iter()
+        .any(|r| !r.mono() && !r.text().trim().is_empty());
     let main = runs
         .iter()
+        .filter(|r| !text_runs || !r.mono())
         .max_by_key(|r| r.text().chars().count())
         .unwrap_or(&runs[0]);
     TextLine {
@@ -294,7 +330,13 @@ fn overprints(text: &str) -> bool {
 /// and its value set against it (`Name` and `Hinterhaus`). A word cut by a change of style goes
 /// on in a small letter (`Rechnungs` and `nummer`, `Muster` and `mann`): one word. A smaller run after
 /// a word is a raised part of it (`21st`), a word in pieces of one style is one word, and a
-/// number in pieces (a change of font inside `1234,56`) is one number.
+/// number in pieces (a change of font inside `1234,56`) is one number. A raised marker right
+/// after a number is the exception: digits or stars set smaller and higher after a word that
+/// ends in a digit are never read into the number (`100` with a raised `1` is `100 1`, never
+/// the other number `1001`, and `2025.` with a raised `1` is `2025. 1`, never `2025.1`; see
+/// [`crate::extract::pairs::set_apart`]), in a line of any kind.
+/// A raised ordinal after a number stays with it (`21st`), and so do raised cents after a number
+/// and its point or comma (`12,` with a raised `50` is the price `12,50`).
 pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     if r.x() + OVERPRINT * r.size() < ink_end && overprints(r.text()) {
         return true;
@@ -302,6 +344,14 @@ pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
     let Some(b) = before else {
         return false;
     };
+    // A point or comma after the number (a sentence that ends in a year, an amount before a
+    // comma) would make the glued marker a decimal (`2025.1`, `100,1`): it stands after the
+    // number all the same.
+    let end = b.text().trim_end();
+    let end = end.strip_suffix(['.', ',']).unwrap_or(end);
+    if end.ends_with(|c: char| c.is_ascii_digit()) && crate::extract::pairs::set_apart(r, b) {
+        return true;
+    }
     let (last, first) = (
         b.text().split_whitespace().next_back(),
         r.text().split_whitespace().next(),
@@ -323,15 +373,23 @@ pub fn apart<R: LineRun>(before: Option<&R>, r: &R, ink_end: f32) -> bool {
 /// The run that sets the style of a line of `runs`: the one with the most ink characters, the
 /// first of those on a tie; `None` for a line without ink. The style steps of the segmenter
 /// and the table typer's checks of line styles share it.
+///
+/// Code in a line of text (a run in a monospaced face beside text with ink in another face)
+/// sets no style of the line: the text around it does, so a paragraph with code in its lines
+/// keeps one style.
 pub fn line_style<'r>(runs: impl IntoIterator<Item = &'r TextRun>) -> Option<&'r TextRun> {
     let mut best: Option<(&TextRun, usize)> = None;
+    let mut text: Option<(&TextRun, usize)> = None;
     for r in runs {
         let n = ink(&r.text);
         if n > 0 && best.is_none_or(|(_, m)| n > m) {
             best = Some((r, n));
         }
+        if n > 0 && !r.mono() && text.is_none_or(|(_, m)| n > m) {
+            text = Some((r, n));
+        }
     }
-    best.map(|(r, _)| r)
+    text.or(best).map(|(r, _)| r)
 }
 
 /// The ink characters of `text`: white space is not counted.

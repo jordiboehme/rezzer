@@ -163,23 +163,114 @@ pub(crate) fn indexed(text: &str) -> bool {
 /// and a town, and a line of a street or a PO box with its number (words, then a number of
 /// at most four characters: `Musterweg 1`, `Hauptstr. 2a`, `Postfach 12 34`).
 pub(crate) fn postal(lines: &[&str]) -> bool {
-    let town = lines.iter().any(|l| {
-        let mut w = l.split_whitespace();
-        w.next()
-            .is_some_and(|n| n.len() >= 4 && n.chars().all(|c| c.is_ascii_digit()))
-            && w.next().is_some_and(|t| t.chars().any(char::is_alphabetic))
-    });
-    let street = lines.iter().any(|l| {
-        let w: Vec<&str> = l.split_whitespace().collect();
-        w.len() >= 2
-            && w[0]
-                .chars()
-                .all(|c| c.is_alphabetic() || c == '.' || c == '-')
-            && w.last().is_some_and(|n| {
-                n.len() <= 4 && n.chars().next().is_some_and(|c| c.is_ascii_digit())
-            })
-    });
-    town && street
+    lines.iter().any(|l| town_line(l)) && lines.iter().any(|l| street_line(l))
+}
+
+/// A line of a postcode (a number of four digits or more) and a town (`12345 Musterstadt`).
+fn town_line(l: &str) -> bool {
+    let mut w = l.split_whitespace();
+    w.next()
+        .is_some_and(|n| n.len() >= 4 && n.chars().all(|c| c.is_ascii_digit()))
+        && w.next().is_some_and(|t| t.chars().any(char::is_alphabetic))
+}
+
+/// A line of a street or a PO box with its number after it: words, then a number of at most
+/// four characters (`Musterweg 1`, `Hauptstr. 2a`, `Postfach 12 34`).
+pub(crate) fn street_line(l: &str) -> bool {
+    let w: Vec<&str> = l.split_whitespace().collect();
+    w.len() >= 2
+        && w[0]
+            .chars()
+            .all(|c| c.is_alphabetic() || c == '.' || c == '-')
+        && w.last()
+            .is_some_and(|n| n.len() <= 4 && n.chars().next().is_some_and(|c| c.is_ascii_digit()))
+}
+
+/// A line of a street with its number before it, as English letters set it (`10 Lane Road`,
+/// `123 Main St.`): a number of at most five digits and an optional letter, then words that
+/// each start with a capital, the last of them letters only. A line that reads as a town
+/// with its postcode first (see `town_line`: `12345 Townly`) is no such street.
+fn number_first_street(l: &str) -> bool {
+    if town_line(l) {
+        return false;
+    }
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let number = |n: &str| {
+        let digits = n.chars().take_while(char::is_ascii_digit).count();
+        let rest: Vec<char> = n.chars().skip(digits).collect();
+        (1..=5).contains(&digits) && rest.len() <= 1 && rest.iter().all(|c| c.is_alphabetic())
+    };
+    w.len() >= 2
+        && number(w[0])
+        && w[1..]
+            .iter()
+            .all(|x| x.chars().next().is_some_and(char::is_uppercase))
+        && w.last().is_some_and(|x| {
+            x.trim_end_matches('.').chars().all(char::is_alphabetic)
+                && !x.trim_end_matches('.').is_empty()
+        })
+}
+
+/// A town line with its postcode at the end: a US state of two capitals and a ZIP code of
+/// five digits (`Springfield, IL 62704`, also with its four more digits), or a UK postcode
+/// of its two parts (`Townly AB1 2CD`, or the postcode alone).
+fn town_postcode_after(l: &str) -> bool {
+    let w: Vec<&str> = l.split_whitespace().collect();
+    let zip = |z: &str| {
+        let (five, four) = z.split_once('-').unwrap_or((z, ""));
+        five.len() == 5
+            && five.chars().all(|c| c.is_ascii_digit())
+            && (four.is_empty() || (four.len() == 4 && four.chars().all(|c| c.is_ascii_digit())))
+    };
+    let state = |s: &str| s.len() == 2 && s.chars().all(|c| c.is_ascii_uppercase());
+    let us = w.len() >= 3
+        && zip(w[w.len() - 1])
+        && state(w[w.len() - 2])
+        && w[..w.len() - 2]
+            .iter()
+            .any(|x| x.chars().any(char::is_alphabetic));
+    // The outward code: one or two capitals, a digit, a capital or digit or none; the inward
+    // code: a digit and two capitals.
+    let outward = |o: &str| {
+        let c: Vec<char> = o.chars().collect();
+        let letters = c.iter().take_while(|c| c.is_ascii_uppercase()).count();
+        (1..=2).contains(&letters)
+            && c.get(letters).is_some_and(char::is_ascii_digit)
+            && c.len() - letters - 1 <= 1
+            && c[letters + 1..]
+                .iter()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
+    };
+    let inward = |i: &str| {
+        let c: Vec<char> = i.chars().collect();
+        c.len() == 3 && c[0].is_ascii_digit() && c[1..].iter().all(char::is_ascii_uppercase)
+    };
+    let uk = w.len() >= 2 && outward(w[w.len() - 2]) && inward(w[w.len() - 1]);
+    us || uk
+}
+
+/// Whether lines are a postal address as German, English or US letters set it: a town line
+/// (see [`postal`], or with its postcode at the end, see `town_postcode_after`) and, on
+/// another line, a street line (see [`postal`], or with its number first, see
+/// `number_first_street`). One line is never both the street and the town.
+pub(crate) fn postal_any(lines: &[&str]) -> bool {
+    let town = |l: &str| town_line(l) || town_postcode_after(l);
+    let street = |l: &str| street_line(l) || number_first_street(l);
+    lines
+        .iter()
+        .enumerate()
+        .any(|(i, t)| town(t) && lines.iter().enumerate().any(|(j, s)| j != i && street(s)))
+}
+
+/// Whether a line is a line of an address by its own shape: a street or a PO box with its
+/// number, a town with its postcode (in any of the shapes [`postal_any`] reads), or a
+/// care-of line (`c/o` before a name).
+pub(crate) fn address_line(l: &str) -> bool {
+    let care_of = l
+        .split_whitespace()
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("c/o") || w.eq_ignore_ascii_case("c/o."));
+    care_of || street_line(l) || number_first_street(l) || town_line(l) || town_postcode_after(l)
 }
 
 /// Whether blocks of lines side by side on shared baselines are blocks of their own (an

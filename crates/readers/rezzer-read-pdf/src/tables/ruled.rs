@@ -12,14 +12,14 @@ use layoutregions::extract::table::ruled::{
 };
 use layoutregions::extract::table::sections::{CUT_WORK, sections};
 use layoutregions::extract::table::{
-    Cells, SENTENCE_ACROSS, TITLE_WORK, column_across, title_over,
+    Cells, LINES_UNSURE, SENTENCE_ACROSS, TITLE_WORK, column_across, title_over,
 };
 use layoutregions::segment::drawn::{Grids, Line, Unsearched};
 
 use super::banded::{Band, Shared, Taken, banded};
 use super::pairs::{
     Top, claim, field_cuts, field_strips, frame_tops, frames, holds_values, pairs_table,
-    taken_by_grids,
+    taken_by_grids, titles_over_values,
 };
 use super::side::{Beside, SIDE_FOUND_BY, SIDE_WORK, Side, StripKind, side_columns, totals_top};
 use super::*;
@@ -198,7 +198,7 @@ struct Taking {
     /// the grids refused without a note.
     held: Vec<bool>,
     refusals: Vec<(usize, f32, &'static str)>,
-    quiet: Vec<(usize, &'static str, Refused)>,
+    quiet: Vec<Quiet>,
     /// Runs of grids and bands refused without a note: their loss speaks for them.
     quietly: Vec<bool>,
     /// Runs that title the section below a cut: no section above takes them, and the section
@@ -218,6 +218,9 @@ struct Taking {
     icon_work: usize,
     /// The grids and bands refused with a note or a loss: the ids of their runs, and why.
     doubts: Doubts,
+    /// Tables that go on a table parted at a drawn row kept as laid out: each with the table
+    /// whose header rows it repeats.
+    repeats: Vec<(usize, usize)>,
 }
 
 impl Taking {
@@ -239,6 +242,7 @@ impl Taking {
             strokes: None,
             icon_work: 0,
             doubts: Vec::new(),
+            repeats: Vec::new(),
         }
     }
 }
@@ -370,6 +374,19 @@ fn section(
 /// A word gap that holds a joint of rule pieces is a column gap when it is at least this many
 /// times the word spacing of its row's text.
 const WIDE_GAP: f32 = 1.5;
+
+/// Why a ruled grid is no table: it has more than [`MAX_COLUMNS`] columns only by the sides of
+/// boxes for marks (check boxes beside the words of its cells). The refusal is quiet (see
+/// [`Refusal::refuse_laid`]): its runs go on to the reader without rules, and what no table
+/// without rules takes is kept as laid out, aligned.
+pub(crate) const MARK_COLUMNS: &str = "its many columns are the sides of check boxes";
+
+/// Why a ruled grid is no table: the rows its cells were read in would part the lines of one
+/// drawn cell (see [`TableOut::parts_a_cell`], the drawn areas, and [`parts_a_cell`], a cut
+/// inside the band of one grid row). The refusal is quiet (see [`Refusal::refuse_laid`]): its
+/// runs go on to the reader without rules, and what no table without rules takes is kept as
+/// laid out, aligned.
+pub(crate) const PARTS_A_CELL: &str = "its rows would part the lines of one drawn cell";
 
 /// The usual white space between two words from ink to ink, as a share of the text's size, for
 /// a row with no word gap to measure: the space's advance and the side bearings of the letters
@@ -604,6 +621,8 @@ fn hanging_rows(
 struct Refusal<'a> {
     at: usize,
     top: f32,
+    /// The grid's bounds (x0, y0, x1, y1).
+    bounds: [f32; 4],
     noted: bool,
     chart: bool,
     /// The grid's runs, and the ids of the page's runs (see [`Flow::ids`]).
@@ -618,7 +637,8 @@ impl Refusal<'_> {
         }
         if !self.noted {
             if !self.chart {
-                take.quiet.push((self.at, why, Refused::Grid));
+                take.quiet
+                    .push((self.at, why, Refused::Grid, quiet_place(self.bounds)));
                 for &i in self.mine {
                     take.quietly[i] = true;
                 }
@@ -634,6 +654,181 @@ impl Refusal<'_> {
             take.held[i] = true;
         }
     }
+
+    /// Refuses the grid quietly, whether it looks like a table or not, and keeps its text as
+    /// laid out, aligned (see [`Found::laid`]): its runs are not held, so they go on to the
+    /// reader without rules, which may read them as a table of its own (the rows of a form
+    /// rebuilt by its drawn rows); the runs no table takes are kept as laid out. The loss says
+    /// both ([`Refused::Laid`]).
+    fn refuse_laid(&self, take: &mut Taking, found: &mut Found, why: &'static str) {
+        found.laid.extend(self.mine.iter().map(|&i| self.ids[i]));
+        if self.chart {
+            return;
+        }
+        take.quiet
+            .push((self.at, why, Refused::Laid, quiet_place(self.bounds)));
+        for &i in self.mine {
+            take.quietly[i] = true;
+        }
+        take.doubts
+            .push((self.mine.iter().map(|&i| self.ids[i]).collect(), why));
+    }
+}
+
+/// The lines and edges of the grid section `s` without those that only the sides of boxes for
+/// one mark draw (see `RuleKind::MarkSide`): an inner edge goes when no other of the page's
+/// `rules` lies within [`SNAP`] of it along the section (a flat rule or a rectangle's top or
+/// bottom across its width for a row edge, an upright one or a side across its height for a
+/// column edge, or the end of one), and with it the section's lines there. The outer edges
+/// stay, and so does every edge of a section that would keep fewer than two rows or two
+/// columns. A box for one mark that touches a rule of the grid leaves that rule's edge as it is.
+fn without_mark_edges(
+    rules: &[Rule],
+    s: &GridSection,
+) -> (Vec<Line>, Vec<Line>, Vec<f32>, Vec<f32>) {
+    if !rules.iter().any(|r| r.kind.mark()) {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    }
+    let (Some(&left), Some(&right), Some(&top), Some(&bottom)) =
+        (s.xs.first(), s.xs.last(), s.ys.first(), s.ys.last())
+    else {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    };
+    // The other rules as flat and upright lines: (at, from, to).
+    let (mut flat, mut upright): (Vec<[f32; 3]>, Vec<[f32; 3]>) = (Vec::new(), Vec::new());
+    for r in rules.iter().filter(|r| !r.kind.mark()) {
+        let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
+        let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
+        if r.kind.rect() {
+            flat.extend([[y0, x0, x1], [y1, x0, x1]]);
+            upright.extend([[x0, y0, y1], [x1, y0, y1]]);
+        } else if x1 - x0 >= y1 - y0 {
+            flat.push([(y0 + y1) / 2.0, x0, x1]);
+        } else {
+            upright.push([(x0 + x1) / 2.0, y0, y1]);
+        }
+    }
+    let drawn = |at: f32, (lo, hi): (f32, f32), along: &[[f32; 3]], across: &[[f32; 3]]| {
+        along
+            .iter()
+            .any(|l| (l[0] - at).abs() <= SNAP && l[1] < hi && l[2] > lo)
+            || across.iter().any(|l| {
+                l[0] > lo - SNAP
+                    && l[0] < hi + SNAP
+                    && ((l[1] - at).abs() <= SNAP || (l[2] - at).abs() <= SNAP)
+            })
+    };
+    let keep = |edges: &[f32], span: (f32, f32), along: &[[f32; 3]], across: &[[f32; 3]]| {
+        let last = edges.len().saturating_sub(1);
+        edges
+            .iter()
+            .enumerate()
+            .filter(|&(k, &e)| k == 0 || k == last || drawn(e, span, along, across))
+            .map(|(_, &e)| e)
+            .collect::<Vec<f32>>()
+    };
+    let ys = keep(&s.ys, (left, right), &flat, &upright);
+    let xs = keep(&s.xs, (bottom, top), &upright, &flat);
+    // A section that the box sides alone made a grid of two rows and two columns stays as it
+    // is: without them it is a box, which the readers of boxes read.
+    if xs.len() < 3 || ys.len() < 3 {
+        return (s.h.clone(), s.v.clone(), s.xs.clone(), s.ys.clone());
+    }
+    let gone = |edges: &[f32], kept: &[f32], at: f32| {
+        edges
+            .iter()
+            .any(|e| (e - at).abs() <= SNAP && !kept.contains(e))
+            && !kept.iter().any(|e| (e - at).abs() <= SNAP)
+    };
+    let h =
+        s.h.iter()
+            .copied()
+            .filter(|l| !gone(&s.ys, &ys, l.at))
+            .collect();
+    let v =
+        s.v.iter()
+            .copied()
+            .filter(|l| !gone(&s.xs, &xs, l.at))
+            .collect();
+    (h, v, xs, ys)
+}
+
+/// Whether the rows of `table` part the lines of one drawn cell: two lines of one column of the
+/// table (cells told by the column they start in), between the same two drawn row edges `ys`
+/// (top to bottom), stand in two rows, the first stands alone on its line (no other cell of its
+/// row has text there: a line the cell's text wrapped onto, no record's line), the text goes on
+/// from it into the second (it ends without a stop, the next opens with a small letter), and the
+/// second line holds no text left of it in its row (a record's key stands left of its
+/// description: a description that opens small under a wrapped one is a record of its own). The
+/// drawn rows say the lines are one cell's; a cut there would put a piece of the cell in another
+/// row. Records the drawing holds two to a drawn row are still parted: each record's lines stand
+/// beside its other cells.
+///
+/// The lines of a row are looked up among the runs of that row only, by baseline, so the work grows
+/// with the runs, not with their square. The steps are counted.
+fn parts_a_cell(runs: &[Run], table: &TableOut, ys: &[f32]) -> bool {
+    // Each run of a cell: its drawn row, the column the cell starts in, its row.
+    let mut at: Vec<(usize, usize, usize, usize)> = Vec::new();
+    // The runs of each row by baseline: (baseline, column).
+    let mut lines: Vec<Vec<(f32, usize)>> = vec![Vec::new(); table.rows.len()];
+    for (r, row) in table.rows.iter().enumerate() {
+        let mut k = 0usize;
+        for cell in row {
+            let start = k;
+            k += cell.col_span.max(1) as usize;
+            let k = start;
+            for &i in &cell.runs {
+                crate::work::add(1);
+                let Some(run) = runs.get(i) else { continue };
+                if run.text.trim().is_empty() {
+                    continue;
+                }
+                let (_, cy) = middle(run);
+                let band = ys.partition_point(|e| *e > cy).saturating_sub(1);
+                at.push((band, k, r, i));
+                lines[r].push((run.y, k));
+            }
+        }
+    }
+    for row in &mut lines {
+        row.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    // By drawn row and column, then top to bottom and left to right.
+    at.sort_by(|a, b| {
+        (a.0, a.1)
+            .cmp(&(b.0, b.1))
+            .then(runs[b.3].y.total_cmp(&runs[a.3].y))
+            .then(runs[a.3].x.total_cmp(&runs[b.3].x))
+    });
+    crate::work::add(at.len() as u64);
+    // Whether a run of row `r` other than of column `k` passes `other`, on the line of the run
+    // `i` (baselines within a third of its size, as the lines of a band are told apart).
+    let on_line = |i: usize, r: usize, other: &dyn Fn(usize) -> bool| {
+        let a = &runs[i];
+        let near = 0.3 * a.size.max(1.0);
+        let row = &lines[r];
+        let from = row.partition_point(|o| o.0 - a.y < -near);
+        row[from..]
+            .iter()
+            .take_while(|o| o.0 - a.y <= near)
+            .any(|o| {
+                crate::work::add(1);
+                other(o.1)
+            })
+    };
+    at.windows(2).any(|w| {
+        let (a, b) = (&runs[w[0].3], &runs[w[1].3]);
+        (w[0].0, w[0].1) == (w[1].0, w[1].1)
+            && w[0].2 != w[1].2
+            && !a.text.trim_end().ends_with(['.', ':', ';', '!', '?'])
+            && b.text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(char::is_lowercase)
+            && !on_line(w[0].3, w[0].2, &|c| c != w[0].1)
+            && !on_line(w[1].3, w[1].2, &|c| c < w[1].1)
+    })
 }
 
 /// Reads a section of two rows and two columns or more as a table, or refuses it (see
@@ -708,6 +903,7 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let refusal = Refusal {
         at,
         top: b[3],
+        bounds: b,
         noted,
         chart: figure_caption || sh.area.on_picture(b),
         mine: &mine,
@@ -720,7 +916,34 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         refusal.refuse(take, FIGURE_NEAR);
         return Next::Section;
     }
+    // The sides of a box for one mark (a check box beside the words of a cell) part no row and
+    // no column: the box is a shape in its cell, so its sides count no column either.
+    let (h, v, xs, ys) = without_mark_edges(sh.rules, &s);
+    let (xs, ys) = (&xs, &ys);
+    if cols > MAX_COLUMNS && refusal.noted && xs.len() - 1 <= MAX_COLUMNS {
+        // Its many columns are the sides of boxes for marks: read as text with a note, the
+        // lines of its cells would be interleaved, and its rows are no record of the cells.
+        // It is refused quietly: its runs go on to the reader without rules, and what that
+        // reader reads as no table is kept as laid out, aligned.
+        refusal.refuse_laid(take, found, MARK_COLUMNS);
+        return Next::Section;
+    }
     if cols > MAX_COLUMNS {
+        // The bands of the grid between rules across its text that hold a row of column titles
+        // of several lines beside titles of one, over values that start under them: read as
+        // text, their lines would be interleaved. They are kept as laid out, aligned (see
+        // `Found::laid`); the rest of the grid's text is read as the refusal says. A band whose
+        // stacks read as prose (an item mark beside its sentences, over the next item) is no
+        // row of titles: it keeps its paragraphs.
+        use layoutregions::extract::table::lines;
+        for (bottom, band) in lines::ruled_bands(&flow.runs, &mine, sh.hs) {
+            if lines::kept_as_laid_out(&[lines::stacked_cells(&flow.runs, &band)])
+                && !lines::stacks_read_as_prose(&flow.runs, &band)
+                && titles_over_values(&flow.runs, sh.by_y, bottom, &band)
+            {
+                found.laid.extend(band.iter().map(|&i| flow.ids[i]));
+            }
+        }
         refusal.refuse(take, MANY_COLUMNS);
         return Next::Section;
     }
@@ -729,8 +952,8 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
     let cells = ruled_cells(
         &flow.runs,
         &RuledIn {
-            h: &s.h,
-            v: &s.v,
+            h: &h,
+            v: &v,
             xs,
             ys,
             open,
@@ -775,13 +998,84 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
             return Next::Section;
         }
     };
+    // Rows that part the lines of one drawn cell are no rows of the drawing: the grid is
+    // refused quietly, so no line of a cell stands in another row. The engine tells it from
+    // the drawn areas (text of one area in rows of two grid rows); a cut inside one grid row's
+    // band is told by its lines. Its runs go on to the
+    // reader without rules, and what that reader reads as no table is kept as laid out,
+    // aligned.
+    if table.parts_a_cell || parts_a_cell(&flow.runs, &table, ys) {
+        refusal.refuse_laid(take, found, PARTS_A_CELL);
+        return Next::Section;
+    }
     let t = take.tables.len();
-    claim_cells(&mut take.claimed, t, &table);
+    // A table parted at drawn rows kept as laid out (see `ruled_cells`): each part is a table
+    // of its own, so the text of such a row stands between the rows it stood between.
+    // The header is judged on the whole table before it is parted (its first row by its text
+    // when no rule or style made one), so every part can repeat it. The parts keep the order of
+    // the page: a row kept as laid out right under the header leaves a first part of the header
+    // rows alone, then the row's text, then the rest under the header again.
+    let header_rows = if table.parts.is_empty() || table.header_rows > 0 {
+        table.header_rows
+    } else {
+        let rows: Vec<Vec<Vec<Run>>> = table
+            .rows
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| c.runs.iter().map(|&i| flow.runs[i].clone()).collect())
+                    .collect()
+            })
+            .collect();
+        let view: Vec<Vec<&[Run]>> = rows
+            .iter()
+            .map(|r| r.iter().map(Vec::as_slice).collect())
+            .collect();
+        layoutregions::extract::table::header_of(&view)
+    };
+    let mut cuts: Vec<usize> = table.parts.clone();
+    cuts.push(table.rows.len());
+    let mut from = 0usize;
+    let pieces: Vec<TableOut> = cuts
+        .iter()
+        .map(|&to| {
+            let piece = TableOut {
+                rows: table.rows[from..to].to_vec(),
+                header_rows: if from == 0 { header_rows } else { 0 },
+                ..TableOut::default()
+            };
+            from = to;
+            piece
+        })
+        .collect();
+    for (p, piece) in pieces.iter().enumerate() {
+        claim_cells(&mut take.claimed, t + p, piece);
+    }
+    // Lines a drawn band keeps in its cells though the page does not prove that they belong
+    // to its record (see `ruled_cells`).
+    match table.unsure_lines {
+        0 => {}
+        1 => found.uncertain.push(format!(
+            "1 line of a table on page {} is kept as a line of the row above it: the page \
+             does not show whether it goes on that row or is a row of its own",
+            sh.page
+        )),
+        n => found.uncertain.push(format!(
+            "{n} lines of a table on page {} are kept as lines of the rows above them: the \
+             page does not show whether they go on those rows or are rows of their own",
+            sh.page
+        )),
+    }
     // A run the cells do not place keeps its text where it stands, and no detector after
     // this one takes it into a table.
     if !table.unplaced.is_empty() {
-        for &(i, _) in &table.unplaced {
+        for &(i, why) in &table.unplaced {
             take.held[i] = true;
+            // The lines of a band that cannot be set on the rows for sure are kept as laid
+            // out between the parts of the table, aligned: each value in its column.
+            if why == LINES_UNSURE {
+                found.laid.push(flow.ids[i]);
+            }
         }
         // One note for each reason the cells leave runs out (see `ruled_cells`).
         let mut said: Vec<&str> = Vec::new();
@@ -832,27 +1126,96 @@ fn read_grid(sh: &Sheet<'_>, take: &mut Taking, found: &mut Found, s: GridSectio
         take.claimed[i] = Some((t, CAPTION_ROW as usize, 0));
     }
     let at = s.title.iter().map(|&i| flow.at[i]).fold(at, usize::min);
-    take.tables.push(Planned {
-        at,
-        top: b[3],
-        rows: planned_rows(&table),
-        header_rows: table.header_rows,
-        trs: Vec::new(),
-        additions: Vec::new(),
-        tagged: None,
-        continues: false,
-        caption: Vec::new(),
-        found_by: s.side.then_some(SIDE_FOUND_BY),
-        kind: if s.side {
-            layoutregions::Kind::LabelValue
-        } else {
-            layoutregions::Kind::Table
+    let mut whole = table.clone();
+    let mut drawn = b;
+    if !table.parts.is_empty() {
+        whole.rows = pieces[0].rows.clone();
+        whole.header_rows = header_rows;
+
+        drawn[1] = whole
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.runs)
+            .map(|&i| flow.runs[i].y - flow.runs[i].size)
+            .fold(b[3], f32::min);
+        whole.slotted.retain(|&r| r < whole.rows.len());
+        found.uncertain.push(format!(
+            "a table on page {} goes on after a row it keeps as laid out: the rows after that \
+             row are read as a table of their own under the same header",
+            sh.page
+        ));
+    }
+    for (p, piece) in pieces.iter().enumerate().skip(1) {
+        let start: usize = pieces[..p].iter().map(|q| q.rows.len()).sum();
+        let mut part = piece.clone();
+        part.slotted = table
+            .slotted
+            .iter()
+            .filter(|&&r| r >= start && r < start + piece.rows.len())
+            .map(|&r| r - start)
+            .collect();
+        let runs: Vec<usize> = part
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|c| c.runs.iter().copied())
+            .collect();
+        let part_at = runs.iter().map(|&i| flow.at[i]).min().unwrap_or(at);
+        let top = runs
+            .iter()
+            .map(|&i| flow.runs[i].y + flow.runs[i].size)
+            .fold(f32::MIN, f32::max);
+        let foot = runs
+            .iter()
+            .map(|&i| flow.runs[i].y - flow.runs[i].size)
+            .fold(f32::MAX, f32::min);
+        take.repeats.push((t + p, t));
+        take.tables.push(Planned {
+            released: Vec::new(),
+            at: part_at,
+            top,
+            rows: planned_rows(&part),
+            header_rows: 0,
+            trs: Vec::new(),
+            additions: Vec::new(),
+            tagged: None,
+            continues: false,
+            caption: Vec::new(),
+            found_by: None,
+            kind: layoutregions::Kind::Table,
+            ids: Vec::new(),
+            by: Detector::Ruled,
+            drawn: Some([b[0], foot, b[2], top]),
+            pictures: Vec::new(),
+        });
+    }
+    let first_part = take.tables.len() - (pieces.len() - 1);
+    take.tables.insert(
+        first_part,
+        Planned {
+            released: Vec::new(),
+            at,
+            top: b[3],
+            rows: planned_rows(&whole),
+            header_rows: whole.header_rows,
+            trs: Vec::new(),
+            additions: Vec::new(),
+            tagged: None,
+            continues: false,
+            caption: Vec::new(),
+            found_by: s.side.then_some(SIDE_FOUND_BY),
+            kind: if s.side {
+                layoutregions::Kind::LabelValue
+            } else {
+                layoutregions::Kind::Table
+            },
+            ids: Vec::new(),
+            by: Detector::Ruled,
+            drawn: Some(drawn),
+            pictures: Vec::new(),
         },
-        ids: Vec::new(),
-        by: Detector::Ruled,
-        drawn: Some(b),
-        pictures: Vec::new(),
-    });
+    );
     Next::Section
 }
 
@@ -938,6 +1301,7 @@ fn leave_flow(
         quietly,
         icons,
         doubts,
+        repeats,
         ..
     } = take;
     found.quiet = quiet;
@@ -978,10 +1342,11 @@ fn leave_flow(
             .map(|(b, _)| *b)
             .collect();
     }
-    let target: Vec<Target> = claimed
+    let mut target: Vec<Target> = claimed
         .into_iter()
         .map(|c| c.map(|(t, r, k)| (t as u32, r as u32, k as u32)))
         .collect();
+    release_unsure_slots(&mut tables, flow, &mut target, found);
     fill(&mut tables, flow, &target);
     // A title drawn as an icon counts as a header cell while the first row is judged: it
     // stands for its text there. It is no text of the file, so it leaves its cell again, and
@@ -1009,9 +1374,30 @@ fn leave_flow(
         }
     }
     for (k, t) in tables.iter_mut().enumerate() {
-        if t.header_rows == 0 && k >= pairs && k < strips_from {
+        if t.header_rows == 0 && k >= pairs && k < strips_from && !repeats.iter().any(|r| r.0 == k)
+        {
             t.header_rows = header_of(&t.rows);
         }
+    }
+    // A table that goes on a table parted at a row kept as laid out repeats its header rows.
+    for &(t, from) in &repeats {
+        let n = tables[from].header_rows;
+        let head: Vec<Vec<PlannedCell>> = tables[from].rows[..n]
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| PlannedCell {
+                        runs: c.runs.clone(),
+                        row_span: c.row_span,
+                        col_span: c.col_span,
+                        status: c.status,
+                        slotted: false,
+                    })
+                    .collect()
+            })
+            .collect();
+        tables[t].rows.splice(0..0, head);
+        tables[t].header_rows = n;
     }
     if template.is_some() {
         for &(t, r, k, _) in &icons {
@@ -1370,6 +1756,7 @@ fn strip_tables(
         &mut found.doubts,
         &mut bodies,
         &mut found.apart,
+        &mut found.laid,
     );
     // The runs of each frame of column titles over items, by the frame, and its titles.
     if !bodies.is_empty() {
@@ -1791,6 +2178,99 @@ mod tests {
     fn flow_of(runs: Vec<Run>) -> Flow {
         let n = runs.len();
         Flow::new(runs, vec![crate::layout::Slot::Free; n])
+    }
+
+    /// The work steps of asking whether the rows of a table part a drawn cell, the table one
+    /// drawn row of `n` rows of two cells, each cell one line that goes on from the line over
+    /// it (no stop, a small letter), so that each line is looked at.
+    fn parted_work(n: usize) -> Option<u64> {
+        let mut runs = Vec::new();
+        let mut rows = Vec::new();
+        for k in 0..n {
+            let y = 10.0 + 12.0 * (n - k) as f32;
+            for x in [40.0f32, 200.0] {
+                runs.push(Run {
+                    y,
+                    ..spaced("plim wex", x)
+                });
+            }
+            rows.push(
+                (0..2)
+                    .map(|c| layoutregions::extract::table::CellOut {
+                        runs: vec![2 * k + c],
+                        row_span: 1,
+                        col_span: 1,
+                        status: None,
+                    })
+                    .collect(),
+            );
+        }
+        let table = TableOut {
+            rows,
+            ..TableOut::default()
+        };
+        let ys = [12.0 * (n + 2) as f32, 0.0];
+        let before = crate::work::work_steps()?;
+        assert!(!parts_a_cell(&runs, &table, &ys));
+        let after = crate::work::work_steps()?;
+        Some(after - before)
+    }
+
+    /// Whether the rows of a table part a drawn cell is asked with work in line with its runs,
+    /// not their square: each line is looked up among the lines of its own row. Measured
+    /// 17,497 steps for 5,000 runs and 69,997 for 20,000 (4.0 times); a look at every run of the
+    /// table took 199,980,000 for 20,000.
+    #[test]
+    fn asking_whether_rows_part_a_cell_costs_work_in_line_with_the_runs() {
+        let (Some(small), Some(large)) = (parted_work(2_500), parted_work(10_000)) else {
+            // A release build does not count work.
+            return;
+        };
+        assert!(
+            large < 5 * small,
+            "{small} steps for 5,000 runs, {large} for 20,000"
+        );
+    }
+
+    /// Whether the rows of a table of one drawn row part a drawn cell: a first row of a cell over
+    /// two columns and a cell in the third, `upper` in it alone on its line; a second row of a
+    /// cell in each column, the second holding `middle`, the third `lower`, on a line under it.
+    fn spans_part(upper: &str, middle: &str, lower: &str) -> bool {
+        let at = |text: &str, x: f32, y: f32| Run {
+            y,
+            ..spaced(text, x)
+        };
+        let runs = vec![
+            at(upper, 300.0, 200.0),
+            at(middle, 160.0, 188.0),
+            at(lower, 300.0, 188.0),
+        ];
+        let cell = |runs: Vec<usize>, col_span: u32| layoutregions::extract::table::CellOut {
+            runs,
+            row_span: 1,
+            col_span,
+            status: None,
+        };
+        let table = TableOut {
+            rows: vec![
+                vec![cell(vec![], 2), cell(vec![0], 1)],
+                vec![cell(vec![], 1), cell(vec![1], 1), cell(vec![2], 1)],
+            ],
+            ..TableOut::default()
+        };
+        parts_a_cell(&runs, &table, &[300.0, 0.0])
+    }
+
+    /// Cells are told apart by the column they start in, not by their place in their row: in a
+    /// row whose first cell spans two columns, its second cell stands in the third column. A
+    /// line there that goes on into the third column of the next row parts a cell; a line of the
+    /// second column of the next row (the second cell there) is another column's.
+    #[test]
+    fn a_parted_cell_is_found_by_the_column_a_cell_starts_in() {
+        assert!(spans_part("over the plim", "", "with the gorm"));
+        assert!(!spans_part("over the plim", "with the gorm", "Tolt"));
+        // A line that opens anew parts nothing.
+        assert!(!spans_part("over the plim", "", "With the gorm"));
     }
 
     /// Two titles on one line, each over the rule of its own

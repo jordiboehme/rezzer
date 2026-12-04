@@ -1032,7 +1032,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/table-multiple.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "8d39e98b17bcd2937171dacbae296c2f3cd975bbf41809738c05c7ffdccc977f",
     "size": 11520

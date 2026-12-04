@@ -245,6 +245,14 @@ pub(in crate::tables) fn holds_values(flow: &Flow, by_y: &ByY, fr: &Frame) -> bo
     value
 }
 
+/// How the note of a row of fields not read as labels and values ends: its text is read as
+/// it stands.
+const AS_IT_STANDS: &str = "their text is read as it stands";
+
+/// How that note ends for a row kept as laid out, aligned (see
+/// [`layoutregions::extract::table::lines::kept_as_laid_out`]).
+const KEPT_AS_LAID_OUT: &str = "their text is kept as laid out";
+
 /// Fields between drawn rules, in the `frames` of the page. A frame's dividers part it into
 /// cells; a cell whose first line is two labels or more over lines of values is parted further,
 /// each value going to the label it stands under (see [`parts_of`]). When the text of each
@@ -282,6 +290,7 @@ pub(in crate::tables) fn field_strips(
     doubts: &mut Doubts,
     bodies: &mut Vec<(Vec<usize>, Vec<String>)>,
     apart: &mut Vec<Vec<Vec<usize>>>,
+    laid: &mut Vec<u32>,
 ) {
     let how = Reading {
         one_field: false,
@@ -303,7 +312,7 @@ pub(in crate::tables) fn field_strips(
         };
         unsure.push(format!(
             "the fields{names} of a row of fields on page {page} are not read as labels and \
-             values ({why}): their text is read as it stands"
+             values ({why}): {AS_IT_STANDS}"
         ));
     };
     let mut strips: Vec<Strip> = Vec::new();
@@ -403,6 +412,28 @@ pub(in crate::tables) fn field_strips(
             }
             continue;
         }
+        // A strip without dividers whose text is left out for being of one style, with no
+        // label set apart from a value, over a line of values that starts under its stacks
+        // (see [`titles_over_values`]) is a row of column titles. When it holds titles of
+        // several lines beside titles of one, as the layout shows them (no divider parts
+        // them), their lines would be interleaved read as it stands. Such a row is kept as
+        // laid out, aligned, and its note says so. A label over its value in one style, with
+        // no values under the strip, is read cell by cell as before.
+        let one_style = field_why == Some(NO_LABEL)
+            || (!left_out.is_empty() && left_out.iter().all(|l| l.0 == NO_LABEL));
+        let keep = cells.len() == 1
+            && one_style
+            && layoutregions::extract::table::lines::kept_as_laid_out(&[
+                layoutregions::extract::table::lines::stacked_cells(&flow.runs, &cells[0]),
+            ])
+            && titles_over_values(&flow.runs, by_y, fr.bottom, &cells[0]);
+        let said = unsure.len();
+        let lay = |unsure: &mut Vec<String>, laid: &mut Vec<u32>| {
+            laid.extend(ids.iter().map(|&i| flow.ids[i]));
+            for note in &mut unsure[said..] {
+                *note = note.replace(AS_IT_STANDS, KEPT_AS_LAID_OUT);
+            }
+        };
         if unread {
             if !fields.is_empty() {
                 let names: Vec<String> = cells
@@ -417,6 +448,10 @@ pub(in crate::tables) fn field_strips(
             }
             for &i in &ids {
                 kept[i] = true;
+            }
+            if keep {
+                lay(unsure, laid);
+                continue;
             }
             apart.extend(cell_order(
                 flow,
@@ -436,6 +471,16 @@ pub(in crate::tables) fn field_strips(
             for (why, names) in &left_out {
                 say(unsure, doubts, names, why, &ids);
             }
+        }
+        // A strip without dividers whose text is left out is one cell, which only its layout
+        // parts: the fields read in it stand among its titles. Kept as laid out, it is read as
+        // its stacks show it.
+        if !left_out.is_empty() && !to_tables && keep {
+            for &i in &ids {
+                kept[i] = true;
+            }
+            lay(unsure, laid);
+            continue;
         }
         if fields.is_empty() {
             if !left_out.is_empty() && !to_tables {
@@ -1386,6 +1431,59 @@ fn ends(
             Ends::Unclear(named)
         }
     }
+}
+
+/// How far under a strip of titles its values are looked for, in the strip's text sizes: the
+/// first row of values stands right under its titles, or under a name line of its item (two
+/// lines of a size and their leading), never further down.
+const UNDER_SIZES: f32 = 5.0;
+
+/// Stacks of a strip whose start a value of the lines under the strip shares, at least: two
+/// columns of values under their titles make a row of column titles, where one could be a
+/// label over a value by chance.
+const TITLE_COLUMNS: usize = 2;
+
+/// Whether the strip's runs `cell` (one cell, no dividers) are titles over values: the lines
+/// of text under the strip, within [`UNDER_SIZES`] of the strip's text sizes under its bottom
+/// rule (`bottom`), start runs under the starts of [`TITLE_COLUMNS`] stacks of the strip or
+/// more (see [`layoutregions::extract::table::lines::stacks`]), within one character advance.
+pub(in crate::tables) fn titles_over_values(
+    runs: &[Run],
+    by_y: &ByY,
+    bottom: f32,
+    cell: &[usize],
+) -> bool {
+    let mid = |v: &mut Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v.get(v.len() / 2).copied()
+    };
+    let inked = |i: &usize| !runs[*i].text.trim().is_empty() && !runs[*i].off_axis;
+    let (Some(size), Some(adv)) = (
+        mid(&mut cell
+            .iter()
+            .filter(|i| inked(i))
+            .map(|&i| runs[i].size)
+            .collect()),
+        mid(&mut cell
+            .iter()
+            .filter(|i| inked(i))
+            .map(|&i| runs[i].w / runs[i].text.chars().count().max(1) as f32)
+            .collect()),
+    ) else {
+        return false;
+    };
+    let starts: Vec<f32> = by_y
+        .runs_between(bottom - UNDER_SIZES * size, bottom)
+        .into_iter()
+        .filter(|i| inked(i) && !cell.contains(i))
+        .map(|i| runs[i].x)
+        .collect();
+    layoutregions::extract::table::lines::stacks(runs, cell)
+        .iter()
+        .filter_map(|s| s.iter().map(|&i| runs[i].x).min_by(f32::total_cmp))
+        .filter(|x| starts.iter().any(|s| (s - x).abs() <= adv))
+        .count()
+        >= TITLE_COLUMNS
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use layoutregions::{GivenRegion, Kind};
 
 use crate::layout::{Drawn, Run};
 use crate::order::Turn;
-use crate::tables::{Rule, RuleKind};
+use crate::tables::Rule;
 use crate::text::PageItems;
 
 /// The primitives of one page. `runs` are the runs of the page's flow in order (after the
@@ -73,6 +73,8 @@ pub(crate) fn page_in(
         pictures,
         codes,
         given: Vec::new(),
+        // The layout judges the face once on this page (`judge_face`).
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -98,8 +100,13 @@ pub(crate) fn text_run(r: &Run) -> TextRun {
         w: r.w,
         h: r.h,
         size: r.size,
-        font: r.family,
-        font_kind: FontKind::Unknown,
+        // The key names the family only; the face is the kind (see `TextRun::font`).
+        font: r.family & !crate::text::MONOSPACED,
+        font_kind: if crate::text::is_monospaced(r.family) {
+            FontKind::Monospace
+        } else {
+            FontKind::Unknown
+        },
         bold: r.bold,
         italic: r.italic,
         color: None,
@@ -127,7 +134,7 @@ pub(crate) fn rule_in(r: &Rule) -> RuleIn {
         y1: r.y1,
         thick: 0.0,
         dashed: false,
-        rect: r.kind == RuleKind::Rect,
+        rect: r.kind.rect(),
     }
 }
 
@@ -211,6 +218,7 @@ mod tests {
 
     #[test]
     fn rules_and_rects_map_with_their_kind() {
+        use crate::tables::RuleKind;
         let rules = [
             Rule {
                 x0: 10.0,
@@ -442,6 +450,7 @@ mod given_tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: layoutregions::FaceIn::Unjudged,
         };
         // A field box over the footnote's run (a tag holds it) and a free run.
         page.boxes.push(box_in(&[45.0, 575.0, 200.0, 612.0], true));

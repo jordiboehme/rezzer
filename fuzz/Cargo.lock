@@ -109,7 +109,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "barcodes"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rxing",
 ]
@@ -167,9 +167,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "6.3.1"
+version = "6.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75c74c9c51b9140663e196b5fb88bc94c334d7a497c8311cb759d8557874747f"
+checksum = "50986a054f56ca3e15382f3c09abee2bf494c00311b238daae118a06bc1c15f1"
 dependencies = [
  "alloc-no-stdlib 3.0.0",
  "alloc-stdlib 0.3.0",
@@ -215,12 +215,13 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "calamine"
-version = "0.38.0"
+version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f431b67cba6122a1f7d26b7adafc71bbdf07026095fe811f5efc025d8748e1d8"
+checksum = "9398389a38765d5f346e2c6fff6515d2b222b3d1578c1177bc2222e9e5f17710"
 dependencies = [
  "atoi_simd",
  "byteorder",
+ "cfb",
  "codepage",
  "encoding_rs",
  "fast-float2",
@@ -428,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "csvsniff"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "csv",
 ]
@@ -529,7 +530,7 @@ checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
 
 [[package]]
 name = "fileattrs"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
 ]
@@ -580,27 +581,26 @@ dependencies = [
 
 [[package]]
 name = "formualizer-common"
-version = "4.2.0"
+version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "893fbc84536f522b3e3106f92e47a91d8d2ebaf88c71b461d30f5a6b14fd0406"
+checksum = "bfa4c6d1b0df68a7f8f8748a03ebc80cbda74eef0d97acd16fda6b9737211db0"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "formualizer-parse"
-version = "4.2.0"
+version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46bf2e67dbddfd4bdfe9406fdf410aec457eef8a41441075479493018ab587b1"
+checksum = "925fca675b8d6a563a22045273052681e64e318dd0f9df6d2b9ea92c63937dab"
 dependencies = [
  "formualizer-common",
- "once_cell",
  "smallvec",
 ]
 
 [[package]]
 name = "formulakit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "formualizer-parse",
 ]
@@ -887,6 +887,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "layoutregions"
+version = "0.1.1"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1004,9 +1008,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nix"
-version = "0.31.3"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -1103,10 +1107,10 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pdfparts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "adler2",
- "brotli-decompressor 6.3.1",
+ "brotli-decompressor 6.4.1",
  "flate2",
  "lopdf",
  "quick-xml",
@@ -1367,7 +1371,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rezzer-detect"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cfb",
  "csv",
@@ -1387,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-enrich"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rezzer-model",
  "whatlang",
@@ -1401,6 +1405,7 @@ dependencies = [
  "csvsniff",
  "fileattrs",
  "formulakit",
+ "layoutregions",
  "libfuzzer-sys",
  "pdfparts",
  "rezzer-detect",
@@ -1422,8 +1427,9 @@ dependencies = [
 
 [[package]]
 name = "rezzer-layout"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
+ "layoutregions",
  "rezzer-limits",
  "rezzer-model",
  "sheetlayout",
@@ -1431,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-limits"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde",
@@ -1439,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "memmap2",
  "rezzer-limits",
@@ -1449,7 +1455,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-csv"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "csv",
  "csvsniff",
@@ -1463,7 +1469,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-markdown"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "pulldown-cmark",
  "rezzer-limits",
@@ -1476,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-pdf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "barcodes",
  "base64",
@@ -1484,8 +1490,10 @@ dependencies = [
  "hayro-interpret",
  "hayro-syntax",
  "kurbo",
+ "layoutregions",
  "pdfparts",
  "read-fonts 0.47.0",
+ "rezzer-layout",
  "rezzer-limits",
  "rezzer-model",
  "sha2",
@@ -1495,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-sheet"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "calamine",
  "cfb",
@@ -1511,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-read-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rezzer-limits",
  "rezzer-model",
@@ -1520,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "rezzer-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rezzer-model",
 ]
@@ -1572,9 +1580,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "saphyr-parser"
-version = "0.3.3"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48cf5a82d41247a625f040af08e91008fec945bce3b0bffba992c44af092caa2"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
 dependencies = [
  "arraydeque",
  "thiserror",
@@ -1676,9 +1684,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.1"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures",
@@ -1687,11 +1695,11 @@ dependencies = [
 
 [[package]]
 name = "sheetlayout"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "sheetparts"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "quick-xml",
  "zipguard",
@@ -1818,7 +1826,7 @@ dependencies = [
 
 [[package]]
 name = "textenc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -1852,9 +1860,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "toml"
-version = "1.2.1+spec-1.1.0"
+version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d5755c51863cdac711f1956baf8eb9588e060755f7d3c4c979e70ea1e1f32cd7"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
 dependencies = [
  "indexmap",
  "serde_core",
@@ -1876,9 +1884,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
@@ -2188,9 +2196,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.5.1"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
@@ -2208,7 +2216,7 @@ dependencies = [
 
 [[package]]
 name = "zipguard"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "zip",
 ]

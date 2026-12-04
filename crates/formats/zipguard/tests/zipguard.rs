@@ -385,3 +385,47 @@ fn alignment_extra_fields_short_and_normal() {
         }
     }
 }
+
+#[test]
+fn names_that_differ_only_in_the_separator_are_damaged() {
+    // `\` is a separator to many unpackers, so `blim\plor.xml` and `blim/plor.xml` name one
+    // file: a reader could take one copy and a checker the other.
+    let bytes = build(&[
+        ("blim/plor.xml", b"first", CompressionMethod::Stored),
+        ("blim\\plor.xml", b"second", CompressionMethod::Stored),
+    ]);
+    match Archive::open(&bytes, Limits::default()) {
+        Err(ZipError::Damaged(why)) => assert!(why.contains("same name"), "{why}"),
+        Err(e) => panic!("{e}"),
+        Ok(a) => panic!("opened with {:?}", a.names()),
+    }
+}
+
+#[test]
+fn names_that_differ_only_in_empty_or_dot_parts_are_damaged() {
+    for (one, two) in [
+        ("blim/plor.xml", "blim//plor.xml"),
+        ("blim/plor.xml", "./blim/plor.xml"),
+        ("blim/plor.xml", "blim/./plor.xml"),
+    ] {
+        let bytes = build(&[
+            (one, b"first", CompressionMethod::Stored),
+            (two, b"second", CompressionMethod::Stored),
+        ]);
+        match Archive::open(&bytes, Limits::default()) {
+            Err(ZipError::Damaged(why)) => assert!(why.contains("same name"), "{two}: {why}"),
+            Err(e) => panic!("{two}: {e}"),
+            Ok(a) => panic!("{two}: opened with {:?}", a.names()),
+        }
+    }
+}
+
+#[test]
+fn names_in_another_case_stay_two_entries() {
+    let bytes = build(&[
+        ("blim/plor.xml", b"first", CompressionMethod::Stored),
+        ("blim/Plor.xml", b"second", CompressionMethod::Stored),
+    ]);
+    let archive = Archive::open(&bytes, Limits::default()).unwrap();
+    assert_eq!(archive.names(), ["blim/plor.xml", "blim/Plor.xml"]);
+}

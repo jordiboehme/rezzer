@@ -80,17 +80,21 @@ fn line_areas(flow: &Flow, lines: &[FlowLine], areas: &[&Segment]) -> Vec<Option
 /// reads (see `tables::table_areas`), each as the union of its runs: a region holds the
 /// lines of one area, and a line with runs of none or of two areas is in no region. `hsegs`
 /// are the page's horizontal segments as drawn, sorted by height: the breaks of a rule across
-/// a region are column bounds (see [`around_of`]).
+/// a region are column bounds (see [`around_of`]). `boxes` are the page's drawn rectangles
+/// (x0, y0, x1, y1): a stack of head lines over its own box is one cell (see
+/// `grid::head_band`).
 pub(super) fn borderless(
     page: u32,
     flow: &mut Flow,
-    (areas, hsegs): (&[&Segment], &[Line]),
+    (areas, hsegs, boxes): (&[&Segment], &[Line], &[[f32; 4]]),
     area: &Area<'_>,
     stop: &dyn Fn() -> bool,
     found: &mut Found,
 ) {
     let lines = flow_lines(flow);
     let by_y = ByY::new(&flow.runs, &lines);
+    // The page's rules with their collinear pieces joined: a rule drawn in pieces is one.
+    let whole_rules = layoutregions::segment::drawn::merged(hsegs.to_vec());
     // The number of pieces of each line; the pieces themselves are built for a region only.
     let counts: Vec<usize> = lines.iter().map(|l| piece_count(flow, l)).collect();
     // Lines of other directions, and lines a refused ruled grid holds, are in no region.
@@ -439,6 +443,7 @@ pub(super) fn borderless(
                 }
                 kv.push(claim.len());
                 claim.push(Planned {
+                    released: Vec::new(),
                     at: flow.at[first],
                     top: top.y + top.size,
                     rows: rows
@@ -450,6 +455,7 @@ pub(super) fn borderless(
                                     row_span: 1,
                                     col_span: 1,
                                     status: None,
+                                    slotted: false,
                                 })
                                 .collect()
                         })
@@ -501,6 +507,10 @@ pub(super) fn borderless(
         let mut refused: Option<(&'static str, f32, usize)> = None;
         // Why a region without a caption is no table, when its refusal is a loss.
         let mut lost: Option<&'static str> = None;
+        // Why the region's text is kept as laid out, aligned, if it is: the lines of tall cells
+        // in drawn rows that cannot be set beside each other for sure, or a column bound inside
+        // the lines' pieces that is unsure or whose look stopped.
+        let mut laid_why: Option<&'static str> = None;
         let mut taken = false;
         for pieces in &sets {
             let runs: Vec<usize> = pieces
@@ -549,9 +559,16 @@ pub(super) fn borderless(
                 *first = titles.into_iter().next().unwrap_or_default();
             }
             let pieces = &cut;
+            // The drawn rows the lines stand in: the rules across the region's whole width.
+            let rules = grid::rules_across(&whole_rules, x0, x1);
             let around = grid::Around {
                 pictures: &near,
                 breaks: &breaks,
+                rules: &rules,
+                boxes,
+                // Code the face marks is out of the flow here, or held from a grid refused
+                // quietly (see `untagged_marked`): no line of these is code.
+                code: &[],
             };
             let cells = grid_cells_with(&flow.runs, pieces, around, rows_needed, table_caption);
             let verdict = cells.and_then(|grid| {
@@ -568,6 +585,7 @@ pub(super) fn borderless(
                 Ok(grid) => {
                     taken = true;
                     let planned = Planned {
+                        released: Vec::new(),
                         at: flow.at[first],
                         top: b[3],
                         // Filled in below, once the runs are taken out.
@@ -639,6 +657,16 @@ pub(super) fn borderless(
                     claim.push(planned);
                 }
                 Err(why) => {
+                    if [
+                        table::DRAWN_LINES_UNSURE,
+                        table::GUTTERS_UNSURE,
+                        table::GUTTERS_STOPPED,
+                        table::HEADS_STOPPED,
+                    ]
+                    .contains(&why)
+                    {
+                        laid_why = laid_why.or(Some(why));
+                    }
                     if let (Some(line), None) = (caption_line, refused) {
                         let why = if split { SIDE_BY_SIDE } else { why };
                         refused = Some((why, b[3], line));
@@ -671,7 +699,44 @@ pub(super) fn borderless(
         // A grid of rules over the same text may have said so already.
         let (lo, hi) = (flow.at[lines[a].start], flow.at[lines[z - 1].end - 1]);
         let said = found.unsure.iter().any(|u| (lo..=hi).contains(&u.at));
-        if let (false, Some(why)) = (taken, lost) {
+        if let (false, Some(laid)) = (taken, laid_why) {
+            // The lines of tall cells in drawn rows that cannot be set beside each other: read
+            // as paragraphs, the lines of the cells would be interleaved. Lines whose column
+            // bounds inside their text are unsure: read as a table, a value could stand in the
+            // wrong cell. The region is kept as laid out, aligned (see `Found::laid`), and says
+            // so; a look that stopped at its work bound says that as a limit too.
+            let ids = flow.ids[lines[a].start..lines[z - 1].end].to_vec();
+            found.laid.extend(&ids);
+            found.doubts.push((ids, laid));
+            if laid == table::GUTTERS_STOPPED {
+                found.skipped.push(format!(
+                    "the look for column bounds inside the lines of a block on page {page} \
+                     stopped at its work bound: the block is kept as laid out"
+                ));
+            }
+            if laid == table::HEADS_STOPPED {
+                found.skipped.push(format!(
+                    "the look for heads over drawn boxes in a block on page {page} stopped at \
+                     its work bound: the block is kept as laid out"
+                ));
+            }
+            if !said {
+                let place = flow.runs[lines[a].start..lines[z - 1].end].iter().fold(
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    |b, r| {
+                        [
+                            b[0].min(r.x),
+                            b[1].min(r.y),
+                            b[2].max(r.x + r.w),
+                            b[3].max(r.y),
+                        ]
+                    },
+                );
+                found
+                    .quiet
+                    .push((lo, laid, Refused::LaidRegion, quiet_place(place)));
+            }
+        } else if let (false, Some(why)) = (taken, lost) {
             // A block of three lines or more in three columns or more looks like a table: its
             // refusal is a loss, unless a grid or band refused without a note holds its text
             // and its loss speaks for it.
@@ -684,14 +749,28 @@ pub(super) fn borderless(
                 (z - a >= 3 && columned >= 3) || aligned
             };
             if looks && !said && !quietly {
-                found.quiet.push((lo, why, Refused::Region));
+                let place = flow.runs[lines[a].start..lines[z - 1].end].iter().fold(
+                    [f32::MAX, f32::MAX, f32::MIN, f32::MIN],
+                    |b, r| {
+                        [
+                            b[0].min(r.x),
+                            b[1].min(r.y),
+                            b[2].max(r.x + r.w),
+                            b[3].max(r.y),
+                        ]
+                    },
+                );
+                found
+                    .quiet
+                    .push((lo, why, Refused::Region, quiet_place(place)));
                 found
                     .doubts
                     .push((flow.ids[lines[a].start..lines[z - 1].end].to_vec(), why));
             }
         }
-        if let (false, Some((why, top, line))) = (taken, refused) {
-            // A caption gates one note: a region it gated before said so.
+        if let (false, None, Some((why, top, line))) = (taken, laid_why, refused) {
+            // A caption gates one note: a region it gated before said so. A region kept as
+            // laid out for its unsure drawn lines has said so above, with its doubt.
             if !said && !noted.contains(&line) {
                 noted.push(line);
                 found
@@ -762,6 +841,7 @@ pub(super) fn borderless(
     }
     // The runs of all accepted regions leave the flow at once; each goes to its cell.
     let mut planned = claim;
+    release_unsure_slots(&mut planned, flow, &mut target, found);
     fill(&mut planned, flow, &target);
     for (t, k) in splits {
         split_label(&mut planned[t].rows[k]);
@@ -1825,12 +1905,14 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             },
             PlannedCell {
                 runs: Vec::new(),
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             },
         ];
         split_title(&mut row, 0, 0, 6);
@@ -1914,7 +1996,14 @@ mod tests {
         let read = |areas: &[&Segment]| {
             let mut flow = flow_of(runs.clone());
             let mut found = Found::default();
-            borderless(1, &mut flow, (areas, &[]), &area, &|| false, &mut found);
+            borderless(
+                1,
+                &mut flow,
+                (areas, &[], &[]),
+                &area,
+                &|| false,
+                &mut found,
+            );
             (table_words(&found), flow.runs.len())
         };
         // One area that holds every run: one table of all rows, as the page's union reads.
@@ -1978,7 +2067,14 @@ mod tests {
         };
         let mut found = Found::default();
         let every = area_of(0, 0..n as u32);
-        borderless(1, &mut flow, (&[&every], &[]), &area, &|| false, &mut found);
+        borderless(
+            1,
+            &mut flow,
+            (&[&every], &[], &[]),
+            &area,
+            &|| false,
+            &mut found,
+        );
         let left = [
             "Guest", "Sample", "Room", "101", "Arrival", "2030", "Nights", "3",
         ];
@@ -2046,7 +2142,7 @@ mod tests {
             borderless(
                 1,
                 &mut flow,
-                (&[&every], &rule),
+                (&[&every], &rule, &[]),
                 &area,
                 &|| false,
                 &mut found,
@@ -2112,7 +2208,7 @@ mod tests {
             borderless(
                 1,
                 &mut flow,
-                (&[&every], rule),
+                (&[&every], rule, &[]),
                 &area,
                 &|| false,
                 &mut found,
@@ -2206,7 +2302,14 @@ mod tests {
             };
             let mut found = Found::default();
             let every = area_of(0, 0..n as u32);
-            borderless(1, &mut flow, (&[&every], &[]), &area, &|| false, &mut found);
+            borderless(
+                1,
+                &mut flow,
+                (&[&every], &[], &[]),
+                &area,
+                &|| false,
+                &mut found,
+            );
             assert!(
                 found.doubts.iter().all(|d| d.1 != BLOCK_BY_BLOCK),
                 "{}: {:?}",
