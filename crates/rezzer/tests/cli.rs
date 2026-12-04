@@ -1458,3 +1458,95 @@ fn a_bad_vision_config_is_one_line_error() {
         .code(1)
         .stderr(predicate::str::contains("colour"));
 }
+
+// --vision. A usage error exits 1 in this CLI (2 always means a partial read).
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn vision_in_a_build_without_vision_says_so() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr("rezzer: This build of Rezzer has no vision.\n");
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn vision_without_the_model_says_how_to_install() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
+#[test]
+fn vision_values_parse() {
+    // The parse is checked by clap before anything is read, so a missing file shows that
+    // the value was accepted: the error is about the file, not about the value.
+    let env = Env::new();
+    for args in [
+        &["--vision"][..],
+        &["--vision", "all"],
+        &["--vision=needs"],
+        &["--vision", "page-3,page-7-pic-2"],
+    ] {
+        env.cmd()
+            .args(["read", "missing.pdf"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("neither needs").not());
+    }
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision", ""])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "neither needs, all nor a list of IDs",
+        ));
+}
+
+#[test]
+fn page_and_vision_are_separate() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--page", "2", "--vision", "page-3"])
+        .assert()
+        .stderr(predicate::str::contains("cannot be used with").not())
+        .stderr(predicate::str::contains("unexpected argument").not());
+}
+
+#[test]
+fn vision_never_swallows_the_path() {
+    let env = Env::new();
+    let file = env.file("scan.pdf", b"%PDF-1.4\n");
+    env.cmd()
+        .arg("read")
+        .arg("--vision")
+        .arg(&file)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("required arguments"))
+        .stderr(predicate::str::contains("<PATH>"));
+    env.cmd()
+        .args(["read", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--vision=needs"));
+}

@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use rezzer_model::Registry;
+use rezzer_model::{Registry, VisionSelection};
 use rezzer_pipeline::{Config, NoteLevel, OutputSection, TableStyle};
 use rezzer_vision::EngineLoader;
 
@@ -155,6 +155,19 @@ struct ReadArgs {
     /// for more sheets. It changes only the Markdown: --json prints all sheets.
     #[arg(long = "sheet", value_name = "SELECTOR")]
     sheets: Vec<String>,
+    /// Let the local vision model read scans, pictures, charts and tables. Without a value
+    /// it reads what Rezzer cannot read itself (needs). all reads every part. A list of IDs
+    /// such as page-3,page-7-pic-2 reads only those parts. Put the file path first, or write
+    /// --vision=needs, so the path is not taken as the value. The model is not installed by
+    /// this flag: run `rezzer model pull` once in a terminal.
+    #[arg(
+        long,
+        value_name = "needs|all|IDS",
+        num_args = 0..=1,
+        default_missing_value = "needs",
+        value_parser = VisionSelection::parse
+    )]
+    vision: Option<VisionSelection>,
 }
 
 /// A `--part-size` value: a whole number, 0 or at least 2500.
@@ -254,7 +267,7 @@ fn run(
             if args.no_cache {
                 config.cache = false;
             }
-            let code = read::run(config, registry, &args)?;
+            let code = read::run(config, registry, &args, vision)?;
             after_read(&args.path);
             Ok(code)
         }

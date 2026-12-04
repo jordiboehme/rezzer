@@ -4,16 +4,33 @@
 
 //! `rezzer read <PATH>`.
 
-use std::io::BufRead;
+use std::io::{BufRead, IsTerminal};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use rezzer_model::{Completeness, Registry};
-use rezzer_pipeline::{Config, OutputKind, Pipeline, Request, RunResult};
+use rezzer_pipeline::{
+    Config, OutputKind, Pipeline, ProgressFn, Request, RunResult, VisionService,
+};
+use rezzer_vision::{EngineLoader, NO_VISION_BUILD, VisionClock};
 
 use crate::{ReadArgs, print};
 
-pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result<ExitCode, String> {
-    let pipeline = Pipeline::new(config, registry);
+pub(crate) fn run(
+    config: Config,
+    registry: Registry,
+    args: &ReadArgs,
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
+    let mut pipeline = Pipeline::new(config.clone(), registry);
+    if args.vision.is_some() {
+        // A build without vision fails at once, before the file is read.
+        let Some(loader) = vision else {
+            return Err(NO_VISION_BUILD.to_string());
+        };
+        let service = VisionService::new(Some(loader), config.vision, VisionClock::real());
+        pipeline = pipeline.with_vision(Arc::new(service));
+    }
     let password = if args.password_stdin {
         if args.path.as_os_str() == "-" {
             return Err("--password-stdin needs a file path".to_string());
@@ -36,6 +53,8 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         table_style: args.table_style,
         notes: args.notes,
         sheets: args.sheets.clone(),
+        vision: args.vision.clone(),
+        progress: progress_to_stderr(),
         ..Request::default()
     };
     let result = pipeline.run_path(&args.path, &req);
@@ -52,6 +71,14 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         eprintln!("rezzer: {message}");
     }
     Ok(exit_code(result.completeness))
+}
+
+/// Prints each progress message on stderr, only when stderr is a terminal: never in a pipe.
+fn progress_to_stderr() -> Option<ProgressFn> {
+    if !std::io::stderr().is_terminal() {
+        return None;
+    }
+    Some(Arc::new(|p| eprintln!("{}", p.message)))
 }
 
 /// Prints the JSON, one page with its count on stderr, or the whole Markdown.
