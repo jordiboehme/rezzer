@@ -190,7 +190,7 @@ title: "tunnel_design_calculations.xlsx"
 description: "XLSX, 4 sheets, 2026-08-24. 4 tables, 86 formulas."
 resource: "/home/me/projects/tunnel/tunnel_design_calculations.xlsx"
 tags: ["rezzer", "xlsx"]
-generated: { by: rezzer/0.1.0, at: 2026-10-26T14:04:36Z }
+generated: { by: rezzer/0.1.1, at: 2026-10-26T14:04:36Z }
 source_date: 2026-08-24
 temporal_confidence: explicit
 status: stable
@@ -200,7 +200,7 @@ file_created: 2026-10-22T14:15:20Z
 file_modified: 2026-10-22T14:15:20Z
 format: xlsx
 detected_by: "zip with [Content_Types].xml main part spreadsheetml"
-reader: "sheet/0.1.0"
+reader: "sheet/0.1.1"
 completeness: complete
 losses: 0
 authors: ["openpyxl"]

@@ -407,14 +407,16 @@ jobs:
           cargo nextest run -p rezzer --no-default-features --features "$WINDOWS_FEATURES" --locked --no-run
 
       # rezzer-limits is pure Rust and runs under nextest. rezzer with vision links C++, so
-      # cargo-zigbuild builds its tests; nextest cannot drive cargo-zigbuild.
+      # cargo-zigbuild builds its tests; nextest cannot drive cargo-zigbuild. The binary is
+      # called directly: `cargo zigbuild test` makes cargo pass `zigbuild` as the subcommand,
+      # and cargo-zigbuild 0.24.1 then reads `test` as a stray argument of its build command.
       - name: build tests (musl)
         if: ${{ matrix.libc == 'musl' }}
         env:
           TARGET: ${{ matrix.target }}
         run: |
           cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-run
-          cargo zigbuild test -p rezzer --locked --target "$TARGET" --no-run
+          cargo-zigbuild test -p rezzer --locked --target "$TARGET" --no-run
 
       # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
       # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
@@ -458,7 +460,7 @@ jobs:
         run: |
           status=0
           cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-tests=warn --no-fail-fast || status=1
-          cargo zigbuild test -p rezzer --locked --target "$TARGET" --no-fail-fast -- --show-output || status=1
+          cargo-zigbuild test -p rezzer --locked --target "$TARGET" --no-fail-fast -- --show-output || status=1
           exit "$status"
 
       # nextest does not run doctests. The musl leg leaves them out: they run on the

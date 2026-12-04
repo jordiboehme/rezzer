@@ -5,7 +5,10 @@
 //! Tests of the parts that need no feature: the size check, the stop hook, the fingerprint.
 
 use pagevision::PageError;
-use pagevision::model::{ALL_FILES, ModelFiles, PREPROCESS_VERSION, QWEN35_4B};
+// Only the sparse file tests use it, and they are Unix only.
+#[cfg(unix)]
+use pagevision::model::ALL_FILES;
+use pagevision::model::{ModelFiles, PREPROCESS_VERSION, QWEN35_4B};
 use pagevision::{StopHook, StopReason};
 
 #[test]

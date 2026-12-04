@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use pagevision::model::{ALL_FILES, HubFile, hub_url};
 use rezzer_vision::{
-    InstallState, MARKER, VisionConfig, install_state, licence_list, models_dir, models_dir_from,
-    remove, verify, verify_files, write_marker,
+    InstallState, MARKER, VisionConfig, install_state, licence_list, models_dir, remove, verify,
+    verify_files, write_marker,
 };
 use sha2::{Digest, Sha256};
 
@@ -30,6 +30,8 @@ fn touch(path: &Path, secs: u64) {
 #[test]
 #[cfg(unix)]
 fn models_dir_follows_the_platform_rules() {
+    use rezzer_vision::models_dir_from;
+
     assert_eq!(
         models_dir_from(true, None, Some("/Users/a".as_ref())),
         Some(PathBuf::from(
