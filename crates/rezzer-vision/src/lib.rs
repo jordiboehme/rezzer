@@ -19,6 +19,7 @@ mod fake;
 mod files;
 mod memory;
 mod merge;
+mod pipetable;
 #[cfg(feature = "pull")]
 mod pull;
 #[cfg(feature = "engine")]

@@ -335,6 +335,132 @@ fn a_table_reading_lists_the_cells_that_differ() {
     assert_eq!(d.vision.as_ref().unwrap().read, ["page-1"]);
 }
 
+/// A table target read by the real engine: pagevision reads it as a text region, so its
+/// answer goes through `parse_text`, which keeps a pipe table as the text of a paragraph.
+fn table_answer(answer: &str) -> Vec<Block> {
+    let mut d = doc();
+    let mut t = target(TargetKind::Table, "p1:t1");
+    t.part = "page-1/table-1".to_string();
+    let content = pagevision::parse::parse_text(answer);
+    apply(&mut d, report(vec![read(t, vec![block(content, 0.9)])]));
+    page_blocks(&d).to_vec()
+}
+
+fn reading(blocks: &[Block]) -> (&[Block], &[CellDiff]) {
+    match &blocks[2] {
+        Block::ModelRead {
+            blocks, differs, ..
+        } => (blocks, differs),
+        other => panic!("no model reading after the table: {other:#?}"),
+    }
+}
+
+#[test]
+fn a_pipe_table_in_a_text_answer_becomes_a_table() {
+    let blocks = table_answer("| a | 1 |\n| --- | --- |\n| b | 3 |");
+    let (inner, differs) = reading(&blocks);
+    assert!(
+        inner.iter().any(|b| matches!(
+            b,
+            Block::Table { header_rows: 1, rows, .. } if *rows == cells(&[["a", "1"], ["b", "3"]])
+        )),
+        "{inner:#?}"
+    );
+    assert_eq!(
+        differs,
+        &[CellDiff {
+            row: 1,
+            column: 1,
+            text_layer: "2".to_string(),
+            model: "3".to_string(),
+        }]
+    );
+}
+
+#[test]
+fn text_around_a_pipe_table_stays_and_escaped_pipes_are_cell_text() {
+    let blocks = table_answer(
+        "```markdown\nLand use\n\n| a | 1 |\n|:--|--:|\n| b \\| c | 2 |\n\nFrom the survey\n```",
+    );
+    let (inner, differs) = reading(&blocks);
+    let texts: Vec<String> = inner
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph { inlines, .. } => Some(plain_text(inlines)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["Land use", "From the survey"], "{inner:#?}");
+    assert!(
+        inner.iter().any(|b| matches!(
+            b,
+            Block::Table { rows, .. } if *rows == cells(&[["a", "1"], ["b | c", "2"]])
+        )),
+        "{inner:#?}"
+    );
+    assert_eq!(differs.len(), 1, "{differs:?}");
+}
+
+/// No table in the answer, or a table whose rows do not all have the columns of its
+/// delimiter row: the answer stays text, a note says no table came back and nothing is
+/// compared. An `uncertain` loss names the target.
+#[test]
+fn an_answer_without_a_valid_pipe_table_stays_text_with_a_note() {
+    for answer in [
+        "a 1\nb 3",
+        "| a | 1 |\n| b | 3 |",
+        "| a | 1 |\n| --- | --- |\n| b | 3 | 4 |",
+    ] {
+        let mut d = doc();
+        let mut t = target(TargetKind::Table, "p1:t1");
+        t.part = "page-1/table-1".to_string();
+        let content = pagevision::parse::parse_text(answer);
+        apply(&mut d, report(vec![read(t, vec![block(content, 0.9)])]));
+        let blocks = page_blocks(&d);
+        let (inner, differs) = reading(blocks);
+        assert!(differs.is_empty(), "{answer}: {differs:?}");
+        assert!(
+            !inner.iter().any(|b| matches!(b, Block::Table { .. })),
+            "{answer}: {inner:#?}"
+        );
+        assert!(
+            inner.iter().any(|b| matches!(
+                b,
+                Block::Paragraph { role: Some(r), inlines, .. }
+                    if r == VISION_NOTE_ROLE && plain_text(inlines).contains("no table")
+            )),
+            "{answer}: {inner:#?}"
+        );
+        assert!(
+            d.losses.iter().any(|l| l.why == LossReason::Uncertain
+                && l.location == "page-1/table-1"
+                && l.what.contains("no table")),
+            "{answer}: {:?}",
+            d.losses
+        );
+    }
+}
+
+/// A picture is not a table target: a pipe table in its answer stays as the model wrote it.
+#[test]
+fn a_pipe_table_in_a_picture_answer_is_left_as_text() {
+    let mut d = doc();
+    let content = pagevision::parse::parse_text("| a | 1 |\n| --- | --- |\n| b | 3 |");
+    apply(
+        &mut d,
+        report(vec![read(
+            target(TargetKind::Picture, "p1:m1"),
+            vec![block(content, 0.9)],
+        )]),
+    );
+    let blocks = page_blocks(&d);
+    let Block::ModelRead { blocks: inner, .. } = &blocks[1] else {
+        panic!("{blocks:#?}");
+    };
+    assert!(!inner.iter().any(|b| matches!(b, Block::Table { .. })));
+    assert!(d.losses.is_empty(), "{:?}", d.losses);
+}
+
 fn uncertain_losses(certainty: f32) -> usize {
     let mut d = doc();
     apply(

@@ -29,6 +29,10 @@ const TRUNCATED: &str = "the model's answer was cut at its length limit, so the 
 const MERGED: &str = "the cells are not compared with the table read from the file, because a \
      table has merged cells";
 
+/// What the note of a table reading says when the answer holds no valid pipe table.
+const NO_TABLE: &str = "the model gave no table in its answer, so the cells are not compared \
+     with the table read from the file";
+
 /// Puts the readings of `report` into `doc` and records the run in `doc.vision`. Returns true
 /// when it added a loss of severity warning (a target not read), so the caller lowers a
 /// complete result to partial.
@@ -175,6 +179,27 @@ fn read(
             doc.losses.push(uncertain(target, certainty, None));
         }
         let mut inner = note_blocks;
+        // pagevision reads a table target as text: a pipe table in the answer comes as the
+        // text of a paragraph. It becomes a table here, so the cells can be compared.
+        let pv_blocks = if target.kind == TargetKind::Table {
+            let (blocks, found) = recover_tables(pv_blocks);
+            if !found {
+                inner.push(note(NO_TABLE));
+                doc.losses.push(Loss {
+                    location: target.part.clone(),
+                    what: format!(
+                        "the vision model gave no table in its reading of {}, so its cells \
+                         are not compared",
+                        target.part
+                    ),
+                    why: LossReason::Uncertain,
+                    severity: Severity::Info,
+                });
+            }
+            blocks
+        } else {
+            pv_blocks
+        };
         let differs = match target.kind {
             TargetKind::Table => {
                 let model = pv_blocks.iter().find_map(|b| match &b.content {
@@ -220,6 +245,29 @@ fn read(
         }]
     };
     place(&mut doc.body, target, new);
+}
+
+/// The blocks of a table reading with each pipe table in a paragraph's text as a table, and
+/// whether a table is among them. A paragraph without a valid pipe table stays as it is.
+fn recover_tables(blocks: Vec<pagevision::Block>) -> (Vec<pagevision::Block>, bool) {
+    let mut out = Vec::new();
+    for b in blocks {
+        let parts = match &b.content {
+            Content::Paragraph { text } => crate::pipetable::split(text),
+            _ => None,
+        };
+        match parts {
+            Some(parts) => out.extend(parts.into_iter().map(|content| pagevision::Block {
+                bbox: b.bbox,
+                certainty: b.certainty,
+                markdown: pagevision::parse::block_markdown(&content, None),
+                content,
+            })),
+            None => out.push(b),
+        }
+    }
+    let found = out.iter().any(|b| matches!(b.content, Content::Table(_)));
+    (out, found)
 }
 
 fn note(text: &str) -> Block {
