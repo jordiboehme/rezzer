@@ -12,7 +12,7 @@ use crate::assemble::{RegionAnswer, assemble};
 use crate::detect::Detectors;
 use crate::error::PageError;
 use crate::llama::{Generation, RunOptions, VisionModel};
-use crate::model::{ModelFiles, PREPROCESS_VERSION, QWEN35_4B, prompt_sha256};
+use crate::model::{ModelFiles, QWEN35_4B};
 use crate::parse::{
     DrawingClass, assign_blocks, drop_page_text_description, mermaid_sections, parse_class,
     split_text,
@@ -21,7 +21,7 @@ use crate::prepare::{
     Prepared, blank_boxes, decode_on_white, grid_to_px, prepare_crop, prepare_page,
 };
 use crate::prompts;
-use crate::regions::regions_fingerprint;
+use crate::stop::StopHook;
 pub use crate::textpass::POSSIBLE_TEXT_NOTE;
 use crate::textpass::{TextScope, possible_text_region, text_pass};
 use crate::types::{Fingerprint, PageResult, Region, RegionKind, Regions, Stats};
@@ -45,13 +45,10 @@ fn add_stats(sum: &mut Stats, s: &Stats) {
 }
 
 impl PageVision {
-    /// Loads the four model files. A missing file is `PageError::ModelMissing` with its path.
+    /// Loads the four model files. A missing file is `PageError::ModelMissing` with its path; a file
+    /// of another size than the pinned one is `PageError::ModelSize`.
     pub fn load(files: &ModelFiles, opts: RunOptions) -> Result<Self, PageError> {
-        for path in [&files.model, &files.mmproj, &files.layout, &files.text_det] {
-            if !path.is_file() {
-                return Err(PageError::ModelMissing { path: path.clone() });
-            }
-        }
+        files.check_sizes()?;
         Ok(Self {
             detectors: Detectors::load(&files.layout, &files.text_det)?,
             model: VisionModel::load_paths(&QWEN35_4B, &files.model, &files.mmproj, opts)?,
@@ -82,7 +79,18 @@ impl PageVision {
     /// A failed call gives no block for its regions and marks the page truncated. The
     /// classifier's own token limit never marks the page.
     pub fn read(&mut self, png: &[u8], regions: &[Region]) -> Result<PageResult, PageError> {
-        self.read_with(png, regions, TextScope::Regions)
+        self.read_stoppable(png, regions, &StopHook::never())
+    }
+
+    /// [`read`](Self::read) with a stop hook. When the hook stops a call, the read ends at once
+    /// with `PageError::Stopped`; no partial result is returned.
+    pub fn read_stoppable(
+        &mut self,
+        png: &[u8],
+        regions: &[Region],
+        stop: &StopHook,
+    ) -> Result<PageResult, PageError> {
+        self.read_with(png, regions, TextScope::Regions, stop)
     }
 
     fn read_with(
@@ -90,6 +98,7 @@ impl PageVision {
         png: &[u8],
         regions: &[Region],
         scope: TextScope,
+        stop: &StopHook,
     ) -> Result<PageResult, PageError> {
         let (raw, width, height) = decode_on_white(png)?;
         let page = RgbImage::from_raw(width, height, raw)
@@ -120,12 +129,19 @@ impl PageVision {
             let px = grid_to_px(a.region.bbox, width, height);
             drawn_px.push(px);
             let crop = prepare_crop(&page, px, &QWEN35_4B.image);
-            match self.call(&crop, prompts::CLASSIFY, CLASSIFY_MAX_TOKENS, &mut stats) {
+            match self.call(
+                &crop,
+                prompts::CLASSIFY,
+                CLASSIFY_MAX_TOKENS,
+                &mut stats,
+                stop,
+            ) {
                 Ok(g) => {
                     let (class, _) = parse_class(&g.text);
                     a.class = Some(class);
                     a.class_answer = Some(g.text);
                 }
+                Err(e @ PageError::Stopped(_)) => return Err(e),
                 Err(e) => {
                     a.failed = Some(format!("classifier: {e}"));
                     continue;
@@ -133,11 +149,12 @@ impl PageVision {
             }
             if a.class == Some(DrawingClass::Sketch) {
                 sketch_px.push(px);
-                match self.call(&crop, prompts::SKETCH, max_tokens, &mut stats) {
+                match self.call(&crop, prompts::SKETCH, max_tokens, &mut stats, stop) {
                     Ok(g) => {
                         a.text = g.text;
                         a.truncated = g.truncated;
                     }
+                    Err(e @ PageError::Stopped(_)) => return Err(e),
                     Err(e) => a.failed = Some(e.to_string()),
                 }
             }
@@ -150,7 +167,7 @@ impl PageVision {
         if !diagrams.is_empty() {
             // Sketches are blanked, so the model cannot draw Mermaid for them here.
             let image = prepare_page(&blank_boxes(&page, &sketch_px), &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE, max_tokens, &mut stats) {
+            match self.call(&image, prompts::PAGE, max_tokens, &mut stats, stop) {
                 Ok(g) => {
                     let found = mermaid_sections(&g.text);
                     let count = found.len();
@@ -170,6 +187,7 @@ impl PageVision {
                         answers[i].truncated = g.truncated;
                     }
                 }
+                Err(e @ PageError::Stopped(_)) => return Err(e),
                 Err(e) => {
                     for &i in &diagrams {
                         answers[i].failed = Some(format!("page read: {e}"));
@@ -205,7 +223,7 @@ impl PageVision {
             .collect();
         if let Some(image) = image {
             let image = prepare_page(&image, &QWEN35_4B.image);
-            match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats) {
+            match self.call(&image, prompts::PAGE_TEXT, max_tokens, &mut stats, stop) {
                 Ok(g) => {
                     log.push_str(&format!("--- text read\n{}\n", g.text));
                     page_text = g.text.clone();
@@ -221,6 +239,7 @@ impl PageVision {
                         answers[i].truncated = g.truncated;
                     }
                 }
+                Err(e @ PageError::Stopped(_)) => return Err(e),
                 Err(e) => {
                     for &i in &texts {
                         answers[i].failed = Some(format!("text read: {e}"));
@@ -257,8 +276,11 @@ impl PageVision {
         prompt: &str,
         max_tokens: u32,
         stats: &mut Stats,
+        stop: &StopHook,
     ) -> Result<Generation, PageError> {
-        let g = self.model.generate_with(image, prompt, max_tokens)?;
+        let g = self
+            .model
+            .generate_stoppable(image, prompt, max_tokens, stop)?;
         add_stats(stats, &g.stats);
         Ok(g)
     }
@@ -281,21 +303,13 @@ impl PageVision {
         png: &[u8],
         regions: &Regions,
     ) -> Result<PageResult, PageError> {
-        self.read_with(png, &regions.regions, TextScope::Page)
+        self.read_with(png, &regions.regions, TextScope::Page, &StopHook::never())
     }
 
     /// The versions and hashes a result depends on: the Qwen files, the four prompts (joined by
     /// "\n\0\n"), the preprocessing, the detectors, the rules and the ink.
     pub fn fingerprint(&self) -> Fingerprint {
-        Fingerprint {
-            model_sha256: vec![
-                QWEN35_4B.model.sha256.to_string(),
-                QWEN35_4B.mmproj.sha256.to_string(),
-            ],
-            prompt_sha256: prompt_sha256(&prompts::joined()),
-            preprocess: PREPROCESS_VERSION,
-            ..regions_fingerprint()
-        }
+        crate::model::fingerprint()
     }
 }
 

@@ -90,3 +90,23 @@ fn read_with_given_regions_skips_detection() {
         assert!(!page.markdown.contains(word), "{word} in {}", page.markdown);
     }
 }
+
+/// The stop hook ends a call: from its 20th check on it asks to stop, which happens inside the
+/// first call (before the encode, after it, then once per token).
+#[test]
+#[ignore = "needs the model files"]
+fn a_stop_hook_ends_a_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut pv = page_vision();
+    let png = public_png("test1");
+    let regions = pv.regions(&png).unwrap();
+    let checks = AtomicUsize::new(0);
+    let stop = pagevision::StopHook::new(move || {
+        (checks.fetch_add(1, Ordering::Relaxed) + 1 >= 20)
+            .then_some(pagevision::StopReason::Cancelled)
+    });
+    match pv.read_stoppable(&png, &regions.regions, &stop) {
+        Err(pagevision::PageError::Stopped(pagevision::StopReason::Cancelled)) => {}
+        other => panic!("{other:?}"),
+    }
+}

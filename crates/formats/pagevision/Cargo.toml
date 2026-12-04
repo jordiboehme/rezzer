@@ -15,11 +15,11 @@ categories = ["multimedia::images", "text-processing"]
 [features]
 default = []
 serde = ["dep:serde"]
-# The llama.cpp backend. Native code: off by default, and CI never builds it.
+# The llama.cpp backend. Native code: off by default.
 llama = ["dep:llama-cpp-2"]
 # The layout and text line detectors on Candle (CPU). Pure Rust, off by default.
 detect = ["dep:candle-core", "dep:candle-nn", "dep:serde_json", "serde"]
-# The page handle: the detectors plus Qwen through llama.cpp. Native code, so CI never builds it.
+# The page handle: the detectors plus Qwen through llama.cpp. Native code, off by default.
 engine = ["llama", "detect"]
 
 [dependencies]
@@ -35,12 +35,14 @@ serde_json = { workspace = true, optional = true }
 llama-cpp-2 = { workspace = true, optional = true, features = ["mtmd", "metal"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-llama-cpp-2 = { workspace = true, optional = true, features = ["mtmd", "openmp"] }
+llama-cpp-2 = { workspace = true, optional = true, features = ["mtmd"] }
 
 [dev-dependencies]
 # Reads the parity fixtures and the local bake-off numbers in tests/parity.rs, and writes the
 # results file of examples/eval_run.rs.
 serde_json.workspace = true
+# Sparse model files in the size check tests of tests/offline.rs.
+tempfile.workspace = true
 # Reads the test page manifests in examples/eval_run.rs.
 toml.workspace = true
 

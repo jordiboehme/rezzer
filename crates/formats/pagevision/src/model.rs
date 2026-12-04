@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::error::PageError;
+use crate::prompts;
+use crate::regions::regions_fingerprint;
+use crate::types::Fingerprint;
+
 /// One model file with its expected size and SHA-256.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelFile {
@@ -152,6 +157,55 @@ impl ModelFiles {
             layout: dir.join(layout.local),
             text_det: dir.join(text_det.local),
         }
+    }
+}
+
+impl ModelFiles {
+    /// Checks that the four files exist (`ModelMissing`, first missing one) and have the pinned
+    /// sizes (`ModelSize`). A cheap guard against a partial download; no SHA-256 here.
+    pub fn check_sizes(&self) -> Result<(), PageError> {
+        let checks = [
+            (&self.model, QWEN35_4B.model.size),
+            (&self.mmproj, QWEN35_4B.mmproj.size),
+            (&self.layout, LAYOUT_V3.size),
+            (&self.text_det, TEXT_DET_V6.size),
+        ];
+        for (path, _) in &checks {
+            if !path.is_file() {
+                return Err(PageError::ModelMissing {
+                    path: (*path).clone(),
+                });
+            }
+        }
+        for (path, expected) in checks {
+            let actual = std::fs::metadata(path)?.len();
+            if actual != expected {
+                return Err(PageError::ModelSize {
+                    path: path.clone(),
+                    expected,
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The context size cap of a vision call, prompt plus output, in tokens. 16384 holds the largest
+/// page image the token rule allows plus the output budget; a bigger context only costs memory.
+pub const MAX_CONTEXT_TOKENS: u32 = 16384;
+
+/// The versions and hashes a page read depends on, without the engine: the Qwen files, the four
+/// prompts (joined by "\n\0\n"), the preprocessing, the detectors, the rules and the ink.
+pub fn fingerprint() -> Fingerprint {
+    Fingerprint {
+        model_sha256: vec![
+            QWEN35_4B.model.sha256.to_string(),
+            QWEN35_4B.mmproj.sha256.to_string(),
+        ],
+        prompt_sha256: prompt_sha256(&prompts::joined()),
+        preprocess: PREPROCESS_VERSION,
+        ..regions_fingerprint()
     }
 }
 
