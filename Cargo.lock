@@ -2940,6 +2940,7 @@ dependencies = [
  "rezzer-read-sheet",
  "rezzer-read-text",
  "rezzer-render",
+ "rezzer-vision",
  "saphyr-parser",
  "serde_json",
  "sha2",

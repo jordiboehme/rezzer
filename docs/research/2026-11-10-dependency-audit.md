@@ -464,3 +464,79 @@ Notes:
   whole transfer. An https download refuses a redirect to plain http (`https_only`).
 - about.toml lists cargo-about's `ring` workaround for ring's LICENSE-BoringSSL and
   LICENSE-other-bits.
+
+## Vision in the macOS and Linux builds (2026-12-04)
+
+rezzer's `vision` feature is now a default feature. It turns on rezzer-vision's `engine`
+(pagevision's detectors and Qwen through llama-cpp-2 =0.1.161 and llama-cpp-sys-2 0.1.161)
+and rezzer-cli's `pull` (ureq, rustls and ring, see the section above). The macOS and Linux
+release builds use the default features; the Windows release builds and the Windows CI legs
+use `--no-default-features --features fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf`.
+`cargo tree -p rezzer` with those flags finds neither llama-cpp-sys-2 nor ring for
+x86_64-pc-windows-msvc and aarch64-pc-windows-msvc. No OpenMP: `cargo tree -p rezzer -e features
+--target x86_64-unknown-linux-musl | grep -c openmp` is 0 (also for aarch64); pagevision takes
+llama-cpp-2 without default features, so its `openmp` feature is off and libgomp is never
+linked. llama-cpp-2 turns on llama-cpp-sys-2's default feature `common`, which builds
+llama.cpp's common library (with cpp-httplib) next to mtmd.
+
+So vision builds have C (ring) and C++ (llama.cpp and ggml). The crate licence of
+llama-cpp-sys-2 is MIT OR Apache-2.0, and cargo-deny and cargo-about see only that. The C and
+C++ code it compiles has its own licences. These files are compiled into the binary (CMake
+targets llama, ggml, mtmd, common and vendor/hash with the options of llama-cpp-sys-2's
+build.rs: no tools, no server, no curl, no OpenSSL, KleidiAI off):
+
+| Code | Path in the crate | Licence | Copyright line |
+|---|---|---|---|
+| llama.cpp, ggml | llama.cpp/LICENSE | MIT | Copyright (c) 2023-2026 The ggml authors |
+| llamafile sgemm | ggml/src/ggml-cpu/llamafile/sgemm.cpp | MIT | Copyright 2024 Mozilla Foundation |
+| YaRN rope | ggml/src/ggml-cpu/ops.cpp, ggml-metal/kernels/rope.metal | MIT | Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng |
+| JSON for Modern C++ 3.12.0 | vendor/nlohmann | MIT | 2013 - 2025 Niels Lohmann (with parts by Evan Nemerson, The Abseil Authors, Björn Hoehrmann and Florian Loitsch, declared MIT in the file) |
+| cpp-httplib | vendor/cpp-httplib | MIT | Copyright (c) 2017 yhirose |
+| rotate-bits | vendor/hash/rotate-bits | MIT | Copyright (c) 2021 William Casarin |
+| stb_image | vendor/stb | MIT or Unlicense | Copyright (c) 2017 Sean Barrett |
+| miniaudio | vendor/miniaudio | Unlicense or MIT-0 | Copyright 2026 David Reid |
+| subprocess.h | vendor/sheredom | Unlicense | none (public domain dedication) |
+| base64.hpp | common/base64.hpp | Unlicense | none (public domain dedication) |
+| xxHash | vendor/hash/xxhash | BSD-2-Clause | Copyright (c) 2012-2021 Yann Collet |
+| SHA-1 | vendor/hash/sha1/sha1.c | public domain | By Steve Reid, "100% Public Domain" |
+| SHA-256 | vendor/hash/sha256 | public domain | "2010-06-11 : Igor Pavlov : Public domain" |
+| ring | crate ring 0.17.14 | Apache-2.0 AND ISC | Brian Smith; BoringSSL parts under Apache-2.0 |
+
+xxHash (BSD-2-Clause) and the two plain public domain dedications of SHA-1 and SHA-256 (no
+SPDX licence) were outside the allow list. mtmd links vendor/hash for its image hashes, so they
+are in every vision build. Jordi decided on 2026-12-04: "add all three". deny.toml and
+about.toml now allow `BSD-2-Clause` and `LicenseRef-Public-Domain`, and both tools have a
+clarification for llama-cpp-sys-2 with the expression `(MIT OR Apache-2.0) AND BSD-2-Clause AND
+LicenseRef-Public-Domain`, pinned to the three files (cargo-deny by its xxHash32 file hash,
+cargo-about by sha-256). `cargo deny list` now shows llama-cpp-sys-2 with MIT, Apache-2.0,
+BSD-2-Clause and LicenseRef-Public-Domain. The three texts are in
+licenses/vendored-native-code.txt and so in the release notices.
+
+Crates without a licence file in their package, which cargo-about `--fail` could not list:
+candle-nn 0.11.1 (MIT OR Apache-2.0), llama-cpp-2 0.1.161 and llama-cpp-sys-2 0.1.161 (MIT OR
+Apache-2.0), pulp-wasm-simd-flag 0.1.1 (MIT). about.toml clarifies each with the upstream
+LICENSE-MIT and LICENSE-APACHE (pulp: LICENSE) at the commit of the crate's
+.cargo_vcs_info.json, pinned by sha-256; all four are MIT or Apache-2.0 as declared. r-efi
+5.3.0 has no licence file either, but it is UEFI only and outside the six release targets.
+
+Notices: licenses/vendored-native-code.txt holds the texts above, copied unchanged from
+llama-cpp-sys-2 0.1.161, and scripts/third-party-notices.sh appends it to
+THIRD-PARTY-NOTICES.txt after the bundled data. The notices job in release.yml checks a line
+of each text and the crate entries llama-cpp-sys-2 and ring. ring's texts come through
+cargo-about's ring workaround (about.toml). On a bump of llama-cpp-2 or llama-cpp-sys-2, check
+the vendor folder and the CMake targets again and update the file.
+
+Linux musl: musl-tools has no C++ standard library for musl. The musl legs build with zig
+0.17.1 (PyPI ziglang) through cargo-zigbuild 0.24.1, both pinned by version and hash in
+scripts/ci/zig-requirements.txt; zig links musl and LLVM's libc++, libc++abi and libunwind
+statically. Those are build tools; the libc++ parts linked into the binary are Apache-2.0 WITH
+LLVM-exception, which asks for no notice in a binary. The static musl link of llama.cpp is not
+verified yet: it runs first in CI.
+
+Notes:
+
+- subprocess.h (sheredom) is compiled into mtmd and common. It can start processes; Rezzer
+  never calls it directly. Whether a llama.cpp path that pagevision uses can reach it is not
+  checked yet.
+- musl itself (MIT) is linked statically into the Linux binaries, also before this change (Rust's
+  self-contained musl). THIRD-PARTY-NOTICES.txt does not carry its notice yet.

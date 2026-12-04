@@ -17,6 +17,11 @@ accepted = [
     # Jordi, 2026-12-04: "add ISC to deny.toml; use the operating system's certificates
     # instead". Last, so "Apache-2.0 OR ISC OR MIT" still lists the MIT text.
     "ISC",
+    # Jordi, 2026-12-04, "add all three": xxHash (BSD-2-Clause) and SHA-1 and SHA-256 (public
+    # domain), C code that llama-cpp-sys-2 compiles into the vision builds. See the
+    # llama-cpp-sys-2 clarification below and deny.toml.
+    "BSD-2-Clause",
+    "LicenseRef-Public-Domain",
 ]
 
 # The six release targets (release.yml build matrix). Crates gated by cfg() for other
@@ -46,3 +51,77 @@ private = { ignore = true }
 # ring (vision builds, through `rezzer model pull`) has its licence texts in LICENSE-BoringSSL and
 # LICENSE-other-bits, which cargo-about reads through its ring workaround.
 workarounds = ["chrono", "cocoa", "ring", "rustix"]
+
+# Crates without a licence file in their package. Their texts come from the upstream
+# repository at the commit in the crate's .cargo_vcs_info.json, pinned by sha-256 (the notices
+# job runs online). Checked on 2026-12-04; on a bump, compare the files and the checksums again.
+
+# llama-cpp-sys-2 declares MIT OR Apache-2.0 but compiles C code under BSD-2-Clause and public
+# domain (Jordi, 2026-12-04, see `accepted`): llama.cpp/vendor/hash, linked by mtmd. The rest
+# of its vendored C and C++ code is listed in licenses/vendored-native-code.txt.
+[llama-cpp-sys-2.clarify]
+license = "(MIT OR Apache-2.0) AND BSD-2-Clause AND LicenseRef-Public-Domain"
+
+[[llama-cpp-sys-2.clarify.git]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "763912bd05f42956dbfa900bd1a2f8037c704f5c64d778c623ec5952454e24aa"
+
+[[llama-cpp-sys-2.clarify.git]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+[[llama-cpp-sys-2.clarify.files]]
+path = "llama.cpp/vendor/hash/xxhash/LICENSE"
+license = "BSD-2-Clause"
+checksum = "6ffedbc0f7878612d2b23589f1ff2ab15633e1df7963a5d9fc750ec5500c7e7a"
+
+[[llama-cpp-sys-2.clarify.files]]
+path = "llama.cpp/vendor/hash/sha256/LICENSE"
+license = "LicenseRef-Public-Domain"
+checksum = "b81d0022ca6367918c67b57e9647d3513ee58809fd4b0ef0b3492f1356bced25"
+
+[[llama-cpp-sys-2.clarify.files]]
+path = "llama.cpp/vendor/hash/sha1/sha1.c"
+license = "LicenseRef-Public-Domain"
+checksum = "6de78afb7c2e54ccbd742c0307015db4dceaa64d85533709f99de05074d639e4"
+start = "SHA-1 in C"
+end = "100% Public Domain"
+
+# utilityai/llama-cpp-rs, the same commit as llama-cpp-sys-2.
+[llama-cpp-2.clarify]
+license = "MIT OR Apache-2.0"
+
+[[llama-cpp-2.clarify.git]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "763912bd05f42956dbfa900bd1a2f8037c704f5c64d778c623ec5952454e24aa"
+
+[[llama-cpp-2.clarify.git]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+# huggingface/candle.
+[candle-nn.clarify]
+license = "MIT OR Apache-2.0"
+
+[[candle-nn.clarify.git]]
+path = "LICENSE-MIT"
+license = "MIT"
+checksum = "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+
+[[candle-nn.clarify.git]]
+path = "LICENSE-APACHE"
+license = "Apache-2.0"
+checksum = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+
+# sarah-quinones/pulp.
+[pulp-wasm-simd-flag.clarify]
+license = "MIT"
+
+[[pulp-wasm-simd-flag.clarify.git]]
+path = "LICENSE"
+license = "MIT"
+checksum = "d64f878c89bd5f1e5ada7e4aad57690b122727cf5229b7b87ea1980c188da1d9"
