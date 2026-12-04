@@ -602,7 +602,7 @@ impl Pipeline {
                 && !req.geometry
                 && req.vision.is_none()
         });
-        let key = cache.map(|_| cache::key(src, reader, &self.config));
+        let key = cache.map(|_| cache::key(src, reader, &self.config, None));
         if let (Some(cache), Some(key)) = (cache, &key)
             && let Some((mut document, completeness)) = cache.get(key, src)
         {
@@ -699,11 +699,20 @@ impl Pipeline {
         }
         let progress: ProgressFn = req.progress.clone().unwrap_or_else(|| Arc::new(|_| {}));
         let opts = service.step_options(req.cancel.clone());
+        // The model readings are cached per call unless caching is off. A run with a password
+        // works on decrypted content, which is never cached.
+        let cache = self.cache.as_ref().filter(|_| req.password.is_none());
+        let readings = cache.map(Cache::vision);
         let report = service
             .run(&req.cancel, &progress, |engine| {
-                rezzer_vision::run_step(selected, engine, &opts, &progress)
+                rezzer_vision::run_step(selected, engine, &opts, readings.as_ref(), &progress)
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string());
+        // The step wrote entries of its own: keep the cache under its cap.
+        if let Some(cache) = cache {
+            cache.trim();
+        }
+        let report = report?;
         Ok(rezzer_vision::apply(document, report))
     }
 

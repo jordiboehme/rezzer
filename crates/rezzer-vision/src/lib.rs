@@ -10,6 +10,7 @@
 // The one exception is the memory check on macOS (`memory::mem_size`).
 #![deny(unsafe_code)]
 
+mod cache;
 mod clock;
 mod config;
 mod engine;
@@ -25,6 +26,7 @@ mod service;
 mod step;
 mod tiles;
 
+pub use cache::{VISION_DIR, VisionCache};
 pub use clock::{ManualHandle, VisionClock};
 #[cfg(feature = "fake")]
 pub use fake::{FAKE_MODEL, FakeAnswer, FakeCall, FakeEngine, paragraph};

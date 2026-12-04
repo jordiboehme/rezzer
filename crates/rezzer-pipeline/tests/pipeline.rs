@@ -3468,6 +3468,63 @@ mod vision {
         assert!(again.document.unwrap().vision.is_none());
     }
 
+    /// The files in `<dir>/vision/`.
+    fn vision_files(dir: &Path) -> Vec<PathBuf> {
+        cache_files(&dir.join("vision"))
+    }
+
+    #[test]
+    fn a_vision_run_stores_its_readings_under_vision() {
+        let cache = tempfile::tempdir().unwrap();
+        let models = installed_dir();
+        let (registry, _) = scan();
+        let pipeline =
+            Pipeline::new(config(Some(cache.path())), registry).with_vision(service(models.path()));
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert!(out.markdown_pages.concat().contains("Library plans"));
+        assert_eq!(vision_files(cache.path()).len(), 1);
+        // The result cache has nothing of the run.
+        assert!(cache_files(cache.path()).is_empty());
+        // A second run reads the same picture: the entry is reused, none is added.
+        let again = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert!(again.markdown_pages.concat().contains("Library plans"));
+        assert_eq!(vision_files(cache.path()).len(), 1);
+    }
+
+    #[test]
+    fn no_cache_skips_the_vision_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let models = installed_dir();
+        let (registry, _) = scan();
+        // The CLI's --no-cache: the cache is off, whatever dir is named.
+        let config = Config {
+            cache: false,
+            cache_dir: Some(cache.path().to_path_buf()),
+            ..Config::default()
+        };
+        let pipeline = Pipeline::new(config, registry).with_vision(service(models.path()));
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert!(out.markdown_pages.concat().contains("Library plans"));
+        assert!(!cache.path().join("vision").exists());
+        assert!(std::fs::read_dir(cache.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_run_with_a_password_stores_no_readings() {
+        let cache = tempfile::tempdir().unwrap();
+        let models = installed_dir();
+        let (registry, _) = scan();
+        let pipeline =
+            Pipeline::new(config(Some(cache.path())), registry).with_vision(service(models.path()));
+        let request = Request {
+            password: Some("secret".into()),
+            ..needs()
+        };
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &request);
+        assert!(out.markdown_pages.concat().contains("Library plans"));
+        assert!(!cache.path().join("vision").exists());
+    }
+
     #[test]
     fn vision_without_a_service_fails_with_the_install_message() {
         let (registry, _) = scan();

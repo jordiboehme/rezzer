@@ -12,12 +12,14 @@ use std::time::Duration;
 use image::{ImageFormat, RgbImage};
 use pagevision::model::QWEN35_4B;
 use pagevision::prepare::{CROP_MARGIN, decode_on_white};
-use pagevision::{BBox, PageError, PageResult, Region, RegionKind, StopHook, StopReason};
+use pagevision::{
+    BBox, Fingerprint, PageError, PageResult, Region, RegionKind, StopHook, StopReason,
+};
 use rezzer_limits::CancelToken;
 use rezzer_model::{TargetKind, VisionTarget};
 
 use crate::tiles::{SIDE_BY_SIDE, join_tiles, pieces, tiles};
-use crate::{Selected, VisionClock, VisionEngine};
+use crate::{Selected, VisionCache, VisionClock, VisionEngine};
 
 /// How the step runs.
 #[derive(Debug, Clone)]
@@ -102,13 +104,22 @@ pub struct StepReport {
 /// Each call has its own watchdog: its stop hook says `Deadline` once the clock passes the
 /// call's start plus `call_timeout`, and `Cancelled` once the job is cancelled. The job goes on
 /// after a watchdog stop; after a cancel every target left is `Cancelled` without a call.
+///
+/// With a `cache`, each call (a tile is a call) first looks up its exact input, and a reading
+/// with text is stored after the call. A failure is never stored.
 pub fn run_step(
     selected: Selected,
     engine: &mut dyn VisionEngine,
     opts: &StepOptions,
+    cache: Option<&VisionCache>,
     progress: &ProgressFn,
 ) -> StepReport {
     let model = engine.model_id().to_string();
+    let cache = cache.map(|cache| Cached {
+        cache,
+        fingerprint: engine.fingerprint(),
+    });
+    let cache = cache.as_ref();
     let total = selected.read.len();
     let mut outcomes = Vec::with_capacity(total);
     let mut cancelled = false;
@@ -125,7 +136,7 @@ pub fn run_step(
         let head = format!("vision {} of {total}: {}", i + 1, target.part);
         tell(progress, i as f64 + 0.5, total, head.clone());
         let mut notes = Vec::new();
-        let result = read_target(&target, engine, opts, &mut notes);
+        let result = read_target(&target, engine, opts, cache, &mut notes);
         let message = match &result {
             Ok(_) => format!("{head} done"),
             Err(why) => format!("{head} failed: {why}"),
@@ -168,15 +179,28 @@ fn failure(e: PageError) -> TargetFailure {
     }
 }
 
-/// One engine call under its own watchdog.
+/// The cache of a step and the fingerprint its keys are made with.
+struct Cached<'a> {
+    cache: &'a VisionCache,
+    fingerprint: Fingerprint,
+}
+
+/// One engine call under its own watchdog, after a look into the cache.
 fn call(
     engine: &mut dyn VisionEngine,
     png: &[u8],
     regions: &[Region],
     opts: &StepOptions,
+    cache: Option<&Cached<'_>>,
 ) -> Result<PageResult, TargetFailure> {
     if opts.cancel.is_cancelled() {
         return Err(TargetFailure::Cancelled);
+    }
+    let key = cache.map(|c| VisionCache::key(png, regions, &c.fingerprint));
+    if let (Some(c), Some(key)) = (cache, &key)
+        && let Some(hit) = c.cache.get(key)
+    {
+        return Ok(hit);
     }
     let deadline = opts.clock.now().saturating_add(opts.call_timeout);
     let (clock, cancel) = (opts.clock.clone(), opts.cancel.clone());
@@ -189,7 +213,15 @@ fn call(
             None
         }
     });
-    engine.read(png, regions, &stop).map_err(failure)
+    let result = engine.read(png, regions, &stop).map_err(failure)?;
+    // Only a reading with text is kept: a reading with none is no reading, and a failure
+    // returned above.
+    if let (Some(c), Some(key)) = (cache, &key)
+        && has_text(&result)
+    {
+        c.cache.put(key, &result);
+    }
+    Ok(result)
 }
 
 /// A reading with no text is no reading.
@@ -201,6 +233,7 @@ fn read_target(
     target: &VisionTarget,
     engine: &mut dyn VisionEngine,
     opts: &StepOptions,
+    cache: Option<&Cached<'_>>,
     notes: &mut Vec<String>,
 ) -> Result<PageResult, TargetFailure> {
     let kind = match target.kind {
@@ -209,12 +242,12 @@ fn read_target(
         TargetKind::Table | TargetKind::Region => Some(RegionKind::Text),
     };
     let result = match (kind, target.bbox_px) {
-        (None, None) => scan(engine, &target.render.0, opts),
+        (None, None) => scan(engine, &target.render.0, opts, cache),
         (None, Some(b)) => {
             let crop = cut(&target.render.0, Some(b))?;
-            scan(engine, &encode(&crop)?, opts)
+            scan(engine, &encode(&crop)?, opts, cache)
         }
-        (Some(kind), b) => read_crop(engine, &cut(&target.render.0, b)?, kind, opts, notes),
+        (Some(kind), b) => read_crop(engine, &cut(&target.render.0, b)?, kind, opts, cache, notes),
     }?;
     if has_text(&result) {
         Ok(result)
@@ -228,9 +261,10 @@ fn scan(
     engine: &mut dyn VisionEngine,
     png: &[u8],
     opts: &StepOptions,
+    cache: Option<&Cached<'_>>,
 ) -> Result<PageResult, TargetFailure> {
     let regions = engine.regions(png).map_err(failure)?;
-    call(engine, png, &regions.regions, opts)
+    call(engine, png, &regions.regions, opts, cache)
 }
 
 /// The render, or its box grown by `CROP_MARGIN` and clipped to the render, as pagevision
@@ -264,6 +298,7 @@ fn read_crop(
     crop: &RgbImage,
     kind: RegionKind,
     opts: &StepOptions,
+    cache: Option<&Cached<'_>>,
     notes: &mut Vec<String>,
 ) -> Result<PageResult, TargetFailure> {
     let region = Region {
@@ -281,13 +316,13 @@ fn read_crop(
     let (w, h) = crop.dimensions();
     let boxes = tiles(w, h, &QWEN35_4B.image);
     if let [_] = boxes[..] {
-        return call(engine, &encode(crop)?, &regions, opts);
+        return call(engine, &encode(crop)?, &regions, opts, cache);
     }
     let n = pieces(&boxes);
     let mut parts = Vec::with_capacity(boxes.len());
     for b in boxes {
         let tile = image::imageops::crop_imm(crop, b[0], b[1], b[2] - b[0], b[3] - b[1]).to_image();
-        match call(engine, &encode(&tile)?, &regions, opts) {
+        match call(engine, &encode(&tile)?, &regions, opts, cache) {
             Ok(r) if has_text(&r) => parts.push((b, r)),
             Ok(_) | Err(TargetFailure::Empty) => {}
             Err(e) => return Err(e),

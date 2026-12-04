@@ -241,6 +241,7 @@ fn a_crop_target_sends_only_its_crop() {
         read_all(vec![picture("page-1-pic-1", 1)]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     assert_eq!(report.model, FAKE_MODEL);
@@ -268,7 +269,7 @@ fn a_crop_at_the_edge_is_clipped_to_the_render() {
         TargetKind::Diagram,
         Some([0, 0, 1000, 100]),
     );
-    run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+    run_step(read_all(vec![t]), &mut engine, &opts(), None, &quiet());
     let calls = calls.lock().unwrap();
     assert_eq!((calls[0].width, calls[0].height), (1000, 100 + CROP_MARGIN));
     assert_eq!(calls[0].regions[0].kind, RegionKind::Drawing);
@@ -286,7 +287,7 @@ fn a_table_target_sends_a_text_region() {
             kind,
             Some([50, 50, 950, 300]),
         );
-        run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+        run_step(read_all(vec![t]), &mut engine, &opts(), None, &quiet());
         let calls = calls.lock().unwrap();
         assert_eq!(calls[0].regions.len(), 1);
         assert_eq!(calls[0].regions[0].kind, RegionKind::Text);
@@ -325,7 +326,7 @@ fn a_scan_page_runs_the_detectors_first() {
     let (calls, region_calls) = (engine.calls(), engine.region_calls());
     let t = target("page-1", "page-1", 1, TargetKind::ScanPage, None);
     let whole_render = sha(&t.render.0);
-    run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+    run_step(read_all(vec![t]), &mut engine, &opts(), None, &quiet());
     assert_eq!(
         *region_calls.lock().unwrap(),
         std::slice::from_ref(&whole_render)
@@ -369,7 +370,7 @@ fn a_long_picture_is_read_in_overlapping_tiles() {
         Some([100, 50, 500, 9050]),
     );
     t.render = render(600, 9100);
-    let report = run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+    let report = run_step(read_all(vec![t]), &mut engine, &opts(), None, &quiet());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
     for (call, b) in calls.iter().zip(&boxes) {
@@ -425,6 +426,7 @@ fn the_watchdog_stops_one_call_and_the_job_goes_on() {
         read_all(vec![picture("page-1-pic-1", 1), picture("page-2-pic-1", 2)]),
         &mut engine,
         &opts,
+        None,
         &quiet(),
     );
     assert_eq!(report.outcomes[0].result, Err(TargetFailure::Watchdog));
@@ -442,6 +444,7 @@ fn a_call_under_the_timeout_ends_normally() {
         read_all(vec![picture("page-1-pic-1", 1)]),
         &mut engine,
         &opts,
+        None,
         &quiet(),
     );
     assert!(report.outcomes[0].result.is_ok());
@@ -467,6 +470,7 @@ fn cancel_stops_at_the_next_token_and_marks_the_rest() {
         ]),
         &mut engine,
         &opts,
+        None,
         &quiet(),
     );
     assert!(report.outcomes[0].result.is_ok());
@@ -485,6 +489,7 @@ fn a_refused_size_is_named() {
         read_all(vec![picture("page-1-pic-1", 1)]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     match &report.outcomes[0].result {
@@ -506,7 +511,7 @@ fn other_failures_are_model_or_empty() {
     let targets = (1..=4)
         .map(|p| picture(&format!("page-{p}-pic-1"), p))
         .collect();
-    let report = run_step(read_all(targets), &mut engine, &opts(), &quiet());
+    let report = run_step(read_all(targets), &mut engine, &opts(), None, &quiet());
     let results: Vec<_> = report.outcomes.iter().map(|o| o.result.clone()).collect();
     match &results[0] {
         Err(TargetFailure::Model(s)) => assert!(s.contains("boom"), "{s}"),
@@ -525,7 +530,7 @@ fn the_report_keeps_what_the_selection_left_out() {
         skipped: vec![("page-1-pic-2".to_string(), "logo".to_string())],
         unknown: vec!["page-99".to_string()],
     };
-    let report = run_step(selected, &mut engine, &opts(), &quiet());
+    let report = run_step(selected, &mut engine, &opts(), None, &quiet());
     assert!(report.outcomes.is_empty());
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.unknown, ["page-99"]);
@@ -545,6 +550,7 @@ fn progress_goes_up_with_the_target_ids() {
         read_all(vec![scan, picture("page-2-pic-1", 2)]),
         &mut engine,
         &opts(),
+        None,
         &progress,
     );
     let seen = seen.lock().unwrap();
@@ -585,6 +591,7 @@ fn an_empty_tile_adds_nothing_and_a_failed_tile_fails_the_target() {
         read_all(vec![long_picture()]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     assert_eq!(report.outcomes[0].result.as_ref().unwrap().markdown, "b\nc");
@@ -597,6 +604,7 @@ fn an_empty_tile_adds_nothing_and_a_failed_tile_fails_the_target() {
         read_all(vec![long_picture()]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     assert!(matches!(
@@ -609,6 +617,7 @@ fn an_empty_tile_adds_nothing_and_a_failed_tile_fails_the_target() {
         read_all(vec![long_picture()]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     assert_eq!(report.outcomes[0].result, Err(TargetFailure::Empty));
@@ -676,7 +685,7 @@ fn a_very_wide_picture_is_read_in_side_by_side_pieces_with_a_note() {
     let mut engine = FakeEngine::new(answers);
     let mut t = target("page-1-pic-1", "page-1-pic-1", 1, TargetKind::Picture, None);
     t.render = render(w, h);
-    let report = run_step(read_all(vec![t]), &mut engine, &opts(), &quiet());
+    let report = run_step(read_all(vec![t]), &mut engine, &opts(), None, &quiet());
     let outcome = &report.outcomes[0];
     let read = outcome.result.as_ref().unwrap();
     let md: Vec<&str> = read.blocks.iter().map(|b| b.markdown.as_str()).collect();
@@ -699,6 +708,7 @@ fn a_tall_picture_has_no_note() {
         read_all(vec![long_picture()]),
         &mut engine,
         &opts(),
+        None,
         &quiet(),
     );
     assert!(report.outcomes[0].notes.is_empty());

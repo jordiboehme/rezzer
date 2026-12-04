@@ -50,6 +50,7 @@ pub struct FakeEngine {
     calls: Arc<Mutex<Vec<FakeCall>>>,
     region_calls: Arc<Mutex<Vec<String>>>,
     regions: Vec<Region>,
+    fingerprint: Fingerprint,
     tick: Option<Tick>,
 }
 
@@ -61,6 +62,7 @@ impl FakeEngine {
             calls: Arc::default(),
             region_calls: Arc::default(),
             regions: Vec::new(),
+            fingerprint: pagevision::fingerprint(),
             tick: None,
         }
     }
@@ -68,6 +70,13 @@ impl FakeEngine {
     /// The regions `regions` answers with.
     pub fn with_regions(mut self, regions: Vec<Region>) -> Self {
         self.regions = regions;
+        self
+    }
+
+    /// The fingerprint the engine reports, in place of pagevision's own, so a test can change
+    /// one thing the cache key depends on.
+    pub fn with_fingerprint(mut self, fingerprint: Fingerprint) -> Self {
+        self.fingerprint = fingerprint;
         self
     }
 
@@ -142,7 +151,7 @@ impl VisionEngine for FakeEngine {
     }
 
     fn fingerprint(&self) -> Fingerprint {
-        pagevision::fingerprint()
+        self.fingerprint.clone()
     }
 
     fn regions(&mut self, png: &[u8]) -> Result<Regions, PageError> {

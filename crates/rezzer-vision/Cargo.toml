@@ -9,7 +9,7 @@ publish = false
 [features]
 default = []
 # A scripted engine for tests, here and in the crates that run the vision step.
-fake = ["dep:sha2"]
+fake = []
 # The real engine: pagevision's detectors and Qwen through llama.cpp. Native code, off by
 # default; only the `rezzer` binary turns it on.
 engine = ["pagevision/engine"]
@@ -23,19 +23,22 @@ rezzer-model = { path = "../rezzer-model" }
 image.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2 = { workspace = true, optional = true }
+sha2.workspace = true
 thiserror.workspace = true
+tempfile.workspace = true
 
 # The memory check reads hw.memsize through sysctlbyname.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
-sha2.workspace = true
 
 [[test]]
 name = "step"
+required-features = ["fake"]
+
+[[test]]
+name = "cache"
 required-features = ["fake"]
 
 [[test]]
