@@ -326,12 +326,14 @@ jobs:
 
       # Vision builds compile C and C++: llama.cpp needs cmake and a C++ compiler, bindgen
       # needs libclang, ring compiles C and assembly. musl-tools gives the linker for the
-      # pure Rust rezzer-limits tests on the musl target.
+      # pure Rust rezzer-limits tests on the musl target, python3-venv the virtual environment
+      # of scripts/ci/install-zig.sh. llama.cpp's build options (no subprocesses, no OpenSSL)
+      # come from .cargo/config.toml; no step sets CMAKE_* variables.
       - name: Install the C and C++ build tools
         if: ${{ runner.os == 'Linux' }}
         run: |
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools python3-venv
 
       - name: Add the musl target
         if: ${{ matrix.libc == 'musl' }}
@@ -422,8 +424,8 @@ jobs:
         if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
         run: cargo nextest run -p rezzer-vision --features fake,pull --locked --no-tests=warn --no-fail-fast
 
-      # One test at a time: some rezzer tests read the peak memory of their own process,
-      # which nextest gives each test alone. --show-output keeps the memory figures in the log.
+      # --show-output keeps the memory figures of the hostile tests in the log, as nextest's
+      # success-output does on the other legs.
       - name: run tests (musl)
         if: ${{ matrix.libc == 'musl' }}
         env:
@@ -431,7 +433,7 @@ jobs:
         run: |
           status=0
           cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-tests=warn --no-fail-fast || status=1
-          cargo zigbuild test -p rezzer --locked --target "$TARGET" --no-fail-fast -- --test-threads=1 --show-output || status=1
+          cargo zigbuild test -p rezzer --locked --target "$TARGET" --no-fail-fast -- --show-output || status=1
           exit "$status"
 
       # nextest does not run doctests. The musl leg leaves them out: they run on the

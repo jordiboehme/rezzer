@@ -483,7 +483,9 @@ So vision builds have C (ring) and C++ (llama.cpp and ggml). The crate licence o
 llama-cpp-sys-2 is MIT OR Apache-2.0, and cargo-deny and cargo-about see only that. The C and
 C++ code it compiles has its own licences. These files are compiled into the binary (CMake
 targets llama, ggml, mtmd, common and vendor/hash with the options of llama-cpp-sys-2's
-build.rs: no tools, no server, no curl, no OpenSSL, KleidiAI off):
+build.rs: no tools, no server, no curl, KleidiAI off; build.rs turns OpenSSL off only for
+Emscripten, so .cargo/config.toml sets `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON` and cpp-httplib
+finds no OpenSSL; before that it found Homebrew's libssl on a Mac, see the notes):
 
 | Code | Path in the crate | Licence | Copyright line |
 |---|---|---|---|
@@ -535,8 +537,23 @@ verified yet: it runs first in CI.
 
 Notes:
 
-- subprocess.h (sheredom) is compiled into mtmd and common. It can start processes; Rezzer
-  never calls it directly. Whether a llama.cpp path that pagevision uses can reach it is not
-  checked yet.
+- Subprocesses (AGENTS.md: no external processes). With llama.cpp's defaults, mtmd's video
+  input (MTMD_VIDEO, on unless LLAMA_SUBPROCESS is off) and common/subproc.cpp use the sheredom
+  subprocess.h code: mtmd_helper_bitmap_init_from_buf falls back to ffmpeg and ffprobe from
+  PATH, reachable through llama-cpp-2's `MtmdBitmap::from_file` and `from_buffer`. pagevision
+  uses only `from_image_data`. Two guards: clippy.toml forbids the two methods
+  (`disallowed-methods`), and the build turns the code off. llama-cpp-sys-2 passes every
+  `CMAKE_*` environment variable to CMake, so .cargo/config.toml sets `CMAKE_PROJECT_INCLUDE` to
+  cmake/llama-no-subprocess.cmake, which sets `LLAMA_SUBPROCESS` and `MTMD_VIDEO` OFF (cache,
+  FORCE) and `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`. Checked on 2026-12-04 with a fresh
+  release build on macOS: the CMake cache has `LLAMA_SUBPROCESS:BOOL=OFF`, `MTMD_VIDEO:BOOL=OFF`
+  and `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON` and no OpenSSL library (before: ON, ON and
+  /opt/homebrew/lib/libssl.dylib found); libmtmd.a has no posix_spawn and no "ffprobe" string
+  (before: 7 posix_spawn symbols, 4 strings), libllama-common.a no posix_spawn (before: 7; only
+  the stub of common_subproc, whose create() always fails, and a help text naming ffprobe stay).
+  The release binary has no "ffmpeg" or "ffprobe" string before or after (the linker dropped the
+  unused code). Its posix_spawn and execvp imports (10) are the same before and after, so they
+  come from Rust code, not llama.cpp. llama-cpp-sys-2's build script does not rerun when these
+  variables change: after a change, `cargo clean -p llama-cpp-sys-2`.
 - musl itself (MIT) is linked statically into the Linux binaries, also before this change (Rust's
   self-contained musl). THIRD-PARTY-NOTICES.txt does not carry its notice yet.

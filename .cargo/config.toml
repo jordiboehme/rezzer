@@ -1,0 +1,14 @@
+# Build settings for llama.cpp in the vision builds. llama-cpp-sys-2's build script passes every
+# CMAKE_* environment variable to CMake as a cache entry (build.rs, "Pass CMAKE_ environment
+# variables down to CMake"); nothing else here changes the Rust build.
+#
+# A variable that is already set in the environment wins over these values (no `force`), so a
+# CI step must not set them. llama-cpp-sys-2 does not rerun on a change of them: after a change
+# here, run `cargo clean -p llama-cpp-sys-2` (the CI caches key on this file).
+[env]
+# AGENTS.md: no external processes. Turns off llama.cpp's subprocess support and mtmd's video
+# input, which starts ffmpeg and ffprobe from PATH (cmake/llama-no-subprocess.cmake).
+CMAKE_PROJECT_INCLUDE = { value = "cmake/llama-no-subprocess.cmake", relative = true }
+# cpp-httplib (llama.cpp's common library) looks for OpenSSL and links it when found. Rezzer
+# never uses it for HTTP; this keeps a system OpenSSL out of the build.
+CMAKE_DISABLE_FIND_PACKAGE_OpenSSL = "ON"

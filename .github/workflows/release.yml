@@ -483,7 +483,7 @@ jobs:
         if: ${{ matrix.musl }}
         run: |
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools python3-venv
           bash scripts/ci/install-zig.sh
 
       # No Rust cache in a release build: a tag run can only restore what
@@ -546,7 +546,7 @@ jobs:
           if [ "$MUSL" = "true" ]; then
             build=zigbuild
           fi
-          cargo auditable "$build" --release --frozen --target "$TARGET" -p rezzer "${features[@]}"
+          cargo auditable "$build" --release --frozen --target "$TARGET" -p rezzer ${features[@]+"${features[@]}"}
 
       - name: Smoke test
         shell: bash
@@ -581,6 +581,21 @@ jobs:
           echo "$status"
           grep -qxF "This build has vision: $VISION" <<< "$status" \
             || { echo "::error::$bin model status does not say 'This build has vision: $VISION'"; exit 1; }
+
+      # The macOS binary may link only the system's libraries (/usr/lib and
+      # /System): a dylib from Homebrew or the build machine would be missing on
+      # the user's Mac.
+      - name: Check the macOS binary's libraries
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/$EXE"
+          otool -L "$bin"
+          other="$(otool -L "$bin" | tail -n +2 | awk '{ print $1 }' | grep -vE '^(/usr/lib/|/System/)' || true)"
+          if [ -n "$other" ]; then
+            echo "::error::$bin links libraries outside /usr/lib and /System: $other"
+            exit 1
+          fi
 
       # The machine field in the PE header proves the binary is built for this
       # leg's architecture. With +crt-static the binary must not import the
@@ -920,7 +935,7 @@ jobs:
               windows-*) features=(--no-default-features --features "$WINDOWS_FEATURES") ;;
             esac
             cargo cyclonedx --manifest-path crates/rezzer/Cargo.toml \
-              --format json --spec-version 1.5 "${features[@]}" \
+              --format json --spec-version 1.5 ${features[@]+"${features[@]}"} \
               --target "$target" --override-filename "$name"
             mv "crates/rezzer/${name}.json" "sbom/${name}.json"
             find . \( -path ./target -o -path ./.git -o -path ./sbom \) -prune \
