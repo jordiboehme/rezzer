@@ -34,8 +34,13 @@ const NO_TABLE: &str = "the model gave no table in its answer, so the cells are 
      with the table read from the file";
 
 /// Puts the readings of `report` into `doc` and records the run in `doc.vision`. Returns true
-/// when it added a loss of severity warning (a target not read), so the caller lowers a
-/// complete result to partial.
+/// when it added a loss of severity warning (a target that needs vision not read), so the
+/// caller lowers a complete result to partial.
+///
+/// Only targets that need vision decide whether their asset is read: a table or figure that
+/// Rezzer read from the text layer carries its page's ID, but its reading is an extra. Its
+/// failure is an info loss, and its success does not mark the page read. `read` lists only
+/// IDs of the document's assets.
 pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     let mut facts = VisionFacts {
         model: report.model,
@@ -67,20 +72,39 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                     notes.push(TRUNCATED.to_string());
                 }
                 read(doc, &mut facts, &mut taken, &target, result, notes);
-                seen(&target.id, true);
+                if target.needs_vision {
+                    seen(&target.id, true);
+                }
                 if target.kind == TargetKind::ScanPage {
                     scans.push(target.page);
                 }
             }
             Err(failure) => {
-                warned = true;
-                seen(&target.id, false);
                 let reason = failure.to_string();
+                // A part that needs no vision was asked for as an extra: nothing of the file is
+                // missing when its reading fails.
+                let (what, severity) = if target.needs_vision {
+                    warned = true;
+                    seen(&target.id, false);
+                    (
+                        format!("{} was not read by the vision model: {reason}", target.part),
+                        Severity::Warning,
+                    )
+                } else {
+                    (
+                        format!(
+                            "{} was not read by the vision model: {reason}. It needs no vision, \
+                             so nothing of the file is missing",
+                            target.part
+                        ),
+                        Severity::Info,
+                    )
+                };
                 doc.losses.push(Loss {
                     location: target.part.clone(),
-                    what: format!("{} was not read by the vision model: {reason}", target.part),
+                    what,
                     why: loss_reason(&failure),
-                    severity: Severity::Warning,
+                    severity,
                 });
                 facts.failed.push(VisionFailure {
                     id: target.part,
@@ -97,8 +121,8 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
         }
         if let Some(a) = doc.assets.iter_mut().find(|a| a.id == id) {
             a.needs_vision = false;
+            facts.read.push(id);
         }
-        facts.read.push(id);
     }
     // The glyphs of a read scanned page had no Unicode mapping: the loss stays true about the
     // text layer, but the page was read.

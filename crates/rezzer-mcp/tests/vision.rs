@@ -369,7 +369,17 @@ impl Raw {
 
     /// A session of the `initialize` lifecycle that asked for `version`.
     async fn initialize(vision: &Vision, version: &str, tasks: bool) -> Raw {
-        let mut raw = Raw::over(serve(pictures(), vision), None);
+        Raw::initialize_with(pictures(), vision, version, tasks).await
+    }
+
+    /// [`Raw::initialize`] with the readers of `registry`.
+    async fn initialize_with(
+        registry: Registry,
+        vision: &Vision,
+        version: &str,
+        tasks: bool,
+    ) -> Raw {
+        let mut raw = Raw::over(serve(registry, vision), None);
         let answer = raw
             .request(
                 "initialize",
@@ -881,6 +891,73 @@ async fn vision_failed_lists_id_and_reason() {
     );
     let needs = s["needs_vision"].as_array().unwrap();
     assert!(needs.contains(&json!("page-2-pic-1")), "{answer}");
+}
+
+/// Reads any text file as one page with a table read from its text layer: no asset, and one
+/// table target that needs no vision, reached through its page.
+struct TablePage;
+
+impl Reader for TablePage {
+    fn id(&self) -> &'static str {
+        "table-page"
+    }
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+    fn formats(&self) -> &'static [FormatId] {
+        &[FormatId::Text]
+    }
+    fn read(&self, src: &Source, opts: &ReadOptions, _budget: &Budget) -> ReadOutcome {
+        let mut document = Document::new(source_info(src));
+        document.body = vec![Block::Section {
+            kind: SectionKind::Page,
+            title: None,
+            anchor: Some(Anchor("p1".to_string())),
+            blocks: vec![Block::paragraph(vec![rezzer_model::Inline::plain("text")])],
+        }];
+        let targets = match opts.vision {
+            Some(_) => {
+                let mut t = target("page-1", 1, TargetKind::Table);
+                t.part = "page-1/table-1".to_string();
+                t.needs_vision = false;
+                t.after = None;
+                vec![t]
+            }
+            None => Vec::new(),
+        };
+        ReadOutcome {
+            blobs: Vec::new(),
+            targets,
+            document,
+            completeness: Completeness::Complete,
+        }
+    }
+}
+
+fn table_page() -> Registry {
+    let mut registry = Registry::new();
+    registry.register(Box::new(TablePage));
+    registry
+}
+
+/// A failed reading of a table that needs no vision leaves the result complete; it is listed
+/// in `vision_failed`, and `vision_read` (field and frontmatter) names no asset.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_optional_reading_keeps_the_result_complete() {
+    let vision = Vision::installed(
+        vec![FakeAnswer::Error(PageError::Engine("boom".to_string()))],
+        None,
+        None,
+    );
+    let (_dir, path) = file();
+    let mut raw = Raw::initialize_with(table_page(), &vision, "2025-11-25", false).await;
+    let answer = raw.rez(json!({ "path": path, "vision": ["page-1"] })).await;
+    let s = &answer["result"]["structuredContent"];
+    assert_eq!(s["status"], "complete", "{answer}");
+    assert_eq!(s["vision_read"], json!([]), "{answer}");
+    let failed = s["vision_failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 1, "{answer}");
+    assert_eq!(failed[0]["id"], "page-1/table-1");
 }
 
 #[tokio::test(flavor = "multi_thread")]

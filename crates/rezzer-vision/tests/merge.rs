@@ -914,3 +914,89 @@ fn merged_cells_in_the_model_table_skip_the_cell_compare() {
     assert_eq!(n, 0);
     assert!(note.is_some_and(|n| n.contains("merged cells")));
 }
+
+/// A table of a text-layer page, read only because its page was asked for: it needs no
+/// vision and carries the ID of its page.
+fn optional_table() -> VisionTarget {
+    let mut t = target(TargetKind::Table, "p1:t1");
+    t.part = "page-1/table-1".to_string();
+    t.needs_vision = false;
+    t
+}
+
+/// A failed reading of a part that needs no vision is an info loss: nothing of the file is
+/// missing, so the result stays complete. The failure is still listed.
+#[test]
+fn a_failed_optional_reading_is_info_and_keeps_the_result_complete() {
+    let mut d = doc();
+    let added = apply(
+        &mut d,
+        report(vec![TargetOutcome {
+            target: optional_table(),
+            result: Err(TargetFailure::Watchdog),
+            notes: Vec::new(),
+        }]),
+    );
+    assert!(!added);
+    assert_eq!(d.losses.len(), 1, "{:?}", d.losses);
+    let loss = &d.losses[0];
+    assert_eq!(loss.severity, Severity::Info);
+    assert_eq!(loss.why, LossReason::Limit);
+    assert!(loss.what.contains("page-1/table-1"), "{}", loss.what);
+    assert!(loss.what.contains("needs no vision"), "{}", loss.what);
+    let v = d.vision.as_ref().unwrap();
+    assert_eq!(v.failed.len(), 1);
+    assert_eq!(v.failed[0].id, "page-1/table-1");
+    assert!(v.read.is_empty());
+    // The page picture's own state is not touched by its table.
+    assert!(d.assets[0].needs_vision);
+}
+
+/// A reading of a part that needs no vision says nothing about the asset whose ID it carries:
+/// the page still needs a look, and `read` lists only assets the model read.
+#[test]
+fn an_optional_reading_does_not_count_as_its_page_read() {
+    let mut d = doc();
+    apply(
+        &mut d,
+        report(vec![read(
+            optional_table(),
+            vec![block(para("| a | 1 |\n| --- | --- |\n| b | 2 |"), 0.9)],
+        )]),
+    );
+    let v = d.vision.as_ref().unwrap();
+    assert!(v.read.is_empty(), "{:?}", v.read);
+    assert!(d.assets[0].needs_vision);
+
+    // The same on a page without a page asset: no ID that names no asset is listed.
+    let mut d = doc();
+    d.assets.clear();
+    apply(
+        &mut d,
+        report(vec![read(optional_table(), vec![block(para("x"), 0.9)])]),
+    );
+    assert!(d.vision.as_ref().unwrap().read.is_empty());
+}
+
+/// A picture part that needs vision still decides its page: read, the page is read; a read
+/// table beside it changes nothing, and a failed table does not undo it.
+#[test]
+fn only_parts_that_need_vision_decide_their_asset() {
+    let mut d = doc();
+    let added = apply(
+        &mut d,
+        report(vec![
+            read(picture_part(1), vec![block(para("one"), 0.9)]),
+            TargetOutcome {
+                target: optional_table(),
+                result: Err(TargetFailure::Model("boom".to_string())),
+                notes: Vec::new(),
+            },
+        ]),
+    );
+    assert!(!added);
+    let v = d.vision.as_ref().unwrap();
+    assert_eq!(v.read, ["page-1"]);
+    assert!(!d.assets[0].needs_vision);
+    assert_eq!(v.failed[0].id, "page-1/table-1");
+}

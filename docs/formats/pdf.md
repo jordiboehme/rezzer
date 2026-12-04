@@ -268,7 +268,7 @@ A picture without a marker needs no vision, and Rezzer has no reason to show for
 
 Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `uncertain` loss that names the part.
 
-The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of parts read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`.
+The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of pictures and pages read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`. A table or figure that Rezzer read from the text layer counts in neither number: the model's reading of it is an extra. When that reading fails, its loss is an info note that says nothing of the file is missing, and the result stays complete.
 
 A watchdog stops one model call after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal call takes 10 to 30 seconds. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
 

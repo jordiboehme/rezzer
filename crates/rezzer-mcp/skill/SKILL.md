@@ -50,14 +50,15 @@ A vision call takes 10 to 30 seconds for each picture or page. Rezzer reports pr
 - `completeness` is `complete`, `partial` or `failed`.
 - `losses` is the number of things Rezzer could not read. The Not read section lists them.
 - `format` is the format Rezzer found in the file content.
-- After a vision run only: `vision_model` names the model, `vision_read` counts the parts it read and `needs_vision` counts the pictures that still need vision.
+- After a vision run only: `vision_model` names the model, `vision_read` counts the pictures and pages it read and `needs_vision` counts the pictures that still need vision.
 
 ### The result of `rez`
 
 - `status` is `complete`, `partial` or `failed`.
 - `pages` is the number of pages of the answer. A long answer ends with a line like "Page 1 of 3. Call rez again with page: 2 for the next page."
 - `needs_vision` is the list of IDs that still need vision. In the frontmatter the same key is a count.
-- `vision_read` lists the IDs the model read. `vision_failed` lists each part it could not read with its `id` and `reason`.
+- `vision_read` lists the IDs of the pictures and pages the model read. A table that Rezzer read from the file is no picture, so its reading adds no ID here. `vision_failed` lists each part it could not read with its `id` and `reason`. To try a part again, put its `id` in `vision`.
+- When the model fails on a part that needs no vision, for example a table that Rezzer read from the file, the result stays `complete`. The loss is an info note and says that nothing of the file is missing.
 
 ### Markers
 
