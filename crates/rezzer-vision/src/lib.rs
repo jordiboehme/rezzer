@@ -35,9 +35,10 @@ pub use merge::{CERTAINTY_FLOOR, apply};
 #[cfg(feature = "engine")]
 pub use real::load_engine;
 pub use select::{IN_SCAN, Selected, select};
-pub use service::{MemoryProbe, VisionService, WAITING};
+pub use service::{IDLE_UNLOAD, MemoryProbe, VisionService, WAITING};
 pub use step::{
-    ProgressFn, StepOptions, StepReport, TargetFailure, TargetOutcome, VisionProgress, run_step,
+    ProgressFn, READ_DONE, StepOptions, StepReport, TargetFailure, TargetOutcome, VisionProgress,
+    run_step,
 };
 pub use tiles::{
     MIN_BAND_ROWS, SIDE_BY_SIDE, TILE_MAX_TOKENS, TILE_OVERLAP_SHARE, tiles, tiles_with,

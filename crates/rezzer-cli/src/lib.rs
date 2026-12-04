@@ -274,7 +274,7 @@ fn run(
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
         Command::Model { command } => model::run(command, &load_config()?, vision.is_some()),
-        Command::Mcp => mcp(load_config()?, registry),
+        Command::Mcp => mcp(load_config()?, registry, vision),
         Command::Derez(args) => {
             derez::check(&args)?;
             derez::run(load_config()?, registry, &args)
@@ -286,14 +286,26 @@ fn run(
 const MCP_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Serves MCP on stdio until the client closes stdin. Errors go to stderr; stdout carries
-/// only the protocol.
-fn mcp(config: Config, registry: Registry) -> Result<ExitCode, String> {
-    let pipeline = std::sync::Arc::new(rezzer_pipeline::Pipeline::new(config, registry));
+/// only the protocol. One vision service serves the whole process: it loads the model on the
+/// first vision call (a build without vision has no loader, and the option is never listed).
+fn mcp(
+    config: Config,
+    registry: Registry,
+    vision: Option<EngineLoader>,
+) -> Result<ExitCode, String> {
+    let service = std::sync::Arc::new(rezzer_pipeline::VisionService::new(
+        vision,
+        config.vision.clone(),
+        rezzer_vision::VisionClock::real(),
+    ));
+    let pipeline = std::sync::Arc::new(
+        rezzer_pipeline::Pipeline::new(config, registry).with_vision(service.clone()),
+    );
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start the MCP server: {e}"))?;
-    let served = runtime.block_on(rezzer_mcp::serve_stdio(pipeline));
+    let served = runtime.block_on(rezzer_mcp::serve_stdio(pipeline, service));
     // Reads still running were told to stop; give them a short time, then exit anyway.
     runtime.shutdown_timeout(MCP_SHUTDOWN_WAIT);
     served.map_err(|e| format!("MCP server: {e}"))?;

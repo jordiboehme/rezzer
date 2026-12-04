@@ -3445,6 +3445,51 @@ mod vision {
         assert!(md.contains("vision_read: 1\nneeds_vision: 0\n---"), "{md}");
     }
 
+    /// A fake engine that reads one paragraph, for runs that count nothing.
+    fn quiet_loader(
+        _: &ModelFiles,
+        _: &VisionConfig,
+    ) -> Result<Box<dyn VisionEngine>, VisionError> {
+        Ok(Box::new(FakeEngine::new(vec![FakeAnswer::Blocks(vec![
+            pv(Content::Paragraph {
+                text: ENGLISH.to_string(),
+            }),
+        ])])))
+    }
+
+    #[test]
+    fn progress_says_read_done_before_the_first_model_call() {
+        let models = installed_dir();
+        let (registry, _) = scan();
+        let pipeline = Pipeline::new(config(None), registry)
+            .with_vision(service_with(models.path(), quiet_loader));
+        let seen: Arc<Mutex<Vec<rezzer_pipeline::VisionProgress>>> = Arc::default();
+        let sink = seen.clone();
+        let req = Request {
+            progress: Some(Arc::new(move |p| sink.lock().unwrap().push(p))),
+            ..needs()
+        };
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &req);
+        assert_eq!(
+            out.completeness,
+            Completeness::Complete,
+            "{:?}",
+            out.message
+        );
+        let seen = seen.lock().unwrap();
+        let messages: Vec<&str> = seen.iter().map(|p| p.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                rezzer_vision::READ_DONE,
+                "vision 1 of 1: page-1",
+                "vision 1 of 1: page-1 done"
+            ]
+        );
+        assert_eq!(seen[0].progress, 0.0);
+        assert!(seen.iter().all(|p| p.total == 1), "{seen:?}");
+    }
+
     #[test]
     fn a_vision_run_skips_the_result_cache() {
         let cache = tempfile::tempdir().unwrap();

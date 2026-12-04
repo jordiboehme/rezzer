@@ -38,6 +38,10 @@ pub struct VisionProgress {
     pub message: String,
 }
 
+/// What the first progress report of a vision run says: the file was read and the model calls
+/// begin. Its progress is 0 and its total the number of targets.
+pub const READ_DONE: &str = "read done";
+
 /// Where progress goes.
 pub type ProgressFn = Arc<dyn Fn(VisionProgress) + Send + Sync>;
 

@@ -698,6 +698,12 @@ impl Pipeline {
             return Ok(rezzer_vision::apply(document, report));
         }
         let progress: ProgressFn = req.progress.clone().unwrap_or_else(|| Arc::new(|_| {}));
+        // The read is done; the model calls (or the wait for another job) begin.
+        progress(rezzer_vision::VisionProgress {
+            progress: 0.0,
+            total: selected.read.len(),
+            message: rezzer_vision::READ_DONE.to_string(),
+        });
         let opts = service.step_options(req.cancel.clone());
         // The model readings are cached per call unless caching is off. A run with a password
         // works on decrypted content, which is never cached.

@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use pagevision::model::{ALL_FILES, ModelFiles};
 use rezzer_limits::CancelToken;
 use rezzer_vision::{
-    FAKE_MODEL, FakeEngine, ProgressFn, VisionClock, VisionConfig, VisionEngine, VisionError,
-    VisionService, WAITING, check_memory, write_marker,
+    FAKE_MODEL, FakeEngine, IDLE_UNLOAD, ProgressFn, VisionClock, VisionConfig, VisionEngine,
+    VisionError, VisionService, WAITING, check_memory, write_marker,
 };
 
 /// A model folder with four small files and a marker that matches them.
@@ -217,4 +218,132 @@ fn a_job_that_panicked_costs_one_reload_not_one_per_job() {
     }
     // The first load, then one after the panic.
     assert_eq!(PANIC_LOADS.load(Ordering::SeqCst), 2);
+}
+
+static IDLE_LOADS: AtomicUsize = AtomicUsize::new(0);
+fn idle_loader(f: &ModelFiles, c: &VisionConfig) -> Result<Box<dyn VisionEngine>, VisionError> {
+    IDLE_LOADS.fetch_add(1, Ordering::SeqCst);
+    fake(f, c)
+}
+
+#[test]
+fn the_engine_unloads_after_ten_idle_minutes() {
+    let dir = installed_dir();
+    let (clock, hand) = VisionClock::manual();
+    let s =
+        VisionService::new(Some(idle_loader), cfg(dir.path()), clock).with_memory_probe(|| None);
+    // Nothing loaded: nothing to unload.
+    assert!(!s.unload_if_idle());
+    s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    assert_eq!(IDLE_LOADS.load(Ordering::SeqCst), 1);
+    hand.advance(Duration::from_secs(599));
+    assert!(!s.unload_if_idle());
+    hand.advance(Duration::from_secs(2));
+    assert!(s.unload_if_idle());
+    assert!(!s.unload_if_idle(), "once unloaded, there is nothing left");
+    s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    assert_eq!(
+        IDLE_LOADS.load(Ordering::SeqCst),
+        2,
+        "the next job loads again"
+    );
+}
+
+static BOTH_WAYS_LOADS: AtomicUsize = AtomicUsize::new(0);
+fn both_ways_loader(
+    f: &ModelFiles,
+    c: &VisionConfig,
+) -> Result<Box<dyn VisionEngine>, VisionError> {
+    BOTH_WAYS_LOADS.fetch_add(1, Ordering::SeqCst);
+    fake(f, c)
+}
+
+#[test]
+fn idle_unload_constant_moves_both_ways() {
+    assert_eq!(IDLE_UNLOAD, Duration::from_secs(600));
+    let dir = installed_dir();
+    let (clock, hand) = VisionClock::manual();
+    let s = VisionService::new(Some(both_ways_loader), cfg(dir.path()), clock)
+        .with_memory_probe(|| None);
+    s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    // Just below the constant the engine stays, at the constant it goes.
+    hand.advance(IDLE_UNLOAD - Duration::from_nanos(1));
+    assert!(!s.unload_if_idle());
+    hand.advance(Duration::from_nanos(1));
+    assert!(s.unload_if_idle());
+    // A job resets the idle time: a used engine stays for a full IDLE_UNLOAD again.
+    s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    hand.advance(IDLE_UNLOAD - Duration::from_nanos(1));
+    assert!(!s.unload_if_idle());
+    assert_eq!(BOTH_WAYS_LOADS.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_held_engine_is_not_unloaded() {
+    let dir = installed_dir();
+    let (clock, hand) = VisionClock::manual();
+    let s = VisionService::new(Some(fake), cfg(dir.path()), clock).with_memory_probe(|| None);
+    s.run(&CancelToken::default(), &quiet(), |_| ()).unwrap();
+    s.run(&CancelToken::default(), &quiet(), |_| {
+        hand.advance(IDLE_UNLOAD * 2);
+        assert!(!s.unload_if_idle(), "a running job keeps its engine");
+    })
+    .unwrap();
+}
+
+static QUEUE_LOADS: AtomicUsize = AtomicUsize::new(0);
+fn queue_loader(f: &ModelFiles, c: &VisionConfig) -> Result<Box<dyn VisionEngine>, VisionError> {
+    QUEUE_LOADS.fetch_add(1, Ordering::SeqCst);
+    fake(f, c)
+}
+
+#[test]
+fn a_cancelled_waiting_job_leaves_the_queue() {
+    let dir = installed_dir();
+    let s = Arc::new(service(queue_loader, dir.path()));
+    let (holding_tx, holding_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let a = {
+        let (s, calls) = (s.clone(), calls.clone());
+        thread::spawn(move || {
+            s.run(&CancelToken::default(), &quiet(), |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                holding_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                "a"
+            })
+        })
+    };
+    holding_rx.recv().unwrap();
+    // B waits behind A and says so; then B is cancelled while A still holds the engine.
+    let (waiting_tx, waiting_rx) = mpsc::channel::<()>();
+    let waiting_tx = Mutex::new(waiting_tx);
+    let waiting: ProgressFn = Arc::new(move |_| {
+        let _ = waiting_tx.lock().unwrap().send(());
+    });
+    let b_cancel = CancelToken::default();
+    let b = {
+        let (s, calls, cancel) = (s.clone(), calls.clone(), b_cancel.clone());
+        thread::spawn(move || {
+            s.run(&cancel, &waiting, |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                "b"
+            })
+        })
+    };
+    waiting_rx.recv().unwrap();
+    b_cancel.cancel();
+    // B leaves while A still runs: joining B does not need A to end.
+    assert_eq!(b.join().unwrap(), Err(VisionError::Cancelled));
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "B never got the engine");
+    release_tx.send(()).unwrap();
+    assert_eq!(a.join().unwrap(), Ok("a"));
+    let c = s.run(&CancelToken::default(), &quiet(), |_| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        "c"
+    });
+    assert_eq!(c, Ok("c"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(QUEUE_LOADS.load(Ordering::SeqCst), 1, "B loaded nothing");
 }

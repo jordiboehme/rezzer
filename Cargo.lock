@@ -2986,7 +2986,9 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "image",
  "insta",
+ "pagevision",
  "percent-encoding",
  "rezzer-limits",
  "rezzer-model",
@@ -2996,6 +2998,7 @@ dependencies = [
  "rezzer-read-sheet",
  "rezzer-read-text",
  "rezzer-render",
+ "rezzer-vision",
  "rmcp",
  "schemars",
  "serde",

@@ -37,6 +37,15 @@ fn config() -> Config {
     }
 }
 
+/// A vision service of a build without vision: it never looks at a model folder.
+fn no_vision() -> Arc<rezzer_vision::VisionService> {
+    Arc::new(rezzer_vision::VisionService::new(
+        None,
+        rezzer_vision::VisionConfig::default(),
+        rezzer_vision::VisionClock::real(),
+    ))
+}
+
 async fn connect(config: Config) -> RunningService<RoleClient, ()> {
     connect_to(Pipeline::new(config, registry())).await
 }
@@ -46,7 +55,7 @@ async fn connect_to(pipeline: Pipeline) -> RunningService<RoleClient, ()> {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     let (read, write) = tokio::io::split(server_io);
     tokio::spawn(async move {
-        rezzer_mcp::serve_io(pipeline, read, write)
+        rezzer_mcp::serve_io(pipeline, no_vision(), read, write)
             .await
             .expect("the server runs");
     });
@@ -1068,9 +1077,13 @@ async fn rez_without_output_dir_pages_as_before() {
             "pages",
             "parts",
             "sha256",
-            "status"
+            "status",
+            "vision_failed",
+            "vision_read"
         ]
     );
+    assert_eq!(s["vision_read"], json!([]));
+    assert_eq!(s["vision_failed"], json!([]));
     // Nothing was written next to the source.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -1348,7 +1361,7 @@ impl Raw {
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
         let (server_read, server_write) = tokio::io::split(server_io);
         tokio::spawn(async move {
-            let _ = rezzer_mcp::serve_io(pipeline, server_read, server_write).await;
+            let _ = rezzer_mcp::serve_io(pipeline, no_vision(), server_read, server_write).await;
         });
         let (read, write) = tokio::io::split(client_io);
         let mut raw = Raw {
@@ -1458,17 +1471,26 @@ async fn every_served_method_answers_after_initialize_in_every_version() {
     }
 }
 
+/// The server advertises tools, whose list changes when the vision model is installed or
+/// removed, and the tasks extension for long vision calls. Resources and skills come with the
+/// skill and its handlers.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_tools_capability_is_advertised() {
+async fn only_tools_with_list_changed_and_tasks_are_advertised() {
     for version in HANDSHAKE_VERSIONS {
         let raw = Raw::connect(version).await;
-        let keys: Vec<&String> = raw
-            .capabilities
+        let caps = &raw.capabilities;
+        let keys: Vec<&String> = caps
             .as_object()
-            .unwrap_or_else(|| panic!("{version}: {}", raw.capabilities))
+            .unwrap_or_else(|| panic!("{version}: {caps}"))
             .keys()
             .collect();
-        assert_eq!(keys, ["tools"], "{version}: {}", raw.capabilities);
+        assert_eq!(keys, ["extensions", "tools"], "{version}: {caps}");
+        assert_eq!(caps["tools"], json!({ "listChanged": true }), "{version}");
+        assert_eq!(
+            caps["extensions"],
+            json!({ "io.modelcontextprotocol/tasks": {} }),
+            "{version}"
+        );
     }
 }
 
