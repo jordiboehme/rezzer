@@ -133,10 +133,11 @@ pub struct VisionFailure {
 pub struct VisionFacts {
     /// The model's ID; empty when the run had nothing to read and loaded no model.
     pub model: String,
-    /// The IDs of the targets read, in the order read.
+    /// The asset IDs read (`page-3`, `page-3-pic-1`), in the order first read: an asset counts
+    /// as read when every target of it that was selected was read and none failed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<String>,
-    /// The targets the model could not read.
+    /// The targets the model could not read, by their part ID (`page-3/picture-2`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<VisionFailure>,
     /// The blocks of scanned pages the model read.

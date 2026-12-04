@@ -10,8 +10,9 @@ use std::collections::HashSet;
 
 use pagevision::{Content, PageResult, Table};
 use rezzer_model::{
-    Anchor, Block, Cell, CellDiff, Document, Inline, Loss, LossReason, ModelMark, SectionKind,
-    Severity, TargetKind, VISION_NOTE_ROLE, VisionFacts, VisionFailure, VisionTarget, plain_text,
+    Anchor, Block, Cell, CellDiff, Document, Inline, Loss, LossReason, ModelMark, READ_BY_MODEL,
+    SectionKind, Severity, TargetKind, UNMAPPED_GLYPHS, VISION_NOTE_ROLE, VisionFacts,
+    VisionFailure, VisionTarget, plain_text,
 };
 
 use crate::{StepReport, TargetFailure, TargetOutcome};
@@ -23,6 +24,10 @@ pub const CERTAINTY_FLOOR: f32 = 0.5;
 
 /// What the note of a reading cut at the model's answer length says.
 const TRUNCATED: &str = "the model's answer was cut at its length limit, so the end may be missing";
+
+/// What the note of a table reading says when a table has merged cells.
+const MERGED: &str = "the cells are not compared with the table read from the file, because a \
+     table has merged cells";
 
 /// Puts the readings of `report` into `doc` and records the run in `doc.vision`. Returns true
 /// when it added a loss of severity warning (a target not read), so the caller lowers a
@@ -36,6 +41,15 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     };
     let mut warned = false;
     let mut taken = anchors(&doc.body);
+    // Each asset a target belongs to, in the order first read, and whether every one of its
+    // targets was read.
+    let mut assets: Vec<(String, bool)> = Vec::new();
+    let mut seen = |id: &str, ok: bool| match assets.iter_mut().find(|(a, _)| a == id) {
+        Some((_, all)) => *all &= ok,
+        None => assets.push((id.to_string(), ok)),
+    };
+    // The scanned pages the model read.
+    let mut scans: Vec<u32> = Vec::new();
     for outcome in report.outcomes {
         let TargetOutcome {
             target,
@@ -49,9 +63,14 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                     notes.push(TRUNCATED.to_string());
                 }
                 read(doc, &mut facts, &mut taken, &target, result, notes);
+                seen(&target.id, true);
+                if target.kind == TargetKind::ScanPage {
+                    scans.push(target.page);
+                }
             }
             Err(failure) => {
                 warned = true;
+                seen(&target.id, false);
                 let reason = failure.to_string();
                 doc.losses.push(Loss {
                     location: target.part.clone(),
@@ -64,6 +83,28 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                     reason,
                 });
             }
+        }
+    }
+    // An asset is read when every target of it that was selected was read: it no longer needs
+    // a look by the calling agent.
+    for (id, all) in assets {
+        if !all {
+            continue;
+        }
+        if let Some(a) = doc.assets.iter_mut().find(|a| a.id == id) {
+            a.needs_vision = false;
+        }
+        facts.read.push(id);
+    }
+    // The glyphs of a read scanned page had no Unicode mapping: the loss stays true about the
+    // text layer, but the page was read.
+    for page in scans {
+        let at = format!("p{page}");
+        for loss in doc.losses.iter_mut().filter(|l| {
+            l.location == at && l.what.contains(UNMAPPED_GLYPHS) && !l.what.ends_with(READ_BY_MODEL)
+        }) {
+            loss.what.push_str(READ_BY_MODEL);
+            loss.severity = Severity::Info;
         }
     }
     // An ID that names nothing is no part of the file that went unread: an info loss.
@@ -134,7 +175,6 @@ fn read(
             doc.losses.push(uncertain(target, certainty, None));
         }
         let mut inner = note_blocks;
-        inner.extend(pv_blocks.iter().flat_map(blocks_of));
         let differs = match target.kind {
             TargetKind::Table => {
                 let model = pv_blocks.iter().find_map(|b| match &b.content {
@@ -145,12 +185,31 @@ fn read(
                     model,
                     target.after.as_ref().and_then(|a| find(&doc.body, a)),
                 ) {
-                    (Some(model), Some(Block::Table { rows, .. })) => cell_diffs(rows, model),
+                    (Some(model), Some(Block::Table { rows, .. })) => {
+                        // A merged cell shifts the cells after it: by index they would be
+                        // compared with the wrong cells. No compare is better than a wrong one.
+                        let merged = rows
+                            .iter()
+                            .flatten()
+                            .any(|c| c.row_span > 1 || c.col_span > 1)
+                            || model
+                                .rows
+                                .iter()
+                                .flatten()
+                                .any(|c| c.row_span > 1 || c.col_span > 1);
+                        if merged {
+                            inner.push(note(MERGED));
+                            Vec::new()
+                        } else {
+                            cell_diffs(rows, model)
+                        }
+                    }
                     _ => Vec::new(),
                 }
             }
             _ => Vec::new(),
         };
+        inner.extend(pv_blocks.iter().flat_map(blocks_of));
         vec![Block::ModelRead {
             target: target.part.clone(),
             model: facts.model.clone(),
@@ -161,15 +220,6 @@ fn read(
         }]
     };
     place(&mut doc.body, target, new);
-    // The whole asset was read: it no longer needs a look by the calling agent.
-    if target.part == target.id
-        && let Some(a) = doc.assets.iter_mut().find(|a| a.id == target.id)
-    {
-        a.needs_vision = false;
-    }
-    if !facts.read.contains(&target.part) {
-        facts.read.push(target.part.clone());
-    }
 }
 
 fn note(text: &str) -> Block {

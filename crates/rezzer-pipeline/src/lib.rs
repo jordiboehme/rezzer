@@ -620,9 +620,26 @@ impl Pipeline {
             self.read(src, req);
         if let Some(selection) = &req.vision
             && completeness != Completeness::Failed
-            && self.see(&mut document, targets, selection, req)?
         {
-            completeness = at_most_partial(completeness);
+            // A panic in the step (an engine, the merge) is a bug in Rezzer: the read stays
+            // and the loss says so, as for the enrich passes.
+            match panics::contained(|| self.see(&mut document, targets, selection, req)) {
+                Ok(Ok(false)) => {}
+                Ok(Ok(true)) => completeness = at_most_partial(completeness),
+                Ok(Err(message)) => return Err(message),
+                Err(panic) => {
+                    document.losses.push(Loss {
+                        location: "document".into(),
+                        what: format!(
+                            "the vision step stopped with an internal error: {}",
+                            one_line(&panic)
+                        ),
+                        why: LossReason::Internal,
+                        severity: Severity::Warning,
+                    });
+                    completeness = at_most_partial(completeness);
+                }
+            }
         }
         let enriched =
             panics::contained(|| rezzer_enrich::enrich(&mut document, &self.config.enrich));

@@ -286,3 +286,98 @@ fn the_overview_counts_all_three() {
         "{md}"
     );
 }
+
+/// Page 3 with its picture, the two parts of it read (the second one failed when `fail`), as
+/// the vision step puts them in.
+fn two_parts_of_one_asset(fail: bool) -> String {
+    use rezzer_model::{Png, TargetKind, VisionTarget};
+    use rezzer_vision::{StepReport, TargetFailure, TargetOutcome, apply};
+    let mut d = doc();
+    d.assets = vec![asset("page-3", true, None)];
+    d.body = vec![Block::Section {
+        kind: SectionKind::Page,
+        title: None,
+        anchor: Some(Anchor("p3".into())),
+        blocks: vec![Block::Media {
+            asset: "page-3".into(),
+            alt: None,
+            anchor: Some(Anchor("p3:m1".into())),
+        }],
+    }];
+    let part = |k: usize| VisionTarget {
+        id: "page-3".into(),
+        part: format!("page-3/picture-{k}"),
+        page: 3,
+        kind: TargetKind::Picture,
+        render: Png(Vec::new().into()),
+        bbox_px: None,
+        needs_vision: true,
+        skip: None,
+        after: Some(Anchor("p3:m1".into())),
+    };
+    let reading = |s: &str| pagevision::PageResult {
+        width_px: 10,
+        height_px: 10,
+        blocks: vec![pagevision::Block {
+            bbox: pagevision::BBox {
+                x0: 0,
+                y0: 0,
+                x1: 1000,
+                y1: 1000,
+            },
+            certainty: 0.9,
+            content: pagevision::Content::Paragraph { text: s.into() },
+            markdown: s.into(),
+        }],
+        markdown: s.into(),
+        truncated: false,
+        stats: pagevision::Stats::default(),
+        fingerprint: pagevision::fingerprint(),
+        raw: None,
+    };
+    let second = if fail {
+        Err(TargetFailure::Watchdog)
+    } else {
+        Ok(reading("second"))
+    };
+    apply(
+        &mut d,
+        StepReport {
+            model: MODEL.into(),
+            outcomes: vec![
+                TargetOutcome {
+                    target: part(1),
+                    result: Ok(reading("first")),
+                    notes: Vec::new(),
+                },
+                TargetOutcome {
+                    target: part(2),
+                    result: second,
+                    notes: Vec::new(),
+                },
+            ],
+            skipped: Vec::new(),
+            unknown: Vec::new(),
+        },
+    );
+    render(&d, Completeness::Complete, &opts())
+}
+
+#[test]
+fn an_asset_read_in_parts_is_marked_and_counted_as_read() {
+    let md = two_parts_of_one_asset(false);
+    let line = lines_with(&md, "page-3.png");
+    assert!(line[0].ends_with(":status[Read by model]{blue}"), "{md}");
+    assert!(!md.contains("Needs vision"), "{md}");
+    assert!(md.contains("vision_read: 1\nneeds_vision: 0\n---"), "{md}");
+    assert!(md.contains("1 picture read by the model"), "{md}");
+}
+
+#[test]
+fn an_asset_with_a_failed_part_still_needs_vision() {
+    let md = two_parts_of_one_asset(true);
+    let line = lines_with(&md, "page-3.png");
+    assert!(line[0].ends_with(":status[Needs vision]{yellow}"), "{md}");
+    assert!(md.contains("vision_read: 0\nneeds_vision: 1\n---"), "{md}");
+    assert!(!md.contains("picture read by the model"), "{md}");
+}

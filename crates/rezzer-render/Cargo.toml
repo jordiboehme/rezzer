@@ -10,6 +10,9 @@ publish = false
 rezzer-model = { path = "../rezzer-model" }
 
 [dev-dependencies]
+# The readings of a vision run put into a document, for the tests of their Markdown.
+rezzer-vision = { path = "../rezzer-vision" }
+pagevision = { path = "../formats/pagevision" }
 rezzer-limits = { path = "../rezzer-limits" }
 rezzer-read-markdown = { path = "../readers/rezzer-read-markdown" }
 insta.workspace = true

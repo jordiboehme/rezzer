@@ -2625,7 +2625,7 @@ fn notes(page: u32, items: &PageItems, out: &mut Out) {
         let glyphs = if n == 1 { "glyph" } else { "glyphs" };
         out.loss(
             format!("p{page}"),
-            format!("{n} {glyphs} without a Unicode mapping on page {page}"),
+            format!("{n} {glyphs}{}{page}", rezzer_model::UNMAPPED_GLYPHS),
             LossReason::Unsupported,
             Severity::Info,
         );

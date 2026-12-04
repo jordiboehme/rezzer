@@ -331,7 +331,8 @@ fn a_table_reading_lists_the_cells_that_differ() {
             model: "3".to_string(),
         }]
     );
-    assert_eq!(d.vision.as_ref().unwrap().read, ["page-1/table-1"]);
+    // The table carries the ID of its page asset: the asset counts as read.
+    assert_eq!(d.vision.as_ref().unwrap().read, ["page-1"]);
 }
 
 fn uncertain_losses(certainty: f32) -> usize {
@@ -519,4 +520,161 @@ fn a_target_without_its_block_goes_to_the_end_of_its_page() {
     apply(&mut d, report(vec![read(t, vec![block(para("x"), 0.9)])]));
     let blocks = page_blocks(&d);
     assert!(matches!(blocks.last(), Some(Block::ModelRead { .. })));
+}
+
+fn picture_part(k: usize) -> VisionTarget {
+    let mut t = target(TargetKind::Picture, "p1:m1");
+    t.part = format!("page-1/picture-{k}");
+    t
+}
+
+#[test]
+fn an_asset_counts_as_read_when_all_its_selected_parts_are() {
+    let mut d = doc();
+    apply(
+        &mut d,
+        report(vec![
+            read(picture_part(1), vec![block(para("one"), 0.9)]),
+            read(picture_part(2), vec![block(para("two"), 0.9)]),
+        ]),
+    );
+    let v = d.vision.as_ref().unwrap();
+    assert_eq!(v.read, ["page-1"]);
+    assert!(!d.assets[0].needs_vision);
+    let targets: Vec<&str> = page_blocks(&d)
+        .iter()
+        .filter_map(|b| match b {
+            Block::ModelRead { target, .. } => Some(target.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, ["page-1/picture-1", "page-1/picture-2"]);
+}
+
+#[test]
+fn an_asset_with_a_failed_part_is_not_read() {
+    let mut d = doc();
+    let added = apply(
+        &mut d,
+        report(vec![
+            read(picture_part(1), vec![block(para("one"), 0.9)]),
+            TargetOutcome {
+                target: picture_part(2),
+                result: Err(TargetFailure::Watchdog),
+                notes: Vec::new(),
+            },
+        ]),
+    );
+    assert!(added);
+    let v = d.vision.as_ref().unwrap();
+    assert!(v.read.is_empty(), "{:?}", v.read);
+    assert_eq!(v.failed.len(), 1);
+    assert_eq!(v.failed[0].id, "page-1/picture-2");
+    assert!(d.assets[0].needs_vision);
+}
+
+fn glyph_loss() -> rezzer_model::Loss {
+    rezzer_model::Loss {
+        location: "p1".to_string(),
+        what: "3 glyphs without a Unicode mapping on page 1".to_string(),
+        why: LossReason::Unsupported,
+        severity: Severity::Info,
+    }
+}
+
+#[test]
+fn a_read_scan_page_keeps_its_glyph_loss_as_read() {
+    let mut d = doc();
+    d.losses.push(glyph_loss());
+    apply(
+        &mut d,
+        report(vec![read(
+            target(TargetKind::ScanPage, "p1:m1"),
+            vec![block(para("text"), 0.9)],
+        )]),
+    );
+    let loss = &d.losses[0];
+    assert_eq!(
+        loss.what,
+        "3 glyphs without a Unicode mapping on page 1; the page was read by the local model"
+    );
+    assert_eq!(loss.severity, Severity::Info);
+    assert!(!loss.is_not_read());
+}
+
+#[test]
+fn a_failed_scan_page_keeps_its_glyph_loss_as_it_is() {
+    let mut d = doc();
+    d.losses.push(glyph_loss());
+    apply(
+        &mut d,
+        report(vec![TargetOutcome {
+            target: target(TargetKind::ScanPage, "p1:m1"),
+            result: Err(TargetFailure::Watchdog),
+            notes: Vec::new(),
+        }]),
+    );
+    assert_eq!(d.losses[0], glyph_loss());
+    assert!(d.losses[0].is_not_read());
+}
+
+/// A table reading where one table has a cell over two columns.
+fn merged_cells(in_text_layer: bool) -> Document {
+    let mut d = doc();
+    if in_text_layer {
+        let Block::Section { blocks, .. } = &mut d.body[0] else {
+            unreachable!()
+        };
+        let Block::Table { rows, .. } = &mut blocks[1] else {
+            unreachable!()
+        };
+        rows[0] = vec![Cell {
+            col_span: 2,
+            ..Cell::new(text("a"))
+        }];
+    }
+    let mut model = pv_table(&[["a", "1"], ["b", "3"]]);
+    if !in_text_layer && let Content::Table(t) = &mut model {
+        t.rows[0] = vec![PvCell {
+            text: "a".to_string(),
+            row_span: 1,
+            col_span: 2,
+        }];
+    }
+    let mut t = target(TargetKind::Table, "p1:t1");
+    t.part = "page-1/table-1".to_string();
+    apply(&mut d, report(vec![read(t, vec![block(model, 0.9)])]));
+    d
+}
+
+fn merged_note(d: &Document) -> (usize, Option<String>) {
+    let Block::ModelRead {
+        differs, blocks, ..
+    } = &page_blocks(d)[2]
+    else {
+        panic!("no model reading");
+    };
+    let note = blocks.iter().find_map(|b| match b {
+        Block::Paragraph {
+            inlines,
+            role: Some(r),
+            ..
+        } if r == VISION_NOTE_ROLE => Some(plain_text(inlines)),
+        _ => None,
+    });
+    (differs.len(), note)
+}
+
+#[test]
+fn merged_cells_in_the_text_layer_skip_the_cell_compare() {
+    let (n, note) = merged_note(&merged_cells(true));
+    assert_eq!(n, 0);
+    assert!(note.is_some_and(|n| n.contains("merged cells")));
+}
+
+#[test]
+fn merged_cells_in_the_model_table_skip_the_cell_compare() {
+    let (n, note) = merged_note(&merged_cells(false));
+    assert_eq!(n, 0);
+    assert!(note.is_some_and(|n| n.contains("merged cells")));
 }

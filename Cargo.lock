@@ -3133,10 +3133,12 @@ name = "rezzer-render"
 version = "0.1.1"
 dependencies = [
  "insta",
+ "pagevision",
  "pulldown-cmark",
  "rezzer-limits",
  "rezzer-model",
  "rezzer-read-markdown",
+ "rezzer-vision",
  "saphyr-parser",
  "serde_json",
 ]

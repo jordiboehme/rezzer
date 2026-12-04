@@ -3518,6 +3518,36 @@ mod vision {
         assert_eq!(out.message.as_deref(), Some(NOT_INSTALLED));
     }
 
+    /// A loader that panics, as a bug in an engine would.
+    fn panicking_loader(
+        _: &ModelFiles,
+        _: &VisionConfig,
+    ) -> Result<Box<dyn VisionEngine>, VisionError> {
+        panic!("boom in the engine");
+    }
+
+    #[test]
+    fn a_panic_in_the_vision_step_is_a_loss_not_a_crash() {
+        let models = installed_dir();
+        let (registry, _) = scan();
+        let pipeline = Pipeline::new(config(None), registry)
+            .with_vision(service_with(models.path(), panicking_loader));
+        let out = pipeline.run_bytes("scan.txt", b"x".to_vec(), None, &needs());
+        assert_eq!(out.completeness, Completeness::Partial, "{:?}", out.message);
+        let doc = out.document.unwrap();
+        let loss = doc
+            .losses
+            .iter()
+            .find(|l| l.why == LossReason::Internal)
+            .unwrap_or_else(|| panic!("{:?}", doc.losses));
+        assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+        assert!(loss.what.contains("vision step"), "{}", loss.what);
+        assert!(loss.what.contains("boom in the engine"), "{}", loss.what);
+        // The read stays: the page picture is there and still needs vision.
+        assert!(doc.assets[0].needs_vision);
+        assert!(!out.markdown_pages.concat().is_empty());
+    }
+
     #[test]
     fn the_request_prints_only_whether_progress_is_set() {
         let req = Request {
