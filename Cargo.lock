@@ -3196,11 +3196,14 @@ dependencies = [
 name = "rezzer-vision"
 version = "0.1.1"
 dependencies = [
+ "flate2",
  "image",
  "libc",
  "pagevision",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-pipeline",
+ "rezzer-read-pdf",
  "rustls",
  "rustls-native-certs",
  "serde",

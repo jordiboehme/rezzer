@@ -332,8 +332,17 @@ pub fn assert_every_run_in_one_region(bytes: &[u8]) {
         .document
         .body
         .iter()
-        .filter(|b| matches!(b, Block::Section { .. }))
+        .filter(|b| {
+            matches!(
+                b,
+                Block::Section {
+                    kind: rezzer_model::SectionKind::Page,
+                    ..
+                }
+            )
+        })
         .count();
+    // Only the page sections: a file with an outline has an outline section before them.
     assert_eq!(pages.len(), read, "pages with regions");
     for p in &pages {
         let regions = &p.regions;

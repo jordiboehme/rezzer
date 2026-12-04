@@ -2,8 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Tests that run the real model. Opt in with `PAGEVISION_MODEL_DIR` and `--ignored`.
-#![cfg(feature = "llama")]
+//! Tests that run the real model. Built only with the `model-tests` feature, which no CI job
+//! and no workspace run turns on; run them with `scripts/test-vision-model.sh` and
+//! `PAGEVISION_MODEL_DIR`. The information run stays ignored: it asserts nothing.
+#![cfg(feature = "model-tests")]
 
 use std::path::PathBuf;
 
@@ -35,7 +37,6 @@ fn test2() -> Prepared {
 }
 
 #[test]
-#[ignore = "needs the model files"]
 fn qwen_reads_test2_with_the_table_token_count() {
     let dir = model_dir();
     let p = test2();
@@ -57,7 +58,6 @@ fn qwen_reads_test2_with_the_table_token_count() {
 }
 
 #[test]
-#[ignore = "needs the model files"]
 fn two_models_share_the_backend() {
     let dir = model_dir();
     let p = test2();
@@ -77,7 +77,6 @@ fn two_models_share_the_backend() {
 }
 
 #[test]
-#[ignore = "needs the model files"]
 fn unknown_size_fails_before_decoding() {
     let dir = model_dir();
     let white = Prepared {
@@ -122,7 +121,6 @@ fn layout_prompt_dump() {
 /// Three crops of test2 that llama.cpp must count by the token rule: a wide one-line crop that
 /// needs a large upscale, a mid-size diagram and the whole page, which padding makes 1408 x 1888.
 #[test]
-#[ignore = "needs the model files"]
 fn llama_token_count_follows_the_rule() {
     let dir = model_dir();
     let (raw, w, h) = decode_on_white(&test2_png()).unwrap();

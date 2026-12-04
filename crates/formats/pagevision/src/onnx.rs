@@ -575,8 +575,10 @@ mod tests {
         }
     }
 
+    /// Needs `PAGEVISION_MODEL_DIR` with the PP-OCRv6 small det ONNX file: built only with the
+    /// `model-tests` feature.
     #[test]
-    #[ignore = "needs PAGEVISION_MODEL_DIR with the PP-OCRv6 small det ONNX file"]
+    #[cfg(feature = "model-tests")]
     fn reads_the_official_v6_graph() {
         let dir = std::env::var_os("PAGEVISION_MODEL_DIR")
             .expect("set PAGEVISION_MODEL_DIR to the folder with the model files");

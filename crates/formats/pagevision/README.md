@@ -93,8 +93,9 @@ expected file names, sizes and SHA-256 values are in `model::QWEN35_4B`.
 
 The `config.json` of PP-DocLayoutV3 is part of the crate and checked by SHA-256.
 
-Tests that need the model are `#[ignore]` and find the folder through the environment variable
-`PAGEVISION_MODEL_DIR`.
+Tests that need the model are built only with the `model-tests` feature, which no CI job and no
+workspace run turns on. They find the folder through the environment variable
+`PAGEVISION_MODEL_DIR`. In the Rezzer repository, `scripts/test-vision-model.sh` runs them.
 
 ## Licence
 

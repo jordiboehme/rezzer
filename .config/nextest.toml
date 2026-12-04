@@ -64,3 +64,13 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 [[profile.default.overrides]]
 filter = '(package(rezzer-vision) & binary(service)) | (package(rezzer-mcp) & binary(vision))'
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The real-model tests (feature model-tests, run by scripts/test-vision-model.sh) each load the
+# vision model of about 3.6 GB. Run in parallel they would swap and spoil the peak memory test,
+# so they run one at a time. Without the feature these binaries hold none of them.
+[test-groups]
+vision-model = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = '(package(pagevision) & (binary(engine) | binary(model) | binary(detect) | test(reads_the_official_v6_graph))) | (package(rezzer-vision) & binary(real))'
+test-group = 'vision-model'
