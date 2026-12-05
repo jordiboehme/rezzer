@@ -79,6 +79,35 @@ fn js(script: &str) -> Dictionary {
     dictionary! { "S" => "JavaScript", "JS" => text(script) }
 }
 
+/// A real field value is printed with every digit the file gives, in the shortest form that
+/// reads back as the same number: `1234567.89`, not `1234567.9`, and `0.1`, not
+/// `0.10000000149011612`.
+#[test]
+fn real_field_values_keep_their_digits() {
+    let pdf = with_form(|doc, _| {
+        let mut fields = Vec::new();
+        for (name, v) in [
+            ("long", 1234567.89),
+            ("tenth", 0.1),
+            ("half", 12.5),
+            ("whole", 3.0),
+            ("small", -0.000123456789),
+        ] {
+            let id = doc.add_object(dictionary! {
+                "T" => text(name), "FT" => "Tx", "V" => Object::Real(v),
+            });
+            fields.push(id.into());
+        }
+        dictionary! { "Fields" => fields }
+    });
+    let value = |name| field(&pdf, name).value.as_deref().map(str::to_string);
+    assert_eq!(value("long").as_deref(), Some("1234567.89"));
+    assert_eq!(value("tenth").as_deref(), Some("0.1"));
+    assert_eq!(value("half").as_deref(), Some("12.5"));
+    assert_eq!(value("whole").as_deref(), Some("3"));
+    assert_eq!(value("small").as_deref(), Some("-0.000123456789"));
+}
+
 #[test]
 fn calculation_order_and_reads() {
     let pdf = corpus("pdfjs-text-field-calc.pdf");

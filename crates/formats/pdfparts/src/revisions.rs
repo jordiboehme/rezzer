@@ -571,8 +571,9 @@ fn value_text(v: Option<&Object>) -> String {
         Some(Object::String(s, _)) => text_string(s),
         Some(Object::Name(n)) => String::from_utf8_lossy(n).into_owned(),
         Some(Object::Integer(i)) => i.to_string(),
-        // Printed as f32, as before lopdf 0.48, so the text gets no new digits.
-        Some(Object::Real(r)) => (*r as f32).to_string(),
+        // The shortest text that reads back as the same f64: every digit of the file, and no
+        // digits it does not have (`0.1` stays `0.1`).
+        Some(Object::Real(r)) => r.to_string(),
         Some(Object::Boolean(b)) => b.to_string(),
         Some(Object::Array(a)) => a
             .iter()
