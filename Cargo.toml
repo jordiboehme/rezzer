@@ -22,18 +22,22 @@ members = [
     "crates/formats/barcodes",
     "crates/formats/fileattrs",
     "crates/formats/pagevision",
+    "crates/formats/htmlparts",
+    "crates/formats/mimeparts",
     "crates/readers/rezzer-read-text",
     "crates/readers/rezzer-read-markdown",
     "crates/readers/rezzer-read-csv",
     "crates/readers/rezzer-read-sheet",
     "crates/readers/rezzer-read-pdf",
+    "crates/readers/rezzer-read-html",
+    "crates/rezzer-html",
     "crates/rezzer-derez",
     "crates/devtools/scorecard",
     "crates/devtools/pagevision-eval",
     "crates/rezzer",
 ]
 # The fuzz targets are their own cargo-fuzz project (nightly only).
-exclude = ["fuzz"]
+exclude = ["fuzz", "vendor"]
 
 [workspace.package]
 version = "0.1.1"
@@ -115,6 +119,20 @@ llama-cpp-2 = { version = "=0.1.161", default-features = false }
 # Candle for the pagevision detect feature (CPU only). Pure Rust, off by default.
 candle-core = { version = "=0.11.1", default-features = false }
 candle-nn = { version = "=0.11.1", default-features = false }
+# HTML reader (A1b onward). The html5ever family parses HTML; xml5ever and markup5ever are its
+# tree and XML companions.
+html5ever = "=0.40.1"
+xml5ever = "=0.40.0"
+markup5ever = "=0.40.0"
+# MIME parts of mail and web archives. No `full_encoding`: it turns on encoding_rs but does not
+# remove the encodify dependency on 1.0.1, so it would only add a crate.
+mail-parser = { version = "=1.0.1", default-features = false }
+# Dev-dependency only, never in the binary: the comparison reader of the HTML tests. Removed in
+# C8b if the comparison is dropped.
+html-to-markdown-rs = "=3.22.2"
+# The versions hayro already brings; they follow hayro.
+png = "=0.18.1"
+zune-jpeg = "=0.5.15"
 
 # The time-limit tests push tens of megabytes through the pipeline. Unoptimized code would
 # measure the build profile, not the limit, so debug and test builds are lightly optimized.
@@ -131,3 +149,12 @@ opt-level = 3
 [profile.release]
 strip = true
 codegen-units = 1
+
+# html5ever and xml5ever with a work counter (vendor/html5ever/VENDORED.md,
+# vendor/xml5ever/VENDORED.md): the HTML reader caps the parsers' work by it. Remove an entry
+# when an upstream release carries the counter. mail-parser with a linear boundary search
+# (vendor/mail-parser/VENDORED.md): remove its entry when an upstream release carries the fix.
+[patch.crates-io]
+html5ever = { path = "vendor/html5ever" }
+mail-parser = { path = "vendor/mail-parser" }
+xml5ever = { path = "vendor/xml5ever" }

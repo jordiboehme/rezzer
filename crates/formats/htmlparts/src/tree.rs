@@ -1,0 +1,413 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Rezzer's own HTML tree: an arena of nodes addressed by [`NodeId`]. It holds facts only
+//! (names, attributes, text); comments are counted, not kept.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::work;
+
+/// HTML elements that stay inside a line of text; any other element breaks the line when
+/// the depth cap flattens text around it.
+const INLINE: [&str; 33] = [
+    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "dfn", "em", "font", "i", "kbd",
+    "label", "mark", "nobr", "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strike",
+    "strong", "sub", "sup", "time", "tt", "u", "var",
+];
+
+pub(crate) fn inline(e: &Element) -> bool {
+    e.ns == Ns::Html && INLINE.contains(&e.local.as_str())
+}
+
+/// A node in a [`Tree`]: an index into its arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub u32);
+
+/// The namespace of an element.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Ns {
+    Html,
+    Svg,
+    MathMl,
+    /// Any other namespace, as its URI.
+    Other(String),
+}
+
+/// An element with its attributes in source order (`prefix:local` names for prefixed ones).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub ns: Ns,
+    pub local: String,
+    pub prefix: Option<String>,
+    pub attrs: Vec<(String, String)>,
+    /// The contents of a `template` element: a [`NodeKind::Document`] fragment whose parent
+    /// is the template; not among the template's children.
+    pub template: Option<NodeId>,
+    /// A declarative shadow root attached to this host: a [`NodeKind::Document`] fragment
+    /// whose parent is the host; not among the host's children.
+    pub shadow: Option<NodeId>,
+}
+
+/// What a node is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeKind {
+    /// The document, or a document fragment (template contents, a shadow root).
+    Document,
+    Doctype {
+        name: String,
+        public_id: String,
+        system_id: String,
+    },
+    Element(Element),
+    /// Text; adjacent text is joined into one node.
+    Text(String),
+    /// A processing instruction (XML parsing only); its content is not kept.
+    ProcessingInstruction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Node {
+    pub(crate) kind: NodeKind,
+    pub(crate) parent: Option<NodeId>,
+    pub(crate) children: Vec<NodeId>,
+}
+
+/// One node waiting in [`Tree::flatten`]'s stack.
+struct Lift {
+    id: NodeId,
+    depth: u32,
+    /// Its parent in the page.
+    from: NodeId,
+    /// Inside a shadow tree that is being flattened.
+    shadow: bool,
+    /// A light child of a host whose shadow tree is being flattened.
+    slot_lost: bool,
+}
+
+/// The tree of one page. Node 0 is the document. The arena may hold nodes that are no longer
+/// reachable from the document (moved out by the parser, or flattened by the depth cap);
+/// walk from [`Tree::document`] to see the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tree {
+    pub(crate) nodes: Vec<Node>,
+    /// For a node the depth cap lifted (see [`Tree::cap_depth`]): the parent it had in the
+    /// page, when that parent is itself one of the lifted nodes (a sibling before it now). The
+    /// hidden check reads a lifted node's state from it, so a script's text or the text of a
+    /// hidden element is not shown because the cap flattened their nesting.
+    pub(crate) lifted: BTreeMap<NodeId, NodeId>,
+    /// The values of `lifted`.
+    pub(crate) lifted_parents: BTreeSet<NodeId>,
+    /// Nodes the depth cap lifted out of a shadow tree (see [`Tree::lifted_from_shadow`]).
+    pub(crate) shadow_lifted: BTreeSet<NodeId>,
+    /// Light children of a host whose shadow root the depth cap flattened: no slot can be
+    /// matched for them any more.
+    pub(crate) slot_lost: BTreeSet<NodeId>,
+}
+
+impl Tree {
+    pub(crate) fn new() -> Self {
+        Self {
+            nodes: vec![Node {
+                kind: NodeKind::Document,
+                parent: None,
+                children: Vec::new(),
+            }],
+            lifted: BTreeMap::new(),
+            lifted_parents: BTreeSet::new(),
+            shadow_lifted: BTreeSet::new(),
+            slot_lost: BTreeSet::new(),
+        }
+    }
+
+    /// The document node.
+    pub fn document(&self) -> NodeId {
+        NodeId(0)
+    }
+
+    /// What the node is.
+    pub fn kind(&self, id: NodeId) -> &NodeKind {
+        &self.node(id).kind
+    }
+
+    /// The children in document order (not template contents or a shadow root).
+    pub fn children(&self, id: NodeId) -> &[NodeId] {
+        &self.node(id).children
+    }
+
+    /// The parent; for template contents the template, for a shadow root its host.
+    pub fn parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id).parent
+    }
+
+    /// The element, if the node is one.
+    pub fn element(&self, id: NodeId) -> Option<&Element> {
+        match &self.node(id).kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// The value of the first attribute with this exact name.
+    pub fn attr(&self, id: NodeId, name: &str) -> Option<&str> {
+        self.element(id)?
+            .attrs
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
+    /// shadow root is gone, so the reader cannot scope it: such a `style` must not join the
+    /// document's sheet (it would hide light content), and the hidden check counts such
+    /// elements as not checked.
+    pub fn lifted_from_shadow(&self, id: NodeId) -> bool {
+        self.shadow_lifted.contains(&id)
+    }
+
+    /// The number of nodes in the arena, the document included.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Always false: the document is a node.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    pub(crate) fn node(&self, id: NodeId) -> &Node {
+        &self.nodes[id.0 as usize]
+    }
+
+    pub(crate) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        &mut self.nodes[id.0 as usize]
+    }
+
+    /// Adds a detached node. The caller checks the node cap first, which keeps the count far
+    /// below `u32::MAX`.
+    pub(crate) fn push(&mut self, kind: NodeKind) -> NodeId {
+        let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
+        self.nodes.push(Node {
+            kind,
+            parent: None,
+            children: Vec::new(),
+        });
+        id
+    }
+
+    /// Holds the depth cap: no node reachable from the document is deeper than `max_depth`
+    /// (at least 1). Content below that becomes children of the deepest allowed element (its
+    /// ancestor at `max_depth - 1`) in document order, each without children. Text runs of
+    /// the same parent in the page that become neighbours join, with a line break where a
+    /// line-breaking element stood between them; runs of different parents stay apart (the
+    /// first one ends with that line break). A lifted node whose parent in the page was lifted
+    /// too keeps a link to it in `lifted`, so the hidden check can still see a `script` or a
+    /// hidden element above it. The children of a shadow root below the cap join the flat
+    /// list where its host is (shadow content first, then the light children); template
+    /// contents below the cap are dropped (inert, never shown). Runs once after the build,
+    /// because html5ever moves whole subtrees (misnested formatting, foster parenting), so a
+    /// check on each append cannot hold the bound. Returns the deepest depth the page asked
+    /// for when it was over the cap. Work: one step per node visited; each node is visited once.
+    pub(crate) fn cap_depth(&mut self, max_depth: u32) -> Option<u64> {
+        let max = max_depth.max(1);
+        let mut deepest = None;
+        let mut stack = vec![(self.document(), 0u32)];
+        while let Some((id, depth)) = stack.pop() {
+            work::add(1);
+            if depth + 1 < max {
+                let node = self.node(id);
+                let fragments = match &node.kind {
+                    NodeKind::Element(e) => [e.shadow, e.template],
+                    _ => [None, None],
+                };
+                for f in fragments.into_iter().flatten() {
+                    stack.push((f, depth + 1));
+                }
+                for &c in node.children.iter().rev() {
+                    stack.push((c, depth + 1));
+                }
+            } else {
+                deepest = deepest.max(self.flatten(id, depth));
+            }
+        }
+        deepest.map(u64::from)
+    }
+
+    /// Makes every node below `parent` (at `depth`, one above the cap) a child of it, in
+    /// document order. Returns the deepest depth found below the cap.
+    fn flatten(&mut self, parent: NodeId, depth: u32) -> Option<u32> {
+        let mut deepest = None;
+        let leaf = depth + 1;
+        // The parent's own fragments sit at the cap. Template contents are inert: dropped. A
+        // shadow root is shown content: its children join the flat list first.
+        let (template, shadow) = match self.element(parent) {
+            Some(e) => (e.template, e.shadow),
+            None => (None, None),
+        };
+        // An empty shadow root at the cap is within it and stays.
+        let shadow = shadow.filter(|&r| !self.node(r).children.is_empty());
+        if shadow.is_some()
+            && let Some(e) = self.element_mut(parent)
+        {
+            e.shadow = None;
+        }
+        if let Some(t) = template.filter(|&t| !self.node(t).children.is_empty()) {
+            deepest = deepest.max(self.drop_below(t, leaf));
+        }
+        // Each entry carries the node's parent in the page, so a lifted node keeps a link to
+        // it (`lifted`), and two marks: lifted out of a shadow tree, and a light child of a
+        // host whose shadow tree was flattened (`shadow_lifted`, `slot_lost`).
+        let mut stack: Vec<Lift> = Vec::new();
+        let old = std::mem::take(&mut self.node_mut(parent).children);
+        stack.extend(old.iter().rev().map(|&c| Lift {
+            id: c,
+            depth: leaf,
+            from: parent,
+            shadow: false,
+            slot_lost: shadow.is_some(),
+        }));
+        if let Some(root) = shadow {
+            deepest = deepest.max(Some(leaf + 1));
+            self.node_mut(root).parent = None;
+            let kids = std::mem::take(&mut self.node_mut(root).children);
+            stack.extend(kids.iter().rev().map(|&c| Lift {
+                id: c,
+                depth: leaf,
+                from: parent,
+                shadow: true,
+                slot_lost: false,
+            }));
+        }
+        let mut last_from: Option<NodeId> = None;
+        let mut out: Vec<NodeId> = Vec::with_capacity(old.len());
+        // The elements above the current node inside the flattened part, and whether an
+        // element that breaks a line (not inline) was left since the last node emitted.
+        let mut path: Vec<NodeId> = Vec::new();
+        let mut line_break = false;
+        while let Some(Lift {
+            id,
+            depth: d,
+            from,
+            shadow: in_shadow,
+            slot_lost,
+        }) = stack.pop()
+        {
+            work::add(1);
+            if d > leaf {
+                deepest = deepest.max(Some(d));
+            }
+            let keep = (d - leaf) as usize;
+            while path.len() > keep {
+                if let Some(left) = path.pop() {
+                    line_break |= !self.element(left).is_some_and(inline);
+                }
+            }
+            let kids = std::mem::take(&mut self.node_mut(id).children);
+            let (template, shadow) = match self.element_mut(id) {
+                Some(e) => (e.template.take(), e.shadow.take()),
+                None => (None, None),
+            };
+            if let Some(t) = template {
+                deepest = deepest.max(Some(d + 1)).max(self.drop_below(t, d + 1));
+            }
+            // Light children after the shadow content, all one level down.
+            stack.extend(kids.iter().rev().map(|&k| Lift {
+                id: k,
+                depth: d + 1,
+                from: id,
+                shadow: in_shadow,
+                slot_lost: shadow.is_some(),
+            }));
+            if let Some(root) = shadow {
+                deepest = deepest.max(Some(d + 1));
+                self.node_mut(root).parent = None;
+                let inner = std::mem::take(&mut self.node_mut(root).children);
+                stack.extend(inner.iter().rev().map(|&k| Lift {
+                    id: k,
+                    depth: d + 1,
+                    from: id,
+                    shadow: true,
+                    slot_lost: false,
+                }));
+            }
+            let texts = matches!(self.node(id).kind, NodeKind::Text(_))
+                && out
+                    .last()
+                    .is_some_and(|&l| matches!(self.node(l).kind, NodeKind::Text(_)));
+            // Text joins only text of the same parent in the page: runs of different parents
+            // may differ in what hides them (a `script`, a hidden element).
+            let joins = texts && last_from == Some(from);
+            if texts
+                && !joins
+                && line_break
+                && let NodeKind::Text(cur) = &mut self.node_mut(id).kind
+            {
+                // Kept apart, the runs still keep the line break between them, at the start of
+                // the later run: that run sits in an ancestor of the earlier one's parent, so
+                // when it is hidden the earlier one is too, and a shown break is never lost.
+                cur.insert(0, '\n');
+            }
+            if let (true, Some(&last)) = (joins, out.last()) {
+                // Two runs of text that an element used to separate: a line-breaking element
+                // keeps them apart with a line break, so `<div>Name</div>Smith` never reads
+                // as one word.
+                let text = match &mut self.node_mut(id).kind {
+                    NodeKind::Text(t) => std::mem::take(t),
+                    _ => String::new(),
+                };
+                if let NodeKind::Text(prev) = &mut self.node_mut(last).kind {
+                    if line_break {
+                        prev.push('\n');
+                    }
+                    prev.push_str(&text);
+                }
+                self.node_mut(id).parent = None;
+            } else {
+                self.node_mut(id).parent = Some(parent);
+                out.push(id);
+                last_from = Some(from);
+                if from != parent {
+                    self.lifted.insert(id, from);
+                    self.lifted_parents.insert(from);
+                }
+                if in_shadow {
+                    self.shadow_lifted.insert(id);
+                }
+                if slot_lost {
+                    self.slot_lost.insert(id);
+                }
+            }
+            line_break = false;
+            if self.element(id).is_some() {
+                path.push(id);
+            }
+        }
+        self.node_mut(parent).children = out;
+        deepest
+    }
+
+    /// Detaches everything below `id` (at `depth`) and returns the deepest depth it held.
+    fn drop_below(&mut self, id: NodeId, depth: u32) -> Option<u32> {
+        let mut deepest = None;
+        let mut stack = vec![(id, depth)];
+        while let Some((n, d)) = stack.pop() {
+            work::add(1);
+            deepest = deepest.max(Some(d));
+            let kids = std::mem::take(&mut self.node_mut(n).children);
+            stack.extend(kids.iter().map(|&k| (k, d + 1)));
+            if let Some(e) = self.element_mut(n) {
+                let fragments = [e.template.take(), e.shadow.take()];
+                stack.extend(fragments.into_iter().flatten().map(|f| (f, d + 1)));
+            }
+        }
+        deepest
+    }
+
+    pub(crate) fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
+        match &mut self.node_mut(id).kind {
+            NodeKind::Element(e) => Some(e),
+            _ => None,
+        }
+    }
+}

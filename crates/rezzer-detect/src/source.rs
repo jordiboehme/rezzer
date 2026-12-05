@@ -365,6 +365,7 @@ fn build(
     Source {
         path: path.map(Path::to_path_buf),
         name,
+        mime: mime.and_then(declared_mime),
         bytes,
         sha256,
         size,
@@ -375,6 +376,43 @@ fn build(
         downloaded_from: facts.downloaded_from,
         file_tags: facts.file_tags,
     }
+}
+
+/// The declared type as kept on the source: trimmed, type and subtype lowercased, the
+/// parameters (`charset=Shift_JIS`) as written. Consumers compare charset labels ASCII
+/// case-insensitively. None for a value that is longer than [`rezzer_limits::MAX_MIME_BYTES`], has a
+/// control or bidi character, or is not shaped `type/subtype` with the token characters of
+/// RFC 6838: detection then goes by content alone.
+pub fn declared_mime(mime: &str) -> Option<String> {
+    let mime = mime.trim();
+    if mime.len() > rezzer_limits::MAX_MIME_BYTES || mime.chars().any(is_unsafe_char) {
+        return None;
+    }
+    let (essence, params) = match mime.split_once(';') {
+        Some((essence, params)) => (essence.trim(), Some(params.trim_start())),
+        None => (mime, None),
+    };
+    let (kind, subtype) = essence.split_once('/')?;
+    let name_ok = |n: &str| {
+        !n.is_empty()
+            && n.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+    };
+    if !name_ok(kind) || !name_ok(subtype) {
+        return None;
+    }
+    let essence = essence.to_ascii_lowercase();
+    Some(match params {
+        Some(p) => format!("{essence};{p}"),
+        None => essence,
+    })
+}
+
+/// Control characters (including DEL and the C1 range) and the invisible bidi and zero-width
+/// marks, which can reorder or hide text in output.
+fn is_unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 fn check_size(size: u64, limits: &Limits) -> Result<(), OpenError> {

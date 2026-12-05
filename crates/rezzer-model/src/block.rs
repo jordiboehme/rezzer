@@ -207,6 +207,10 @@ pub enum Block {
     Quote {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         blocks: Vec<Block>,
+        /// What the quote names as its source: an address from `blockquote cite`, or a
+        /// document link the mail reader sets.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cite: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },

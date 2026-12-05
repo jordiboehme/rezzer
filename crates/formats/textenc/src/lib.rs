@@ -57,23 +57,71 @@ pub struct Decoded {
 /// ISO-2022-JP escape sequences is decoded as ISO-2022-JP. Inputs up to 64 MiB are shown whole to
 /// the detector, larger ones are sampled (start, middle, end); the whole input is decoded.
 pub fn decode(bytes: &[u8]) -> Decoded {
-    if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
-        return finish(enc, &bytes[bom_len..], true);
+    let found = detection(bytes);
+    if let Some(bom_len) = found.bom_len {
+        return finish(found.encoding, &bytes[bom_len..], true);
     }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        // ISO-2022-JP is 7-bit, so it is valid UTF-8; its escape sequences give it away.
-        let iso = bytes.contains(&0x1B) && guess(bytes) == ISO_2022_JP;
-        if !iso {
-            return Decoded {
-                line_ending: line_ending(text),
-                text: text.to_owned(),
-                encoding: UTF_8.name(),
-                had_bom: false,
-                confident: true,
-            };
-        }
+    if let (Some(text), true) = (found.utf8, found.confident) {
+        return Decoded {
+            line_ending: line_ending(text),
+            text: text.to_owned(),
+            encoding: UTF_8.name(),
+            had_bom: false,
+            confident: true,
+        };
     }
-    finish(guess(bytes), bytes, false)
+    finish(found.encoding, bytes, false)
+}
+
+/// Finds the encoding of `bytes` the way [`decode`] does, without decoding.
+///
+/// Order: byte order mark, strict UTF-8 (ISO-2022-JP escape sequences excepted), then the
+/// statistical detector. The flag is true when the evidence is structural: a byte order mark
+/// or valid UTF-8. A statistical guess is always `false`; [`decode`] may still read it without
+/// a single replaced byte and then reports itself confident.
+pub fn detect(bytes: &[u8]) -> (&'static Encoding, bool) {
+    let found = detection(bytes);
+    (found.encoding, found.confident)
+}
+
+struct Detection<'a> {
+    encoding: &'static Encoding,
+    bom_len: Option<usize>,
+    /// The bytes as text, when they are valid UTF-8.
+    utf8: Option<&'a str>,
+    confident: bool,
+}
+
+fn detection(bytes: &[u8]) -> Detection<'_> {
+    if let Some((encoding, bom_len)) = Encoding::for_bom(bytes) {
+        return Detection {
+            encoding,
+            bom_len: Some(bom_len),
+            utf8: None,
+            confident: true,
+        };
+    }
+    let utf8 = std::str::from_utf8(bytes).ok();
+    // ISO-2022-JP is 7-bit, so it is valid UTF-8; its escape sequences give it away.
+    let guessed = if utf8.is_none() || bytes.contains(&0x1B) {
+        Some(guess(bytes))
+    } else {
+        None
+    };
+    if utf8.is_some() && guessed != Some(ISO_2022_JP) {
+        return Detection {
+            encoding: UTF_8,
+            bom_len: None,
+            utf8,
+            confident: true,
+        };
+    }
+    Detection {
+        encoding: guessed.unwrap_or(UTF_8),
+        bom_len: None,
+        utf8,
+        confident: false,
+    }
 }
 
 /// Asks the statistical detector. The detector is streaming and linear, so inputs up to

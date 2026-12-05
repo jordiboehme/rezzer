@@ -15,6 +15,7 @@ fn source(bytes: &[u8]) -> Source {
     Source {
         path: None,
         name: "note.md".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(bytes.to_vec())),
         sha256: "00".repeat(32),
         size: bytes.len() as u64,

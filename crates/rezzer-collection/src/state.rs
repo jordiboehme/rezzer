@@ -258,8 +258,8 @@ fn empty(folder: &Folder, depth: usize) -> io::Result<()> {
 /// read into a full one. `part_size` is in the list but not in the `limits=` JSON: the resolved
 /// `part_size=` line carries it (request value, else the config's). The five container and walk
 /// limits are in: a cut walk or a refused container changes the units and not-read lines a run
-/// writes.
-pub const FINGERPRINT_LIMITS: [&str; 14] = [
+/// writes. `max_markup_bytes` is in too: a page over it is not parsed and the read says so.
+pub const FINGERPRINT_LIMITS: [&str; 15] = [
     "max_file_bytes",
     "max_unpacked_bytes",
     "max_ratio",
@@ -274,6 +274,7 @@ pub const FINGERPRINT_LIMITS: [&str; 14] = [
     "max_walk_depth",
     "max_container_depth",
     "max_nested_container_bytes",
+    "max_markup_bytes",
 ];
 
 /// The `Limits` fields left out: `max_inline_bytes` only bounds a `data:` URI over MCP (a

@@ -37,6 +37,10 @@ pub struct Facets {
     /// The document's outline (bookmarks), in document order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outline: Vec<OutlineEntry>,
+    /// What a web page or HTML mail body says about itself and how it was read. Set by the
+    /// HTML reader, and later by the mail reader for an HTML body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<Page>,
 }
 
 /// One item of a document's outline.
@@ -279,6 +283,10 @@ pub struct FormField {
     /// Physical pages (1-based) that show the field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<u32>,
+    /// The group the field belongs to: the legend of the `fieldset` around an HTML form
+    /// control. `None` when the field stands alone or the reader sets no group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// A script a field runs on an event. Listed, never run.
@@ -351,5 +359,411 @@ impl FileFacts {
     /// True when no fact is set.
     pub fn is_empty(&self) -> bool {
         *self == FileFacts::default()
+    }
+}
+
+// The page facet: what an HTML page says about itself and how Rezzer read it. Every field
+// is optional or a list, so a reader fills only what the page holds, and an empty field is
+// left out of the JSON.
+
+/// What a web page or HTML mail body says about itself, and how it was read. Strings that
+/// come from the page are as written, except where a field says otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct Page {
+    /// Which parser read the page: `html`, `xml` or `xml-then-html` (read as XML first, then
+    /// again as HTML because it was not well-formed XML).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub parser: String,
+    /// The document type declaration as written. `None` means there is none, so a browser
+    /// would use quirks mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doctype: Option<String>,
+    /// Where the text encoding came from: `bom`, `transport`, `meta`, `xml-declaration`,
+    /// `utf-8` or `detected`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub encoding_from: String,
+    /// The encoding label the page or its transport declared, as written, when one was
+    /// found (it may differ from the encoding used).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_encoding: Option<String>,
+    /// The text of the `title` element as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The base address of the page: the first `base href`, resolved, else the address the
+    /// input came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The address the page claims for itself (`link rel=canonical`, else `og:url`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical: Option<String>,
+    /// The address the page was saved from, with the record it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<SourceUrl>,
+    /// Who saved the page and when, from a save record (MHTML headers or a SingleFile
+    /// banner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<SavedBy>,
+    /// The `meta name` and `content` pairs in document order. The content of a secret
+    /// name (a CSRF token, a cookie) is the text `value withheld`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub meta: Vec<(String, String)>,
+    /// The Open Graph pairs (`og:` properties) as (property, content).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_graph: Vec<(String, String)>,
+    /// The Twitter card pairs (`twitter:` names) as (name, content).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twitter: Vec<(String, String)>,
+    /// A `meta http-equiv=refresh` redirect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<Refresh>,
+    /// The `link` elements of the head (style sheets, feeds, alternates and so on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<HeadLink>,
+    /// Dates the page states about itself, each with where it was found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dates: Vec<PageDate>,
+    /// Things the page describes as structured data (JSON-LD and microdata).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<Entity>,
+    /// JSON-LD blocks that did not parse, as written, each cut at 64 KiB.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub json_ld_raw: Vec<String>,
+    /// The page regions (navigation, header, footer, sidebars) and what was done with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landmarks: Vec<Landmark>,
+    /// The links of the body, in document order, up to a cap.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_list: Vec<PageLink>,
+    /// How many links came after the cap and are not in `link_list`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub more_links: u64,
+    /// Counts and groupings over all the links of the body.
+    #[serde(default, skip_serializing_if = "LinkStats::is_empty")]
+    pub link_stats: LinkStats,
+    /// Notes on the tables of the body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableNote>,
+    /// The pictures of the body, with how each is stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<PictureNote>,
+    /// Facts about the MHTML archive the page came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mhtml: Option<MhtmlFacts>,
+    /// Counts of things the page holds that Rezzer lists but does not read as text.
+    #[serde(default, skip_serializing_if = "PageCounts::is_empty")]
+    pub counts: PageCounts,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// The address a page was saved from and the record that says so.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct SourceUrl {
+    /// The address (`http` or `https`, user information removed).
+    #[serde(default)]
+    pub url: String,
+    /// The record: `mhtml`, `saved-from comment` or `singlefile comment`.
+    #[serde(default)]
+    pub from: String,
+}
+
+/// Who saved a page and when.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct SavedBy {
+    /// The program that saved the page, when the record names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The save date as RFC 3339, only when the written date could be read as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The save date as the record wrote it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_written: Option<String>,
+}
+
+/// A `meta http-equiv=refresh` instruction.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct Refresh {
+    /// The wait in seconds before the browser follows it.
+    #[serde(default)]
+    pub seconds: u32,
+    /// Where it goes, as written. `None` reloads the same page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// A `link` element of the head.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct HeadLink {
+    /// The relation (`rel`) as written, for example `canonical` or `alternate`.
+    #[serde(default)]
+    pub rel: String,
+    /// The address as written.
+    #[serde(default)]
+    pub href: String,
+    /// The address resolved against the base, when there is a base and the address is
+    /// relative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+    /// The media type (`type`) the link declares.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    /// The language (`hreflang`) of the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hreflang: Option<String>,
+    /// The `title` of the link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// A date the page states about itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct PageDate {
+    /// `published` or `modified`.
+    #[serde(default)]
+    pub key: String,
+    /// The date as the page wrote it.
+    #[serde(default)]
+    pub value: String,
+    /// Where it was found, for example `json-ld`, `meta` or `time`.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// A thing the page describes as structured data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct Entity {
+    /// The types (`@type` or `itemtype`), for example `Article`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// The identifier (`@id` or `itemid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The name, when the entity has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// `json-ld` or `microdata`.
+    #[serde(default)]
+    pub source: String,
+    /// The properties kept, in document order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<EntityProperty>,
+    /// How many more properties the entity had than the cap kept.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub more_properties: u32,
+}
+
+/// One property of an [`Entity`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct EntityProperty {
+    /// The property name.
+    #[serde(default)]
+    pub key: String,
+    /// The value as text. Empty when the value is another entity.
+    #[serde(default)]
+    pub value: String,
+    /// The index into `Page::entities` when the value is another entity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity: Option<u32>,
+}
+
+/// A region of the page (navigation, header, footer, a sidebar) and what was done with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct Landmark {
+    /// The kind, for example `main`, `navigation`, `header`, `footer`, `aside`.
+    #[serde(default)]
+    pub kind: String,
+    /// The accessible label of the region, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The anchor of the section that holds the region's text (`chrome:<n>`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    /// True when the region was moved from where it stands in the page.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub moved: bool,
+    /// Where it stands in the page, in words, when it was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// How many characters of text the region holds.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub characters: u64,
+}
+
+/// A link of the body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct PageLink {
+    /// The address as stored: user information removed, a `javascript:` address reduced to
+    /// its scheme, a `data:` address reduced to its type and size.
+    #[serde(default)]
+    pub href: String,
+    /// The address resolved against the base, as written to the output.
+    #[serde(default)]
+    pub target: String,
+    /// The link text.
+    #[serde(default)]
+    pub text: String,
+    /// The `rel` words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rel: Vec<String>,
+    /// The anchor the link points at inside the page, when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+}
+
+/// Counts and groupings over all the links of the body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct LinkStats {
+    /// Links to the same page or the same site.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub internal: u64,
+    /// Links to other sites.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub external: u64,
+    /// Links to an anchor or a fragment that does not exist in the page.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub broken: u64,
+    /// The first few broken links, as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub broken_first: Vec<String>,
+    /// Link counts by scheme, as (scheme, count), most used first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_scheme: Vec<(String, u64)>,
+    /// The hosts linked most, as (host, count), most used first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_hosts: Vec<(String, u64)>,
+}
+
+impl LinkStats {
+    /// True when nothing is counted.
+    pub fn is_empty(&self) -> bool {
+        *self == LinkStats::default()
+    }
+}
+
+/// A note on one table of the body.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct TableNote {
+    /// The anchor of the table block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    /// True when the first column holds row headers.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub header_column: bool,
+    /// Columns whose cells carry a hidden sort key (`data-sort-value` or a `data` value) that
+    /// differs from the visible text, as (column heading, number of such cells). The keys
+    /// themselves are not kept; there is no sort direction here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_keys: Vec<(String, u64)>,
+    /// Set when the table was used for page layout, not data, and how it was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    /// The description the page gives the table (`caption` or `aria-describedby`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A picture of the body and how it is stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct PictureNote {
+    /// The address as stored (a `data:` address is reduced to its type and size).
+    #[serde(default)]
+    pub target: String,
+    /// The alternative text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+    /// The width attribute as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<String>,
+    /// The height attribute as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<String>,
+    /// `data` (inline), `part` (a part of the archive), `part-missing`, `local`, `remote` or
+    /// `svg` (inline SVG markup).
+    #[serde(default)]
+    pub kind: String,
+    /// The candidate addresses of a `srcset` or `picture`, as written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+/// Facts about the MHTML archive a page came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MhtmlFacts {
+    /// Parts in the archive.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub parts: u32,
+    /// Parts that nothing in the page refers to.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub unused_parts: u32,
+    /// The `Content-Location` of the root part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_location: Option<String>,
+}
+
+/// Counts of things a page holds that Rezzer lists but does not read as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct PageCounts {
+    /// `script` elements (never run).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub scripts: u64,
+    /// Data blocks (`script` of a data type, `template` data).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub data_blocks: u64,
+    /// Event handler attributes (`on...`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub handlers: u64,
+    /// Comments in the source.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub comments: u64,
+    /// `template` elements.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub templates: u64,
+    /// Frames (`iframe`, `frame`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub frames: u64,
+    /// Pictures that are one pixel, so they only track the reader.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub tracking_pixels: u64,
+    /// Spacer pictures and elements used only for spacing.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub spacers: u64,
+    /// Values left out of the output on purpose (passwords and other secrets).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub withheld: u64,
+    /// Custom element names (`x-widget`) and how often each occurs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_elements: Vec<(String, u64)>,
+}
+
+impl PageCounts {
+    /// True when nothing is counted.
+    pub fn is_empty(&self) -> bool {
+        *self == PageCounts::default()
     }
 }

@@ -116,14 +116,14 @@ fn data_uri_without_type_or_name() {
 }
 
 #[test]
-fn data_uri_ignores_other_parameters_and_unpadded_base64() {
+fn data_uri_keeps_other_parameters_and_reads_unpadded_base64() {
     let data = parse_file_uri(
         "DATA:text/plain;charset=utf-8;name=x.txt;BASE64,aGk".into(),
         100,
     )
     .unwrap();
     assert_eq!(data.name, "x.txt");
-    assert_eq!(data.mime.as_deref(), Some("text/plain"));
+    assert_eq!(data.mime.as_deref(), Some("text/plain;charset=utf-8"));
     assert_eq!(data.bytes, b"hi");
 }
 

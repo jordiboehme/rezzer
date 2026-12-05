@@ -15,6 +15,10 @@ use rezzer_model::{
     StatusColor, TableLayout, TaskState, Value,
 };
 use rezzer_model::{BoxKind, Geometry, MAX_BOXES_PER_PAGE, PlacedBox};
+use rezzer_model::{
+    Entity, EntityProperty, HeadLink, Landmark, LinkStats, MhtmlFacts, Page, PageCounts, PageDate,
+    PageLink, PictureNote, Refresh, SavedBy, SourceUrl, TableNote,
+};
 
 fn src() -> SourceInfo {
     SourceInfo {
@@ -237,6 +241,7 @@ fn full_document() -> Document {
                 role: None,
                 anchor: None,
             }],
+            cite: None,
             anchor: None,
         },
         Block::Math {
@@ -366,6 +371,7 @@ fn full_document() -> Document {
         flags: vec!["read-only".into()],
         options: vec!["x".into()],
         pages: vec![1, 2],
+        group: None,
     });
     doc.facets.signatures.push(Signature {
         anchor: Some(Anchor("field:sig".into())),
@@ -599,6 +605,7 @@ fn source_exposes_bytes() {
     let src = Source {
         path: None,
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: String::new(),
         size: 5,
@@ -785,6 +792,7 @@ fn source_info_copies_the_source_fields() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.txt")),
         name: "a.txt".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"hello".to_vec())),
         sha256: "abc".into(),
         size: 5,
@@ -1077,6 +1085,7 @@ fn source_info_roundtrip_with_file_facts() {
     let src = Source {
         path: Some(std::path::PathBuf::from("/data/a.pdf")),
         name: "a.pdf".into(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(b"%PDF-1.4\n".to_vec())),
         sha256: "abc".into(),
         size: 9,
@@ -1598,5 +1607,231 @@ fn a_list_start_round_trips() {
         let json = serde_json::to_string(&list).unwrap();
         let back: Block = serde_json::from_str(&json).unwrap();
         assert_eq!(back, list, "{json}");
+    }
+}
+
+#[test]
+fn old_json_without_page_cite_or_group_still_reads() {
+    // A model written before the page facet: no `page`, no `cite`, no `group`.
+    let json = include_str!("fixtures/plan1-document.json");
+    let doc: Document = serde_json::from_str(json).expect("old document reads");
+    assert_eq!(doc.facets.page, None);
+    let back = serde_json::to_string(&doc).unwrap();
+    for key in ["\"page\"", "cite", "group"] {
+        assert!(!back.contains(key), "{key} leaked into {back}");
+    }
+    let quote: Block = serde_json::from_str(r#"{"kind":"quote","blocks":[]}"#)
+        .or_else(|_| serde_json::from_str(r#"{"type":"quote","blocks":[]}"#))
+        .expect("a quote without cite reads");
+    assert!(matches!(quote, Block::Quote { cite: None, .. }));
+    let field: FormField =
+        serde_json::from_str(r#"{"anchor":"field:a","name":"a","kind":"text"}"#).unwrap();
+    assert_eq!(field.group, None);
+    // A quote and a field without the new keys serialise without them.
+    let q = Block::Quote {
+        blocks: vec![],
+        cite: None,
+        anchor: None,
+    };
+    assert!(!serde_json::to_string(&q).unwrap().contains("cite"));
+    assert!(!serde_json::to_string(&field).unwrap().contains("group"));
+}
+
+#[test]
+fn quote_cite_and_field_group_round_trip() {
+    let q = Block::Quote {
+        blocks: vec![],
+        cite: Some("https://example.com/source".into()),
+        anchor: None,
+    };
+    let json = serde_json::to_string(&q).unwrap();
+    assert!(
+        json.contains(r#""cite":"https://example.com/source""#),
+        "{json}"
+    );
+    assert_eq!(serde_json::from_str::<Block>(&json).unwrap(), q);
+    let mut f: FormField =
+        serde_json::from_str(r#"{"anchor":"field:a","name":"a","kind":"text"}"#).unwrap();
+    f.group = Some("Shipping".into());
+    let json = serde_json::to_string(&f).unwrap();
+    assert!(json.contains(r#""group":"Shipping""#), "{json}");
+    assert_eq!(serde_json::from_str::<FormField>(&json).unwrap(), f);
+}
+
+fn full_page() -> Page {
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    Page {
+        parser: "xml-then-html".into(),
+        doctype: Some("html".into()),
+        encoding_from: "meta".into(),
+        declared_encoding: Some("windows-1252".into()),
+        title: Some("A page".into()),
+        base: Some("https://example.com/dir/".into()),
+        canonical: Some("https://example.com/a".into()),
+        source_url: Some(SourceUrl {
+            url: "https://example.com/a".into(),
+            from: "saved-from comment".into(),
+        }),
+        saved: Some(SavedBy {
+            tool: Some("SingleFile".into()),
+            date: Some("2026-11-23T10:00:00+01:00".into()),
+            date_written: Some("Mon Nov 23 2026 10:00:00 GMT+0100".into()),
+        }),
+        meta: vec![pair("csrf-token", "value withheld"), pair("author", "Jo")],
+        open_graph: vec![pair("og:title", "A page")],
+        twitter: vec![pair("twitter:card", "summary")],
+        refresh: Some(Refresh {
+            seconds: 5,
+            target: Some("/next".into()),
+        }),
+        links: vec![HeadLink {
+            rel: "alternate".into(),
+            href: "/feed.xml".into(),
+            resolved: Some("https://example.com/feed.xml".into()),
+            media_type: Some("application/rss+xml".into()),
+            hreflang: Some("en".into()),
+            title: Some("Feed".into()),
+        }],
+        dates: vec![PageDate {
+            key: "published".into(),
+            value: "2026-11-01".into(),
+            source: "json-ld".into(),
+        }],
+        entities: vec![Entity {
+            types: vec!["Article".into()],
+            id: Some("#a".into()),
+            name: Some("A page".into()),
+            source: "json-ld".into(),
+            properties: vec![EntityProperty {
+                key: "author".into(),
+                value: String::new(),
+                entity: Some(1),
+            }],
+            more_properties: 3,
+        }],
+        json_ld_raw: vec!["{broken".into()],
+        landmarks: vec![Landmark {
+            kind: "navigation".into(),
+            label: Some("Main".into()),
+            anchor: Some(Anchor("chrome:1".into())),
+            moved: true,
+            place: Some("before the article".into()),
+            characters: 120,
+        }],
+        link_list: vec![PageLink {
+            href: "/x".into(),
+            target: "https://example.com/x".into(),
+            text: "x".into(),
+            rel: vec!["nofollow".into()],
+            anchor: Some(Anchor("id:x".into())),
+        }],
+        more_links: 7,
+        link_stats: LinkStats {
+            internal: 2,
+            external: 1,
+            broken: 1,
+            broken_first: vec!["#gone".into()],
+            by_scheme: vec![("https".into(), 3)],
+            top_hosts: vec![("example.com".into(), 2)],
+        },
+        tables: vec![TableNote {
+            anchor: Some(Anchor("t:1".into())),
+            header_column: true,
+            sort_keys: vec![("Name".into(), 1)],
+            layout: Some("one-column".into()),
+            description: Some("Prices".into()),
+        }],
+        pictures: vec![PictureNote {
+            target: "data:image/png;3 bytes".into(),
+            alt: Some("logo".into()),
+            width: Some("10".into()),
+            height: Some("10".into()),
+            kind: "data".into(),
+            sources: vec!["a.png 1x".into()],
+        }],
+        mhtml: Some(MhtmlFacts {
+            parts: 4,
+            unused_parts: 1,
+            root_location: Some("https://example.com/a".into()),
+        }),
+        counts: PageCounts {
+            scripts: 3,
+            data_blocks: 1,
+            handlers: 2,
+            comments: 4,
+            templates: 1,
+            frames: 1,
+            tracking_pixels: 1,
+            spacers: 2,
+            withheld: 1,
+            custom_elements: vec![("x-widget".into(), 2)],
+        },
+    }
+}
+
+#[test]
+fn page_facet_round_trips_and_empty_fields_are_left_out() {
+    let mut doc = Document::new(src());
+    doc.facets.page = Some(full_page());
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc, back);
+    assert!(json.contains(r#""type":"application/rss+xml""#), "{json}");
+    assert!(!json.contains("media_type"), "{json}");
+
+    // An empty page is `{}`: nothing of it is written.
+    doc.facets.page = Some(Page::default());
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(json.contains(r#""page":{}"#), "{json}");
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.facets.page, Some(Page::default()));
+    // Without a page the key is absent.
+    doc.facets.page = None;
+    assert!(!serde_json::to_string(&doc).unwrap().contains("\"page\""));
+    // Every nested type reads from `{}` and writes `{}` again.
+    let v = serde_json::to_value(full_page()).unwrap();
+    for key in [
+        "source_url",
+        "saved",
+        "refresh",
+        "mhtml",
+        "counts",
+        "link_stats",
+    ] {
+        assert!(v[key].is_object(), "{key}");
+    }
+    let empty = serde_json::to_value(Page {
+        counts: PageCounts::default(),
+        ..Page::default()
+    })
+    .unwrap();
+    assert_eq!(empty, serde_json::json!({}));
+}
+
+#[test]
+fn json_schema_names_page_and_cite() {
+    let schema = schemars::schema_for!(Document);
+    let text = serde_json::to_string(&schema).unwrap();
+    for name in [
+        "Page",
+        "SourceUrl",
+        "SavedBy",
+        "Refresh",
+        "HeadLink",
+        "PageDate",
+        "Entity",
+        "EntityProperty",
+        "Landmark",
+        "PageLink",
+        "LinkStats",
+        "TableNote",
+        "PictureNote",
+        "MhtmlFacts",
+        "PageCounts",
+    ] {
+        assert!(text.contains(&format!("\"{name}\"")), "{name} missing");
+    }
+    for field in ["\"cite\"", "\"group\"", "\"json_ld_raw\"", "\"more_links\""] {
+        assert!(text.contains(field), "{field} missing");
     }
 }

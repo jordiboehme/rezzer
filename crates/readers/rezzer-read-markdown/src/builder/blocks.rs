@@ -232,6 +232,7 @@ impl<'b> Builder<'b> {
                             }
                             Block::Quote {
                                 blocks,
+                                cite: None,
                                 anchor: None,
                             }
                         }

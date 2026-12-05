@@ -1,0 +1,797 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Addresses as strings: the RFC 3986 section 5.2 resolver and the stored forms of an address.
+//!
+//! Everything here is pure string work. Nothing is fetched, opened or looked up, whatever the
+//! scheme says (`file:`, `javascript:` and `data:` are text like any other). The work is linear
+//! in the input: each pass over a string counts its bytes in [`crate::work_steps`], and dot
+//! segments are removed with one stack, not by rewriting the path.
+//!
+//! Addresses are data from the file. The functions return them as written, apart from the
+//! changes the docs name, so a result can hold quotes, `<`, `>`, `\`, Unicode line separators
+//! and bidirectional controls: every writer that puts an address into Markdown, frontmatter
+//! or JSON escapes it.
+
+use crate::work;
+
+/// Schemes whose path and authority read `\` as `/` in a browser (the WHATWG URL standard's
+/// special schemes).
+const SPECIAL: [&str; 6] = ["http", "https", "ftp", "file", "ws", "wss"];
+
+/// Longest media type kept in the stored form of a `data:` address. Reason: real types are
+/// under 100 bytes; a longer text is not a type and may carry payload.
+const MAX_DATA_TYPE_BYTES: usize = 100;
+
+fn is_special(scheme: &str) -> bool {
+    SPECIAL.iter().any(|s| scheme.eq_ignore_ascii_case(s))
+}
+
+/// Removes leading and trailing C0 controls and spaces, and every tab and line break, as a
+/// browser does before it reads an address.
+fn clean(s: &str) -> String {
+    work::add(s.len() as u64);
+    s.trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect()
+}
+
+/// The scheme of `s` as written, if it starts with one (`ALPHA *( ALPHA / DIGIT / + / - / . )`
+/// and `:` before any `/`, `?` or `#`). Returns the scheme and the rest after the colon.
+fn split_scheme(s: &str) -> Option<(&str, &str)> {
+    let b = s.as_bytes();
+    if !b.first()?.is_ascii_alphabetic() {
+        return None;
+    }
+    for (i, &c) in b.iter().enumerate() {
+        match c {
+            b':' => return Some((&s[..i], &s[i + 1..])),
+            c if c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.') => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Replaces `\` with `/` before the query or fragment (the part a browser reads as authority
+/// and path of a special scheme).
+fn fix_backslashes(s: String) -> String {
+    if !s.contains('\\') {
+        return s;
+    }
+    work::add(s.len() as u64);
+    let end = s.find(['?', '#']).unwrap_or(s.len());
+    let mut out = String::with_capacity(s.len());
+    out.push_str(&s[..end].replace('\\', "/"));
+    out.push_str(&s[end..]);
+    out
+}
+
+/// The parts of an address, by the generic syntax of RFC 3986 appendix B.
+struct Parts<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+fn parse(s: &str) -> Parts<'_> {
+    let (rest, fragment) = match s.split_once('#') {
+        Some((a, f)) => (a, Some(f)),
+        None => (s, None),
+    };
+    let (rest, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (rest, None),
+    };
+    let (scheme, rest) = match split_scheme(rest) {
+        Some((sc, r)) => (Some(sc), r),
+        None => (None, rest),
+    };
+    let (authority, path) = match rest.strip_prefix("//") {
+        Some(r) => {
+            let end = r.find('/').unwrap_or(r.len());
+            (Some(&r[..end]), &r[end..])
+        }
+        None => (None, rest),
+    };
+    Parts {
+        scheme,
+        authority,
+        path,
+        query,
+        fragment,
+    }
+}
+
+/// RFC 3986 5.2.4 with one stack: linear in the path.
+fn remove_dot_segments(path: &str) -> String {
+    work::add(path.len() as u64);
+    let rooted = path.starts_with('/');
+    let body = if rooted { &path[1..] } else { path };
+    let mut out: Vec<&str> = Vec::new();
+    let mut parts = body.split('/').peekable();
+    while let Some(seg) = parts.next() {
+        let last = parts.peek().is_none();
+        match seg {
+            "." => {
+                if last {
+                    out.push("");
+                }
+            }
+            ".." => {
+                out.pop();
+                if last {
+                    out.push("");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let mut s = String::with_capacity(path.len());
+    if rooted {
+        s.push('/');
+    }
+    s.push_str(&out.join("/"));
+    s
+}
+
+/// The host part of an authority is lowercased (ASCII only; the user information stays).
+fn lower_authority(auth: &str) -> String {
+    match auth.rsplit_once('@') {
+        Some((user, host)) => format!("{user}@{}", host.to_ascii_lowercase()),
+        None => auth.to_ascii_lowercase(),
+    }
+}
+
+fn assemble(
+    scheme: Option<&str>,
+    authority: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+    fragment: Option<&str>,
+) -> String {
+    let mut out = String::with_capacity(path.len() + 64);
+    if let Some(s) = scheme {
+        out.push_str(s);
+        out.push(':');
+    }
+    if let Some(a) = authority {
+        out.push_str("//");
+        out.push_str(&lower_authority(a));
+    }
+    out.push_str(path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    if let Some(f) = fragment {
+        out.push('#');
+        out.push_str(f);
+    }
+    work::add(out.len() as u64);
+    out
+}
+
+/// Dots come out of a path that can be read as a hierarchy (it has an authority or starts
+/// with `/`); an opaque path such as `alert(1)` or `a/../b` of `javascript:` stays as it is.
+fn tidy(path: &str, has_authority: bool) -> String {
+    if has_authority || path.starts_with('/') {
+        remove_dot_segments(path)
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Resolves `reference` against `base` by RFC 3986 section 5.2 (strict), with the WHATWG
+/// quirks that decide what a browser would open: leading and trailing C0 controls and spaces
+/// and every tab and line break are removed, `\` counts as `/` in the authority and path of
+/// `http`, `https`, `ftp`, `file`, `ws` and `wss` addresses, and the host is lowercased. Nothing
+/// else is normalised (scheme case, port, percent escapes, the query stay as written).
+///
+/// A base without a scheme is ignored. Without a base, a reference without a scheme comes back
+/// cleaned and relative, as written. Pure string work: nothing is fetched or opened, and a
+/// `file:`, `javascript:` or UNC address is only text. The result can hold quotes, `<`, `>`,
+/// `\`, line separators and bidirectional controls; writers escape.
+pub fn resolve(base: Option<&str>, reference: &str) -> String {
+    let r = clean(reference);
+    let base = base.map(clean).filter(|b| split_scheme(b).is_some());
+    let base_special = base
+        .as_deref()
+        .and_then(split_scheme)
+        .map(|(s, _)| is_special(s));
+    let eff_special = match split_scheme(&r) {
+        Some((s, _)) => Some(is_special(s)),
+        None => base_special,
+    };
+    let r = if eff_special == Some(true) {
+        fix_backslashes(r)
+    } else {
+        r
+    };
+    let rp = parse(&r);
+    let Some(base) = base else {
+        if rp.scheme.is_none() {
+            return r;
+        }
+        let path = tidy(rp.path, rp.authority.is_some());
+        return assemble(rp.scheme, rp.authority, &path, rp.query, rp.fragment);
+    };
+    let base = if base_special == Some(true) {
+        fix_backslashes(base)
+    } else {
+        base
+    };
+    let bp = parse(&base);
+
+    if rp.scheme.is_some() {
+        let path = tidy(rp.path, rp.authority.is_some());
+        return assemble(rp.scheme, rp.authority, &path, rp.query, rp.fragment);
+    }
+    if rp.authority.is_some() {
+        let path = tidy(rp.path, true);
+        return assemble(bp.scheme, rp.authority, &path, rp.query, rp.fragment);
+    }
+    let (path, query) = if rp.path.is_empty() {
+        (bp.path.to_owned(), rp.query.or(bp.query))
+    } else if rp.path.starts_with('/') {
+        (tidy(rp.path, bp.authority.is_some()), rp.query)
+    } else {
+        let merged = if bp.authority.is_some() && bp.path.is_empty() {
+            format!("/{}", rp.path)
+        } else {
+            let dir = bp.path.rfind('/').map_or(0, |i| i + 1);
+            format!("{}{}", &bp.path[..dir], rp.path)
+        };
+        (tidy(&merged, bp.authority.is_some()), rp.query)
+    };
+    assemble(bp.scheme, bp.authority, &path, query, rp.fragment)
+}
+
+/// The scheme of an address, lowercased.
+pub fn scheme(url: &str) -> Option<String> {
+    split_scheme(url).map(|(s, _)| s.to_ascii_lowercase())
+}
+
+/// The range of the authority in `url` (after `//`, up to `/`, `?`, `#`, and `\` for the
+/// special schemes), if it has one.
+fn authority_range(url: &str) -> Option<(usize, usize)> {
+    let (sc, rest) = split_scheme(url)?;
+    let start = sc.len() + 1;
+    let r = rest.strip_prefix("//")?;
+    let special = is_special(sc);
+    let end = r
+        .find(|c| matches!(c, '/' | '?' | '#') || (special && c == '\\'))
+        .unwrap_or(r.len());
+    Some((start + 2, start + 2 + end))
+}
+
+/// The host of an address, lowercased, without user information and port (an IPv6 address keeps
+/// its brackets); `None` for an address without an authority or with an empty host.
+pub fn host(url: &str) -> Option<String> {
+    let (a, b) = authority_range(url)?;
+    let auth = url.get(a..b)?;
+    let hostport = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+    let host = if hostport.starts_with('[') {
+        match hostport.find(']') {
+            Some(i) => &hostport[..=i],
+            None => hostport,
+        }
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// The fragment of an address (after the first `#`), as written.
+pub fn fragment(url: &str) -> Option<&str> {
+    url.split_once('#').map(|(_, f)| f)
+}
+
+/// The address with the whole user information (`user:password@`) removed from its
+/// authority, as `downloaded_from` does. Anything without an authority comes back unchanged.
+pub fn without_userinfo(url: &str) -> String {
+    work::add(url.len() as u64);
+    if let Some((a, b)) = authority_range(url)
+        && let Some(auth) = url.get(a..b)
+        && let Some(at) = auth.rfind('@')
+    {
+        return format!("{}{}", &url[..a], &url[a + at + 1..]);
+    }
+    url.to_owned()
+}
+
+/// True when `url` points into the document itself: it is only a fragment (or empty), or it
+/// equals `page` apart from the fragment. `page` is the document's own address for this read
+/// (the resolved `base href`, else the input's base), never the saved-from address.
+pub fn same_document(url: &str, page: Option<&str>) -> bool {
+    let u = url.split('#').next().unwrap_or("");
+    if u.is_empty() {
+        return true;
+    }
+    page.is_some_and(|p| p.split('#').next().unwrap_or("") == u)
+}
+
+/// The form of an `href` that is stored in the model. A `javascript:` address becomes
+/// `javascript:` (the script is never kept); a `data:` address becomes
+/// `data:<type>;<n> bytes` with the decoded length of its payload (the type is `text/plain`
+/// when the address names none that is a media type); any other address comes back with its
+/// user information removed. The input is cleaned like a browser would (so a tab inside
+/// `java<TAB>script:` does not hide the scheme).
+pub fn stored_href(href: &str) -> String {
+    // A `data:` address is read in place: it can be 64 MiB, so it is not copied to be cleaned.
+    let t = href.trim_matches(|c: char| c <= ' ');
+    let mut head = t.bytes().filter(|c| !matches!(c, b'\t' | b'\n' | b'\r'));
+    if b"data:"
+        .iter()
+        .all(|w| head.next().is_some_and(|c| c.eq_ignore_ascii_case(w)))
+    {
+        return data_form(t);
+    }
+    let h = clean(href);
+    match split_scheme(&h).map(|(s, r)| (s.to_ascii_lowercase(), r)) {
+        Some((s, _)) if matches!(s.as_str(), "javascript" | "vbscript" | "livescript") => {
+            format!("{s}:")
+        }
+        _ => without_userinfo(&h),
+    }
+}
+
+fn data_form(href: &str) -> String {
+    let Some(h) = head(href) else {
+        return "data:".to_owned();
+    };
+    let essence = h.mime.split(';').next().unwrap_or("");
+    let ty = if essence.len() <= MAX_DATA_TYPE_BYTES {
+        essence
+    } else {
+        "text/plain"
+    };
+    match size(&h) {
+        Some((_, n)) => format!("data:{ty};{n} bytes"),
+        // The type is kept, the payload is not.
+        None => format!("data:{ty};malformed"),
+    }
+}
+
+/// The header of a `data:` URL and the size of its payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataUrl {
+    /// The media type as the URL standard serialises it: the essence in lower case, then the
+    /// parameters (`;name=value`, names in lower case, first of a name wins). A type that does
+    /// not parse is `text/plain;charset=US-ASCII`, as the standard has it.
+    pub mime: String,
+    /// True when the payload is base64 (`;base64` at the end of the header).
+    pub base64: bool,
+    /// The size of the decoded payload in bytes, counted without decoding.
+    pub decoded_len: usize,
+}
+
+/// Why a `data:` URL was not decoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataUrlError {
+    /// The decoded payload is larger than the caller allows. Nothing was decoded.
+    TooLarge {
+        /// The decoded size.
+        size: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// Not a `data:` URL, no comma, or a payload that is not valid base64.
+    Malformed,
+}
+
+/// Longest media type text read in a header. Reason: real types are under 200 bytes with their
+/// parameters; a longer header is not a type, and the standard's answer for a type that does
+/// not parse is `text/plain;charset=US-ASCII`.
+const MAX_MIME_HEADER_BYTES: usize = 4096;
+
+/// The fallback type of the URL standard for a media type that does not parse.
+const FALLBACK_MIME: &str = "text/plain;charset=US-ASCII";
+
+fn is_http_space(b: u8) -> bool {
+    matches!(b, b'\t' | b'\n' | 0x0C | b'\r' | b' ')
+}
+
+fn is_token(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// The bytes of a payload after the URL standard's pre-processing: a tab or line break is
+/// dropped, then `%XX` is decoded (a `%` without two hex digits stays). No copy is made.
+struct Payload<'a> {
+    src: std::iter::Copied<std::slice::Iter<'a, u8>>,
+    back: [u8; 2],
+    back_len: usize,
+}
+
+impl<'a> Payload<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            src: bytes.iter().copied(),
+            back: [0; 2],
+            back_len: 0,
+        }
+    }
+
+    fn take(&mut self) -> Option<u8> {
+        if self.back_len > 0 {
+            self.back_len -= 1;
+            return Some(self.back[self.back_len]);
+        }
+        self.src
+            .by_ref()
+            .find(|b| !matches!(b, b'\t' | b'\n' | b'\r'))
+    }
+}
+
+impl Iterator for Payload<'_> {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<u8> {
+        let b = self.take()?;
+        if b != b'%' {
+            return Some(b);
+        }
+        let h1 = self.take();
+        let h2 = if h1.is_some() { self.take() } else { None };
+        let hex = |h: Option<u8>| h.and_then(|h| char::from(h).to_digit(16));
+        if let (Some(a), Some(b)) = (hex(h1), hex(h2)) {
+            return Some((a * 16 + b) as u8);
+        }
+        // Not an escape: give the two bytes back, the first one out first.
+        for h in [h2, h1].into_iter().flatten() {
+            self.back[self.back_len] = h;
+            self.back_len += 1;
+        }
+        Some(b'%')
+    }
+}
+
+/// What the header and one pass over the payload say.
+struct Scan<'a> {
+    mime: String,
+    base64: bool,
+    body: &'a [u8],
+    /// Base64 characters that carry data (the padding and white space are not among them).
+    chars: usize,
+    decoded_len: usize,
+}
+
+/// The header and the size of a `data:` URL, by the URL standard's "data: URL processor" up to
+/// the decoding. Differences from the standard: none in the result; the payload is checked and
+/// counted in one pass without being copied, so the size is known before anything is decoded.
+fn scan(url: &str) -> Option<Scan<'_>> {
+    let h = head(url)?;
+    let (chars, decoded_len) = size(&h)?;
+    Some(Scan {
+        mime: h.mime,
+        base64: h.base64,
+        body: h.body,
+        chars,
+        decoded_len,
+    })
+}
+
+/// The header of a `data:` URL, before the payload is looked at.
+struct Head<'a> {
+    mime: String,
+    base64: bool,
+    body: &'a [u8],
+}
+
+/// Reads the header: the cleaning of the URL parser without a copy, `data:`, the text up to
+/// the first comma. The header is read as the serialised URL has it: a control or non-ASCII
+/// byte is `%XX` text.
+fn head(url: &str) -> Option<Head<'_>> {
+    // C0 controls and spaces at both ends, the fragment cut off; tabs and line breaks are
+    // dropped while reading.
+    let t = url.trim_matches(|c: char| c <= ' ');
+    let t = t.split('#').next().unwrap_or("");
+    let b = t.as_bytes();
+    work::add(b.len() as u64);
+    let mut it = b
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, c)| !matches!(c, b'\t' | b'\n' | b'\r'));
+    for want in b"data:" {
+        if !it.next()?.1.eq_ignore_ascii_case(want) {
+            return None;
+        }
+    }
+    let mut header: Vec<u8> = Vec::new();
+    let mut flag = Base64Flag::default();
+    let mut too_long = false;
+    let mut body_start = None;
+    for (i, c) in it {
+        if c == b',' {
+            body_start = Some(i + 1);
+            break;
+        }
+        let mut push = |x: u8| {
+            if header.len() < MAX_MIME_HEADER_BYTES {
+                header.push(x);
+            } else {
+                too_long = true;
+            }
+            flag.feed(x);
+        };
+        if !(0x20..0x7F).contains(&c) {
+            for x in [b'%', HEX[usize::from(c >> 4)], HEX[usize::from(c & 15)]] {
+                push(x);
+            }
+        } else {
+            push(c);
+        }
+    }
+    let body = &b[body_start?..];
+    let (mime, base64) = if too_long {
+        // Only the type falls back; the flag comes from the end of the header.
+        (FALLBACK_MIME.to_owned(), flag.done())
+    } else {
+        // The header holds ASCII only (everything else was written as `%XX`).
+        let h = std::str::from_utf8(&header).unwrap_or("");
+        let (mime_text, base64) = split_base64(h);
+        debug_assert_eq!(base64, flag.done());
+        let mime_text = if mime_text.starts_with(';') {
+            format!("text/plain{mime_text}")
+        } else {
+            mime_text.to_owned()
+        };
+        (
+            parse_mime(&mime_text).unwrap_or_else(|| FALLBACK_MIME.to_owned()),
+            base64,
+        )
+    };
+    Some(Head { mime, base64, body })
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Decides, byte by byte, whether a header ends in `;base64` (any case, spaces allowed after
+/// the `;`, white space at the end ignored). It keeps a state and no bytes, so a header of any
+/// length is decided exactly: no run of spaces can push the `;` out of a buffer.
+#[derive(Default)]
+struct Base64Flag {
+    state: FlagState,
+}
+
+#[derive(Default, Clone, Copy, PartialEq)]
+enum FlagState {
+    /// Nothing that can lead to `;base64`.
+    #[default]
+    None,
+    /// A `;` and then only spaces.
+    Semicolon,
+    /// This many characters of `base64` after the `;` and spaces (1 to 5).
+    Matching(u8),
+    /// `;base64` and then only white space.
+    Done,
+}
+
+impl Base64Flag {
+    fn feed(&mut self, c: u8) {
+        const WORD: &[u8; 6] = b"base64";
+        self.state = match (self.state, c) {
+            (_, b';') => FlagState::Semicolon,
+            (FlagState::Semicolon, b' ') => FlagState::Semicolon,
+            (FlagState::Semicolon, c) if c.eq_ignore_ascii_case(&WORD[0]) => FlagState::Matching(1),
+            (FlagState::Matching(n), c) if c.eq_ignore_ascii_case(&WORD[usize::from(n)]) => {
+                if n == 5 {
+                    FlagState::Done
+                } else {
+                    FlagState::Matching(n + 1)
+                }
+            }
+            (FlagState::Done, c) if is_http_space(c) => FlagState::Done,
+            _ => FlagState::None,
+        };
+    }
+
+    fn done(&self) -> bool {
+        self.state == FlagState::Done
+    }
+}
+
+/// The number of base64 characters and of decoded bytes of the payload, or `None` when it is
+/// not valid (for base64). One pass, no copy.
+fn size(h: &Head<'_>) -> Option<(usize, usize)> {
+    if !h.base64 {
+        return Some((0, Payload::new(h.body).count()));
+    }
+    // Forgiving base64: white space is dropped, up to two `=` at the end go when the count is
+    // a multiple of 4, a remainder of 1 or any other character is an error.
+    let (mut total, mut run) = (0usize, 0usize);
+    for c in Payload::new(h.body) {
+        if is_http_space(c) {
+            continue;
+        }
+        if c == b'=' {
+            run += 1;
+        } else if c.is_ascii_alphanumeric() || c == b'+' || c == b'/' {
+            if run > 0 {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        total += 1;
+    }
+    let strip = if total % 4 == 0 { run.min(2) } else { 0 };
+    if run > strip {
+        return None;
+    }
+    let chars = total - strip;
+    if chars % 4 == 1 {
+        return None;
+    }
+    Some((chars, chars * 3 / 4))
+}
+
+/// The header of a `data:` URL (its type, whether it is base64) and the decoded size of the
+/// payload, without decoding it. `None` for anything the URL standard's processor fails on: not
+/// a `data:` URL, no comma, or a base64 payload that is not valid. The payload is read through
+/// once and not copied.
+pub fn data_url(url: &str) -> Option<DataUrl> {
+    let s = scan(url)?;
+    Some(DataUrl {
+        mime: s.mime,
+        base64: s.base64,
+        decoded_len: s.decoded_len,
+    })
+}
+
+/// Decodes the payload of a `data:` URL (percent escapes first, then base64 when the header
+/// says so, as the URL standard has it). The decoded size is known first: over `max` it is
+/// `TooLarge` with the exact size and nothing is decoded; otherwise memory use is the result
+/// plus a small constant.
+pub fn decode_data_url(url: &str, max: usize) -> Result<Vec<u8>, DataUrlError> {
+    let s = scan(url).ok_or(DataUrlError::Malformed)?;
+    if s.decoded_len > max {
+        return Err(DataUrlError::TooLarge {
+            size: s.decoded_len,
+            max,
+        });
+    }
+    let mut out = Vec::with_capacity(s.decoded_len);
+    if !s.base64 {
+        out.extend(Payload::new(s.body));
+        return Ok(out);
+    }
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let (mut acc, mut bits, mut seen) = (0u32, 0u32, 0usize);
+    for c in Payload::new(s.body) {
+        if is_http_space(c) {
+            continue;
+        }
+        if seen == s.chars {
+            break;
+        }
+        seen += 1;
+        acc = (acc << 6) | u32::from(value(c));
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    work::add(out.len() as u64);
+    Ok(out)
+}
+
+/// Splits `;base64` off the end of a header (case-insensitive, spaces allowed after the `;`).
+/// The header is stripped of white space first.
+fn split_base64(h: &str) -> (&str, bool) {
+    let h = h.trim_matches(|c: char| c.is_ascii() && is_http_space(c as u8));
+    if let Some(i) = h.len().checked_sub(6)
+        && h.is_char_boundary(i)
+        && h[i..].eq_ignore_ascii_case("base64")
+    {
+        let before = h[..i].trim_end_matches(' ');
+        if let Some(rest) = before.strip_suffix(';') {
+            return (rest, true);
+        }
+    }
+    (h, false)
+}
+
+/// The URL standard's "parse a MIME type" and its serialisation: `None` when it fails.
+fn parse_mime(s: &str) -> Option<String> {
+    let s = s.trim_matches(|c: char| c.is_ascii() && is_http_space(c as u8));
+    let (ty, rest) = s.split_once('/')?;
+    let (sub, params) = match rest.split_once(';') {
+        Some((a, p)) => (a, Some(p)),
+        None => (rest, None),
+    };
+    let sub = sub.trim_end_matches(|c: char| c.is_ascii() && is_http_space(c as u8));
+    let tok = |t: &str| !t.is_empty() && t.bytes().all(is_token);
+    if !tok(ty) || !tok(sub) {
+        return None;
+    }
+    let mut out = format!("{}/{}", ty.to_ascii_lowercase(), sub.to_ascii_lowercase());
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = params;
+    while let Some(p) = rest {
+        let p = p.trim_start_matches(|c: char| c.is_ascii() && is_http_space(c as u8));
+        let end = p.find(['=', ';']).unwrap_or(p.len());
+        let name = p[..end].to_ascii_lowercase();
+        let after = &p[end..];
+        let Some(after) = after.strip_prefix('=') else {
+            rest = after.strip_prefix(';');
+            continue;
+        };
+        let quoted = after.starts_with('"');
+        let (value, next): (String, Option<&str>) = if let Some(q) = after.strip_prefix('"') {
+            // A quoted string: a backslash takes the next character; the text up to the next
+            // `;` after the closing quote is dropped.
+            let mut v = String::new();
+            let mut chars = q.char_indices();
+            let mut end = q.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' => match chars.next() {
+                        Some((_, n)) => v.push(n),
+                        None => {
+                            v.push('\\');
+                            end = q.len();
+                            break;
+                        }
+                    },
+                    '"' => {
+                        end = i + 1;
+                        break;
+                    }
+                    c => v.push(c),
+                }
+            }
+            (v, q[end.min(q.len())..].split_once(';').map(|(_, r)| r))
+        } else {
+            let (v, n) = match after.split_once(';') {
+                Some((v, n)) => (v, Some(n)),
+                None => (after, None),
+            };
+            (
+                v.trim_end_matches(|c: char| c.is_ascii() && is_http_space(c as u8))
+                    .to_owned(),
+                n,
+            )
+        };
+        rest = next;
+        let quotable = |b: u8| b == b'\t' || (0x20..=0x7E).contains(&b) || b >= 0x80;
+        if (value.is_empty() && !quoted)
+            || !tok(&name)
+            || !value.bytes().all(quotable)
+            || names.contains(&name)
+        {
+            continue;
+        }
+        out.push(';');
+        out.push_str(&name);
+        out.push('=');
+        if !value.is_empty() && value.bytes().all(is_token) {
+            out.push_str(&value);
+        } else {
+            out.push('"');
+            for c in value.chars() {
+                if c == '"' || c == '\\' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push('"');
+        }
+        names.push(name);
+    }
+    Some(out)
+}

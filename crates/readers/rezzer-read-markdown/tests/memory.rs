@@ -48,6 +48,7 @@ fn forty_megabytes_of_inline_markup_stay_well_under_two_gigabytes() {
         path: None,
         name: "huge.md".into(),
         size: text.len() as u64,
+        mime: None,
         bytes: Bytes::Owned(Arc::new(text.into_bytes())),
         sha256: "00".repeat(32),
         format: FormatId::Markdown,

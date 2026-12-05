@@ -20,6 +20,7 @@
 //! max_time = 120
 //! max_elements = 2000000
 //! max_text_bytes = 268435456
+//! max_markup_bytes = 134217728
 //! page_tokens = 20000
 //! part_size = 10000
 //!

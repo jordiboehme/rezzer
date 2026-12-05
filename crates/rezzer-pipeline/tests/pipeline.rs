@@ -789,6 +789,21 @@ fn config_reads_its_keys() {
 }
 
 #[test]
+fn max_markup_bytes_default_and_toml() {
+    assert_eq!(Config::default().limits.max_markup_bytes, 134_217_728);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[limits]\nmax_markup_bytes = 10\n").unwrap();
+    assert_eq!(
+        Config::load_from(&path).unwrap().limits.max_markup_bytes,
+        10
+    );
+    std::fs::write(&path, "[limits]\nmax_markup_byte = 10\n").unwrap();
+    let err = Config::load_from(&path).unwrap_err().to_string();
+    assert!(err.contains("max_markup_byte"), "{err}");
+}
+
+#[test]
 fn config_unknown_key_names_file_and_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");

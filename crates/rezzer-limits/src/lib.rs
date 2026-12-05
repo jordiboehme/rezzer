@@ -18,6 +18,12 @@ use serde::{Deserialize, Serialize};
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
+/// The longest declared MIME type kept, in bytes. RFC 6838 limits the type and the subtype
+/// to 127 characters each; the rest of the 256 leaves room for a charset and a boundary. A
+/// longer value is not a real type and is dropped, so a header of megabytes never reaches
+/// the source, the cache key or the output.
+pub const MAX_MIME_BYTES: usize = 256;
+
 /// Configurable limits. Missing fields in a config file fall back to the defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -72,6 +78,10 @@ pub struct Limits {
     /// 512 MiB holds at most 1.5 GiB on the one walker thread, under the 2 GB memory
     /// orientation.
     pub max_nested_container_bytes: u64,
+    /// The HTML bytes of one page, MHTML root part or mail HTML part, checked before parsing.
+    /// Over the limit the markup is not parsed and the read says so. The default is 128 MiB
+    /// because SingleFile pages carry every picture as `data:` text. A user may lower it.
+    pub max_markup_bytes: u64,
 }
 
 impl Default for Limits {
@@ -93,6 +103,7 @@ impl Default for Limits {
             max_walk_depth: 64,
             max_container_depth: 3,
             max_nested_container_bytes: 512 * MIB,
+            max_markup_bytes: 128 * MIB,
         }
     }
 }

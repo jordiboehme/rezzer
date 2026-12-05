@@ -1,0 +1,13 @@
+[package]
+name = "mimeparts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bounded reading of the parts of MIME messages and web archives, for untrusted files"
+repository = "https://github.com/jordiboehme/rezzer"
+
+[dependencies]
+base64.workspace = true
+mail-parser.workspace = true
+percent-encoding.workspace = true

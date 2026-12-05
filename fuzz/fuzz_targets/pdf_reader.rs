@@ -29,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
     let src = Source {
         path: None,
         name: "fuzz.pdf".to_string(),
+        mime: None,
         bytes: Bytes::Owned(Arc::new(data.to_vec())),
         sha256: String::new(),
         size: data.len() as u64,
