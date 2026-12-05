@@ -35,7 +35,7 @@ use std::time::Instant;
 
 use rezzer_detect::{IN_MEMORY_MAX, OpenError};
 use rezzer_limits::Clock;
-use rezzer_model::{Completeness, Detection, FormatId, Registry};
+use rezzer_model::{Completeness, Detection, FormatId, LossReason, Registry};
 use rezzer_pipeline::{
     EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
     is_plain_component, parts_folder,
@@ -583,16 +583,33 @@ fn reader_of(registry: &Registry, format: FormatId) -> Option<String> {
 }
 
 /// Whether the journal's line for `item` still holds: the same stamp and settings, the same
-/// reader for its format, and a read that no time stop cut.
-fn unchanged(entry: Option<&Entry>, item: &UnitItem, settings: &str, registry: &Registry) -> bool {
+/// reader for its format, and a read that is not to be made again (see [`read_again`]).
+fn unchanged(
+    entry: Option<&Entry>,
+    item: &UnitItem,
+    settings: &str,
+    registry: &Registry,
+    password: bool,
+) -> bool {
     let Some(e) = entry else {
         return false;
     };
     e.kind == JournalKind::Unit
         && e.stamp == item.stamp
         && e.settings == settings
-        && !e.time_cut
-        && e.format.and_then(|f| reader_of(registry, f)) == e.reader
+        && !read_again(e, registry, password)
+}
+
+/// Whether the unit line `e` is read again although its source and the settings stayed: the
+/// reader of its format changed, a time stop cut its read, or a password stopped its read and
+/// the request has a password (`password`), which may be the right one now. The fingerprint
+/// says only whether a password is given, so a wrong one would else stay until the run
+/// folder is deleted. A wrong password given again reads the unit again on every run: the
+/// cost of storing nothing made from a password.
+fn read_again(e: &Entry, registry: &Registry, password: bool) -> bool {
+    e.time_cut
+        || (e.encrypted && password)
+        || e.format.and_then(|f| reader_of(registry, f)) != e.reader
 }
 
 /// Whether the journal's line for `item` settled it as not read (see `Done::Settled`) at this
@@ -1218,6 +1235,7 @@ impl Ctx<'_> {
             what: None,
             why: None,
             time_cut: false,
+            encrypted: false,
             settled: false,
             pending: Vec::new(),
         }
@@ -1426,6 +1444,11 @@ impl Ctx<'_> {
                 e.why = result.message.clone();
             }
             e.time_cut = result.time_cut;
+            e.encrypted = completeness != Completeness::Complete
+                && result
+                    .document
+                    .as_ref()
+                    .is_some_and(|d| d.losses.iter().any(|l| l.why == LossReason::Encrypted));
         }
         e.completeness = Some(completeness_name(completeness).to_string());
         let created = result.map_or_else(Vec::new, |r| {
@@ -2096,8 +2119,8 @@ impl Run<'_> {
 
     /// Whether the container at `address` is as the journal has it: its level line has this
     /// `stamp` (stored only after a run that read all of it) and these settings, and no line
-    /// under it would be read again (a unit read by another reader version or cut by time, a
-    /// member that could not be read). Then it is not opened at all.
+    /// under it would be read again (see [`read_again`]; a member that could not be read).
+    /// Then it is not opened at all.
     fn container_unchanged(&self, address: &str, stamp: &str) -> bool {
         let ctx = self.ctx;
         let Some(level) = self.entries.get(address) else {
@@ -2140,8 +2163,7 @@ impl Run<'_> {
                 JournalKind::Level => e.settings == ctx.settings,
                 JournalKind::Unit => {
                     e.settings == ctx.settings
-                        && !e.time_cut
-                        && e.format.and_then(|f| reader_of(registry, f)) == e.reader
+                        && !read_again(e, registry, ctx.request.password.is_some())
                 }
                 // A walk loss is the same for the same archive, and so is a member settled as
                 // not read; a member not read for another reason is tried again.
@@ -2283,6 +2305,7 @@ impl Run<'_> {
                 item,
                 &ctx.settings,
                 registry,
+                ctx.request.password.is_some(),
             ) {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);

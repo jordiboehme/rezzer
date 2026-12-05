@@ -294,6 +294,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
         what: None,
         why: None,
         time_cut: false,
+        encrypted: false,
         settled: false,
         pending: Vec::new(),
     };

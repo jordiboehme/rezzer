@@ -13,17 +13,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Asset, Blob, Block, Completeness, Document, FormatId, Inline, ReadOptions, ReadOutcome, Reader,
-    Registry, Source, source_info,
+    Asset, Blob, Block, Completeness, Document, FormatId, Inline, Loss, LossReason, ReadOptions,
+    ReadOutcome, Reader, Registry, Severity, Source, source_info,
 };
 use rezzer_pipeline::{Config, Pipeline};
 
 /// The start of a PNG file: enough for Rezzer to confirm the type by its signature.
 pub const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
+/// The password that opens a file whose text holds `LOCKED` (see [`Counting`]).
+pub const RIGHT_PASSWORD: &str = "pw-right-731";
+
 /// A text reader that counts its reads. A file whose text holds `SLOW` is cut by a time stop
 /// (as a reader's own share of the time limit would cut it); one that holds `PIC` gives one
-/// picture; one that holds `PANIC` panics.
+/// picture; one that holds `PANIC` panics; one that holds `LOCKED` fails with an encrypted loss
+/// unless the request's password is [`RIGHT_PASSWORD`], as a protected PDF does.
 pub struct Counting {
     pub reads: Arc<AtomicUsize>,
     pub version: &'static str,
@@ -39,11 +43,25 @@ impl Reader for Counting {
     fn formats(&self) -> &'static [FormatId] {
         &[FormatId::Text]
     }
-    fn read(&self, src: &Source, _opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
+    fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
         self.reads.fetch_add(1, Ordering::SeqCst);
         let text = String::from_utf8_lossy(src.bytes()).into_owned();
         if text.contains("PANIC") {
             panic!("the counting reader was told to stop");
+        }
+        if text.contains("LOCKED") && opts.password.as_deref() != Some(RIGHT_PASSWORD) {
+            let mut doc = Document::new(source_info(src));
+            doc.losses.push(Loss {
+                location: "the whole file".to_string(),
+                what: "the whole file: the given password does not open it".to_string(),
+                why: LossReason::Encrypted,
+                severity: Severity::Error,
+            });
+            return ReadOutcome {
+                document: doc,
+                completeness: Completeness::Failed,
+                blobs: Vec::new(),
+            };
         }
         if text.contains("SLOW") {
             budget.note_time_stop();

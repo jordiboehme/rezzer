@@ -97,6 +97,13 @@ pub struct Entry {
     /// other lines keep their bytes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub time_cut: bool,
+    /// The last read of a unit was not complete because the file is protected with a password
+    /// (the read gave a loss with the reason `encrypted`). When a request has a password the
+    /// unit is read again, so a wrong password is corrected by running again with the right
+    /// one; without a password it stays as it is. Only this flag is stored, never a password
+    /// or anything made from one. Written only when set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
     /// A not-read line whose reason depends only on the source's bytes (its `stamp`) and the
     /// settings: an archive member past a limit, with damaged data, or an archive inside that
     /// cannot be read. It is not read again while its stamp and the settings stay, so an
