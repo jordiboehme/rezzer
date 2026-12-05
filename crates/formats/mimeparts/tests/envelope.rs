@@ -1,0 +1,560 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The mail envelope, parsed from the raw header values. Every message is built here in
+//! RFC example style; the expected instants were computed with Python's `calendar.timegm`,
+//! not with the code under test.
+
+use mimeparts::{Caps, Envelope, MailDate, Mailbox, parse, parse_date, parse_ids, parse_mailboxes};
+
+fn envelope(headers: &str) -> Envelope {
+    let mut bytes = headers.replace('\n', "\r\n").into_bytes();
+    bytes.extend_from_slice(b"\r\nThis is a message just to say hello.\r\n");
+    parse(&bytes, &Caps::default())
+        .expect("a mail message")
+        .envelope
+}
+
+fn mailbox(name: Option<&str>, address: Option<&str>, group: Option<&str>) -> Mailbox {
+    Mailbox {
+        name: name.map(str::to_string),
+        address: address.map(str::to_string),
+        group: group.map(str::to_string),
+    }
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|id| (*id).to_string()).collect()
+}
+
+fn date(rfc3339: &str, utc_seconds: i64, written: &str) -> MailDate {
+    MailDate {
+        rfc3339: Some(rfc3339.to_string()),
+        utc_seconds: Some(utc_seconds),
+        written: written.to_string(),
+    }
+}
+
+#[test]
+fn envelope_of_rfc5322_a2_thread() {
+    // RFC 5322 Appendix A.2, the three messages of the thread.
+    let first = envelope(
+        "From: John Doe <jdoe@machine.example>
+To: Mary Smith <mary@example.net>
+Subject: Saying Hello
+Date: Fri, 21 Nov 1997 09:55:06 -0600
+Message-ID: <1234@local.machine.example>
+",
+    );
+    assert_eq!(
+        first.message_id.as_deref(),
+        Some("1234@local.machine.example")
+    );
+    assert!(first.in_reply_to.is_empty());
+    assert!(first.references.is_empty());
+    assert_eq!(first.subject.as_deref(), Some("Saying Hello"));
+    assert_eq!(
+        first.from,
+        vec![mailbox(
+            Some("John Doe"),
+            Some("jdoe@machine.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        first.to,
+        vec![mailbox(Some("Mary Smith"), Some("mary@example.net"), None)]
+    );
+    assert_eq!(
+        first.date,
+        Some(date(
+            "1997-11-21T09:55:06-06:00",
+            880_127_706,
+            "Fri, 21 Nov 1997 09:55:06 -0600"
+        ))
+    );
+    assert!(first.cc.is_empty() && first.bcc.is_empty() && first.sender.is_empty());
+    assert_eq!(first.delivered, None);
+    assert_eq!(first.gmail_labels, None);
+
+    let second = envelope(
+        "From: Mary Smith <mary@example.net>
+To: John Doe <jdoe@machine.example>
+Reply-To: \"Mary Smith: Personal Account\" <smith@home.example>
+Subject: Re: Saying Hello
+Date: Fri, 21 Nov 1997 10:01:10 -0600
+Message-ID: <3456@example.net>
+In-Reply-To: <1234@local.machine.example>
+References: <1234@local.machine.example>
+",
+    );
+    assert_eq!(second.message_id.as_deref(), Some("3456@example.net"));
+    assert_eq!(second.in_reply_to, ids(&["1234@local.machine.example"]));
+    assert_eq!(second.references, ids(&["1234@local.machine.example"]));
+    assert_eq!(
+        second.reply_to,
+        vec![mailbox(
+            Some("Mary Smith: Personal Account"),
+            Some("smith@home.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        second.date.and_then(|d| d.rfc3339),
+        Some("1997-11-21T10:01:10-06:00".to_string())
+    );
+
+    let third = envelope(
+        "To: \"Mary Smith: Personal Account\" <smith@home.example>
+From: John Doe <jdoe@machine.example>
+Subject: Re: Saying Hello
+Date: Fri, 21 Nov 1997 11:00:00 -0600
+Message-ID: <abcd.1234@local.machine.test>
+In-Reply-To: <3456@example.net>
+References: <1234@local.machine.example> <3456@example.net>
+",
+    );
+    assert_eq!(
+        third.message_id.as_deref(),
+        Some("abcd.1234@local.machine.test")
+    );
+    assert_eq!(third.in_reply_to, ids(&["3456@example.net"]));
+    assert_eq!(
+        third.references,
+        ids(&["1234@local.machine.example", "3456@example.net"])
+    );
+    assert_eq!(
+        third.to,
+        vec![mailbox(
+            Some("Mary Smith: Personal Account"),
+            Some("smith@home.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        third.date,
+        Some(date(
+            "1997-11-21T11:00:00-06:00",
+            880_131_600,
+            "Fri, 21 Nov 1997 11:00:00 -0600"
+        ))
+    );
+}
+
+#[test]
+fn encoded_words_decode_in_names_and_subject() {
+    // RFC 2047 section 8 style encoded words, ISO-8859-1.
+    let env = envelope(
+        "From: =?ISO-8859-1?Q?Andr=E9?= Pirard <PIRARD@vm1.ulg.example>
+To: =?ISO-8859-1?B?S2VpdGggTW9vcmU=?= <moore@cs.utk.example>
+Cc: =?ISO-8859-1?Q?Olle_J=E4rnefors?= <ojarnef@admin.kth.example>
+Subject: =?ISO-8859-1?Q?Caf=E9_und_K=E4se?=
+Date: Mon, 1 Jan 2024 10:00:00 +0200
+",
+    );
+    assert_eq!(env.subject.as_deref(), Some("Café und Käse"));
+    assert_eq!(
+        env.from,
+        vec![mailbox(
+            Some("André Pirard"),
+            Some("PIRARD@vm1.ulg.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        env.to,
+        vec![mailbox(
+            Some("Keith Moore"),
+            Some("moore@cs.utk.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        env.cc,
+        vec![mailbox(
+            Some("Olle Järnefors"),
+            Some("ojarnef@admin.kth.example"),
+            None
+        )]
+    );
+}
+
+#[test]
+fn encoded_comma_does_not_split_the_list() {
+    // `=2C` is a comma once decoded: the list is split before any name is decoded.
+    let (list, cut) = parse_mailboxes(
+        "=?ISO-8859-1?Q?Smith=2C_J=F6rg?= <js@example.com>, b@example.net",
+        usize::MAX,
+    );
+    assert_eq!(cut, 0);
+    assert_eq!(
+        list,
+        vec![
+            mailbox(Some("Smith, Jörg"), Some("js@example.com"), None),
+            mailbox(None, Some("b@example.net"), None),
+        ]
+    );
+}
+
+#[test]
+fn address_lists_with_groups_and_comments() {
+    // RFC 5322 A.1.2 and A.1.3.
+    let env = envelope(
+        "From: Pete(A nice \\) chap) <pete(his account)@silly.test(his host)>
+To: A Group:Ed Jones <c@a.test>,joe@where.test,John <jdoe@one.test>;
+Cc: Undisclosed recipients:;
+Bcc: \"Doe, Jane\" <jane@example.com>, \"Joe Q. Public\" <john.q.public@example.com>
+Sender: Michael Jones <mjones@machine.example>
+Date: Thu, 13 Feb 1969 23:32:54 -0330
+",
+    );
+    assert_eq!(
+        env.from,
+        vec![mailbox(Some("Pete"), Some("pete@silly.test"), None)]
+    );
+    assert_eq!(
+        env.to,
+        vec![
+            mailbox(Some("Ed Jones"), Some("c@a.test"), Some("A Group")),
+            mailbox(None, Some("joe@where.test"), Some("A Group")),
+            mailbox(Some("John"), Some("jdoe@one.test"), Some("A Group")),
+        ]
+    );
+    // An empty group is one entry with the group name only, so it is not lost.
+    assert_eq!(
+        env.cc,
+        vec![mailbox(None, None, Some("Undisclosed recipients"))]
+    );
+    assert_eq!(
+        env.bcc,
+        vec![
+            mailbox(Some("Doe, Jane"), Some("jane@example.com"), None),
+            mailbox(
+                Some("Joe Q. Public"),
+                Some("john.q.public@example.com"),
+                None
+            ),
+        ]
+    );
+    assert_eq!(
+        env.sender,
+        vec![mailbox(
+            Some("Michael Jones"),
+            Some("mjones@machine.example"),
+            None
+        )]
+    );
+    assert_eq!(
+        env.date,
+        Some(date(
+            "1969-02-13T23:32:54-03:30",
+            -27_723_426,
+            "Thu, 13 Feb 1969 23:32:54 -0330"
+        ))
+    );
+}
+
+#[test]
+fn address_forms_and_honest_gaps() {
+    // The obsolete route is dropped, a domain literal and a quoted local part are kept,
+    // the members of two groups name their own group.
+    let (list, cut) = parse_mailboxes(
+        "<@route.example,@two.example:a@example.com>, \"j q\"@example.com, \
+         x@[192.0.2.1], One: a@example.org;, Two: b@example.org, c@example.org;",
+        usize::MAX,
+    );
+    assert_eq!(cut, 0);
+    assert_eq!(
+        list,
+        vec![
+            mailbox(None, Some("a@example.com"), None),
+            mailbox(None, Some("\"j q\"@example.com"), None),
+            mailbox(None, Some("x@[192.0.2.1]"), None),
+            mailbox(None, Some("a@example.org"), Some("One")),
+            mailbox(None, Some("b@example.org"), Some("Two")),
+            mailbox(None, Some("c@example.org"), Some("Two")),
+        ]
+    );
+    // A comment after a bare address is not taken as a name: a comment carries no meaning
+    // by RFC 5322, and a guessed name is worse than none.
+    let (list, _) = parse_mailboxes("jdoe@example.org (John Doe)", usize::MAX);
+    assert_eq!(list, vec![mailbox(None, Some("jdoe@example.org"), None)]);
+    // Items that are not addresses keep their text in `name` with no address.
+    let (list, _) = parse_mailboxes("<Saved by Blink>, just words, a@b@example.com", usize::MAX);
+    assert_eq!(
+        list,
+        vec![
+            mailbox(Some("<Saved by Blink>"), None, None),
+            mailbox(Some("just words"), None, None),
+            mailbox(Some("a@b@example.com"), None, None),
+        ]
+    );
+    // Unbalanced quotes, comments and brackets end the list without a panic, and what was
+    // read stays as written.
+    for raw in [
+        "\"open <a@example.com>",
+        "(open a@example.com",
+        "<a@example.com",
+        "x@[",
+    ] {
+        let (list, _) = parse_mailboxes(raw, usize::MAX);
+        assert_eq!(list.len(), 1, "{raw}");
+        assert_eq!(list[0].address, None, "{raw}");
+        assert_eq!(list[0].name.as_deref(), Some(raw), "{raw}");
+    }
+    // Empty items are skipped (RFC 5322 4.4 obsolete list form).
+    let (list, _) = parse_mailboxes(" , a@example.com, ,", usize::MAX);
+    assert_eq!(list, vec![mailbox(None, Some("a@example.com"), None)]);
+    let (list, cut) = parse_mailboxes("", usize::MAX);
+    assert!(list.is_empty());
+    assert_eq!(cut, 0);
+}
+
+#[test]
+fn lists_are_cut_at_max_with_a_count() {
+    let (list, cut) = parse_mailboxes(
+        "a@example.com, G: b@example.com, c@example.com;, d@example.com",
+        2,
+    );
+    assert_eq!(
+        list,
+        vec![
+            mailbox(None, Some("a@example.com"), None),
+            mailbox(None, Some("b@example.com"), Some("G")),
+        ]
+    );
+    assert_eq!(cut, 2);
+    let (list, cut) = parse_ids("<a@example.com> <b@example.com> <c@example.com>", 1);
+    assert_eq!(list, ids(&["a@example.com"]));
+    assert_eq!(cut, 2);
+    let (list, cut) = parse_ids("<a@example.com> <b@example.com>", 2);
+    assert_eq!(list.len(), 2);
+    assert_eq!(cut, 0);
+}
+
+#[test]
+fn unparsable_date_keeps_the_written_text() {
+    for written in [
+        "next Tuesday",
+        "Mon, 32 Jan 2024 10:00:00 +0000",
+        "Thu, 29 Feb 2023 10:00:00 +0000",
+        "Mon, 1 Jan 2024 24:00:00 +0000",
+        "Mon, 1 Jan 2024 10:00:00 +0060",
+        "Mon, 1 Jan 2024 10:00:00 CEST",
+        "Mon, 1 Jan 2024 10:00:00 A",
+        "Mon, 1 Jan 2024 10:00:00",
+        "Mon, 1 Foo 2024 10:00:00 +0000",
+        "Mon, 1 Jan 2024 10:00:00 +0000 garbage",
+        "Xyz, 1 Jan 2024 10:00:00 +0000",
+        "",
+    ] {
+        assert_eq!(
+            parse_date(written),
+            MailDate {
+                rfc3339: None,
+                utc_seconds: None,
+                written: written.to_string(),
+            },
+            "{written}"
+        );
+    }
+    let env = envelope("From: a@example.com\nDate: sometime soon\n");
+    assert_eq!(
+        env.date,
+        Some(MailDate {
+            rfc3339: None,
+            utc_seconds: None,
+            written: "sometime soon".to_string(),
+        })
+    );
+}
+
+#[test]
+fn dates_become_instants() {
+    let cases: [(&str, &str, i64); 9] = [
+        (
+            "Mon, 1 Jan 2024 10:00:00 +0200",
+            "2024-01-01T10:00:00+02:00",
+            1_704_096_000,
+        ),
+        // Obsolete: a two-digit year (under 50 is 20xx, else 19xx) and a zone name.
+        (
+            "21 Nov 97 09:55:06 EST",
+            "1997-11-21T09:55:06-05:00",
+            880_124_106,
+        ),
+        (
+            "Sun, 13 Jun 49 12:00:00 PDT",
+            "2049-06-13T12:00:00-07:00",
+            2_507_223_600,
+        ),
+        // RFC 5322 A.6.3: comments and folding white space everywhere, no seconds.
+        (
+            "Thu,\r\n     13\r\n       Feb\r\n         1969\r\n     23:32\r\n              -0330 (Newfoundland Time)",
+            "1969-02-13T23:32:00-03:30",
+            -27_723_480,
+        ),
+        // A leap day, an offset with minutes.
+        (
+            "Tue, 29 Feb 2000 23:59:59 -0130",
+            "2000-02-29T23:59:59-01:30",
+            951_874_199,
+        ),
+        // `-0000`, `UT`, `GMT` and `Z` (RFC 5322 4.3: military zones are `-0000`).
+        (
+            "1 Jul 2003 12:00:00 -0000",
+            "2003-07-01T12:00:00-00:00",
+            1_057_060_800,
+        ),
+        (
+            "1 Jul 2003 12:00:00 UT",
+            "2003-07-01T12:00:00+00:00",
+            1_057_060_800,
+        ),
+        (
+            "1 jul 2003 12:00:00 gmt",
+            "2003-07-01T12:00:00+00:00",
+            1_057_060_800,
+        ),
+        (
+            "Thu, 1 Jan 1970 00:00:00 +0100 (CET)",
+            "1970-01-01T00:00:00+01:00",
+            -3_600,
+        ),
+    ];
+    for (written, rfc3339, seconds) in cases {
+        assert_eq!(
+            parse_date(written),
+            date(rfc3339, seconds, written),
+            "{written}"
+        );
+    }
+    // A three-digit year is 1900 plus it.
+    assert_eq!(
+        parse_date("1 Jul 103 12:00:00 Z").rfc3339.as_deref(),
+        Some("2003-07-01T12:00:00-00:00")
+    );
+}
+
+#[test]
+fn delivered_is_the_topmost_received() {
+    let env = envelope(
+        "Received: from mx.example.net (mx.example.net [192.0.2.7])
+\tby mail.example.com with ESMTPS id 123;
+\tWed, 2 Dec 2026 08:30:00 +0000
+Received: from relay.example.net by mx.example.net; Wed, 2 Dec 2026 08:29:58 +0000
+Received: from client.example.org by relay.example.net; Wed, 2 Dec 2026 08:29:50 +0000
+X-Gmail-Labels: Inbox,Important,\"Work; Projects\"
+From: a@example.org
+Date: Wed, 2 Dec 2026 09:29:40 +0100
+",
+    );
+    assert_eq!(
+        env.delivered,
+        Some(date(
+            "2026-12-02T08:30:00+00:00",
+            1_796_200_200,
+            "Wed, 2 Dec 2026 08:30:00 +0000"
+        ))
+    );
+    assert_eq!(
+        env.gmail_labels.as_deref(),
+        Some("Inbox,Important,\"Work; Projects\"")
+    );
+    // A Received field without a date gives no delivery date; one whose date does not parse
+    // keeps the text after the last ';'.
+    let env = envelope("Received: from a.example by b.example\nFrom: a@example.org\n");
+    assert_eq!(env.delivered, None);
+    let env = envelope("Received: from a.example; by b.example; not a date\nFrom: a@example.org\n");
+    assert_eq!(
+        env.delivered,
+        Some(MailDate {
+            rfc3339: None,
+            utc_seconds: None,
+            written: "not a date".to_string(),
+        })
+    );
+}
+
+#[test]
+fn ids_unfold_and_split() {
+    let env = envelope(
+        "From: a@example.org
+Message-ID:
+  <first.id@example.com>  (the id, folded)
+References: <1234@local.machine.example> (the first)
+  <3456@example.net>
+   (second) <abcd.1234@local.machine.test>
+In-Reply-To: \"an old phrase\" <abcd.1234@local.machine.test>
+",
+    );
+    assert_eq!(env.message_id.as_deref(), Some("first.id@example.com"));
+    assert_eq!(
+        env.references,
+        ids(&[
+            "1234@local.machine.example",
+            "3456@example.net",
+            "abcd.1234@local.machine.test"
+        ])
+    );
+    assert_eq!(env.in_reply_to, ids(&["abcd.1234@local.machine.test"]));
+    // An id without angle brackets is not guessed; brackets inside a comment or a quoted
+    // string are not ids; an unclosed bracket ends the list.
+    assert_eq!(parse_ids("bare.id@example.com", usize::MAX), (vec![], 0));
+    assert_eq!(
+        parse_ids(
+            "(<no@example.com>) \"<no@example.net>\" <yes@example.org>",
+            usize::MAX
+        ),
+        (ids(&["yes@example.org"]), 0)
+    );
+    assert_eq!(
+        parse_ids("<a@example.com> <unclosed@example.com", usize::MAX),
+        (ids(&["a@example.com"]), 0)
+    );
+    // White space and comments inside the brackets are dropped (obsolete id-left).
+    assert_eq!(
+        parse_ids("<a.b (c) @example.com>", usize::MAX),
+        (ids(&["a.b@example.com"]), 0)
+    );
+}
+
+#[test]
+fn mhtml_from_is_not_an_address() {
+    let env = envelope("From: <Saved by Blink>\nSubject: A page\n");
+    assert_eq!(
+        env.from,
+        vec![mailbox(Some("<Saved by Blink>"), None, None)]
+    );
+    assert_eq!(env.subject.as_deref(), Some("A page"));
+}
+
+#[test]
+fn hostile_fields_are_read_in_one_pass() {
+    // Each shape is 1 MiB; a parse that rescans from every bracket, quote or comment would
+    // not finish in a test run. Nested comments are counted, not recursed into.
+    let size = 1 << 20;
+    let open_comments = "(".repeat(size);
+    let (list, cut) = parse_mailboxes(&open_comments, usize::MAX);
+    assert_eq!((list.len(), cut), (1, 0));
+    assert_eq!(list[0].address, None);
+    let nested = format!(
+        "{}{} a@example.com",
+        "(".repeat(size / 2),
+        ")".repeat(size / 2)
+    );
+    assert_eq!(
+        parse_mailboxes(&nested, usize::MAX).0,
+        vec![mailbox(None, Some("a@example.com"), None)]
+    );
+    assert_eq!(parse_ids(&"<".repeat(size), usize::MAX), (vec![], 0));
+    assert_eq!(parse_ids(&"\"".repeat(size + 1), usize::MAX), (vec![], 0));
+    let many = "<a@example.com>".repeat(size / 16);
+    let (list, cut) = parse_ids(&many, 10);
+    assert_eq!((list.len(), cut), (10, (size / 16 - 10) as u64));
+    let groups = "G:;".repeat(size / 3);
+    let (list, cut) = parse_mailboxes(&groups, 5);
+    assert_eq!((list.len(), cut), (5, (size / 3 - 5) as u64));
+    assert_eq!(parse_date(&"(".repeat(size)).rfc3339, None);
+}

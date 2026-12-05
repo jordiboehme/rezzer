@@ -1,0 +1,74 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The envelope of a message: its typed mail headers, built from the raw field values that
+//! [`crate::Message::headers`] holds. The address, date, id and trace fields stay raw in
+//! mail-parser (`RAW_HEADERS`); the `addr` and `date` modules read them here.
+
+use crate::{MailDate, Mailbox, parse_date, parse_ids, parse_mailboxes};
+
+/// The typed mail headers of a message. A field that is missing is `None` or empty; a field
+/// that does not parse keeps its text where the type has room for it ([`MailDate::written`],
+/// [`Mailbox::name`]) and is never guessed. The fields as written stay in
+/// [`crate::Message::headers`]. Each field is read from its first occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Envelope {
+    /// The first id of `Message-ID`, as written, unfolded, brackets removed.
+    pub message_id: Option<String>,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    /// `Subject` with RFC 2047 encoded words decoded; `None` when missing or empty.
+    pub subject: Option<String>,
+    pub date: Option<MailDate>,
+    pub from: Vec<Mailbox>,
+    pub sender: Vec<Mailbox>,
+    pub reply_to: Vec<Mailbox>,
+    pub to: Vec<Mailbox>,
+    pub cc: Vec<Mailbox>,
+    pub bcc: Vec<Mailbox>,
+    /// The date after the last `;` of the first (topmost, so the latest) `Received` field
+    /// in header order; `None` when there is no `Received` field or the first has no `;`.
+    pub delivered: Option<MailDate>,
+    /// `X-Gmail-Labels` as written; `None` when missing or empty.
+    pub gmail_labels: Option<String>,
+}
+
+impl Envelope {
+    /// Builds the envelope from the top header fields in order (name, unfolded value).
+    pub(crate) fn build(headers: &[(String, String)]) -> Envelope {
+        let first = |name: &str| {
+            headers
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        };
+        let text = |name: &str| first(name).filter(|v| !v.is_empty()).map(str::to_string);
+        // The cap on list items arrives with `Caps::max_list_items`; until then every item
+        // is kept.
+        let max = usize::MAX;
+        let mailboxes = |name: &str| {
+            first(name)
+                .map(|v| parse_mailboxes(v, max).0)
+                .unwrap_or_default()
+        };
+        let ids = |name: &str| first(name).map(|v| parse_ids(v, max).0).unwrap_or_default();
+        Envelope {
+            message_id: first("Message-ID").and_then(|v| parse_ids(v, 1).0.into_iter().next()),
+            in_reply_to: ids("In-Reply-To"),
+            references: ids("References"),
+            subject: text("Subject"),
+            date: first("Date").map(parse_date),
+            from: mailboxes("From"),
+            sender: mailboxes("Sender"),
+            reply_to: mailboxes("Reply-To"),
+            to: mailboxes("To"),
+            cc: mailboxes("Cc"),
+            bcc: mailboxes("Bcc"),
+            delivered: first("Received")
+                .and_then(|v| v.rsplit_once(';'))
+                .map(|(_, date)| parse_date(date.trim())),
+            gmail_labels: text("X-Gmail-Labels"),
+        }
+    }
+}

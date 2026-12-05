@@ -9,6 +9,9 @@
 //! never charset-decoded. Every cap is a field of [`Caps`] and is checked before the work
 //! it bounds; every cut and every damage found is named in [`Message::problems`].
 //!
+//! [`Message::envelope`] holds the typed mail headers (ids, addresses, dates), parsed by
+//! own code from the raw field values: mail-parser keeps those fields raw.
+//!
 //! Part ids follow IMAP (RFC 3501 section 6.4.5): the parts of the top multipart are `1`,
 //! `2`, ..., the parts of a multipart at `2` are `2.1`, `2.2`, ..., and a message whose body
 //! is not a multipart has the one part `1`. A `message/rfc822` part is listed itself, and
@@ -17,13 +20,19 @@
 
 #![forbid(unsafe_code)]
 
+mod addr;
 mod b64;
 mod cid;
+mod date;
+mod envelope;
 mod mhtml;
 mod qp;
 mod work;
 
+pub use addr::{Mailbox, parse_ids, parse_mailboxes};
 pub use cid::cid_matches;
+pub use date::{MailDate, parse_date};
+pub use envelope::Envelope;
 pub use work::work_steps;
 
 use mail_parser::{Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind};
@@ -156,6 +165,8 @@ pub struct Message {
     pub headers: Vec<(String, String)>,
     pub parts: Vec<Part>,
     pub problems: Vec<Problem>,
+    /// The typed mail headers, parsed from the raw values in `headers` by own code.
+    pub envelope: Envelope,
     /// Built once from the parts, for [`Message::root_html`] and the lookups.
     index: mhtml::Index,
 }
@@ -277,7 +288,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if root.headers().is_empty() && !root_cut {
         return Err(MimeError::NotMime);
     }
-    let headers = root
+    let headers: Vec<(String, String)> = root
         .headers()
         .iter()
         .map(|header| {
@@ -328,7 +339,9 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
             .and_then(|ct| ct.attribute(name))
     };
     let index = mhtml::Index::build(&walk.parts, root_param("start"), root_param("type"));
+    let envelope = Envelope::build(&headers);
     Ok(Message {
+        envelope,
         headers,
         parts: walk.parts,
         problems: walk.problems,
