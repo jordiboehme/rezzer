@@ -8,6 +8,7 @@
 //! the server process; their ids are `job-1`, `job-2` and so on.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -26,6 +27,13 @@ const WAIT_ALL_STEP: Duration = Duration::from_millis(10);
 
 /// The message of a job whose run thread ended with a panic.
 const INTERNAL_ERROR: &str = "the run stopped with an internal error";
+
+/// The most jobs this server runs at once. Each job reads with `default_workers()` threads (one
+/// per core) and holds up to `2 * workers + 1` archive members of up to 64 MiB in memory: two
+/// jobs keep every core busy twice over already, so a third would only share the same cores
+/// and add its memory. Two and not one, so an agent can look at a small folder while a large
+/// one converts. A start past it is refused with a message; a job that ended frees its place.
+pub const MAX_RUNNING_JOBS: usize = 2;
 
 /// The message of a start refused because the connection is over.
 const STOPPING: &str = "the server is stopping: no new job is started";
@@ -82,6 +90,8 @@ impl JobStatus {
 struct Job {
     output_dir: String,
     address: String,
+    /// The run folder, its output folder resolved, so two names of one folder are one.
+    run_dir: PathBuf,
     progress: Arc<ProgressCell>,
     cancel: CancelToken,
     run: Mutex<Run>,
@@ -120,11 +130,25 @@ impl Jobs {
         let progress = Arc::clone(&opts.progress);
         let cancel = opts.request.cancel.clone();
         let output_dir = opts.output.to_string_lossy().into_owned();
+        let run_dir = resolved(&opts.output).join(&address);
         // Held until the job is in the set, so `cancel_all` sees it or this start sees the
-        // close.
+        // close, and two starts never pass the checks below together.
         let mut state = self.lock();
         if state.closed {
             return Err(ConvertError::Source(STOPPING.to_string()));
+        }
+        let working: Vec<&Arc<Job>> = state.jobs.values().filter(|j| j.is_working()).collect();
+        // Refused here, with the words the CLI uses for a held output, instead of a job that
+        // starts and fails on the lock of its run folder.
+        if working.iter().any(|job| job.run_dir == run_dir) {
+            return Err(ConvertError::Locked { run: run_dir });
+        }
+        if working.len() >= MAX_RUNNING_JOBS {
+            return Err(ConvertError::Source(format!(
+                "this server already runs {MAX_RUNNING_JOBS} jobs, the most it runs at once; \
+                 wait for one to end (call job with wait_seconds) or cancel one, then call rez \
+                 again"
+            )));
         }
         let id = format!("job-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
         let handle = std::thread::Builder::new()
@@ -134,6 +158,7 @@ impl Jobs {
         let job = Job {
             output_dir,
             address: address.clone(),
+            run_dir,
             progress,
             cancel,
             run: Mutex::new(Run::Working(handle)),
@@ -275,6 +300,19 @@ impl Job {
                 address: None,
             },
         }
+    }
+}
+
+/// `path` with its nearest existing folder resolved (links, `..`, letter case as the file
+/// system has it) and the rest joined as given: an output folder that a job makes later still
+/// gets the name it will have.
+fn resolved(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return rezzer_pipeline::strip_verbatim(real);
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => resolved(parent).join(name),
+        _ => path.to_path_buf(),
     }
 }
 

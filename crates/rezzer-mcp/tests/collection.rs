@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rezzer_collection::{ConvertOptions, ConvertSource, ProgressCell, TestHooks};
 use rezzer_limits::Budget;
-use rezzer_mcp::jobs::Jobs;
+use rezzer_mcp::jobs::{Jobs, MAX_RUNNING_JOBS};
 use rezzer_model::{
     Completeness, Document, FormatId, ReadOptions, ReadOutcome, Reader, Registry, Source,
     source_info,
@@ -1291,4 +1291,78 @@ async fn walk_losses_count_and_the_not_read_page_is_read() {
         said.contains("symbolic link") && said.contains("src/_not-read"),
         "{said}"
     );
+}
+
+/// A folder `src<n>` with one held file `z.txt`, and its output folder `out<n>`.
+fn held_source(root: &Path, n: usize) -> (String, String) {
+    let src = root.join(format!("src{n}"));
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("z.txt"), "last\n").unwrap();
+    let out = root.join(format!("out{n}"));
+    (
+        src.to_string_lossy().into_owned(),
+        out.to_string_lossy().into_owned(),
+    )
+}
+
+/// The server runs at most `MAX_RUNNING_JOBS` jobs at once: one more start is refused with a
+/// message that says what to do, and a job that ended frees its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_past_the_running_cap_is_refused_until_a_job_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let setup = setup();
+    setup.hold.store(true, Ordering::SeqCst);
+    let hold = setup.hold.clone();
+    let pipeline = Arc::new(setup.pipeline);
+    let jobs = Jobs::new();
+    for n in 0..MAX_RUNNING_JOBS {
+        let (src, out) = held_source(dir.path(), n);
+        jobs.start(Arc::clone(&pipeline), options(&src, &out))
+            .unwrap_or_else(|e| panic!("start {n} under the cap: {e}"));
+    }
+    let (src, out) = held_source(dir.path(), MAX_RUNNING_JOBS);
+    let err = jobs
+        .start(Arc::clone(&pipeline), options(&src, &out))
+        .expect_err("one past the cap is refused");
+    let text = err.to_string();
+    assert!(
+        text.contains(&format!("already runs {MAX_RUNNING_JOBS} jobs")) && text.contains("job"),
+        "{text}"
+    );
+    assert_eq!(run_status(&out, &format!("src{MAX_RUNNING_JOBS}")), None);
+    hold.store(false, Ordering::SeqCst);
+    assert!(jobs.wait_all(Duration::from_secs(30)), "the runs ended");
+    jobs.start(Arc::clone(&pipeline), options(&src, &out))
+        .expect("a place is free again");
+    assert!(jobs.wait_all(Duration::from_secs(30)));
+}
+
+/// A second job on the output and run address of a job that is still working is refused at
+/// once, with the words the CLI uses for a held output; another output is fine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_job_on_a_held_output_is_refused_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 1);
+    std::fs::write(Path::new(&src).join("z.txt"), "last\n").unwrap();
+    let setup = setup();
+    setup.hold.store(true, Ordering::SeqCst);
+    let hold = setup.hold.clone();
+    let pipeline = Arc::new(setup.pipeline);
+    let jobs = Jobs::new();
+    jobs.start(Arc::clone(&pipeline), options(&src, &out))
+        .unwrap();
+    let err = jobs
+        .start(Arc::clone(&pipeline), options(&src, &out))
+        .expect_err("the output is held by the first job");
+    let run = std::fs::canonicalize(&out).unwrap().join("src");
+    assert_eq!(
+        err.to_string(),
+        rezzer_collection::ConvertError::Locked { run }.to_string()
+    );
+    hold.store(false, Ordering::SeqCst);
+    assert!(jobs.wait_all(Duration::from_secs(30)));
+    // Over now: the same output starts again.
+    jobs.start(Arc::clone(&pipeline), options(&src, &out))
+        .unwrap();
+    assert!(jobs.wait_all(Duration::from_secs(30)));
 }
