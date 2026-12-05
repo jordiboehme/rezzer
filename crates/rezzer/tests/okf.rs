@@ -1708,6 +1708,7 @@ fn mail_domain(cr: &Isolated) {
 /// `mail`, then syncs. Returns what `import --json` printed.
 fn mail_import(cr: &Isolated, name: &str, files: &[(&str, String)]) -> Value {
     let src = cr.root.join(name);
+    std::fs::create_dir_all(&src).unwrap();
     for (path, text) in files {
         let file = src.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1722,7 +1723,7 @@ fn mail_import(cr: &Isolated, name: &str, files: &[(&str, String)]) -> Value {
     ]);
     println!("import {name}: {out}");
     cr.run(&["sync", "--domain", "mail"]);
-    serde_json::from_str(&out).unwrap()
+    serde_json::from_str(&out).unwrap_or_else(|e| panic!("import printed no JSON ({e}): {out}"))
 }
 
 /// `crystalline read <permalink> --json` in the scratch domain `mail`.
@@ -1732,9 +1733,20 @@ fn mail_read(cr: &Isolated, permalink: &str) -> Value {
     serde_json::from_str(&out).unwrap()
 }
 
-/// The import reported no error: no file with an error action and no error count above zero.
-fn assert_no_import_errors(import: &Value) {
+/// The import converted exactly `converted` files and reported no warning, so an import that
+/// silently did nothing fails.
+fn assert_no_import_errors(import: &Value, converted: u64) {
     let text = import.to_string();
+    assert_eq!(
+        import["files_converted"].as_u64(),
+        Some(converted),
+        "files_converted: {text}"
+    );
+    assert_eq!(
+        import["warnings"].as_array().map(Vec::len),
+        Some(0),
+        "warnings: {text}"
+    );
     for file in import["files"].as_array().into_iter().flatten() {
         let action = file["action"].as_str().unwrap_or("");
         assert!(!action.contains("error"), "import error: {file}");
@@ -1803,8 +1815,8 @@ fn mail_wikilinks_resolve_across_two_imports() {
         return;
     };
     mail_domain(&cr);
-    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()));
-    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()));
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()), 2);
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()), 1);
 
     let k1 = mail_read(&cr, &format!("mail/{MAIL_K1}"));
     let k2 = mail_read(&cr, &format!("mail/{MAIL_K2}"));
@@ -1820,21 +1832,30 @@ fn mail_wikilinks_resolve_across_two_imports() {
         relation_state(&k2, "has_attachment"),
         Some((format!("attachment/{MAIL_A1}"), true))
     );
+    // Crystalline reports the `Quoted from [[...]]` body line as a body link, not a relation.
+    let quote = k2["links"]
+        .as_array()
+        .and_then(|l| {
+            l.iter()
+                .find(|l| l["target"]["target"] == format!("mail/{MAIL_K1}"))
+        })
+        .unwrap_or_else(|| panic!("no body link to the original: {k2}"));
+    assert_eq!(quote["resolved"], true, "{quote}");
 }
 
 #[test]
-fn unresolved_link_binds_when_its_target_arrives() {
+fn mail_unresolved_link_binds_when_its_target_arrives() {
     let tmp = tempfile::tempdir().unwrap();
     let Some(cr) = mail_crystalline(tmp.path()) else {
         return;
     };
     mail_domain(&cr);
-    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()));
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()), 1);
     let before = mail_read(&cr, &format!("mail/{MAIL_K2}"));
     let state = relation_state(&before, "replies_to").expect("the relation is kept");
     assert!(!state.1, "resolved before its target exists: {before}");
 
-    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()));
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()), 2);
     let after = mail_read(&cr, &format!("mail/{MAIL_K2}"));
     assert_eq!(
         relation_state(&after, "replies_to"),
@@ -1857,7 +1878,7 @@ fn mail_frontmatter_shapes_import() {
          link: \"attachment/{MAIL_A1}\" }}\n---\nBody.\n"
     );
     let import = mail_import(&cr, "out-s", &[("mail/0123456789abcdef01234567.md", head)]);
-    assert_no_import_errors(&import);
+    assert_no_import_errors(&import, 1);
     let engram = mail_read(&cr, &format!("mail/{MAIL_K1}"));
     let text = engram.to_string();
     let attachments = engram["frontmatter"]["extra"]["mail_attachments"]
