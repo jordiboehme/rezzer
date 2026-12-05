@@ -380,7 +380,8 @@ pub struct Page {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doctype: Option<String>,
     /// Where the text encoding came from: `bom`, `transport`, `meta`, `xml-declaration`,
-    /// `utf-8` or `detected`.
+    /// `xml-utf-16` (an XML page in UTF-16 without a byte order mark, known by the byte
+    /// pattern of `<?xml`), `utf-8` or `detected`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub encoding_from: String,
     /// The encoding label the page or its transport declared, as written, when one was

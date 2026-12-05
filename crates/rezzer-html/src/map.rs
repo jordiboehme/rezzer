@@ -1,0 +1,578 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The mapping of the neutral walk into model blocks (spec R41):
+//!
+//! | Walk | Model |
+//! |---|---|
+//! | `Heading` | `Heading` (its anchor is set by the final pass) |
+//! | `Paragraph` | `Paragraph` with its role (`address`) |
+//! | `List` | `List`; item numbers that do not count up become each item's first text |
+//! | `Quote` | `Quote`, `cite` resolved and in its stored form |
+//! | `Code` | `Code` |
+//! | `Rule` | `Rule` |
+//! | `Details` | `Callout { kind: Details, title: summary text, folded: Some(!open) }` |
+//! | `Figure` | its blocks, then the caption as `Paragraph { role: "caption" }` |
+//! | `Aside` | `Callout { kind: Note, title: "Sidebar" }` |
+//! | `Table` | `Table`, the caption as plain text |
+//!
+//! Every block, inline and cell is charged to the budget's element count, every text run to
+//! its text size. Soft hyphens and zero width spaces are dropped (they would split a word for
+//! search), and the white space at the start and end of each paragraph, heading, cell and
+//! caption.
+
+use htmlparts::{HBlock, HCell, HInline, HTable, resolve, stored_href};
+use rezzer_limits::Budget;
+use rezzer_model::{Block, CalloutKind, Cell, Inline, plain_text};
+
+/// Levels of nested blocks (a list in a quote in a list) the model gets; deeper blocks are
+/// written in the block at this level, after what it holds before them, so their text stays
+/// and only the nesting is lost (counted). Reason: real pages nest a few levels; the renderer
+/// writes each level as an indent or a `>`, so at 64 levels a line already starts with over
+/// a hundred marks, and the model's consumers walk blocks by recursion. The walk's own bound
+/// is the tree's depth cap (256), which is far above any nesting worth keeping.
+pub(crate) const MAX_NEST: usize = 64;
+
+/// The state of one mapping.
+pub(crate) struct Mapper<'a> {
+    budget: &'a Budget,
+    /// The page's own address, for `cite` and link targets.
+    base: Option<&'a str>,
+    /// The element budget ran out: nothing more is built.
+    pub(crate) stopped: bool,
+    /// Text runs left out because each is over the text size limit.
+    pub(crate) text_cut: u32,
+    /// The largest such run, in bytes.
+    pub(crate) text_cut_max: u64,
+    /// Containers written flat because they are nested deeper than [`MAX_NEST`].
+    pub(crate) flattened: u32,
+}
+
+impl<'a> Mapper<'a> {
+    pub(crate) fn new(budget: &'a Budget, base: Option<&'a str>) -> Self {
+        Mapper {
+            budget,
+            base,
+            stopped: false,
+            text_cut: 0,
+            text_cut_max: 0,
+            flattened: 0,
+        }
+    }
+
+    /// Charges one model element; false (and stopped) once the budget is out.
+    fn charge(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        if self.budget.add_elements(1).is_err() {
+            self.stopped = true;
+            return false;
+        }
+        true
+    }
+
+    /// Checks one text run against the text size limit; false when it is left out.
+    fn charge_text(&mut self, len: usize) -> bool {
+        if self.budget.charge_text(len).is_ok() {
+            return true;
+        }
+        self.text_cut = self.text_cut.saturating_add(1);
+        self.text_cut_max = self.text_cut_max.max(len as u64);
+        false
+    }
+
+    /// Maps a list of walk blocks.
+    pub(crate) fn blocks(&mut self, hs: Vec<HBlock>) -> Vec<Block> {
+        let mut out = Vec::new();
+        self.into(hs, 0, &mut out);
+        out
+    }
+
+    fn into(&mut self, hs: Vec<HBlock>, depth: usize, out: &mut Vec<Block>) {
+        for h in hs {
+            if self.stopped {
+                return;
+            }
+            self.block(h, depth, out);
+        }
+    }
+
+    /// The blocks of a container at `depth`: nested one level deeper, or flat in `out` past
+    /// [`MAX_NEST`]. `None` when they were written flat.
+    fn inner(&mut self, hs: Vec<HBlock>, depth: usize, out: &mut Vec<Block>) -> Option<Vec<Block>> {
+        if depth + 1 >= MAX_NEST {
+            self.flattened = self.flattened.saturating_add(1);
+            self.into(hs, depth, out);
+            return None;
+        }
+        let mut inner = Vec::new();
+        self.into(hs, depth + 1, &mut inner);
+        Some(inner)
+    }
+
+    fn block(&mut self, h: HBlock, depth: usize, out: &mut Vec<Block>) {
+        // The anchors of ids (`id` fields and `HInline::Id`) come with in-page links.
+        match h {
+            HBlock::Heading { level, inlines, .. } => {
+                let inlines = self.line(inlines);
+                if !inlines.is_empty() && self.charge() {
+                    out.push(Block::Heading {
+                        level,
+                        inlines,
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Paragraph { inlines, role, .. } => {
+                let inlines = self.line(inlines);
+                if !inlines.is_empty() && self.charge() {
+                    out.push(Block::Paragraph {
+                        inlines,
+                        role: role.map(str::to_string),
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::List {
+                ordered,
+                start,
+                numbers,
+                items,
+                ..
+            } => self.list(ordered, start, numbers, items, depth, out),
+            HBlock::Quote { blocks, cite, .. } => {
+                if !self.charge() {
+                    return;
+                }
+                let cite = cite
+                    .filter(|c| !c.trim().is_empty())
+                    .map(|c| stored_href(&resolve(self.base, &c)));
+                if let Some(blocks) = self.inner(blocks, depth, out) {
+                    out.push(Block::Quote {
+                        blocks,
+                        cite,
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Code { lang, text, .. } => {
+                let text = clean(&text);
+                if self.charge_text(text.len()) && self.charge() {
+                    out.push(Block::Code {
+                        lang,
+                        text,
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Rule => {
+                if self.charge() {
+                    out.push(Block::Rule { anchor: None });
+                }
+            }
+            HBlock::Details {
+                summary,
+                open,
+                blocks,
+                ..
+            } => {
+                if !self.charge() {
+                    return;
+                }
+                let title = self.title(summary);
+                if let Some(blocks) = self.inner(blocks, depth, out) {
+                    out.push(Block::Callout {
+                        kind: CalloutKind::Details,
+                        title,
+                        folded: Some(!open),
+                        blocks,
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Figure {
+                blocks, caption, ..
+            } => {
+                // The figure's pictures and their caption are matched with the pictures.
+                self.into(blocks, depth, out);
+                let caption = self.line(caption);
+                if !caption.is_empty() && self.charge() {
+                    out.push(Block::Paragraph {
+                        inlines: caption,
+                        role: Some("caption".into()),
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Aside { blocks, .. } => {
+                if !self.charge() {
+                    return;
+                }
+                if let Some(blocks) = self.inner(blocks, depth, out) {
+                    out.push(Block::Callout {
+                        kind: CalloutKind::Note,
+                        title: Some("Sidebar".into()),
+                        folded: None,
+                        blocks,
+                        anchor: None,
+                    });
+                }
+            }
+            HBlock::Table(t) => self.table(t, out),
+        }
+    }
+
+    fn list(
+        &mut self,
+        ordered: bool,
+        start: Option<u32>,
+        numbers: Option<Vec<i64>>,
+        items: Vec<Vec<HBlock>>,
+        depth: usize,
+        out: &mut Vec<Block>,
+    ) {
+        if !self.charge() {
+            return;
+        }
+        // The model keeps the number of the first item; numbers that count up by one from a
+        // number that fits are that start. Any other numbers (reversed, a jump, below 0) are
+        // values the list shows: each becomes its item's first text on a bullet list, as the
+        // renderer writes a list whose numbers it cannot keep.
+        let (ordered, start, numbers) = match (ordered, numbers) {
+            (false, _) => (false, None, None),
+            (true, None) => (true, start.filter(|&s| s != 1), None),
+            (true, Some(n)) => match counts_up(&n) {
+                Some(first) => (true, Some(first).filter(|&s| s != 1), None),
+                None => (false, None, Some(n)),
+            },
+        };
+        if depth + 1 >= MAX_NEST {
+            // Too deep to nest: the items are written in place, one after the other.
+            self.flattened = self.flattened.saturating_add(1);
+            for item in items {
+                self.into(item, depth, out);
+            }
+            return;
+        }
+        let mut mapped: Vec<Vec<Block>> = Vec::with_capacity(items.len());
+        for (k, item) in items.into_iter().enumerate() {
+            if self.stopped {
+                break;
+            }
+            let mut blocks = Vec::new();
+            self.into(item, depth + 1, &mut blocks);
+            if let Some(n) = numbers.as_ref().and_then(|n| n.get(k)) {
+                number_first(&mut blocks, *n);
+            }
+            mapped.push(blocks);
+        }
+        out.push(Block::List {
+            ordered,
+            start,
+            items: mapped,
+            anchor: None,
+        });
+    }
+
+    fn table(&mut self, t: HTable, out: &mut Vec<Block>) {
+        // The description, header column and sort keys of a table are page facts.
+        let HTable {
+            caption,
+            header_rows,
+            rows,
+            ..
+        } = t;
+        if !self.charge() {
+            return;
+        }
+        let caption = caption.and_then(|c| self.title(c));
+        let mut model_rows: Vec<Vec<Cell>> = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut cells = Vec::with_capacity(row.len());
+            for HCell {
+                inlines,
+                row_span,
+                col_span,
+                ..
+            } in row
+            {
+                if !self.charge() {
+                    break;
+                }
+                let mut cell = Cell::new(self.line(inlines));
+                cell.row_span = row_span.max(1);
+                cell.col_span = col_span.max(1);
+                cells.push(cell);
+            }
+            model_rows.push(cells);
+            if self.stopped {
+                break;
+            }
+        }
+        out.push(Block::Table {
+            caption,
+            header_rows: header_rows.min(model_rows.len()),
+            role: None,
+            rows: model_rows,
+            alignments: Vec::new(),
+            anchor: None,
+            layout: None,
+        });
+    }
+
+    /// The plain text of inlines on one line, for a title or caption; `None` when empty.
+    fn title(&mut self, hs: Vec<HInline>) -> Option<String> {
+        let text = plain_text(&self.line(hs));
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The inlines of one paragraph, heading, cell or caption, with the white space at its
+    /// ends removed.
+    fn line(&mut self, hs: Vec<HInline>) -> Vec<Inline> {
+        let mut out = self.inlines(hs, 0);
+        tidy(&mut out);
+        out
+    }
+
+    fn inlines(&mut self, hs: Vec<HInline>, depth: usize) -> Vec<Inline> {
+        let mut out = Vec::with_capacity(hs.len());
+        for h in hs {
+            if self.stopped {
+                break;
+            }
+            match h {
+                HInline::Text {
+                    text,
+                    em,
+                    strong,
+                    strike,
+                    code,
+                } => {
+                    let text = clean(&text);
+                    if text.is_empty() || !self.charge_text(text.len()) || !self.charge() {
+                        continue;
+                    }
+                    out.push(if code {
+                        Inline::Code { text }
+                    } else {
+                        Inline::Text {
+                            text,
+                            emphasis: em,
+                            strong,
+                            strike,
+                        }
+                    });
+                }
+                HInline::Break => {
+                    if self.charge() {
+                        out.push(Inline::LineBreak);
+                    }
+                }
+                HInline::Link {
+                    href,
+                    title,
+                    inlines,
+                } => {
+                    if depth + 1 >= MAX_NEST {
+                        // A link this deep keeps its text, not its target.
+                        self.flattened = self.flattened.saturating_add(1);
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
+                    // In-page links are resolved by the final pass with the anchors.
+                    let target = stored_href(&resolve(self.base, &href));
+                    if !self.charge_text(target.len()) || !self.charge() {
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
+                    let inlines = self.inlines(inlines, depth + 1);
+                    out.push(Inline::Link {
+                        target,
+                        title: title.map(|t| clean(&t)).filter(|t| !t.is_empty()),
+                        internal: false,
+                        wiki: false,
+                        inlines,
+                    });
+                }
+                // The anchors of ids come with in-page links.
+                HInline::Id(_) => {}
+            }
+        }
+        out
+    }
+}
+
+/// The first number when `n` counts up by one from a number that fits a list start.
+fn counts_up(n: &[i64]) -> Option<u32> {
+    let first = u32::try_from(*n.first()?).ok()?;
+    let ok = n.windows(2).all(|w| w[0].checked_add(1) == Some(w[1]));
+    // The last number must fit too.
+    let last = u32::try_from(*n.last()?).ok();
+    (ok && last.is_some()).then_some(first)
+}
+
+/// Puts an item's number in front of its text: `3. ` before the text of its first paragraph,
+/// else a paragraph `3.` of its own.
+fn number_first(blocks: &mut Vec<Block>, n: i64) {
+    if let Some(Block::Paragraph { inlines, .. }) = blocks.first_mut() {
+        match inlines.first_mut() {
+            Some(Inline::Text {
+                text,
+                emphasis: false,
+                strong: false,
+                strike: false,
+            }) => text.insert_str(0, &format!("{n}. ")),
+            _ => inlines.insert(0, Inline::plain(format!("{n}. "))),
+        }
+        return;
+    }
+    blocks.insert(0, Block::paragraph(vec![Inline::plain(format!("{n}."))]));
+}
+
+/// Text without the characters that are invisible and would split a word for search: the
+/// soft hyphen (U+00AD), the zero width space (U+200B), the word joiner (U+2060) and the zero
+/// width no-break space (U+FEFF). The zero width joiner and non-joiner stay: they change how
+/// letters and emoji are drawn.
+pub(crate) fn clean(text: &str) -> String {
+    const DROP: [char; 4] = ['\u{ad}', '\u{200b}', '\u{2060}', '\u{feff}'];
+    if text.contains(DROP) {
+        text.chars().filter(|c| !DROP.contains(c)).collect()
+    } else {
+        text.to_string()
+    }
+}
+
+/// HTML's white space: space, tab, line feed, form feed and carriage return. A no-break
+/// space is not white space here: it is shown.
+fn html_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{c}' | '\r')
+}
+
+/// Removes the white space and line breaks at both ends of a line of inlines, and runs of
+/// text that are left empty.
+fn tidy(inlines: &mut Vec<Inline>) {
+    loop {
+        match inlines.first_mut() {
+            Some(Inline::LineBreak) => {
+                inlines.remove(0);
+            }
+            Some(Inline::Text { text, .. }) => {
+                let t = text.trim_start_matches(html_space);
+                if t.is_empty() {
+                    inlines.remove(0);
+                } else {
+                    if t.len() != text.len() {
+                        *text = t.to_string();
+                    }
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    loop {
+        match inlines.last_mut() {
+            Some(Inline::LineBreak) => {
+                inlines.pop();
+            }
+            Some(Inline::Text { text, .. }) => {
+                let t = text.trim_end_matches(html_space);
+                if t.is_empty() {
+                    inlines.pop();
+                } else {
+                    text.truncate(t.len());
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_up_needs_steps_of_one_that_fit() {
+        assert_eq!(counts_up(&[3, 4, 5]), Some(3));
+        assert_eq!(counts_up(&[0, 1]), Some(0));
+        assert_eq!(counts_up(&[3, 2, 1]), None);
+        assert_eq!(counts_up(&[1, 7, 8]), None);
+        assert_eq!(counts_up(&[-1, 0]), None);
+        assert_eq!(
+            counts_up(&[i64::from(u32::MAX), i64::from(u32::MAX) + 1]),
+            None
+        );
+        assert_eq!(counts_up(&[]), None);
+    }
+
+    #[test]
+    fn tidy_trims_both_ends() {
+        let mut v = vec![
+            Inline::LineBreak,
+            Inline::plain("  "),
+            Inline::plain(" (X)"),
+            Inline::LineBreak,
+        ];
+        tidy(&mut v);
+        assert_eq!(v, vec![Inline::plain("(X)")]);
+        let mut v = vec![Inline::plain("\u{a0}a\u{a0}")];
+        tidy(&mut v);
+        assert_eq!(v, vec![Inline::plain("\u{a0}a\u{a0}")]);
+    }
+
+    fn quote(inner: HBlock) -> HBlock {
+        HBlock::Quote {
+            blocks: vec![inner],
+            cite: None,
+            id: None,
+        }
+    }
+
+    fn depth(blocks: &[Block]) -> usize {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Quote { blocks, .. } => 1 + depth(blocks),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn nested(n: usize) -> Vec<HBlock> {
+        let mut h = HBlock::Paragraph {
+            inlines: vec![HInline::Text {
+                text: "deep".into(),
+                em: false,
+                strong: false,
+                strike: false,
+                code: false,
+            }],
+            role: None,
+            id: None,
+        };
+        for _ in 0..n {
+            h = quote(h);
+        }
+        vec![h]
+    }
+
+    #[test]
+    fn nesting_is_kept_up_to_the_cap_and_flat_past_it() {
+        let budget = Budget::new(rezzer_limits::Limits::default());
+        let mut m = Mapper::new(&budget, None);
+        let out = m.blocks(nested(MAX_NEST - 1));
+        assert_eq!(depth(&out), MAX_NEST - 1);
+        assert_eq!(m.flattened, 0);
+        let mut m = Mapper::new(&budget, None);
+        let out = m.blocks(nested(MAX_NEST + 5));
+        assert_eq!(depth(&out), MAX_NEST - 1);
+        assert!(m.flattened > 0);
+        assert!(format!("{out:?}").contains("deep"));
+    }
+}

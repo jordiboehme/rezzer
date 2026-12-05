@@ -1,0 +1,219 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Page facts and what `read_body` gathers from the tree before the hidden check: the base
+//! address, the in-page link targets, the style sheet text and the doctype.
+
+use std::collections::BTreeSet;
+
+use htmlparts::{NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
+use rezzer_model::text::percent_decode;
+use rezzer_model::{Page, SavedBy, SourceUrl};
+
+use crate::work;
+
+/// The first bytes of a page as text, for the prolog walk before the encoding is known: UTF-16
+/// when a byte order mark or the UTF-16 pattern of `<?xml` says so (so an XHTML page in UTF-16
+/// is read with the XML parser and its encoding found by the pattern), else UTF-8 with every
+/// bad sequence replaced. The prolog is ASCII markup, so any ASCII-compatible encoding reads
+/// the same here.
+pub(crate) fn prolog_view(bytes: &[u8]) -> String {
+    let window = &bytes[..bytes.len().min(PROLOG_BYTES)];
+    let utf16 = |big: bool| {
+        let units = window.as_chunks::<2>().0.iter().map(|&p| {
+            if big {
+                u16::from_be_bytes(p)
+            } else {
+                u16::from_le_bytes(p)
+            }
+        });
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+    };
+    if window.starts_with(&[0xFF, 0xFE]) || window.starts_with(b"<\0?\0") {
+        utf16(false)
+    } else if window.starts_with(&[0xFE, 0xFF]) || window.starts_with(b"\0<\0?") {
+        utf16(true)
+    } else {
+        String::from_utf8_lossy(window).into_owned()
+    }
+}
+
+/// The save records of the page's first bytes into the page facet: the saved-from comment
+/// first, then the SingleFile banner (spec 6.2). A SingleFile date is kept as written; it is
+/// not read as a date.
+pub(crate) fn provenance(p: &Provenance, page: &mut Page) {
+    if let Some(url) = &p.saved_from {
+        page.source_url = Some(SourceUrl {
+            url: url.clone(),
+            from: "saved-from comment".into(),
+        });
+    }
+    if let Some(sf) = &p.singlefile {
+        if page.source_url.is_none()
+            && let Some(url) = &sf.url
+        {
+            page.source_url = Some(SourceUrl {
+                url: url.clone(),
+                from: "singlefile comment".into(),
+            });
+        }
+        page.saved = Some(SavedBy {
+            tool: Some("SingleFile".into()),
+            date: None,
+            date_written: sf.date.clone(),
+        });
+    }
+}
+
+/// What the scan of the tree found.
+#[derive(Debug, Default)]
+pub(crate) struct Scan {
+    /// The page's own address: the first `base href` resolved against the input's base, else
+    /// the input's base. Not yet in its stored form.
+    pub(crate) base: Option<String>,
+    /// The `#fragment` targets of the page's own links, as written and percent-decoded.
+    pub(crate) keep: BTreeSet<String>,
+    /// The text of the document's `style` elements, joined: one sheet for the document scope.
+    pub(crate) style: String,
+    /// `style` elements whose `media` attribute could not be read, so their rules are not
+    /// applied.
+    pub(crate) style_skipped: u32,
+    /// The doctype as written: its name, then the public and system ids when it has them.
+    pub(crate) doctype: Option<String>,
+}
+
+/// Scans the document tree once, in document order (template contents and shadow trees are
+/// not children, so they are not visited; B8b reads the shadow trees' sheets).
+pub(crate) fn scan(tree: &Tree, input_base: Option<&str>) -> Scan {
+    let mut out = Scan::default();
+    let mut first_base: Option<Option<String>> = None;
+    let mut hrefs: Vec<&str> = Vec::new();
+    let mut stack: Vec<htmlparts::NodeId> = tree
+        .children(tree.document())
+        .iter()
+        .rev()
+        .copied()
+        .collect();
+    while let Some(id) = stack.pop() {
+        work::add(1);
+        match tree.kind(id) {
+            NodeKind::Doctype {
+                name,
+                public_id,
+                system_id,
+            } if out.doctype.is_none() => {
+                out.doctype = Some(doctype(name, public_id, system_id));
+            }
+            NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
+                "base" if first_base.is_none() => {
+                    if let Some(href) = tree.attr(id, "href") {
+                        first_base = Some(base_of(input_base, href));
+                    }
+                }
+                "a" => {
+                    if let Some(href) = tree.attr(id, "href") {
+                        hrefs.push(href);
+                    }
+                }
+                "style" if !tree.lifted_from_shadow(id) => {
+                    style_text(tree, id, &mut out);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        stack.extend(tree.children(id).iter().rev().copied());
+    }
+    out.base = match first_base {
+        Some(Some(b)) => Some(b),
+        _ => input_base.map(str::to_string),
+    };
+    for href in hrefs {
+        let r = htmlparts::resolve(out.base.as_deref(), href);
+        if htmlparts::same_document(&r, out.base.as_deref())
+            && let Some(f) = htmlparts::fragment(&r)
+            && !f.is_empty()
+        {
+            out.keep.insert(percent_decode(f));
+            out.keep.insert(f.to_string());
+        }
+    }
+    out
+}
+
+/// The first `base href` resolved against the input's base. A `javascript:` or `data:` base is
+/// ignored, as browsers do (the HTML standard's frozen base URL): `None`.
+fn base_of(input_base: Option<&str>, href: &str) -> Option<String> {
+    let r = htmlparts::resolve(input_base, href);
+    match htmlparts::scheme(&r).as_deref() {
+        Some("javascript" | "data") => None,
+        _ => Some(r),
+    }
+}
+
+/// Adds the text of one `style` element to the joined sheet. A `media` attribute other than
+/// empty, `all` or `screen` wraps the text in an `@media` block, so the scanner applies the
+/// rules only where it would (a print sheet hides nothing on screen). A `media` value that
+/// could break out of that block (see [`safe_media`]) is not applied and is counted.
+fn style_text(tree: &Tree, id: htmlparts::NodeId, out: &mut Scan) {
+    let mut text = String::new();
+    for &c in tree.children(id) {
+        work::add(1);
+        if let NodeKind::Text(t) = tree.kind(c) {
+            text.push_str(t);
+        }
+    }
+    let media = tree.attr(id, "media").map(str::trim).unwrap_or("");
+    let plain = media.is_empty()
+        || media.eq_ignore_ascii_case("all")
+        || media.eq_ignore_ascii_case("screen");
+    if plain {
+        out.style.push_str(&text);
+        out.style.push('\n');
+    } else if !safe_media(media) {
+        out.style_skipped = out.style_skipped.saturating_add(1);
+    } else {
+        out.style.push_str("@media ");
+        out.style.push_str(media);
+        out.style.push_str(" {\n");
+        out.style.push_str(&text);
+        out.style.push_str("\n}\n");
+    }
+}
+
+/// A media query list that stays inside the `@media` prelude it is put in: no brace, `;`,
+/// quote, backslash or comment start, and parentheses that close in order.
+fn safe_media(media: &str) -> bool {
+    if media.contains("/*") {
+        return false;
+    }
+    let mut depth = 0u32;
+    for c in media.chars() {
+        match c {
+            '{' | '}' | ';' | '"' | '\'' | '\\' | '[' | ']' => return false,
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(d) => depth = d,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn doctype(name: &str, public_id: &str, system_id: &str) -> String {
+    let mut s = name.to_string();
+    if !public_id.is_empty() {
+        s.push_str(&format!(" PUBLIC \"{public_id}\""));
+        if !system_id.is_empty() {
+            s.push_str(&format!(" \"{system_id}\""));
+        }
+    } else if !system_id.is_empty() {
+        s.push_str(&format!(" SYSTEM \"{system_id}\""));
+    }
+    s
+}

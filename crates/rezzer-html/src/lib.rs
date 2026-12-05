@@ -3,14 +3,33 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Maps the facts of an HTML document into Rezzer's document model.
+//!
+//! [`read_body`] is the one entry point: the HTML reader calls it for a page, the mail reader
+//! for an HTML body part. It runs the `htmlparts` pipeline (prolog, encoding, parse, hidden
+//! check, walk), maps the neutral blocks into model blocks, says what it could not read as
+//! losses and ends with one final pass over the blocks in output order.
 
 #![forbid(unsafe_code)]
 
+mod finish;
+mod losses;
+mod map;
+mod page;
 mod work;
 
 pub use work::work_steps;
 
+use std::cell::Cell;
+
+use htmlparts::{ControlMap, ScopedSheet, WalkOptions};
+use rezzer_model::LossReason;
+
+use finish::{IdTargets, finish};
+use losses::Losses;
+
+use rezzer_limits::Budget;
 use rezzer_model::text::SlugState;
+use rezzer_model::{Asset, Blob, Block, Embedded, FormField, Graph, Loss, Page};
 
 /// State a caller owns across `read_body` and `read_fragment` calls, so heading slugs and
 /// picture numbers stay unique in one document.
@@ -20,4 +39,308 @@ pub struct BodyState {
     pub slugs: SlugState,
     /// Pictures numbered so far.
     pub pictures: u32,
+}
+
+/// What happens to the page chrome (navigation, header, footer, sidebars).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Chrome {
+    /// The main content first, the chrome after it in sections.
+    #[default]
+    Move,
+    /// The regions stay in place, without sections.
+    Off,
+}
+
+/// A part of an archive or mail that a page refers to (a picture, a style sheet, a frame).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartRef<'a> {
+    /// The id the caller lists in [`Body::used_parts`] when the part is used.
+    pub id: String,
+    pub media_type: String,
+    pub charset: Option<String>,
+    pub bytes: &'a [u8],
+}
+
+/// Why a [`PartResolver`] gave no part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartMiss {
+    /// No part has this address.
+    NotFound,
+    /// The part exists but its bytes were not kept: it is over the part cap (`size` is its
+    /// decoded size).
+    Cut { size: u64 },
+}
+
+/// Finds the parts a page refers to, by the address as written and as resolved.
+pub trait PartResolver {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss>;
+}
+
+/// The input of [`read_body`].
+#[derive(Clone, Copy)]
+pub struct BodyInput<'a> {
+    pub bytes: &'a [u8],
+    /// The file name: only the `.xhtml` tie-break of the parser choice reads it.
+    pub name: &'a str,
+    /// The `charset` parameter of the MIME type the bytes came with.
+    pub transport_charset: Option<&'a str>,
+    /// The MIME type the bytes came with, with its parameters.
+    pub declared_mime: Option<&'a str>,
+    /// A part's `Content-Location`, else `None`.
+    pub base: Option<&'a str>,
+    pub resolver: Option<&'a dyn PartResolver>,
+    /// `""` for a page; it goes before `id:`, `field:` and `fn:` anchors, never `h:` ones.
+    pub anchor_prefix: &'a str,
+    /// `""`, or `[a-z0-9-]+` ending in `-`: it goes before asset ids.
+    pub asset_prefix: &'a str,
+    /// `""` for a page; else every loss location starts with it and `": "` (for example
+    /// `"body/html"`).
+    pub loss_prefix: &'a str,
+    pub chrome: Chrome,
+    pub extract_assets: bool,
+    pub caps: &'a htmlparts::Caps,
+}
+
+/// What [`read_body`] read.
+#[derive(Debug, Clone, Default)]
+pub struct Body {
+    pub blocks: Vec<Block>,
+    pub assets: Vec<Asset>,
+    pub blobs: Vec<Blob>,
+    pub losses: Vec<Loss>,
+    pub embedded: Vec<Embedded>,
+    pub fields: Vec<FormField>,
+    pub graphs: Vec<Graph>,
+    pub page: Page,
+    /// The ids of the parts the page used, sorted, each once.
+    pub used_parts: Vec<String>,
+    /// The WHATWG name of the encoding the bytes were decoded with.
+    pub encoding: String,
+    /// A cap or a stop cut content the page shows: the caller's read is partial.
+    pub cut: bool,
+}
+
+/// Reads one HTML page or body part into model blocks, page facts and losses. Never panics on
+/// any input; every cap or stop it meets is a loss.
+///
+/// The run order: the prolog decides the parser; the encoding is sniffed and the save records
+/// read; bytes over [`rezzer_limits::Limits::max_markup_bytes`] are not decoded or parsed (a
+/// Limit Warning and a cut); the text is decoded and parsed, the tree is scanned for the base
+/// address, the in-page link targets and the style sheets; the hidden check and the walk run;
+/// the walk is mapped into blocks; the final pass gives the anchors. The budget's time is
+/// checked between the parser's pieces and before each node of the walk.
+pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) -> Body {
+    let caps = input.caps;
+    let mut out = Body::default();
+    let mut l = Losses::new(input.loss_prefix);
+
+    let view = page::prolog_view(input.bytes);
+    let first = htmlparts::wants_xml(&htmlparts::prolog(&view), input.declared_mime, input.name);
+    let sniffed = htmlparts::sniff(input.bytes, input.transport_charset, first, caps);
+    out.encoding = sniffed.encoding.name().to_string();
+    out.page.encoding_from = sniffed.from.name().to_string();
+    out.page.declared_encoding = sniffed.declared.clone();
+    page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
+    out.page.base = input.base.map(htmlparts::stored_href);
+
+    // Checked before decoding, so an oversized page is never copied as text.
+    let max = budget.limits().max_markup_bytes;
+    let size = input.bytes.len() as u64;
+    if size > max {
+        losses::encoding(&sniffed, None, &mut l);
+        l.cut(
+            losses::MARKUP,
+            format!(
+                "the page has {size} bytes of markup, more than the limit of {max}; it was not read"
+            ),
+        );
+        return done(out, l);
+    }
+    let decoded = htmlparts::decode(input.bytes, &sniffed);
+    losses::encoding(&sniffed, Some(&decoded), &mut l);
+    // The parser follows the decoded text, which is the page as a browser reads it.
+    let xml = htmlparts::wants_xml(
+        &htmlparts::prolog(&decoded.text),
+        input.declared_mime,
+        input.name,
+    );
+
+    let stop: Cell<Option<&'static str>> = Cell::new(None);
+    let mut tick = || match budget.check_time() {
+        Ok(()) => true,
+        Err(hit) => {
+            stop.set(Some(hit.limit));
+            false
+        }
+    };
+    let (parsed, used) = htmlparts::parse_page(&decoded.text, xml, caps, &mut tick);
+    drop(decoded);
+    let tree = &parsed.tree;
+    out.page.parser = used.name().to_string();
+    out.page.counts.comments = u64::from(parsed.facts.comments);
+    if let htmlparts::ParserUsed::XmlThenHtml { errors } = used {
+        l.info(
+            losses::MARKUP,
+            format!(
+                "the page is XHTML but not well-formed XML ({errors} errors before the read \
+                 stopped); read as HTML"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if parsed.facts.subset_dropped {
+        l.info(
+            losses::MARKUP,
+            "the internal subset of the doctype was ignored; its entities are not expanded".into(),
+            LossReason::Damaged,
+        );
+    }
+    for hit in &parsed.facts.cut {
+        losses::parse_cap(hit, &mut l);
+    }
+    if parsed.stopped {
+        if let Some(s) = stop.get() {
+            l.note_stop(s);
+        }
+        l.stopped("parsing the page");
+    }
+
+    let scan = page::scan(tree, input.base);
+    out.page.doctype = scan.doctype.clone();
+    out.page.base = scan.base.as_deref().map(htmlparts::stored_href);
+    let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
+    let sheets = [ScopedSheet { sheet, scope: None }];
+    let keep = &scan.keep;
+    let hidden = htmlparts::hidden(tree, &sheets, &|id| keep.contains(id));
+    style_losses(&css, &hidden, scan.style_skipped, &mut l);
+
+    // Form controls are read before the walk; until then no control is known.
+    let controls = ControlMap::default();
+    let walked = htmlparts::walk(
+        tree,
+        &hidden,
+        &controls,
+        &WalkOptions::default(),
+        caps,
+        &mut tick,
+    );
+    if let Some(s) = stop.get() {
+        l.note_stop(s);
+    }
+    losses::walk(&walked.facts, &mut l);
+
+    let mut mapper = map::Mapper::new(budget, scan.base.as_deref());
+    let mut blocks = mapper.blocks(walked.blocks);
+    if mapper.stopped {
+        l.cut(
+            losses::BODY,
+            format!(
+                "the read reached the limit of {} model elements; the content after it was not \
+                 read",
+                budget.limits().max_elements
+            ),
+        );
+    }
+    if mapper.text_cut > 0 {
+        l.cut(
+            losses::BODY,
+            format!(
+                "{} text runs are over the limit of {} bytes (up to {}) and were left out",
+                mapper.text_cut,
+                budget.limits().max_text_bytes,
+                mapper.text_cut_max
+            ),
+        );
+    }
+    if mapper.flattened > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} lists, quotes or boxes nested deeper than {} levels were written in place; \
+                 their text is kept, their nesting is not",
+                mapper.flattened,
+                map::MAX_NEST
+            ),
+            LossReason::Limit,
+        );
+    }
+
+    // The chrome move goes here, before the final pass.
+    let _ = input.chrome;
+    finish(
+        &mut blocks,
+        &IdTargets::default(),
+        state,
+        input.anchor_prefix,
+    );
+    out.blocks = blocks;
+    done(out, l)
+}
+
+/// The losses of the style sheets and the hidden check.
+fn style_losses(
+    css: &htmlparts::CssFacts,
+    hidden: &htmlparts::Hidden,
+    skipped: u32,
+    l: &mut Losses,
+) {
+    let unmatched = css
+        .unmatched_hiding
+        .saturating_add(css.conditional_skipped)
+        .saturating_add(u32::from(hidden.page_root_hidden()))
+        .saturating_add(skipped);
+    if unmatched > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{unmatched} hiding rules of the page's style sheets were not applied (selectors \
+                 or conditions Rezzer does not read, or rules that would hide the whole page); \
+                 content they may hide is kept"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if css.positioned > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{} rules of the page's style sheets position elements (absolute or fixed); \
+                 they are read in document order",
+                css.positioned
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if !css.imports.is_empty() {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{} style sheets imported with @import were not read; their hiding rules are \
+                 not applied",
+                css.imports.len()
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if hidden.not_checked() > 0 {
+        l.info(
+            losses::STYLES,
+            format!(
+                "{} elements were not fully checked against the hiding rules (a cap was \
+                 reached); they are kept",
+                hidden.not_checked()
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    for hit in css.cut.iter().chain(hidden.cut()) {
+        losses::style_cap(hit, l);
+    }
+}
+
+fn done(mut out: Body, l: Losses) -> Body {
+    let (losses, cut) = l.into_parts();
+    out.losses = losses;
+    out.cut = cut;
+    out
 }

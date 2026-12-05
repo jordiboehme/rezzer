@@ -1,0 +1,510 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The losses of one `read_body` call, each with its place, and the `cut` flag.
+//!
+//! `cut` says that a cap or a stop removed content the page shows, so the caller's read is
+//! partial (spec 18). How a cap is told apart from one that touched only content the page does
+//! not show:
+//!
+//! - The walk's output holds only shown content (the hidden check ran before it), so every
+//!   cap that acts on it (model elements, text size, a stop during the walk) cuts shown
+//!   content.
+//! - The parser's caps act before the hidden check, on text the reader has not seen. A cap
+//!   that can drop or move text or elements (nodes, depth, work and the list gates) counts
+//!   as a cut: the reader cannot know the text was hidden. A cap that drops only attributes
+//!   keeps every text, so it is Info and no cut. `data_url_bytes` is the exception among the
+//!   attribute caps: it drops a picture stored in the page (a saved page's pictures are shown
+//!   content), and as the drop happens before the hidden check it cannot be told from a
+//!   hidden picture, so it is a cut.
+//! - The caps of the style sheet scan and of the hidden check, and the elements whose hiding
+//!   was not checked, can only leave content shown that a browser would hide; they never drop
+//!   text, so they are Info and no cut.
+//! - Hidden content and content Rezzer does not read yet (`svg`, `math`, form controls) are
+//!   listing losses, never a cut (spec 18).
+
+use htmlparts::{CapHit, Decoded, EncodingNote, Sniffed, WalkFacts};
+use rezzer_model::{Loss, LossReason, Severity};
+
+/// The losses of one body, with the location prefix and the cut flag.
+#[derive(Debug, Default)]
+pub(crate) struct Losses {
+    prefix: String,
+    list: Vec<Loss>,
+    cut: bool,
+    /// What stopped the read (`time` or `cancelled`), once it stopped.
+    stop: Option<&'static str>,
+    stop_told: bool,
+}
+
+/// Where losses of these kinds are.
+pub(crate) const ENCODING: &str = "encoding";
+pub(crate) const MARKUP: &str = "markup";
+pub(crate) const STYLES: &str = "style sheets";
+pub(crate) const BODY: &str = "body";
+pub(crate) const TABLES: &str = "tables";
+
+impl Losses {
+    pub(crate) fn new(prefix: &str) -> Self {
+        Losses {
+            prefix: prefix.to_string(),
+            ..Losses::default()
+        }
+    }
+
+    /// A loss at `place`, its location prefixed when the prefix is not empty.
+    pub(crate) fn push(&mut self, place: &str, what: String, why: LossReason, severity: Severity) {
+        let location = if self.prefix.is_empty() {
+            place.to_string()
+        } else {
+            format!("{}: {place}", self.prefix)
+        };
+        self.list.push(Loss {
+            location,
+            what,
+            why,
+            severity,
+        });
+    }
+
+    /// A Limit Warning for a cap or stop that cut shown content.
+    pub(crate) fn cut(&mut self, place: &str, what: String) {
+        self.cut_for(place, what, LossReason::Limit);
+    }
+
+    /// A Warning with its own reason for shown content that is lost.
+    pub(crate) fn cut_for(&mut self, place: &str, what: String, why: LossReason) {
+        self.cut = true;
+        self.push(place, what, why, Severity::Warning);
+    }
+
+    /// An Info loss that makes nothing partial.
+    pub(crate) fn info(&mut self, place: &str, what: String, why: LossReason) {
+        self.push(place, what, why, Severity::Info);
+    }
+
+    /// Notes what stopped the read: the budget's limit name (`time` or `cancelled`).
+    pub(crate) fn note_stop(&mut self, limit: &'static str) {
+        self.stop = Some(limit);
+    }
+
+    /// The one loss for a stop, whichever step it hit first.
+    pub(crate) fn stopped(&mut self, step: &str) {
+        if self.stop_told {
+            return;
+        }
+        self.stop_told = true;
+        let why = match self.stop {
+            Some("cancelled") => "the read was cancelled",
+            _ => "the read reached its time limit",
+        };
+        self.cut(
+            BODY,
+            format!("{why} while {step}; the content after that point was not read"),
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_cut(&self) -> bool {
+        self.cut
+    }
+
+    pub(crate) fn into_parts(self) -> (Vec<Loss>, bool) {
+        (self.list, self.cut)
+    }
+}
+
+/// The losses the encoding sniff and the decoding give.
+pub(crate) fn encoding(sniffed: &Sniffed, decoded: Option<&Decoded>, l: &mut Losses) {
+    for note in &sniffed.notes {
+        match note {
+            EncodingNote::UnknownLabel(label) => l.info(
+                ENCODING,
+                format!(
+                    "the encoding label \"{label}\" names no encoding Rezzer can read; the next \
+                     evidence was used"
+                ),
+                LossReason::Damaged,
+            ),
+            EncodingNote::DeclaredButUtf8 { declared } => l.info(
+                ENCODING,
+                format!(
+                    "the page declares {declared}, but its bytes are valid UTF-8; read as UTF-8"
+                ),
+                LossReason::Uncertain,
+            ),
+        }
+    }
+    let Some(d) = decoded else {
+        return;
+    };
+    if d.replaced == 0 {
+        return;
+    }
+    let what = format!(
+        "{} byte sequences could not be decoded as {} and were replaced with U+FFFD",
+        d.replaced,
+        sniffed.encoding.name()
+    );
+    // Over 1% of the characters the text is no longer readable as a whole: a Warning and a
+    // cut. Below it a reader still gets the text. A ramp would change only the severity word,
+    // not what is written, so one step at 1% is enough.
+    if d.replaced.saturating_mul(100) > d.chars {
+        l.cut_for(ENCODING, what, LossReason::Damaged);
+    } else {
+        l.info(ENCODING, what, LossReason::Damaged);
+    }
+}
+
+/// The loss of one parser cap. Each cap name is classed here; a new cap falls to the
+/// default arm, a Warning and a cut, so it can never pass as Info by mistake.
+pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
+    let CapHit {
+        cap,
+        value,
+        max,
+        at,
+        unread,
+        dropped,
+        skipped,
+    } = *hit;
+    let mut where_ = String::new();
+    if let Some(at) = at {
+        where_.push_str(&format!(" from byte {at}"));
+    }
+    let mut tail = String::new();
+    if dropped > 0 {
+        tail.push_str(&format!(
+            "; {dropped} start tags were dropped and their text joined the element around them"
+        ));
+    }
+    if skipped > 0 {
+        tail.push_str(&format!(
+            "; {skipped} bytes of template, SVG or MathML content were skipped"
+        ));
+    }
+    if unread > 0 {
+        tail.push_str(&format!("; the last {unread} bytes were not read"));
+    }
+    match cap {
+        "attrs" | "formatting_attrs" => l.info(
+            MARKUP,
+            format!(
+                "elements with more than {max} attributes (up to {value}) kept only the first \
+                 {max}; the text is kept"
+            ),
+            LossReason::Limit,
+        ),
+        "attr_bytes" | "formatting_attr_bytes" => l.info(
+            MARKUP,
+            format!("attributes over {max} bytes (up to {value}) were dropped; the text is kept"),
+            LossReason::Limit,
+        ),
+        "xml_prefix_bytes" => l.info(
+            MARKUP,
+            format!(
+                "a namespace prefix of {value} bytes is over the cap of {max}; the page was \
+                 read as HTML"
+            ),
+            LossReason::Limit,
+        ),
+        "data_url_bytes" => l.cut(
+            MARKUP,
+            format!(
+                "a picture or address stored in the page (data: URL) of {value} bytes is over \
+                 the cap of {max} bytes and was dropped"
+            ),
+        ),
+        "nodes" => l.cut(
+            MARKUP,
+            format!(
+                "the page makes {value} nodes, more than the cap of {max}; the nodes after the \
+                 cap were not read{tail}"
+            ),
+        ),
+        "depth" => l.cut(
+            MARKUP,
+            format!(
+                "elements are nested {value} levels deep, deeper than the cap of {max}; the \
+                 deeper content is kept as text, its structure is approximate{tail}"
+            ),
+        ),
+        "work" => l.cut(
+            MARKUP,
+            format!("the parser's work reached its cap ({value} of {max} steps){where_}{tail}"),
+        ),
+        "open_elements" | "formatting_entries" | "pending_table_text" | "tag_attrs" => l.cut(
+            MARKUP,
+            format!(
+                "the parser's cap {cap} was reached ({value} of {max}){where_}; the structure \
+                 after it is approximate{tail}"
+            ),
+        ),
+        _ => l.cut(
+            MARKUP,
+            format!("the parser's cap {cap} was reached ({value} of {max}){where_}{tail}"),
+        ),
+    }
+}
+
+/// The loss of a cap of the style sheet scan or the hidden check: hiding is less sure, no
+/// text is dropped.
+pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
+    let CapHit {
+        cap,
+        value,
+        max,
+        dropped,
+        ..
+    } = *hit;
+    let count = if dropped > 0 {
+        format!(" ({dropped} times)")
+    } else {
+        String::new()
+    };
+    l.info(
+        STYLES,
+        format!(
+            "the hiding check reached its cap {cap} ({value} of {max}){count}; content it may \
+             hide is kept"
+        ),
+        LossReason::Limit,
+    );
+}
+
+/// The losses of the walk's counts. Every field is named (no `..`), so a field added to
+/// [`WalkFacts`] does not compile here until it has its loss.
+pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
+    let WalkFacts {
+        hidden_first,
+        hidden,
+        raw_markup,
+        not_read,
+        stopped,
+        descriptions_left_out,
+        table_model_errors,
+        table_stray_text,
+        layout_tables,
+        nested_tables,
+        table_facts_left_out,
+    } = facts;
+    if *hidden > 0 {
+        let what = match hidden_first {
+            Some(first) => format!(
+                "{hidden} hidden parts of the page were left out; the first with text: \
+                 \"{first}\""
+            ),
+            None => format!("{hidden} hidden parts of the page, none with text, were left out"),
+        };
+        l.info(BODY, what, LossReason::Unsupported);
+    }
+    if *raw_markup > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{raw_markup} runs of noframes text that hold markup were left out; they are \
+                 not read again as HTML yet"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if *not_read > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{not_read} svg, math, select and textarea elements were not read yet \
+                 (pictures, formulas and form controls)"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if *stopped {
+        l.stopped("reading the body");
+    }
+    if *descriptions_left_out > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{descriptions_left_out} table descriptions were left out: the descriptions \
+                 already copied as much text as the page holds"
+            ),
+            LossReason::Limit,
+        );
+    }
+    if *table_model_errors > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{table_model_errors} tables have cell spans that overlap; their header column \
+                 and sort keys are not read"
+            ),
+            LossReason::Damaged,
+        );
+    }
+    if *table_stray_text > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{table_stray_text} blocks a table held outside its cells are shown before the \
+                 table"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if *layout_tables > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{layout_tables} tables without header cells hold headings, tables, forms or \
+                 lists, or have one row or one column; read as page layout"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if *nested_tables > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{nested_tables} data tables inside table cells were flattened into their cell \
+                 (cells joined with \" / \", rows with \"; \")"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if *table_facts_left_out > 0 {
+        l.info(
+            TABLES,
+            format!(
+                "{table_facts_left_out} tables read as layout or flattened into a cell lost \
+                 their own facts (description, header rows or column, sort keys)"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field of the walk's facts set: a field added later breaks this literal until
+    /// the test (and the mapping) name it.
+    fn all_set() -> WalkFacts {
+        WalkFacts {
+            hidden_first: Some("first".into()),
+            hidden: 1,
+            raw_markup: 1,
+            not_read: 1,
+            stopped: true,
+            descriptions_left_out: 1,
+            table_model_errors: 1,
+            table_stray_text: 1,
+            layout_tables: 1,
+            nested_tables: 1,
+            table_facts_left_out: 1,
+        }
+    }
+
+    fn losses_of(f: &WalkFacts) -> Vec<Loss> {
+        let mut l = Losses::new("");
+        walk(f, &mut l);
+        l.into_parts().0
+    }
+
+    #[test]
+    fn every_walk_fact_becomes_a_named_loss() {
+        assert!(losses_of(&WalkFacts::default()).is_empty());
+        let full = all_set();
+        let all = losses_of(&full);
+        // `hidden` and `hidden_first` share one loss.
+        assert_eq!(all.len(), 10, "{all:#?}");
+        let mut seen = std::collections::BTreeSet::new();
+        for l in &all {
+            assert!(seen.insert(l.what.clone()), "{l:?}");
+        }
+        // Each count on its own gives exactly one loss.
+        let one = |f: fn(&mut WalkFacts)| {
+            let mut w = WalkFacts::default();
+            f(&mut w);
+            losses_of(&w).len()
+        };
+        assert_eq!(one(|w| w.hidden = 1), 1);
+        assert_eq!(one(|w| w.raw_markup = 1), 1);
+        assert_eq!(one(|w| w.not_read = 1), 1);
+        assert_eq!(one(|w| w.stopped = true), 1);
+        assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
+        assert_eq!(one(|w| w.table_model_errors = 1), 1);
+        assert_eq!(one(|w| w.table_stray_text = 1), 1);
+        assert_eq!(one(|w| w.layout_tables = 1), 1);
+        assert_eq!(one(|w| w.nested_tables = 1), 1);
+        assert_eq!(one(|w| w.table_facts_left_out = 1), 1);
+        // The first hidden text is named.
+        assert!(all.iter().any(|l| l.what.contains("\"first\"")));
+    }
+
+    #[test]
+    fn only_the_stop_cuts() {
+        let mut l = Losses::new("");
+        walk(
+            &WalkFacts {
+                stopped: false,
+                ..all_set()
+            },
+            &mut l,
+        );
+        assert!(!l.is_cut());
+        let mut l = Losses::new("");
+        walk(&all_set(), &mut l);
+        assert!(l.is_cut());
+    }
+
+    fn hit(cap: &'static str) -> CapHit {
+        CapHit {
+            cap,
+            value: 9,
+            max: 8,
+            at: None,
+            unread: 0,
+            dropped: 0,
+            skipped: 0,
+        }
+    }
+
+    #[test]
+    fn parse_caps_are_classed() {
+        for (cap, cut) in [
+            ("attrs", false),
+            ("formatting_attrs", false),
+            ("attr_bytes", false),
+            ("formatting_attr_bytes", false),
+            ("xml_prefix_bytes", false),
+            ("data_url_bytes", true),
+            ("nodes", true),
+            ("depth", true),
+            ("work", true),
+            ("open_elements", true),
+            ("formatting_entries", true),
+            ("pending_table_text", true),
+            ("tag_attrs", true),
+            ("a_cap_added_later", true),
+        ] {
+            let mut l = Losses::new("p");
+            parse_cap(&hit(cap), &mut l);
+            assert_eq!(l.is_cut(), cut, "{cap}");
+            let (list, _) = l.into_parts();
+            assert_eq!(list.len(), 1);
+            let sev = if cut {
+                Severity::Warning
+            } else {
+                Severity::Info
+            };
+            assert_eq!(list[0].severity, sev, "{cap}");
+            assert_eq!(list[0].why, LossReason::Limit, "{cap}");
+            assert!(list[0].location.starts_with("p: "));
+        }
+        let mut l = Losses::new("");
+        style_cap(&hit("css_checks"), &mut l);
+        assert!(!l.is_cut());
+    }
+}
