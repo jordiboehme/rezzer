@@ -22,9 +22,9 @@
 //!   is not applied: such rules are anti-flicker patterns that a script undoes, and reading
 //!   them would drop everything. They count as unmatched. A rule that only reaches the root
 //!   by class or id (`.loading` on `<html class="loading">`) cannot be told apart when the
-//!   sheet is read, so [`StyleSheet::hides_counted`] never hides the `html` and `body` elements, and
-//!   [`StyleSheet::hides_page_root`] tells the caller that such a rule matched, to count it
-//!   with the unmatched ones.
+//!   sheet is read, so [`StyleSheet::hides_counted`] never hides the `html` and `body`
+//!   elements, and [`StyleSheet::hides_page_root`] tells the caller that such a rule matched,
+//!   to count it with the unmatched ones.
 //!
 //! Selectors read are a type, `.class`, `#id` and attribute tests (`[attr]`, `=`, `~=`, `|=`,
 //! `^=`, `$=` and `*=`; a flag such as `i` is not read), as compounds and lists. Any other
@@ -291,10 +291,12 @@ impl StyleSheet {
     /// Whether a hiding rule matches an element with this local name (compared without case)
     /// and these attributes as (name, value) pairs, with the report of the per-element limits.
     /// There is no plain yes or no on purpose: an element that reached a limit has an answer
-    /// that is not complete (see [`HideCheck`]), and the caller must count that.    /// Adds to `checks` every key looked
-    /// up and every rule tested, so the caller can charge them to its work budget. One element
-    /// costs at most `Caps::max_css_checks` checks and looks up at most `Caps::max_css_keys`
-    /// class words and attribute names; what was left unchecked is in the answer.
+    /// that is not complete (see [`HideCheck`]), and the caller must count that.
+    ///
+    /// Adds to `checks` every key looked up and every rule tested, so the caller can charge
+    /// them to its work budget. One element costs at most `Caps::max_css_checks` checks and
+    /// looks up at most `Caps::max_css_keys` class words and attribute names; what was left
+    /// unchecked is in the answer.
     pub fn hides_counted(&self, tag: &str, attrs: &[(&str, &str)], checks: &mut u64) -> HideCheck {
         if is_page_root(tag) {
             return HideCheck::default();

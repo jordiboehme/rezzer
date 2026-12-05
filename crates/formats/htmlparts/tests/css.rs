@@ -1036,6 +1036,37 @@ fn a_dash_match_rule_finds_a_long_value() {
 }
 
 #[test]
+fn a_dash_match_folds_the_case_of_the_element_segment() {
+    // The rule is kept under `[lang|en`; only the segment lookup can find it, so the
+    // element's `EN` must be folded before the lookup.
+    let (s, _) = scan("[lang|=en]{display:none}");
+    let got = s.hides_counted("p", &[("lang", "EN-US")], &mut 0);
+    assert!(got.hidden && got.complete(), "{got:?}");
+    assert!(!hides(&s, "p", &[("lang", "ENG-US")]));
+}
+
+#[test]
+fn a_dash_match_looks_up_a_segment_of_256_bytes_and_not_257() {
+    // A rule value is at most 256 bytes, so a 256-byte first segment can match and is looked
+    // up; a 257-byte one can match no rule (`|=` needs the rest of the value to be empty or
+    // to start with `-`), so it is not looked up and the answer is still complete.
+    let rule = "a".repeat(256);
+    let (s, _) = scan(&format!("[data-x|=\"{rule}\"]{{display:none}}"));
+    assert_eq!(s.len(), 1);
+    let mut checks = 0;
+    let got = s.hides_counted("div", &[("data-x", &format!("{rule}-x"))], &mut checks);
+    assert!(got.hidden && got.complete(), "{got:?}");
+    // `<div`, `[data-x`, then `[data-x|...` and the one rule in its bucket.
+    assert_eq!(checks, 4);
+    let mut checks = 0;
+    let longer = format!("{rule}a-x");
+    let got = s.hides_counted("div", &[("data-x", &longer)], &mut checks);
+    assert!(!got.hidden && got.complete(), "{got:?}");
+    // `<div` and `[data-x` only: no segment lookup.
+    assert_eq!(checks, 2);
+}
+
+#[test]
 fn the_page_root_answer_reports_an_early_stop() {
     let caps = Caps {
         max_css_checks: 3,
