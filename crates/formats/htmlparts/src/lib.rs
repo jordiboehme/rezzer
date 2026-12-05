@@ -41,6 +41,7 @@ mod scan;
 mod sink;
 mod tree;
 mod url;
+mod walk;
 mod work;
 mod xml;
 mod xmlscan;
@@ -61,6 +62,7 @@ pub use url::{
     DataUrl, DataUrlError, data_url, decode_data_url, fragment, host, resolve, same_document,
     scheme, stored_href, without_userinfo,
 };
+pub use walk::{ControlMap, ControlRef, HBlock, HInline, WalkFacts, WalkOptions, Walked, walk};
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;
 
