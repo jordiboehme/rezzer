@@ -430,7 +430,7 @@ pub fn render_level_overview(
                     ("{n}", &left_out.to_string()),
                     (
                         "{command}",
-                        &code_span(&format!("rezzer list {}", f.address)),
+                        &code_span(&format!("rezzer list <DIR> {}", f.address)),
                     ),
                 ],
             ));

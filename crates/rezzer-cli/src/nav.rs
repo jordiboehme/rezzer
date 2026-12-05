@@ -61,11 +61,13 @@ pub(crate) fn read(
     show(&paged)
 }
 
-/// Prints the page; with more than one page, `page N of M` goes to stderr as `rezzer read`
-/// does for a file.
+/// Prints the page. When the text has more than one page, a plain `Page N of M` line follows
+/// it on stdout (as the footer of `rezzer list`), so a caller that reads only stdout sees that
+/// the page is cut; `page N of M` also goes to stderr, as `rezzer read` does for a file.
 fn show(paged: &Paged) -> Result<ExitCode, String> {
     print(&paged.markdown)?;
     if paged.pages > 1 {
+        print(&format!("\nPage {} of {}\n", paged.page, paged.pages))?;
         eprintln!("page {} of {}", paged.page, paged.pages);
     }
     Ok(ExitCode::SUCCESS)

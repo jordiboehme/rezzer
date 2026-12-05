@@ -487,7 +487,8 @@ fn children_page_is_cut_at_page_items() {
         .filter(|l| l.starts_with("| [f") && l.contains("| unit |"));
     assert_eq!(rows.count(), OVERVIEW_ITEMS);
     assert!(
-        md.lines().any(|l| l == "and 51 more; `rezzer list src`"),
+        md.lines()
+            .any(|l| l == "and 51 more; `rezzer list <DIR> src`"),
         "{md}"
     );
     assert!(md.contains("\npages: 2\n"), "{md}");

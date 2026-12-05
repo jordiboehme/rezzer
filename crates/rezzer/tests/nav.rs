@@ -260,3 +260,24 @@ fn a_wrong_address_is_one_plain_line() {
     assert!(err.starts_with("rezzer: nothing is at "), "{err}");
     assert_eq!(err.lines().count(), 1, "{err}");
 }
+
+#[test]
+fn a_cut_page_of_a_unit_says_so_on_stdout() {
+    let env = Env::new();
+    let src = env.path("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let body: String = (0..200)
+        .map(|i| format!("Paragraph number {i} of the text and some more words.\n\n"))
+        .collect();
+    std::fs::write(src.join("big.txt"), body).unwrap();
+    env.convert(None);
+    // Pages are cut when the unit is read, with the page size of the reading config.
+    let config = env.path("config/rezzer/config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[limits]\npage_tokens = 300\n");
+    std::fs::write(&config, text).unwrap();
+    let (code, out, err) = run(&env, &["read", "out", "src/big.txt"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("page 1 of "), "{err}");
+    assert!(out.contains("\nPage 1 of "), "{out}");
+}

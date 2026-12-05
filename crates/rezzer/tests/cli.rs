@@ -1135,19 +1135,24 @@ fn derez_is_hidden() {
     assert_eq!(dere.status.code(), Some(1));
     let dere_err = String::from_utf8(dere.stderr).unwrap();
     assert!(!dere_err.contains("derez"), "{dere_err}");
-    // `dere` is close to the visible `overview`, so clap rightly tips that. The control word
-    // `oere` gets the same tip from the visible commands, and not `derez` (so the two errors
-    // match only when `derez` adds nothing).
+    // `dere` is close to the visible `overview`, so clap rightly tips that. The control
+    // `overveiw` gets the same tip natively from clap (it is not close to `derez`).
     assert!(dere_err.contains("tip:"), "{dere_err}");
     assert!(dere_err.contains("'overview'"), "{dere_err}");
-    let control = env.cmd().arg("oere").output().unwrap();
+    let control = env.cmd().arg("overveiw").output().unwrap();
     assert_eq!(control.status.code(), Some(1));
     let control_err = String::from_utf8(control.stderr).unwrap();
-    assert!(!control_err.contains("derez"), "{control_err}");
-    assert_eq!(dere_err.replace("dere", "oere"), control_err);
-    // A word near nothing visible has no tip at all.
-    let zzzz = env.cmd().arg("zzzz").output().unwrap();
-    assert!(!String::from_utf8(zzzz.stderr).unwrap().contains("tip:"));
+    assert!(control_err.contains("'overview'"), "{control_err}");
+    assert_eq!(dere_err.replace("dere", "overveiw"), control_err);
+    // `deres` is close to `derez` only: no tip at all, as for a word near nothing.
+    let deres = env.cmd().arg("deres").output().unwrap();
+    assert_eq!(deres.status.code(), Some(1));
+    let deres_err = String::from_utf8(deres.stderr).unwrap();
+    assert!(!deres_err.contains("tip:"), "{deres_err}");
+    let zzzzz = env.cmd().arg("zzzzz").output().unwrap();
+    let zzzzz_err = String::from_utf8(zzzzz.stderr).unwrap();
+    assert!(!zzzzz_err.contains("tip:"), "{zzzzz_err}");
+    assert_eq!(deres_err.replace("deres", "zzzzz"), zzzzz_err);
     // Without the stripping clap suggests `derez` with `read` for `eread` and with `rez` for
     // `reez`; the other suggestion stays.
     for (input, other) in [("eread", "'read'"), ("reez", "'rez'")] {

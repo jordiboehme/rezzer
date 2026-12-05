@@ -271,7 +271,7 @@ fn the_contents_show_the_first_50_children_and_name_the_list_command() {
     assert_eq!(rows(&md), 50, "{md}");
     assert!(
         md.lines()
-            .any(|l| l == "and 51 more; `rezzer list src/specs`"),
+            .any(|l| l == "and 51 more; `rezzer list <DIR> src/specs`"),
         "{md}"
     );
     assert!(md.contains("\npages: 2\n"), "{md}");
@@ -426,7 +426,7 @@ fn the_list_command_is_a_code_span_that_copies_exactly() {
     let md = render_level_overview(&f, true, AT, "0.2.0");
     assert!(
         md.lines()
-            .any(|l| l == "and 98 more; ``rezzer list src/a`b\\c_d``"),
+            .any(|l| l == "and 98 more; ``rezzer list <DIR> src/a`b\\c_d``"),
         "{md}"
     );
     // A backtick at the end: spaces keep it off the fence.
@@ -434,7 +434,7 @@ fn the_list_command_is_a_code_span_that_copies_exactly() {
     let md = render_level_overview(&f, true, AT, "0.2.0");
     assert!(
         md.lines()
-            .any(|l| l == "and 98 more; ``` rezzer list src/x`` ```"),
+            .any(|l| l == "and 98 more; ``` rezzer list <DIR> src/x`` ```"),
         "{md}"
     );
     check_not_prose(body(&md));

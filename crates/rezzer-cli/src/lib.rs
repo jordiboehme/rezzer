@@ -99,7 +99,7 @@ struct NavArgs {
     dir: PathBuf,
     /// An address from a list, for example docs/sub. Without one: the runs in the folder.
     address: Option<String>,
-    /// The page to show (1-based). Default 1.
+    /// The page to show (1-based).
     #[arg(long, value_name = "N", default_value_t = 1, value_parser = page_number)]
     page: usize,
 }
@@ -413,21 +413,34 @@ mod tests {
         assert!(before.contains(&"read".to_string()), "{before:?}");
         assert_eq!(suggested(&hide_suggestion(e)), ["read"]);
 
-        // `dere` is also close to the visible `overview`: that tip stays, `derez` goes. `oere`
-        // is a control with the same visible match; clap suggests `derez` for it too, so both
-        // go through `hide_suggestion` and must render alike.
+        // `dere` is also close to the visible `overview`: that tip stays, `derez` goes. The
+        // control is `overveiw`, for which clap itself suggests only `overview` (no
+        // `hide_suggestion` involved), so the comparison does not depend on the function it
+        // tests.
         let e = Cli::try_parse_from(["rezzer", "dere"]).unwrap_err();
         let before = suggested(&e);
         assert!(before.contains(&"derez".to_string()), "{before:?}");
         let e = hide_suggestion(e);
         assert_eq!(e.kind(), ErrorKind::InvalidSubcommand);
         assert_eq!(suggested(&e), ["overview"]);
-        let control = Cli::try_parse_from(["rezzer", "oere"]).unwrap_err();
-        let control = hide_suggestion(control);
+        let control = Cli::try_parse_from(["rezzer", "overveiw"]).unwrap_err();
         assert_eq!(suggested(&control), ["overview"]);
         assert_eq!(
-            e.render().to_string().replace("dere", "oere"),
+            e.render().to_string().replace("dere", "overveiw"),
             control.render().to_string()
+        );
+
+        // `deres` is close to `derez` only: clap suggests exactly that, and after the strip
+        // the error must read as the one for a word of the same length that resembles nothing.
+        let e = Cli::try_parse_from(["rezzer", "deres"]).unwrap_err();
+        assert_eq!(suggested(&e), ["derez"]);
+        let e = hide_suggestion(e);
+        assert!(suggested(&e).is_empty());
+        let none = Cli::try_parse_from(["rezzer", "zzzzz"]).unwrap_err();
+        assert!(suggested(&none).is_empty());
+        assert_eq!(
+            e.render().to_string().replace("deres", "zzzzz"),
+            none.render().to_string()
         );
     }
 
