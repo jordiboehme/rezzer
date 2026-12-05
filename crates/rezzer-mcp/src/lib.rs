@@ -44,7 +44,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::jobs::Jobs;
-use crate::nav_tools::{NavList, NavPage, NavParams, PageTool};
+use crate::nav_tools::{NavList, NavPage, PageTool};
 use crate::tools::{Answer, InspectParams, JobParams, RezParams};
 
 /// The server's name in the handshake.
@@ -94,7 +94,7 @@ impl RezzerServer {
         }
         for name in ["overview", "list", "read"] {
             if let Some(route) = tool_router.map.get_mut(name) {
-                route.attr.input_schema = schema_for_type::<NavParams>();
+                route.attr.input_schema = Arc::new(nav_tools::input_schema(name == "read"));
             }
         }
         RezzerServer {
@@ -107,7 +107,7 @@ impl RezzerServer {
 
     #[tool(
         output_schema = rmcp::handler::server::common::schema_for_output::<tools::RezOutput>(),
-        description = "Read a file and return it as Markdown with frontmatter. Give exactly one of path (a local file, or a folder or ZIP archive to convert as a job), file (a data: URI; a ZIP archive sent this way with output_dir is converted as a job too) or source. Optional: page (starting at 1), sections (a list of section names), math (false leaves out the LaTeX form of formulas), format (markdown or json), table_style (table or records: one list item per row), notes (full, brief or none; brief, the default, leaves out notes that only say how something was read and keeps those that touch a value or say that something is missing; none shows no notes and says so in one line where it leaves something out) and sheets (sheet names or positions such as #2). The result says the status, the page count, the format, the SHA-256 and how many parts could not be read. A result of several pages ends with a line that names the next page."
+        description = "Read a file and return it as Markdown with frontmatter. Give exactly one of path (a local file, or a folder or ZIP archive to convert as a job), file (a data: URI; a plain ZIP archive sent this way with output_dir is converted as a job too) or source. Optional: page (starting at 1), sections (a list of section names), math (false leaves out the LaTeX form of formulas), format (markdown or json), table_style (table or records: one list item per row), notes (full, brief or none; brief, the default, leaves out notes that only say how something was read and keeps those that touch a value or say that something is missing; none shows no notes and says so in one line where it leaves something out) and sheets (sheet names or positions such as #2). The result says the status, the page count, the format, the SHA-256 and how many parts could not be read. A result of several pages ends with a line that names the next page."
     )]
     async fn rez(
         &self,

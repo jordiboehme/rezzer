@@ -50,9 +50,10 @@ pub struct RezParams {
     /// The file itself as a data: URI, for example
     /// `data:text/csv;name=budget.csv;base64,<data>`. The type and the name are optional;
     /// the name is percent-encoded. The file may be up to maxSize bytes (32 MiB by default);
-    /// give a larger file by path. A ZIP archive sent this way with output_dir starts a job,
-    /// as a ZIP archive given by path does; its run folder is named after the name in the
-    /// URI, else upload.zip. Any other file sent with output_dir is refused.
+    /// give a larger file by path. A plain ZIP archive (not an office file) sent this way with
+    /// output_dir starts a job, as a ZIP archive given by path does; its run folder is named
+    /// after the name in the URI, else upload.zip. Any other file sent with output_dir is
+    /// read as one document and written there as for a path.
     #[serde(default)]
     #[schemars(extend("format" = "uri"))]
     pub file: Option<String>,
@@ -91,8 +92,8 @@ pub struct RezParams {
     /// other content. It also includes a name that differs only in case, on a file system
     /// that ignores case. Without it nothing is written.
     /// For a folder or a ZIP archive output_dir is required: the run folder is made in it,
-    /// named after the source, and the answer names it as address. With file, output_dir
-    /// means a ZIP archive to convert as a job.
+    /// named after the source, and the answer names it as address. A plain ZIP archive sent
+    /// as file with output_dir is converted as a job too.
     #[serde(default)]
     pub output_dir: Option<String>,
     /// Largest part in tokens when output_dir is set. A larger document is written as a main
@@ -377,9 +378,21 @@ pub fn rez(
         return rez_failed(EXACTLY_ONE_INPUT.to_string());
     }
     let container = params.path.as_deref().and_then(container_kind);
-    // A file sent inline with output_dir is a ZIP archive to convert as a job (Q12): the
-    // job's plan refuses anything else.
-    let inline_zip = params.file.is_some() && params.output_dir.is_some();
+    // A file sent inline with output_dir is decoded here, once: a plain ZIP archive (detected
+    // as the engine and `container_kind` detect it) is converted as a job (Q12); any other
+    // file, an office file too, is read as one document and written as a bundle, as before.
+    let mut inline = None;
+    if params.output_dir.is_some()
+        && let Some(file) = params.file.take()
+    {
+        match parse_file_uri(file, pipeline.config().limits.inline_bytes()) {
+            Ok(data) => inline = Some(data),
+            Err(message) => return rez_failed(message),
+        }
+    }
+    let inline_zip = inline
+        .as_ref()
+        .is_some_and(|d| rezzer_detect::detect(&d.name, &d.bytes).0 == FormatId::Zip);
     if container.is_none() && !inline_zip && params.include_hidden == Some(true) {
         return rez_failed("include_hidden applies to a folder or a ZIP archive only".to_string());
     }
@@ -481,28 +494,19 @@ pub fn rez(
     };
     let job_source = match (container, &params.path) {
         (Some(_), Some(path)) => Some((ConvertSource::Path(PathBuf::from(path)), path.clone())),
-        _ if inline_zip => {
-            let max = pipeline.config().limits.inline_bytes();
-            let Some(file) = params.file.take() else {
-                return rez_failed(EXACTLY_ONE_INPUT.to_string());
+        _ if inline_zip => inline.take().map(|data| {
+            let name = if data.named {
+                data.name
+            } else {
+                UPLOAD_NAME.to_string()
             };
-            match parse_file_uri(file, max) {
-                Ok(data) => {
-                    let name = if data.named {
-                        data.name
-                    } else {
-                        UPLOAD_NAME.to_string()
-                    };
-                    let label = format!("{name} (sent inline)");
-                    let source = ConvertSource::Bytes {
-                        name,
-                        bytes: data.bytes,
-                    };
-                    Some((source, label))
-                }
-                Err(message) => return rez_failed(message),
-            }
-        }
+            let label = format!("{name} (sent inline)");
+            let source = ConvertSource::Bytes {
+                name,
+                bytes: data.bytes,
+            };
+            (source, label)
+        }),
         _ => None,
     };
     if let Some((source, label)) = job_source
@@ -528,6 +532,8 @@ pub fn rez(
     }
     let result = if let Some(path) = &params.path {
         pipeline.run_path(Path::new(path), &request)
+    } else if let Some(data) = inline {
+        pipeline.run_bytes(&data.name, data.bytes, data.mime.as_deref(), &request)
     } else if let Some(file) = params.file.take() {
         let max = pipeline.config().limits.inline_bytes();
         // The encoded text is consumed here, so it is gone before the pipeline runs.

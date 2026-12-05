@@ -8,13 +8,15 @@
 //! runs that were made or went on after it started, and a running run shows what is done so
 //! far.
 //!
-//! The text of an answer is the Markdown page; the structured content holds the fields of
-//! the page or the list, and is an object of the same shape when the call fails.
+//! The text of an answer is the Markdown page; the structured content holds the metadata of
+//! the page (as for `rez`, the page itself is only in the text) or the fields of the list,
+//! and is an object of the same shape when the call fails.
 
 use std::path::Path;
 
 use rezzer_collection::{ListPage, Nav, Paged};
 use rezzer_pipeline::Pipeline;
+use rmcp::handler::server::common::schema_for_type;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -40,6 +42,19 @@ pub struct NavParams {
     #[serde(default)]
     #[schemars(range(min = 1), extend("default" = 1))]
     pub page: Option<i64>,
+}
+
+/// The input schema of a navigation tool: [`NavParams`] with `output_dir` marked required,
+/// and for `read` the address too. The arguments are still read leniently, so a call that
+/// leaves one out gets a failed result with a message, not a protocol error.
+pub fn input_schema(read: bool) -> Map<String, Value> {
+    let mut schema = schema_for_type::<NavParams>().as_ref().clone();
+    let mut required = vec![Value::from("output_dir")];
+    if read {
+        required.push(Value::from("address"));
+    }
+    schema.insert("required".to_string(), Value::Array(required));
+    schema
 }
 
 /// A checked navigation call.
@@ -98,8 +113,6 @@ pub struct NavPage {
     pub page: Option<usize>,
     /// How many pages the text has; 0 when the call failed.
     pub pages: usize,
-    /// The Markdown of the page, as in the text; null when the call failed.
-    pub markdown: Option<String>,
 }
 
 /// One child in the structured content of `list`.
@@ -161,14 +174,11 @@ impl PageTool {
     }
 }
 
-/// Opens the output folder for one call, stamped with the time of this request: the time of
-/// [`rezzer_pipeline::GENERATED_AT_ENV`], else now.
+/// Opens the output folder for one call. A live overview is stamped with the time it is
+/// made in this call: [`rezzer_pipeline::GENERATED_AT_ENV`], else now (`Nav::open_at` with
+/// no time of its own).
 fn open(pipeline: &Pipeline, call: &NavCall) -> Result<Nav, String> {
-    let at = std::env::var(rezzer_pipeline::GENERATED_AT_ENV)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| rezzer_detect::rfc3339(std::time::SystemTime::now()));
-    Nav::open_at(Path::new(&call.output_dir), &pipeline.config().limits, at)
+    Nav::open_at(Path::new(&call.output_dir), &pipeline.config().limits, None)
         .map_err(|e| e.to_string())
 }
 
@@ -210,13 +220,13 @@ fn given_address(args: &Map<String, Value>) -> String {
 
 fn page_answer(paged: Paged, tool: PageTool) -> Answer {
     let text = with_paging_line(&paged.markdown, paged.page, paged.pages, tool.name());
+    // The page goes into the text only.
     let structured = NavPage {
         status: "ok",
         message: None,
         address: paged.address,
         page: Some(paged.page),
         pages: paged.pages,
-        markdown: Some(paged.markdown),
     };
     Answer {
         text,
@@ -232,7 +242,6 @@ fn page_failed(address: String, message: String) -> Answer {
         address,
         page: None,
         pages: 0,
-        markdown: None,
     };
     Answer {
         text: message,

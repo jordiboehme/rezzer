@@ -771,7 +771,8 @@ async fn navigation_after_a_job_lists_and_reads() {
     assert_eq!(s["page"], 1, "{s}");
     assert_eq!(s["pages"], 1, "{s}");
     assert!(text(&result).starts_with("---\n"), "{}", text(&result));
-    assert_eq!(s["markdown"], text(&result), "{s}");
+    // The page is in the text only; the structured content holds its metadata.
+    assert!(s.get("markdown").is_none(), "{s}");
 
     let result = call(&client, "overview", json!({ "output_dir": out })).await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
@@ -933,7 +934,18 @@ async fn tools_list_names_the_new_tools_with_schemas() {
         let description = tool.description.as_deref().unwrap_or_default();
         assert!(description.contains("output_dir"), "{name}: {description}");
         assert!(!description.contains(" - "), "{name}: {description}");
+        let required = tool.input_schema["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: {:?}", tool.input_schema));
+        assert!(
+            required.contains(&json!("output_dir")),
+            "{name}: {required:?}"
+        );
         let output = tool.output_schema.as_ref().expect("an output schema");
+        assert!(
+            output["properties"].get("markdown").is_none(),
+            "{name}: {output:?}"
+        );
         assert_eq!(output["type"], "object", "{name}");
         let fields = &output["properties"];
         for key in ["status", "address", "page", "pages"] {
@@ -1099,19 +1111,69 @@ async fn a_zip_data_uri_with_output_dir_starts_a_job() {
     let id = s["job_id"].as_str().unwrap().to_string();
     assert_eq!(wait_done(&client, &id).await["state"], "done");
 
-    // A data URI that is not a ZIP archive is no collection.
+    // A file sent inline that is not a plain ZIP archive keeps the single-document bundle in
+    // output_dir, as before jobs: no job, and no "is one file" message of the CLI.
+    let single = dir.path().join("single");
+    std::fs::create_dir(&single).unwrap();
+    let single = single.to_string_lossy().into_owned();
     let result = call(
         &client,
         "rez",
-        json!({ "file": "data:text/plain;name=a.txt;base64,aGVsbG8K", "output_dir": out }),
+        json!({ "file": "data:text/plain;name=a.txt;base64,aGVsbG8K", "output_dir": single }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert!(!text(&result).contains("is one file"), "{}", text(&result));
+    let s = structured(&result);
+    assert_eq!(s["status"], "complete", "{s}");
+    assert!(s.get("job_id").is_none(), "{s}");
+    let main = Path::new(&single).join("a.txt.md");
+    assert_eq!(s["main_file"], main.to_string_lossy().as_ref(), "{s}");
+    assert!(main.is_file(), "{s}");
+    // page applies to it as to any file read.
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": "data:text/plain;name=a.txt;base64,aGVsbG8K", "output_dir": single, "page": 1 }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert_eq!(structured(&result)["page"], 1);
+    // include_hidden still applies to a folder or a ZIP archive only.
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": "data:text/plain;name=a.txt;base64,aGVsbG8K", "output_dir": single, "include_hidden": true }),
     )
     .await;
     assert_eq!(result.is_error, Some(true), "{result:?}");
-    let expected = rezzer_collection::ConvertError::NotAContainer("a.txt".into()).to_string();
-    assert_eq!(text(&result), expected);
+    assert!(
+        text(&result).contains("include_hidden"),
+        "{}",
+        text(&result)
+    );
+
+    // An office file is a ZIP file too, but it detects as its own format: one document, no
+    // job.
+    let docx = zip_bytes(&[
+        ("[Content_Types].xml", "<Types/>"),
+        ("word/document.xml", "<w:document/>"),
+    ]);
+    assert_ne!(
+        rezzer_detect::detect("report.docx", &docx).0,
+        FormatId::Zip,
+        "the fixture detects as an office file"
+    );
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": data_uri(Some("report.docx"), &docx), "output_dir": single }),
+    )
+    .await;
     let s = structured(&result);
-    assert_eq!(s["status"], "failed", "{s}");
-    assert_eq!(s["message"], expected.as_str(), "{s}");
+    assert_ne!(s["status"], "started", "{s}");
+    assert!(s.get("job_id").is_none(), "{s}");
+    assert!(!Path::new(&single).join("report.docx").exists());
 
     // page does not apply to a ZIP archive sent with output_dir.
     let result = call(
@@ -1126,4 +1188,42 @@ async fn a_zip_data_uri_with_output_dir_starts_a_job() {
         "{}",
         text(&result)
     );
+}
+
+/// An address in another letter case is not the run, unit or state folder it resembles, as
+/// in the CLI: nothing is at it, even on a file system that ignores case.
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_refuses_case_variant_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 1);
+    let client = connect(setup().pipeline).await;
+    let id = start(&client, &src, &out).await;
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/f000.txt" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+
+    for (tool, address) in [
+        ("read", "SRC/f000.txt"),
+        ("read", "src/F000.TXT"),
+        ("read", "src/.REZZER/run.json"),
+        ("read", "Src/.rezzer/journal"),
+        ("list", "SRC"),
+        ("overview", "Src"),
+    ] {
+        let result = call(
+            &client,
+            tool,
+            json!({ "output_dir": out, "address": address }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{tool} {address}: {result:?}");
+        let said = text(&result);
+        assert!(said.contains("nothing is at"), "{tool} {address}: {said}");
+        assert_eq!(structured(&result)["status"], "failed", "{tool} {address}");
+    }
 }
