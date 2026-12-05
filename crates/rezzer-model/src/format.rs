@@ -36,6 +36,8 @@ pub enum FormatId {
     Rtf,
     Eml,
     Mbox,
+    /// One Apple Mail message: a byte count line, the message, then a property list.
+    Emlx,
     Zip,
     Fcstd,
     Step,

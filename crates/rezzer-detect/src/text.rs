@@ -138,6 +138,9 @@ fn classify(
     if let Some(f) = mhtml(&lines) {
         return f;
     }
+    if let Some(f) = emlx(&lines) {
+        return f;
+    }
     if let Some(f) = eml(&lines) {
         return f;
     }
@@ -628,6 +631,31 @@ fn mhtml(lines: &[&str]) -> Option<Found> {
         FormatId::Mhtml,
         confidence,
         format!("MIME header block, multipart/related with an HTML root (by {root}){saved}"),
+    ))
+}
+
+/// The most digits an Apple Mail count line may have. 12 digits count up to about 1 TB, far
+/// past any per-unit limit, while a longer digit run is more likely a number in prose or data
+/// than an Apple Mail count line.
+const EMLX_COUNT_DIGITS: usize = 12;
+
+/// Apple Mail's `.emlx`: a line with the message's byte count (Apple Mail pads it with
+/// spaces), then the message. The lines after the count line must pass the mail rule of
+/// [`eml`] itself, so a text or CSV file that starts with a number line stays what it is.
+fn emlx(lines: &[&str]) -> Option<Found> {
+    let (first, rest) = lines.split_first()?;
+    let count = first.trim_matches(' ');
+    if count.is_empty()
+        || count.len() > EMLX_COUNT_DIGITS
+        || !count.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    eml(rest)?;
+    Some(found(
+        FormatId::Emlx,
+        Confidence::Likely,
+        "byte count line followed by a mail header block",
     ))
 }
 

@@ -2624,3 +2624,72 @@ fn mhtml_and_mail_still_win_over_the_html_walk() {
     let eml = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\n<!DOCTYPE html><html></html>\n";
     assert_eq!(html_of(eml.as_bytes()).0, FormatId::Eml);
 }
+
+const MAIL_HEAD: &str = "From: a@example.org\nTo: b@example.org\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: hi\n\nbody\n";
+
+#[test]
+fn emlx_is_detected_before_eml() {
+    let emlx = format!("{}\n{MAIL_HEAD}", MAIL_HEAD.len());
+    let (f, d) = detect("x", emlx.as_bytes());
+    assert_eq!(f, FormatId::Emlx, "{}", d.evidence);
+    assert_eq!(d.confidence, Confidence::Likely);
+    assert_eq!(
+        d.evidence,
+        "byte count line followed by a mail header block"
+    );
+    // Apple Mail pads the count with spaces; spaces before the digits are allowed too.
+    for count in ["1234        ", "  98", " 7 "] {
+        let emlx = format!("{count}\n{MAIL_HEAD}");
+        assert_eq!(detect("x", emlx.as_bytes()).0, FormatId::Emlx, "{count:?}");
+    }
+    // A count line ended by CRLF, with a CRLF header block.
+    let crlf = format!("{}\r\n{}", MAIL_HEAD.len(), MAIL_HEAD.replace('\n', "\r\n"));
+    assert_eq!(detect("x", crlf.as_bytes()).0, FormatId::Emlx);
+    // Without the count line the same mail is eml.
+    assert_eq!(detect("x", MAIL_HEAD.as_bytes()).0, FormatId::Eml);
+}
+
+#[test]
+fn a_count_line_before_prose_is_text() {
+    assert_eq!(detect("x", b"12\nhello").0, FormatId::Text);
+    assert_eq!(
+        detect(
+            "x",
+            b"123456789012\nhello world, this is a line of prose.\n"
+        )
+        .0,
+        FormatId::Text
+    );
+    for body in [
+        &b"42\n"[..],
+        b"12\nhello\n",
+        b"1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+    ] {
+        let (f, d) = detect("x", body);
+        assert_ne!(f, FormatId::Emlx, "{body:?}: {}", d.evidence);
+        assert_ne!(f, FormatId::Eml, "{body:?}: {}", d.evidence);
+    }
+    // A count line before a header block that is not a mail stays out too.
+    assert_ne!(detect("x", b"12\nName: value\n\nbody\n").0, FormatId::Emlx);
+    // A number column in a .csv file stays what it was.
+    let csv = b"12\n34\n56\n78\n";
+    let (f, _) = detect("x.csv", csv);
+    assert_ne!(f, FormatId::Emlx);
+    // Not digits: a sign, a decimal point or a letter.
+    for count in ["-12", "1.5", "12a", ""] {
+        let emlx = format!("{count}\n{MAIL_HEAD}");
+        assert_ne!(detect("x", emlx.as_bytes()).0, FormatId::Emlx, "{count:?}");
+    }
+}
+
+#[test]
+fn count_line_digit_limit_moves_both_ways() {
+    let twelve = format!("{}\n{MAIL_HEAD}", "9".repeat(12));
+    let (f, d) = detect("x", twelve.as_bytes());
+    assert_eq!(f, FormatId::Emlx, "{}", d.evidence);
+    let thirteen = format!("{}\n{MAIL_HEAD}", "9".repeat(13));
+    let (f, d) = detect("x", thirteen.as_bytes());
+    assert_ne!(f, FormatId::Emlx, "{}", d.evidence);
+    let one = format!("0\n{MAIL_HEAD}");
+    assert_eq!(detect("x", one.as_bytes()).0, FormatId::Emlx);
+}

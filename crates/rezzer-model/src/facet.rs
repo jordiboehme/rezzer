@@ -41,6 +41,17 @@ pub struct Facets {
     /// HTML reader, and later by the mail reader for an HTML body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<Page>,
+    /// What a mail says about itself, with its thread, folders and parts. Set by the mail
+    /// reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailFacts>,
+    /// Links from this document to other documents of the same output (a mail and its
+    /// attachments), in a fixed order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<DocLink>,
+    /// Facts about a file that came as a mail attachment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<AttachmentFacts>,
 }
 
 /// One item of a document's outline.
@@ -766,4 +777,170 @@ impl PageCounts {
     pub fn is_empty(&self) -> bool {
         *self == PageCounts::default()
     }
+}
+
+// The mail facets: what a mail says about itself (envelope, thread, parts) and how a
+// document links to other documents. Every field is optional, a list or a string that may be
+// empty, so a reader fills only what it has, and an empty field is left out of the JSON.
+
+/// What a mail says about itself, from the mail alone, plus the folders it was read in.
+/// Strings that come from the mail are decoded but otherwise as written, except where a
+/// field says otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MailFacts {
+    /// The Message-ID without angle brackets. `None` when the mail has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The mail's key: the name of its document (`mail/<key>`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// `content` when the key comes from the content because the mail has no Message-ID;
+    /// `None` when it comes from the Message-ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_from: Option<String>,
+    /// The key of the thread the mail belongs to.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thread: String,
+    /// The `Date` header as RFC 3339, only when it could be read as a date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The `Date` header as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_written: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_to: Vec<MailAddress>,
+    /// The mailboxes the mail was read in, each path joined by `/`, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
+    /// `sent` or `received`, when the folders or the account tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// Labels (Gmail labels, keywords, tags), folded, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+    /// The file format the mail was read from: `eml`, `emlx`, `mbox` or `maildir`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_format: String,
+    /// Where the mail was found inside its source (a path in a store, a mailbox and its
+    /// place), when the source holds more than one mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+    /// The mails named by `In-Reply-To`, in header order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub in_reply_to: Vec<MailRef>,
+    /// The mails named by `References`, in header order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<MailRef>,
+    /// The attachments and inline parts that are files, in part order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<MailAttachment>,
+    /// The mails attached as `message/rfc822` parts, in part order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<MailRef>,
+    /// How many copies of the mail one run met and whether they differ. `None` for one copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<MailCopies>,
+}
+
+/// One item of an address list (`From`, `To`, `Cc`, `Bcc`, `Reply-To`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MailAddress {
+    /// The display name. For an item that is not an address (`address` is `None`), the item
+    /// as written, not a display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The address (`local@domain`), when the item holds one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The name of the group the item is in (`Team: a@x, b@y;`). `None` outside a group and
+    /// for a group with no name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// A mail named by another mail: its Message-ID and the key of its document.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MailRef {
+    /// The Message-ID without angle brackets.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// The key of the mail's document (`mail/<key>`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+/// A part of a mail that is a file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MailAttachment {
+    /// The file name the part gives, decoded. `None` when it gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The media type of the part, lowercase, without parameters.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mime: String,
+    /// The decoded size in bytes.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub size: u64,
+    /// The SHA-256 of the decoded bytes, lowercase hex.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+    /// The key of the attachment's document (`attachment/<key>`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// Where the part stands in the MIME tree (`2`, `1.3`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part: String,
+    /// True when the part is shown in the body (a picture the HTML body refers to).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inline: bool,
+}
+
+/// How many copies of one mail a run met.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct MailCopies {
+    /// The number of copies met, the chosen one included.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub count: u32,
+    /// True when the copies differ in their bytes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub differ: bool,
+}
+
+/// A link from this document to another document of the same output.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct DocLink {
+    /// What the link means, for example `attachment-of`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    /// The target document as a wikilink target, for example `mail/<key>`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
+}
+
+/// Facts about a file that came as a mail attachment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub struct AttachmentFacts {
+    /// The SHA-256 of the file's bytes, lowercase hex.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sha256: String,
+    /// The names the file was attached under, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }

@@ -14,6 +14,9 @@ use rezzer_model::{
     ReaderInfo, Role, RowKind, RowNote, Rule, SectionKind, Severity, Signature, Source, SourceInfo,
     StatusColor, TableLayout, TaskState, Value,
 };
+use rezzer_model::{
+    AttachmentFacts, DocLink, MailAddress, MailAttachment, MailCopies, MailFacts, MailRef,
+};
 use rezzer_model::{BoxKind, Geometry, MAX_BOXES_PER_PAGE, PlacedBox};
 use rezzer_model::{
     Entity, EntityProperty, HeadLink, Landmark, LinkStats, MhtmlFacts, Page, PageCounts, PageDate,
@@ -1834,4 +1837,187 @@ fn json_schema_names_page_and_cite() {
     for field in ["\"cite\"", "\"group\"", "\"json_ld_raw\"", "\"more_links\""] {
         assert!(text.contains(field), "{field} missing");
     }
+}
+
+#[test]
+fn old_json_without_mail_facets_still_reads() {
+    // Models written before the mail facets: no `mail`, no `links`, no `attachment`.
+    let doc: Document = serde_json::from_str(include_str!("fixtures/plan1-document.json"))
+        .expect("old model reads");
+    let facets: rezzer_model::Facets = serde_json::from_str("{}").unwrap();
+    for facets in [&doc.facets, &facets] {
+        assert_eq!(facets.mail, None);
+        assert!(facets.links.is_empty());
+        assert_eq!(facets.attachment, None);
+        let v = serde_json::to_value(facets).unwrap();
+        for key in ["mail", "links", "attachment"] {
+            assert!(v.get(key).is_none(), "{key} leaked into {v}");
+        }
+    }
+}
+
+fn addr(name: Option<&str>, address: Option<&str>, group: Option<&str>) -> MailAddress {
+    MailAddress {
+        name: name.map(Into::into),
+        address: address.map(Into::into),
+        group: group.map(Into::into),
+    }
+}
+
+fn mref(id: &str, key: &str) -> MailRef {
+    MailRef {
+        id: id.into(),
+        key: key.into(),
+    }
+}
+
+fn full_mail() -> MailFacts {
+    MailFacts {
+        id: Some("a@example.com".into()),
+        key: "2026-12-05-a-example-com-1a2b".into(),
+        id_from: Some("content".into()),
+        thread: "2026-12-01-root-example-com-3c4d".into(),
+        date: Some("2026-12-05T10:00:00+01:00".into()),
+        date_written: Some("Sat, 5 Dec 2026 10:00:00 +0100".into()),
+        subject: Some("Re: plan".into()),
+        from: vec![addr(Some("Ann"), Some("ann@example.com"), None)],
+        to: vec![
+            addr(None, Some("bob@example.com"), Some("Team")),
+            addr(Some("undisclosed-recipients"), None, None),
+        ],
+        cc: vec![addr(Some("Cy"), Some("cy@example.com"), None)],
+        bcc: vec![addr(None, Some("dee@example.com"), None)],
+        reply_to: vec![addr(None, Some("list@example.com"), None)],
+        folders: vec!["INBOX".into(), "Archive/2026".into()],
+        direction: Some("received".into()),
+        labels: vec!["important".into(), "work".into()],
+        source_format: "emlx".into(),
+        resource: Some("Mail/V10/INBOX.mbox/1.emlx".into()),
+        in_reply_to: vec![mref("root@example.com", "2026-12-01-root-example-com-3c4d")],
+        references: vec![mref("root@example.com", "2026-12-01-root-example-com-3c4d")],
+        attachments: vec![MailAttachment {
+            name: Some("report.pdf".into()),
+            mime: "application/pdf".into(),
+            size: 1234,
+            sha256: "ab".repeat(32),
+            key: "abababab".into(),
+            part: "2".into(),
+            inline: true,
+        }],
+        forwards: vec![mref("fwd@example.com", "2026-11-30-fwd-example-com-5e6f")],
+        copies: Some(MailCopies {
+            count: 2,
+            differ: true,
+        }),
+    }
+}
+
+#[test]
+fn mail_facets_round_trip_and_empty_fields_are_left_out() {
+    let mut doc = Document::new(src());
+    doc.facets.mail = Some(full_mail());
+    doc.facets.links = vec![DocLink {
+        kind: "attachment-of".into(),
+        target: "mail/2026-12-05-a-example-com-1a2b".into(),
+    }];
+    doc.facets.attachment = Some(AttachmentFacts {
+        sha256: "cd".repeat(32),
+        names: vec!["a.pdf".into(), "b.pdf".into()],
+    });
+    let json = serde_json::to_string(&doc).unwrap();
+    let back: Document = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc, back);
+    // The new facets follow `page`, in this order.
+    let at = |key: &str| json.find(&format!("\"{key}\":")).unwrap();
+    assert!(
+        at("mail") < at("links") && at("links") < at("attachment"),
+        "{json}"
+    );
+    let v = serde_json::to_value(&doc).unwrap();
+    assert_eq!(
+        v["facets"]["mail"]["to"][1],
+        serde_json::json!({"name": "undisclosed-recipients"})
+    );
+    assert_eq!(v["facets"]["mail"]["to"][0]["group"], "Team");
+    assert_eq!(v["facets"]["mail"]["attachments"][0]["inline"], true);
+    assert_eq!(
+        v["facets"]["mail"]["copies"],
+        serde_json::json!({"count": 2, "differ": true})
+    );
+
+    // Every type reads from `{}` and writes `{}` again.
+    let empty = serde_json::json!({});
+    assert_eq!(serde_json::to_value(MailFacts::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(MailAddress::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(MailRef::default()).unwrap(), empty);
+    assert_eq!(
+        serde_json::to_value(MailAttachment::default()).unwrap(),
+        empty
+    );
+    assert_eq!(serde_json::to_value(MailCopies::default()).unwrap(), empty);
+    assert_eq!(serde_json::to_value(DocLink::default()).unwrap(), empty);
+    assert_eq!(
+        serde_json::to_value(AttachmentFacts::default()).unwrap(),
+        empty
+    );
+    assert_eq!(
+        serde_json::from_str::<MailFacts>("{}").unwrap(),
+        MailFacts::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<MailAttachment>("{}").unwrap(),
+        MailAttachment::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<MailCopies>("{}").unwrap(),
+        MailCopies::default()
+    );
+
+    // An empty mail facet is `{}`; without the facets the keys are absent.
+    doc.facets.mail = Some(MailFacts::default());
+    doc.facets.links.clear();
+    doc.facets.attachment = None;
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(json.contains(r#""mail":{}"#), "{json}");
+    doc.facets.mail = None;
+    let v = serde_json::to_value(&doc).unwrap();
+    assert!(
+        v.get("facets")
+            .is_none_or(|f| f.as_object().is_some_and(|m| m.is_empty())),
+        "{v}"
+    );
+}
+
+#[test]
+fn json_schema_names_mail_links_and_attachment() {
+    let schema = schemars::schema_for!(Document);
+    let text = serde_json::to_string(&schema).unwrap();
+    for name in [
+        "MailFacts",
+        "MailAddress",
+        "MailRef",
+        "MailAttachment",
+        "MailCopies",
+        "DocLink",
+        "AttachmentFacts",
+    ] {
+        assert!(text.contains(&format!("\"{name}\"")), "{name} missing");
+    }
+    let value = serde_json::to_value(&schema).unwrap();
+    let facets = &value["$defs"]["Facets"]["properties"];
+    for field in ["mail", "links", "attachment"] {
+        assert!(facets[field].is_object(), "{field} missing in {facets}");
+    }
+    let formats = serde_json::to_string(&value["$defs"]["FormatId"]).unwrap();
+    assert!(formats.contains("\"emlx\""), "{formats}");
+    assert_eq!(MODEL_VERSION, 1);
+}
+
+#[test]
+fn emlx_format_name() {
+    assert_eq!(serde_json::to_string(&FormatId::Emlx).unwrap(), "\"emlx\"");
+    assert_eq!(
+        serde_json::from_str::<FormatId>("\"emlx\"").unwrap(),
+        FormatId::Emlx
+    );
 }

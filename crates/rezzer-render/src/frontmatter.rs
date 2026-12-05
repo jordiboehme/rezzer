@@ -431,5 +431,6 @@ mod tests {
         assert_eq!(format_name(FormatId::ThreeMf), "three_mf");
         assert_eq!(format_name(FormatId::KicadSch), "kicad_sch");
         assert_eq!(format_name(FormatId::Markdown), "markdown");
+        assert_eq!(format_name(FormatId::Emlx), "emlx");
     }
 }
