@@ -156,6 +156,9 @@ pub struct NavList {
     pub journal_cut: bool,
     /// How many journal entries were skipped because they name a path that is not safe.
     pub entries_skipped: u64,
+    /// When the address counts something that was not read: the address of the run's first
+    /// not-read page, which says what and why. Read it with read.
+    pub not_read: Option<String>,
 }
 
 /// Which page tool answers.
@@ -296,6 +299,7 @@ fn list_answer(listed: ListPage) -> Answer {
             .collect(),
         journal_cut: listed.journal_cut,
         entries_skipped: listed.entries_skipped,
+        not_read: listed.not_read,
     };
     Answer {
         text,
@@ -315,6 +319,7 @@ fn list_failed(address: String, message: String) -> Answer {
         items: Vec::new(),
         journal_cut: false,
         entries_skipped: 0,
+        not_read: None,
     };
     Answer {
         text: message,

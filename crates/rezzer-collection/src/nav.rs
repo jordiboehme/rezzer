@@ -37,8 +37,13 @@ use rezzer_render::render_level_overview;
 use serde::Serialize;
 
 use crate::journal::{Entry, JournalKind, load_bounded};
-use crate::overview::{OVERVIEW_FILE, PAGE_ITEMS, child_page, facts, is_removed_marker};
+use crate::overview::{
+    OVERVIEW_FILE, PAGE_ITEMS, child_page, facts, is_removed_marker, not_read_pages,
+};
 use crate::state::{RunFile, RunStatus, STATE_DIR};
+
+/// What is said wherever a journal was not read to its end.
+pub const JOURNAL_CUT_WHY: &str = "the journal has more entries than the limit; they were not read";
 
 /// The longest journal line read; a longer one is skipped and counted as not read.
 const JOURNAL_LINE_MAX: usize = 4 * 1024 * 1024;
@@ -119,12 +124,24 @@ pub enum NavError {
         why: String,
     },
     /// The unit has no output file.
-    #[error("{address:?} was not converted ({why}); see the not-read page of its run")]
+    #[error(
+        "{address:?} was not converted ({why}); read {pages:?} for what was not read in its run"
+    )]
     NotConverted {
         /// The address.
         address: String,
         /// The journal's reason.
         why: String,
+        /// The address of the run's first not-read page.
+        pages: String,
+    },
+    /// The address is not in the part of the journal that was read.
+    #[error(
+        "{address:?} is not in the part of the journal that was read: {JOURNAL_CUT_WHY}, so it may be there; try again when no run is working on it, and if it stays, convert the source again to rewrite the journal"
+    )]
+    JournalCut {
+        /// The address.
+        address: String,
     },
     /// A file the journal names cannot be read.
     #[error("{address:?} cannot be read: {why}; convert the source again to rewrite it")]
@@ -162,6 +179,9 @@ pub enum Target {
     Unit(String),
     /// A part file of a unit.
     Part(String),
+    /// A not-read page of a run: `<run>/_not-read`, `<run>/_not-read-2` and so on (the file
+    /// name without `.md`, as the overview links it).
+    NotReadPage(String),
 }
 
 /// One page of Markdown.
@@ -172,6 +192,9 @@ pub struct Paged {
     pub page: usize,
     pub pages: usize,
     pub markdown: String,
+    /// The journal was cut (see [`ListPage::journal_cut`]): what the page was found or counted
+    /// from may miss entries.
+    pub journal_cut: bool,
 }
 
 /// One child in a list.
@@ -201,6 +224,9 @@ pub struct ListPage {
     pub journal_cut: bool,
     /// Journal entries skipped because they name a path that is not plain.
     pub entries_skipped: u64,
+    /// The address of the first not-read page of the run, when the level (or the unit) counts
+    /// something that was not read.
+    pub not_read: Option<String>,
 }
 
 impl ListPage {
@@ -225,7 +251,7 @@ impl ListPage {
             self.page, self.pages, self.total
         );
         if self.journal_cut {
-            out.push_str("\nThe journal has more entries than the limit; they were not read.\n");
+            out.push_str(&journal_cut_note());
         }
         if self.entries_skipped > 0 {
             let _ = write!(
@@ -234,8 +260,59 @@ impl ListPage {
                 self.entries_skipped
             );
         }
+        if let Some(pages) = &self.not_read {
+            out.push_str(&not_read_note(pages));
+        }
         out
     }
+}
+
+/// The line that names the not-read pages of a run, after a list or an overview that counts
+/// something not read: the overview links the page as a file, this says its address.
+/// The line said after a page or a list read from a journal that was cut.
+pub fn journal_cut_note() -> String {
+    let mut why = JOURNAL_CUT_WHY.to_string();
+    if let Some(first) = why.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    format!("\n{why}.\n")
+}
+
+fn not_read_note(pages: &str) -> String {
+    format!("\nWhat was not read, and why, is on the not-read pages of the run: read {pages}.\n")
+}
+
+/// The address of the first not-read page of the run `run` (the page `_not-read.md` at the
+/// run root, without `.md`).
+fn not_read_address(run: &str) -> String {
+    format!("{run}/{}", NOT_READ_STEM)
+}
+
+/// The file name of the first not-read page without `.md`; later pages add `-<n>`.
+const NOT_READ_STEM: &str = "_not-read";
+
+/// The page number of a not-read page's leaf: `_not-read` is 1, `_not-read-<n>` is n for n of
+/// 2 or more, written without a leading zero (the only names the end of a run writes).
+fn not_read_page_number(leaf: &str) -> Option<usize> {
+    if leaf == NOT_READ_STEM {
+        return Some(1);
+    }
+    let digits = leaf.strip_prefix(NOT_READ_STEM)?.strip_prefix('-')?;
+    let n: usize = digits.parse().ok()?;
+    (n >= 2 && n.to_string() == digits).then_some(n)
+}
+
+/// `note` as a line of its own right after the frontmatter of `md` (at the start when there is
+/// none).
+fn with_note(mut md: String, note: &str) -> String {
+    match md.get(4..).and_then(|t| t.find("\n---\n")) {
+        Some(end) if md.starts_with("---\n") => {
+            let at = 4 + end + "\n---\n".len();
+            md.insert_str(at, &format!("\n{note}\n"));
+        }
+        _ => md.insert_str(0, &format!("{note}\n\n")),
+    }
+    md
 }
 
 /// A table cell: one line, the bar escaped.
@@ -254,6 +331,9 @@ struct RunInfo {
 /// Said in a counted overview of a finished run whose overview file cannot be used.
 const MISSING_OVERVIEW: &str = "The overview file of this level is missing or was refused (it is not a regular file). This overview is counted from the journal.";
 
+/// Said in a counted not-read page of a finished run whose page file cannot be used.
+const MISSING_NOT_READ: &str = "The file of this not-read page is missing or was refused (it is not a regular file). This page is counted from the journal.";
+
 const LINK_WHY: &str =
     "it is a link, and Rezzer does not follow links; give the real folder as the output";
 
@@ -270,6 +350,8 @@ pub struct Nav {
     root: Folder,
     runs: Vec<RunInfo>,
     page_tokens: usize,
+    /// The part size the live not-read pages are cut at.
+    part_size: usize,
     max_entries: u64,
     read: AtomicU64,
     generated_at: Option<String>,
@@ -289,11 +371,22 @@ fn all_plain(path: &str) -> bool {
     path.split('/').all(plain)
 }
 
-/// Whether the journal line of `e` names only plain paths.
+/// Whether the journal line of `e` names only plain paths. A walk loss is keyed
+/// `<level>//<name>` (see the engine): a journal key, not an address. Its level must be its
+/// plain `parent`; the name after `//` is a label (an archive entry's raw name may hold `..` or
+/// `/`), never split, joined or opened. Only a not-read line may have such a key.
 fn safe(e: &Entry) -> bool {
-    all_plain(&e.address)
-        && (e.parent.is_empty() || all_plain(&e.parent))
-        && e.outputs.iter().all(|o| all_plain(&o.path))
+    let outputs = || e.outputs.iter().all(|o| all_plain(&o.path));
+    if e.address.contains("//") {
+        return e.kind == JournalKind::NotRead
+            && !e.parent.is_empty()
+            && all_plain(&e.parent)
+            && e.address
+                .strip_prefix(e.parent.as_str())
+                .is_some_and(|rest| rest.starts_with("//"))
+            && outputs();
+    }
+    all_plain(&e.address) && (e.parent.is_empty() || all_plain(&e.parent)) && outputs()
 }
 
 /// The main Markdown file of a unit: `<address>.md` when it is an output, else the first
@@ -482,6 +575,7 @@ impl Nav {
             root,
             runs,
             page_tokens: limits.page_tokens,
+            part_size: limits.part_size,
             max_entries: limits.max_container_entries,
             read: AtomicU64::new(0),
             generated_at,
@@ -613,11 +707,14 @@ impl Nav {
             return match e.kind {
                 JournalKind::Level => Ok(Target::Level(address.to_string())),
                 JournalKind::Unit => Ok(Target::Unit(address.to_string())),
-                JournalKind::NotRead => Err(NavError::NotConverted {
-                    address: address.to_string(),
-                    why: e.why.clone().unwrap_or_else(|| "not read".to_string()),
-                }),
+                JournalKind::NotRead => Err(not_converted(address, e)),
             };
+        }
+        let (parent, leaf) = address.rsplit_once('/').unwrap_or_default();
+        // The not-read pages live at the run root; a unit never has their name (it is
+        // reserved, see `crate::RESERVED_IN_LEVEL`).
+        if !parent.contains('/') && not_read_page_number(leaf).is_some() {
+            return Ok(Target::NotReadPage(address.to_string()));
         }
         let is_part = view
             .entries
@@ -625,13 +722,32 @@ impl Nav {
             .filter(|e| e.kind == JournalKind::Unit && !is_removed_marker(e))
             .any(|e| parts_of(e).iter().any(|(a, _)| *a == address));
         if is_part {
-            Ok(Target::Part(address.to_string()))
-        } else {
-            Err(not_found())
+            return Ok(Target::Part(address.to_string()));
         }
+        // An entry the walk did not read (a link, a hidden file) has the journal key
+        // `<level>//<name>`: its source name answers with the reason.
+        if let Some(e) = view.entries.get(&format!("{parent}//{leaf}"))
+            && e.kind == JournalKind::NotRead
+            && !is_removed_marker(e)
+        {
+            return Err(not_converted(address, e));
+        }
+        if view.cut {
+            return Err(NavError::JournalCut {
+                address: address.to_string(),
+            });
+        }
+        Err(not_found())
     }
 
-    fn paged(&self, address: &str, page: usize, markdown: &str) -> Result<Paged, NavError> {
+    /// Page `page` of `markdown`; `cut` says the journal it came from was cut.
+    fn paged(
+        &self,
+        address: &str,
+        page: usize,
+        markdown: &str,
+        cut: bool,
+    ) -> Result<Paged, NavError> {
         let pages = rezzer_render::paginate(markdown, self.page_tokens);
         let count = pages.len().max(1);
         if page == 0 || page > count {
@@ -646,6 +762,7 @@ impl Nav {
             page,
             pages: count,
             markdown: pages.into_iter().nth(page - 1).unwrap_or_default(),
+            journal_cut: cut,
         })
     }
 
@@ -656,7 +773,7 @@ impl Nav {
         let Some(address) = address else {
             return match self.root_target() {
                 Target::Level(a) => self.level_overview(&a, None, page),
-                _ => self.paged("", page, &self.runs_markdown()),
+                _ => self.paged("", page, &self.runs_markdown(), false),
             };
         };
         let parts = self.split(address)?;
@@ -673,6 +790,11 @@ impl Nav {
                 is: "a file, not a level",
                 advice: "it has no overview; read it with read",
             }),
+            Target::NotReadPage(a) => Err(NavError::WrongKind {
+                address: a,
+                is: "a not-read page, not a level",
+                advice: "it has no overview; read it with read",
+            }),
             Target::Root => unreachable_root(address),
         }
     }
@@ -686,21 +808,78 @@ impl Nav {
         let name = level.split('/').next().unwrap_or_default();
         let run = self.run(name, level)?;
         let done = self.run_file(run)?.status == RunStatus::Done;
-        if done && let Some(text) = self.overview_file(level) {
-            return self.paged(level, page, &text);
-        }
+        // Read once: the counts of a live overview, and for every overview whether the level
+        // counts something not read, so the answer can name the page that says what and why.
         let view = match view {
             Some(v) => v,
             None => self.view(run)?,
         };
         let facts = facts(&view.entries, level, PAGE_ITEMS);
-        let at = self.generated_at();
-        let mut md = render_level_overview(&facts, done, &at, rezzer_pipeline::VERSION);
-        if done && let Some(end) = md.get(4..).and_then(|t| t.find("\n---\n")) {
-            let at = 4 + end + "\n---\n".len();
-            md.insert_str(at, &format!("\n{MISSING_OVERVIEW}\n"));
+        let mut md = match self.overview_file(level).filter(|_| done) {
+            Some(text) => text,
+            None => {
+                let at = self.generated_at();
+                let md = render_level_overview(&facts, done, &at, rezzer_pipeline::VERSION);
+                if done {
+                    with_note(md, MISSING_OVERVIEW)
+                } else {
+                    md
+                }
+            }
+        };
+        if facts.not_read + facts.removed > 0 {
+            md.push_str(&not_read_note(&not_read_address(name)));
         }
-        self.paged(level, page, &md)
+        self.paged(level, page, &md, view.cut)
+    }
+
+    /// A not-read page of the run `run`. A finished run gives the page file it wrote. When that
+    /// file is missing or refused, or the run is not finished, the page is counted live from
+    /// the journal, as the end of the run would write it.
+    fn not_read_page(
+        &self,
+        run: &RunInfo,
+        view: &View,
+        address: &str,
+        page: usize,
+    ) -> Result<Paged, NavError> {
+        let leaf = address.rsplit('/').next().unwrap_or_default();
+        let n = not_read_page_number(leaf).unwrap_or(1);
+        let done = self.run_file(run)?.status == RunStatus::Done;
+        let path = format!("{address}.md");
+        let named = view.entries.get(&run.name).is_some_and(|e| {
+            e.kind == JournalKind::Level && e.outputs.iter().any(|o| o.path == path)
+        });
+        if done && named {
+            let runs = self.guard_runs(address)?;
+            if let Ok(text) = self.read_text(address, &path, &run.name, &runs) {
+                return self.paged(address, page, &text, view.cut);
+            }
+        }
+        let pages = not_read_pages(
+            &view.entries,
+            &run.name,
+            self.part_size,
+            &self.generated_at(),
+        );
+        let Some(md) = pages.into_iter().nth(n - 1) else {
+            return Err(NavError::NotFound {
+                address: address.to_string(),
+                hint: match n {
+                    1 => ": nothing was left unread in this run".to_string(),
+                    _ => format!(
+                        ": the not-read pages start at {}",
+                        not_read_address(&run.name)
+                    ),
+                },
+            });
+        };
+        let note = if done {
+            MISSING_NOT_READ
+        } else {
+            rezzer_render::LABEL_NOT_FINISHED
+        };
+        self.paged(address, page, &with_note(md, note), view.cut)
     }
 
     /// The time a live overview is stamped with.
@@ -873,6 +1052,7 @@ impl Nav {
                     items,
                     journal_cut: false,
                     entries_skipped: 0,
+                    not_read: None,
                 })
             }
             Target::Level(a) => {
@@ -896,6 +1076,9 @@ impl Nav {
                         losses: c.losses,
                     })
                     .collect();
+                let counted = facts(&view.entries, &a, 1);
+                let not_read = (counted.not_read + counted.removed > 0)
+                    .then(|| not_read_address(a.split('/').next().unwrap_or_default()));
                 Ok(ListPage {
                     address: a,
                     page,
@@ -904,6 +1087,7 @@ impl Nav {
                     items,
                     journal_cut: view.cut,
                     entries_skipped: view.skipped,
+                    not_read,
                 })
             }
             Target::Unit(a) => {
@@ -950,11 +1134,17 @@ impl Nav {
                     items,
                     journal_cut: view.cut,
                     entries_skipped: view.skipped,
+                    not_read: None,
                 })
             }
             Target::Part(a) => Err(NavError::WrongKind {
                 address: a,
                 is: "a part of a file",
+                advice: "it has no children; read it with read",
+            }),
+            Target::NotReadPage(a) => Err(NavError::WrongKind {
+                address: a,
+                is: "a not-read page",
                 advice: "it has no children; read it with read",
             }),
         }
@@ -978,11 +1168,13 @@ impl Nav {
                                 .why
                                 .clone()
                                 .unwrap_or_else(|| "it has no output".to_string()),
+                            pages: not_read_address(parts[0]),
                         });
                     }
                 }
             }
             Target::Part(a) => format!("{a}.md"),
+            Target::NotReadPage(a) => return self.not_read_page(run, &view, &a, page),
             Target::Level(_) | Target::Root => {
                 return Err(NavError::WrongKind {
                     address: address.to_string(),
@@ -1003,7 +1195,16 @@ impl Nav {
             });
         }
         let text = self.read_text(address, &path, parts[0], &runs)?;
-        self.paged(address, page, &text)
+        self.paged(address, page, &text, view.cut)
+    }
+}
+
+/// The error of an address whose journal line says it was not read.
+fn not_converted(address: &str, e: &Entry) -> NavError {
+    NavError::NotConverted {
+        address: address.to_string(),
+        why: e.why.clone().unwrap_or_else(|| "not read".to_string()),
+        pages: not_read_address(address.split('/').next().unwrap_or_default()),
     }
 }
 

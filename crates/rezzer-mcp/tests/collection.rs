@@ -1227,3 +1227,68 @@ async fn navigation_refuses_case_variant_addresses() {
         assert_eq!(structured(&result)["status"], "failed", "{tool} {address}");
     }
 }
+
+/// Walk losses (a hidden file, a hidden folder, a link) are journal keys: nothing is skipped
+/// as unsafe, the live overview counts them as the stored one does, and the not-read page the
+/// overview links is read at its address.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn walk_losses_count_and_the_not_read_page_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 2);
+    let src_path = Path::new(&src);
+    std::fs::write(src_path.join(".DS_Store"), "finder\n").unwrap();
+    std::fs::create_dir(src_path.join(".git")).unwrap();
+    std::fs::write(src_path.join(".git/HEAD"), "ref\n").unwrap();
+    std::os::unix::fs::symlink(src_path.join("f000.txt"), src_path.join("link.txt")).unwrap();
+    let client = connect(setup().pipeline).await;
+    let id = start(&client, &src, &out).await;
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+
+    let result = call(
+        &client,
+        "list",
+        json!({ "output_dir": out, "address": "src" }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_eq!(s["entries_skipped"], 0, "{s}");
+    assert_eq!(s["not_read"], "src/_not-read", "{s}");
+    assert!(!text(&result).contains("skipped"), "{}", text(&result));
+
+    let not_read_row = |overview: &str| {
+        overview
+            .lines()
+            .find(|l| l.starts_with("| Not read |"))
+            .unwrap_or_else(|| panic!("{overview}"))
+            .to_string()
+    };
+    let result = call(&client, "overview", json!({ "output_dir": out })).await;
+    let stored = text(&result).to_string();
+    assert!(not_read_row(&stored).contains('3'), "{stored}");
+    assert!(stored.contains("read src/_not-read"), "{stored}");
+    std::fs::remove_file(Path::new(&out).join("src/_overview.md")).unwrap();
+    let result = call(&client, "overview", json!({ "output_dir": out })).await;
+    assert_eq!(not_read_row(text(&result)), not_read_row(&stored));
+
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/_not-read" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    assert!(text(&result).contains("src/link.txt"), "{}", text(&result));
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/link.txt" }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let said = text(&result);
+    assert!(
+        said.contains("symbolic link") && said.contains("src/_not-read"),
+        "{said}"
+    );
+}

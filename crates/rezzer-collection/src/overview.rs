@@ -476,6 +476,35 @@ fn cut_pages<T>(
     pages
 }
 
+/// The not-read pages of the run `run_leaf`, counted from `entries` and rendered as the end of
+/// a run renders them (see [`Pages::prepare`]), without writing them: for a navigation of a run
+/// that is not finished, or whose page file is missing. Empty when nothing was left unread.
+pub(crate) fn not_read_pages(
+    entries: &BTreeMap<String, Entry>,
+    run_leaf: &str,
+    part_size: usize,
+    generated_at: &str,
+) -> Vec<String> {
+    let version = rezzer_pipeline::VERSION;
+    let list: Vec<&Entry> = entries.values().collect();
+    let run_title = Index::build(&list).root_title(run_leaf);
+    let pages = cut_pages(
+        not_read_lines(&list, &run_title),
+        part_size,
+        &run_title,
+        version,
+    );
+    let count = pages.len();
+    pages
+        .into_iter()
+        .enumerate()
+        .map(|(i, page)| {
+            let lines: Vec<NotReadLine> = page.into_iter().map(|(_, line)| line).collect();
+            render_not_read(&lines, i + 1, count, &run_title, generated_at, version)
+        })
+        .collect()
+}
+
 /// The lines of `a` and `b` in key order (the keys of the two are distinct).
 fn merged<'a>(a: &'a BTreeMap<String, Entry>, b: &'a BTreeMap<String, Entry>) -> Vec<&'a Entry> {
     let mut list: Vec<(&String, &Entry)> = a.iter().chain(b.iter()).collect();

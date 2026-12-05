@@ -44,7 +44,9 @@ pub use names::{
     NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,
     level_name, plan_names,
 };
-pub use nav::{ListItem, ListPage, Nav, NavError, Paged, Target};
+pub use nav::{
+    JOURNAL_CUT_WHY, ListItem, ListPage, Nav, NavError, Paged, Target, journal_cut_note,
+};
 pub use pool::default_workers;
 pub use progress::{
     Progress, ProgressCell, ProgressLine, ProgressUnit, eta, eta_reading, summary_line,

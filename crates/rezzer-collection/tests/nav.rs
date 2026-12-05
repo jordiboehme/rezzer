@@ -370,6 +370,12 @@ fn a_hostile_journal_entry_is_skipped_and_counted() {
     let mut evil = unit("run/evil", "run", &["../../etc/passwd"]);
     evil.parent = "run".to_string();
     let evil_parent = unit("run/e2", "run/../..", &["run/e2.md"]);
+    // Only a not-read line may have a walk-loss key, and only under its own parent.
+    let unit_key = unit("run//u", "run", &["run/u.md"]);
+    let mut wrong_level = entry(JournalKind::NotRead, "other//x", "run");
+    wrong_level.why = Some("hidden".to_string());
+    let mut loss = entry(JournalKind::NotRead, "run//../x", "run");
+    loss.why = Some("name not valid, not read".to_string());
     make_run(
         dir.path(),
         "run",
@@ -379,14 +385,17 @@ fn a_hostile_journal_entry_is_skipped_and_counted() {
             unit("run/ok", "run", &["run/ok.md"]),
             evil,
             evil_parent,
+            unit_key,
+            wrong_level,
+            loss,
         ],
         &[],
     );
     let nav = nav(dir.path());
     let p = nav.list(Some("run"), 1).unwrap();
     assert_eq!(p.total, 1);
-    assert_eq!(p.entries_skipped, 2);
-    assert!(p.to_markdown().contains("2 journal entries were skipped"));
+    assert_eq!(p.entries_skipped, 4);
+    assert!(p.to_markdown().contains("4 journal entries were skipped"));
     assert!(nav.read("run/evil", 1).is_err());
 }
 
