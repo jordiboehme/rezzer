@@ -21,7 +21,7 @@ Call `rez` with the file and no `vision`. In most cases the Markdown is the answ
 
 Take a second step only when the answer depends on a picture marked `:status[Needs vision]{yellow}` and its content is not in the text. Examples are a chart, a diagram or a scanned page. If the answer does not depend on it, answer from the text and stop.
 
-The `rez` result lists in `needs_vision` the IDs of all pictures and regions that still need vision. The Embedded section has a table "Pictures that need vision" with each ID and its file. After a vision run it also has a table "Parts the vision run left out" with each part and why, for example a logo or a picture on a scanned page that was read as a whole. Picture files exist only when you set `output_dir` (`-o` on the command line). Without it the table says "not extracted".
+The `rez` result lists in `needs_vision` the IDs of all pictures and regions that still need vision. The Embedded section has a table "Pictures that need vision" with each ID and its file. When a vision run left a part out on purpose, it also has a table "Parts the vision run left out" with each part and why, for example a logo or a picture on a scanned page that was read as a whole. Picture files exist only when you set `output_dir` (`-o` on the command line). Without it the table says "not extracted".
 
 - If `rez` lists the `vision` option, call `rez` again on the same file. Set `vision` to a list of only the IDs you need, for example `page-3` and `page-7-pic-2`. The second call returns the whole document again. Note that `page` there is the page of the answer, not a page of the file. To keep the answer short, set `sections`, or follow the paging line at the end of each page of the answer until you find the reading. The IDs in `vision_read` in the result show which pictures the model read.
 - If `rez` does not list the `vision` option, the local model is not installed. Look at the picture file yourself (read the file again with `output_dir` to get it), or tell the user that `rezzer model pull` in a terminal turns on local vision.
@@ -57,7 +57,7 @@ A vision call takes 10 to 30 seconds for each picture or page. Rezzer reports pr
 - `status` is `complete`, `partial` or `failed`.
 - `pages` is the number of pages of the answer. A long answer ends with a line like "Page 1 of 3. Call rez again with page: 2 for the next page."
 - `needs_vision` is the list of IDs that still need vision. In the frontmatter the same key is a count.
-- `vision_read` lists the IDs of the pictures and pages the model read. A table that Rezzer read from the file is no picture, so its reading adds no ID here. `vision_failed` lists each part it could not read with its `id` and `reason`. To try a part again, put its `id` in `vision`.
+- `vision_read` lists the IDs of the pictures and pages the model read. A page with several pictures counts only when the model read all of them in the same call, so a retry of one part leaves the page out. A picture that you named by its own ID counts too, even when it needed no vision. A table that Rezzer read from the file is no picture, so its reading adds no ID here. `vision_failed` lists each part it could not read with its `id` and `reason`. To try a part again, put its `id` in `vision`.
 - When the model fails on a part that needs no vision, for example a table that Rezzer read from the file, the result stays `complete`. The loss is an info note and says that nothing of the file is missing.
 
 ### Markers

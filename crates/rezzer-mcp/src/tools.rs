@@ -507,9 +507,10 @@ pub struct RezOutput {
     /// are files in the bundle.
     pub needs_vision: Vec<String>,
     /// Ids of the pictures and pages the local vision model read in this call (`page-3`,
-    /// `page-3-pic-1`): an id is read when every part of it that needs vision and was asked
-    /// for was read. A table or figure Rezzer read itself is no picture: its reading adds no
-    /// id here.
+    /// `page-3-pic-1`): an id is read when every part of it in the file that needs vision was
+    /// read in this call, so one part read on its own leaves its page out. A picture named by
+    /// its own id counts even when it needs no vision. A table or figure Rezzer read itself is
+    /// no picture: its reading adds no id here.
     pub vision_read: Vec<String>,
     /// The parts the local vision model could not read in this call, with the reason. The id
     /// is the picture or page, or a part of a page (`page-3/table-1`); each id can be asked
