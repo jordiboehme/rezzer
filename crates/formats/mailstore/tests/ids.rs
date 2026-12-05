@@ -4,7 +4,7 @@
 
 use mailstore::{
     ContentKeyInput, KEY_HEX, MailKey, attachment_key, content_key, id_key, is_key_safe,
-    normalize_id, thread_key,
+    normalize_id, raw_content_key, thread_key,
 };
 
 fn key_of(raw: &str) -> MailKey {
@@ -290,4 +290,30 @@ fn attachment_key_refuses_a_short_input_in_debug() {
 fn leading_brackets_are_dropped() {
     assert_eq!(key_of("<<a@x>"), key_of("<a@x>"));
     assert_eq!(normalize_id("<<a@x").as_deref(), Some("a@x"));
+}
+
+#[test]
+fn raw_content_key_never_meets_the_other_keys() {
+    let input = ContentKeyInput {
+        date: "Mon, 1 Jan 2024 10:00:00 +0000",
+        from: "a@x",
+        to: "b@y",
+        subject: "Hello",
+        first_part: b"From: a@x\r\n\r\nbody",
+    };
+    let raw = raw_content_key(&input);
+    assert_ne!(
+        raw,
+        content_key(&input),
+        "the same input as decoded bytes differs"
+    );
+    assert_ne!(raw, id_key("a@x"));
+    assert_eq!(raw.as_str().len(), KEY_HEX);
+    assert!(is_key_safe(raw.as_str()));
+    assert_eq!(raw, raw_content_key(&input), "the same input, the same key");
+    let other = ContentKeyInput {
+        first_part: b"From: a@x\r\n\r\nbody2",
+        ..ContentKeyInput { ..input }
+    };
+    assert_ne!(raw, raw_content_key(&other));
 }

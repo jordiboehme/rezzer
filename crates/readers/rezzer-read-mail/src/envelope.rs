@@ -8,7 +8,7 @@
 
 use mailstore::{
     ContentKeyInput, GmailLabel, MailKey, MailboxRole, content_key, gmail_label, id_key,
-    normalize_id, parse_gmail_labels, thread_key,
+    normalize_id, parse_gmail_labels, raw_content_key, thread_key,
 };
 use mimeparts::{Caps, Envelope, Mailbox, Message, MimeError, Problem};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -20,8 +20,18 @@ use rezzer_model::{
 
 use crate::{MailRead, MessageContext, READER_ID};
 
-/// The loss of a mail without a usable Message-ID.
+/// The loss of a mail without a Message-ID field.
 const NO_MESSAGE_ID: &str = "no Message-ID: replies cannot point to this mail";
+
+/// The most characters of a written Message-ID a loss shows; past it the value is cut and
+/// ends in `...`. 998: the longest line RFC 5322 section 2.1.1 allows, so the value of a
+/// well-formed field is always shown whole, while a hostile field of 256 KiB stays out of the
+/// loss.
+const SHOWN_VALUE_CHARS: usize = 998;
+
+/// The loss of a mail whose content key is made from the whole message as written.
+const RAW_CONTENT_KEY: &str = "content key made from the whole mail as written: its first \
+     part has no decoded bytes (cut by a limit, or in a transfer encoding that is not known)";
 
 /// The characters of a Message-ID that are percent-encoded in a `mid:` resource (RFC 2392,
 /// which asks for the escapes of RFC 1738). Besides the controls (and every byte that is not
@@ -53,6 +63,23 @@ pub(crate) fn caps() -> Caps {
     Caps::default()
 }
 
+/// The caps of the parse a content key is made from. Fixed here, never taken from the read's
+/// caps or from the `mimeparts` defaults: a key must not change when a cap does, or one mail
+/// read under two settings would get two documents. The values are the `mimeparts` defaults
+/// of 2026-12 (their reasons are on [`Caps`]). When the read's caps differ, a mail without a
+/// Message-ID is parsed once more with these.
+pub(crate) fn key_caps() -> Caps {
+    Caps {
+        max_parts: 10_000,
+        max_depth: 4,
+        max_part_bytes: 64 << 20,
+        max_header_bytes: 256 << 10,
+        min_search_bytes: 4 << 20,
+        max_total_header_bytes: 4 << 20,
+        max_list_items: 1_000,
+    }
+}
+
 pub(crate) fn read(
     src: &Source,
     ctx: &MessageContext<'_>,
@@ -80,7 +107,7 @@ pub(crate) fn read(
         }
     };
     let mut losses = header_losses(&message.problems, &caps);
-    let mail = facts(&message, ctx, &mut losses);
+    let mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
     doc.facets.links = links(&mail);
     doc.properties.title = mail.subject.clone();
     doc.properties.description = Some(description(&mail));
@@ -192,28 +219,38 @@ fn is_id_field(field: &str) -> bool {
 }
 
 /// The mail facts of `message`, with the losses of fields kept raw or left out.
-fn facts(message: &Message, ctx: &MessageContext<'_>, losses: &mut Vec<Loss>) -> MailFacts {
+fn facts(
+    message: &Message,
+    raw: &[u8],
+    caps: &Caps,
+    ctx: &MessageContext<'_>,
+    losses: &mut Vec<Loss>,
+) -> MailFacts {
     let env = &message.envelope;
     let normalized = env.message_id.as_deref().and_then(normalize_id);
     let key = match &normalized {
         Some(id) => id_key(id),
         None => {
-            let written = message.header("Message-ID").is_some_and(|v| !v.is_empty());
-            if written {
-                losses.push(loss(
+            let written = message.header("Message-ID").filter(|v| !v.is_empty());
+            losses.push(match written {
+                Some(value) => loss(
                     "header/Message-ID",
-                    "the Message-ID field holds no usable id: it is left out".to_string(),
+                    format!(
+                        "the Message-ID field \"{}\" holds no usable id: replies cannot point \
+                         to this mail",
+                        shown(value)
+                    ),
                     LossReason::Damaged,
                     Severity::Info,
-                ));
-            }
-            losses.push(loss(
-                "header/Message-ID",
-                NO_MESSAGE_ID.to_string(),
-                LossReason::Unsupported,
-                Severity::Info,
-            ));
-            own_content_key(message)
+                ),
+                None => loss(
+                    "header/Message-ID",
+                    NO_MESSAGE_ID.to_string(),
+                    LossReason::Unsupported,
+                    Severity::Info,
+                ),
+            });
+            own_content_key(message, raw, caps, losses)
         }
     };
     let (date, date_written) = date(env, losses);
@@ -263,24 +300,76 @@ fn facts(message: &Message, ctx: &MessageContext<'_>, losses: &mut Vec<Loss>) ->
     mail
 }
 
-/// The content key of a mail without a usable Message-ID: Date, From, To and Subject as the
-/// header block holds them (unfolded), and the transfer-decoded bytes of the first part of the
-/// mail's own (a `message/rfc822` part is the mail's own; the parts inside it are not).
-fn own_content_key(message: &Message) -> MailKey {
-    let field = |name: &str| message.header(name).unwrap_or_default();
+/// `value` cut to [`SHOWN_VALUE_CHARS`] characters, with `...` when cut.
+fn shown(value: &str) -> String {
+    match value.char_indices().nth(SHOWN_VALUE_CHARS) {
+        Some((end, _)) => format!("{}...", &value[..end]),
+        None => value.to_string(),
+    }
+}
+
+/// The content key of a mail without a usable Message-ID, from the parse with [`key_caps`]
+/// (`message` itself when `caps` are those): Date, From, To and Subject as the header block
+/// holds them (unfolded), and the transfer-decoded bytes of the first part of the mail's own
+/// (a `message/rfc822` part is the mail's own; the parts inside it are not).
+///
+/// Empty bytes are never hashed in place of missing ones: when that part has no decoded bytes
+/// (cut by a cap, or in an unknown transfer encoding), or the parse fails, the key is
+/// [`raw_content_key`] over the whole message as written, with an Info loss. Two mails with the
+/// same four fields and different bodies must never share a key: one of them would be lost.
+/// Two copies of one mail that differ in their bytes then get two documents, which only keeps
+/// a copy.
+pub(crate) fn own_content_key(
+    message: &Message,
+    raw: &[u8],
+    caps: &Caps,
+    losses: &mut Vec<Loss>,
+) -> MailKey {
+    let fixed = key_caps();
+    let reparsed;
+    let message = if *caps == fixed {
+        message
+    } else {
+        match mimeparts::parse(raw, &fixed) {
+            Ok(m) => {
+                reparsed = m;
+                &reparsed
+            }
+            Err(_) => return raw_key(message, raw, losses),
+        }
+    };
     let first_part = message
         .parts
         .iter()
         .find(|p| p.in_message.is_none())
-        .and_then(|p| p.bytes())
-        .unwrap_or_default();
-    content_key(&ContentKeyInput {
+        .and_then(|p| p.bytes());
+    match first_part {
+        Some(first_part) => content_key(&key_input(message, first_part)),
+        None => raw_key(message, raw, losses),
+    }
+}
+
+/// The four header fields of a content key and the bytes after them.
+fn key_input<'a>(message: &'a Message, bytes: &'a [u8]) -> ContentKeyInput<'a> {
+    let field = |name: &str| message.header(name).unwrap_or_default();
+    ContentKeyInput {
         date: field("Date"),
         from: field("From"),
         to: field("To"),
         subject: field("Subject"),
-        first_part,
-    })
+        first_part: bytes,
+    }
+}
+
+/// [`raw_content_key`] over the whole message as written, with its loss.
+fn raw_key(message: &Message, raw: &[u8], losses: &mut Vec<Loss>) -> MailKey {
+    losses.push(loss(
+        "header/Message-ID",
+        RAW_CONTENT_KEY.to_string(),
+        LossReason::Unsupported,
+        Severity::Info,
+    ));
+    raw_content_key(&key_input(message, raw))
 }
 
 /// `date` (RFC 3339 with the mail's own offset) when the Date field has an instant, else
@@ -359,7 +448,9 @@ fn refs(field: &str, ids: &[String], losses: &mut Vec<Loss>) -> Vec<MailRef> {
 /// Where the mail is, from the mail and its mailbox only (never a file name or a position):
 /// `<mailbox path>#mid:<id>` (RFC 2392, the id percent-encoded), `mid:<id>` without a known
 /// mailbox, `#content:<key>` in place of the id for a mail without one. The mailbox is the
-/// first of the sorted folders, so the walk order never changes it.
+/// first of the sorted folders, so the walk order never changes it. The mailbox path is kept
+/// as written and may hold `#`; the id half never does (it is escaped), so the resource splits
+/// at its last `#`.
 fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> String {
     let fragment = match normalized {
         Some(id) => format!("mid:{}", utf8_percent_encode(id, MID_ESCAPED)),
@@ -372,9 +463,10 @@ fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> St
 }
 
 /// `sent` or `received`, or none: the direction an earlier read fixed; else `sent` in a Sent
-/// mailbox or with a Gmail `Sent` label; else `received` when no From address is one of the
-/// account's and the mailbox is a known one that is not Sent or the account's addresses are
-/// given; else none.
+/// mailbox or with a Gmail `Sent` label; else `received` when the From field has at least one
+/// address, none of them is one of the account's, and the mailbox is a known one that is not
+/// Sent or the account's addresses are given; else none. Without a From address `received` is
+/// never written: it would be a guess.
 fn direction(mail: &MailFacts, env: &Envelope, ctx: &MessageContext<'_>) -> Option<String> {
     if let Some(known) = &ctx.known_direction {
         return known.clone();
@@ -387,19 +479,26 @@ fn direction(mail: &MailFacts, env: &Envelope, ctx: &MessageContext<'_>) -> Opti
     if ctx.role == MailboxRole::Sent || sent_label {
         return Some("sent".to_string());
     }
-    let own = mail
+    let readable: Vec<&str> = mail
         .from
         .iter()
         .filter_map(|m| m.address.as_deref())
-        .any(|address| {
-            let address = address.to_lowercase();
-            ctx.account_addresses.contains(&address)
-        });
+        .collect();
+    // `received` says the From is not the account's: without a From address to compare,
+    // that would be a guess.
+    if readable.is_empty() {
+        return None;
+    }
+    let own = readable.iter().any(|address| {
+        let address = address.to_lowercase();
+        ctx.account_addresses.contains(&address)
+    });
     let known = ctx.role == MailboxRole::Other || !ctx.account_addresses.is_empty();
     (!own && known).then(|| "received".to_string())
 }
 
-/// `Mail from <first From> to <n> recipients, <date>`: the first From item (its address, or
+/// `Mail from <first From> to <n> recipients, <date>` (`recipient` when n is 1): the first From
+/// item (its address, or
 /// the item as written when it is no address), the count of To, Cc and Bcc items (an empty
 /// group is none), the date (RFC 3339, else as written). `from <x> ` is left out without a
 /// From item, `, <date>` without a date.
@@ -417,7 +516,12 @@ fn description(mail: &MailFacts) -> String {
         .flatten()
         .filter(|m| m.address.is_some() || m.name.is_some())
         .count();
-    out.push_str(&format!(" to {recipients} recipients"));
+    let noun = if recipients == 1 {
+        "recipient"
+    } else {
+        "recipients"
+    };
+    out.push_str(&format!(" to {recipients} {noun}"));
     if let Some(date) = mail.date.as_deref().or(mail.date_written.as_deref()) {
         out.push_str(&format!(", {date}"));
     }
@@ -444,6 +548,98 @@ fn links(mail: &MailFacts) -> Vec<DocLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mail without a Message-ID whose first part is nested two containers deep and is 40
+    /// bytes of base64 text.
+    const NESTED: &str = "From: a@example.com\r\nTo: b@example.net\r\nSubject: s\r\n\
+        Date: Sat, 1 Jan 2022 10:00:00 +0000\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"o\"\r\n\r\n--o\r\n\
+        Content-Type: multipart/alternative; boundary=\"i\"\r\n\r\n--i\r\n\
+        Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n\
+        VGhlIGZpcnN0IHBhcnQgb2YgdGhlIG1haWwsIGZvcnR5IGJ5dGVzLg==\r\n--i--\r\n--o--\r\n";
+
+    fn key_under(caps: &Caps) -> (MailKey, usize) {
+        let message = mimeparts::parse(NESTED.as_bytes(), caps).expect("a mail");
+        let mut losses = Vec::new();
+        let key = own_content_key(&message, NESTED.as_bytes(), caps, &mut losses);
+        (key, losses.len())
+    }
+
+    #[test]
+    fn content_key_does_not_change_with_the_caps_of_the_read() {
+        let (key, losses) = key_under(&caps());
+        assert_eq!(losses, 0, "the first part has its bytes");
+        let first_part = b"The first part of the mail, forty bytes.";
+        let expected = content_key(&ContentKeyInput {
+            date: "Sat, 1 Jan 2022 10:00:00 +0000",
+            from: "a@example.com",
+            to: "b@example.net",
+            subject: "s",
+            first_part,
+        });
+        assert_eq!(key, expected);
+        // Caps of the read that cut the first part, by size or by depth.
+        let small = Caps {
+            max_part_bytes: 10,
+            ..caps()
+        };
+        let shallow = Caps {
+            max_depth: 0,
+            ..caps()
+        };
+        for cut in [small, shallow] {
+            let message = mimeparts::parse(NESTED.as_bytes(), &cut).expect("a mail");
+            assert!(
+                message
+                    .parts
+                    .first()
+                    .and_then(|p| p.bytes())
+                    .is_none_or(|b| b != first_part),
+                "the read's caps cut the first part"
+            );
+            assert_eq!(key_under(&cut), (key.clone(), 0), "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn a_first_part_cut_under_the_key_caps_gives_a_raw_key() {
+        // A first part over the key caps' part limit has no bytes there: the whole mail as
+        // written is hashed, with a loss, and the read's caps do not change that.
+        let body = "A".repeat((64 << 20) + 4);
+        let mail = format!("From: a@example.com\r\nSubject: s\r\n\r\n{body}");
+        let message = mimeparts::parse(mail.as_bytes(), &key_caps()).expect("a mail");
+        let mut losses = Vec::new();
+        let key = own_content_key(&message, mail.as_bytes(), &key_caps(), &mut losses);
+        assert_eq!(key, raw_content_key(&key_input(&message, mail.as_bytes())));
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].what, RAW_CONTENT_KEY);
+        let roomy = Caps {
+            max_part_bytes: 128 << 20,
+            ..key_caps()
+        };
+        let message = mimeparts::parse(mail.as_bytes(), &roomy).expect("a mail");
+        let mut losses = Vec::new();
+        assert_eq!(
+            own_content_key(&message, mail.as_bytes(), &roomy, &mut losses),
+            key
+        );
+    }
+
+    #[test]
+    fn key_caps_are_fixed() {
+        assert_eq!(
+            key_caps(),
+            Caps {
+                max_parts: 10_000,
+                max_depth: 4,
+                max_part_bytes: 64 << 20,
+                max_header_bytes: 256 << 10,
+                min_search_bytes: 4 << 20,
+                max_total_header_bytes: 4 << 20,
+                max_list_items: 1_000,
+            }
+        );
+    }
 
     fn one(problem: Problem) -> Option<Loss> {
         let mut losses = header_losses(&[problem], &caps());

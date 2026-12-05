@@ -10,6 +10,7 @@ pub const KEY_HEX: usize = 24;
 
 const ID_PREFIX: &[u8] = b"rezzer-mail-id\0";
 const CONTENT_PREFIX: &[u8] = b"rezzer-mail-content\0";
+const RAW_CONTENT_PREFIX: &[u8] = b"rezzer-mail-content-raw\0";
 
 /// The key of one mail: [`KEY_HEX`] lowercase hex digits. Only this crate makes one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -214,8 +215,21 @@ pub struct ContentKeyInput<'a> {
 /// fields (unfolded, each with its length in front) and the bytes of the first leaf part. The prefix
 /// differs from the id prefix, so this is never equal to an [`id_key`].
 pub fn content_key(input: &ContentKeyInput<'_>) -> MailKey {
+    content_hash(CONTENT_PREFIX, input)
+}
+
+/// The key of a mail without a Message-ID whose first leaf part has no decoded bytes (cut by
+/// a cap, or in a transfer encoding no reader knows): as [`content_key`], with
+/// `input.first_part` holding the whole message as written. Its own prefix keeps it apart
+/// from a [`content_key`] whose first part happens to hold the same bytes, and from an
+/// [`id_key`].
+pub fn raw_content_key(input: &ContentKeyInput<'_>) -> MailKey {
+    content_hash(RAW_CONTENT_PREFIX, input)
+}
+
+fn content_hash(prefix: &[u8], input: &ContentKeyInput<'_>) -> MailKey {
     let mut h = Sha256::new();
-    h.update(CONTENT_PREFIX);
+    h.update(prefix);
     for field in [input.date, input.from, input.to, input.subject] {
         // Unfolding: a line break only carries the fold, the white space after it stays.
         let unfolded: String = field.chars().filter(|c| *c != '\r' && *c != '\n').collect();

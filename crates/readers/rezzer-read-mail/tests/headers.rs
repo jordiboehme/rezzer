@@ -252,13 +252,32 @@ fn unusable_message_id_counts_as_none() {
         "the Message-ID field is not in the content key"
     );
     let losses = losses_at(&r, "header/Message-ID");
-    assert_eq!(losses.len(), 2, "{losses:?}");
-    assert!(losses[0].what.contains("no usable id"), "{losses:?}");
-    assert_eq!(losses[0].severity, Severity::Info);
     assert_eq!(
-        losses[1].what,
-        "no Message-ID: replies cannot point to this mail"
+        losses.len(),
+        1,
+        "one loss that names the written value: {losses:?}"
     );
+    assert_eq!(
+        losses[0].what,
+        "the Message-ID field \"<@>\" holds no usable id: replies cannot point to this mail"
+    );
+    assert_eq!(losses[0].severity, Severity::Info);
+}
+
+#[test]
+fn written_message_id_in_the_loss_is_cut_at_the_line_limit() {
+    // 998 characters, the most RFC 5322 allows on one line, are shown whole; one more is cut.
+    let shown = |value: &str| {
+        let mail = A11.replace("<1234@local.machine.example>", value);
+        let r = read(&crlf(&mail));
+        losses_at(&r, "header/Message-ID")[0].what.clone()
+    };
+    let whole = format!("<{}>", "@".repeat(996));
+    assert!(shown(&whole).contains(&format!("\"{whole}\"")));
+    let long = format!("<{}>", "@".repeat(997));
+    let what = shown(&long);
+    assert!(!what.contains(&long), "{what}");
+    assert!(what.contains(&format!("\"{}...\"", &long[..998])), "{what}");
 }
 
 #[test]
@@ -400,6 +419,45 @@ fn direction_rules() {
         "addresses given and a foreign From"
     );
     assert_eq!(direction(A11, MailboxRole::Unknown, &account, None), None);
+    // `received` needs a From address to compare: without one, no direction is guessed.
+    let no_from = A2.replace("From: Mary Smith <mary@example.net>\n", "");
+    assert_eq!(
+        direction(&no_from, MailboxRole::Other, &none, None),
+        None,
+        "no From"
+    );
+    assert_eq!(
+        direction(&no_from, MailboxRole::Other, &account, None),
+        None
+    );
+    assert_eq!(
+        direction(&no_from, MailboxRole::Unknown, &account, None),
+        None
+    );
+    let unread_from = A2.replace("Mary Smith <mary@example.net>", "me at example dot org");
+    assert_eq!(
+        direction(&unread_from, MailboxRole::Other, &none, None),
+        None,
+        "only an unread From item"
+    );
+    assert_eq!(
+        direction(&unread_from, MailboxRole::Unknown, &account, None),
+        None
+    );
+    // One readable foreign address is enough, an unread item beside it does not count.
+    let mixed = A2.replace(
+        "From: Mary Smith <mary@example.net>",
+        "From: just words, Mary Smith <mary@example.net>",
+    );
+    assert_eq!(
+        direction(&mixed, MailboxRole::Other, &none, None).as_deref(),
+        Some("received")
+    );
+    // Still `sent` without a From in a Sent mailbox.
+    assert_eq!(
+        direction(&no_from, MailboxRole::Sent, &none, None).as_deref(),
+        Some("sent")
+    );
     // The From address is compared lowercased.
     let shouting = A11.replace("jdoe@machine.example", "JDoe@Machine.Example");
     assert_eq!(
@@ -447,7 +505,7 @@ fn description_is_a_fixed_template() {
     };
     assert_eq!(
         description(A2).as_deref(),
-        Some("Mail from mary@example.net to 1 recipients, 1997-11-21T10:01:10-06:00")
+        Some("Mail from mary@example.net to 1 recipient, 1997-11-21T10:01:10-06:00")
     );
     let many = A2.replace(
         "To: John Doe <jdoe@machine.example>",
@@ -461,24 +519,24 @@ fn description_is_a_fixed_template() {
     let cet = A2.replace("-0600", "CET");
     assert_eq!(
         description(&cet).as_deref(),
-        Some("Mail from mary@example.net to 1 recipients, Fri, 21 Nov 1997 10:01:10 CET"),
+        Some("Mail from mary@example.net to 1 recipient, Fri, 21 Nov 1997 10:01:10 CET"),
         "a date that does not parse as written"
     );
     let undated = A2.replace("Date: Fri, 21 Nov 1997 10:01:10 -0600\n", "");
     assert_eq!(
         description(&undated).as_deref(),
-        Some("Mail from mary@example.net to 1 recipients")
+        Some("Mail from mary@example.net to 1 recipient")
     );
     let unread_from = A2.replace("Mary Smith <mary@example.net>", "just words");
     assert_eq!(
         description(&unread_from).as_deref(),
-        Some("Mail from just words to 1 recipients, 1997-11-21T10:01:10-06:00"),
+        Some("Mail from just words to 1 recipient, 1997-11-21T10:01:10-06:00"),
         "an unread From item as written"
     );
     let no_from = A2.replace("From: Mary Smith <mary@example.net>\n", "");
     assert_eq!(
         description(&no_from).as_deref(),
-        Some("Mail to 1 recipients, 1997-11-21T10:01:10-06:00")
+        Some("Mail to 1 recipient, 1997-11-21T10:01:10-06:00")
     );
     let no_to = A2.replace("To: John Doe <jdoe@machine.example>\n", "");
     assert_eq!(
@@ -721,4 +779,49 @@ fn bytes_that_are_no_mail_fail_with_a_loss() {
     assert_eq!(losses.len(), 1, "{losses:?}");
     assert_eq!(losses[0].severity, Severity::Error);
     assert_eq!(losses[0].why, LossReason::Damaged);
+}
+
+/// A.1.1 without its Message-ID, its body under a transfer encoding no reader knows.
+fn unknown_encoding(body: &str) -> String {
+    without_id().replace(
+        "\n\nThis is a message just to say hello.\nSo, \"Hello\".\n",
+        &format!("\nMIME-Version: 1.0\nContent-Transfer-Encoding: x-weird\n\n{body}\n"),
+    )
+}
+
+#[test]
+fn content_key_never_hashes_missing_bytes() {
+    let a = read(&crlf(&unknown_encoding("AAA")));
+    let b = read(&crlf(&unknown_encoding("BBB")));
+    assert_ne!(
+        facts(&a).key,
+        facts(&b).key,
+        "different bodies, different keys"
+    );
+    let decoded = content_key(&ContentKeyInput {
+        date: "Fri, 21 Nov 1997 09:55:06 -0600",
+        from: "John Doe <jdoe@machine.example>",
+        to: "Mary Smith <mary@example.net>",
+        subject: "Saying Hello",
+        first_part: b"",
+    });
+    assert_ne!(
+        facts(&a).key,
+        decoded.as_str(),
+        "never a key over empty bytes"
+    );
+    let losses = losses_at(&a, "header/Message-ID");
+    assert_eq!(losses.len(), 2, "{losses:?}");
+    assert!(
+        losses[1]
+            .what
+            .contains("made from the whole mail as written"),
+        "{losses:?}"
+    );
+    assert_eq!(losses[1].severity, Severity::Info);
+    // The same mail read twice gets the same key.
+    assert_eq!(
+        facts(&a).key,
+        facts(&read(&crlf(&unknown_encoding("AAA")))).key
+    );
 }

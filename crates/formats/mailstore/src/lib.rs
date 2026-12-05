@@ -16,8 +16,8 @@
 //! `index`, `log` or `overview`.
 //!
 //! A mail with a Message-ID gets [`id_key`] over its [`normalize_id`] form; a mail without
-//! gets [`content_key`]. The two hash inputs start with different prefixes, so a content key
-//! is never equal to an id key. Keys come only from the mail, never from a path, a folder or
+//! gets [`content_key`] (or [`raw_content_key`] when its first part has no decoded bytes). The
+//! hash inputs start with different prefixes, so no two kinds of key are ever equal. Keys come only from the mail, never from a path, a folder or
 //! the order of reading. Never derive a key from a value that is not normalized: a wrong
 //! merge of two mails into one key is a wrong value.
 
@@ -33,7 +33,7 @@ mod roles;
 pub use emlx::{Emlx, EmlxError, parse_emlx, partial_part_path};
 pub use ids::{
     ContentKeyInput, KEY_HEX, MailKey, attachment_key, content_key, id_key, is_key_safe,
-    normalize_id, thread_key,
+    normalize_id, raw_content_key, thread_key,
 };
 pub use layout::{DirEntry, DirKind, MailboxPath, classify_dir, mailbox_path};
 pub use maildir::{is_maildir, maildirpp_path, unique_name};
