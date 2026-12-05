@@ -108,8 +108,10 @@ pub struct TestHooks {
     /// Called with `sync <folder path>` after each folder sync of a unit's outputs,
     /// `synced <address>` once a unit's outputs are all synced (on the worker that read it) and
     /// `append <address>` after each journal line of a unit, `remove <output path>` after each
-    /// move into `.rezzer/removed/`, `compact` right before the end's compaction and
-    /// `hash <run leaf>` right before a ZIP source is hashed, so a test sees their order.
+    /// move into `.rezzer/removed/`, `compact` right before the end's compaction,
+    /// `hash <run leaf>` right before a ZIP source is hashed and `classify <path>` when the
+    /// walk looks at a file or archive member (its path under the run), so a test sees their
+    /// order.
     pub events: Option<Hook>,
     /// Called with the planned run leaf after the plan and before the lock, so a test can
     /// change the output in between.
@@ -1816,6 +1818,7 @@ impl Run<'_> {
                 let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
                 let mut classify =
                     |folder: &Folder, name: &OsStr, meta: &rezzer_pipeline::Meta, rel: &str| {
+                        ctx.event(|| format!("classify {rel}"));
                         let was_level = known
                             .get(rel)
                             .map(|(kind, stamp)| (*kind == JournalKind::Level, *stamp));
@@ -2060,6 +2063,7 @@ impl Run<'_> {
         let keep = archive.nest < limits.max_container_depth;
         let mut classify =
             |index: usize, info: &zipguard::EntryInfo, rel: &str, read: &mut ReadMember<'_>| {
+                ctx.event(|| format!("classify {rel}"));
                 let (nested, bytes) = is_nested_zip(ctx, known, hidden, info, rel, read);
                 if let Some(bytes) = bytes
                     && keep

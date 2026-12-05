@@ -8,7 +8,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use common::{counting_pipeline, zip_of};
 use rezzer_collection::{
@@ -46,17 +46,29 @@ fn journal_keys(run: &Path) -> Vec<String> {
     load(&state).unwrap().entries.into_keys().collect()
 }
 
-/// Calls `cancel` when the events hook sees an event that starts with `at`.
-fn cancel_at(at: &'static str, cancel: &CancelToken) -> TestHooks {
+/// Calls `cancel` when the events hook sees an event that starts with `at`, and keeps every
+/// event in `seen`.
+fn cancel_at(at: &'static str, cancel: &CancelToken, seen: &Arc<Mutex<Vec<String>>>) -> TestHooks {
     let cancel = cancel.clone();
+    let seen = Arc::clone(seen);
     TestHooks {
         events: Some(Arc::new(move |event: &str| {
+            seen.lock().unwrap().push(event.to_string());
             if event.starts_with(at) {
                 cancel.cancel();
             }
         })),
         ..TestHooks::default()
     }
+}
+
+/// The paths of the `classify` events in `seen`, in order.
+fn classified(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    let seen = seen.lock().unwrap();
+    seen.iter()
+        .filter_map(|e| e.strip_prefix("classify "))
+        .map(str::to_string)
+        .collect()
 }
 
 /// A cancel before the walk stops it at its first folder: the run ends stopped, with no line
@@ -87,6 +99,28 @@ fn a_cancel_stops_the_folder_walk() {
     );
 }
 
+/// A cancel while a folder is walked stops the walk at the next folder: no file of a later
+/// folder is looked at.
+#[test]
+fn a_cancel_during_the_walk_stops_it_at_the_next_folder() {
+    let (_dir, src, out) = dirs();
+    for sub in ["a", "a/b", "c"] {
+        std::fs::create_dir_all(src.join(sub)).unwrap();
+        std::fs::write(src.join(sub).join("f.txt"), "text\n").unwrap();
+    }
+    let cancel = CancelToken::default();
+    let seen = Arc::default();
+    let (p, _) = counting_pipeline("1");
+    let o = ConvertOptions {
+        hooks: cancel_at("classify ", &cancel, &seen),
+        ..opts_for(ConvertSource::Path(src.clone()), &out, &cancel)
+    };
+    let r = convert(&p, &o).unwrap();
+    assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+    assert_eq!(classified(&seen).len(), 1, "{:?}", classified(&seen));
+    assert!(journal_keys(&r.run_dir).is_empty());
+}
+
 /// A cancel while an archive's members are walked stops that walk at the next member.
 #[test]
 fn a_cancel_stops_the_walk_of_an_archive() {
@@ -98,13 +132,20 @@ fn a_cancel_stops_the_walk_of_an_archive() {
     )
     .unwrap();
     let cancel = CancelToken::default();
+    let seen = Arc::default();
     let (p, _) = counting_pipeline("1");
     let o = ConvertOptions {
-        hooks: cancel_at("detect ", &cancel),
+        hooks: cancel_at("classify a.zip/", &cancel, &seen),
         ..opts_for(ConvertSource::Path(src.clone()), &out, &cancel)
     };
     let r = convert(&p, &o).unwrap();
     assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+    // The first member was looked at, then the walk stopped: no later member.
+    let members: Vec<String> = classified(&seen)
+        .into_iter()
+        .filter(|c| c.starts_with("a.zip/"))
+        .collect();
+    assert_eq!(members.len(), 1, "{members:?}");
     assert!(
         journal_keys(&r.run_dir).is_empty(),
         "{:?}",
@@ -121,12 +162,20 @@ fn a_cancel_stops_the_hash_of_the_source_archive() {
     std::fs::write(&zip, zip_of(&[("x.txt", b"x\n"), ("y.txt", b"y\n")])).unwrap();
     let cancel = CancelToken::default();
     let (p, reads) = counting_pipeline("1");
+    let seen = Arc::default();
     let o = ConvertOptions {
-        hooks: cancel_at("hash ", &cancel),
+        hooks: cancel_at("hash ", &cancel, &seen),
         ..opts_for(ConvertSource::Path(zip), &out, &cancel)
     };
     let r = convert(&p, &o).unwrap();
     assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+    // Stopped in the hash itself, not later at the walk.
+    assert!(
+        r.message.as_deref().is_some_and(|m| m.contains("hashed")),
+        "{:?}",
+        r.message
+    );
+    assert!(classified(&seen).is_empty(), "{:?}", classified(&seen));
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(
         !r.run_dir.join(".rezzer/journal.jsonl").exists() || journal_keys(&r.run_dir).is_empty()
