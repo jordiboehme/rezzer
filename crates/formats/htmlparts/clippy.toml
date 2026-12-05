@@ -40,4 +40,8 @@ disallowed-methods = [
   { path = "mail_parser::MessageRef::body_text", reason = "use the parts that are in the mail", allow-invalid = true },
   { path = "mail_parser::MessageRef::text_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
   { path = "mail_parser::MessageRef::html_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::body_preview", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_preview", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::html_to_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::text_to_html", reason = "use the parts that are in the mail", allow-invalid = true },
 ]

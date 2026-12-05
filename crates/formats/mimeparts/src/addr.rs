@@ -446,9 +446,12 @@ fn unescape(inner: &str, out: &mut String) {
 }
 
 /// Decodes RFC 2047 encoded words in a name through mail-parser's unstructured text decoder
-/// (the form of `Subject`, not an address parser).
+/// (the form of `Subject`, not an address parser), except a name in a charset of the
+/// replacement encoding.
 fn decode(name: &str) -> String {
-    if !name.contains("=?") {
+    // A charset of the replacement encoding would turn the name into one U+FFFD: it is
+    // kept as written (and named as a problem of its field).
+    if !name.contains("=?") || crate::charset::scan(name.as_bytes()).replacement {
         return name.to_string();
     }
     HeaderForm::Text

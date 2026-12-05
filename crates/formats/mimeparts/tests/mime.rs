@@ -10,7 +10,7 @@
 //! below count its search work at two sizes, and the `mime_parse` fuzz target runs it on
 //! arbitrary input.
 
-use mimeparts::{Caps, MimeError, Problem, parse, work_steps};
+use mimeparts::{Caps, MimeError, PartRole, Problem, parse, work_steps};
 
 /// A Chrome-style MHTML file: one `multipart/related` with the given parts, each
 /// `(content type, transfer encoding, body)`.
@@ -561,5 +561,28 @@ fn a_total_header_cut_lists_the_cut_parts_within_a_bound() {
     assert_eq!(
         ids.iter().map(String::as_str).collect::<Vec<_>>(),
         cut[..64]
+    );
+}
+
+#[test]
+fn a_multipart_cut_by_depth_is_an_attachment_without_bytes() {
+    // mail-parser does not tag a multipart past the depth cap as a multipart: it is a leaf
+    // in the attachments list, named by its cut and without bytes.
+    let caps = Caps {
+        max_depth: 1,
+        ..Caps::default()
+    };
+    let message = parse(&nested(3), &caps).expect("parses");
+    let cut: Vec<(&str, PartRole, bool)> = message
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.role, p.bytes().is_none()))
+        .collect();
+    assert_eq!(cut, vec![("1", PartRole::Attachment, true)]);
+    assert_eq!(
+        message.problems,
+        vec![Problem::DepthCut {
+            part: "1".to_string()
+        }]
     );
 }

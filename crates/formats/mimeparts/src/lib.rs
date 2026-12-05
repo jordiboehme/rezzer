@@ -29,6 +29,7 @@
 
 mod addr;
 mod b64;
+mod charset;
 mod cid;
 mod date;
 mod envelope;
@@ -174,6 +175,17 @@ pub enum Problem {
     /// the first ones are in the envelope, `more` were not read. `field` is the field's
     /// name (`References`, `To`, ...).
     ListCut { field: String, more: u64 },
+    /// A header field names a charset in an RFC 2047 encoded word or an RFC 2231 value that
+    /// cannot be decoded: unknown to mail-parser (its text is read as UTF-8, with
+    /// replacement characters where the bytes are not UTF-8), or one that WHATWG maps to the
+    /// replacement encoding (ISO-2022-KR, ISO-2022-CN, HZ-GB-2312; the text is kept as
+    /// written). `part` is `0` for the message's own header block; `field` is the field's
+    /// name (`Subject`, `From`, `Content-Type`, ...); `label` the first such label in it.
+    UnknownCharset {
+        part: String,
+        field: String,
+        label: String,
+    },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -212,10 +224,15 @@ pub enum PartRole {
     /// A body part of a `multipart/alternative` that has no version of the other type:
     /// the same part stands in the other body list too. It is listed once, as itself.
     Copied,
-    /// An image, audio or video part shown in the body (it may also be offered as an
-    /// attachment).
+    /// An image, audio or video part shown in the body, for example an inline picture of a
+    /// `multipart/mixed` (it may also be offered as an attachment). The `cid:` pictures of a
+    /// `multipart/related` are [`PartRole::Attachment`].
     MediaBody,
-    /// A part offered as an attachment and in no body list; a nested message too.
+    /// A part offered as an attachment and in no body list; a nested message too. The
+    /// pictures of a `multipart/related` that its HTML refers to by `cid:` are here as well,
+    /// whatever their disposition: RFC 8621 section 4.1.4 puts only the first part of a
+    /// related in the body. A container cut by depth comes out here too, without bytes and
+    /// named in [`Problem::DepthCut`].
     Attachment,
     /// A part in no list, for example the other parts of a `multipart/alternative` past
     /// the chosen ones.
@@ -230,8 +247,9 @@ impl PartRole {
             MpRole::CopiedBody => PartRole::Copied,
             MpRole::MediaBody => PartRole::MediaBody,
             MpRole::Attachment => PartRole::Attachment,
-            // A multipart is never listed as a leaf; one that reaches here (cut by depth or
-            // the search budget) is in no list of its own.
+            // Multiparts are walked, never listed. One cut by depth is not tagged a
+            // multipart by mail-parser: it comes out as `Attachment`, without bytes (see
+            // there). `Container` would be in no list of its own.
             MpRole::Container | MpRole::Dropped => PartRole::Dropped,
         }
     }
@@ -369,6 +387,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if root_cut {
         walk.header_cut("0", &root);
     }
+    charset_problems("0", &root, &TOP_DECODED, &mut walk.problems);
     if root.is_multipart() {
         walk.container(root, "", 1, None);
     } else {
@@ -409,18 +428,79 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
 }
 
 /// The header fields of a part in order: the name as written, the value unfolded and
-/// trimmed (the text form where mail-parser has one, else the raw bytes read lossily).
+/// trimmed (the text form where mail-parser has one, else the raw bytes read lossily). A
+/// text that names a charset of the replacement encoding is kept as written: decoded, it
+/// would be one U+FFFD.
 fn header_fields(part: &MessagePart<'_>) -> Vec<(String, String)> {
     part.headers()
         .iter()
         .map(|header| {
             let value = match header.value().as_text() {
-                Some(text) => unfold(text),
-                None => unfold(&String::from_utf8_lossy(header.raw_value())),
+                Some(text) if !charset::scan(header.raw_value()).replacement => unfold(text),
+                _ => unfold(&String::from_utf8_lossy(header.raw_value())),
             };
             (header.raw_name().to_string(), value)
         })
         .collect()
+}
+
+/// The fields of a message's own header block whose text mail-parser or `addr` decodes.
+const TOP_DECODED: [&str; 8] = [
+    "From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Subject", "Comments",
+];
+
+/// The fields of a part whose text or parameters are decoded.
+const PART_DECODED: [&str; 3] = ["Content-Type", "Content-Disposition", "Content-Description"];
+
+/// Names each field of `fields` in `part`'s header block that holds a charset label which
+/// cannot be decoded: one [`Problem::UnknownCharset`] per field, in header order, with the
+/// first such label.
+fn charset_problems(
+    id: &str,
+    part: &MessagePart<'_>,
+    fields: &[&str],
+    problems: &mut Vec<Problem>,
+) {
+    let mut named: Vec<&str> = Vec::new();
+    for header in part.headers().iter() {
+        let Some(field) = fields
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(header.raw_name()))
+        else {
+            continue;
+        };
+        if named.contains(field) {
+            continue;
+        }
+        if let Some(label) = charset::scan(header.raw_value()).first {
+            named.push(field);
+            problems.push(Problem::UnknownCharset {
+                part: id.to_string(),
+                field: (*field).to_string(),
+                label,
+            });
+        }
+    }
+}
+
+/// The raw value of the last field `name` of a part (the one mail-parser reads), unfolded.
+fn last_raw(part: &MessagePart<'_>, name: &str) -> Option<String> {
+    part.headers()
+        .iter()
+        .rev()
+        .find(|h| h.raw_name().eq_ignore_ascii_case(name))
+        .map(|h| unfold(&String::from_utf8_lossy(h.raw_value())))
+}
+
+/// The parameter `param` of the raw field as written, when it names a charset of the
+/// replacement encoding (decoded, it would be one U+FFFD).
+fn kept_raw(raw: Option<&str>, param: &str) -> Option<String> {
+    // An RFC 2231 value names its charset before its first `'`; read it as the value of
+    // an extended parameter.
+    charset::raw_param(raw?, param, |value| {
+        charset::scan(value.as_bytes()).replacement
+            || charset::scan(format!("*={value}").as_bytes()).replacement
+    })
 }
 
 /// Unfolds a header value: line breaks go (a field holds them only as folds), the ends
@@ -544,13 +624,34 @@ impl Walk<'_> {
                 None => ct.ctype().to_string(),
             },
         );
+        let raw_type = last_raw(&part, "Content-Type");
+        let raw_disposition = last_raw(&part, "Content-Disposition");
         let params: Vec<(String, String)> = content_type
             .map(|ct| {
                 ct.attributes()
-                    .map(|(n, v)| (n.to_string(), v.to_string()))
+                    .map(|(n, v)| {
+                        let value =
+                            kept_raw(raw_type.as_deref(), n).unwrap_or_else(|| v.to_string());
+                        (n.to_string(), value)
+                    })
                     .collect()
             })
             .unwrap_or_default();
+        // As mail-parser's `attachment_name`: the disposition's `filename`, else the type's
+        // `name`; a replacement-encoding value as written.
+        let disposition = part.content_disposition();
+        let filename = disposition
+            .and_then(|cd| cd.attribute("filename"))
+            .map(|v| {
+                kept_raw(raw_disposition.as_deref(), "filename").unwrap_or_else(|| v.to_string())
+            })
+            .or_else(|| {
+                params
+                    .iter()
+                    .find(|(n, _)| n == "name")
+                    .map(|(_, v)| v.clone())
+            });
+        charset_problems(&id, &part, &PART_DECODED, &mut self.problems);
         let charset = params
             .iter()
             .find(|(n, _)| n == "charset")
@@ -611,10 +712,8 @@ impl Walk<'_> {
             transfer_encoding,
             decoded_len,
             role: PartRole::of(&part),
-            disposition: part
-                .content_disposition()
-                .map(|cd| cd.ctype().to_ascii_lowercase()),
-            filename: part.attachment_name().map(str::to_string),
+            disposition: disposition.map(|cd| cd.ctype().to_ascii_lowercase()),
+            filename,
             headers: header_fields(&part),
             in_message: in_message.map(str::to_string),
             bytes,

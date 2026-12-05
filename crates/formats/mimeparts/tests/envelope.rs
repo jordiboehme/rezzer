@@ -1005,3 +1005,257 @@ Body.
         }]
     );
 }
+
+fn unknown(part: &str, field: &str, label: &str) -> Problem {
+    Problem::UnknownCharset {
+        part: part.to_string(),
+        field: field.to_string(),
+        label: label.to_string(),
+    }
+}
+
+#[test]
+fn unknown_charsets_are_named() {
+    let mail = message(
+        r#"From: =?x-bogus?Q?J=F6rg?= <j@example.com>
+To: a@example.net
+Subject: =?unknown-8bit?Q?Gr=FC=DFe?=
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*=x-bogus''%E9t%E9.pdf
+
+x
+--b
+Content-Type: application/pdf; name="=?x-made-up?Q?=C3=A9t=C3=A9.pdf?="
+
+y
+--b
+Content-Type: application/pdf; name="=?iso-8859-1?Q?=E9t=E9.pdf?="
+
+z
+--b--
+"#,
+        &Caps::default(),
+    );
+    // The text is read with replacement characters (or as UTF-8) and marked, never guessed.
+    assert_eq!(
+        mail.envelope.subject.as_deref(),
+        Some("Gr\u{FFFD}\u{FFFD}e")
+    );
+    assert_eq!(mail.envelope.from[0].name.as_deref(), Some("J\u{FFFD}rg"));
+    assert_eq!(
+        part(&mail, "1").filename.as_deref(),
+        Some("\u{FFFD}t\u{FFFD}.pdf")
+    );
+    // An unknown label over bytes that happen to be UTF-8: the text looks right, but it is
+    // not known to be, so it is marked too.
+    assert_eq!(part(&mail, "2").filename.as_deref(), Some("été.pdf"));
+    // A known label decodes and raises nothing.
+    assert_eq!(part(&mail, "3").filename.as_deref(), Some("été.pdf"));
+    assert_eq!(
+        mail.problems,
+        vec![
+            unknown("0", "From", "x-bogus"),
+            unknown("0", "Subject", "unknown-8bit"),
+            unknown("1", "Content-Disposition", "x-bogus"),
+            unknown("2", "Content-Type", "x-made-up"),
+        ]
+    );
+}
+
+#[test]
+fn replacement_charsets_keep_the_raw_text() {
+    // WHATWG maps ISO-2022-KR and HZ-GB-2312 to the replacement encoding: decoded, the whole
+    // word would become one U+FFFD. The text as written is kept instead, and marked.
+    let mail = message(
+        r#"From: =?iso-2022-kr?Q?Kim?= <k@example.com>
+Subject: =?iso-2022-kr?Q?Hello?= there
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: application/pdf; name="=?iso-2022-kr?Q?abc.pdf?="
+
+x
+--b
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*0*=hz-gb-2312''abc; filename*1*=.pdf
+
+y
+--b--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(
+        mail.envelope.subject.as_deref(),
+        Some("=?iso-2022-kr?Q?Hello?= there")
+    );
+    assert_eq!(
+        mail.header("Subject"),
+        Some("=?iso-2022-kr?Q?Hello?= there")
+    );
+    assert_eq!(
+        mail.envelope.from[0].name.as_deref(),
+        Some("=?iso-2022-kr?Q?Kim?=")
+    );
+    let one = part(&mail, "1");
+    assert_eq!(one.filename.as_deref(), Some("=?iso-2022-kr?Q?abc.pdf?="));
+    assert_eq!(
+        one.params,
+        vec![("name".to_string(), "=?iso-2022-kr?Q?abc.pdf?=".to_string())]
+    );
+    assert_eq!(
+        part(&mail, "2").filename.as_deref(),
+        Some("hz-gb-2312''abc.pdf")
+    );
+    assert_eq!(
+        mail.problems,
+        vec![
+            unknown("0", "From", "iso-2022-kr"),
+            unknown("0", "Subject", "iso-2022-kr"),
+            unknown("1", "Content-Type", "iso-2022-kr"),
+            unknown("2", "Content-Disposition", "hz-gb-2312"),
+        ]
+    );
+}
+
+#[test]
+fn part_role_shapes_are_pinned() {
+    let mail = message(
+        r#"From: a@example.com
+Content-Type: multipart/mixed; boundary="mixed"
+
+--mixed
+
+No Content-Type: plain text.
+--mixed
+Content-Type: text/plain; name="notes.txt"
+Content-Disposition: attachment; filename="notes.txt"
+
+Notes.
+--mixed
+Content-Type: image/jpeg
+Content-Disposition: inline; filename="photo.jpg"
+
+jpeg
+--mixed
+Content-Type: image/jpeg
+Content-ID: <pic@example.com>
+
+jpeg
+--mixed
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="../../x"
+
+x
+--mixed
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: text/html
+
+<img src="cid:a@example.com"><img src="cid:b@example.com">
+--rel
+Content-Type: image/png
+Content-ID: <a@example.com>
+
+png
+--rel
+Content-Type: image/png
+Content-ID: <b@example.com>
+Content-Disposition: inline; filename="b.png"
+
+png
+--rel--
+--mixed--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(
+        roles(&mail),
+        vec![
+            ("1", PartRole::TextBody),
+            ("2", PartRole::Attachment),
+            ("3", PartRole::MediaBody),
+            ("4", PartRole::MediaBody),
+            ("5", PartRole::Attachment),
+            ("6.1", PartRole::HtmlBody),
+            // RFC 8621 section 4.1.4: only the first part of a related is in the body; the
+            // pictures its HTML refers to by `cid:` are attachments, whatever their
+            // disposition.
+            ("6.2", PartRole::Attachment),
+            ("6.3", PartRole::Attachment),
+        ]
+    );
+    let bare = part(&mail, "1");
+    assert_eq!(bare.media_type, "text/plain");
+    assert!(bare.headers.is_empty());
+    assert_eq!(part(&mail, "2").filename.as_deref(), Some("notes.txt"));
+    assert_eq!(part(&mail, "3").filename.as_deref(), Some("photo.jpg"));
+    assert_eq!(part(&mail, "3").disposition.as_deref(), Some("inline"));
+    assert_eq!(part(&mail, "4").filename, None);
+    assert_eq!(
+        part(&mail, "4").content_id.as_deref(),
+        Some("pic@example.com")
+    );
+    // A file name is text: a path in it is kept as written, never used as a path here.
+    assert_eq!(part(&mail, "5").filename.as_deref(), Some("../../x"));
+}
+
+#[test]
+fn forwarded_message_with_its_own_attachments() {
+    let mail = message(
+        r#"From: a@example.com
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: text/plain
+
+See the forward.
+--outer
+Content-Type: message/rfc822
+
+From: b@example.net
+Subject: Inner
+Content-Type: multipart/mixed; boundary="inner"
+
+--inner
+Content-Type: text/plain
+
+Inner text.
+--inner
+Content-Type: application/pdf; name="inner.pdf"
+Content-Disposition: attachment; filename="inner.pdf"
+
+pdf
+--inner
+Content-Type: message/rfc822
+
+From: c@example.net
+Subject: Deepest
+
+Deepest text.
+--inner--
+--outer--
+"#,
+        &Caps::default(),
+    );
+    let shape: Vec<(&str, PartRole, Option<&str>)> = mail
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.role, p.in_message.as_deref()))
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            ("1", PartRole::TextBody, None),
+            ("2", PartRole::Attachment, None),
+            ("2.1", PartRole::TextBody, Some("2")),
+            ("2.2", PartRole::Attachment, Some("2")),
+            ("2.3", PartRole::Attachment, Some("2")),
+            ("2.3.1", PartRole::TextBody, Some("2.3")),
+        ]
+    );
+    assert_eq!(part(&mail, "2.2").filename.as_deref(), Some("inner.pdf"));
+}
