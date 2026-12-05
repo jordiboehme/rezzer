@@ -161,6 +161,12 @@ pub fn walk_folder_with(
     opts: &WalkOptions,
     classify: &mut Classify<'_>,
 ) -> io::Result<Walked> {
+    if opts.cancelled() {
+        return Ok(Walked {
+            cancelled: true,
+            ..Walked::default()
+        });
+    }
     let root_name = root
         .path()
         .file_name()
@@ -193,6 +199,7 @@ pub fn walk_folder_with(
         depth: 0,
         pending: first.into_iter(),
     }];
+    let mut cancelled = false;
     while let Some(top) = stack.last_mut() {
         let Some(next) = top.pending.next() else {
             stack.pop();
@@ -231,6 +238,11 @@ pub fn walk_folder_with(
                 });
             }
             Pending::Dir { name, leaf } => {
+                // Per folder: a stop ends the walk before the next folder is opened.
+                if st.opts.cancelled() {
+                    cancelled = true;
+                    break;
+                }
                 let address = join(&top.address, &leaf);
                 let rel = rel_of(&top.dirs, Some(&name));
                 let loss = |what: &str, why: String| WalkLoss {
@@ -314,7 +326,8 @@ pub fn walk_folder_with(
         }
     }
     let mut walked = st.walked;
-    walked.complete = !st.hit;
+    walked.complete = !st.hit && !cancelled;
+    walked.cancelled = cancelled;
     walked.unknown_levels = st.unknown;
     walked.unknown_levels.sort();
     walked

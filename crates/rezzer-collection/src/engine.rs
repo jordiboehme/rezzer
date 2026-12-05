@@ -527,14 +527,18 @@ fn open_zip(path: &Path) -> io::Result<Option<std::fs::File>> {
     Ok(is_zip_file(&file, &name)?.then_some(file))
 }
 
-/// The SHA-256 (lower case hex) of everything in `file`, read once from its start.
-fn hash_file(file: &std::fs::File) -> io::Result<String> {
+/// The SHA-256 (lower case hex) of everything in `file`, read once from its start. `cancel` is
+/// looked at before each block: a stop ends the hash with [`io::ErrorKind::Interrupted`].
+fn hash_file(file: &std::fs::File, cancel: &rezzer_limits::CancelToken) -> io::Result<String> {
     use std::io::{Seek, SeekFrom};
     let mut reader = file;
     reader.seek(SeekFrom::Start(0))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+        }
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
@@ -998,9 +1002,30 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     let (source_kind, source_sha256, top) = match plan.form {
         Form::Folder => (SourceKind::Folder, None, None),
         Form::ZipFile(file) => {
-            let sha = hash_file(&file).map_err(|e| {
-                ConvertError::Source(format!("cannot read {}: {e}", plan.source.display()))
-            })?;
+            let sha = match hash_file(&file, &opts.request.cancel) {
+                Ok(sha) => sha,
+                // Stopped before the run wrote anything: its run file stays as the last run
+                // left it, which still says what the folder holds, and the run ends stopped.
+                Err(_) if opts.request.cancel.is_cancelled() => {
+                    return Ok(RunReport {
+                        run_dir: run_path,
+                        address: plan.leaf,
+                        summary: Summary::default(),
+                        status: RunStatus::Stopped,
+                        message: Some(
+                            "stopped while the archive was hashed, before anything was written"
+                                .to_string(),
+                        ),
+                        spills: 0,
+                    });
+                }
+                Err(e) => {
+                    return Err(ConvertError::Source(format!(
+                        "cannot read {}: {e}",
+                        plan.source.display()
+                    )));
+                }
+            };
             (SourceKind::Zip, Some(sha), Some(Top::File(file)))
         }
         Form::ZipBytes(bytes) => {
@@ -1805,6 +1830,9 @@ impl Run<'_> {
                 walked = walk_folder_with(root, &self.leaf, limits, walk_opts, &mut classify)
                     .map_err(|e| format!("cannot list {}: {e}", ctx.source.display()))?;
                 drop(classify);
+                if walked.cancelled {
+                    return Ok((walked, Carried::default()));
+                }
                 self.detected = detected;
                 for item in std::mem::take(&mut walked.containers) {
                     let At::File { dirs, name } = item.at else {
@@ -1884,6 +1912,9 @@ impl Run<'_> {
             .map(|e| (e.source.clone(), (e.kind, e.stamp.clone())))
             .collect();
         for archive in found {
+            if walked.cancelled {
+                break;
+            }
             // Each outermost archive has its own total and entry count, shared with the
             // archives nested in it.
             let mut shared = Shared {
@@ -1945,6 +1976,10 @@ impl Run<'_> {
     ) -> Result<(), String> {
         let ctx = self.ctx;
         let limits = &ctx.pipeline.config().limits;
+        if walk_opts.cancelled() {
+            walked.cancelled = true;
+            return Ok(());
+        }
         let nested = archive.nest > 1;
         let stamp = if archive.stamp.is_empty() {
             String::new()
@@ -2018,6 +2053,10 @@ impl Run<'_> {
             &mut classify,
         );
         drop(classify);
+        if w.cancelled {
+            walked.cancelled = true;
+            return Ok(());
+        }
         let lines = (w.units.len() + w.levels.len() + w.losses.len()) as u64;
         if nested && lines > shared.lines_left {
             let why = archive::nested_entries_why(limits.max_container_entries);
@@ -2076,6 +2115,9 @@ impl Run<'_> {
                 walked,
                 carried,
             )?;
+            if walked.cancelled {
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -2206,8 +2248,14 @@ impl Run<'_> {
             include_hidden: ctx.opts.include_hidden,
             skip: self.skip,
             password_given: ctx.request.password.is_some(),
+            cancel: Some(ctx.request.cancel.clone()),
         };
         let (walked, carried) = self.walk(&walk_opts)?;
+        // A stop during the walk (or right after it) journals nothing of it: the run ends
+        // stopped, and the next one walks again.
+        if walked.cancelled || ctx.request.cancel.is_cancelled() {
+            return Ok(true);
+        }
         self.allow_appends(&walked)?;
 
         for level in &walked.levels {

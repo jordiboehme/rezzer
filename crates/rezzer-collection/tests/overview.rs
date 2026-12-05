@@ -807,7 +807,9 @@ fn a_stopped_or_cancelled_run_writes_counts_so_far() {
                 }
             }));
         } else {
-            cancel.cancel();
+            // After the walk: a cancel before it stops the walk, which journals nothing and
+            // writes no page (see tests/stop.rs).
+            o.hooks.before_read = Some(Arc::new(move |_: &str| cancel.cancel()));
         }
         let r = convert(&p, &o).unwrap();
         assert_eq!(r.status, RunStatus::Stopped, "{how}");

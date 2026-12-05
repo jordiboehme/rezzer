@@ -21,7 +21,7 @@ mod zip;
 use std::ffi::OsString;
 use std::io;
 
-use rezzer_limits::Limits;
+use rezzer_limits::{CancelToken, Limits};
 use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_with};
@@ -115,6 +115,9 @@ pub struct Walked {
     /// folder too deep, an unreadable folder) are listed in `losses` and do not clear it; an
     /// unreadable one is also in `unknown_levels`.
     pub complete: bool,
+    /// A cancel ended the walk early (see [`WalkOptions::cancel`]): what it gives is a part of
+    /// the source at most, and a run journals none of it.
+    pub cancelled: bool,
     /// Addresses of levels whose contents are unknown because a folder could not be opened or
     /// listed, or an entry in it could not be read (then the level's own address is listed). A
     /// re-run keeps old outputs under these addresses instead of treating them as deleted. Sorted.
@@ -125,7 +128,7 @@ pub struct Walked {
 pub(crate) const HIDDEN_WHY: &str = "hidden, not read; use --include-hidden";
 
 /// What a walk may do.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct WalkOptions {
     /// Walk hidden entries (a name that starts with `.`) too.
     pub include_hidden: bool,
@@ -136,6 +139,16 @@ pub struct WalkOptions {
     /// The request has a password. ZIP member passwords are not supported, so an encrypted
     /// member's reason then says so instead of "no password given".
     pub password_given: bool,
+    /// Looked at per folder and per archive member: once it is set the walk ends at once and
+    /// says so in [`Walked::cancelled`], so a stop is obeyed during the walk of a large tree.
+    pub cancel: Option<CancelToken>,
+}
+
+impl WalkOptions {
+    /// Whether the walk was told to stop.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(CancelToken::is_cancelled)
+    }
 }
 
 /// The stamp of a file at walk time: `f:<size>:<modified_ns>`. A re-run reads a unit again when

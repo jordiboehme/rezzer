@@ -302,6 +302,13 @@ impl<R: Read + Seek> ZipContainer<R> {
     ) -> Walked {
         let mut nested = BTreeSet::new();
         for index in 0..self.archive.entries().len() {
+            // Per member: a stop ends the walk before the next member may be unpacked.
+            if opts.cancelled() {
+                return Walked {
+                    cancelled: true,
+                    ..Walked::default()
+                };
+            }
             let info = self.archive.entries()[index].clone();
             let Ok(parts) = &info.parts else {
                 continue;
