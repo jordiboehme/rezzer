@@ -344,8 +344,16 @@ where
     let quit = service.waiting().await;
     stopper.stop_running_reads();
     let jobs = Arc::clone(&stopper.jobs);
-    // A panic here only loses the wait; the jobs were told to stop already.
-    let _ = tokio::task::spawn_blocking(move || jobs.wait_all(JOBS_STOP_WITHIN)).await;
+    // A panic here only loses the wait; the jobs were told to stop already. Runs that do not
+    // stop in time are named, as the process may end before they store their state.
+    let _ = tokio::task::spawn_blocking(move || {
+        if !jobs.wait_all(JOBS_STOP_WITHIN)
+            && let Some(line) = jobs::stop_wait_line(&jobs.still_working(), JOBS_STOP_WITHIN)
+        {
+            eprintln!("{line}");
+        }
+    })
+    .await;
     quit?;
     Ok(())
 }

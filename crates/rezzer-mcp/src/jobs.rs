@@ -210,6 +210,19 @@ impl Jobs {
         }
     }
 
+    /// The run folders of the jobs whose run thread still works, sorted.
+    pub fn still_working(&self) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .lock()
+            .jobs
+            .values()
+            .filter(|job| job.is_working())
+            .map(|job| job.run_dir.clone())
+            .collect();
+        folders.sort();
+        folders
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -301,6 +314,25 @@ impl Job {
             },
         }
     }
+}
+
+/// The one stderr line the server writes when jobs did not stop within `within` at the end of
+/// the connection: the run folders still working, which may stay marked as running. `None`
+/// when all stopped.
+pub fn stop_wait_line(folders: &[PathBuf], within: Duration) -> Option<String> {
+    if folders.is_empty() {
+        return None;
+    }
+    let list: Vec<String> = folders
+        .iter()
+        .map(|f| f.display().to_string().replace(['\n', '\r'], " "))
+        .collect();
+    Some(format!(
+        "rezzer: these runs were still working {} seconds after they were told to stop, and may \
+         stay marked as running: {}; a later run on the same source and output resumes them",
+        within.as_secs(),
+        list.join(", ")
+    ))
 }
 
 /// `path` with its nearest existing folder resolved (links, `..`, letter case as the file

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use rezzer_collection::{ConvertOptions, ConvertSource, ProgressCell, TestHooks};
 use rezzer_limits::Budget;
-use rezzer_mcp::jobs::{Jobs, MAX_RUNNING_JOBS};
+use rezzer_mcp::jobs::{Jobs, MAX_RUNNING_JOBS, stop_wait_line};
 use rezzer_model::{
     Completeness, Document, FormatId, ReadOptions, ReadOutcome, Reader, Registry, Source,
     source_info,
@@ -1365,4 +1365,40 @@ async fn a_second_job_on_a_held_output_is_refused_at_once() {
     jobs.start(Arc::clone(&pipeline), options(&src, &out))
         .unwrap();
     assert!(jobs.wait_all(Duration::from_secs(30)));
+}
+
+/// When a job does not stop within the wait at the end of the connection, its run folder is
+/// named in one line for stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_that_do_not_stop_in_time_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = held_source(dir.path(), 0);
+    let setup = setup();
+    setup.hold.store(true, Ordering::SeqCst);
+    setup.stubborn.store(true, Ordering::SeqCst);
+    let (hold, held) = (setup.hold.clone(), setup.held.clone());
+    let jobs = Jobs::new();
+    jobs.start(Arc::new(setup.pipeline), options(&src, &out))
+        .unwrap();
+    let mut steps = 0;
+    while !held.load(Ordering::SeqCst) {
+        steps += 1;
+        assert!(steps < 1500, "the run did not reach z.txt");
+        tokio::time::sleep(STEP).await;
+    }
+    jobs.cancel_all();
+    assert!(!jobs.wait_all(Duration::from_millis(50)));
+    let working = jobs.still_working();
+    let run = std::fs::canonicalize(&out).unwrap().join("src0");
+    assert_eq!(working, std::slice::from_ref(&run));
+    let line = stop_wait_line(&working, Duration::from_secs(10)).expect("a line");
+    assert!(!line.contains('\n'), "{line}");
+    assert!(
+        line.contains(&run.display().to_string()) && line.contains("10 seconds"),
+        "{line}"
+    );
+    hold.store(false, Ordering::SeqCst);
+    assert!(jobs.wait_all(Duration::from_secs(30)));
+    assert!(jobs.still_working().is_empty());
+    assert_eq!(stop_wait_line(&[], Duration::from_secs(10)), None);
 }
