@@ -18,7 +18,7 @@ use rezzer_model::{
     ReadOptions, ReadOutcome, ReaderInfo, Severity, Source, source_info,
 };
 
-use crate::{MailRead, MessageContext, READER_ID};
+use crate::{MailRead, MessageContext, READER_ID, parts};
 
 /// The loss of a mail without a Message-ID field.
 const NO_MESSAGE_ID: &str = "no Message-ID: replies cannot point to this mail";
@@ -57,17 +57,13 @@ const MID_ESCAPED: &AsciiSet = &CONTROLS
     .add(b'|')
     .add(b'}');
 
-/// The caps of the MIME parse of one mail: the defaults of `mimeparts`. The one place that
-/// sets them.
-pub(crate) fn caps() -> Caps {
-    Caps::default()
-}
-
 /// The caps of the parse a content key is made from. Fixed here, never taken from the read's
 /// caps or from the `mimeparts` defaults: a key must not change when a cap does, or one mail
 /// read under two settings would get two documents. The values are the `mimeparts` defaults
-/// of 2026-12 (their reasons are on [`Caps`]). When the read's caps differ, a mail without a
-/// Message-ID is parsed once more with these.
+/// of 2026-12 (their reasons are on [`Caps`]). The read's caps ([`crate::parts::caps`]) differ
+/// from these (a larger part limit, a deeper nesting), so a mail without a usable Message-ID
+/// is parsed once more with these: one more bounded parse of the same bytes, under these caps,
+/// and only for such mails (a mail with a Message-ID takes its key from the id).
 pub(crate) fn key_caps() -> Caps {
     Caps {
         max_parts: 10_000,
@@ -84,7 +80,7 @@ pub(crate) fn read(
     src: &Source,
     ctx: &MessageContext<'_>,
     _opts: &ReadOptions,
-    _budget: &Budget,
+    budget: &Budget,
 ) -> MailRead {
     let mut info = source_info(src);
     info.reader = Some(ReaderInfo {
@@ -92,7 +88,7 @@ pub(crate) fn read(
         version: env!("CARGO_PKG_VERSION").to_string(),
     });
     let mut doc = Document::new(info);
-    let caps = caps();
+    let caps = parts::caps(budget.limits());
     let message = match mimeparts::parse(src.bytes(), &caps) {
         Ok(message) => message,
         Err(error) => {
@@ -106,9 +102,14 @@ pub(crate) fn read(
             return outcome(doc, Completeness::Failed);
         }
     };
-    let mut losses = header_losses(&message.problems, &caps);
-    let mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
+    let mut losses = parts::problem_losses(&message, &caps);
+    let mut mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
+    let parts = parts::read_parts(&message, ctx, budget, &mut losses);
+    mail.attachments = parts.attachments;
+    mail.forwards = parts.forwards;
     doc.facets.links = links(&mail);
+    doc.facets.links.extend(parts.links);
+    doc.body.extend(parts.table);
     doc.properties.title = mail.subject.clone();
     doc.properties.description = Some(description(&mail));
     doc.facets.mail = Some(mail);
@@ -123,7 +124,9 @@ pub(crate) fn read(
     } else {
         Completeness::Complete
     };
-    outcome(doc, completeness)
+    let mut read = outcome(doc, completeness);
+    read.derived = parts.derived;
+    read
 }
 
 fn outcome(document: Document, completeness: Completeness) -> MailRead {
@@ -137,7 +140,7 @@ fn outcome(document: Document, completeness: Completeness) -> MailRead {
     }
 }
 
-fn loss(location: &str, what: String, why: LossReason, severity: Severity) -> Loss {
+pub(crate) fn loss(location: &str, what: String, why: LossReason, severity: Severity) -> Loss {
     Loss {
         location: location.to_string(),
         what,
@@ -146,16 +149,9 @@ fn loss(location: &str, what: String, why: LossReason, severity: Severity) -> Lo
     }
 }
 
-/// The losses of the problems of the mail's own header block (part `0`) and of its lists, in
-/// problem order. The problems of the parts are not mapped here.
-pub(crate) fn header_losses(problems: &[Problem], caps: &Caps) -> Vec<Loss> {
-    problems
-        .iter()
-        .filter_map(|problem| header_loss(problem, caps))
-        .collect()
-}
-
-fn header_loss(problem: &Problem, caps: &Caps) -> Option<Loss> {
+/// The loss of a problem of the mail's own header block (part `0`) or of its lists; `None`
+/// for a problem of a part ([`crate::parts::problem_losses`] maps every problem, once).
+pub(crate) fn header_loss(problem: &Problem, caps: &Caps) -> Option<Loss> {
     Some(match problem {
         Problem::ListCut { field, more } => {
             let unit = if is_id_field(field) {
@@ -347,6 +343,23 @@ pub(crate) fn own_content_key(
         Some(first_part) => content_key(&key_input(message, first_part)),
         None => raw_key(message, raw, losses),
     }
+}
+
+/// The Message-ID (as written, when it gives a key) and the key of a forwarded mail, as its
+/// own read gives them: the id key of its normalized Message-ID, else its content key. The
+/// bytes are parsed once with [`key_caps`], so a content key needs no second parse; `None`
+/// when they hold no mail. Cost: one bounded parse per forward of the mail itself, whose bytes
+/// are part of the mail (the forwards inside a forward are its own read's).
+pub(crate) fn forward_key(bytes: &[u8]) -> Option<(Option<String>, MailKey)> {
+    let fixed = key_caps();
+    let message = mimeparts::parse(bytes, &fixed).ok()?;
+    let env = &message.envelope;
+    let normalized = env.message_id.as_deref().and_then(normalize_id);
+    let key = match &normalized {
+        Some(id) => id_key(id),
+        None => own_content_key(&message, bytes, &fixed, &mut Vec::new()),
+    };
+    Some((normalized.and(env.message_id.clone()), key))
 }
 
 /// The four header fields of a content key and the bytes after them.
@@ -548,6 +561,11 @@ fn links(mail: &MailFacts) -> Vec<DocLink> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rezzer_limits::Limits;
+
+    fn caps() -> Caps {
+        crate::parts::caps(&Limits::default())
+    }
 
     /// A mail without a Message-ID whose first part is nested two containers deep and is 40
     /// bytes of base64 text.
@@ -642,9 +660,7 @@ mod tests {
     }
 
     fn one(problem: Problem) -> Option<Loss> {
-        let mut losses = header_losses(&[problem], &caps());
-        assert!(losses.len() <= 1);
-        losses.pop()
+        header_loss(&problem, &caps())
     }
 
     #[test]

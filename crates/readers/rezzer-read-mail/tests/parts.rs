@@ -1,0 +1,1044 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The parts of a mail: the parts table, the derived attachments and forwards, the MIME caps
+//! and the losses of the parts. Every mail is built in code (CPython `msg_07` and RFC 2046
+//! shapes, rewritten with example.com names).
+
+use std::sync::Arc;
+
+use mailstore::{attachment_key, is_key_safe};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{
+    Block, Bytes, Completeness, Confidence, Detection, DocLink, FormatId, Loss, LossReason,
+    MailAttachment, MailFacts, MailRef, ReadOptions, Severity, Source, plain_text,
+};
+use rezzer_read_mail::{
+    DerivedKind, MAIL_MIME_DEPTH, MailRead, MessageContext, SourceFormat, read_message,
+};
+use sha2::{Digest, Sha256};
+
+fn source(bytes: &[u8]) -> Source {
+    Source {
+        path: None,
+        name: "a.eml".into(),
+        mime: None,
+        bytes: Bytes::Owned(Arc::new(bytes.to_vec())),
+        sha256: "00".repeat(32),
+        size: bytes.len() as u64,
+        format: FormatId::Eml,
+        detection: Detection {
+            confidence: Confidence::Likely,
+            evidence: "mail".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+    }
+}
+
+/// Lines joined with CRLF, as a mail is sent.
+fn crlf(text: &str) -> Vec<u8> {
+    text.lines().collect::<Vec<_>>().join("\r\n").into_bytes()
+}
+
+fn read_under(bytes: &[u8], ctx: &MessageContext<'_>, limits: Limits) -> MailRead {
+    read_message(
+        &source(bytes),
+        ctx,
+        &ReadOptions::default(),
+        &Budget::new(limits),
+    )
+}
+
+fn read_with(bytes: &[u8], ctx: &MessageContext<'_>) -> MailRead {
+    read_under(bytes, ctx, Limits::default())
+}
+
+fn read(bytes: &[u8]) -> MailRead {
+    read_with(bytes, &MessageContext::alone(SourceFormat::Eml))
+}
+
+fn facts(read: &MailRead) -> &MailFacts {
+    read.outcome
+        .document
+        .facets
+        .mail
+        .as_ref()
+        .expect("the read has mail facts")
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The rows of the parts table (role `parts`) as text, the header row first; empty when
+/// there is no such table.
+fn parts_table(read: &MailRead) -> Vec<Vec<String>> {
+    let tables: Vec<&Vec<Vec<rezzer_model::Cell>>> = read
+        .outcome
+        .document
+        .body
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table {
+                role: Some(role),
+                rows,
+                ..
+            } if role == "parts" => Some(rows),
+            _ => None,
+        })
+        .collect();
+    assert!(tables.len() <= 1, "one parts table at most");
+    tables
+        .first()
+        .map(|rows| {
+            rows.iter()
+                .map(|row| row.iter().map(|c| plain_text(&c.inlines)).collect())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The part ids of the parts table, without the header row.
+fn listed(read: &MailRead) -> Vec<String> {
+    parts_table(read)
+        .into_iter()
+        .skip(1)
+        .map(|row| row[0].clone())
+        .collect()
+}
+
+fn losses_with(read: &MailRead, why: LossReason) -> Vec<&Loss> {
+    read.outcome
+        .document
+        .losses
+        .iter()
+        .filter(|l| l.why == why)
+        .collect()
+}
+
+fn losses_at<'a>(read: &'a MailRead, location: &str) -> Vec<&'a Loss> {
+    read.outcome
+        .document
+        .losses
+        .iter()
+        .filter(|l| l.location == location)
+        .collect()
+}
+
+fn has_attachment_links(read: &MailRead) -> Vec<&DocLink> {
+    read.outcome
+        .document
+        .facets
+        .links
+        .iter()
+        .filter(|l| l.kind == "has_attachment")
+        .collect()
+}
+
+/// `n` bytes that start like a GIF file and differ from each other.
+fn gif_bytes(n: usize) -> Vec<u8> {
+    let mut bytes = b"GIF89a".to_vec();
+    let mut x: u32 = 7;
+    while bytes.len() < n {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        bytes.push((x >> 16) as u8);
+    }
+    bytes
+}
+
+/// Standard base64 in lines of 76 characters.
+fn base64_lines(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out.as_bytes()
+        .chunks(76)
+        .map(|line| std::str::from_utf8(line).expect("ascii"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The decoded size of `dingusfish.gif` in CPython's `msg_07`.
+const DINGUS_BYTES: usize = 3512;
+
+/// The shape of CPython's `msg_07.txt`: a text part and `dingusfish.gif`.
+fn msg_07(gif: &[u8]) -> Vec<u8> {
+    crlf(&format!(
+        "MIME-Version: 1.0
+From: Barry <barry@example.com>
+To: Dingus Lovers <cravindogs@example.com>
+Subject: Here is your dingus fish
+Date: Fri, 20 Apr 2001 19:35:02 -0400
+Message-ID: <msg07@example.com>
+Content-Type: multipart/mixed; boundary=\"BOUNDARY\"
+
+--BOUNDARY
+Content-Type: text/plain; charset=\"us-ascii\"
+Content-Transfer-Encoding: 7bit
+
+Hi there,
+
+This is the dingus fish.
+
+--BOUNDARY
+Content-Type: image/gif; name=\"dingusfish.gif\"
+Content-Transfer-Encoding: base64
+content-disposition: attachment; filename=\"dingusfish.gif\"
+
+{}
+--BOUNDARY--
+",
+        base64_lines(gif)
+    ))
+}
+
+#[test]
+fn attachments_are_derived_with_keys() {
+    let gif = gif_bytes(DINGUS_BYTES);
+    let sha = sha256_hex(&gif);
+    let key = attachment_key(&sha);
+    assert!(is_key_safe(&key), "a hash key is always safe: {key}");
+    // A named attachment is derived even when the context knows no reader for it.
+    let r = read(&msg_07(&gif));
+    assert_eq!(r.derived.len(), 1, "{:?}", r.derived);
+    let d = &r.derived[0];
+    assert_eq!(d.kind, DerivedKind::Attachment);
+    assert_eq!(d.part, "2");
+    assert_eq!(d.name.as_deref(), Some("dingusfish.gif"));
+    assert_eq!(d.mime, "image/gif");
+    assert_eq!(d.bytes.len(), DINGUS_BYTES);
+    assert_eq!(d.bytes, gif);
+    assert_eq!(d.sha256, sha);
+    assert_eq!(d.key, key);
+    assert!(is_key_safe(&d.key));
+    assert_eq!(
+        facts(&r).attachments,
+        vec![MailAttachment {
+            name: Some("dingusfish.gif".into()),
+            mime: "image/gif".into(),
+            size: DINGUS_BYTES as u64,
+            sha256: sha.clone(),
+            key: key.clone(),
+            part: "2".into(),
+            inline: false,
+        }]
+    );
+    assert_eq!(
+        has_attachment_links(&r),
+        vec![&DocLink {
+            kind: "has_attachment".into(),
+            target: format!("attachment/{key}"),
+        }]
+    );
+    // The text part is body text: it is not listed.
+    assert_eq!(
+        parts_table(&r),
+        vec![
+            vec!["Part", "Type", "Name", "Size", "Role"],
+            vec!["2", "image/gif", "dingusfish.gif", "3512", "attachment"],
+        ]
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+#[test]
+fn the_part_size_cap_is_the_per_unit_limit_and_moves_both_ways() {
+    let gif = gif_bytes(DINGUS_BYTES);
+    let ctx = MessageContext::alone(SourceFormat::Eml);
+    let at = Limits {
+        max_file_bytes: DINGUS_BYTES as u64,
+        ..Limits::default()
+    };
+    let r = read_under(&msg_07(&gif), &ctx, at);
+    assert_eq!(r.derived.len(), 1, "a part at the limit is read");
+    assert!(losses_at(&r, "part/2").is_empty());
+
+    let under = Limits {
+        max_file_bytes: DINGUS_BYTES as u64 - 1,
+        ..Limits::default()
+    };
+    let r = read_under(&msg_07(&gif), &ctx, under);
+    assert!(r.derived.is_empty(), "a part over the limit has no bytes");
+    assert!(facts(&r).attachments.is_empty());
+    assert!(has_attachment_links(&r).is_empty());
+    let losses = losses_at(&r, "part/2");
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert_eq!(losses[0].severity, Severity::Warning);
+    assert!(
+        losses[0].what.contains("3512") && losses[0].what.contains("3511"),
+        "{}",
+        losses[0].what
+    );
+    // Listed without bytes, with the size the part has.
+    assert_eq!(
+        parts_table(&r)[1],
+        vec!["2", "image/gif", "dingusfish.gif", "3512", "attachment"]
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Partial);
+}
+
+/// The shape of the example of RFC 2046 Appendix A, with example.com names and real
+/// base64 in place of the placeholders. Its forward (part 5) has no Message-ID.
+fn rfc2046() -> Vec<u8> {
+    crlf(
+        "MIME-Version: 1.0
+From: Nathaniel Borenstein <nsb@example.com>
+To: Ned Freed <ned@example.com>
+Date: Fri, 07 Oct 1994 16:15:05 -0700
+Subject: A multipart example
+Message-ID: <rfc2046-a@example.com>
+Content-Type: multipart/mixed; boundary=unique-boundary-1
+
+This is the preamble area of a multipart message.
+
+--unique-boundary-1
+
+  ... Some text appears here ...
+
+--unique-boundary-1
+Content-type: text/plain; charset=US-ASCII
+
+This could have been part of the previous part, but
+illustrates explicit versus implicit typing of body
+parts.
+
+--unique-boundary-1
+Content-Type: multipart/parallel; boundary=unique-boundary-2
+
+--unique-boundary-2
+Content-Type: audio/basic
+Content-Transfer-Encoding: base64
+
+AAECAwQFBgcICQ==
+
+--unique-boundary-2
+Content-Type: image/jpeg
+Content-Transfer-Encoding: base64
+
+/9j/4AAQSkZJRg==
+
+--unique-boundary-2--
+
+--unique-boundary-1
+Content-type: text/enriched
+
+This is <bold><italic>enriched.</italic></bold>
+<smaller>as defined in RFC 1896</smaller>
+
+--unique-boundary-1
+Content-Type: message/rfc822
+
+From: Keld <keld@example.com>
+To: Nathaniel Borenstein <nsb@example.com>
+Subject: Additional text
+Content-Type: Text/plain; charset=ISO-8859-1
+Content-Transfer-Encoding: Quoted-printable
+
+  ... Additional text in ISO-8859-1 goes here ...
+
+--unique-boundary-1--
+",
+    )
+}
+
+#[test]
+fn forwarded_message_is_derived() {
+    let r = read(&rfc2046());
+    let forwards: Vec<_> = r
+        .derived
+        .iter()
+        .filter(|d| d.kind == DerivedKind::Forward)
+        .collect();
+    assert_eq!(forwards.len(), 1, "{:?}", r.derived);
+    let f = forwards[0];
+    assert_eq!(f.part, "5");
+    assert_eq!(f.mime, "message/rfc822");
+    assert_eq!(f.sha256, sha256_hex(&f.bytes));
+    assert!(is_key_safe(&f.key));
+    // The key is the one the forward's own read gives it (here a content key: the forward
+    // has no Message-ID).
+    let own = read_with(
+        &f.bytes,
+        &MessageContext {
+            depth: 1,
+            ..MessageContext::alone(SourceFormat::Eml)
+        },
+    );
+    assert_eq!(facts(&own).key, f.key);
+    assert_eq!(facts(&own).id_from.as_deref(), Some("content"));
+    assert_eq!(
+        facts(&r).forwards,
+        vec![MailRef {
+            id: String::new(),
+            key: f.key.clone(),
+        }]
+    );
+    assert!(
+        has_attachment_links(&r).contains(&&DocLink {
+            kind: "has_attachment".into(),
+            target: format!("mail/{}", f.key),
+        }),
+        "{:?}",
+        r.outcome.document.facets.links
+    );
+    // The forward is listed, the part inside it is not; the other parts without a reader
+    // and without a file name are listed only.
+    let listed = listed(&r);
+    assert!(listed.contains(&"5".to_string()), "{listed:?}");
+    assert!(!listed.iter().any(|id| id.starts_with("5.")), "{listed:?}");
+    let table = parts_table(&r);
+    let row = table.iter().find(|row| row[0] == "5").expect("a row");
+    assert_eq!(row[4], "forward");
+    assert!(
+        r.derived
+            .iter()
+            .all(|d| d.kind == DerivedKind::Forward || !d.mime.starts_with("text/enriched")),
+        "a part without a reader and without a name is not derived: {:?}",
+        r.derived
+    );
+}
+
+#[test]
+fn forward_key_from_a_message_id_matches_its_own_read() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: Fwd: report
+Message-ID: <outer@example.com>
+Content-Type: multipart/mixed; boundary=\"o\"
+
+--o
+Content-Type: text/plain
+
+See below.
+--o
+Content-Type: message/rfc822
+
+From: c@example.org
+Subject: Report
+Message-ID: <Inner.1@Example.ORG>
+
+Inner text.
+--o--
+",
+    );
+    let r = read(&mail);
+    assert_eq!(r.derived.len(), 1);
+    let f = &r.derived[0];
+    let own = read(&f.bytes);
+    assert_eq!(facts(&own).key, f.key);
+    assert_eq!(
+        facts(&r).forwards,
+        vec![MailRef {
+            id: facts(&own).id.clone().expect("an id"),
+            key: f.key.clone(),
+        }]
+    );
+}
+
+/// A mail that forwards a mail with a PDF attachment.
+fn forward_with_pdf() -> Vec<u8> {
+    crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: Fwd: the report
+Message-ID: <outer-pdf@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"outer\"
+
+--outer
+Content-Type: text/plain
+
+Outer words.
+--outer
+Content-Type: message/rfc822
+
+From: c@example.org
+To: a@example.com
+Subject: The report
+Message-ID: <inner-pdf@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"inner\"
+
+--inner
+Content-Type: text/plain
+
+Forwarded text body.
+--inner
+Content-Type: application/pdf; name=\"report.pdf\"
+Content-Disposition: attachment; filename=\"report.pdf\"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJSVFT0YK
+--inner--
+--outer--
+",
+    )
+}
+
+#[test]
+fn forward_parts_belong_to_the_forward() {
+    let reads_everything = |_: &[u8], _: &str| true;
+    let ctx = MessageContext {
+        reads: &reads_everything,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&forward_with_pdf(), &ctx);
+    assert_eq!(
+        r.derived.iter().map(|d| d.kind).collect::<Vec<_>>(),
+        vec![DerivedKind::Forward],
+        "the outer read derives the forward only"
+    );
+    assert_eq!(has_attachment_links(&r).len(), 1);
+    assert!(
+        facts(&r).attachments.is_empty(),
+        "no PDF in the outer facts"
+    );
+    assert_eq!(listed(&r), vec!["2"], "no PDF row in the outer parts table");
+    let body = format!("{:?}", r.outcome.document.body);
+    assert!(
+        !body.contains("Forwarded text body"),
+        "the outer body is not the forward's text"
+    );
+    // The forward's own read has the PDF.
+    let own = read_with(&r.derived[0].bytes, &MessageContext { depth: 1, ..ctx });
+    assert_eq!(
+        own.derived
+            .iter()
+            .map(|d| d.mime.as_str())
+            .collect::<Vec<_>>(),
+        vec!["application/pdf"]
+    );
+}
+
+#[test]
+fn forward_depth_moves_both_ways() {
+    let max = Limits::default().max_container_depth;
+    let inside = MessageContext {
+        depth: max - 1,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&forward_with_pdf(), &inside);
+    assert_eq!(r.derived.len(), 1, "a forward within the limit is derived");
+
+    let at = MessageContext {
+        depth: max,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&forward_with_pdf(), &at);
+    assert!(r.derived.is_empty(), "a forward past the limit is not read");
+    assert!(facts(&r).forwards.is_empty());
+    assert!(has_attachment_links(&r).is_empty());
+    assert_eq!(listed(&r), vec!["2"], "it is still listed");
+    let losses = losses_at(&r, "part/2");
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert_eq!(losses[0].severity, Severity::Warning);
+    assert_eq!(r.outcome.completeness, Completeness::Partial);
+}
+
+/// `mixed(alternative(text, html), forward)` where the forward is the same shape, `levels`
+/// forwards deep, each level with a `multipart/related` in its alternative.
+fn forwards_nested(levels: u32) -> String {
+    let mut inner = "From: z@example.org
+Subject: Bottom
+Message-ID: <bottom@example.org>
+Content-Type: text/plain
+
+Bottom text."
+        .to_string();
+    for level in 0..levels {
+        inner = format!(
+            "From: f{level}@example.org
+Subject: Level {level}
+Message-ID: <level-{level}@example.org>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"m{level}\"
+
+--m{level}
+Content-Type: multipart/alternative; boundary=\"a{level}\"
+
+--a{level}
+Content-Type: text/plain
+
+Plain {level}.
+--a{level}
+Content-Type: multipart/related; boundary=\"r{level}\"
+
+--r{level}
+Content-Type: text/html
+
+<p>Html {level}</p>
+--r{level}
+Content-Type: image/png
+Content-ID: <pic{level}@example.org>
+
+PNG
+--r{level}--
+--a{level}--
+--m{level}
+Content-Type: message/rfc822
+
+{inner}
+--m{level}--"
+        );
+    }
+    inner
+}
+
+/// The losses that name a part cut by the depth cap.
+fn depth_losses(read: &MailRead) -> Vec<&Loss> {
+    read.outcome
+        .document
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("nested deeper"))
+        .collect()
+}
+
+#[test]
+fn ordinary_forward_is_not_cut_by_depth() {
+    assert!(
+        MAIL_MIME_DEPTH >= 4 + 2 * Limits::default().max_container_depth,
+        "every forward level the container depth allows fits"
+    );
+    // mixed, alternative, a forwarded mixed plus alternative mail.
+    let one = crlf(&forwards_nested(1));
+    let r = read(&one);
+    assert!(
+        depth_losses(&r).is_empty(),
+        "{:?}",
+        r.outcome.document.losses
+    );
+    assert_eq!(r.derived.len(), 1);
+    // Every forward level the default container depth allows, each with a related part.
+    let deep = crlf(&forwards_nested(Limits::default().max_container_depth));
+    let parsed = mimeparts::parse(&deep, &mimeparts::Caps::default()).expect("a mail");
+    assert!(
+        parsed
+            .problems
+            .iter()
+            .any(|p| matches!(p, mimeparts::Problem::DepthCut { .. })),
+        "the mimeparts default would cut it"
+    );
+    let r = read(&deep);
+    assert!(
+        depth_losses(&r).is_empty(),
+        "{:?}",
+        r.outcome.document.losses
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+/// A mail whose multiparts nest `levels` deep, with one text leaf at the bottom.
+fn nested(levels: u32) -> Vec<u8> {
+    let mut m = b"From: a@example.com\r\nMessage-ID: <nested@example.com>\r\nMIME-Version: 1.0\r\n"
+        .to_vec();
+    for level in 0..levels {
+        m.extend_from_slice(
+            format!("Content-Type: multipart/mixed; boundary=\"L{level}\"\r\n\r\n--L{level}\r\n")
+                .as_bytes(),
+        );
+    }
+    m.extend_from_slice(b"Content-Type: text/plain\r\n\r\nbottom\r\n");
+    for level in (0..levels).rev() {
+        m.extend_from_slice(format!("--L{level}--\r\n").as_bytes());
+    }
+    m
+}
+
+#[test]
+fn mail_mime_depth_moves_both_ways() {
+    // `MAIL_MIME_DEPTH` multiparts, the mail's own included (as `mimeparts` counts them).
+    let at = read(&nested(MAIL_MIME_DEPTH));
+    assert!(
+        depth_losses(&at).is_empty(),
+        "{:?}",
+        at.outcome.document.losses
+    );
+    assert!(listed(&at).is_empty(), "the bottom text is body text");
+
+    let past = read(&nested(MAIL_MIME_DEPTH + 1));
+    let losses = depth_losses(&past);
+    assert_eq!(losses.len(), 1, "{:?}", past.outcome.document.losses);
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert!(losses[0].location.starts_with("part/"), "{losses:?}");
+    // The cut container is listed without a size: it has no bytes, and 0 would be a wrong
+    // value.
+    let table = parts_table(&past);
+    assert_eq!(table.len(), 2, "{table:?}");
+    assert_eq!(table[1][3], "");
+    assert_eq!(past.outcome.completeness, Completeness::Partial);
+}
+
+#[test]
+fn hostile_nesting_stays_within_the_search_budget() {
+    if mimeparts::work_steps().is_none() {
+        return;
+    }
+    // Far deeper than the cap: the boundary search budget is (MAIL_MIME_DEPTH + 1) times the
+    // input plus the floor; the reader adds no pass of its own over the bytes.
+    for levels in [60, 240] {
+        let mail = nested(levels);
+        let before = mimeparts::work_steps().expect("debug build");
+        let r = read(&mail);
+        let steps = mimeparts::work_steps().expect("debug build") - before;
+        assert_eq!(depth_losses(&r).len(), 1);
+        let floor = mimeparts::Caps::default().min_search_bytes;
+        let factor = u64::from(MAIL_MIME_DEPTH) + 1 + 4;
+        assert!(
+            steps <= floor + factor * mail.len() as u64,
+            "{levels}: {steps} steps for {} bytes",
+            mail.len()
+        );
+    }
+}
+
+#[test]
+fn encrypted_body_is_a_named_loss() {
+    // RFC 3156 section 4.
+    let pgp = crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: secret
+Message-ID: <pgp@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; boundary=foo;
+   protocol=\"application/pgp-encrypted\"
+
+--foo
+Content-Type: application/pgp-encrypted
+
+Version: 1
+
+--foo
+Content-Type: application/octet-stream
+
+-----BEGIN PGP MESSAGE-----
+
+hIwDY32hYGCE8MkBA/wOu7d45aUxF4Q0RKJprD3v5Z9K1YcRJ2fve87lMlDlx4Oj
+=XO1y
+-----END PGP MESSAGE-----
+
+--foo--
+",
+    );
+    let r = read(&pgp);
+    let losses = losses_with(&r, LossReason::Encrypted);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(
+        losses[0].what,
+        "encrypted body (S/MIME or PGP), not decrypted"
+    );
+    assert_eq!(losses[0].severity, Severity::Warning);
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert_eq!(r.outcome.completeness, Completeness::Partial);
+
+    // RFC 8551 section 3.3, with a file name: still not derived.
+    let smime = crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: secret
+Message-ID: <smime@example.com>
+MIME-Version: 1.0
+Content-Type: application/pkcs7-mime; smime-type=Enveloped-Data; name=smime.p7m
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename=smime.p7m
+
+MIIBHgYJKoZIhvcNAQcDoIIBDzCCAQsCAQAxgcAwgb0CAQAwJjASMRAwDgYDVQQDEwdDYXJ0
+",
+    );
+    let r = read(&smime);
+    let losses = losses_with(&r, LossReason::Encrypted);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert_eq!(listed(&r), vec!["1"]);
+    assert_eq!(parts_table(&r)[1][4], "encrypted");
+
+    // A signed mail is read; its signature is listed, not derived, and no loss.
+    let signed = crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: signed
+Message-ID: <signed@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/signed; boundary=bar; micalg=pgp-sha256;
+   protocol=\"application/pgp-signature\"
+
+--bar
+Content-Type: text/plain
+
+Signed words.
+--bar
+Content-Type: application/pgp-signature; name=\"signature.asc\"
+Content-Disposition: attachment; filename=\"signature.asc\"
+
+-----BEGIN PGP SIGNATURE-----
+
+iQEzBAEBCAAdFiEE
+=abcd
+-----END PGP SIGNATURE-----
+--bar--
+",
+    );
+    let r = read(&signed);
+    assert!(losses_with(&r, LossReason::Encrypted).is_empty());
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert_eq!(
+        parts_table(&r)[1..],
+        [vec![
+            "2".to_string(),
+            "application/pgp-signature".into(),
+            "signature.asc".into(),
+            parts_table(&r)[1][3].clone(),
+            "signature".into(),
+        ]]
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+#[test]
+fn calendar_part_is_derived_and_unknown_part_is_listed() {
+    let mail = crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: Meeting
+Message-ID: <cal@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=\"c\"
+
+--c
+Content-Type: text/plain
+
+Please come.
+--c
+Content-Type: text/calendar; charset=utf-8; method=REQUEST
+
+BEGIN:VCALENDAR
+VERSION:2.0
+METHOD:REQUEST
+BEGIN:VEVENT
+UID:meeting-1@example.com
+DTSTART:20220101T100000Z
+SUMMARY:Meeting
+END:VEVENT
+END:VCALENDAR
+--c
+Content-Type: application/x-unknown
+
+opaque bytes
+--c--
+",
+    );
+    let reads_calendar = |bytes: &[u8], _: &str| bytes.starts_with(b"BEGIN:VCALENDAR");
+    let ctx = MessageContext {
+        reads: &reads_calendar,
+        ..MessageContext::alone(SourceFormat::Eml)
+    };
+    let r = read_with(&mail, &ctx);
+    assert_eq!(r.derived.len(), 1, "{:?}", r.derived);
+    let d = &r.derived[0];
+    assert_eq!((d.kind, d.part.as_str()), (DerivedKind::Attachment, "2"));
+    assert_eq!(d.mime, "text/calendar");
+    assert_eq!(d.name, None);
+    assert_eq!(facts(&r).attachments.len(), 1);
+    assert_eq!(facts(&r).attachments[0].part, "2");
+    assert_eq!(has_attachment_links(&r).len(), 1);
+    let table = parts_table(&r);
+    assert_eq!(listed(&r), vec!["2", "3"]);
+    assert_eq!(table[2][1], "application/x-unknown");
+    assert_eq!(table[2][4], "other");
+    assert_eq!(r.outcome.completeness, Completeness::Complete);
+}
+
+#[test]
+fn same_bytes_twice_are_one_derived_part_and_one_link() {
+    let gif = gif_bytes(100);
+    let part = |name: &str| {
+        format!(
+            "--B
+Content-Type: image/gif
+Content-Disposition: attachment; filename=\"{name}\"
+Content-Transfer-Encoding: base64
+
+{}
+",
+            base64_lines(&gif)
+        )
+    };
+    let mail = crlf(&format!(
+        "From: a@example.com
+Message-ID: <twice@example.com>
+Content-Type: multipart/mixed; boundary=\"B\"
+
+--B
+Content-Type: text/plain
+
+Two names.
+{}{}--B--
+",
+        part("a.gif"),
+        part("b.gif")
+    ));
+    let r = read(&mail);
+    assert_eq!(r.derived.len(), 1, "one document per key");
+    assert_eq!(has_attachment_links(&r).len(), 1);
+    let names: Vec<_> = facts(&r)
+        .attachments
+        .iter()
+        .map(|a| (a.part.as_str(), a.name.as_deref()))
+        .collect();
+    assert_eq!(names, vec![("2", Some("a.gif")), ("3", Some("b.gif"))]);
+}
+
+#[test]
+fn long_header_lists_are_capped_with_a_loss() {
+    let mail = |n: usize| {
+        let ids: Vec<String> = (0..n).map(|i| format!("<{i}@example.com>")).collect();
+        crlf(&format!(
+            "From: a@example.com
+To: b@example.net
+Subject: long thread
+Message-ID: <long@example.com>
+References: {}
+
+Body.
+",
+            ids.join("\n ")
+        ))
+    };
+    let small = mail(10_000);
+    let before = mimeparts::work_steps();
+    let r = read(&small);
+    let after = mimeparts::work_steps();
+    assert_eq!(facts(&r).references.len(), 1_000);
+    let losses = losses_at(&r, "header/References");
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(
+        losses[0].what,
+        "References cut at 1000 ids, 9000 more not written"
+    );
+    assert_eq!(losses[0].severity, Severity::Info);
+    let references = r
+        .outcome
+        .document
+        .facets
+        .links
+        .iter()
+        .filter(|l| l.kind == "references")
+        .count();
+    assert_eq!(references, 1_000, "the relations are capped too");
+    if let (Some(before), Some(after)) = (before, after) {
+        // A few passes over the input: the parse, the id scan, no work per id kept beyond
+        // the cap.
+        let steps = after - before;
+        assert!(
+            steps <= 8 * small.len() as u64,
+            "{steps} steps for {} bytes",
+            small.len()
+        );
+        let large = mail(40_000);
+        let before = mimeparts::work_steps().expect("debug build");
+        read(&large);
+        let large_steps = mimeparts::work_steps().expect("debug build") - before;
+        assert!(
+            large_steps <= 8 * large.len() as u64,
+            "{large_steps} steps for {} bytes",
+            large.len()
+        );
+    }
+}
+
+#[test]
+fn damaged_top_header_block_of_a_single_part_mail_is_a_header_loss() {
+    // A header block that runs to the end without a blank line.
+    let mail = crlf("From: a@example.com\nSubject: no body\nMessage-ID: <nb@example.com>");
+    let parsed = mimeparts::parse(&mail, &mimeparts::Caps::default()).expect("a mail");
+    let malformed: Vec<_> = parsed
+        .problems
+        .iter()
+        .filter(|p| matches!(p, mimeparts::Problem::Malformed { .. }))
+        .collect();
+    assert!(!malformed.is_empty(), "{:?}", parsed.problems);
+    let r = read(&mail);
+    let header = losses_at(&r, "header");
+    assert_eq!(
+        header.len(),
+        malformed.len(),
+        "{:?}",
+        r.outcome.document.losses
+    );
+    assert!(header[0].what.contains("no_blank_line"), "{header:?}");
+    assert_eq!(header[0].why, LossReason::Damaged);
+    assert!(
+        losses_at(&r, "part/1").is_empty(),
+        "the top block is not named as a part: {:?}",
+        r.outcome.document.losses
+    );
+}
+
+#[test]
+fn an_envelope_problem_and_a_part_problem_are_each_one_loss() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: =?x-no-such-charset?Q?Hello?=
+Message-ID: <two@example.com>
+Content-Type: multipart/mixed; boundary=\"p\"
+
+--p
+Content-Type: text/plain
+
+Words.
+--p
+Content-Type: application/octet-stream; name=\"x.bin\"
+Content-Transfer-Encoding: x-unknown-encoding
+
+abc
+--p--
+",
+    );
+    let r = read(&mail);
+    let subject = losses_at(&r, "header/Subject");
+    assert_eq!(subject.len(), 1, "{:?}", r.outcome.document.losses);
+    let part = losses_at(&r, "part/2");
+    assert_eq!(part.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(part[0].why, LossReason::Damaged);
+    // Every loss of the read comes from one problem: as many losses as problems.
+    let caps = mimeparts::Caps {
+        max_depth: MAIL_MIME_DEPTH,
+        max_part_bytes: Limits::default().max_file_bytes,
+        ..mimeparts::Caps::default()
+    };
+    let problems = mimeparts::parse(&mail, &caps).expect("a mail").problems;
+    assert_eq!(
+        r.outcome.document.losses.len(),
+        problems.len(),
+        "{:?} from {problems:?}",
+        r.outcome.document.losses
+    );
+    // A part without bytes is listed without a size and not derived.
+    assert!(r.derived.is_empty());
+    assert_eq!(parts_table(&r)[1][3], "");
+}

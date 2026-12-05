@@ -15,6 +15,16 @@
 #![forbid(unsafe_code)]
 
 mod envelope;
+mod parts;
+
+/// The deepest nesting of MIME containers read below a mail's own body (the `max_depth` of
+/// the mail's [`mimeparts::Caps`]). 10: the `mimeparts` default of 4 holds a mixed plus
+/// alternative plus related tree, and each `message/rfc822` adds 2 (the forward part and the
+/// multipart of the forwarded mail), so 4 + 2 x 3 lets every forward level the default
+/// `Limits::max_container_depth` (3) allows fit. A deeper hostile mail costs a boundary search
+/// budget of `MAIL_MIME_DEPTH + 1` times its length plus the floor (see
+/// [`mimeparts::Caps::min_search_bytes`]): bounded, and measured in the tests.
+pub const MAIL_MIME_DEPTH: u32 = 10;
 
 use mailstore::{MailboxPath, MailboxRole};
 use rezzer_limits::Budget;

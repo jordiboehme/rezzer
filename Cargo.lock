@@ -3218,6 +3218,7 @@ dependencies = [
  "percent-encoding",
  "rezzer-limits",
  "rezzer-model",
+ "sha2",
 ]
 
 [[package]]
