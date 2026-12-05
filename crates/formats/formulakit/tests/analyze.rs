@@ -200,6 +200,48 @@ fn copies_share_pattern_key() {
     assert_eq!(a.pattern_key, "=SUM(Data!C1:C1)+R1C[-1]");
 }
 
+/// A range written corner last to corner first (`B5:A7`) covers the same cells as `A5:B7`.
+/// The reference is kept with its first corner top left on each axis, and every `$` stays
+/// with its own coordinate (`A7:$A$5` is `A$5:$A7`), so a copy moves the same way. The
+/// display keeps the text of the file.
+#[test]
+fn reversed_ranges_are_ordered_per_axis() {
+    let range = |start: CellPos, end: CellPos, abs: [bool; 4]| Ref::Range {
+        sheet: None,
+        start,
+        end,
+        abs,
+        whole: Whole::None,
+    };
+    let at = pos(9, 9);
+
+    let a = analyze("=SUM(B5:A7)", Dialect::Excel, at).unwrap();
+    assert_eq!(a.display, "=SUM(B5:A7)");
+    assert_eq!(a.refs, vec![range(pos(4, 0), pos(6, 1), [false; 4])]);
+    assert_eq!(anchors(&a, "S"), vec!["S!A5:B7"]);
+    assert_eq!(a.pattern_key, "=SUM(R[-5]C[-9]:R[-3]C[-8])");
+    let forward = analyze("=SUM(A5:B7)", Dialect::Excel, at).unwrap();
+    assert_eq!(a.refs, forward.refs);
+    assert_eq!(a.pattern_key, forward.pattern_key);
+
+    let a = analyze("=SUM(A7:$A$5)", Dialect::Excel, at).unwrap();
+    assert_eq!(a.display, "=SUM(A7:$A$5)");
+    let flags = [true, false, false, true];
+    assert_eq!(a.refs, vec![range(pos(4, 0), pos(6, 0), flags)]);
+    assert_eq!(a.pattern_key, "=SUM(R5C[-9]:R[-3]C1)");
+
+    let a = analyze("=SUM($B$5:A7)", Dialect::Excel, at).unwrap();
+    assert_eq!(a.refs, vec![range(pos(4, 0), pos(6, 1), flags)]);
+    assert_eq!(a.pattern_key, "=SUM(R5C[-9]:R[-3]C2)");
+
+    let a = analyze("=SUM(B:A)+SUM(5:3)", Dialect::Excel, at).unwrap();
+    assert_eq!(anchors(&a, "S"), vec!["S!A:B", "S!3:5"]);
+    assert_eq!(a.pattern_key, "=SUM(C[-9]:C[-8])+SUM(R[-7]:R[-5])");
+
+    let a = analyze("=SUM(Sheet2!C3:A1)", Dialect::Excel, at).unwrap();
+    assert_eq!(anchors(&a, "Sheet2"), vec!["Sheet2!A1:C3"]);
+}
+
 #[test]
 fn let_and_lambda_params_are_not_names() {
     let a = excel("=LET(x,A1*2,x+1)");

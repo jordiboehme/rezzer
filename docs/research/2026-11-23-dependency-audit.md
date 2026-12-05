@@ -24,31 +24,37 @@ The dependency update for 0.2.0, as it stands on `chore/deps-0.2.0` at the close
 
 ### Bumped
 
+State of the branch after the update of 2026-12-05 (the pins are final; the old column is the pin on the integration branch):
+
 | Crate | Old | New | Commit |
 |---|---|---|---|
-| toml | 1.2.1 | 1.2.2 | ed2c9716 |
-| toml_parser (transitive) | 1.1.5 | 1.1.6 | ed2c9716 |
+| clap (clap_builder 4.6.10, clap_derive 4.6.9) | 4.6.7 | 4.6.10 | a40e23c2 |
+| saphyr-parser | 0.3.4 | 0.4.1 | 140c32c2, a40e23c2 (test first in f1f35b73) |
+| sha2 | 0.11.1 | 0.11.3 | a40e23c2 |
+| formualizer-parse (and formualizer-common) | 4.2.0 | 4.4.0 | a40e23c2, 49672630 |
+| toml | 1.2.1 | 1.2.3 | ed2c9716, 2e813a0a |
+| toml_parser (transitive) | 1.1.5 | 1.1.7 | 2e813a0a |
 | anyhow | 1.0.104 | 1.0.105 | ed2c9716 |
-| zip (workspace and fuzz) | 9.6.0 | 9.6.1 | ed2c9716 |
-| brotli-decompressor | 6.3.1 | 6.3.2 | 05f12452 |
-| saphyr-parser | 0.3.4 | 0.4.0 | 140c32c2 (test first in f1f35b73) |
-| rmcp and rmcp-macros | 3.10.0 | 3.11.0 | 200686db (tests in b8ec77c2 and f4726959) |
+| zip (workspace and fuzz) | 9.6.0 | 9.9.0 | ed2c9716, 55d038f2 |
+| brotli-decompressor | 6.3.1 | 6.4.2 | 05f12452, 4cb84e13, 49672630 |
+| calamine | 0.38.0 | 0.39.0 | f25fe826 |
+| lopdf | 0.47.0 | 0.48.0 | d3676249 |
+| pin-project-lite (transitive, lock only, workspace and fuzz) | 0.2.17 (yanked) | 0.2.19 | 49672630 |
+| rmcp and rmcp-macros | 3.10.0 | 3.11.0 (3.12.1 held, see below) | 200686db (tests in b8ec77c2 and f4726959) |
 
-- toml 1.2.2, anyhow 1.0.105, saphyr-parser 0.4.0 and rmcp 3.11.0 were taken ahead of the 7-day rule on Jordi's word of 2026-11-23. zip 9.6.1 carries a security fix in `ZipArchive::new`, which zipguard reaches.
+- Everything up to the update of 2026-12-03 was taken ahead of the 7-day rule on Jordi's word (see Decisions). zip 9.6.1 carried a security fix in `ZipArchive::new`, which zipguard reaches.
 - saphyr-parser 0.4.0 changes spans; a test pins the values of block scalars in frontmatter (f1f35b73).
 - rmcp 3.11.0: methods for prompts, resources and completion that Rezzer does not advertise now answer -32601, as the specification says. The change that drops non-object tool output (#1340) drops no Rezzer output. The tests pin the served methods, the negotiated version and the result shape of every tool. It adds one transitive crate, unicode-general-category 1.1.0.
-- The PDF scorecard after all bumps is identical to the baseline (below).
+- calamine 0.39.0 fixes RUSTSEC-2026-0628; `cargo deny` advisories pass without an ignore.
+- The PDF scorecard after the brotli-decompressor bump of 2026-12-03 is identical to the baseline of that day (below).
+- formualizer 4.4.0 orders reversed ranges on each axis; lopdf 0.48.0 holds reals as f64. The PDF scorecard tables after the update of 2026-12-05 are identical to the baseline of that day (see "Update of 2026-12-05").
 
 ### Held
 
 - hayro, hayro-interpret and hayro-syntax stay at 0.8.0. 0.9.0 drops `OutlineGlyph::font_cache_key`, which Rezzer uses (upstream issue #1620 is open); see "hayro". A dependabot ignore for the three crates is in PR #56.
 - No crate is held for the Rust floor.
 
-### Deferred
-
-- clap 4.6.7 to 4.6.8 reaches 7 full days at 2026-11-23 23:54 UTC.
-- zip 9.6.1 to 9.8.x is old enough from 2026-11-26 to 2026-11-30.
-- Both go into one small bump on the integration branch before the 0.2.0 close, with their gate.
+- rmcp and rmcp-macros stay at 3.11.0: 3.12.1 breaks `a_message_over_the_bound_gets_an_error_answer` (see "Update of 2026-12-03"). Re-checked on 2026-12-05: unchanged.
 
 ### CI and tool pins (PR #56, merged to main, not on this branch)
 
@@ -59,7 +65,7 @@ The dependency update for 0.2.0, as it stands on `chore/deps-0.2.0` at the close
 
 ### Fuzz lock
 
-`fuzz/Cargo.lock` was resolved again (474aedca). brotli-decompressor, saphyr-parser, toml, toml_parser and zip equal the workspace versions; only libfuzzer-sys and arbitrary are extra.
+`fuzz/Cargo.lock` was resolved again (474aedca, 2a807624 for the update of 2026-12-03, and 49672630 and d3676249 for the update of 2026-12-05). Every crate it shares with the workspace has a version the workspace lock has too; only libfuzzer-sys, arbitrary and rezzer-fuzz are extra, and the workspace lock has some older second versions (base64, getrandom, hashbrown, nom, r-efi, shlex, thiserror; rand and rand_core no longer since lopdf 0.48.0) that the fuzz graph does not build.
 
 ### Gate on 474aedca
 
@@ -434,3 +440,122 @@ Release binary (`cargo build --release -p rezzer`, strip = true): 21,551,392 byt
 - zip 9.6.1 is taken ahead of its 7 days (it reaches them 2026-11-23 20:53 UTC): it carries a read-path security fix in ZipArchive::new, which zipguard reaches.
 - clap 4.6.8 waits for the close re-check (7 full days at 2026-11-23 23:54 UTC).
 - The hayro family is held (font_cache_key); a dependabot ignore rule is added in Task 4.
+
+## Update of 2026-12-03
+
+Task 6 on `chore/deps-0.2.0`, base f0dcd07a. Jordi, 2026-12-03: "update to the newest versions now". The versions below were taken although some are younger than 7 days; each was checked on crates.io for a yank (none yanked).
+
+| Crate | Old | New | Commit |
+|---|---|---|---|
+| clap | 4.6.7 | 4.6.10 | a40e23c2 |
+| saphyr-parser | 0.4.0 | 0.4.1 | a40e23c2 |
+| sha2 | 0.11.1 | 0.11.3 (0.11.2 is yanked and never used) | a40e23c2 |
+| formualizer-parse | 4.2.0 | 4.3.0 (builds on 1.99.1; drops once_cell) | a40e23c2 |
+| toml | 1.2.2 | 1.2.3 | 2e813a0a |
+| zip (workspace and fuzz) | 9.6.1 | 9.9.0 | 55d038f2 |
+| brotli-decompressor | 6.3.2 | 6.4.1 | 4cb84e13 |
+| calamine | 0.38.0 | 0.39.0 | f25fe826 |
+| fuzz lock | | matched to the workspace | 2a807624 |
+| anyhow | 1.0.105 | stays (newest) | |
+| rmcp, rmcp-macros | 3.11.0 | held at 3.11.0 (3.12.1 not taken) | |
+
+Gate on each commit: `cargo +1.99.1 check --workspace --all-targets --locked`, fmt, clippy `-D warnings` on the host, x86_64-unknown-linux-gnu and x86_64-pc-windows-msvc, nextest in 4 parts, `cargo deny`. The only red test is the known pagevision-eval `scorecard_matches_build` (fixed on the integration branch by da7361ad). `cargo deny` advisories were red on the commits before calamine only for RUSTSEC-2026-0628 and are green from f25fe826.
+
+### toml 1.2.3
+
+It fixes two stack overflows on crafted TOML (1.2.2: invalid TOML in the parser; 1.2.3: many dotted keys in serde). The test `config_crafted_toml_gives_an_error_not_a_crash` (config reading) feeds 100000-deep arrays, inline tables, array-table headers and dotted keys, and expects an error and no crash. It is a regression guard, not a red test: it also passes on toml 1.2.1 (checked with toml 1.2.1 and toml_parser 1.1.5), because Rezzer's config path (`deny_unknown_fields`, parser limits) did not reach the overflows that upstream fixed. What 1.2.1 does for the upstream shapes is an abort by stack overflow, which `catch_unwind` cannot catch.
+
+### zip 9.9.0
+
+The 17 zipguard tests pass. calamine 0.39.0 needs zip ^9.1.
+
+### brotli-decompressor 6.4.1
+
+Rezzer uses the streaming `DecompressorWriter` for `/BrotliDecode` (pdfparts guard). 6.4.1 grows the ring buffer to the full window sooner; the output size cap of the guard still bounds it. The PDF scorecard on 4cb84e13 has the same scorecard and regions tables as the baseline of that day, and a second full run has identical reads. The first run differed in one generated file ("a scan of dots 3.8 px apart, 2 px a point, blur 1"), which got an info loss "barcode scan stopped: time limit": that is the wall-clock limit of the barcode scan under machine load, not the bump.
+
+### calamine 0.39.0
+
+Fixes RUSTSEC-2026-0628 (crafted xls, xlsb and ods panic or allocate without bound). It compiles with no change in Rezzer: Rezzer matches only `XlsbError::Password`, `OdsError::Password` and `XlsbError::Io` and has catch-all arms that give named losses (damaged, internal); cell errors are printed with `to_string`, so the new `CellErrorType` values pass through. New dependency: cfb 0.16 (MIT). One test changed, by the changelog line "XLS/XLSB formula references fixed (columns, `$`, sheet names with quotes)": calamine now writes a sheet name such as `Q1-2024` quoted in XLSB formula text, so the old ambiguity with a sheet named `2024` is gone. `xlsb_sheet_names_in_references_are_quoted` now expects `='Q1-2024'!$A$1*2`, the reference `'Q1-2024'!A1` and no note or "not analyzed" loss. New cases: a sheet `Bob's` gives `='Bob''s'!$A$1*2` and a sheet `2024` gives `='2024'!$A$1*2`. The ambiguity guard in `Quoting::apply` stays as a defence for unquoted text and is pinned by two unit tests. Ruling: Jordi's controller, 2026-12-03 (take 0.39.0, update the test as above).
+
+### rmcp 3.12.1: held
+
+The pin change compiles and `cargo deny` accepts the new dependencies (jiff, jiff-core, jiff-static, portable-atomic-util; chrono is gone), and Rezzer does not call `Annotations::for_resource` or `with_timestamp`. One Task 3 test fails: `a_message_over_the_bound_gets_an_error_answer` (rezzer-mcp tests/mcp.rs:1321) gets `-32600 "Invalid request"` without the file size and the hint "by path". Cause: since 3.12.1 (#1471) rmcp itself answers a line over its bound, with the generic message, written straight to the output. Rezzer's `LineTransport` relies on rmcp dropping the over-long line and on its own answer, so the client now gets two answers for one request id, and the generic one can come first. Two ways to adapt were tried or weighed: raising rmcp's own bound lets the line the guard cut (which can still be complete JSON, exactly at the bound) reach the parser, which is wrong; suppressing rmcp's answer needs a wrapper around the output. Neither was taken; the tree is left at 3.11.0 and the try is kept as `.superpowers/sdd/2026-11-23-dependency-update/task-6-rmcp-3.12.1.patch`. A later task should either filter rmcp's generic answer in a writer wrapper (and keep Rezzer's message) or drop Rezzer's answer and accept the generic message with a changed test.
+
+### Duplicates
+
+`cargo tree -d --workspace -e normal` against tree-d-dec.txt: only version lines moved (brotli-decompressor, zip, calamine, formualizer-parse and -common, toml). No duplicate was added or removed (10 crates with two versions in both, as at the baseline of that day).
+
+## Decisions of 2026-12-03
+
+- Jordi, 2026-12-03: take the newest versions now, ahead of the 7-day rule.
+- hayro, hayro-interpret and hayro-syntax stay at 0.8.0 for 0.3.0: 0.9.0 still drops `OutlineGlyph::font_cache_key` (upstream #1620) and has the open issues #1864 (i32 overflow in the glyph cache) and #1865 (render time grows about 4x per tiling pattern nesting level).
+- html-to-markdown-rs 3.24.0 and mail-parser 1.0.3 are not workspace dependencies on this branch; they are bumped on the HTML and mail branches. mail-parser 1.0.3 does not change the parser, so the vendored boundary fix stays.
+- calamine 0.39.0 is taken and the XLSB quoting test is updated as above (ruling of the controller, 2026-12-03).
+- The toml test is a regression guard that also passes on toml 1.2.1; it does not prove the fix.
+- rmcp 3.12.1 is held until the double answer to an over-long line is solved.
+
+## Update of 2026-12-05
+
+On `chore/deps-0.2.0`, base 1360fb6b. Jordi, 2026-12-05: take the bumps of the check of that day, lopdf in its own commit. None of the versions is yanked; all build on Rust 1.99.1; no licence changes.
+
+| Crate | Old | New | Commit |
+|---|---|---|---|
+| pin-project-lite (transitive, workspace and fuzz lock) | 0.2.17 (yanked) | 0.2.19 | 49672630 |
+| brotli-decompressor | 6.4.1 | 6.4.2 | 49672630 |
+| formualizer-parse and formualizer-common | 4.3.0 | 4.4.0 | 49672630 |
+| lopdf (workspace and fuzz lock) | 0.47.0 | 0.48.0 | d3676249 |
+
+The workspace lock was changed with `cargo update -p pin-project-lite --precise 0.2.19`, which also took brotli-decompressor 6.4.2 and formualizer 4.4.0 from the changed pins, and `cargo update -p lopdf --precise 0.48.0`. The fuzz lock took the first three with `cargo update -p pin-project-lite --precise 0.2.19` and lopdf with `cargo check --offline`. A diff of both locks showed that only the lines of these crates moved. lopdf 0.48.0 also removes rand 0.10.3, rand_core 0.10.1 and chacha20 0.10.2 from both locks.
+
+Gate on each commit: `cargo +1.99.1 check --workspace --all-targets --locked`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` (host only), `cargo nextest run --workspace` (4853 tests: 4852 pass, 23 skipped; the one failure is the known pagevision-eval `scorecard_matches_build`), `cargo deny --all-features --locked check` (advisories ok, bans ok, licenses ok, sources ok; the warning for the yanked pin-project-lite is gone), `cargo check --offline` in `fuzz/`.
+
+### pin-project-lite 0.2.19
+
+0.2.17 and 0.2.18 are yanked. This is a lock change only; no Rezzer code uses the crate directly.
+
+### brotli-decompressor 6.4.2
+
+These are decoder fixes. A dictionary copy that continues into the LZ77 window is accepted again (RFC 9841 3.2; only custom dictionaries reach this, and `/BrotliDecode` in PDF has none). A new decoder starts at NO_ERROR. A block-switch countdown runs only when a switch is possible. There are FFI error names. The API is unchanged. Rezzer uses the streaming `DecompressorWriter` in the pdfparts guard.
+
+### formualizer 4.4.0
+
+formualizer 0.17.0 has parser and common at 4.4.0. Most of its changelog is about the evaluator, which Rezzer does not link. The parser item: a reversed range is ordered on each axis (`B5:A7` is `A5:B7`, `A7:$A$5` is `A$5:$A7`), and each `$` stays with its own coordinate (#599, #650). A probe on 4.3.0 and 4.4.0 showed this in Rezzer's output:
+
+- The display text of a formula keeps the text of the file (`=SUM(B5:A7)` on both).
+- The reference, its anchor and the pattern key change. On 4.3.0 the reference of `B5:A7` had its start after its end (anchor `S!B5:A7`, key `R[-5]C[-8]:R[-3]C[-9]`). On 4.4.0 it is `S!A5:B7` with the key `R[-5]C[-9]:R[-3]C[-8]`, equal to that of `A5:B7`.
+- Whole columns and rows act the same way (`B:A` is `A:B`, `5:3` is `3:5`).
+
+This is right: Excel reads both forms as the same cells, the `$` flags move with their coordinate, so a copied formula moves the same way, and a reference whose start is after its end could mislead a check for containment. The new test `reversed_ranges_are_ordered_per_axis` (formulakit tests/analyze.rs) pins it. All sheet goldens and corpus tests pass unchanged.
+
+### lopdf 0.48.0
+
+From the release notes: `Object::Real` holds f64, not f32 (#674, breaking). Other changes: ToUnicode and CMap text fixes (#660, #661, #665, #676), abbreviated filter names (#669), `LoadOptions::filter` for encrypted files (#671), inline image filters (#673), an xref subsection start as u64 (#667), outline fixes in `get_toc` including `/Dests` (#675, #677, #679, #680, #683), and the xref offset load bounded (#678). It drops rand 0.10.
+
+Call sites in pdfparts:
+
+- `parse/lexer.rs`: the lexer stores the parsed value as f64. It was already parsed as f64 and only cast down.
+- `objects.rs`: `number()` and `get_int` narrow the real to f32 first and check that it is finite. So a value past the f32 range is `None` as before.
+- `revisions.rs` (`value_text`) and `forms.rs` (field value): the real was printed as f32 in d3676249. d1f2284e prints the full f64 in its shortest form, so a value like 1234567.89 keeps all its digits (it was 1234567.9) and 0.1 stays 0.1. No golden changed.
+
+No other code puts f32 into lopdf objects. The scorecard crate only uses `Document::load_mem`.
+
+The corpus goldens are unchanged. `cargo tree -d --workspace -e normal` is unchanged apart from the lopdf version lines. The duplicate warnings of `cargo deny` go from 22 to 20 (rand and rand_core).
+
+### PDF scorecard
+
+`scripts/measure/scorecard.sh` and `rescore.sh 7e360dc0` with the truth copy and MEASURE_FORMS set, as on 2026-12-03. Every run exits 4 with "1 assertion files have no read" (qpdf-user-password.pdf, encrypted), as before. The runs were made on unreferenced commits with the same tree as the commits: 6ef5ba08 for 49672630, 9b361db7 for d3676249.
+
+| Run | dev passed | dev wrong | held passed | held wrong |
+|---|---|---|---|---|
+| baseline 1360fb6b | 16883 of 17927 | 46 | 20704 of 20881 | 0 |
+| after 49672630 | 16883 of 17927 | 46 | 20704 of 20881 | 0 |
+| after d3676249 | 16883 of 17927 | 46 | 20704 of 20881 | 0 |
+
+The scorecard and regions tables of all three are byte-identical. The baseline tables are also identical to those of 2026-12-03. After 49672630 all reads are identical too. After d3676249 the reads differ only in `source_sha256` and `source_size` of seven untagged files (three of corpus-untagged, four of forms-untagged). The scorecard tool writes the stripped copy with lopdf, and lopdf 0.48 now writes every digit of a real (`1294.92188`, not `1294.9219`). Apart from these two lines, the reads of these files are the same.
+
+### Holds re-checked
+
+- rmcp and rmcp-macros stay at 3.11.0. 3.12.1 is still the newest. It still answers an over-long stdio line itself, so one request id gets two answers. The follow-up upstream (configured limit in the message, late ids) is not released.
+- hayro, hayro-interpret and hayro-syntax stay at 0.8.0. 0.9.0 is still the newest. #1620 (`font_cache_key` replacement) and #1864 (i32 overflow in the glyph cache) are still open. A likely fix for #1865 (#1908) is on main but not released.
+- Rust stays at 1.99.1. There is no 1.99.2. 1.100.0 and 1.100.1 have open regressions that touch the gate (#166324 debuginfo on x86_64-pc-windows-msvc, #164727 coherence time).
+- Not in this update: rustls stays at 0.23.46 (Jordi, 2026-12-05): 0.23.48 deprecates `ring::default_provider()` with no replacement, and the ring provider is a recorded exception. CI pins are in their own PR on main.

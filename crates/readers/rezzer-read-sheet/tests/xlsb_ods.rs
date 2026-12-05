@@ -632,20 +632,51 @@ fn xlsb_sheet_names_in_references_are_quoted() {
     assert_eq!(refs(f), ["'My Sheet'!A1"]);
     assert!(f.note.is_none(), "{:?}", f.note);
 
-    // With sheets `Q1-2024` and `2024`, calamine's `Q1-2024!$A$1` reads two ways.
+    // With sheets `Q1-2024` and `2024` calamine 0.39 writes the name quoted, so the text is
+    // not ambiguous any more (calamine 0.38 wrote `Q1-2024!$A$1`, which reads two ways).
     let out = read_xlsb(xlsb(
-        &[("Q1-2024", data), ("Calc", calc), ("2024", sheet_bin(&[]))],
+        &[
+            ("Q1-2024", data.clone()),
+            ("Calc", calc.clone()),
+            ("2024", sheet_bin(&[])),
+        ],
         &[],
     ));
     let doc = &out.document;
     let f = formula(doc, "Calc!A1");
-    assert!(f.references.is_empty());
-    assert!(
-        f.note.as_deref().is_some_and(|n| n.contains("Q1-2024")),
-        "{:?}",
-        f.note
-    );
-    assert!(has_loss(
+    assert_eq!(f.expression, "='Q1-2024'!$A$1*2");
+    assert_eq!(refs(f), ["'Q1-2024'!A1"]);
+    assert!(f.note.is_none(), "{:?}", f.note);
+    assert!(!has_loss(
+        doc,
+        LossReason::Unsupported,
+        "Calc!A1",
+        "not analyzed"
+    ));
+
+    // A name with an apostrophe is quoted once, with the apostrophe doubled.
+    let out = read_xlsb(xlsb(
+        &[("Bob's", data.clone()), ("Calc", calc.clone())],
+        &[],
+    ));
+    let doc = &out.document;
+    let f = formula(doc, "Calc!A1");
+    assert_eq!(f.expression, "='Bob''s'!$A$1*2");
+    assert!(f.note.is_none(), "{:?}", f.note);
+    assert!(!has_loss(
+        doc,
+        LossReason::Unsupported,
+        "Calc!A1",
+        "not analyzed"
+    ));
+
+    // A name that is all digits is quoted.
+    let out = read_xlsb(xlsb(&[("2024", data), ("Calc", calc)], &[]));
+    let doc = &out.document;
+    let f = formula(doc, "Calc!A1");
+    assert_eq!(f.expression, "='2024'!$A$1*2");
+    assert!(f.note.is_none(), "{:?}", f.note);
+    assert!(!has_loss(
         doc,
         LossReason::Unsupported,
         "Calc!A1",

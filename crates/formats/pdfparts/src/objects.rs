@@ -530,15 +530,17 @@ pub(crate) fn get_text_checked(
 pub(crate) fn get_int(doc: &Document, d: &Dictionary, key: &[u8]) -> Option<i64> {
     match get(doc, d, key)? {
         Object::Integer(i) => Some(*i),
-        Object::Real(r) if r.is_finite() => Some(*r as i64),
+        Object::Real(r) if (*r as f32).is_finite() => Some(*r as f32 as i64),
         _ => None,
     }
 }
 
+/// A number as f32. A real is narrowed from lopdf's f64 first, so a value past the f32 range
+/// is `None` as it was when lopdf held f32.
 pub(crate) fn number(obj: &Object) -> Option<f32> {
     match obj {
         Object::Integer(i) => Some(*i as f32),
-        Object::Real(r) if r.is_finite() => Some(*r),
+        Object::Real(r) if (*r as f32).is_finite() => Some(*r as f32),
         _ => None,
     }
 }
