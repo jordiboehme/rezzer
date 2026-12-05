@@ -341,12 +341,12 @@ async fn job_wait_sends_progress_with_the_callers_token() {
         !seen.is_empty(),
         "at least one progress notification: {before:?}"
     );
-    let mut last = 0.0;
+    let mut last = None;
     for p in &seen {
         assert_eq!(p["progressToken"], "t1", "{seen:?}");
         let progress = p["progress"].as_f64().expect("a progress number");
-        assert!(progress >= last, "non-decreasing: {seen:?}");
-        last = progress;
+        assert!(last.is_none_or(|l| progress > l), "increasing: {seen:?}");
+        last = Some(progress);
         if let Some(total) = p.get("total") {
             assert_eq!(total.as_f64(), Some(50.0), "{seen:?}");
         }

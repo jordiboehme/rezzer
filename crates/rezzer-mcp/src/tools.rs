@@ -372,7 +372,7 @@ pub fn rez(
         return rez_failed(EXACTLY_ONE_INPUT.to_string());
     }
     let container = params.path.as_deref().and_then(container_kind);
-    if container.is_none() && params.include_hidden.is_some() {
+    if container.is_none() && params.include_hidden == Some(true) {
         return rez_failed("include_hidden applies to a folder or a ZIP archive only".to_string());
     }
     if let (Some(kind), Some(path)) = (container, &params.path) {
@@ -516,10 +516,15 @@ impl Container {
     }
 }
 
+/// The first bytes of a ZIP archive: a local file header, or the end record of an empty
+/// archive.
+const ZIP_HEADS: [&[u8; 4]; 2] = [b"PK\x03\x04", b"PK\x05\x06"];
+
 /// Whether `path` is a folder or a file detected as a plain ZIP archive by its content (an
 /// office file, an EPUB and the like are ZIP files too, but detect as their own format and
-/// stay one document). Anything that cannot be opened is no container: the file read then
-/// says why.
+/// stay one document). Only a file that starts like a ZIP archive is detected, since
+/// detection reads up to 64 MiB of it. Anything that cannot be opened is no container: the
+/// file read then says why.
 fn container_kind(path: &str) -> Option<Container> {
     let path = Path::new(path);
     let meta = std::fs::metadata(path).ok()?;
@@ -529,7 +534,12 @@ fn container_kind(path: &str) -> Option<Container> {
     if !meta.is_file() {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut head = [0u8; 4];
+    std::io::Read::read_exact(&mut file, &mut head).ok()?;
+    if !ZIP_HEADS.contains(&&head) {
+        return None;
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

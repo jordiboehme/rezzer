@@ -134,6 +134,9 @@ impl RezzerServer {
         if let Some(token) = &token {
             notify(&context, token, &status.progress).await;
         }
+        // MCP wants the progress value to grow with each notification: one is sent when the
+        // units done grew, not on a change of the phase alone.
+        let mut last_done = status.progress.done;
         let mut stop = self.stop.subscribe();
         for _ in 0..call.wait_seconds {
             if status.is_over() {
@@ -144,14 +147,14 @@ impl RezzerServer {
                 () = context.ct.cancelled() => break,
                 _ = stop.wait_for(|stopped| *stopped) => break,
             }
-            let before = status.progress.clone();
             status = match self.jobs.status(&call.id) {
                 Some(now) => now,
                 None => break,
             };
             if let Some(token) = &token
-                && status.progress != before
+                && status.progress.done > last_done
             {
+                last_done = status.progress.done;
                 notify(&context, token, &status.progress).await;
             }
         }
