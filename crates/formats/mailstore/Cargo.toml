@@ -1,0 +1,12 @@
+[package]
+name = "mailstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Keys for mails, threads and attachments, derived from the mail alone"
+repository = "https://github.com/jordiboehme/rezzer"
+
+[dependencies]
+sha2.workspace = true
+unicode-normalization.workspace = true

@@ -1,0 +1,25 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Keys for mails, threads and attachments, derived from the mail alone.
+//!
+//! A key is the first [`KEY_HEX`] (24) lowercase hex digits, 96 bits, of a SHA-256. For n
+//! mails the chance that any two share a key is about n^2 / 2^97: for 4 million mails in one
+//! knowledge base 1.0e-16 (80 bits would give 6.6e-12). Lowercase hex because Crystalline
+//! lowercases permalinks and APFS folds case; a hex key never equals a reserved name such as
+//! `index`, `log` or `overview`.
+//!
+//! A mail with a Message-ID gets [`id_key`] over its [`normalize_id`] form; a mail without
+//! gets [`content_key`]. The two hash inputs start with different prefixes, so a content key
+//! is never equal to an id key. Keys come only from the mail, never from a path, a folder or
+//! the order of reading. Never derive a key from a value that is not normalized: a wrong
+//! merge of two mails into one key is a wrong value.
+
+#![forbid(unsafe_code)]
+
+mod ids;
+pub use ids::{
+    ContentKeyInput, KEY_HEX, MailKey, attachment_key, content_key, id_key, is_key_safe,
+    normalize_id, thread_key,
+};

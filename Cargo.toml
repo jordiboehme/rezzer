@@ -24,6 +24,7 @@ members = [
     "crates/formats/pagevision",
     "crates/formats/htmlparts",
     "crates/formats/mimeparts",
+    "crates/formats/mailstore",
     "crates/readers/rezzer-read-text",
     "crates/readers/rezzer-read-markdown",
     "crates/readers/rezzer-read-csv",
