@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use htmlparts::{NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
+use htmlparts::{Caps, NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
 use rezzer_model::text::percent_decode;
 use rezzer_model::{Page, SavedBy, SourceUrl};
 
@@ -129,8 +129,8 @@ pub(crate) struct Scan {
     pub(crate) keep: BTreeSet<String>,
     /// The text of the document's `style` elements, joined: one sheet for the document scope.
     pub(crate) style: String,
-    /// `style` elements whose `media` attribute could not be read, so their rules are not
-    /// applied.
+    /// `style` elements whose rules are not applied: a `media` attribute that could not be
+    /// read, a stray `}`, or text the depth cap lifted out of the element.
     pub(crate) style_skipped: u32,
     /// The doctype as written: its name, then the public and system ids when it has them.
     pub(crate) doctype: Option<String>,
@@ -138,8 +138,9 @@ pub(crate) struct Scan {
 
 /// Scans the document tree once, in document order (template contents and shadow trees are
 /// not children, so they are not visited; B8b reads the shadow trees' sheets).
-pub(crate) fn scan(tree: &Tree, input_base: Option<&str>) -> Scan {
+pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     let mut out = Scan::default();
+    let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
     let mut first_base: Option<Option<String>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
     let mut stack: Vec<htmlparts::NodeId> = tree
@@ -170,14 +171,29 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>) -> Scan {
                     }
                 }
                 "style" if !tree.lifted_from_shadow(id) => {
-                    style_text(tree, id, &mut out);
+                    style_text(tree, id, caps, &mut out);
                 }
                 _ => {}
             },
+            // Text the depth cap lifted out of a document `style`: its rules are not read
+            // (B8b), and they apply to the whole page, so the loss names them.
+            NodeKind::Text(_) => {
+                if let Some(from) = tree.lifted_from(id)
+                    && tree
+                        .element(from)
+                        .is_some_and(|e| e.ns == Ns::Html && e.local == "style")
+                    && !tree.lifted_from_shadow(from)
+                {
+                    lifted_styles.insert(from);
+                }
+            }
             _ => {}
         }
         stack.extend(tree.children(id).iter().rev().copied());
     }
+    out.style_skipped = out
+        .style_skipped
+        .saturating_add(u32::try_from(lifted_styles.len()).unwrap_or(u32::MAX));
     out.base = match first_base {
         Some(Some(b)) => Some(b),
         _ => input_base.map(str::to_string),
@@ -205,93 +221,12 @@ fn base_of(input_base: Option<&str>, href: &str) -> Option<String> {
     }
 }
 
-/// What closes what one sheet leaves open at its end (a pending escape, a string, a comment,
-/// blocks and brackets), as a browser ends a sheet at the end of its text, so the next
-/// element's rules are read on their own. `None` when the sheet closes a block it never
-/// opened (a `}` with nothing open): in the joined text that brace would end a block around
-/// it (an `@media` wrapper) or spoil the next element's first rule, so the element is not
-/// applied. One pass with the token rules of CSS Syntax that matter here: comments, strings
-/// that end at their quote or at a line break, escapes. Linear in the text.
-fn sheet_end(text: &str) -> Option<String> {
-    let b = text.as_bytes();
-    let mut open: Vec<u8> = Vec::new();
-    let mut i = 0;
-    work::add(b.len() as u64);
-    while i < b.len() {
-        match b[i] {
-            b'/' if b.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
-                Some(n) => i += 2 + n + 2,
-                None => {
-                    let mut end = String::from("*/");
-                    end.extend(open.iter().rev().map(|&c| char::from(c)));
-                    return Some(end);
-                }
-            },
-            q @ (b'"' | b'\'') => {
-                i += 1;
-                loop {
-                    match b.get(i) {
-                        None => {
-                            // An escape at the very end would take the quote: a space first.
-                            let mut end = String::new();
-                            if b.last() == Some(&b'\\') {
-                                end.push(' ');
-                            }
-                            end.push(char::from(q));
-                            end.extend(open.iter().rev().map(|&c| char::from(c)));
-                            return Some(end);
-                        }
-                        Some(&c) if c == q => {
-                            i += 1;
-                            break;
-                        }
-                        Some(b'\n') => break,
-                        Some(b'\\') => i += 2,
-                        Some(_) => i += 1,
-                    }
-                }
-            }
-            b'\\' => {
-                if i + 1 >= b.len() {
-                    let mut end = String::from(" ");
-                    end.extend(open.iter().rev().map(|&c| char::from(c)));
-                    return Some(end);
-                }
-                i += 2;
-            }
-            b'{' => {
-                open.push(b'}');
-                i += 1;
-            }
-            b'(' => {
-                open.push(b')');
-                i += 1;
-            }
-            b'[' => {
-                open.push(b']');
-                i += 1;
-            }
-            c @ (b'}' | b')' | b']') => {
-                if open.last() == Some(&c) {
-                    open.pop();
-                } else if open.is_empty() && c == b'}' {
-                    return None;
-                }
-                // Any other closer is a token inside what is open, as in CSS Syntax.
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    Some(open.iter().rev().map(|&c| char::from(c)).collect())
-}
-
 /// Adds the text of one `style` element to the joined sheet. A `media` attribute other than
 /// empty, `all` or `screen` wraps the text in an `@media` block, so the scanner applies the
 /// rules only where it would (a print sheet hides nothing on screen). A `media` value that
 /// could break out of that block (see [`safe_media`]), or a sheet with a stray `}` (see
-/// [`sheet_end`]), is not applied and is counted.
-fn style_text(tree: &Tree, id: htmlparts::NodeId, out: &mut Scan) {
+/// [`htmlparts::sheet_end`]), is not applied and is counted.
+fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, out: &mut Scan) {
     let mut text = String::new();
     for &c in tree.children(id) {
         work::add(1);
@@ -300,7 +235,7 @@ fn style_text(tree: &Tree, id: htmlparts::NodeId, out: &mut Scan) {
         }
     }
     // Each element is a sheet of its own in a browser: what it leaves open ends with it.
-    let Some(end) = sheet_end(&text) else {
+    let Some(end) = htmlparts::sheet_end(&text, caps) else {
         out.style_skipped = out.style_skipped.saturating_add(1);
         return;
     };
@@ -379,19 +314,5 @@ mod tests {
         ] {
             assert_eq!(js_date(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn a_sheet_end_closes_what_is_open() {
-        assert_eq!(sheet_end(".a{color:red").as_deref(), Some("}"));
-        assert_eq!(sheet_end("@media x { .a{b:url(c").as_deref(), Some(")}}"));
-        assert_eq!(sheet_end("/* x").as_deref(), Some("*/"));
-        assert_eq!(sheet_end(".a{content:\"x").as_deref(), Some("\"}"));
-        assert_eq!(sheet_end(".a{content:\"x\\").as_deref(), Some(" \"}"));
-        assert_eq!(sheet_end(".a{content:\"}\"}").as_deref(), Some(""));
-        assert_eq!(sheet_end(".a{x:(}").as_deref(), Some(")}"));
-        assert_eq!(sheet_end("/* } */ .a{}").as_deref(), Some(""));
-        assert_eq!(sheet_end("} .s{display:none}"), None);
-        assert_eq!(sheet_end(".a{} }"), None);
     }
 }

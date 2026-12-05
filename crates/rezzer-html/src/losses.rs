@@ -95,14 +95,19 @@ impl Losses {
             return;
         }
         self.stop_told = true;
-        let why = match self.stop {
-            Some("cancelled") => "the read was cancelled",
-            _ => "the read reached its time limit",
-        };
+        let why = self.stop_reason();
         self.cut(
             BODY,
             format!("{why} while {step}; the content after that point was not read"),
         );
+    }
+
+    /// What stopped the read, as the start of a sentence.
+    pub(crate) fn stop_reason(&self) -> &'static str {
+        match self.stop {
+            Some("cancelled") => "the read was cancelled",
+            _ => "the read reached its time limit",
+        }
     }
 
     #[cfg(test)]
@@ -253,11 +258,12 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
 /// text is dropped.
 pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
     if hit.cap == "stopped" {
+        let why = l.stop_reason();
         l.info(
             STYLES,
             format!(
-                "the read reached its time limit during the hiding check; {} elements were not \
-                 checked against the style sheets and are kept",
+                "{why} during the hiding check; {} elements were not checked against the style \
+                 sheets and are kept",
                 hit.dropped
             ),
             LossReason::Limit,

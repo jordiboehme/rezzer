@@ -918,3 +918,113 @@ fn items_flattened_past_the_nesting_cap_keep_their_numbers() {
     assert!(json.contains("2. two") && json.contains("1. one"), "{json}");
     assert!(json.contains("Sum"), "{json}");
 }
+
+#[test]
+fn a_print_sheet_never_hides_on_screen() {
+    // Each shape has a `}` that the sheet scanner reads at the top, after a bare `url(` with a
+    // quote or `/*` in it, or after a string a form feed ended: it would close the `@media`
+    // wrapper and put `.s` on screen. Such a sheet is left out and named.
+    for css in [
+        ".q{x:url(a\")}} .s{display:none}",
+        ".q{x:url(a/*)}} .s{display:none}",
+        ".q{x:\"a\u{c}}} .s{display:none}\"}",
+    ] {
+        let body = read(&format!("<style media=print>{css}</style><p class=s>S</p>"));
+        assert_eq!(texts(&body.blocks), ["S"], "{css}");
+        assert!(
+            find(&body, LossReason::Uncertain, "not applied").is_some(),
+            "{css}: {:?}",
+            body.losses
+        );
+    }
+}
+
+/// A read of 20,000 paragraphs, each with an attribute that every rule of `css` tests,
+/// stopped by the time limit while parsing. Gives the body and the work it took.
+fn parse_stopped(css: &str) -> (Body, u64) {
+    let mut page = format!("<style>{css}</style>");
+    for n in 0..20_000 {
+        page.push_str(&format!("<p data-a=\"abcdefgh\">Paragraph {n}</p>"));
+    }
+    let caps = Caps {
+        chunk_bytes: 1024,
+        ..Caps::default()
+    };
+    let limits = Limits {
+        max_time: Duration::from_millis(40),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(
+        limits,
+        CancelToken::default(),
+        Clock::steps(Duration::from_millis(1)),
+    );
+    let before = htmlparts::work_steps().unwrap_or(0);
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    (body, htmlparts::work_steps().unwrap_or(0) - before)
+}
+
+#[test]
+fn after_a_stop_while_parsing_no_sheet_check_runs() {
+    let rules: String = (0..256)
+        .map(|k| format!("[data-a*=\"q{k:03}\"]{{display:none}}"))
+        .collect();
+    // A comment of the same length: the parse reads the same pieces and stops at the same
+    // point, so the two reads differ only in the work spent on the sheet.
+    let comment = format!("/*{}*/", "c".repeat(rules.len() - 4));
+    assert_eq!(rules.len(), comment.len());
+    let (body, with_rules) = parse_stopped(&rules);
+    let (plain, without) = parse_stopped(&comment);
+    assert_eq!(body.blocks.len(), plain.blocks.len());
+    assert!(body.blocks.len() > 100, "{}", body.blocks.len());
+    assert!(find(&body, LossReason::Limit, "while parsing").is_some());
+    // Reading the sheet is linear in its bytes; one check of each built element against the
+    // rules would cost more than 100 steps an element.
+    let extra = with_rules.saturating_sub(without);
+    assert!(extra < 8 * rules.len() as u64, "{extra}");
+    assert!(
+        find(&body, LossReason::Limit, "hiding check").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+#[test]
+fn a_style_below_the_depth_cap_is_named_as_not_applied() {
+    let page = format!(
+        "{}<style>.x{{display:none}}</style><p class=x>XHIDE</p><p>y</p>",
+        "<div>".repeat(300)
+    );
+    let body = read(&page);
+    assert!(
+        find(&body, LossReason::Uncertain, "not applied").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+#[test]
+fn a_cancelled_read_says_cancelled() {
+    let token = CancelToken::default();
+    token.cancel();
+    let budget = Budget::with_cancel(Limits::default(), token);
+    let caps = Caps::default();
+    let page = "<style>.x{display:none}</style><p>a</p><p class=x>b</p>";
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    assert!(
+        body.losses.iter().any(|l| l.what.contains("cancelled")),
+        "{:?}",
+        body.losses
+    );
+    for l in &body.losses {
+        assert!(!l.what.contains("time limit"), "{l:?}");
+    }
+}

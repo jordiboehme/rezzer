@@ -168,6 +168,12 @@ impl Tree {
             .map(|(_, v)| v.as_str())
     }
 
+    /// For a node the depth cap moved out of the element it was inside of in the page: that
+    /// element. A reader finds here the text the cap lifted out of a `style` or `script`.
+    pub fn lifted_from(&self, id: NodeId) -> Option<NodeId> {
+        self.lifted.get(&id).copied()
+    }
+
     /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
     /// shadow root is gone, so the reader cannot scope it: such a `style` must not join the
     /// document's sheet (it would hide light content), and the hidden check counts such

@@ -47,7 +47,8 @@ mod xml;
 mod xmlscan;
 
 pub use css::{
-    CSS_BYTES_PER_CHECK, CssFacts, HideCheck, StyleSheet, inline_style_hides, style_sheet,
+    CSS_BYTES_PER_CHECK, CssFacts, HideCheck, StyleSheet, inline_style_hides, sheet_end,
+    style_sheet,
 };
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,

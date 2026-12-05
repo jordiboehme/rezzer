@@ -5,7 +5,9 @@
 //! The hiding-rule scanner: which rules hide, which are counted but not applied, the caps and
 //! the work bound on hostile sheets.
 
-use htmlparts::{Caps, CssFacts, StyleSheet, inline_style_hides, style_sheet, work_steps};
+use htmlparts::{
+    Caps, CssFacts, StyleSheet, inline_style_hides, sheet_end, style_sheet, work_steps,
+};
 
 fn scan(css: &str) -> (StyleSheet, CssFacts) {
     style_sheet(css, &Caps::default())
@@ -1166,4 +1168,60 @@ fn rule_tests_on_huge_attributes_stay_linear() {
     let steps = work_steps().unwrap_or(0) - before;
     assert!(!got.hidden);
     assert!(steps < 10 * value.len() as u64, "{steps}");
+}
+
+fn end(css: &str) -> Option<String> {
+    sheet_end(css, &Caps::default())
+}
+
+#[test]
+fn a_sheet_end_closes_what_is_open() {
+    assert_eq!(end(".a{color:red").as_deref(), Some("}"));
+    assert_eq!(end("@media x { .a{b:url(c").as_deref(), Some(")}}"));
+    assert_eq!(end(".a{b:url( \"c").as_deref(), Some("\")}"));
+    assert_eq!(end("/* x").as_deref(), Some("*/"));
+    assert_eq!(end("/*/").as_deref(), Some("*/"));
+    assert_eq!(end(".a{content:\"x").as_deref(), Some("\"}"));
+    assert_eq!(end(".a{content:'x").as_deref(), Some("'}"));
+    assert_eq!(end(".a{content:\"x\\").as_deref(), Some(" \"}"));
+    assert_eq!(end(".a{content:\"x\\\\").as_deref(), Some("\"}"));
+    assert_eq!(end(".a{b:url(c\\").as_deref(), Some(" )}"));
+    assert_eq!(end(".a{x:\\").as_deref(), Some(" }"));
+    assert_eq!(end(".a{content:\"}\"}").as_deref(), Some(""));
+    assert_eq!(end(".a{x:(}").as_deref(), Some(")}"));
+    assert_eq!(end("/* } */ .a{}").as_deref(), Some(""));
+    assert_eq!(end(""), Some(String::new()));
+}
+
+#[test]
+fn a_stray_closing_brace_at_the_top_has_no_sheet_end() {
+    assert_eq!(end("} .s{display:none}"), None);
+    assert_eq!(end(".a{} }"), None);
+}
+
+/// The pre-scan reads the tokens as the sheet scanner does: a `}` the scanner sees at the top
+/// is a stray one, also where a scanner without the `url(` token or the string ends of CSS
+/// Syntax would see a string or a comment.
+#[test]
+fn a_sheet_end_reads_tokens_as_the_scanner_does() {
+    // A bare `url(` is one token to its `)`: a quote or `/*` in it opens nothing.
+    assert_eq!(end(".q{x:url(a\")}} .s{display:none}"), None);
+    assert_eq!(end(".q{x:url(a/*)}} .s{display:none}"), None);
+    // A string ends at a line break, a CR or a form feed.
+    assert_eq!(end(".q{x:\"a\u{c}}} .s{display:none}\"}"), None);
+    assert_eq!(end(".q{x:\"a\r}} .s{display:none}\"}"), None);
+    // A quoted `url(` is a function: the string in it is a string.
+    assert_eq!(end(".q{x:url(\"a)}}\")}").as_deref(), Some(""));
+    // The scanner agrees: the second `}` ends the sheet's block in both.
+    let (sheet, _) = scan("@media print {.q{x:url(a\")}} .s{display:none}\n}");
+    assert!(hides(&sheet, "p", &[("class", "s")]));
+}
+
+#[test]
+fn a_sheet_end_is_linear() {
+    let css = "(".repeat(1 << 16) + &"\"".repeat(1 << 16) + &"url(".repeat(1 << 14);
+    let before = work_steps().unwrap_or(0);
+    let _ = end(&css);
+    let steps = work_steps().unwrap_or(0) - before;
+    assert!(steps < 4 * css.len() as u64, "{steps}");
 }

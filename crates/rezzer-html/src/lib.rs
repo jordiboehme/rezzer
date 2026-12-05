@@ -205,28 +205,31 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.stopped("parsing the page");
     }
 
-    let scan = page::scan(tree, input.base);
+    let scan = page::scan(tree, input.base, caps);
     out.page.doctype = scan.doctype.clone();
     out.page.base = scan.base.as_deref().map(htmlparts::stored_href);
     let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
     let sheets = [ScopedSheet { sheet, scope: None }];
     let keep = &scan.keep;
-    // Once the time is out, the steps over the tree already built still run, stopped only by
-    // a cancel: their work is bounded by the nodes built (which the parse paid for), and what
-    // was built is mapped (spec 21). The time limit stops what grows past the tree: reading
-    // more input, probing the style sheets.
-    let mut cancel_only = || !budget.is_cancelled();
-    let late = parsed.stopped;
-    let hidden = htmlparts::hidden_with(
-        tree,
-        &sheets,
-        &|id| keep.contains(id),
-        if late { &mut cancel_only } else { &mut tick },
-    );
+    // The time limit stops what grows past the tree: reading more input, and probing the style
+    // sheets, whose checks cost up to `max_css_checks` an element. After a stop the hidden
+    // check still applies the `hidden` attribute, inline styles and not-content elements (linear
+    // in the tree) and keeps each element unchecked against the sheets ("stopped").
+    let hidden = htmlparts::hidden_with(tree, &sheets, &|id| keep.contains(id), &mut tick);
     work::add(hidden.checks());
+    if budget.is_cancelled() {
+        l.note_stop("cancelled");
+    } else if let Some(s) = stop.get() {
+        l.note_stop(s);
+    }
     style_losses(&css, &hidden, scan.style_skipped, &mut l);
-    let late =
-        late || hidden.cut().iter().any(|c| c.cap == "stopped") || budget.check_time().is_err();
+    // Once the time is out, the walk over the tree already built still runs, stopped only by a
+    // cancel: its work is bounded by the nodes built (which the parse paid for), and what was
+    // built is mapped (spec 21).
+    let mut cancel_only = || !budget.is_cancelled();
+    let late = parsed.stopped
+        || hidden.cut().iter().any(|c| c.cap == "stopped")
+        || budget.check_time().is_err();
 
     // Form controls are read before the walk; until then no control is known.
     let controls = ControlMap::default();

@@ -1907,3 +1907,26 @@ fn reparented_children_cost_linear_work_in_debug_builds() {
     println!("reparented children: {per_byte:?} steps per byte");
     assert!(per_byte[1] <= per_byte[0] * 1.1, "{per_byte:?}");
 }
+
+#[test]
+fn a_lifted_node_names_the_element_it_came_from() {
+    let caps = Caps {
+        max_depth: 8,
+        ..Caps::default()
+    };
+    let html = format!(
+        "{}<style>.x{{display:none}}</style><p>y</p>",
+        "<div>".repeat(20)
+    );
+    let p = parse_with(&html, &caps);
+    let tree = &p.tree;
+    let style = elements(tree, "style")[0];
+    let lifted: Vec<NodeId> = walk(tree)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|&id| tree.lifted_from(id) == Some(style))
+        .collect();
+    assert_eq!(lifted.len(), 1, "{}", dump(tree));
+    assert!(matches!(tree.kind(lifted[0]), NodeKind::Text(t) if t.contains("display:none")));
+    assert_eq!(tree.lifted_from(elements(tree, "body")[0]), None);
+}

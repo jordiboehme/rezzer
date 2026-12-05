@@ -659,6 +659,17 @@ struct Scan<'a> {
     /// The deepest nesting seen and its first place, for the `css_depth` cap.
     deepest: usize,
     deepest_at: Option<usize>,
+    /// What closes the comment, string or bare `url(` that the end of the text cut, once one
+    /// was (see [`sheet_end`]).
+    tail: Option<&'static str>,
+}
+
+/// The brackets open at a point of a scan: the closers it waits for, inner last, and those
+/// past `max_depth`, which any closer ends.
+#[derive(Default)]
+struct Open {
+    stack: Vec<u8>,
+    over: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -669,6 +680,7 @@ impl<'a> Scan<'a> {
             max_depth,
             deepest: 0,
             deepest_at: None,
+            tail: None,
         }
     }
 
@@ -696,7 +708,10 @@ impl<'a> Scan<'a> {
         let rest = &self.b[self.pos + 2..];
         self.pos = match rest.windows(2).position(|w| w == b"*/") {
             Some(i) => self.pos + 2 + i + 2,
-            None => self.b.len(),
+            None => {
+                self.tail = Some("*/");
+                self.b.len()
+            }
         };
     }
 
@@ -725,6 +740,7 @@ impl<'a> Scan<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.tail = Some(if q == b'"' { "\"" } else { "'" });
     }
 
     /// At `url(` with an unquoted address: past the `)`.
@@ -754,6 +770,7 @@ impl<'a> Scan<'a> {
                 _ => self.pos += 1,
             }
         }
+        self.tail = Some(")");
     }
 
     /// Moves to the first of `stops` outside any nested bracket, comment or string, and
@@ -761,12 +778,16 @@ impl<'a> Scan<'a> {
     /// open is a stop if it is in `stops`, else an ordinary character. Brackets nest to
     /// `max_depth`; a deeper one is counted, not typed.
     fn skip_to(&mut self, stops: &[u8]) -> Option<u8> {
+        self.skip_to_open(stops, &mut Open::default())
+    }
+
+    /// [`Scan::skip_to`], leaving in `open` the brackets still open where it stopped.
+    fn skip_to_open(&mut self, stops: &[u8], open: &mut Open) -> Option<u8> {
         let start = self.pos;
-        let mut stack: Vec<u8> = Vec::new();
-        let mut over = 0usize;
+        let Open { stack, over } = open;
         let found = loop {
             let Some(c) = self.peek(0) else { break None };
-            let top_level = stack.is_empty() && over == 0;
+            let top_level = stack.is_empty() && *over == 0;
             match c {
                 b'/' if self.peek(1) == Some(b'*') => self.skip_comment(),
                 b'"' | b'\'' => self.skip_string(),
@@ -783,9 +804,9 @@ impl<'a> Scan<'a> {
                             _ => b'}',
                         });
                     } else {
-                        over += 1;
+                        *over += 1;
                     }
-                    let depth = stack.len() + over;
+                    let depth = stack.len() + *over;
                     if depth > self.deepest {
                         self.deepest = depth;
                     }
@@ -795,8 +816,8 @@ impl<'a> Scan<'a> {
                     self.pos += 1;
                 }
                 b')' | b']' | b'}' => {
-                    if over > 0 {
-                        over -= 1;
+                    if *over > 0 {
+                        *over -= 1;
                         self.pos += 1;
                     } else if stack.last() == Some(&c) {
                         stack.pop();
@@ -1528,6 +1549,33 @@ impl Sheet<'_> {
             .imports
             .push(String::from_utf8_lossy(target).into_owned());
     }
+}
+
+/// The text that closes what one sheet leaves open at its end (an escape, a comment, a string,
+/// a bare `url(`, brackets), so that a sheet joined after it is read as its own: in a browser
+/// each `style` element is a sheet of its own. `None` when the sheet has a `}` with nothing
+/// open (a stray one, which would close a block the sheet is put in, such as an `@media`
+/// wrapper) or ends with brackets nested past `caps.max_css_depth` (which no closer can
+/// name). The tokens are those of [`style_sheet`]'s scanner, so the two agree on every `}`.
+/// Linear in the text.
+pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
+    let b = css.as_bytes();
+    let mut s = Scan::new(b, caps.max_css_depth as usize);
+    let mut open = Open::default();
+    if s.skip_to_open(b"}", &mut open).is_some() || open.over > 0 {
+        return None;
+    }
+    let mut end = String::new();
+    // A backslash at the very end escapes nothing yet; it would take the first closer.
+    let backslashes = b.iter().rev().take_while(|&&c| c == b'\\').count();
+    if backslashes % 2 == 1 {
+        end.push(' ');
+    }
+    if let Some(t) = s.tail {
+        end.push_str(t);
+    }
+    end.extend(open.stack.iter().rev().map(|&c| char::from(c)));
+    Some(end)
 }
 
 /// Scans a style sheet for hiding rules. Over `caps.max_css_bytes` only the first bytes are
