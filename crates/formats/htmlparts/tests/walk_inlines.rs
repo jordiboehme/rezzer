@@ -7,7 +7,7 @@
 
 use htmlparts::{
     Caps, ControlMap, HBlock, HInline, Tree, WalkOptions, Walked, hidden, parse_html, parse_page,
-    walk,
+    walk, work_steps,
 };
 
 fn tree(html: &str) -> Tree {
@@ -315,13 +315,22 @@ fn ids_and_names_mark_where_they_start() {
             link("u", vec![plain("d")]),
         ]
     );
-    // A block without an id of its own gives it to the content that starts there.
+    // A block without an id of its own gives it to the next block's empty id slot when that
+    // follows directly, else to a paragraph of its own; text after it takes it in line.
     assert_eq!(
         blocks("<div id=top><p>Hi</p></div><section id=end></section>"),
         vec![
-            para(vec![HInline::Id("top".into()), plain("Hi")]),
+            HBlock::Paragraph {
+                inlines: vec![plain("Hi")],
+                role: None,
+                id: Some("top".into())
+            },
             para(vec![HInline::Id("end".into())]),
         ]
+    );
+    assert_eq!(
+        blocks("<div id=d></div>Text"),
+        vec![para(vec![HInline::Id("d".into()), plain("Text")])]
     );
 }
 
@@ -367,12 +376,42 @@ fn below_the_depth_cap_inline_markup_reads_as_above_it() {
         "<p><q>a</q> <meter value=1 max=2></meter></p>",
         "<p>A<br>B</p>",
         "<p>A<wbr>B</p>",
+        "<p>a<marquee>m</marquee><acronym title=T>X</acronym>b</p>",
+        "<p>t</p><span id=x></span><p>a</p><div id=y></div>b",
+        "<div><time datetime=X>X<div>b</div></time></div>",
+        "<div id=i14></div><p><span id=i15></span><div id=i16></div></p>",
     ] {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
         let above = blocks(&page(10));
         assert_eq!(blocks(&page(300)), above, "{case}");
-        assert!(format!("{above:?}").contains("Text"), "{case}");
+        assert!(
+            format!("{above:?}").contains("Text") || case.contains("id="),
+            "{case}"
+        );
     }
+    // In `pre`: 252 levels put it one above the cap, so its content is flattened into it.
+    let pre = |levels: usize| {
+        format!(
+            "<body>{}<pre>10<sup>6</sup> <q>a</q> <ruby>A<rt>a</rt></ruby></pre>",
+            "<div>".repeat(levels)
+        )
+    };
+    assert_eq!(blocks(&pre(252)), blocks(&pre(10)));
+}
+
+#[test]
+fn an_empty_paragraph_keeps_its_id() {
+    // The parser closes the `p` at the `div`, so both `p` are empty: no id is lost, and none
+    // moves past the heading after them.
+    assert_eq!(
+        blocks("<div id=a></div><p><span id=b></span><div id=c></div></p><p id=d></p><h2>H</h2>"),
+        vec![
+            para(vec![HInline::Id("a".into()), HInline::Id("b".into())]),
+            para(vec![HInline::Id("c".into())]),
+            para(vec![HInline::Id("d".into())]),
+            heading(2, "H"),
+        ]
+    );
 }
 
 /// Walks a page read with a small depth cap.
@@ -426,5 +465,163 @@ fn a_link_inside_a_link_ends_the_outer_one_where_it_starts() {
             strong(" "),
             link("o", vec![strong("d"), plain(" e")]),
         ])]
+    );
+}
+
+fn heading(level: u8, s: &str) -> HBlock {
+    HBlock::Heading {
+        level,
+        inlines: vec![plain(s)],
+        id: None,
+    }
+}
+
+#[test]
+fn ids_never_cross_a_block() {
+    // An id with no content after it stays where it is: a link to it must find the heading
+    // before it, never a later one.
+    assert_eq!(
+        blocks("<p>t</p><span id=x></span><ul><li>a</li></ul><h2>B</h2>"),
+        vec![
+            para(vec![plain("t")]),
+            HBlock::List {
+                ordered: false,
+                start: None,
+                numbers: None,
+                items: vec![vec![para(vec![plain("a")])]],
+                id: Some("x".into())
+            },
+            heading(2, "B"),
+        ]
+    );
+    // A heading's slot is not used: the id would then name the heading after it.
+    assert_eq!(
+        blocks("<h2>A</h2><p>t</p><div id=x></div><h2>B</h2><p>more</p>"),
+        vec![
+            heading(2, "A"),
+            para(vec![plain("t")]),
+            para(vec![HInline::Id("x".into())]),
+            heading(2, "B"),
+            para(vec![plain("more")]),
+        ]
+    );
+    // Two ids before a block with one slot: a paragraph of their own.
+    assert_eq!(
+        blocks("<span id=a></span><span id=b></span><blockquote>q</blockquote>"),
+        vec![
+            para(vec![HInline::Id("a".into()), HInline::Id("b".into())]),
+            HBlock::Quote {
+                blocks: vec![para(vec![plain("q")])],
+                cite: None,
+                id: None
+            },
+        ]
+    );
+}
+
+#[test]
+fn ids_inside_pre_stay_with_the_code_block() {
+    assert_eq!(
+        blocks("<h2>A</h2><pre>l1\n<span id=y>l2</span></pre><h2>B</h2><p>more</p>"),
+        vec![
+            heading(2, "A"),
+            HBlock::Code {
+                lang: None,
+                text: "l1\nl2".into(),
+                id: Some("y".into())
+            },
+            heading(2, "B"),
+            para(vec![plain("more")]),
+        ]
+    );
+    // The block has an id of its own: the others follow it right after.
+    assert_eq!(
+        blocks("<pre id=c>l1<span id=y>l2</span></pre><h2>B</h2>"),
+        vec![
+            HBlock::Code {
+                lang: None,
+                text: "l1l2".into(),
+                id: Some("c".into())
+            },
+            para(vec![HInline::Id("y".into())]),
+            heading(2, "B"),
+        ]
+    );
+}
+
+#[test]
+fn id_handling_is_linear() {
+    let cost = |n: usize| {
+        let page: String = (0..n).map(|i| format!("<div id=d{i}></div>")).collect();
+        let t = tree(&format!("{page}<p>end</p>"));
+        let before = work_steps();
+        let w = walk_tree(&t);
+        assert!(format!("{:?}", w.blocks).contains("end"));
+        work_steps().zip(before).map(|(a, b)| a - b)
+    };
+    if let (Some(s), Some(l)) = (cost(500), cost(5000)) {
+        assert!(s > 0);
+        assert!(l <= s * 11, "{s} {l}");
+    }
+}
+
+#[test]
+fn sub_sup_q_and_ruby_inside_pre_keep_their_meaning() {
+    assert_eq!(
+        blocks(
+            "<pre>10<sup>6</sup> H<sub>2</sub>O <sup>x+</sup> <q>a</q> \
+             <ruby>\u{6f22}<rt>kan</rt></ruby></pre>"
+        ),
+        vec![HBlock::Code {
+            lang: None,
+            text: "10\u{2076} H\u{2082}O ^(x+) \"a\" \u{6f22}(kan)".into(),
+            id: None
+        }]
+    );
+}
+
+#[test]
+fn a_value_element_split_by_a_block_decides_once_on_its_whole_text() {
+    assert_eq!(
+        blocks("<div><time datetime=2026>last<div>year</div></time></div>"),
+        vec![para(vec![plain("last")]), para(vec![plain("year (2026)")])]
+    );
+    assert_eq!(
+        blocks("<div><time datetime=X>X<div>b</div></time></div>"),
+        vec![para(vec![plain("X")]), para(vec![plain("b (X)")])]
+    );
+    assert_eq!(
+        blocks("<div><data value=\"1 2\">1<div>2</div></data></div>"),
+        vec![para(vec![plain("1")]), para(vec![plain("2")])]
+    );
+    assert_eq!(
+        blocks("<div><abbr title=Full>F<div>b</div></abbr></div>"),
+        vec![para(vec![plain("F (Full)")]), para(vec![plain("b")])]
+    );
+    assert_eq!(
+        blocks("<div><abbr title=Full><div>F</div>b</abbr></div>"),
+        vec![para(vec![plain("F (Full)")]), para(vec![plain("b")])]
+    );
+    assert_eq!(
+        blocks("<meter value=1 max=2>a<div>b</div></meter>"),
+        vec![para(vec![plain("a")]), para(vec![plain("b")])]
+    );
+}
+
+#[test]
+fn meter_max_is_used_as_written() {
+    assert_eq!(
+        inlines(
+            "<p><meter min=-10 max=0 value=-5></meter>; <progress value=1 max=x></progress></p>"
+        ),
+        vec![plain("-5 of 0; 1 of 1")]
+    );
+}
+
+#[test]
+fn rtc_text_is_a_reading_of_its_own() {
+    assert_eq!(
+        inlines("<p><ruby>base<rtc>annot</rtc></ruby> <ruby>b<rtc><rt>x</rt></rtc></ruby></p>"),
+        vec![plain("base(annot) b(x)")]
     );
 }

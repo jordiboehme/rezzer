@@ -882,11 +882,12 @@ impl Rng {
 }
 
 /// A short sequence of shown and hidden block and inline elements (`div`, `p`, `span`, marks,
-/// links, raised text, ruby, `abbr`, `q`) and text, at most two levels deep. Words are
+/// links, raised text, ruby, `abbr`, `q`, `time`, `data`, `meter`, empty elements with an id)
+/// and text, at most two levels deep. Words are
 /// numbered, so a glued or lost word shows; some are bare numbers, so raised text maps to
 /// Unicode, the others take the `^(...)` form.
 fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
-    const TAGS: [(&str, &str); 12] = [
+    const TAGS: [(&str, &str); 15] = [
         ("div", ""),
         ("p", ""),
         ("span", ""),
@@ -899,9 +900,19 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
         ("q", ""),
         ("ruby", ""),
         ("b", ""),
+        ("time", " datetime=D"),
+        ("data", " value=V"),
+        ("meter", " value=1 max=2"),
     ];
     let mut out = String::new();
     for _ in 0..=rng.below(4) {
+        if rng.below(8) == 0 {
+            // An empty element with an id: it marks a place, with no content of its own.
+            *word += 1;
+            let tag = ["span", "div"][rng.below(2) as usize];
+            out.push_str(&format!("<{tag} id=i{word}></{tag}>"));
+            continue;
+        }
         if depth == 0 || rng.below(3) == 0 {
             *word += 1;
             if rng.below(4) == 0 {

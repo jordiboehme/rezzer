@@ -22,6 +22,16 @@
 //! card link) gets its own part of the link. A link opened inside a link (only XHTML can nest
 //! them) ends the outer one where it starts, and the outer one goes on after it.
 //!
+//! An `abbr`, `time`, `data`, `meter` or `progress` split by a block decides once on all of its
+//! text: the full form at its first part with text, the value after its last part with text.
+//!
+//! Inside `pre` the text is kept exactly, except what changes its meaning: `sub` and `sup` by
+//! the same rule as in flow (so `10<sup>6</sup>` never reads 106), a ruby reading in
+//! parentheses, and the quotation marks of `q`.
+//!
+//! Ids never cross a block: an id with no content after it goes into the empty id slot of the
+//! block that starts right after it (not a heading's), else into a paragraph of its own.
+//!
 //! Below the depth cap the tree is flat, so an inline element there has no children: the walk
 //! finds where it ends from the parent each lifted node had in the page (`Tree::lifted`), and
 //! keeps it open across its flat siblings until a node outside it comes.
@@ -160,6 +170,18 @@ pub(super) enum OpenKind {
     Quote,
     /// `rp` in a ruby: not shown.
     Skip,
+    /// `sub` or `sup` inside `pre`: the code text from byte `start` is raised or lowered by
+    /// the same rule as in flow.
+    CodeShift {
+        start: usize,
+        sup: bool,
+    },
+    /// `rt` (or `rtc` text) inside `pre`: the reading from byte `start` in parentheses.
+    CodeParen {
+        start: usize,
+    },
+    /// `q` inside `pre`.
+    CodeQuote,
 }
 
 impl OpenKind {
@@ -174,6 +196,14 @@ impl OpenKind {
                 | OpenKind::Abbr { .. }
                 | OpenKind::Value { .. }
                 | OpenKind::Meter { .. }
+        )
+    }
+
+    /// Keeps a part of the code text of `pre`.
+    fn code_ranged(&self) -> bool {
+        matches!(
+            self,
+            OpenKind::CodeShift { .. } | OpenKind::CodeParen { .. }
         )
     }
 
@@ -196,6 +226,27 @@ pub(super) struct Open {
     pub(super) vdepth: Option<u32>,
     /// A link ended where a link inside it started; it goes on after that one.
     suspended: bool,
+    /// For `time`, `data`, `meter` and `progress` split by a block: the text of the parts
+    /// before the current one, so the value is decided once on all of it.
+    parts: String,
+    /// For an `abbr`: its full form was decided at an earlier part with text.
+    decided: bool,
+    /// For `time` and `data`: where the last part with text ended, a paragraph emitted by
+    /// that container (its index and its emit count then).
+    tail: Option<(usize, u32)>,
+}
+
+impl Open {
+    fn new(kind: OpenKind, vdepth: Option<u32>) -> Open {
+        Open {
+            kind,
+            vdepth,
+            suspended: false,
+            parts: String::new(),
+            decided: false,
+            tail: None,
+        }
+    }
 }
 
 /// The paragraph being collected.
@@ -486,8 +537,8 @@ fn html_float(s: &str) -> bool {
 }
 
 /// "value of max" for a `meter` or `progress` without text: the attributes as written when
-/// they are numbers, else the defaults of the HTML standard (`max` 1; `meter` value 0). A
-/// `progress` without a value is indeterminate: `None`.
+/// they are numbers (not clamped, `min` not read), else the defaults of the HTML standard
+/// (`max` 1; `meter` value 0). A `progress` without a value is indeterminate: `None`.
 pub(super) fn meter_fallback(
     meter: bool,
     value: Option<&str>,
@@ -499,10 +550,7 @@ pub(super) fn meter_fallback(
         (None, true) => "0",
         (None, false) => return None,
     };
-    let max = max
-        .map(str::trim)
-        .filter(|v| html_float(v) && v.parse::<f64>().is_ok_and(|m| m > 0.0))
-        .unwrap_or("1");
+    let max = max.map(str::trim).filter(|v| html_float(v)).unwrap_or("1");
     Some(format!("{value} of {max}"))
 }
 
@@ -581,17 +629,10 @@ impl Walker<'_> {
             },
             "sub" => OpenKind::Sub,
             "sup" => OpenKind::Sup,
-            "rt" => OpenKind::Rt,
-            "rp" => {
-                let parent = tree.lifted.get(&id).copied().or_else(|| tree.parent(id));
-                let in_ruby = parent.and_then(|p| tree.element(p)).is_some_and(|e| {
-                    e.ns == crate::Ns::Html && matches!(e.local.as_str(), "ruby" | "rtc")
-                });
-                if !in_ruby {
-                    return false;
-                }
-                OpenKind::Skip
-            }
+            // A reading inside an `rtc` is part of the rtc's reading.
+            "rt" if self.page_parent_is(id, &["rtc"]) => return false,
+            "rt" | "rtc" => OpenKind::Rt,
+            "rp" if self.page_parent_is(id, &["ruby", "rtc"]) => OpenKind::Skip,
             "abbr" => match attr("title").map(collapse).filter(|t| !t.is_empty()) {
                 Some(title) => OpenKind::Abbr { title },
                 None => return false,
@@ -638,12 +679,87 @@ impl Walker<'_> {
             let n = inl.items.len();
             inl.starts.push((idx, n));
         }
-        self.inl_state.opens.push(Open {
-            kind,
-            vdepth,
-            suspended: false,
-        });
+        self.inl_state.opens.push(Open::new(kind, vdepth));
         true
+    }
+
+    /// True when the element's parent in the page (the depth cap may have lifted it) is one
+    /// of these HTML elements.
+    fn page_parent_is(&self, id: crate::NodeId, names: &[&str]) -> bool {
+        let tree = self.tree;
+        let parent = tree.lifted.get(&id).copied().or_else(|| tree.parent(id));
+        parent
+            .and_then(|p| tree.element(p))
+            .is_some_and(|e| e.ns == crate::Ns::Html && names.contains(&e.local.as_str()))
+    }
+
+    /// Opens what an inline element does inside `pre`: `sub` and `sup` raise or lower the
+    /// code text by the rule of flow text, a ruby reading goes in parentheses, `q` gives its
+    /// quotation marks. Every other element gives its text exactly.
+    pub(super) fn open_code_inline(
+        &mut self,
+        id: crate::NodeId,
+        local: &str,
+        vdepth: Option<u32>,
+    ) -> bool {
+        let kind = match local {
+            "sub" | "sup" => OpenKind::CodeShift {
+                start: 0,
+                sup: local == "sup",
+            },
+            "rt" if !self.page_parent_is(id, &["rtc"]) => OpenKind::CodeParen { start: 0 },
+            "rtc" => OpenKind::CodeParen { start: 0 },
+            "q" => OpenKind::CodeQuote,
+            _ => return false,
+        };
+        if kind.code_ranged() {
+            if self.inl_state.ranged >= self.inl_state.max_ranged {
+                return false;
+            }
+            self.inl_state.ranged += 1;
+        }
+        self.code_settle();
+        let len = self.code_len();
+        let kind = match kind {
+            OpenKind::CodeShift { sup, .. } => OpenKind::CodeShift { start: len, sup },
+            OpenKind::CodeParen { .. } => OpenKind::CodeParen { start: len },
+            k => {
+                self.code_text("\"");
+                k
+            }
+        };
+        self.inl_state.opens.push(Open::new(kind, vdepth));
+        true
+    }
+
+    /// Ends a `pre` inline element (see [`Walker::open_code_inline`]).
+    fn close_code_inline(&mut self, kind: &OpenKind) {
+        let start = match kind {
+            OpenKind::CodeQuote => {
+                self.code_text("\"");
+                return;
+            }
+            OpenKind::CodeShift { start, .. } | OpenKind::CodeParen { start } => *start,
+            _ => return,
+        };
+        self.inl_state.ranged = self.inl_state.ranged.saturating_sub(1);
+        let Some(part) = self.code_split(start) else {
+            return;
+        };
+        if part.is_empty() {
+            return;
+        }
+        let out = match kind {
+            OpenKind::CodeShift { sup, .. } => {
+                let map = if *sup { sup_char } else { sub_char };
+                match part.chars().map(map).collect::<Option<String>>() {
+                    Some(raised) => raised,
+                    None => format!("{}({part})", if *sup { '^' } else { '_' }),
+                }
+            }
+            _ => format!("({part})"),
+        };
+        self.code_text(&out);
     }
 
     /// Ends the top open inline element.
@@ -657,11 +773,16 @@ impl Walker<'_> {
             OpenKind::Mark(m) => self.inl_state.marks.change(*m, false),
             OpenKind::Skip => self.inl_state.skip = self.inl_state.skip.saturating_sub(1),
             OpenKind::Quote => self.top().inl.literal("\"", marks),
+            OpenKind::CodeShift { .. } | OpenKind::CodeParen { .. } | OpenKind::CodeQuote => {
+                self.close_code_inline(&open.kind);
+                return;
+            }
             _ => {}
         }
         if !open.kind.ranged() {
             return;
         }
+        let mut open = open;
         self.inl_state.ranged = self.inl_state.ranged.saturating_sub(1);
         let last = self.frames.len() - 1;
         let pos = self.frames[last]
@@ -673,7 +794,7 @@ impl Walker<'_> {
             // Ranges that started after it end here as at a block boundary, then go on.
             let later = self.cut(j + 1);
             let (_, start) = self.frames[last].inl.starts.remove(j);
-            self.finish(&open.kind, start, true);
+            self.finish(&mut open, start, true);
             self.resume(later);
         }
         if matches!(open.kind, OpenKind::Link { .. }) && self.inl_state.link == Some(idx) {
@@ -690,13 +811,18 @@ impl Walker<'_> {
     /// A block boundary in the top container: every open range ends its part there (a link
     /// is closed, raised text converted) and starts again after it.
     pub(super) fn boundary(&mut self) {
-        let later = self.cut(0);
+        let later = self.cut_parts(0, true);
         self.resume(later);
     }
 
-    /// Ends the parts of the ranges from position `from` of the top container's list, inner
-    /// first, and takes them off the list.
     fn cut(&mut self, from: usize) -> Vec<usize> {
+        self.cut_parts(from, false)
+    }
+
+    /// Ends the parts of the ranges from position `from` of the top container's list, inner
+    /// first, and takes them off the list. `para_end`: the paragraph ends right after (a
+    /// block boundary), so a part with text is the last item of the next emitted paragraph.
+    fn cut_parts(&mut self, from: usize, para_end: bool) -> Vec<usize> {
         let last = self.frames.len() - 1;
         let mut taken = Vec::new();
         while self.frames[last].inl.starts.len() > from {
@@ -704,9 +830,15 @@ impl Walker<'_> {
                 break;
             };
             if idx < self.inl_state.opens.len() {
-                let kind = std::mem::replace(&mut self.inl_state.opens[idx].kind, OpenKind::Skip);
-                self.finish(&kind, start, false);
-                self.inl_state.opens[idx].kind = kind;
+                let mut open = std::mem::replace(
+                    &mut self.inl_state.opens[idx],
+                    Open::new(OpenKind::Skip, None),
+                );
+                let had_text = self.finish(&mut open, start, false);
+                if para_end && had_text && matches!(open.kind, OpenKind::Value { .. }) {
+                    open.tail = Some((last, self.frames[last].emitted.saturating_add(1)));
+                }
+                self.inl_state.opens[idx] = open;
             }
             taken.push(idx);
         }
@@ -736,23 +868,47 @@ impl Walker<'_> {
         }
     }
 
-    /// Applies what an element does to its part of the top paragraph, from item `start`. At
-    /// its own end (`end`) an `abbr`, `time`, `data`, `meter` or `progress` adds its value.
-    fn finish(&mut self, kind: &OpenKind, start: usize, end: bool) {
+    /// Applies what an element does to its part of the top paragraph, from item `start`;
+    /// returns whether the part had text. A link, raised text and a reading act on each part.
+    /// An `abbr`, `time`, `data`, `meter` or `progress` split by a block decides once: the
+    /// full form at its first part with text, the value after its last part with text and only
+    /// when all of its text differs, "value of max" only when no part had text.
+    fn finish(&mut self, open: &mut Open, start: usize, end: bool) -> bool {
         let marks = self.inl_state.marks.marks();
         let last = self.frames.len() - 1;
         let start = start.min(self.frames[last].inl.items.len());
-        if end && !kind.wraps() {
-            // Its range is closed: read its text, then join it to the text before it again.
-            let text = collapse(&text_of(&self.frames[last].inl.items[start..]));
-            let content = self.frames[last].inl.items.split_off(start);
-            let inl = &mut self.frames[last].inl;
-            for i in content {
-                inl.push(i);
+        let text = collapse(&text_of(&self.frames[last].inl.items[start..]));
+        let had_text = !text.is_empty();
+        if !open.kind.wraps() {
+            if end {
+                // Its range is closed: join its text to the text before it again.
+                let content = self.frames[last].inl.items.split_off(start);
+                let inl = &mut self.frames[last].inl;
+                for i in content {
+                    inl.push(i);
+                }
             }
-            self.add_value(kind, &text, marks);
-            return;
+            match &open.kind {
+                OpenKind::Abbr { title } if !open.decided && (had_text || end) => {
+                    open.decided = true;
+                    self.abbr_full_form(title, &text, marks);
+                }
+                OpenKind::Value { .. } | OpenKind::Meter { .. } => {
+                    if had_text {
+                        if !open.parts.is_empty() {
+                            open.parts.push(' ');
+                        }
+                        open.parts.push_str(&text);
+                    }
+                    if end {
+                        self.add_value(open, had_text, marks);
+                    }
+                }
+                _ => {}
+            }
+            return had_text;
         }
+        let kind = &open.kind;
         match kind {
             OpenKind::Link { href, title } => {
                 let content = self.frames[last].inl.items.split_off(start);
@@ -776,7 +932,7 @@ impl Walker<'_> {
                     for i in content {
                         inl.push(i);
                     }
-                    return;
+                    return had_text;
                 }
                 let (map, open): (fn(char) -> Option<char>, &str) = match kind {
                     OpenKind::Sub => (sub_char, "_("),
@@ -797,35 +953,53 @@ impl Walker<'_> {
             }
             _ => {}
         }
+        had_text
     }
 
-    /// At the end of an `abbr`, `time`, `data`, `meter` or `progress` whose content reads
-    /// `text`: the full form at its first use, the value when it differs, "value of max".
-    fn add_value(&mut self, kind: &OpenKind, text: &str, marks: Marks) {
+    /// The full form of an `abbr` whose (first) part reads `text`, at its first use.
+    fn abbr_full_form(&mut self, title: &str, text: &str, marks: Marks) {
+        if !text.is_empty()
+            && text != title
+            && self
+                .inl_state
+                .abbrs
+                .insert((text.to_owned(), title.to_owned()))
+        {
+            let last = self.frames.len() - 1;
+            self.frames[last]
+                .inl
+                .push_text(&format!(" ({title})"), marks);
+        }
+    }
+
+    /// At the end of a `time`, `data`, `meter` or `progress` whose parts read `open.parts`
+    /// (`last_text`: its last part had text): the value when it differs, "value of max".
+    fn add_value(&mut self, open: &Open, last_text: bool, marks: Marks) {
         let last = self.frames.len() - 1;
-        match kind {
-            OpenKind::Abbr { title } => {
-                if !text.is_empty()
-                    && text != title
-                    && self
-                        .inl_state
-                        .abbrs
-                        .insert((text.to_owned(), title.clone()))
-                {
-                    self.frames[last]
-                        .inl
-                        .push_text(&format!(" ({title})"), marks);
-                }
-            }
+        match &open.kind {
             OpenKind::Value { value } => {
-                let inl = &mut self.frames[last].inl;
-                if text.is_empty() {
-                    inl.literal(value, marks);
-                } else if text != value {
-                    inl.push_text(&format!(" ({value})"), marks);
+                if open.parts.is_empty() {
+                    self.frames[last].inl.literal(value, marks);
+                    return;
                 }
+                if open.parts == *value {
+                    return;
+                }
+                let more = format!(" ({value})");
+                // After the last part with text: the paragraph it ended, when that is still
+                // the last block of its container.
+                if !last_text
+                    && let Some((f, n)) = open.tail
+                    && f == last
+                    && self.frames[f].emitted == n
+                    && let Some(inlines) = self.frames[f].last_paragraph()
+                {
+                    append(inlines, marks.text(more));
+                    return;
+                }
+                self.frames[last].inl.push_text(&more, marks);
             }
-            OpenKind::Meter { fallback: Some(f) } if text.is_empty() => {
+            OpenKind::Meter { fallback: Some(f) } if open.parts.is_empty() => {
                 self.frames[last].inl.literal(f, marks);
             }
             _ => {}

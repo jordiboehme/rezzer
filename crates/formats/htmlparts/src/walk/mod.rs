@@ -319,9 +319,27 @@ struct Frame {
     kind: Kind,
     blocks: Vec<HBlock>,
     inl: Inl,
+    /// Blocks emitted into it so far.
+    emitted: u32,
 }
 
 impl Frame {
+    /// The inlines of the last block emitted into it, when that is a paragraph.
+    fn last_paragraph(&mut self) -> Option<&mut Vec<HInline>> {
+        let b = match &mut self.kind {
+            Kind::List { items, before, .. } => match items.last_mut() {
+                Some(item) => item.last_mut(),
+                None => before.last_mut(),
+            },
+            Kind::Dl { groups, .. } => groups.last_mut()?.defs.last_mut()?.last_mut(),
+            _ => self.blocks.last_mut(),
+        };
+        match b {
+            Some(HBlock::Paragraph { inlines, .. }) => Some(inlines),
+            _ => None,
+        }
+    }
+
     fn mode(&self) -> Mode {
         match self.kind {
             Kind::Heading { .. } | Kind::Caption | Kind::Summary | Kind::Dt => Mode::Inline,
@@ -334,6 +352,7 @@ impl Frame {
     /// goes before the list), a `dl` into its last definition (content outside `li`, `dt` and
     /// `dd` stays with what came before it).
     fn emit(&mut self, b: HBlock) {
+        self.emitted = self.emitted.saturating_add(1);
         match &mut self.kind {
             Kind::List { items, before, .. } => match items.last_mut() {
                 Some(item) => item.push(b),
@@ -400,6 +419,9 @@ struct Walker<'a> {
     /// Below the depth cap: shown line-breaking flat elements that ended, whose block
     /// boundary the walk has not read yet.
     ended_blocks: Vec<NodeId>,
+    /// An id with no content after it, placed in the empty id slot of the block that starts
+    /// right after it.
+    slot_id: Option<String>,
     /// Below the depth cap: the depth of each element that was a parent in the page under
     /// the flat parent (1 for its children there).
     vdepth: BTreeMap<NodeId, u32>,
@@ -452,6 +474,7 @@ pub fn walk(
             kind: Kind::Root,
             blocks: Vec::new(),
             inl: Inl::default(),
+            emitted: 0,
         }],
         hidden,
         address: Vec::new(),
@@ -469,6 +492,7 @@ pub fn walk(
         flat: None,
         flat_blocks: Vec::new(),
         ended_blocks: Vec::new(),
+        slot_id: None,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -534,16 +558,27 @@ pub fn walk(
                 };
                 w.apply_pending();
                 let flow = w.mode() == Mode::Flow;
+                if flow && (is_block(local) || local == "hr") {
+                    w.place_ids(id, local);
+                }
                 let close = w.enter(id, local);
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
                 }
                 if let Some(close) = close {
-                    stack.push(Step::Exit(close));
+                    // Below the depth cap a `p` with content has its content after it, not
+                    // inside: its end is read from the collected line breaks, so its id stays
+                    // with that content.
+                    if !(matches!(close, Close::Para) && vdepth.is_some()) {
+                        stack.push(Step::Exit(close));
+                    }
                 } else if !local.is_empty()
-                    && w.mode() != Mode::Code
                     && !is_block(local)
-                    && w.open_inline(id, local, vdepth)
+                    && (if w.mode() == Mode::Code {
+                        w.open_code_inline(id, local, vdepth)
+                    } else {
+                        w.open_inline(id, local, vdepth)
+                    })
                     && vdepth.is_none()
                 {
                     stack.push(Step::Exit(Close::Inline));
@@ -629,15 +664,23 @@ impl Walker<'_> {
         }
         self.boundary();
         let f = self.top();
-        let inlines = trimmed(f.inl.take());
-        if inlines.is_empty() {
-            return;
-        }
-        if !end && inlines.iter().all(|i| matches!(i, HInline::Id(_))) {
-            for i in inlines {
-                f.inl.push(i);
+        let mut inlines = trimmed(f.inl.take());
+        if inlines.iter().all(|i| matches!(i, HInline::Id(_))) {
+            // No content: the `p` id is one more id that marks this place.
+            if let Some(v) = f.inl.id.take() {
+                inlines.insert(0, HInline::Id(v));
             }
-            return;
+            if inlines.is_empty() {
+                return;
+            }
+            if !end {
+                // They wait for content or a block ([`Walker::place_ids`]).
+                work::add(inlines.len() as u64);
+                for i in inlines {
+                    f.inl.push(i);
+                }
+                return;
+            }
         }
         let id = f.inl.id.take();
         let role = first.then_some("address");
@@ -679,8 +722,80 @@ impl Walker<'_> {
                 starts,
                 ..Inl::default()
             },
+            emitted: 0,
         });
         Some(Close::Frame)
+    }
+
+    /// Ids with no content after them never cross a block: before a block starts, they go
+    /// into its empty id slot when it has one and there is one id (not a heading's: the id
+    /// would then name the heading after it), else into a paragraph of their own here.
+    fn place_ids(&mut self, id: NodeId, local: &str) {
+        let tree = self.tree;
+        let inl = &self.top().inl;
+        if inl.started || inl.items.is_empty() {
+            return;
+        }
+        work::add(inl.items.len() as u64);
+        if !inl.items.iter().all(|i| matches!(i, HInline::Id(_))) {
+            return;
+        }
+        let slot = keeps_id(local)
+            && !matches!(local, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+            && inl.items.len() == 1
+            && id_attr(tree, id).is_none();
+        if slot {
+            if let Some(HInline::Id(v)) = self.top().inl.take().pop() {
+                self.slot_id = Some(v);
+            }
+        } else {
+            self.flush_end();
+        }
+    }
+
+    /// Settles a pending line break of `pre` before content that is not page text.
+    fn code_settle(&mut self) {
+        if let Kind::Code { text, brk, .. } = &mut self.top().kind {
+            if *brk && !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            *brk = false;
+        }
+    }
+
+    /// The length of the code text of the top `pre`.
+    fn code_len(&self) -> usize {
+        match self.frames.last().map(|f| &f.kind) {
+            Some(Kind::Code { text, .. }) => text.len(),
+            _ => 0,
+        }
+    }
+
+    /// Takes the code text of the top `pre` from byte `start`; `None` when the top container
+    /// is not a `pre`.
+    fn code_split(&mut self, start: usize) -> Option<String> {
+        match &mut self.top().kind {
+            Kind::Code { text, .. } => {
+                let start = start.min(text.len());
+                text.is_char_boundary(start).then(|| text.split_off(start))
+            }
+            _ => None,
+        }
+    }
+
+    /// Adds text to the top `pre`: one line break before it when a line-breaking element
+    /// ended, not leading the block and never doubled.
+    fn code_text(&mut self, s: &str) {
+        if let Kind::Code { text, brk, .. } = &mut self.top().kind {
+            if s.is_empty() {
+                return;
+            }
+            if *brk && !text.is_empty() && !text.ends_with('\n') && !s.starts_with('\n') {
+                text.push('\n');
+            }
+            *brk = false;
+            text.push_str(s);
+        }
     }
 
     /// The element's id, and the `name` of an `a`, as ids where it starts.
@@ -787,6 +902,8 @@ impl Walker<'_> {
                 _ => None,
             },
             Mode::Flow => {
+                // Its own id, else the id placed in its empty slot ([`Walker::place_ids`]).
+                let own = id_attr(tree, id).or_else(|| self.slot_id.take());
                 let parent = tree.parent(id);
                 let top = self.frames.last().map(|f| (&f.kind, f.node));
                 match local {
@@ -805,13 +922,13 @@ impl Walker<'_> {
                             id,
                             Kind::Heading {
                                 level,
-                                id: id_attr(tree, id),
+                                id: own.clone(),
                             },
                         )
                     }
                     "p" => {
                         self.flush();
-                        self.top().inl.id = id_attr(tree, id);
+                        self.top().inl.id = own.clone();
                         Some(Close::Para)
                     }
                     "pre" | "xmp" | "listing" | "plaintext" => {
@@ -827,7 +944,7 @@ impl Walker<'_> {
                             id,
                             Kind::Code {
                                 lang,
-                                id: id_attr(tree, id),
+                                id: own.clone(),
                                 text: String::new(),
                                 brk: false,
                             },
@@ -843,7 +960,7 @@ impl Walker<'_> {
                                     .then(|| tree.attr(id, "start").and_then(parse_int))
                                     .flatten(),
                                 reversed: ordered && tree.attr(id, "reversed").is_some(),
-                                id: id_attr(tree, id),
+                                id: own.clone(),
                                 items: Vec::new(),
                                 values: Vec::new(),
                                 before: Vec::new(),
@@ -857,7 +974,7 @@ impl Walker<'_> {
                     "dl" => self.push_frame(
                         id,
                         Kind::Dl {
-                            id: id_attr(tree, id),
+                            id: own.clone(),
                             groups: Vec::new(),
                         },
                     ),
@@ -871,19 +988,14 @@ impl Walker<'_> {
                         id,
                         Kind::Quote {
                             cite: tree.attr(id, "cite").map(str::to_owned),
-                            id: id_attr(tree, id),
+                            id: own.clone(),
                         },
                     ),
-                    "aside" => self.push_frame(
-                        id,
-                        Kind::Aside {
-                            id: id_attr(tree, id),
-                        },
-                    ),
+                    "aside" => self.push_frame(id, Kind::Aside { id: own.clone() }),
                     "figure" => self.push_frame(
                         id,
                         Kind::Figure {
-                            id: id_attr(tree, id),
+                            id: own.clone(),
                             caption: None,
                         },
                     ),
@@ -893,7 +1005,7 @@ impl Walker<'_> {
                     "details" => self.push_frame(
                         id,
                         Kind::Details {
-                            id: id_attr(tree, id),
+                            id: own.clone(),
                             open: tree.attr(id, "open").is_some(),
                             summary: None,
                         },
@@ -949,12 +1061,19 @@ impl Walker<'_> {
         let Some(mut f) = self.frames.pop() else {
             return;
         };
-        if f.mode() == Mode::Code {
-            // Ids inside `pre` start the content after it.
-            for i in f.inl.take() {
-                self.top().inl.push(i);
-            }
-        }
+        // Ids inside `pre` stay with its code block.
+        let code_ids: Vec<String> = if f.mode() == Mode::Code {
+            f.inl
+                .take()
+                .into_iter()
+                .filter_map(|i| match i {
+                    HInline::Id(v) => Some(v),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let inlines = trimmed(f.inl.take());
         let blocks = f.blocks;
         let parent = self.top();
@@ -963,6 +1082,8 @@ impl Walker<'_> {
             Kind::Heading { level, id } => {
                 if !inlines.is_empty() {
                     parent.emit(HBlock::Heading { level, inlines, id });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Caption => {
@@ -1033,6 +1154,8 @@ impl Walker<'_> {
                         items,
                         id,
                     });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Dl { id, groups } => {
@@ -1045,16 +1168,22 @@ impl Walker<'_> {
                         items,
                         id,
                     });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Quote { cite, id } => {
                 if !blocks.is_empty() {
                     parent.emit(HBlock::Quote { blocks, cite, id });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Aside { id } => {
                 if !blocks.is_empty() {
                     parent.emit(HBlock::Aside { blocks, id });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Figure { id, caption } => {
@@ -1065,6 +1194,8 @@ impl Walker<'_> {
                         caption,
                         id,
                     });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Details { id, open, summary } => {
@@ -1076,13 +1207,26 @@ impl Walker<'_> {
                         blocks,
                         id,
                     });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
                 }
             }
             Kind::Code { lang, id, text, .. } => {
                 // A `pre` with no shown text (also one the depth cap lifted without its
-                // content) gives no block.
+                // content) gives no block. Ids inside it: the first in its empty id slot, the
+                // others in a paragraph right after it.
+                let mut ids = id.into_iter().chain(code_ids);
                 if !text.trim().is_empty() {
+                    let id = ids.next();
                     parent.emit(HBlock::Code { lang, text, id });
+                }
+                let rest: Vec<HInline> = ids.map(HInline::Id).collect();
+                if !rest.is_empty() {
+                    parent.emit(HBlock::Paragraph {
+                        inlines: rest,
+                        role: None,
+                        id: None,
+                    });
                 }
             }
         }
@@ -1111,20 +1255,7 @@ impl Walker<'_> {
         self.apply_pending();
         let marks = self.inl_state.marks.marks();
         match self.mode() {
-            Mode::Code => {
-                if let Kind::Code { text, brk, .. } = &mut self.top().kind {
-                    // One line break, not leading the block and never doubled.
-                    let s = t;
-                    if s.is_empty() {
-                        return;
-                    }
-                    if *brk && !text.is_empty() && !text.ends_with('\n') && !s.starts_with('\n') {
-                        text.push('\n');
-                    }
-                    *brk = false;
-                    text.push_str(s);
-                }
-            }
+            Mode::Code => self.code_text(t),
             Mode::Inline | Mode::Flow => self.top().inl.fold(t, marks),
         }
     }
@@ -1168,6 +1299,16 @@ impl Walker<'_> {
                 .1
                 .extend_from_slice(by);
         }
+    }
+}
+
+/// A paragraph holding only an id: the place of a block that gives no block of its own
+/// (empty), so no id is lost.
+fn id_paragraph(id: String) -> HBlock {
+    HBlock::Paragraph {
+        inlines: vec![HInline::Id(id)],
+        role: None,
+        id: None,
     }
 }
 
