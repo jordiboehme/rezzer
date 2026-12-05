@@ -7,15 +7,17 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use rezzer_collection::{ConvertOptions, ConvertSource, ProgressCell, TestHooks};
 use rezzer_limits::Budget;
+use rezzer_mcp::jobs::Jobs;
 use rezzer_model::{
     Completeness, Document, FormatId, ReadOptions, ReadOutcome, Reader, Registry, Source,
     source_info,
 };
-use rezzer_pipeline::{Config, Pipeline};
+use rezzer_pipeline::{Config, Pipeline, Request};
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -25,12 +27,18 @@ use serde_json::{Value, json};
 /// ends after `steps * STEP` at the latest instead of hanging.
 const STEP: Duration = Duration::from_millis(20);
 
-/// A text reader that answers at once, except for a file named `z.txt` while `hold` is set:
-/// that read waits until its budget is cancelled (at most `HOLD_STEPS` steps), as a long read
-/// that a stop cuts.
+/// A text reader that answers at once, except:
+/// - a file named `z.txt` while `hold` is set: that read waits until its budget is cancelled
+///   (and `stubborn` is clear) or `hold` is cleared, as a long read that a stop cuts;
+/// - a file named `s<n>.txt`: that read waits until `release` is at least n, so a test lets
+///   the run go on one unit at a time.
+///
+/// Every wait ends after `HOLD_STEPS` steps at most.
 struct Gate {
     hold: Arc<AtomicBool>,
     held: Arc<AtomicBool>,
+    stubborn: Arc<AtomicBool>,
+    release: Arc<AtomicU64>,
 }
 
 /// The most 5 ms steps a held read waits for its cancel: 30 s, far beyond what a test needs.
@@ -51,11 +59,31 @@ impl Reader for Gate {
         if src.name == "z.txt" && self.hold.load(Ordering::SeqCst) {
             self.held.store(true, Ordering::SeqCst);
             let mut steps = 0;
-            while !budget.is_cancelled() && steps < HOLD_STEPS {
+            while self.hold.load(Ordering::SeqCst)
+                && (!budget.is_cancelled() || self.stubborn.load(Ordering::SeqCst))
+                && steps < HOLD_STEPS
+            {
                 std::thread::sleep(Duration::from_millis(5));
                 steps += 1;
             }
-            completeness = Completeness::Partial;
+            if budget.is_cancelled() {
+                completeness = Completeness::Partial;
+            }
+        }
+        let gate = src
+            .name
+            .strip_prefix('s')
+            .and_then(|rest| rest.strip_suffix(".txt"))
+            .and_then(|n| n.parse::<u64>().ok());
+        if let Some(n) = gate {
+            let mut steps = 0;
+            while self.release.load(Ordering::SeqCst) < n
+                && !budget.is_cancelled()
+                && steps < HOLD_STEPS
+            {
+                std::thread::sleep(Duration::from_millis(5));
+                steps += 1;
+            }
         }
         ReadOutcome {
             blobs: Vec::new(),
@@ -71,15 +99,23 @@ struct Setup {
     hold: Arc<AtomicBool>,
     /// Set once a read of `z.txt` is waiting.
     held: Arc<AtomicBool>,
+    /// While set, the held read of `z.txt` goes on waiting after a cancel.
+    stubborn: Arc<AtomicBool>,
+    /// How many of the files `s<n>.txt` may be read.
+    release: Arc<AtomicU64>,
 }
 
 fn setup() -> Setup {
     let hold = Arc::new(AtomicBool::new(false));
     let held = Arc::new(AtomicBool::new(false));
+    let stubborn = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicU64::new(0));
     let mut registry = Registry::new();
     registry.register(Box::new(Gate {
         hold: hold.clone(),
         held: held.clone(),
+        stubborn: stubborn.clone(),
+        release: release.clone(),
     }));
     let config = Config {
         cache: false,
@@ -89,6 +125,8 @@ fn setup() -> Setup {
         pipeline: Pipeline::new(config, registry),
         hold,
         held,
+        stubborn,
+        release,
     }
 }
 
@@ -259,6 +297,7 @@ async fn send_line(write: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>, me
 async fn answer_to(
     read: &mut tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
     id: u64,
+    mut on_message: impl FnMut(&Value),
 ) -> (Value, Vec<Value>) {
     use tokio::io::AsyncBufReadExt;
     let mut before = Vec::new();
@@ -273,88 +312,156 @@ async fn answer_to(
         if message["id"] == json!(id) {
             return (message, before);
         }
+        on_message(&message);
         before.push(message);
     }
 }
 
-// The rmcp client puts a progress token of its own on every request, so this test speaks
-// JSON-RPC itself to send the token "t1".
-#[tokio::test(flavor = "multi_thread")]
-async fn job_wait_sends_progress_with_the_callers_token() {
-    let dir = tempfile::tempdir().unwrap();
-    let (src, out) = folder(dir.path(), 50);
-    let pipeline = Arc::new(setup().pipeline);
-    let (server_io, client_io) = tokio::io::duplex(64 * 1024);
-    let (server_read, server_write) = tokio::io::split(server_io);
-    tokio::spawn(async move {
-        let _ = rezzer_mcp::serve_io(pipeline, server_read, server_write).await;
-    });
-    let (read, mut write) = tokio::io::split(client_io);
-    let mut read = tokio::io::BufReader::new(read);
-    send_line(
-        &mut write,
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "raw", "version": "0" }
-        }}),
-    )
-    .await;
-    answer_to(&mut read, 1).await;
-    send_line(
-        &mut write,
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
-    )
-    .await;
-    send_line(
-        &mut write,
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
-            "name": "rez", "arguments": { "path": src, "output_dir": out }
-        }}),
-    )
-    .await;
-    let (started, _) = answer_to(&mut read, 2).await;
-    let id = started["result"]["structuredContent"]["job_id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a job id: {started}"))
-        .to_string();
-    send_line(
-        &mut write,
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
-            "name": "job",
-            "arguments": { "job_id": id, "wait_seconds": 50 },
-            "_meta": { "progressToken": "t1" }
-        }}),
-    )
-    .await;
-    let (answer, before) = answer_to(&mut read, 3).await;
-    assert_eq!(
-        answer["result"]["structuredContent"]["state"], "done",
-        "{answer}"
-    );
-    let seen: Vec<&Value> = before
-        .iter()
-        .filter(|m| m["method"] == "notifications/progress")
-        .map(|m| &m["params"])
-        .collect();
-    assert!(
-        !seen.is_empty(),
-        "at least one progress notification: {before:?}"
-    );
+/// A client that speaks JSON-RPC itself. The rmcp client puts a progress token of its own on
+/// every request, so the progress tests use this one to send the token "t1".
+struct Raw {
+    write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    read: tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+}
+
+impl Raw {
+    async fn connect(pipeline: Pipeline) -> Raw {
+        let pipeline = Arc::new(pipeline);
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        tokio::spawn(async move {
+            let _ = rezzer_mcp::serve_io(pipeline, server_read, server_write).await;
+        });
+        let (read, write) = tokio::io::split(client_io);
+        let mut raw = Raw {
+            write,
+            read: tokio::io::BufReader::new(read),
+        };
+        raw.send(
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "raw", "version": "0" }
+            }}),
+        )
+        .await;
+        answer_to(&mut raw.read, 1, |_| {}).await;
+        raw.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+            .await;
+        raw
+    }
+
+    async fn send(&mut self, message: Value) {
+        send_line(&mut self.write, message).await;
+    }
+
+    /// Starts a job with `rez` (request id 2) and gives its id.
+    async fn start(&mut self, src: &str, out: &str) -> String {
+        self.send(
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                "name": "rez", "arguments": { "path": src, "output_dir": out }
+            }}),
+        )
+        .await;
+        let (started, _) = answer_to(&mut self.read, 2, |_| {}).await;
+        started["result"]["structuredContent"]["job_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a job id: {started}"))
+            .to_string()
+    }
+
+    /// Calls `job` (request id 3) to wait up to 50 s with the progress token "t1". Gives the
+    /// answer and the progress notifications before it; `on_progress` sees each as it comes.
+    async fn wait_with_token(
+        &mut self,
+        id: &str,
+        on_progress: impl FnMut(&Value),
+    ) -> (Value, Vec<Value>) {
+        self.send(
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                "name": "job",
+                "arguments": { "job_id": id, "wait_seconds": 50 },
+                "_meta": { "progressToken": "t1" }
+            }}),
+        )
+        .await;
+        let (answer, before) = answer_to(&mut self.read, 3, on_progress).await;
+        let seen = before
+            .into_iter()
+            .filter(|m| m["method"] == "notifications/progress")
+            .map(|m| m["params"].clone())
+            .collect();
+        (answer, seen)
+    }
+}
+
+/// Checks the notifications of one wait: the caller's token, a message, a total of `total`
+/// when there is one, and progress values that grow with each one.
+fn check_progress(seen: &[Value], total: f64) {
     let mut last = None;
-    for p in &seen {
+    for p in seen {
         assert_eq!(p["progressToken"], "t1", "{seen:?}");
         let progress = p["progress"].as_f64().expect("a progress number");
         assert!(last.is_none_or(|l| progress > l), "increasing: {seen:?}");
         last = Some(progress);
-        if let Some(total) = p.get("total") {
-            assert_eq!(total.as_f64(), Some(50.0), "{seen:?}");
+        if let Some(t) = p.get("total") {
+            assert_eq!(t.as_f64(), Some(total), "{seen:?}");
         }
         assert!(p["message"].is_string(), "{seen:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_sends_progress_with_the_callers_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 50);
+    let mut raw = Raw::connect(setup().pipeline).await;
+    let id = raw.start(&src, &out).await;
+    let (answer, seen) = raw.wait_with_token(&id, |_| {}).await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["state"], "done",
+        "{answer}"
+    );
+    assert!(!seen.is_empty(), "at least one progress notification");
+    check_progress(&seen, 50.0);
     assert_eq!(
         seen.last().unwrap()["total"].as_f64(),
         Some(50.0),
+        "{seen:?}"
+    );
+}
+
+/// The wait sends a notification each time the units done grew. The files `s1.txt` to
+/// `s3.txt` are let go one by one, each when a notification comes, so the run goes on while
+/// the wait looks at it step by step.
+#[tokio::test(flavor = "multi_thread")]
+async fn job_wait_sends_progress_as_the_run_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 0);
+    for n in 1..=3 {
+        std::fs::write(Path::new(&src).join(format!("s{n}.txt")), "held\n").unwrap();
+    }
+    let setup = setup();
+    let release = setup.release.clone();
+    let mut raw = Raw::connect(setup.pipeline).await;
+    let id = raw.start(&src, &out).await;
+    let (answer, seen) = raw
+        .wait_with_token(&id, |m| {
+            if m["method"] == "notifications/progress" {
+                release.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await;
+    assert_eq!(
+        answer["result"]["structuredContent"]["state"], "done",
+        "{answer}"
+    );
+    check_progress(&seen, 3.0);
+    // The one at the start of the wait and at least two while the run went on.
+    assert!(seen.len() >= 3, "{seen:?}");
+    assert_eq!(
+        seen.last().unwrap()["progress"].as_f64(),
+        Some(3.0),
         "{seen:?}"
     );
 }
@@ -366,7 +473,11 @@ async fn job_cancel_stops_the_run_and_resume_finishes_it() {
     std::fs::write(Path::new(&src).join("z.txt"), "last\n").unwrap();
     let setup = setup();
     setup.hold.store(true, Ordering::SeqCst);
-    let (hold, held) = (setup.hold.clone(), setup.held.clone());
+    let (hold, held, stubborn) = (
+        setup.hold.clone(),
+        setup.held.clone(),
+        setup.stubborn.clone(),
+    );
     let client = connect(setup.pipeline).await;
     let id = start(&client, &src, &out).await;
 
@@ -384,12 +495,17 @@ async fn job_cancel_stops_the_run_and_resume_finishes_it() {
         tokio::time::sleep(STEP).await;
     }
 
-    let result = call(
-        &client,
-        "job",
-        json!({ "job_id": id, "cancel": true, "wait_seconds": 50 }),
-    )
-    .await;
+    // A cancel without a wait answers at once, while the run still stops (the held read
+    // goes on until `stubborn` is cleared): the text says to wait for the state cancelled
+    // before the same source is started again.
+    stubborn.store(true, Ordering::SeqCst);
+    let result = call(&client, "job", json!({ "job_id": id, "cancel": true })).await;
+    assert_eq!(structured(&result)["state"], "running", "{result:?}");
+    let said = text(&result);
+    assert!(said.contains("wait_seconds"), "{said}");
+    assert!(said.contains("cancelled"), "{said}");
+    stubborn.store(false, Ordering::SeqCst);
+    let result = call(&client, "job", json!({ "job_id": id, "wait_seconds": 50 })).await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
     let s = structured(&result);
     assert_eq!(s["state"], "cancelled", "{s}");
@@ -494,4 +610,87 @@ async fn the_server_ends_after_its_jobs_stored_their_state() {
         .expect("the server task")
         .expect("the server runs");
     assert_eq!(run_status(&out, "src").as_deref(), Some("stopped"));
+}
+
+/// A start that comes after the end of the connection told every job to stop is refused, so
+/// no run goes on that nobody stops or waits for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_after_cancel_all_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 2);
+    let jobs = Jobs::new();
+    jobs.cancel_all();
+    let err = jobs
+        .start(Arc::new(setup().pipeline), options(&src, &out))
+        .expect_err("refused");
+    assert!(err.to_string().contains("stopping"), "{err}");
+    assert_eq!(run_status(&out, "src"), None);
+}
+
+/// A job started right before the end of the connection is stopped and waited for with the
+/// rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_all_stops_a_job_that_just_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 1);
+    std::fs::write(Path::new(&src).join("z.txt"), "last\n").unwrap();
+    let setup = setup();
+    setup.hold.store(true, Ordering::SeqCst);
+    let jobs = Jobs::new();
+    let started = jobs
+        .start(Arc::new(setup.pipeline), options(&src, &out))
+        .unwrap();
+    jobs.cancel_all();
+    assert!(jobs.wait_all(Duration::from_secs(30)), "the run ended");
+    let status = jobs.status(&started.id).unwrap();
+    assert_eq!(status.state, "cancelled", "{status:?}");
+    assert_eq!(run_status(&out, "src").as_deref(), Some("stopped"));
+}
+
+/// A run that stopped on its own (here its output could not be written) stays failed: a
+/// cancel that comes after its end does not make it cancelled.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_after_the_end_keeps_a_failed_job_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 0);
+    std::fs::write(Path::new(&src).join("z.txt"), "last\n").unwrap();
+    let setup = setup();
+    setup.hold.store(true, Ordering::SeqCst);
+    let (hold, held) = (setup.hold.clone(), setup.held.clone());
+    let jobs = Jobs::new();
+    let started = jobs
+        .start(Arc::new(setup.pipeline), options(&src, &out))
+        .unwrap();
+    let mut steps = 0;
+    while !held.load(Ordering::SeqCst) {
+        steps += 1;
+        assert!(steps < 1500, "the run did not reach z.txt");
+        tokio::time::sleep(STEP).await;
+    }
+    // The run folder cannot take the unit's file any more: the run stops with a write error.
+    let run_dir = Path::new(&out).join("src");
+    std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    hold.store(false, Ordering::SeqCst);
+    assert!(jobs.wait_all(Duration::from_secs(30)), "the run ended");
+    let first = jobs.status(&started.id).unwrap();
+    std::fs::set_permissions(&run_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(first.state, "failed", "{first:?}");
+    assert!(jobs.cancel(&started.id));
+    let later = jobs.status(&started.id).unwrap();
+    assert_eq!(later.state, "failed", "{later:?}");
+}
+
+/// Options for a job of `src` into `out`, as `rez` makes them.
+fn options(src: &str, out: &str) -> ConvertOptions {
+    ConvertOptions {
+        source: ConvertSource::Path(src.into()),
+        output: out.into(),
+        request: Request::default(),
+        workers: 2,
+        include_hidden: false,
+        progress: Arc::new(ProgressCell::new()),
+        hooks: TestHooks::default(),
+    }
 }

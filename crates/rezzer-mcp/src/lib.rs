@@ -158,7 +158,7 @@ impl RezzerServer {
                 notify(&context, token, &status.progress).await;
             }
         }
-        Ok(into_result(tools::job_answer(&status)))
+        Ok(into_result(tools::job_answer(&status, call.cancel)))
     }
 
     #[tool(

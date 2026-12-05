@@ -940,9 +940,19 @@ pub fn unknown_job(id: &str) -> Answer {
 }
 
 /// The answer of a `job` call: the state, and the job's state object as structured content.
-pub fn job_answer(status: &JobStatus) -> Answer {
+/// `cancel_asked` is true when this call asked the job to stop.
+pub fn job_answer(status: &JobStatus, cancel_asked: bool) -> Answer {
+    let mut text = status_text(status);
+    if cancel_asked && !status.is_over() {
+        text.push_str(&format!(
+            "The job was asked to stop and still runs. Call job with job_id {} and \
+             wait_seconds until its state is cancelled before you start the same source \
+             again.\n",
+            status.id
+        ));
+    }
     Answer {
-        text: status_text(status),
+        text,
         structured: serde_json::to_value(status).expect("a job status serializes"),
         failed: false,
     }

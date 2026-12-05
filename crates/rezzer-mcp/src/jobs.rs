@@ -27,11 +27,22 @@ const WAIT_ALL_STEP: Duration = Duration::from_millis(10);
 /// The message of a job whose run thread ended with a panic.
 const INTERNAL_ERROR: &str = "the run stopped with an internal error";
 
+/// The message of a start refused because the connection is over.
+const STOPPING: &str = "the server is stopping: no new job is started";
+
 /// The running and finished jobs of one server process.
 #[derive(Default)]
 pub struct Jobs {
     next: AtomicU64,
-    jobs: Mutex<HashMap<String, Arc<Job>>>,
+    state: Mutex<State>,
+}
+
+/// The jobs, and whether [`Jobs::cancel_all`] closed the set: one lock for both, so a start
+/// either comes before the close (and is cancelled with the rest) or is refused.
+#[derive(Default)]
+struct State {
+    closed: bool,
+    jobs: HashMap<String, Arc<Job>>,
 }
 
 /// A job that was started: its id and the run's address (the run folder's name in the
@@ -76,10 +87,19 @@ struct Job {
     run: Mutex<Run>,
 }
 
-/// The run thread of a job, and once it is joined what it gave.
+/// The run thread of a job, and once it is joined how the job ended. The end is decided once,
+/// at the join: a cancel that comes later changes nothing.
 enum Run {
     Working(JoinHandle<Result<RunReport, ConvertError>>),
-    Over(Result<RunReport, String>),
+    Over(End),
+}
+
+/// How a job ended.
+struct End {
+    state: &'static str,
+    summary: Option<Summary>,
+    message: Option<String>,
+    address: Option<String>,
 }
 
 impl Jobs {
@@ -89,17 +109,24 @@ impl Jobs {
 
     /// Plans the run (so a refused source or output fails here, and the address is known at
     /// once) and starts it on a thread of its own. The run stops when `opts.request.cancel` is
-    /// set, by [`Jobs::cancel`] or [`Jobs::cancel_all`].
+    /// set, by [`Jobs::cancel`] or [`Jobs::cancel_all`]. After [`Jobs::cancel_all`] every start
+    /// is refused.
     pub fn start(
         &self,
         pipeline: Arc<Pipeline>,
         opts: ConvertOptions,
     ) -> Result<JobStarted, ConvertError> {
         let address = plan_run(&opts.source, &opts.output)?;
-        let id = format!("job-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
         let progress = Arc::clone(&opts.progress);
         let cancel = opts.request.cancel.clone();
         let output_dir = opts.output.to_string_lossy().into_owned();
+        // Held until the job is in the set, so `cancel_all` sees it or this start sees the
+        // close.
+        let mut state = self.lock();
+        if state.closed {
+            return Err(ConvertError::Source(STOPPING.to_string()));
+        }
+        let id = format!("job-{}", self.next.fetch_add(1, Ordering::SeqCst) + 1);
         let handle = std::thread::Builder::new()
             .name(format!("rezzer-{id}"))
             .spawn(move || convert(&pipeline, &opts))
@@ -111,13 +138,13 @@ impl Jobs {
             cancel,
             run: Mutex::new(Run::Working(handle)),
         };
-        self.lock().insert(id.clone(), Arc::new(job));
+        state.jobs.insert(id.clone(), Arc::new(job));
         Ok(JobStarted { id, address })
     }
 
     /// How the job `id` stands, or `None` for an id this server never gave.
     pub fn status(&self, id: &str) -> Option<JobStatus> {
-        let job = self.lock().get(id).cloned()?;
+        let job = self.lock().jobs.get(id).cloned()?;
         Some(job.status(id))
     }
 
@@ -125,17 +152,19 @@ impl Jobs {
     /// state as stopped, so a later run on the same output resumes it. False for an unknown
     /// id. A job that is over stays as it is.
     pub fn cancel(&self, id: &str) -> bool {
-        let Some(job) = self.lock().get(id).cloned() else {
+        let Some(job) = self.lock().jobs.get(id).cloned() else {
             return false;
         };
-        job.cancel.cancel();
+        job.cancel();
         true
     }
 
-    /// Asks every job to stop: called when the connection is over.
+    /// Asks every job to stop and refuses new ones: called when the connection is over.
     pub fn cancel_all(&self) {
-        for job in self.lock().values() {
-            job.cancel.cancel();
+        let mut state = self.lock();
+        state.closed = true;
+        for job in state.jobs.values() {
+            job.cancel();
         }
     }
 
@@ -143,7 +172,7 @@ impl Jobs {
     /// have ended. Called after [`Jobs::cancel_all`] when the connection is over, so the runs
     /// store their state as stopped before the process ends.
     pub fn wait_all(&self, within: Duration) -> bool {
-        let jobs: Vec<Arc<Job>> = self.lock().values().cloned().collect();
+        let jobs: Vec<Arc<Job>> = self.lock().jobs.values().cloned().collect();
         let end = Instant::now() + within;
         loop {
             if !jobs.iter().any(|job| job.is_working()) {
@@ -156,8 +185,8 @@ impl Jobs {
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Job>>> {
-        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -168,51 +197,83 @@ impl Job {
         matches!(&*run, Run::Working(handle) if !handle.is_finished())
     }
 
+    /// Asks the run to stop while its thread works. A run that has ended is not touched, so a
+    /// run that stopped on its own is never read as cancelled.
+    fn cancel(&self) {
+        let run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(&*run, Run::Working(handle) if !handle.is_finished()) {
+            self.cancel.cancel();
+        }
+    }
+
     fn status(&self, id: &str) -> JobStatus {
         let mut run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
         if let Run::Working(handle) = &*run
             && handle.is_finished()
         {
-            let Run::Working(handle) = std::mem::replace(&mut *run, Run::Over(Err(String::new())))
-            else {
+            let Run::Working(handle) = std::mem::replace(
+                &mut *run,
+                Run::Over(End {
+                    state: "failed",
+                    summary: None,
+                    message: None,
+                    address: None,
+                }),
+            ) else {
                 unreachable!("checked above")
             };
-            let outcome = match handle.join() {
-                Ok(result) => result.map_err(|e| e.to_string()),
-                Err(_) => Err(INTERNAL_ERROR.to_string()),
-            };
-            *run = Run::Over(outcome);
+            *run = Run::Over(self.end(handle.join()));
         }
         // Taken after the join, so a finished run's snapshot holds its final counts.
         let progress = self.progress.snapshot();
         let (state, summary, message, address) = match &*run {
-            Run::Working(_) => ("running", None, None, self.address.clone()),
-            Run::Over(Ok(report)) => {
-                let state = match report.status {
-                    RunStatus::Done => "done",
-                    RunStatus::Stopped if self.cancel.is_cancelled() => "cancelled",
-                    // Running is never the end of a run that returned; read as failed.
-                    RunStatus::Stopped | RunStatus::Failed | RunStatus::Running => "failed",
-                };
-                (
-                    state,
-                    Some(report.summary),
-                    report.message.clone(),
-                    report.address.clone(),
-                )
-            }
-            Run::Over(Err(message)) => {
-                ("failed", None, Some(message.clone()), self.address.clone())
-            }
+            Run::Working(_) => ("running", None, None, None),
+            Run::Over(end) => (
+                end.state,
+                end.summary,
+                end.message.clone(),
+                end.address.clone(),
+            ),
         };
         JobStatus {
             id: id.to_string(),
             state,
             output_dir: self.output_dir.clone(),
-            address,
+            address: address.unwrap_or_else(|| self.address.clone()),
             progress,
             summary,
             message,
+        }
+    }
+
+    /// How the job ended, from what its run thread gave. Decided once, right after the join:
+    /// the run stopped by a cancel only if the cancel was asked while it worked (see
+    /// [`Job::cancel`]).
+    fn end(&self, joined: std::thread::Result<Result<RunReport, ConvertError>>) -> End {
+        match joined {
+            Ok(Ok(report)) => End {
+                state: match report.status {
+                    RunStatus::Done => "done",
+                    RunStatus::Stopped if self.cancel.is_cancelled() => "cancelled",
+                    // Running is never the end of a run that returned; read as failed.
+                    RunStatus::Stopped | RunStatus::Failed | RunStatus::Running => "failed",
+                },
+                summary: Some(report.summary),
+                message: report.message,
+                address: Some(report.address),
+            },
+            Ok(Err(e)) => End {
+                state: "failed",
+                summary: None,
+                message: Some(e.to_string()),
+                address: None,
+            },
+            Err(_) => End {
+                state: "failed",
+                summary: None,
+                message: Some(INTERNAL_ERROR.to_string()),
+                address: None,
+            },
         }
     }
 }
