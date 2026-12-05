@@ -227,3 +227,67 @@ fn id_key_is_a_fixed_value() {
     // SHA-256 of b"rezzer-mail-id\0a@x", first 24 hex digits; pins the hash input.
     assert_eq!(id_key("a@x").as_str(), "e85c386b58729a83c0e823bf");
 }
+
+#[test]
+fn parentheses_inside_brackets_are_text() {
+    assert_ne!(key_of("<a(b@x>"), key_of("<a(c@y>"));
+    assert_ne!(key_of("<foo(bar)@x>"), key_of("<foo(baz)@x>"));
+    assert_eq!(normalize_id("<foo(bar)@X>").as_deref(), Some("foo(bar)@x"));
+    // Comments outside the brackets are still dropped, before and after.
+    assert_eq!(normalize_id("(c1) <a@x> (c2)").as_deref(), Some("a@x"));
+}
+
+#[test]
+fn an_at_sign_inside_a_quoted_local_part_is_not_the_split() {
+    assert_ne!(key_of("<\"a@B\">"), key_of("<\"a@b\">"));
+    assert_eq!(normalize_id("<\"a@B\"@X>").as_deref(), Some("\"a@B\"@x"));
+}
+
+#[test]
+fn content_key_fields_cannot_move_a_boundary() {
+    let base = ContentKeyInput {
+        date: "d",
+        from: "a\0b",
+        to: "c",
+        subject: "s",
+        first_part: b"p",
+    };
+    let moved = ContentKeyInput {
+        from: "a",
+        to: "b\0c",
+        ..ContentKeyInput { ..base }
+    };
+    assert_ne!(content_key(&base), content_key(&moved));
+    let into_part = ContentKeyInput {
+        subject: "",
+        first_part: b"s\0p",
+        ..ContentKeyInput { ..base }
+    };
+    assert_ne!(content_key(&base), content_key(&into_part));
+}
+
+#[test]
+fn an_empty_local_part_or_domain_is_none() {
+    for raw in ["<@>", "<a@>", "<@x>", "@", "a@", "@x"] {
+        assert_eq!(normalize_id(raw), None, "{raw}");
+    }
+}
+
+#[test]
+fn attachment_key_lowercases_a_full_hash() {
+    let hex = "0123456789ABCDEF".repeat(4);
+    assert_eq!(attachment_key(&hex), "0123456789abcdef01234567");
+}
+
+#[test]
+#[should_panic]
+#[cfg(debug_assertions)]
+fn attachment_key_refuses_a_short_input_in_debug() {
+    let _ = attachment_key("abc");
+}
+
+#[test]
+fn leading_brackets_are_dropped() {
+    assert_eq!(key_of("<<a@x>"), key_of("<a@x>"));
+    assert_eq!(normalize_id("<<a@x").as_deref(), Some("a@x"));
+}

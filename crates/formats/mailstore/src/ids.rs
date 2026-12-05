@@ -39,17 +39,53 @@ fn hex_prefix(hasher: Sha256) -> MailKey {
 /// it (Unicode lowercase, then NFC); the local part stays exactly as written (RFC 5322 makes
 /// it case-sensitive). An empty result or `<>` is no Message-ID (content key)."
 ///
-/// Two rulings on top: a `<` with no `>` reads as if closed at the end (`<abc@x` is `abc@x`),
-/// and a bare value without brackets is its trimmed value (`abc@x`). Whitespace inside the
-/// brackets is removed as the rule says, so `<a b@x>` is `ab@x`. `<`, `>`, `(` and `)` inside
-/// a quoted string are text. Returns `None` for no usable id.
+/// Rulings on top:
+/// - A `<` with no `>` reads as if closed at the end (`<abc@x` is `abc@x`), and a bare value
+///   without brackets is its trimmed value (`abc@x`). Further `<` inside the bracket text are
+///   dropped (`<<a@x>` is `a@x`).
+/// - Comments are dropped only outside the angle brackets (RFC 5322 allows none inside); a
+///   `(` or `)` between the brackets is text as written. Reason: two different mails sharing
+///   a key is a wrong value, and a comment eating the rest of `<a(b@x>` would do that.
+/// - Whitespace inside the brackets is removed as the rule says, so `<a b@x>` is `ab@x`.
+/// - `<`, `>`, `(`, `)` and `@` inside a quoted string are text; the split is at the last `@`
+///   outside quotes, and an id with an empty local part or an empty domain (`<@>`, `<a@>`,
+///   `<@x>`) is no id.
+///
+/// Returns `None` for no usable id.
 pub fn normalize_id(raw: &str) -> Option<String> {
-    // Unfolding and comment removal in one pass; quoted strings are copied as they are.
-    let mut text = String::with_capacity(raw.len());
+    let mut bare = String::with_capacity(raw.len());
+    let mut inner: Option<String> = None;
     let mut in_quote = false;
     let mut escaped = false;
     let mut depth = 0usize;
     for c in raw.chars() {
+        if let Some(inner) = inner.as_mut() {
+            if in_quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_quote = false;
+                }
+                // A line break inside a quote is folding, not text.
+                if c != '\r' && c != '\n' {
+                    inner.push(c);
+                }
+            } else {
+                match c {
+                    '>' => break,
+                    '<' => {}
+                    '"' => {
+                        in_quote = true;
+                        inner.push(c);
+                    }
+                    _ if c.is_whitespace() => {}
+                    _ => inner.push(c),
+                }
+            }
+            continue;
+        }
         if depth > 0 {
             // Inside a comment: a quoted pair is skipped, nesting counts.
             if escaped {
@@ -71,9 +107,8 @@ pub fn normalize_id(raw: &str) -> Option<String> {
             } else if c == '"' {
                 in_quote = false;
             }
-            // A line break inside a quote is folding, not text.
             if c != '\r' && c != '\n' {
-                text.push(c);
+                bare.push(c);
             }
             continue;
         }
@@ -81,58 +116,29 @@ pub fn normalize_id(raw: &str) -> Option<String> {
             '(' => {
                 depth = 1;
                 // A comment separates like a space.
-                text.push(' ');
+                bare.push(' ');
             }
             '"' => {
                 in_quote = true;
-                text.push(c);
+                bare.push(c);
             }
-            '\r' | '\n' => text.push(' '),
-            _ => text.push(c),
+            '<' => inner = Some(String::new()),
+            '\r' | '\n' => bare.push(' '),
+            _ => bare.push(c),
         }
     }
-    // Between the first `<` and the next `>` (both outside quotes), else the trimmed value.
-    let inner = bracket_inner(&text).unwrap_or_else(|| text.trim());
-    // Remove whitespace outside quoted strings.
-    let mut flat = String::with_capacity(inner.len());
-    let mut in_quote = false;
-    let mut escaped = false;
-    for c in inner.chars() {
-        if in_quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_quote = false;
-            }
-            flat.push(c);
-        } else if c == '"' {
-            in_quote = true;
-            flat.push(c);
-        } else if !c.is_whitespace() {
-            flat.push(c);
-        }
-    }
+    let flat = match inner {
+        Some(inner) => inner,
+        None => remove_space_outside_quotes(bare.trim()),
+    };
     if flat.is_empty() {
         return None;
     }
-    Some(match flat.rfind('@') {
-        Some(at) => {
-            let domain: String = flat[at + 1..].to_lowercase().nfc().collect();
-            format!("{}{domain}", &flat[..=at])
-        }
-        None => flat,
-    })
-}
-
-/// The text after the first `<` outside quotes, up to the next `>` outside quotes or the end.
-/// `None` when there is no `<`.
-fn bracket_inner(text: &str) -> Option<&str> {
+    // The last `@` outside quotes splits local part and domain.
+    let mut at = None;
     let mut in_quote = false;
     let mut escaped = false;
-    let mut open = None;
-    for (i, c) in text.char_indices() {
+    for (i, c) in flat.char_indices() {
         if in_quote {
             if escaped {
                 escaped = false;
@@ -141,16 +147,44 @@ fn bracket_inner(text: &str) -> Option<&str> {
             } else if c == '"' {
                 in_quote = false;
             }
-            continue;
-        }
-        match (c, open) {
-            ('"', _) => in_quote = true,
-            ('<', None) => open = Some(i + 1),
-            ('>', Some(start)) => return Some(&text[start..i]),
-            _ => {}
+        } else if c == '"' {
+            in_quote = true;
+        } else if c == '@' {
+            at = Some(i);
         }
     }
-    open.map(|start| &text[start..])
+    match at {
+        Some(at) if at == 0 || at + 1 == flat.len() => None,
+        Some(at) => {
+            let domain: String = flat[at + 1..].to_lowercase().nfc().collect();
+            Some(format!("{}{domain}", &flat[..=at]))
+        }
+        None => Some(flat),
+    }
+}
+
+fn remove_space_outside_quotes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_quote = false;
+    let mut escaped = false;
+    for c in text.chars() {
+        if in_quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_quote = false;
+            }
+            out.push(c);
+        } else if c == '"' {
+            in_quote = true;
+            out.push(c);
+        } else if !c.is_whitespace() {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The key of a mail with a Message-ID: SHA-256 over `rezzer-mail-id\0` and the id, which
@@ -177,7 +211,7 @@ pub struct ContentKeyInput<'a> {
 }
 
 /// The key of a mail without a Message-ID: SHA-256 over `rezzer-mail-content\0`, the four
-/// fields (unfolded, each followed by `\0`) and the bytes of the first leaf part. The prefix
+/// fields (unfolded, each with its length in front) and the bytes of the first leaf part. The prefix
 /// differs from the id prefix, so this is never equal to an [`id_key`].
 pub fn content_key(input: &ContentKeyInput<'_>) -> MailKey {
     let mut h = Sha256::new();
@@ -185,8 +219,9 @@ pub fn content_key(input: &ContentKeyInput<'_>) -> MailKey {
     for field in [input.date, input.from, input.to, input.subject] {
         // Unfolding: a line break only carries the fold, the white space after it stays.
         let unfolded: String = field.chars().filter(|c| *c != '\r' && *c != '\n').collect();
+        // A length in front, so no byte (a NUL included) can move a field boundary.
+        h.update((unfolded.len() as u64).to_le_bytes());
         h.update(unfolded.as_bytes());
-        h.update([0u8]);
     }
     h.update(input.first_part);
     hex_prefix(h)
@@ -205,7 +240,14 @@ pub fn thread_key(references: &[String], in_reply_to: &[String], own: &MailKey) 
 
 /// The key of an attachment: the first [`KEY_HEX`] digits of the SHA-256 of its decoded
 /// bytes, given as hex text (any case; the key is lowercase).
+///
+/// The input is the 64 hex digits of a SHA-256 (checked by a `debug_assert`); [`is_key_safe`]
+/// is the guard for anything else.
 pub fn attachment_key(sha256_hex: &str) -> String {
+    debug_assert!(
+        sha256_hex.len() == 64 && sha256_hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        "attachment_key wants 64 hex digits"
+    );
     sha256_hex
         .chars()
         .take(KEY_HEX)
