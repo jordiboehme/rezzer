@@ -12,13 +12,14 @@
 
 use std::collections::HashSet;
 
-use rezzer_model::{Block, Document, FormatId, LayoutKind, SectionKind, Signature};
+use rezzer_model::{Block, Document, FormatId, LayoutKind, MailFacts, SectionKind, Signature};
 
 use crate::blocks::MAX_DEPTH;
 use crate::frontmatter::{format_name, own_date};
 
 /// The tags of a document, in this order: `rezzer`, the format word, the kind words, the
-/// folded document keywords, the folded file system tags. Each tag once, at its first place.
+/// folded document keywords, the folded file system tags. A mail has only its own small set
+/// ([`mail_tags`]). Each tag once, at its first place.
 pub(crate) fn tags(doc: &Document) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -28,6 +29,12 @@ pub(crate) fn tags(doc: &Document) -> Vec<String> {
         }
     };
     add("rezzer".to_string());
+    if let Some(mail) = &doc.facets.mail {
+        for tag in mail_tags(mail) {
+            add(tag);
+        }
+        return out;
+    }
     if let Some(format) = fold_tag(&format_name(doc.source.format)) {
         add(format);
     }
@@ -38,6 +45,27 @@ pub(crate) fn tags(doc: &Document) -> Vec<String> {
     for tag in raw.filter_map(|k| fold_tag(k)) {
         add(tag);
     }
+    out
+}
+
+/// The tags of a mail after `rezzer`, in this order: `mail`, the format the mail was read
+/// from (`eml`, `emlx`, `mbox`, `maildir`, in place of the file's format), the direction
+/// (`sent`, `received`), the [`mailstore::folder_tag`] of each folder and `label-<x>` of
+/// each label. Nothing else of the mail makes a tag (no thread, sender or subject), and a
+/// tag Crystalline would not take as it is ([`fold_tag`]) is left out.
+fn mail_tags(mail: &MailFacts) -> Vec<String> {
+    let mut out = vec!["mail".to_string()];
+    out.extend(fold_tag(&mail.source_format));
+    out.extend(mail.direction.as_deref().and_then(fold_tag));
+    for folder in &mail.folders {
+        let path = mailstore::MailboxPath(folder.split('/').map(String::from).collect());
+        out.extend(mailstore::folder_tag(&path));
+    }
+    for label in &mail.labels {
+        out.extend(mailstore::fold_tag(label).map(|l| format!("label-{l}")));
+    }
+    // `folder_tag` keeps letters of any script; Crystalline takes ASCII only.
+    out.retain(|t| fold_tag(t).as_deref() == Some(t.as_str()));
     out
 }
 
@@ -338,6 +366,7 @@ pub(crate) fn format_label(format: FormatId) -> String {
         FormatId::Rtf => "RTF",
         FormatId::Eml => "Email",
         FormatId::Mbox => "Mailbox",
+        FormatId::Emlx => "Apple Mail message",
         FormatId::Zip => "ZIP",
         FormatId::Fcstd => "FreeCAD",
         FormatId::Step => "STEP",
@@ -536,6 +565,7 @@ mod tests {
         assert_eq!(format_label(FormatId::PostScript), "PostScript");
         assert_eq!(format_label(FormatId::KicadSch), "KiCad schematic");
         assert_eq!(format_label(FormatId::CreoPrt), "Creo part");
+        assert_eq!(format_label(FormatId::Emlx), "Apple Mail message");
         // The tag word stays the format name.
         assert_eq!(
             fold_tag(&format_name(FormatId::ThreeMf)).as_deref(),

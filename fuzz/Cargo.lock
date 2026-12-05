@@ -994,6 +994,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mailstore"
+version = "0.1.1"
+dependencies = [
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1672,6 +1680,7 @@ dependencies = [
 name = "rezzer-render"
 version = "0.1.1"
 dependencies = [
+ "mailstore",
  "rezzer-model",
 ]
 

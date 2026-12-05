@@ -8457,3 +8457,520 @@ fn a_relations_heading_from_the_source_stays_content() {
     assert!(md.find("own text of the source").unwrap() < own);
     assert_eq!(md.matches("- member_of").count(), 1);
 }
+
+// ---------------------------------------------------------------------------------------
+// Mail documents: the mail keys, the mail tags, the wikilink relations and the quote cite.
+
+const MAIL_K1: &str = "0123456789abcdef01234567";
+const MAIL_K2: &str = "89abcdef0123456789abcdef";
+const MAIL_A1: &str = "fedcba9876543210fedcba98";
+
+fn addr(
+    name: Option<&str>,
+    address: Option<&str>,
+    group: Option<&str>,
+) -> rezzer_model::MailAddress {
+    rezzer_model::MailAddress {
+        name: name.map(Into::into),
+        address: address.map(Into::into),
+        group: group.map(Into::into),
+    }
+}
+
+fn mail_ref(id: &str, key: &str) -> rezzer_model::MailRef {
+    rezzer_model::MailRef {
+        id: id.into(),
+        key: key.into(),
+    }
+}
+
+/// A mail with every field the frontmatter writes.
+fn full_mail() -> rezzer_model::MailFacts {
+    rezzer_model::MailFacts {
+        id: Some("a1@example.com".into()),
+        key: MAIL_K2.into(),
+        id_from: Some("content".into()),
+        thread: MAIL_K1.into(),
+        date: Some("2026-12-05T10:00:00+01:00".into()),
+        date_written: Some("Sat, 5 Dec 2026 10:00:00 +0100".into()),
+        subject: Some("Pump test".into()),
+        from: vec![addr(Some("Mary Smith"), Some("mary@example.net"), None)],
+        to: vec![addr(None, Some("bob@example.net"), None)],
+        cc: vec![addr(Some("Ann"), Some("ann@example.net"), Some("Team"))],
+        bcc: vec![addr(None, Some("carl@example.net"), None)],
+        reply_to: vec![addr(None, Some("list@example.net"), None)],
+        folders: vec!["INBOX".into(), "Work/2020".into()],
+        direction: Some("received".into()),
+        labels: vec!["work".into()],
+        source_format: "mbox".into(),
+        resource: Some("/mail/Work.mbox#42".into()),
+        in_reply_to: vec![mail_ref("orig@example.com", MAIL_K1)],
+        references: vec![
+            mail_ref("root@example.com", MAIL_K1),
+            mail_ref("orig@example.com", MAIL_K1),
+        ],
+        attachments: vec![
+            rezzer_model::MailAttachment {
+                name: Some("a.pdf".into()),
+                mime: "application/pdf".into(),
+                size: 12,
+                sha256: "00".into(),
+                key: MAIL_A1.into(),
+                part: "2".into(),
+                inline: false,
+            },
+            rezzer_model::MailAttachment {
+                name: None,
+                mime: "image/png".into(),
+                size: 7,
+                sha256: "11".into(),
+                key: MAIL_A1.into(),
+                part: "3".into(),
+                inline: true,
+            },
+        ],
+        forwards: Vec::new(),
+        copies: Some(rezzer_model::MailCopies {
+            count: 2,
+            differ: true,
+        }),
+    }
+}
+
+fn mail_doc(mail: rezzer_model::MailFacts) -> Document {
+    let mut d = doc();
+    d.source.format = FormatId::Mbox;
+    d.facets.mail = Some(mail);
+    d
+}
+
+fn link(kind: &str, target: &str) -> rezzer_model::DocLink {
+    rezzer_model::DocLink {
+        kind: kind.into(),
+        target: target.into(),
+    }
+}
+
+/// The scalars of a frontmatter, in order, as a YAML parser reads them.
+fn yaml_scalars(md: &str) -> Vec<String> {
+    let mut scalars = Vec::new();
+    for item in saphyr_parser::Parser::new_from_str(frontmatter_of(md)) {
+        let (event, _) = item.expect("valid yaml");
+        if let saphyr_parser::Event::Scalar(value, ..) = event {
+            scalars.push(value.into_owned());
+        }
+    }
+    scalars
+}
+
+#[test]
+fn mail_keys_follow_the_unit_keys_in_order() {
+    let mut d = mail_doc(full_mail());
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: "ab".into(),
+        names: vec!["a.pdf".into()],
+    });
+    d.properties.facts.pages = Some(1);
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    let pos = key_positions(
+        &md,
+        &[
+            "losses",
+            "address",
+            "parent_address",
+            "container",
+            "container_member",
+            "mail_id",
+            "mail_key",
+            "mail_thread",
+            "mail_id_from",
+            "mail_date",
+            "mail_from",
+            "mail_to",
+            "mail_cc",
+            "mail_bcc",
+            "mail_reply_to",
+            "mail_folders",
+            "mail_in_reply_to",
+            "mail_references",
+            "mail_attachments",
+            "mail_copies",
+            "mail_copies_differ",
+            "attachment_names",
+            "pages",
+        ],
+    );
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}\n{md}");
+    let expected = format!(
+        "mail_id: \"a1@example.com\"\n\
+         mail_key: \"{MAIL_K2}\"\n\
+         mail_thread: \"{MAIL_K1}\"\n\
+         mail_id_from: \"content\"\n\
+         mail_date: \"2026-12-05T10:00:00+01:00\"\n\
+         mail_from: [\"Mary Smith <mary@example.net>\"]\n\
+         mail_to: [\"bob@example.net\"]\n\
+         mail_cc: [\"Team: Ann <ann@example.net>\"]\n\
+         mail_bcc: [\"carl@example.net\"]\n\
+         mail_reply_to: [\"list@example.net\"]\n\
+         mail_folders: [\"INBOX\", \"Work/2020\"]\n\
+         mail_in_reply_to: [\"orig@example.com\"]\n\
+         mail_references: [\"root@example.com\", \"orig@example.com\"]\n\
+         mail_attachments:\n  \
+         - {{ name: \"a.pdf\", type: \"application/pdf\", size: 12, link: \"attachment/{MAIL_A1}\" }}\n  \
+         - {{ type: \"image/png\", size: 7, link: \"attachment/{MAIL_A1}\" }}\n\
+         mail_copies: 2\n\
+         mail_copies_differ: true\n\
+         attachment_names: [\"a.pdf\"]\n\
+         pages: 1\n"
+    );
+    assert!(md.contains(&expected), "{md}");
+    // The place inside the mailbox is the resource; the date as written is left out when
+    // the date was read.
+    assert!(md.contains("resource: \"/mail/Work.mbox#42\"\n"), "{md}");
+    assert!(!md.contains("mail_date_written"), "{md}");
+    // The folders are the mailbox paths, as the model holds them, and nothing else.
+    let scalars = yaml_scalars(&md);
+    let at = scalars.iter().position(|s| s == "mail_folders").unwrap();
+    assert_eq!(
+        scalars[at + 1..at + 4],
+        ["INBOX", "Work/2020", "mail_in_reply_to"]
+    );
+
+    // A date that did not parse: the date as written, under its own key, at the same place.
+    let mut m = full_mail();
+    m.date = None;
+    m.id_from = None;
+    m.copies = None;
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains(&format!(
+            "mail_thread: \"{MAIL_K1}\"\nmail_date_written: \"Sat, 5 Dec 2026 10:00:00 +0100\"\nmail_from:"
+        )),
+        "{md}"
+    );
+    assert!(
+        !md.contains("mail_id_from") && !md.contains("mail_copies"),
+        "{md}"
+    );
+    // Without a mail, none of it.
+    let plain = render(&doc(), Completeness::Complete, &unit_opts());
+    assert!(
+        !plain.contains("mail_") && !plain.contains("attachment_names"),
+        "{plain}"
+    );
+}
+
+#[test]
+fn mail_address_forms() {
+    let mut m = rezzer_model::MailFacts {
+        key: MAIL_K1.into(),
+        ..Default::default()
+    };
+    m.to = vec![
+        addr(Some("Mary Smith"), Some("mary@example.net"), None),
+        // A blank display name is no name.
+        addr(Some("  "), Some("bob@example.net"), None),
+        // An item that is not an address: the item as written, never `Name <...>`.
+        addr(Some("not an <address"), None, None),
+        addr(Some("Ann"), Some("ann@example.net"), Some("Team")),
+        // An item in a group with no name: no group part.
+        addr(None, Some("carl@example.net"), None),
+        // An empty group: one entry with only the group.
+        addr(None, None, Some("Empty")),
+        // An unread item in a group.
+        addr(Some("???"), None, Some("Team")),
+    ];
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "mail_to: [\"Mary Smith <mary@example.net>\", \"bob@example.net\", \
+             \"not an <address\", \"Team: Ann <ann@example.net>\", \"carl@example.net\", \
+             \"Empty:\", \"Team: ???\"]\n"
+        ),
+        "{md}"
+    );
+}
+
+#[test]
+fn mail_values_are_quoted_and_escaped() {
+    let hostile = "a\"b\nc\u{2028}d\u{2029}e\tf\\g\u{1}h";
+    let mut m = full_mail();
+    m.id = Some(hostile.into());
+    m.date = None;
+    m.date_written = Some(hostile.into());
+    m.from = vec![addr(Some(hostile), Some("mary@example.net"), None)];
+    m.to = vec![addr(Some(hostile), None, None)];
+    m.cc = vec![addr(None, None, Some(hostile))];
+    m.folders = vec![hostile.into()];
+    m.in_reply_to = vec![mail_ref(hostile, MAIL_K1)];
+    m.resource = Some(hostile.into());
+    m.attachments[0].name = Some(hostile.into());
+    m.attachments[0].mime = hostile.into();
+    let mut d = mail_doc(m);
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: String::new(),
+        names: vec![hostile.into()],
+    });
+    let md = render(&d, Completeness::Complete, &opts());
+    // Every value is one line of the frontmatter.
+    assert!(
+        frontmatter_of(&md)
+            .lines()
+            .all(|l| l.contains(':') || l.starts_with("  - ")),
+        "{md}"
+    );
+    let scalars = yaml_scalars(&md);
+    let after = |key: &str| {
+        let pos = scalars.iter().position(|s| s == key).expect(key);
+        scalars[pos + 1].clone()
+    };
+    for key in [
+        "mail_id",
+        "mail_date_written",
+        "mail_to",
+        "mail_folders",
+        "mail_in_reply_to",
+        "resource",
+        "attachment_names",
+    ] {
+        assert_eq!(after(key), hostile, "{key}");
+    }
+    // The name and the type inside the first flow map of `mail_attachments`.
+    let at = scalars
+        .iter()
+        .position(|s| s == "mail_attachments")
+        .unwrap();
+    let in_map = |key: &str| {
+        let pos = at + scalars[at..].iter().position(|s| s == key).expect(key);
+        scalars[pos + 1].clone()
+    };
+    assert_eq!(in_map("name"), hostile);
+    assert_eq!(in_map("type"), hostile);
+    assert_eq!(after("mail_from"), format!("{hostile} <mary@example.net>"));
+    assert_eq!(after("mail_cc"), format!("{hostile}:"));
+    // The size stays a number in the flow map.
+    assert_eq!(after("size"), "12");
+}
+
+#[test]
+fn mail_tags_are_small_sets() {
+    let mut m = full_mail();
+    m.source_format = "eml".into();
+    m.folders = vec![
+        "INBOX".into(),
+        "Work/2020".into(),
+        "Entwürfe".into(),
+        // A folder tag Crystalline would not take is left out.
+        "Входящие".into(),
+    ];
+    m.labels = vec!["work".into(), "Big Plans".into()];
+    let mut d = mail_doc(m);
+    d.source.format = FormatId::Eml;
+    // Nothing else of the document makes a tag on a mail: not the kind, the keywords or the
+    // file system tags.
+    d.properties.facts.signed = Some(true);
+    d.properties.keywords = vec!["keyword".into()];
+    d.source.file_tags = vec!["red".into()];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains(
+            "tags: [\"rezzer\", \"mail\", \"eml\", \"received\", \"folder-inbox\", \
+             \"folder-work-2020\", \"folder-entwuerfe\", \"label-work\", \"label-big-plans\"]\n"
+        ),
+        "{md}"
+    );
+    // The source format in place of the format: an mbox file's mail says `mbox` once; no
+    // thread, sender or subject tag.
+    let mut m = full_mail();
+    m.direction = Some("sent".into());
+    m.folders = Vec::new();
+    m.labels = Vec::new();
+    let md = render(&mail_doc(m), Completeness::Complete, &opts());
+    assert!(
+        md.contains("tags: [\"rezzer\", \"mail\", \"mbox\", \"sent\"]\n"),
+        "{md}"
+    );
+    // A document that is not a mail keeps its tags.
+    let mut d = doc();
+    d.properties.keywords = vec!["keyword".into()];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.contains("tags: [\"rezzer\", \"markdown\", \"keyword\"]\n"),
+        "{md}"
+    );
+}
+
+#[test]
+fn relations_are_wikilinks_once_each() {
+    let mut d = mail_doc(full_mail());
+    d.facets.links = vec![
+        link("replies_to", &format!("mail/{MAIL_K1}")),
+        link("has_attachment", &format!("attachment/{MAIL_A1}")),
+        link("replies_to", &format!("mail/{MAIL_K1}")),
+        link("references", &format!("mail/{MAIL_K1}")),
+    ];
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    let expected = format!(
+        "\n## Relations\n\n- member_of [specs](_overview.md)\n\
+         - replies_to [[mail/{MAIL_K1}]]\n- has_attachment [[attachment/{MAIL_A1}]]\n\
+         - references [[mail/{MAIL_K1}]]\n"
+    );
+    assert!(md.ends_with(&expected), "{md}");
+    assert_eq!(md.matches("## Relations").count(), 1);
+    // Without a unit the links alone make the section, still `- ` bullets.
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(
+        md.ends_with(&format!(
+            "\n## Relations\n\n- replies_to [[mail/{MAIL_K1}]]\n\
+             - has_attachment [[attachment/{MAIL_A1}]]\n- references [[mail/{MAIL_K1}]]\n"
+        )),
+        "{md}"
+    );
+    // A part file of the document carries none of them.
+    let mut o = opts();
+    o.part = Some(rezzer_render::PartMeta {
+        index: 1,
+        count: 2,
+        location: "pages 1 to 2".into(),
+        title: "Report: A".into(),
+    });
+    let md = render(&d, Completeness::Complete, &o);
+    assert!(!md.contains("[[") && !md.contains("## Relations"), "{md}");
+}
+
+#[test]
+fn split_mail_keeps_its_relations_on_the_main_document() {
+    let mut d = mail_doc(full_mail());
+    d.facets.links = vec![link("replies_to", &format!("mail/{MAIL_K1}"))];
+    d.body = (0..40)
+        .flat_map(|i| {
+            [
+                Block::Heading {
+                    level: 2,
+                    inlines: vec![txt(&format!("Section {i}"))],
+                    anchor: None,
+                },
+                para(&"word ".repeat(80)),
+            ]
+        })
+        .collect();
+    let out =
+        rezzer_render::render_output(&d, Completeness::Complete, &unit_opts(), 2_500, "m.md", "m");
+    assert!(out.parts.len() > 1, "not split");
+    assert!(
+        out.main.ends_with(&format!(
+            "\n## Relations\n\n- member_of [specs](_overview.md)\n- replies_to [[mail/{MAIL_K1}]]\n"
+        )),
+        "{}",
+        out.main
+    );
+    for part in &out.parts {
+        assert!(!part.markdown.contains("replies_to"), "{}", part.markdown);
+    }
+}
+
+#[test]
+fn unsafe_link_targets_are_not_written() {
+    let mut m = full_mail();
+    // An attachment with a key that is no key gets no link.
+    m.attachments.truncate(1);
+    m.attachments[0].key = "../x".into();
+    let mut d = mail_doc(m);
+    d.facets.links = vec![
+        link("replies_to", "mail/../x"),
+        link("replies_to", "mail/ABCDEF0123456789abcdef01"),
+        link("replies_to", "mail/0123"),
+        link("replies_to", &format!("note/{MAIL_K1}")),
+        link("replies_to", &format!("mail/{MAIL_K1}]]x")),
+        link("replies_to", &format!("mail/{MAIL_K1}/x")),
+        link("replies_to", "attachment/"),
+        link("replies_to", ""),
+        // A kind that is no single token gives no relation either.
+        link("replies to", &format!("mail/{MAIL_K1}")),
+        link("", &format!("mail/{MAIL_K1}")),
+        link("\"x\"", &format!("mail/{MAIL_K1}")),
+    ];
+    let md = render(&d, Completeness::Complete, &opts());
+    assert!(!md.contains("[["), "{md}");
+    assert!(!md.contains("## Relations"), "{md}");
+    assert!(
+        md.contains(
+            "mail_attachments:\n  - { name: \"a.pdf\", type: \"application/pdf\", size: 12 }\n"
+        ),
+        "{md}"
+    );
+}
+
+fn cited(cite: Option<&str>, text: &str) -> Block {
+    Block::Quote {
+        blocks: vec![para(text)],
+        cite: cite.map(Into::into),
+        anchor: None,
+    }
+}
+
+#[test]
+fn quote_cite_line_once_per_run() {
+    let k1 = format!("mail/{MAIL_K1}");
+    let md = body_of(vec![
+        para("Reply."),
+        cited(Some(&k1), "first"),
+        cited(Some(&k1), "second"),
+        para("Between."),
+        cited(Some(&k1), "third"),
+    ]);
+    let line = format!("Quoted from [[mail/{MAIL_K1}]]");
+    assert_eq!(md.matches(&line).count(), 2, "{md}");
+    assert!(
+        md.contains(&format!(
+            "Reply.\n\n{line}\n\n> first\n\n> second\n\nBetween.\n\n{line}\n\n> third"
+        )),
+        "{md}"
+    );
+    // Another cite starts a new run; a quote without a cite has no line.
+    let k2 = format!("mail/{MAIL_K2}");
+    let md = body_of(vec![
+        cited(Some(&k1), "a"),
+        cited(Some(&k2), "b"),
+        cited(None, "c"),
+        cited(Some(&k2), "d"),
+    ]);
+    assert_eq!(md.matches("Quoted from").count(), 3, "{md}");
+    // A cite that is no safe mail link is text, escaped: never a wikilink.
+    let md = body_of(vec![
+        cited(Some("[[mail/../x]]"), "e"),
+        cited(Some(&format!("attachment/{MAIL_A1}")), "f"),
+        cited(Some("https://example.com/*a*"), "g"),
+    ]);
+    assert!(!md.contains("[["), "{md}");
+    assert!(
+        md.contains("Quoted from \\[\\[mail/../x\\]\\]\n\n> e"),
+        "{md}"
+    );
+    assert!(
+        md.contains(&format!("Quoted from attachment/{MAIL_A1}\n\n> f")),
+        "{md}"
+    );
+    assert!(
+        md.contains("Quoted from https://example.com/\\*a\\*\n\n> g"),
+        "{md}"
+    );
+}
+
+#[test]
+fn attachment_names_key() {
+    let mut d = doc();
+    d.facets.attachment = Some(rezzer_model::AttachmentFacts {
+        sha256: "ab".into(),
+        names: vec!["a.pdf".into(), "b \"c\".pdf".into()],
+    });
+    d.properties.facts.pages = Some(3);
+    let md = render(&d, Completeness::Complete, &unit_opts());
+    assert!(
+        md.contains("attachment_names: [\"a.pdf\", \"b \\\"c\\\".pdf\"]\npages: 3\n"),
+        "{md}"
+    );
+    let pos = key_positions(&md, &["container_member", "attachment_names", "pages"]);
+    assert!(pos.windows(2).all(|w| w[0] < w[1]), "{pos:?}");
+    assert!(!render(&doc(), Completeness::Complete, &opts()).contains("attachment_names"));
+}

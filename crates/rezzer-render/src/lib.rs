@@ -529,13 +529,54 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
     }
     // The renderer's own relations share one section; a `## Relations` heading that comes
     // from the source text is content and stays where it is.
-    let mut relations: Vec<String> = Vec::new();
-    relations.extend(member_of_line(opts));
+    let relations = relation_lines(doc, opts);
     if !relations.is_empty() {
         out.push_str("\n## Relations\n\n");
         out.extend(relations);
     }
     out
+}
+
+/// The renderer's own relations of a document that is not a part, as bullet lines: the
+/// `member_of` relation, then one `- <kind> [[<target>]]` line for each link of the
+/// document ([`rezzer_model::Facets::links`]), each kind and target once, in model order.
+/// A link whose target is no [`wikilink_target`] or whose kind is no [`relation_kind`]
+/// gives no line. The lines are written after the guarded content, so they stay `- `
+/// bullets that Crystalline reads as relations.
+pub(crate) fn relation_lines(doc: &Document, opts: &RenderOptions) -> Vec<String> {
+    let mut out: Vec<String> = member_of_line(opts).into_iter().collect();
+    if opts.part.is_some() {
+        return out;
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    for link in &doc.facets.links {
+        let (kind, target) = (link.kind.as_str(), link.target.as_str());
+        if !relation_kind(kind) || wikilink_target(target).is_none() {
+            continue;
+        }
+        if seen.insert((kind, target)) {
+            out.push(format!("- {kind} [[{target}]]\n"));
+        }
+    }
+    out
+}
+
+/// A target Rezzer writes as a wikilink: `mail/<key>` or `attachment/<key>` with a key
+/// that [`mailstore::is_key_safe`] takes. Returns the folder (`mail` or `attachment`).
+/// Anything else (another folder, a key with other characters, a path) is never written
+/// as a wikilink.
+pub(crate) fn wikilink_target(target: &str) -> Option<&str> {
+    let (folder, key) = target.split_once('/')?;
+    (matches!(folder, "mail" | "attachment") && mailstore::is_key_safe(key)).then_some(folder)
+}
+
+/// A relation kind Crystalline reads as one token before a wikilink and that names a
+/// relation: ASCII lowercase letters, digits, `_` and `-`, starting with a letter.
+fn relation_kind(kind: &str) -> bool {
+    kind.starts_with(|c: char| c.is_ascii_lowercase())
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
 }
 
 /// The `member_of` relation of a unit that is not a part, as a bullet line.

@@ -410,6 +410,10 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         if text.is_empty() {
             continue;
         }
+        let text = match cite_line(list, k) {
+            Some(line) => format!("{line}\n\n{text}"),
+            None => text,
+        };
         if !out.is_empty() {
             // A list that starts late after a paragraph line needs the blank line; after a
             // list or a task it starts a list of its own.
@@ -428,6 +432,28 @@ pub(crate) fn blocks(list: &[Block], ctx: &Ctx, depth: usize, level: u8, tight: 
         prev = now;
     }
     out
+}
+
+/// The paragraph that names where the quote at `list[k]` comes from, once before each run of
+/// consecutive quotes with the same cite: `Quoted from [[mail/<key>]]` when the cite is a
+/// mail Rezzer writes as a wikilink ([`crate::wikilink_target`]), else `Quoted from <cite>`
+/// as escaped text. `None` for a quote without a cite, one that continues a run and any other
+/// block.
+fn cite_line(list: &[Block], k: usize) -> Option<String> {
+    fn cite_of(b: &Block) -> Option<&str> {
+        match b {
+            Block::Quote { cite, .. } => cite.as_deref().filter(|c| !c.trim().is_empty()),
+            _ => None,
+        }
+    }
+    let cite = cite_of(&list[k])?;
+    if k.checked_sub(1).and_then(|p| cite_of(&list[p])) == Some(cite) {
+        return None;
+    }
+    if crate::wikilink_target(cite) == Some("mail") {
+        return Some(format!("Quoted from [[{cite}]]"));
+    }
+    Some(paragraph(&[Inline::plain(format!("Quoted from {cite}"))]))
 }
 
 fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {

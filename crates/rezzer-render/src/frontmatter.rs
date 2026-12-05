@@ -6,7 +6,10 @@
 //! then Rezzer's own snake_case keys (document properties last). Every value that comes from a file goes through
 //! [`quote`].
 
-use rezzer_model::{Completeness, Document, FileFacts, FormatId, Value};
+use rezzer_model::{
+    AttachmentFacts, Completeness, Document, FileFacts, FormatId, MailAddress, MailFacts, MailRef,
+    Value,
+};
 
 use crate::RenderOptions;
 
@@ -217,7 +220,8 @@ pub fn source_date(doc: &Document) -> Option<(&str, &'static str)> {
 /// The frontmatter block with both `---` lines and a final newline. Key order: the OKF keys
 /// (`type`, `title`, `description`, `resource`, `tags`, `generated`, `source_date`,
 /// `temporal_confidence`, `sources`, `status`), then Rezzer's: the source and its file
-/// system facts, the read, the part keys, the file facts, the render options, the document
+/// system facts, the read, the part keys, the unit keys, the mail keys ([`mail_keys`]), the
+/// attachment keys, the file facts, the render options, the document
 /// properties, then what the reader found in the document's text (`title_from`,
 /// `document_date`, `document_date_from`).
 pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) -> String {
@@ -229,10 +233,14 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
         "description: {}\n",
         quote(&shown_description(doc, opts))
     ));
-    let resource = opts
-        .unit
+    // A mail's place inside its source (a mailbox and its place) comes first: it names the
+    // mail, where the unit's resource names the file that holds it.
+    let resource = doc
+        .facets
+        .mail
         .as_ref()
-        .and_then(|u| u.resource.as_deref())
+        .and_then(|m| m.resource.as_deref())
+        .or_else(|| opts.unit.as_ref().and_then(|u| u.resource.as_deref()))
         .or(s.path.as_deref())
         .unwrap_or(&s.name);
     out.push_str(&format!("resource: {}\n", quote(resource)));
@@ -314,6 +322,12 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
             out.push_str(&format!("name_encoding: {}\n", quote(e)));
         }
     }
+    if let Some(mail) = &doc.facets.mail {
+        mail_keys(mail, &mut out);
+    }
+    if let Some(attachment) = &doc.facets.attachment {
+        attachment_keys(attachment, &mut out);
+    }
     facts(&p.facts, &mut out);
     // The render options that change what the output holds; left out at their defaults.
     if opts.table_style != crate::TableStyle::Table {
@@ -355,6 +369,106 @@ pub(crate) fn render(doc: &Document, completeness: Completeness, opts: &RenderOp
     }
     out.push_str("---\n");
     out
+}
+
+/// The keys of a mail, in this order: `mail_id`, `mail_key`, `mail_thread`, `mail_id_from`
+/// (only `content`), `mail_date` (RFC 3339) or `mail_date_written` when the date did not
+/// parse, the address lists ([`address_text`]), `mail_folders` (the mailbox paths as the
+/// model holds them, never an account), `mail_in_reply_to` and `mail_references` (the
+/// Message-IDs), `mail_attachments` (flow maps), `mail_copies` and `mail_copies_differ`.
+/// Every string comes from the mail and is quoted; empty values are left out.
+fn mail_keys(m: &MailFacts, out: &mut String) {
+    let line = |key: &str, value: &str, out: &mut String| {
+        out.push_str(&format!("{key}: {}\n", quote(value)));
+    };
+    let list = |key: &str, values: &[String], out: &mut String| {
+        if !values.is_empty() {
+            out.push_str(&format!("{key}: {}\n", quoted_list(values)));
+        }
+    };
+    if let Some(id) = m.id.as_deref().filter(|i| !i.is_empty()) {
+        line("mail_id", id, out);
+    }
+    if !m.key.is_empty() {
+        line("mail_key", &m.key, out);
+    }
+    if !m.thread.is_empty() {
+        line("mail_thread", &m.thread, out);
+    }
+    if m.id_from.as_deref() == Some("content") {
+        line("mail_id_from", "content", out);
+    }
+    match (m.date.as_deref(), m.date_written.as_deref()) {
+        (Some(date), _) if !date.is_empty() => line("mail_date", date, out),
+        (_, Some(written)) if !written.is_empty() => line("mail_date_written", written, out),
+        _ => {}
+    }
+    for (key, addresses) in [
+        ("mail_from", &m.from),
+        ("mail_to", &m.to),
+        ("mail_cc", &m.cc),
+        ("mail_bcc", &m.bcc),
+        ("mail_reply_to", &m.reply_to),
+    ] {
+        let items: Vec<String> = addresses.iter().filter_map(address_text).collect();
+        list(key, &items, out);
+    }
+    list("mail_folders", &m.folders, out);
+    let ids = |refs: &[MailRef]| -> Vec<String> {
+        refs.iter()
+            .filter(|r| !r.id.is_empty())
+            .map(|r| r.id.clone())
+            .collect()
+    };
+    list("mail_in_reply_to", &ids(&m.in_reply_to), out);
+    list("mail_references", &ids(&m.references), out);
+    if !m.attachments.is_empty() {
+        out.push_str("mail_attachments:\n");
+        for a in &m.attachments {
+            let mut fields: Vec<String> = Vec::new();
+            if let Some(name) = a.name.as_deref() {
+                fields.push(format!("name: {}", quote(name)));
+            }
+            if !a.mime.is_empty() {
+                fields.push(format!("type: {}", quote(&a.mime)));
+            }
+            fields.push(format!("size: {}", a.size));
+            // The link only for a key Rezzer writes as a document name.
+            let target = format!("attachment/{}", a.key);
+            if crate::wikilink_target(&target).is_some() {
+                fields.push(format!("link: {}", quote(&target)));
+            }
+            out.push_str(&format!("  - {{ {} }}\n", fields.join(", ")));
+        }
+    }
+    if let Some(copies) = &m.copies {
+        out.push_str(&format!("mail_copies: {}\n", copies.count));
+        out.push_str(&format!("mail_copies_differ: {}\n", copies.differ));
+    }
+}
+
+/// One item of an address list as written in the frontmatter: `Name <address>`, `address`
+/// when there is no name, the item as written when it is no address (its text is in
+/// `name`, never a display name), each with `Group: ` before it inside a named group. An
+/// empty group (only `group` set) is `Group:`. `None` for an item with nothing in it.
+fn address_text(a: &MailAddress) -> Option<String> {
+    let name = a.name.as_deref().filter(|n| !n.trim().is_empty());
+    let item = match (name, a.address.as_deref().filter(|x| !x.is_empty())) {
+        (Some(name), Some(address)) => Some(format!("{name} <{address}>")),
+        (None, Some(address)) => Some(address.to_string()),
+        (Some(written), None) => Some(written.to_string()),
+        (None, None) => None,
+    };
+    match (a.group.as_deref(), item) {
+        (Some(group), Some(item)) => Some(format!("{group}: {item}")),
+        (Some(group), None) => Some(format!("{group}:")),
+        (None, item) => item,
+    }
+}
+
+/// The keys of a file that came as a mail attachment: `attachment_names`.
+fn attachment_keys(a: &AttachmentFacts, out: &mut String) {
+    out.push_str(&format!("attachment_names: {}\n", quoted_list(&a.names)));
 }
 
 /// The facts about the file that are set, in the order of [`FileFacts`], as plain YAML

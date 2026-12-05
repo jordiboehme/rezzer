@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
+# Model-free: the mail key check and the folder tags, so the renderer never copies them.
+mailstore = { path = "../formats/mailstore" }
 
 [dev-dependencies]
 rezzer-limits = { path = "../rezzer-limits" }
