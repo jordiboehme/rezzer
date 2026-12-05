@@ -164,6 +164,7 @@ fn report(outcomes: Vec<TargetOutcome>) -> StepReport {
         outcomes,
         skipped: Vec::new(),
         unknown: Vec::new(),
+        needed: Vec::new(),
     }
 }
 
@@ -1006,4 +1007,29 @@ fn only_parts_that_need_vision_decide_their_asset() {
     assert_eq!(v.read, ["page-1"]);
     assert!(!d.assets[0].needs_vision);
     assert_eq!(v.failed[0].id, "page-1/table-1");
+}
+
+/// A picture that needs no vision and is its own asset (a logo named by its ID): a failed
+/// reading is an info loss and keeps the result complete.
+#[test]
+fn a_failed_reading_of_a_named_logo_is_info() {
+    let mut d = doc();
+    d.assets.push(asset("page-1-pic-1"));
+    d.assets[1].needs_vision = false;
+    let mut t = target(TargetKind::Picture, "p1:m1");
+    t.id = "page-1-pic-1".to_string();
+    t.part = "page-1-pic-1".to_string();
+    t.needs_vision = false;
+    t.skip = Some("logo".to_string());
+    let added = apply(
+        &mut d,
+        report(vec![TargetOutcome {
+            target: t,
+            result: Err(TargetFailure::Watchdog),
+            notes: Vec::new(),
+        }]),
+    );
+    assert!(!added);
+    assert_eq!(d.losses[0].severity, Severity::Info);
+    assert!(d.vision.as_ref().unwrap().read.is_empty());
 }

@@ -694,6 +694,7 @@ impl Pipeline {
                 outcomes: Vec::new(),
                 skipped: selected.skipped,
                 unknown: selected.unknown,
+                needed: selected.needed,
             };
             return Ok(rezzer_vision::apply(document, report));
         }

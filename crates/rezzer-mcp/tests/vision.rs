@@ -980,6 +980,99 @@ async fn a_part_id_reads_its_part_and_lists_no_asset() {
     assert!(!text.contains("no part of the file"), "{text}");
 }
 
+/// Reads any text file as page 3 that needs vision for two pictures (`page-3/picture-1` and
+/// `page-3/picture-2`, both parts of the asset `page-3`) and a logo `page-3-pic-1` that needs
+/// no vision.
+struct TwoPictures;
+
+impl Reader for TwoPictures {
+    fn id(&self) -> &'static str {
+        "two-pictures"
+    }
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+    fn formats(&self) -> &'static [FormatId] {
+        &[FormatId::Text]
+    }
+    fn read(&self, src: &Source, opts: &ReadOptions, _budget: &Budget) -> ReadOutcome {
+        let mut document = Document::new(source_info(src));
+        let mut logo = asset("page-3-pic-1");
+        logo.needs_vision = false;
+        logo.vision_note = Some("logo".to_string());
+        document.assets = vec![asset("page-3"), logo];
+        let mut section = page(3, "page-3");
+        if let Block::Section { blocks, .. } = &mut section {
+            blocks.push(Block::Media {
+                asset: "page-3-pic-1".to_string(),
+                alt: None,
+                anchor: Some(Anchor("p3:m2".to_string())),
+            });
+        }
+        document.body = vec![section];
+        let targets = match opts.vision {
+            Some(_) => {
+                let part = |k: usize| {
+                    let mut t = target("page-3", 3, TargetKind::Picture);
+                    t.part = format!("page-3/picture-{k}");
+                    t
+                };
+                let mut logo = target("page-3-pic-1", 3, TargetKind::Picture);
+                logo.needs_vision = false;
+                logo.skip = Some("logo".to_string());
+                logo.after = Some(Anchor("p3:m2".to_string()));
+                vec![part(1), part(2), logo]
+            }
+            None => Vec::new(),
+        };
+        ReadOutcome {
+            blobs: Vec::new(),
+            targets,
+            document,
+            completeness: Completeness::Complete,
+        }
+    }
+}
+
+fn two_pictures() -> Registry {
+    let mut registry = Registry::new();
+    registry.register(Box::new(TwoPictures));
+    registry
+}
+
+/// A retry of one picture part of a page does not mark the page read: its other picture was
+/// not read in this call. The reading is still in the document.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_part_read_does_not_mark_its_page_read() {
+    let vision = Vision::installed(vec![read_ok()], None, None);
+    let (_dir, path) = file();
+    let mut raw = Raw::initialize_with(two_pictures(), &vision, "2025-11-25", false).await;
+    let answer = raw
+        .rez(json!({ "path": path, "vision": ["page-3/picture-2"] }))
+        .await;
+    let s = &answer["result"]["structuredContent"];
+    assert_eq!(vision.reads(), ["ok"]);
+    assert_eq!(s["vision_read"], json!([]), "{answer}");
+    assert!(
+        s["needs_vision"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("page-3")),
+        "{answer}"
+    );
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("model text"), "{text}");
+    assert!(text.contains(":status[Needs vision]{yellow}"), "{text}");
+    assert!(text.contains("vision_read: 0\n"), "{text}");
+
+    // Both parts read: the page is read.
+    let vision = Vision::installed(vec![read_ok(), read_ok()], None, None);
+    let mut raw = Raw::initialize_with(two_pictures(), &vision, "2025-11-25", false).await;
+    let answer = raw.rez(json!({ "path": path, "vision": ["page-3"] })).await;
+    let s = &answer["result"]["structuredContent"];
+    assert_eq!(s["vision_read"], json!(["page-3"]), "{answer}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_without_vision_stays_a_plain_quick_call() {
     let vision = Vision::installed(vec![], None, None);

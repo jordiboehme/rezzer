@@ -529,11 +529,13 @@ fn the_report_keeps_what_the_selection_left_out() {
         read: vec![],
         skipped: vec![("page-1-pic-2".to_string(), "logo".to_string())],
         unknown: vec!["page-99".to_string()],
+        needed: vec![("page-1".to_string(), "page-1/picture-1".to_string())],
     };
     let report = run_step(selected, &mut engine, &opts(), None, &quiet());
     assert!(report.outcomes.is_empty());
     assert_eq!(report.skipped.len(), 1);
     assert_eq!(report.unknown, ["page-99"]);
+    assert_eq!(report.needed.len(), 1);
 }
 
 #[test]
@@ -761,4 +763,17 @@ fn a_seam_that_does_not_join_gets_a_note() {
         "{:?}",
         outcome.notes
     );
+}
+
+/// The selection keeps every target of the file that needs vision, read or not, so the merge
+/// can tell when one part alone was read.
+#[test]
+fn the_selection_keeps_every_part_that_needs_vision() {
+    let sel = select(
+        scanned_page(),
+        &VisionSelection::Ids(vec!["page-6-pic-1".to_string()]),
+    );
+    assert_eq!(parts(&sel.read), ["page-6-pic-1"]);
+    let needed: Vec<&str> = sel.needed.iter().map(|(_, p)| p.as_str()).collect();
+    assert_eq!(needed, ["page-5", "page-5-pic-1", "page-6-pic-1"]);
 }

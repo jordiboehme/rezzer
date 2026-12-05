@@ -359,6 +359,7 @@ fn two_parts_of_one_asset(fail: bool) -> String {
             ],
             skipped: Vec::new(),
             unknown: Vec::new(),
+            needed: Vec::new(),
         },
     );
     render(&d, Completeness::Complete, &opts())
@@ -401,6 +402,7 @@ fn parts_left_out_by_the_vision_run_are_listed_with_the_reason() {
                 ("page-1-pic-1".into(), rezzer_vision::IN_SCAN.to_string()),
             ],
             unknown: Vec::new(),
+            needed: Vec::new(),
         },
     );
     let md = render(&d, Completeness::Complete, &opts());

@@ -20,6 +20,9 @@ pub struct Selected {
     pub skipped: Vec<(String, String)>,
     /// Asked-for IDs no target has, in the order given, each once.
     pub unknown: Vec<String>,
+    /// Every target of the file that needs vision, selected or not, as `(id, part)`: an asset
+    /// counts as read only when all of these with its ID were read in the run.
+    pub needed: Vec<(String, String)>,
 }
 
 /// The page of a page ID: `page-` and digits only, so `page-3-pic-1` is no page ID.
@@ -46,7 +49,14 @@ fn page_of(id: &str) -> Option<u32> {
 /// with [`IN_SCAN`] unless an ID names them directly: their content would be read twice.
 pub fn select(mut targets: Vec<VisionTarget>, sel: &VisionSelection) -> Selected {
     targets.sort_by_key(|t| t.page);
-    let mut out = Selected::default();
+    let mut out = Selected {
+        needed: targets
+            .iter()
+            .filter(|t| t.needs_vision)
+            .map(|t| (t.id.clone(), t.part.clone()))
+            .collect(),
+        ..Selected::default()
+    };
     let mut seen: HashSet<String> = HashSet::new();
     // The targets to read, each with whether an ID named it directly.
     let mut read: Vec<(VisionTarget, bool)> = Vec::new();

@@ -94,6 +94,8 @@ pub struct StepReport {
     pub outcomes: Vec<TargetOutcome>,
     pub skipped: Vec<(String, String)>,
     pub unknown: Vec<String>,
+    /// Every target of the file that needs vision, as `(id, part)` ([`Selected::needed`]).
+    pub needed: Vec<(String, String)>,
 }
 
 /// Reads each selected target with `engine`, in order, one call at a time.
@@ -158,6 +160,7 @@ pub fn run_step(
         outcomes,
         skipped: selected.skipped,
         unknown: selected.unknown,
+        needed: selected.needed,
     }
 }
 

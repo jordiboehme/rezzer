@@ -58,6 +58,8 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
         Some((_, all)) => *all &= ok,
         None => assets.push((id.to_string(), ok)),
     };
+    // The parts read in this run.
+    let mut done: HashSet<String> = HashSet::new();
     // The scanned pages the model read.
     let mut scans: Vec<u32> = Vec::new();
     for outcome in report.outcomes {
@@ -73,6 +75,7 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                     notes.push(TRUNCATED.to_string());
                 }
                 read(doc, &mut facts, &mut taken, &target, result, notes);
+                done.insert(target.part.clone());
                 if target.needs_vision {
                     seen(&target.id, true);
                 }
@@ -114,10 +117,16 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
             }
         }
     }
-    // An asset is read when every target of it that was selected was read: it no longer needs
-    // a look by the calling agent.
+    // An asset is read when every target of it that needs vision, in the whole file, was read
+    // in this run: it no longer needs a look by the calling agent. One part read on its own
+    // (a retry of `page-3/picture-2`) leaves the page as it was.
     for (id, all) in assets {
-        if !all {
+        let rest_read = report
+            .needed
+            .iter()
+            .filter(|(of, _)| *of == id)
+            .all(|(_, part)| done.contains(part));
+        if !all || !rest_read {
             continue;
         }
         if let Some(a) = doc.assets.iter_mut().find(|a| a.id == id) {
