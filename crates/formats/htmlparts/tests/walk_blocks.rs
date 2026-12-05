@@ -549,6 +549,29 @@ fn below_the_depth_cap_a_hidden_run_does_not_glue_or_lead_with_a_break() {
 }
 
 #[test]
+fn below_the_depth_cap_a_source_line_break_after_inline_markup_is_white_space() {
+    // Runs of different parents stay apart below the cap; only an inline element stood
+    // between these, so the page's own line break is white space, not a block boundary.
+    let deep = "<div>".repeat(300);
+    assert_eq!(blocks(&format!("<body>{deep}<b>A</b>\nB")), vec![p("A B")]);
+}
+
+#[test]
+fn below_the_depth_cap_pre_keeps_the_page_own_blank_lines() {
+    let deep = "<div>".repeat(252);
+    assert_eq!(
+        blocks(&format!(
+            "<body>{deep}<pre><span>}}</span>\n\n<span>fn</span></pre>"
+        )),
+        vec![HBlock::Code {
+            lang: None,
+            text: "}\n\nfn".into(),
+            id: None
+        }]
+    );
+}
+
+#[test]
 fn below_the_depth_cap_pre_does_not_double_a_break() {
     // body is at depth 2, so 252 divs put the pre at 255, one above the cap of 256: its
     // content is flattened into it.

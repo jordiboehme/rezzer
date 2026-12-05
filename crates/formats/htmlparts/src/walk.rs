@@ -23,7 +23,7 @@
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat: runs of text that sat in
 //! different elements become neighbours, and a run after a line-breaking element starts with
-//! a line break the cap kept. The walk reads that break as a block boundary (in `pre`, as one
+//! a line break the cap kept ([`Tree::cap_break`]). The walk reads that break as a block boundary (in `pre`, as one
 //! line break, never doubled and never leading the block).
 
 use std::collections::BTreeMap;
@@ -362,9 +362,6 @@ pub fn walk(
         raw_markup: 0,
     };
     let mut stopped = false;
-    // The parent of the node entered last, when that node was text. Text has no children, so
-    // when the next node has the same parent, the text is the sibling right before it.
-    let mut last_text: Option<NodeId> = None;
     let mut stack: Vec<Step> = tree
         .children(tree.document())
         .iter()
@@ -384,14 +381,10 @@ pub fn walk(
             break;
         }
         work::add(1);
-        let parent = tree.parent(id);
-        let after_text = last_text.is_some() && last_text == parent;
-        last_text = None;
         match tree.kind(id) {
             NodeKind::Text(t) => {
-                last_text = parent;
                 if !hidden.is_hidden(id) {
-                    w.text(id, t, after_text);
+                    w.text(id, t);
                 }
             }
             NodeKind::Element(e) => {
@@ -859,8 +852,8 @@ impl Walker<'_> {
         }
     }
 
-    /// A shown text node; `after_text` when the node before it among its siblings is text.
-    fn text(&mut self, id: NodeId, t: &str, after_text: bool) {
+    /// A shown text node.
+    fn text(&mut self, id: NodeId, t: &str) {
         let tree = self.tree;
         // `noframes` (and `noembed`) content is raw text: shown only when it holds no markup.
         if let Some(e) = tree.parent(id).and_then(|p| tree.element(p))
@@ -871,10 +864,9 @@ impl Walker<'_> {
             self.raw_markup = self.raw_markup.saturating_add(1);
             return;
         }
-        // Two text nodes side by side exist only where the depth cap flattened the page (the
-        // parser joins neighbouring text); a leading line break of the later one is the break
-        // the cap kept for a line-breaking element that stood between them.
-        let marker = after_text && t.starts_with('\n');
+        // The line break the depth cap kept for a line-breaking element that stood between
+        // this run and the one before it (never one of the page's own).
+        let marker = self.tree.cap_break(id) && t.starts_with('\n');
         match self.mode() {
             Mode::Code => {
                 if let Kind::Code { text, brk, .. } = &mut self.top().kind {

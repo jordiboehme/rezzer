@@ -104,6 +104,9 @@ pub struct Tree {
     /// Light children of a host whose shadow root the depth cap flattened: no slot can be
     /// matched for them any more.
     pub(crate) slot_lost: BTreeSet<NodeId>,
+    /// Text runs that start with a line break the depth cap put there (see [`Tree::cap_depth`]),
+    /// not one of the page's own.
+    pub(crate) cap_breaks: BTreeSet<NodeId>,
 }
 
 impl Tree {
@@ -118,6 +121,7 @@ impl Tree {
             lifted_parents: BTreeSet::new(),
             shadow_lifted: BTreeSet::new(),
             slot_lost: BTreeSet::new(),
+            cap_breaks: BTreeSet::new(),
         }
     }
 
@@ -164,6 +168,12 @@ impl Tree {
     /// elements as not checked.
     pub fn lifted_from_shadow(&self, id: NodeId) -> bool {
         self.shadow_lifted.contains(&id)
+    }
+
+    /// True when the text node starts with a line break the depth cap added: a line-breaking
+    /// element stood between it and the run before it, which the cap flattened.
+    pub fn cap_break(&self, id: NodeId) -> bool {
+        self.cap_breaks.contains(&id)
     }
 
     /// The number of nodes in the arena, the document included.
@@ -347,6 +357,7 @@ impl Tree {
                 // the later run: that run sits in an ancestor of the earlier one's parent, so
                 // when it is hidden the earlier one is too, and a shown break is never lost.
                 cur.insert(0, '\n');
+                self.cap_breaks.insert(id);
             }
             if let (true, Some(&last)) = (joins, out.last()) {
                 // Two runs of text that an element used to separate: a line-breaking element
