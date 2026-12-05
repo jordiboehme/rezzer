@@ -671,6 +671,11 @@ taken by the second rule ("3 tables without header cells hold headings or forms;
 layout"). A table with no marks and only text cells stays a data table without header rows:
 keeping the grid loses nothing.
 
+> Revision note (controller ruling 2026-12-05): Rows in shown order: thead first, the first
+> tfoot last (controller ruling 2026-12-05). Other row groups, later theads and tfoots too,
+> stay in document order, as CSS 2.1 17.2 shows them. This holds for data tables and layout
+> tables alike.
+
 ## 10. Forms
 
 ### 10.1 Fields
