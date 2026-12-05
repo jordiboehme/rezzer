@@ -29,16 +29,20 @@ fn file(name: &str) -> DirEntry {
     }
 }
 
-fn path(levels: &[(&str, DirKind)]) -> MailboxPath {
+fn try_path(levels: &[(&str, DirKind)]) -> Option<MailboxPath> {
     let owned: Vec<(String, DirKind)> = levels.iter().map(|(n, k)| (n.to_string(), *k)).collect();
     mailbox_path(&owned)
+}
+
+fn path(levels: &[(&str, DirKind)]) -> MailboxPath {
+    try_path(levels).unwrap_or_else(|| panic!("{levels:?} has a path"))
 }
 
 fn segs(s: &[&str]) -> MailboxPath {
     MailboxPath(s.iter().map(|s| s.to_string()).collect())
 }
 
-use DirKind::{AppleMailbox, AppleStore, Maildir, Plain, ThunderbirdChildren};
+use DirKind::{AppleMailbox, AppleStore, Maildir, MaildirRoot, Plain, ThunderbirdChildren};
 
 #[test]
 fn maildir_unique_name_ignores_flags_and_folder() {
@@ -53,8 +57,16 @@ fn maildir_unique_name_ignores_flags_and_folder() {
 }
 
 #[test]
+fn unique_name_never_cuts_to_an_unsafe_stem() {
+    for name in [":2,S", "!2,S", ".:2,S", "..:2,", "..!2,RS"] {
+        assert_eq!(unique_name(name), name, "{name:?}");
+    }
+    assert_eq!(unique_name("...:2,S"), "...");
+}
+
+#[test]
 fn unique_name_is_stable_when_flags_are_added() {
-    for x in ["a", "a!2,b", "a:2,b", "a!2,", "", "x,S=1"] {
+    for x in ["a", "a!2,b", "a:2,b", "a!2,", "x,S=1"] {
         let flagged = format!("{x}:2,S");
         assert_eq!(unique_name(&flagged), unique_name(x), "{x:?}");
         let banged = format!("{x}!2,RS");
@@ -96,12 +108,46 @@ fn maildirpp_names_split_on_dots() {
 }
 
 #[test]
+fn maildirpp_names_decode_modified_utf7() {
+    let v = |s: &[&str]| Some(s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(maildirpp_path(".Entw&APw-rfe"), v(&["Entw\u{fc}rfe"]));
+    assert_eq!(maildirpp_path(".R&-D"), v(&["R&D"]));
+    assert_eq!(maildirpp_path(".&-"), v(&["&"]));
+    assert_eq!(
+        maildirpp_path(".Archiv.Entw&APw-rfe"),
+        v(&["Archiv", "Entw\u{fc}rfe"])
+    );
+    // A surrogate pair: U+1F600.
+    assert_eq!(maildirpp_path(".&2D3eAA-"), v(&["\u{1f600}"]));
+    // Not strictly valid: kept as written.
+    for raw in [
+        "R&D-Team",      // 6 bits: no whole UTF-16 unit
+        "Entw&APw",      // no closing '-'
+        "&APx-",         // pad bits not zero
+        "&AGE-",         // 'a' is printable ASCII, which is never encoded
+        "&AC8-",         // '/' the same
+        "&2D0-",         // a lone high surrogate
+        "&3gA-",         // a lone low surrogate
+        "&AAA-",         // NUL
+        "&AB8-",         // a control character
+        "&A?w-",         // not a base64 letter
+        "Entw\u{fc}rfe", // already UTF-8
+    ] {
+        assert_eq!(maildirpp_path(&format!(".{raw}")), v(&[raw]), "{raw:?}");
+    }
+}
+
+#[test]
 fn layouts_by_name() {
     assert_eq!(
         classify_dir("Maildir", &[dir("cur"), dir("new"), dir("tmp")]),
         Maildir
     );
     assert_eq!(classify_dir("Maildir", &[dir("cur"), dir("new")]), Maildir);
+    assert_eq!(
+        classify_dir("Maildir", &[dir("cur"), dir("new"), dir(".Archive")]),
+        MaildirRoot
+    );
     assert_eq!(
         classify_dir("INBOX.mbox", &[file("Info.plist"), dir("Messages")]),
         AppleMailbox
@@ -154,6 +200,18 @@ fn more_layout_cues() {
     assert_eq!(classify_dir("V", &[dir(UUID)]), Plain);
     assert_eq!(classify_dir("V10", &[file(UUID)]), Plain);
     assert_eq!(classify_dir("Box.mbox", &[file("Messages")]), Plain);
+    // A Maildir++ root shows its `.Name` folders; a dotted file is no cue.
+    assert_eq!(
+        classify_dir("Maildir", &[dir("cur"), dir("new"), file(".Archive")]),
+        Maildir
+    );
+    assert_eq!(
+        classify_dir(
+            "INBOX",
+            &[dir("cur"), dir("new"), dir("tmp"), file("dovecot-uidlist")]
+        ),
+        Maildir
+    );
     // Content cues come before name cues.
     assert_eq!(
         classify_dir("Inbox.sbd", &[dir("cur"), dir("new")]),
@@ -182,7 +240,7 @@ fn mailbox_path_strips_account_roots() {
         segs(&["Inbox", "Projects"])
     );
     assert_eq!(
-        path(&[("Maildir", Maildir), (".Archive.2019", Maildir)]),
+        path(&[("Maildir", MaildirRoot), (".Archive.2019", Maildir)]),
         segs(&["Archive", "2019"])
     );
     assert_eq!(
@@ -192,28 +250,32 @@ fn mailbox_path_strips_account_roots() {
 }
 
 #[test]
-fn maildir_root_is_inbox_and_storage_levels_are_skipped() {
-    assert_eq!(path(&[("Maildir", Maildir)]), segs(&["INBOX"]));
+fn maildirpp_root_is_inbox_and_storage_levels_are_skipped() {
+    assert_eq!(path(&[("Maildir", MaildirRoot)]), segs(&["INBOX"]));
     // A Maildir++ ".INBOX" would read as the root: it keeps its name.
     assert_eq!(
-        path(&[("Maildir", Maildir), (".INBOX", Maildir)]),
+        path(&[("Maildir", MaildirRoot), (".INBOX", Maildir)]),
         segs(&[".INBOX"])
     );
     assert_eq!(
-        path(&[("mail", Plain), ("Maildir", Maildir)]),
+        path(&[("mail", Plain), ("Maildir", MaildirRoot)]),
         segs(&["INBOX"])
     );
     assert_eq!(
-        path(&[("Maildir", Maildir), ("cur", Plain)]),
+        path(&[("Maildir", MaildirRoot), ("cur", Plain)]),
         segs(&["INBOX"])
     );
     assert_eq!(
-        path(&[("Maildir", Maildir), (".Sent", Maildir), ("new", Plain)]),
+        path(&[("Maildir", MaildirRoot), (".Sent", Maildir), ("new", Plain)]),
         segs(&["Sent"])
+    );
+    assert_eq!(
+        path(&[("Maildir", MaildirRoot), (".Entw&APw-rfe", Maildir)]),
+        segs(&["Entw\u{fc}rfe"])
     );
     // Dovecot's LAYOUT=fs: a plain-named Maildir below the root.
     assert_eq!(
-        path(&[("Maildir", Maildir), ("Archive", Maildir)]),
+        path(&[("Maildir", MaildirRoot), ("Archive", Maildir)]),
         segs(&["Archive"])
     );
     // The folders inside an Apple mailbox are its storage, not mailboxes.
@@ -233,8 +295,50 @@ fn maildir_root_is_inbox_and_storage_levels_are_skipped() {
 }
 
 #[test]
-fn unsafe_names_are_kept_as_escaped_text() {
-    // A stripped suffix never leaves a step up or an empty segment.
+fn sibling_maildirs_keep_their_names() {
+    // mbsync and offlineimap: one Maildir per mailbox, side by side in the run root.
+    assert_eq!(path(&[("INBOX", Maildir)]), segs(&["INBOX"]));
+    assert_eq!(path(&[("Sent", Maildir)]), segs(&["Sent"]));
+    assert_eq!(path(&[("Archive", Maildir)]), segs(&["Archive"]));
+    assert_eq!(
+        path(&[("Archive", Maildir), ("2019", Maildir)]),
+        segs(&["Archive", "2019"])
+    );
+    assert_eq!(
+        path(&[("Archive", Maildir), ("cur", Plain)]),
+        segs(&["Archive"])
+    );
+    // A bare Maildir with no Maildir++ folders is named by its folder.
+    assert_eq!(path(&[("Maildir", Maildir)]), segs(&["Maildir"]));
+    // No account root: the levels above stay.
+    assert_eq!(
+        path(&[("acct", Plain), ("Sent", Maildir)]),
+        segs(&["acct", "Sent"])
+    );
+}
+
+#[test]
+fn dotted_folder_below_a_maildir_must_be_a_maildir() {
+    assert_eq!(
+        path(&[
+            ("Maildir", MaildirRoot),
+            (".git", Plain),
+            ("objects", Plain)
+        ]),
+        segs(&[".git", "objects"])
+    );
+    assert_eq!(
+        path(&[("Maildir", MaildirRoot), (".Sent", Plain)]),
+        segs(&[".Sent"])
+    );
+}
+
+#[test]
+fn names_are_kept_as_written() {
+    assert_eq!(path(&[("50% off", Plain)]), segs(&["50% off"]));
+    assert_eq!(path(&[("...", Plain)]), segs(&["..."]));
+    assert_eq!(path(&[("a%2Fb", Plain)]), segs(&["a%2Fb"]));
+    // A stripped suffix never leaves an empty segment or a step up.
     assert_eq!(path(&[("...mbox", AppleMailbox)]), segs(&["...mbox"]));
     assert_eq!(path(&[("..mbox", AppleMailbox)]), segs(&["..mbox"]));
     assert_eq!(path(&[(".mbox", AppleMailbox)]), segs(&[".mbox"]));
@@ -242,22 +346,34 @@ fn unsafe_names_are_kept_as_escaped_text() {
         path(&[("..sbd", ThunderbirdChildren), ("x", Plain)]),
         segs(&["..sbd", "x"])
     );
+    // So two such names can share a segment (only hostile names do).
+    assert_eq!(
+        path(&[(".mbox.mbox", AppleMailbox)]),
+        path(&[(".mbox", AppleMailbox)])
+    );
     // A Maildir++ name that does not split is one segment, as written.
     assert_eq!(
-        path(&[("Maildir", Maildir), (".Archive..2019", Maildir)]),
+        path(&[("Maildir", MaildirRoot), (".Archive..2019", Maildir)]),
         segs(&[".Archive..2019"])
     );
-    // Names a listing never gives are escaped, so joining the segments stays safe.
-    assert_eq!(path(&[(".", Plain)]), segs(&["%2E"]));
-    assert_eq!(path(&[("..", Plain)]), segs(&["%2E%2E"]));
-    assert_eq!(path(&[("", Plain)]), segs(&["%"]));
-    assert_eq!(path(&[("a/b", Plain)]), segs(&["a%2Fb"]));
-    assert_eq!(path(&[("a\\b", Plain)]), segs(&["a%5Cb"]));
-    assert_eq!(path(&[("a\0b", Plain)]), segs(&["a%00b"]));
-    // The escape sign itself is escaped, so no two names share a segment.
-    assert_eq!(path(&[("50% off", Plain)]), segs(&["50%25 off"]));
-    assert_ne!(path(&[("a%2Fb", Plain)]), path(&[("a/b", Plain)]));
-    assert_ne!(path(&[("a/b", Plain)]), path(&[("a", Plain), ("b", Plain)]));
+}
+
+#[test]
+fn a_name_no_listing_gives_has_no_path() {
+    for bad in ["", ".", "..", "a/b", "/", "a\\b", "a\0b"] {
+        assert_eq!(try_path(&[(bad, Plain)]), None, "{bad:?}");
+        assert_eq!(
+            try_path(&[("Maildir", MaildirRoot), (bad, Maildir)]),
+            None,
+            "{bad:?}"
+        );
+        // Also below a storage level, where the walk would stop.
+        assert_eq!(
+            try_path(&[("Archive", Maildir), ("cur", Plain), (bad, Plain)]),
+            None,
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]
@@ -265,15 +381,25 @@ fn distinct_folders_of_one_store_never_collide() {
     let stores: Vec<Vec<Levels>> = vec![
         // Maildir++.
         vec![
-            vec![("Maildir", Maildir)],
-            vec![("Maildir", Maildir), (".Archive", Maildir)],
-            vec![("Maildir", Maildir), (".Archive.2019", Maildir)],
-            vec![("Maildir", Maildir), (".Archive2019", Maildir)],
-            vec![("Maildir", Maildir), (".Archive 2019", Maildir)],
-            vec![("Maildir", Maildir), (".Archive..2019", Maildir)],
-            vec![("Maildir", Maildir), ("Archive.2019", Maildir)],
-            vec![("Maildir", Maildir), (".INBOX", Maildir)],
-            vec![("Maildir", Maildir), (".INBOX.sub", Maildir)],
+            vec![("Maildir", MaildirRoot)],
+            vec![("Maildir", MaildirRoot), (".Archive", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Archive.2019", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Archive2019", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Archive 2019", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Archive..2019", Maildir)],
+            vec![("Maildir", MaildirRoot), ("Archive.2019", Maildir)],
+            vec![("Maildir", MaildirRoot), (".INBOX", Maildir)],
+            vec![("Maildir", MaildirRoot), (".INBOX.sub", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Entw&APw-rfe", Maildir)],
+            vec![("Maildir", MaildirRoot), (".Entw&APw-rfe.x", Maildir)],
+        ],
+        // mbsync and offlineimap.
+        vec![
+            vec![("INBOX", Maildir)],
+            vec![("Sent", Maildir)],
+            vec![("Archive", Maildir)],
+            vec![("Archive", Maildir), ("2019", Maildir)],
+            vec![("Archive.2019", Maildir)],
         ],
         // Apple Mail, one account.
         vec![
@@ -328,7 +454,7 @@ fn distinct_folders_of_one_store_never_collide() {
             vec![("exports", Plain), ("2020", Plain)],
             vec![("exports", Plain), ("2020", Plain), ("a", Plain)],
             vec![("exports", Plain), ("2020.a", Plain)],
-            vec![("exports", Plain), ("2020/a", Plain)],
+            vec![("exports", Plain), ("2020%2Fa", Plain)],
         ],
     ];
     for folders in &stores {

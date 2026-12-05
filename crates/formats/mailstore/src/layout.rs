@@ -8,17 +8,22 @@
 //! folder's name and listing. No account or settings file is read; the layouts are told
 //! apart by names alone:
 //!
-//! - Maildir: a folder with `cur/` and `new/` ([`is_maildir`]). Its mailbox is `INBOX` (Dovecot
-//!   and Courier name the root so); its Maildir++ `.Name.Child` folders are `Name/Child`.
+//! - Maildir++: a Maildir root (`cur/` and `new/`, [`is_maildir`]) holding `.Name.Child`
+//!   folders. The root's mailbox is `INBOX` (Dovecot and Courier name it so); its children are
+//!   `Name/Child`, their names decoded from IMAP's modified UTF-7.
+//! - A Maildir without `.Name` folders (mbsync, offlineimap: one Maildir per mailbox side by
+//!   side) is named by its folder, as the spec takes the folder above `cur/` or `new/`. So a
+//!   Maildir++ root with no child yet is named by its folder too, not `INBOX`.
 //! - Apple Mail: `V<n>/<account uuid>/<name>.mbox/`, a mailbox being a `.mbox` folder with
 //!   `Info.plist`, `Messages/`, a `<uuid>/` data folder or child mailboxes.
 //! - Thunderbird: an account folder of mbox files with `.msf` summaries, the children of the
 //!   mbox file `Name` in the folder `Name.sbd/`.
 //!
 //! A [`MailboxPath`] is relative to its account: the levels up to and including the account
-//! root are dropped, so the mailbox is named as the mail program names it. A wrong path is a
-//! wrong value (two folders with one path merge their mailboxes); the tests check that the
-//! folders of one store never share a path.
+//! root are dropped, so the mailbox is named as the mail program names it. Where no account
+//! root is recognized, the path is the folders below the run root. A wrong path is a wrong
+//! value (two folders with one path merge their mailboxes); the tests check that the folders of
+//! one store never share a path.
 
 /// One entry of a folder listing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +37,11 @@ pub struct DirEntry {
 /// What a folder is in a mail store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirKind {
-    /// A Maildir (`cur/` and `new/`): one mailbox, a root or a Maildir++ child.
+    /// A Maildir (`cur/` and `new/`) with no `.Name` folders: one mailbox named by its folder,
+    /// or a Maildir++ child.
     Maildir,
+    /// A Maildir whose listing holds `.Name` folders: a Maildir++ root, the mailbox `INBOX`.
+    MaildirRoot,
     /// An Apple Mail mailbox folder (`<name>.mbox/`).
     AppleMailbox,
     /// An Apple Mail store root (`V<n>/`) or account folder (`V<n>/<uuid>/`).
@@ -45,8 +53,10 @@ pub enum DirKind {
 }
 
 /// A mailbox's path, segment by segment, relative to its account. Sorting is by segments, so a
-/// mailbox comes right before its children. No segment is empty, only dots, or holds `/`, `\`
-/// or NUL, so the segments can be joined with `/` and joined to a folder.
+/// mailbox comes right before its children. Segments are names as listed (Maildir++ names
+/// decoded), never empty, `.` or `..` and never holding `/`, `\` or NUL, so joining them with
+/// `/` is unambiguous. A path is a label for folders and tags, not a place on disk: never join
+/// it to a folder (the walk has the on-disk path).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MailboxPath(pub Vec<String>);
 
@@ -67,7 +77,13 @@ pub fn classify_dir(name: &str, entries: &[DirEntry]) -> DirKind {
     let has_dir = |pred: &dyn Fn(&str) -> bool| entries.iter().any(|e| e.dir && pred(&e.name));
     let has_file = |pred: &dyn Fn(&str) -> bool| entries.iter().any(|e| !e.dir && pred(&e.name));
     if crate::is_maildir(entries) {
-        return DirKind::Maildir;
+        // Maildir++ keeps the account's other mailboxes as `.Name` folders in the root.
+        let pp_child = |n: &str| n.len() > 1 && n.starts_with('.') && is_listed_name(n);
+        return if has_dir(&pp_child) {
+            DirKind::MaildirRoot
+        } else {
+            DirKind::Maildir
+        };
     }
     if ends_with_ci(name, MBOX_SUFFIX) {
         // Apple Mail's "Export Mailbox" writes `<name>.mbox/` holding one mbox file named
@@ -97,47 +113,54 @@ pub fn classify_dir(name: &str, entries: &[DirEntry]) -> DirKind {
     DirKind::Plain
 }
 
-/// The mailbox path of the last of `levels`, the folders from the run root down, each with
-/// its [`classify_dir`] kind. The last level may be an mbox file (`Plain`).
+/// The mailbox path of the last of `levels`: the folders below the run root (the run root
+/// itself is not a level), outermost first, each with its [`classify_dir`] kind. The last level
+/// may be an mbox file (`Plain`).
 ///
 /// - An Apple store or account folder, a Thunderbird account folder (a `ThunderbirdChildren`
-///   not named `.sbd`) and a Maildir root drop every level above and themselves; a Maildir
+///   not named `.sbd`) and a Maildir++ root drop every level above and themselves; a Maildir++
 ///   root is `INBOX` until a child follows.
-/// - A `.Name.Child` folder right below a Maildir is `Name/Child` ([`crate::maildirpp_path`]),
-///   not below `INBOX`; another Maildir below one (Dovecot's `LAYOUT=fs`) is its name.
+/// - A `.Name.Child` Maildir right below a Maildir++ root is `Name/Child`
+///   ([`crate::maildirpp_path`]), not below `INBOX`. A dotted folder there that is no Maildir
+///   is no mailbox and keeps its name as written.
+/// - Any other Maildir is its folder name, below the levels above it (mbsync's
+///   `Archive/2019`; Dovecot's `LAYOUT=fs` children of a root).
 /// - `.mbox` and `.sbd` are taken off the name.
 /// - The storage below a mailbox (`cur`, `new`, `tmp` of a Maildir; `<uuid>/Data/...` of an
 ///   Apple mailbox) is skipped with everything below it.
 ///
-/// Names are kept as text. A name that would not be one safe segment keeps its suffix
-/// (`..mbox` stays `..mbox`), a Maildir++ name that does not split (`.Archive..2019`) or would
-/// read as the root (`.INBOX`) stays whole, and names no listing gives (empty, only dots,
-/// with `/`, `\` or NUL) are escaped as `%XX` (`%` itself as `%25`; empty as `%`), so two
-/// different names never give one segment.
-pub fn mailbox_path(levels: &[(String, DirKind)]) -> MailboxPath {
+/// Names are kept as written (`50% off` stays `50% off`). A suffix stays on when taking it off
+/// would leave an empty name, `.` or `..` (`..mbox` stays `..mbox`), so such hostile names can
+/// share a segment (`.mbox` and `.mbox.mbox` both give `.mbox`). A Maildir++ name that does
+/// not split (`.Archive..2019`) or would read as the root (`.INBOX`) stays whole.
+///
+/// `None` when a level's name could not come from a listing: empty, `.`, `..`, or holding
+/// `/`, `\` or NUL. The caller treats the folder as unknown.
+pub fn mailbox_path(levels: &[(String, DirKind)]) -> Option<MailboxPath> {
+    if !levels.iter().all(|(name, _)| is_listed_name(name)) {
+        return None;
+    }
     let mut out: Vec<String> = Vec::new();
     // `out` is the root's `INBOX` and gives way to the first mailbox below the root.
     let mut inbox_only = false;
     let mut last_kept: Option<DirKind> = None;
     for (name, kind) in levels {
         let parent = last_kept;
+        let below_maildir = matches!(parent, Some(DirKind::Maildir | DirKind::MaildirRoot));
         let storage = match parent {
-            Some(DirKind::Maildir) => MAILDIR_STORAGE.contains(&name.as_str()),
+            _ if below_maildir => MAILDIR_STORAGE.contains(&name.as_str()),
             Some(DirKind::AppleMailbox) => *kind != DirKind::AppleMailbox,
             _ => false,
         };
         if storage {
             break;
         }
-        let below_maildir = parent == Some(DirKind::Maildir);
-        if below_maildir && name.starts_with('.') {
+        let is_maildir = matches!(kind, DirKind::Maildir | DirKind::MaildirRoot);
+        if parent == Some(DirKind::MaildirRoot) && is_maildir && name.starts_with('.') {
             match maildirpp_segments(name) {
                 Some(parts) => {
-                    out.clear();
+                    out = parts;
                     inbox_only = false;
-                    for p in &parts {
-                        out.push(escape_segment(p));
-                    }
                 }
                 None => push(&mut out, &mut inbox_only, name),
             }
@@ -145,11 +168,11 @@ pub fn mailbox_path(levels: &[(String, DirKind)]) -> MailboxPath {
             continue;
         }
         match kind {
-            DirKind::Maildir if below_maildir => push(&mut out, &mut inbox_only, name),
-            DirKind::Maildir => {
+            DirKind::MaildirRoot if !below_maildir => {
                 out = vec![INBOX.to_string()];
                 inbox_only = true;
             }
+            DirKind::Maildir | DirKind::MaildirRoot => push(&mut out, &mut inbox_only, name),
             DirKind::AppleStore => {
                 out.clear();
                 inbox_only = false;
@@ -168,7 +191,7 @@ pub fn mailbox_path(levels: &[(String, DirKind)]) -> MailboxPath {
         }
         last_kept = Some(*kind);
     }
-    MailboxPath(out)
+    Some(MailboxPath(out))
 }
 
 /// Adds one segment; the root's `INBOX` gives way to it.
@@ -176,7 +199,7 @@ fn push(out: &mut Vec<String>, inbox_only: &mut bool, seg: &str) {
     if std::mem::take(inbox_only) {
         out.clear();
     }
-    out.push(escape_segment(seg));
+    out.push(seg.to_string());
 }
 
 /// The Maildir++ split of `name`, unless it would read as the Maildir root itself.
@@ -184,47 +207,32 @@ fn maildirpp_segments(name: &str) -> Option<Vec<String>> {
     crate::maildirpp_path(name).filter(|parts| parts.len() != 1 || parts[0] != INBOX)
 }
 
-/// `name` without `suffix` (ASCII case ignored), when the stem is a safe segment; else the
-/// whole name, so `..mbox` never becomes `.`.
+/// `name` without `suffix` (ASCII case ignored), when the stem could be a listed name; else
+/// the whole name, so `..mbox` never becomes `.`.
 fn strip_suffix<'a>(name: &'a str, suffix: &str) -> &'a str {
     if ends_with_ci(name, suffix) {
         let stem = &name[..name.len() - suffix.len()];
-        if is_safe_segment(stem) {
+        if is_listed_name(stem) {
             return stem;
         }
     }
     name
 }
 
-/// A name that may be joined to a path as one segment: not empty, not only dots (`.`, `..`,
-/// and `...`, which Windows reads as `.`), no `/`, `\` or NUL.
+/// A name a folder listing can give: not empty, not `.` or `..`, no `/`, `\` or NUL.
+fn is_listed_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.bytes().any(|b| matches!(b, b'/' | b'\\' | 0))
+}
+
+/// A name that may be joined to a path on disk as one segment: not empty, not only dots (`.`,
+/// `..`, and `...`, which Windows reads as `.`), no `/`, `\` or NUL.
 pub(crate) fn is_safe_segment(name: &str) -> bool {
     !name.is_empty()
         && !name.bytes().all(|b| b == b'.')
         && !name.bytes().any(|b| matches!(b, b'/' | b'\\' | 0))
-}
-
-/// `name` as one safe segment, different for different names: `%`, `/`, `\` and NUL as
-/// `%XX`, a name of only dots with each dot as `%2E`, the empty name as `%` (no other name
-/// gives a lone `%`, since `%` itself becomes `%25`).
-fn escape_segment(name: &str) -> String {
-    if name.is_empty() {
-        return "%".to_string();
-    }
-    if name.bytes().all(|b| b == b'.') {
-        return "%2E".repeat(name.len());
-    }
-    let mut out = String::with_capacity(name.len());
-    for c in name.chars() {
-        match c {
-            '%' => out.push_str("%25"),
-            '/' => out.push_str("%2F"),
-            '\\' => out.push_str("%5C"),
-            '\0' => out.push_str("%00"),
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 fn ends_with_ci(name: &str, suffix: &str) -> bool {
