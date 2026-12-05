@@ -81,7 +81,10 @@ fn a_long_line_is_not_held_whole() {
     assert_eq!(m.head.len(), HEAD);
     assert!(matches!(
         events[0],
-        MboxEvent::UndatedFrom { index: 0, line: 3 }
+        MboxEvent::UndatedFrom {
+            index: Some(0),
+            line: 3
+        }
     ));
     assert_eq!(events.len(), 2);
 

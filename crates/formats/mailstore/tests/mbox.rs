@@ -171,6 +171,7 @@ fn every_byte_is_in_exactly_one_event() {
                 kinds.push('T');
             }
             MboxEvent::UndatedFrom { .. } => kinds.push('U'),
+            MboxEvent::PossibleSeparator { .. } => kinds.push('S'),
         }
     }
     assert_eq!(next, mbox.len() as u64, "the spans sum to the file length");
@@ -201,6 +202,9 @@ fn separator_forms() {
     assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 PST 2020\n").is_some());
     assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 2020 -0800\n").is_some());
     assert!(sep("From jdoe@example.com wed jan 01 12:00:00 2020\n").is_some());
+    for strict in [&asctime, &takeout, &thunderbird, &mutt, &qmail] {
+        assert!(!strict.relaxed, "{strict:?}");
+    }
 
     assert!(sep("From the start").is_none());
     assert!(sep("From the start of a long sentence Wed Jan 01 2020").is_none());
@@ -208,10 +212,37 @@ fn separator_forms() {
     assert!(sep("From jdoe@example.com Wed Feb 30 12:00:00 2020").is_none());
     assert!(sep("From jdoe@example.com Wed Feb 29 12:00:00 2019").is_none());
     assert!(sep("From jdoe@example.com Sat Feb 29 12:00:00 2020").is_some());
-    assert!(sep("From jdoe@example.com Wed Jan 01 12:00 2020").is_none());
+    let relaxed = |line: &str| sep(line).map(|s| s.relaxed);
+    assert_eq!(
+        relaxed("From jdoe@example.com Wed Jan 01 12:00 2020"),
+        Some(true)
+    );
     assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 2020 UTC +0000").is_none());
-    assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 2020 remote from x").is_none());
+    let uucp = sep("From jdoe Fri Nov 21 09:55:06 1997 remote from host\n").expect("uucp");
+    assert_eq!(
+        (uucp.sender.as_str(), uucp.date.as_str()),
+        ("jdoe", "Fri Nov 21 09:55:06 1997")
+    );
+    assert!(uucp.relaxed);
+    let pipermail = sep("From jdoe at example.com  Fri Nov 21 09:55:06 1997\n").expect("pipermail");
+    assert_eq!(pipermail.sender, "jdoe at example.com");
+    assert!(pipermail.relaxed);
+    let quoted = sep("From \"John Doe\"@example.com Fri Nov 21 09:55:06 1997").expect("quoted");
+    assert_eq!(quoted.sender, "\"John Doe\"@example.com");
+    assert_eq!(
+        relaxed("From x Fri Nov 21 09:55:06 PST -0800 1997"),
+        Some(true)
+    );
+    assert_eq!(
+        relaxed("From x Fri Nov 21 09:55 +0000 1997 remote from y"),
+        Some(true)
+    );
+    // Four sender tokens, a remote tail with two tokens: no shape.
+    assert!(sep("From a b c d Fri Nov 21 09:55:06 1997").is_none());
+    assert!(sep("From x Fri Nov 21 09:55:06 1997 remote from y z").is_none());
+    assert!(sep("From x Fri Nov 21 09:55:06 PST -0800 CET 1997").is_none());
     assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 20").is_none());
+    assert!(sep("From jdoe@example.com Wed Jan 01 1:00 2020").is_none());
     assert!(sep("From jdoe@example.com Xyz Jan 01 12:00:00 2020").is_none());
     assert!(sep("From jdoe@example.com Wed Jan 01 12:00:00 +00 2020").is_none());
     assert!(sep(">From jdoe@example.com Wed Jan 01 12:00:00 2020").is_none());
@@ -236,7 +267,7 @@ fn undated_from_line_stays_body_text() {
             .filter(|e| matches!(e, MboxEvent::UndatedFrom { .. }))
             .collect::<Vec<_>>(),
         [&MboxEvent::UndatedFrom {
-            index: 0,
+            index: Some(0),
             line: undated_line
         }]
     );
@@ -252,7 +283,10 @@ fn undated_from_line_in_the_preamble_is_reported() {
     let evs = events(mbox);
     assert_eq!(
         evs[0],
-        MboxEvent::UndatedFrom { index: 0, line: 1 },
+        MboxEvent::UndatedFrom {
+            index: None,
+            line: 1
+        },
         "{evs:?}"
     );
     assert_eq!(evs[1], MboxEvent::Preamble { len: 16 });
@@ -347,15 +381,18 @@ fn head_cap_moves_both_ways() {
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].head, long.as_bytes()[..64]);
     assert_eq!(got[1].head, exact.as_bytes());
+    assert_eq!((got[0].head_cut, got[1].head_cut), (true, false));
     assert_eq!(got[0].sha256, hex(format!("{long}{body}").as_bytes()));
     assert_eq!(got[1].sha256, hex(format!("{exact}{body}").as_bytes()));
     let evs = at(65);
     let got = entries(&evs);
     assert_eq!(got[0].head, long.as_bytes());
     assert_eq!(got[1].head, exact.as_bytes());
+    assert_eq!((got[0].head_cut, got[1].head_cut), (false, false));
     let evs = at(63);
     let got = entries(&evs);
     assert_eq!(got[1].head, exact.as_bytes()[..63]);
+    assert!(got[1].head_cut);
 }
 
 #[test]
@@ -416,10 +453,13 @@ fn separator_line_window_moves_both_ways() {
     assert_eq!(entries(&fits).len(), 2);
     let over = events(&mbox(LINE_PIECE_BYTES + 1));
     assert_eq!(entries(&over).len(), 1);
-    assert!(
-        over.iter()
-            .any(|e| matches!(e, MboxEvent::UndatedFrom { index: 0, line: 4 }))
-    );
+    assert!(over.iter().any(|e| matches!(
+        e,
+        MboxEvent::UndatedFrom {
+            index: Some(0),
+            line: 4
+        }
+    )));
 }
 
 const HELLO_SEP: &str = "From jdoe@example.com Fri Nov 21 09:55:06 1997\n";
@@ -471,4 +511,269 @@ fn work_is_linear() {
     assert_eq!((n1, n4), (25, 100));
     assert_eq!(l1, one.iter().filter(|&&b| b == b'\n').count() as u64);
     assert_eq!(l4, 4 * l1);
+}
+
+const RELAXED: [&str; 5] = [
+    "From jdoe@example.com Fri Nov 21 09:55 1997\n",
+    "From jdoe Fri Nov 21 09:55:06 1997 remote from host\n",
+    "From jdoe at example.com  Fri Nov 21 09:55:06 1997\n",
+    "From \"John Doe\"@example.com Fri Nov 21 09:55:06 1997\n",
+    "From jdoe@example.com Fri Nov 21 09:55:06 PST -0800 1997\n",
+];
+
+#[test]
+fn relaxed_shapes_split_only_after_an_empty_line() {
+    for line in RELAXED {
+        let gated = format!("{HELLO_SEP}{HELLO}\n{line}{REPLY}").into_bytes();
+        let evs = events(&gated);
+        assert_eq!(entries(&evs).len(), 2, "{line}");
+        assert_eq!(MessageIterator::new(&gated[..]).count(), 2);
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, MboxEvent::PossibleSeparator { .. }))
+        );
+
+        let ungated = format!("{HELLO_SEP}{HELLO}{line}{REPLY}").into_bytes();
+        let evs = events(&ungated);
+        assert_eq!(entries(&evs).len(), 1, "{line}");
+        assert_eq!(
+            evs[0],
+            MboxEvent::PossibleSeparator {
+                index: Some(0),
+                line: 1 + HELLO.lines().count() as u64 + 1
+            },
+            "{line}"
+        );
+
+        // Line 1 of the file needs no empty line before it.
+        let first = format!("{line}{REPLY}").into_bytes();
+        let evs = events(&first);
+        assert_eq!(evs.len(), 1, "{line}: {evs:?}");
+        assert_eq!(entries(&evs)[0].offset, 0);
+        // In the preamble, after a text line: kept as text.
+        let preamble = format!("Some text.\n{line}{REPLY}").into_bytes();
+        let evs = events(&preamble);
+        assert_eq!(
+            evs[0],
+            MboxEvent::PossibleSeparator {
+                index: None,
+                line: 2
+            }
+        );
+    }
+}
+
+#[test]
+fn dated_line_without_a_shape_is_a_possible_separator() {
+    let mbox = format!(
+        "{HELLO_SEP}{HELLO}\nFrom one two three four Fri Nov 21 09:55:06 1997\nFrom the start.\n"
+    )
+    .into_bytes();
+    let evs = events(&mbox);
+    let line = 1 + HELLO.lines().count() as u64 + 2;
+    assert_eq!(
+        evs[..2],
+        [
+            MboxEvent::PossibleSeparator {
+                index: Some(0),
+                line
+            },
+            MboxEvent::UndatedFrom {
+                index: Some(0),
+                line: line + 1
+            }
+        ]
+    );
+    assert_eq!(entries(&evs).len(), 1);
+}
+
+#[test]
+fn pipermail_archive_gives_three_messages() {
+    let mut mbox = String::new();
+    for (i, text) in [HELLO, REPLY, HELLO].iter().enumerate() {
+        mbox.push_str(&format!(
+            "From jdoe at example.com  Fri Nov 21 09:5{i}:06 1997\n"
+        ));
+        mbox.push_str(text);
+        mbox.push('\n');
+    }
+    let mbox = mbox.into_bytes();
+    let evs = events(&mbox);
+    let ours = entries(&evs);
+    let theirs: Vec<_> = MessageIterator::new(&mbox[..])
+        .map(|m| m.expect("io"))
+        .collect();
+    assert_eq!(evs.len(), 3, "{evs:?}");
+    assert_eq!(theirs.len(), 3);
+    for (e, t) in ours.iter().zip(&theirs) {
+        assert_eq!(e.sha256, hex(t.contents()));
+        assert_eq!(e.separator.sender, "jdoe at example.com");
+    }
+}
+
+#[test]
+fn feed_and_unquote_agree_for_any_quote_run() {
+    let runs = [
+        format!("{}From x\n", ">".repeat(2000)),
+        format!("{}From x\r\n", ">".repeat(997)),
+        format!("{}From x\n", ">".repeat(998)),
+        format!("{}Fro\n", ">".repeat(1500)),
+        format!("{}Frox\n", ">".repeat(999)),
+        format!("{}\n", ">".repeat(2500)),
+        ">".repeat(1200),
+        format!("{}From", ">".repeat(1200)),
+    ];
+    for run in runs {
+        let contents = format!("Subject: q\n\n{run}");
+        let mbox = format!("{HELLO_SEP}{contents}").into_bytes();
+        let evs = events(&mbox);
+        let got = entries(&evs);
+        assert_eq!(got.len(), 1);
+        let unquoted = unquote(contents.as_bytes());
+        assert_eq!(got[0].sha256, hex(&unquoted), "{} bytes", run.len());
+        let theirs = MessageIterator::new(&mbox[..])
+            .next()
+            .expect("one")
+            .expect("io");
+        assert_eq!(unquoted, theirs.contents(), "{} bytes", run.len());
+    }
+    assert_eq!(
+        unquote(format!("{}From x\n", ">".repeat(2000)).as_bytes()).len(),
+        2006
+    );
+}
+
+#[test]
+fn quote_run_in_the_head_is_unquoted_and_counted() {
+    let contents = format!("{}From x\nSubject: q\n\nbody\n", ">".repeat(1500));
+    let mbox = format!("{HELLO_SEP}{contents}").into_bytes();
+    let at = |max: u64| {
+        events_with(
+            &mbox,
+            MboxCaps {
+                max_message_bytes: max,
+                max_head_bytes: 4096,
+            },
+        )
+    };
+    let unquoted = unquote(contents.as_bytes());
+    let evs = at(unquoted.len() as u64);
+    let got = entries(&evs);
+    assert_eq!(got[0].head, unquoted[..unquoted.len() - 5]);
+    assert!(matches!(
+        at(unquoted.len() as u64 - 1)[0],
+        MboxEvent::TooLarge { .. }
+    ));
+}
+
+#[test]
+fn undated_line_in_a_too_large_span_names_that_span() {
+    let mbox = format!("{HELLO_SEP}{HELLO}From the start.\n{HELLO_SEP}{REPLY}").into_bytes();
+    let evs = events_with(
+        &mbox,
+        MboxCaps {
+            max_message_bytes: 100,
+            max_head_bytes: 64,
+        },
+    );
+    assert_eq!(
+        evs[0],
+        MboxEvent::UndatedFrom {
+            index: Some(0),
+            line: 1 + HELLO.lines().count() as u64 + 1
+        }
+    );
+    assert!(matches!(evs[1], MboxEvent::TooLarge { index: 0, .. }));
+}
+
+#[test]
+fn full_window_separator_at_the_end_of_the_file_is_complete() {
+    let date = " Wed Jan 01 12:00:00 2020";
+    let sender = "s".repeat(LINE_PIECE_BYTES - "From ".len() - date.len());
+    let last = format!("From {sender}{date}");
+    assert_eq!(last.len(), LINE_PIECE_BYTES);
+    let mbox = format!("{HELLO_SEP}Subject: a\n\n{last}").into_bytes();
+    let evs = events(&mbox);
+    assert_eq!(entries(&evs).len(), 2, "{evs:?}");
+    let over = format!("{HELLO_SEP}Subject: a\n\nx{last}").into_bytes();
+    assert_eq!(entries(&events(&over)).len(), 1);
+}
+
+/// A small deterministic generator (xorshift), so the differential run is the same each time.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: u64) -> usize {
+        (self.next() % n) as usize
+    }
+}
+
+#[test]
+fn agrees_with_mail_parser_on_2000_generated_mboxes() {
+    const SEPARATORS: [&str; 4] = [
+        "From jdoe@example.com Fri Nov 21 09:55:06 1997",
+        "From - Wed Jan 01 12:00:00 2020",
+        "From 1234567890@xxx Wed Jan 01 12:00:00 +0000 2020",
+        "From mary@example.net Sat Jan  3 01:05:34 1996 UTC",
+    ];
+    const LINES: [&str; 8] = [
+        "Subject: hello",
+        "From: John Doe <jdoe@example.com>",
+        ">From a quoted line",
+        ">>>From a deeper quote",
+        "a line with From inside",
+        "",
+        ">Fromage",
+        "Fromage is not a separator",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for case in 0..2000 {
+        let eol = if rng.below(2) == 0 { "\n" } else { "\r\n" };
+        let mut m = String::new();
+        if rng.below(3) == 0 {
+            m.push_str("preamble text");
+            m.push_str(eol);
+        }
+        for _ in 0..1 + rng.below(4) {
+            m.push_str(SEPARATORS[rng.below(4)]);
+            m.push_str(eol);
+            for _ in 0..rng.below(12) {
+                match rng.below(10) {
+                    0 => m.push_str(&"y".repeat(rng.below(2500))),
+                    1 => m.push_str(&format!("{}From z", ">".repeat(1 + rng.below(1500)))),
+                    _ => m.push_str(LINES[rng.below(8)]),
+                }
+                m.push_str(eol);
+            }
+        }
+        if rng.below(3) == 0 {
+            m.truncate(m.trim_end().len());
+        }
+        let mbox = m.into_bytes();
+        let evs = events(&mbox);
+        let ours = entries(&evs);
+        let theirs: Vec<_> = MessageIterator::new(&mbox[..])
+            .map(|m| m.expect("io"))
+            .collect();
+        assert_eq!(ours.len(), theirs.len(), "case {case}");
+        for (e, t) in ours.iter().zip(&theirs) {
+            assert_eq!(e.sha256, hex(t.contents()), "case {case}");
+        }
+        let spans: u64 = evs
+            .iter()
+            .map(|e| match e {
+                MboxEvent::Preamble { len } => *len,
+                MboxEvent::Message(m) => m.len,
+                MboxEvent::TooLarge { len, .. } => *len,
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(spans, mbox.len() as u64, "case {case}");
+    }
 }

@@ -5,10 +5,13 @@
 //! A bounded splitter for mbox files.
 //!
 //! A message starts at a separator: a line that begins with `From `, a sender and an asctime
-//! date that parses ([`parse_separator`]). A `From ` line without such a date stays body text
-//! of the message it is in and is reported as [`MboxEvent::UndatedFrom`]: a wrong split is a
-//! wrong value, a merge that is said out loud is not. mail-parser's own iterator splits at
-//! every `From ` line; this is the one place where the two differ.
+//! date that parses ([`parse_separator`]). The strict form splits anywhere; a relaxed legacy
+//! form splits only on line 1 of the file or after an empty line (RFC 4155 places separators
+//! so). A `From ` line that is no separator stays body text of the span it is in and is
+//! reported: [`MboxEvent::PossibleSeparator`] when it ends in a date (messages may have been
+//! merged), [`MboxEvent::UndatedFrom`] for prose. A wrong split is a wrong value, a merge that
+//! is said out loud is not. mail-parser's own iterator splits at every `From ` line; this is
+//! the one place where the two differ.
 //!
 //! Every byte of the file ends in exactly one [`MboxEvent::Preamble`], [`MboxEvent::Message`]
 //! or [`MboxEvent::TooLarge`] span; the spans follow each other and their lengths sum to the
@@ -25,8 +28,8 @@ use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, Read};
 
 /// The most bytes of one line the splitter holds at a time, its line end included. A longer
-/// line is read in pieces of this size; only the first piece is looked at for a separator or
-/// a `>From ` quote. 1000 bytes is the line limit of RFC 5322 (998 characters and CRLF): a
+/// line is read in pieces of this size; only the first piece is looked at for a separator (the
+/// `>From ` quote check carries over pieces, see [`unquote`]). 1000 bytes is the line limit of RFC 5322 (998 characters and CRLF): a
 /// separator is `From `, an address (at most 256 bytes as a path in RFC 5321) and a date of
 /// about 30 bytes, so every real one fits. A `From ` line longer than this is not taken as a
 /// separator and is reported as [`MboxEvent::UndatedFrom`].
@@ -56,33 +59,83 @@ pub struct Separator {
     /// The envelope sender as written (`-` from Thunderbird); bytes that are not UTF-8 are
     /// replaced.
     pub sender: String,
-    /// The date as written, its spacing kept, the line end removed.
+    /// The date as written, its spacing kept, the line end and a `remote from` tail removed.
     pub date: String,
+    /// One of the relaxed legacy shapes ([`parse_separator`]): it splits only on line 1 or
+    /// after an empty line.
+    pub relaxed: bool,
 }
 
-/// Reads a separator line: `From `, a sender with no whitespace, then an asctime date
-/// (`Wed Jan  1 12:00:00 2020`) with an optional numeric (`+0000`) or alphabetic (`UTC`)
-/// zone right before or right after the year. Names are matched without case. The date must
-/// exist (Feb 29 only in a leap year), the time needs seconds and the year four digits.
+/// Reads a separator line: `From `, a sender, then an asctime date (`Wed Jan  1 12:00:00
+/// 2020`). Names are matched without case; the date must exist (Feb 29 only in a leap year)
+/// and the year has four digits. The weekday is not checked against the date (writers get it
+/// wrong). The date is found from the end of the line, so the sender is everything between
+/// `From ` and the date.
+///
+/// The strict form, [`Separator::relaxed`] false, splits anywhere: one sender token, seconds
+/// in the time, at most one zone (`+0000` or a name such as `UTC`) right before or right
+/// after the year, nothing after it. The relaxed forms are named legacy shapes, each one
+/// alone or together:
+/// - no seconds (`09:55`);
+/// - a tail `remote from <one token>` after the year or its zone (UUCP);
+/// - a sender of two or three tokens (pipermail `jdoe at example.com`, a quoted local part
+///   with a space); three is the most these shapes need;
+/// - two zones before the year (`PST -0800`).
+///
 /// Anything else on the line makes it no separator.
 pub fn parse_separator(line: &[u8]) -> Option<Separator> {
-    let rest = line.strip_prefix(FROM)?;
+    match classify(line) {
+        Line::Separator(sep) => Some(sep),
+        Line::Dated | Line::Text => None,
+    }
+}
+
+/// What a line that starts with `From ` is.
+enum Line {
+    Separator(Separator),
+    /// It ends in a date but its sender has no allowed shape (none, or more than three
+    /// tokens).
+    Dated,
+    Text,
+}
+
+/// The most sender tokens of a relaxed separator (pipermail's `jdoe at example.com`).
+const MAX_SENDER_TOKENS: usize = 3;
+
+fn classify(line: &[u8]) -> Line {
+    let Some(rest) = line.strip_prefix(FROM) else {
+        return Line::Text;
+    };
     let rest = trim_end(rest);
-    if rest.first().is_none_or(|b| b.is_ascii_whitespace()) {
-        return None;
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (i, b) in rest.iter().enumerate() {
+        match (b.is_ascii_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                tokens.push((s, i));
+                start = None;
+            }
+            _ => {}
+        }
     }
-    let sender_end = rest
-        .iter()
-        .position(|b| b.is_ascii_whitespace())
-        .unwrap_or(rest.len());
-    let (sender, date) = rest.split_at(sender_end);
-    let date = trim_start(date);
-    if !asctime(date) {
-        return None;
+    if let Some(s) = start {
+        tokens.push((s, rest.len()));
     }
-    Some(Separator {
+    let words: Vec<&[u8]> = tokens.iter().map(|&(s, e)| &rest[s..e]).collect();
+    let Some(date) = date_from_end(&words) else {
+        return Line::Text;
+    };
+    let senders = date.wday;
+    if senders == 0 || senders > MAX_SENDER_TOKENS {
+        return Line::Dated;
+    }
+    let sender = &rest[tokens[0].0..tokens[senders - 1].1];
+    let text = &rest[tokens[date.wday].0..tokens[date.end - 1].1];
+    Line::Separator(Separator {
         sender: String::from_utf8_lossy(sender).into_owned(),
-        date: String::from_utf8_lossy(date).into_owned(),
+        date: String::from_utf8_lossy(text).into_owned(),
+        relaxed: date.relaxed || senders > 1,
     })
 }
 
@@ -95,39 +148,62 @@ fn trim_end(mut s: &[u8]) -> &[u8] {
     s
 }
 
-fn trim_start(mut s: &[u8]) -> &[u8] {
-    while let [first, tail @ ..] = s
-        && first.is_ascii_whitespace()
-    {
-        s = tail;
-    }
-    s
+/// Where the date of a separator is among its words.
+struct DateAt {
+    /// Index of the weekday word, which is also the number of sender words.
+    wday: usize,
+    /// One past the last word of the date (the `remote from` tail is left out).
+    end: usize,
+    relaxed: bool,
 }
 
-fn asctime(date: &[u8]) -> bool {
-    let tokens: Vec<&[u8]> = date
-        .split(|b| *b == b' ' || *b == b'\t')
-        .filter(|t| !t.is_empty())
-        .collect();
-    let (wday, month, day, time, year) = match tokens.as_slice() {
-        [w, m, d, t, y] => (*w, *m, *d, *t, *y),
-        [w, m, d, t, z, y] | [w, m, d, t, y, z] if zone(z) => (*w, *m, *d, *t, *y),
-        _ => return false,
-    };
+fn date_from_end(words: &[&[u8]]) -> Option<DateAt> {
+    let mut end = words.len();
+    let mut remote = false;
+    if end >= 3
+        && words[end - 3].eq_ignore_ascii_case(b"remote")
+        && words[end - 2].eq_ignore_ascii_case(b"from")
+    {
+        remote = true;
+        end -= 3;
+    }
+    let date_end = end;
+    let is_year = |w: &[u8]| number(w, 4, 4);
+    let mut after = 0;
+    if end >= 1 && is_year(words[end - 1]).is_none() && zone(words[end - 1]) {
+        after = 1;
+        end -= 1;
+    }
+    let year = is_year(words.get(end.checked_sub(1)?)?)?;
+    end -= 1;
+    let mut before = 0;
+    while before < 2 && end >= 1 && zone(words[end - 1]) {
+        before += 1;
+        end -= 1;
+    }
+    // Allowed zones: none, one before or after the year (strict), two before it (relaxed).
+    if before + after > 2 || (after == 1 && before > 0) {
+        return None;
+    }
+    if end < 4 {
+        return None;
+    }
+    let (wday, month, day, time) = (
+        words[end - 4],
+        words[end - 3],
+        words[end - 2],
+        words[end - 1],
+    );
     const WDAYS: [&[u8]; 7] = [b"mon", b"tue", b"wed", b"thu", b"fri", b"sat", b"sun"];
     const MONTHS: [&[u8]; 12] = [
         b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov",
         b"dec",
     ];
     if !WDAYS.iter().any(|w| w.eq_ignore_ascii_case(wday)) {
-        return false;
+        return None;
     }
-    let Some(month) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(month)) else {
-        return false;
-    };
-    let (Some(day), Some(year)) = (number(day, 1, 2), number(year, 4, 4)) else {
-        return false;
-    };
+    let month = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(month))?;
+    let day = number(day, 1, 2)?;
     let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
     let days = [
         31,
@@ -144,17 +220,25 @@ fn asctime(date: &[u8]) -> bool {
         31,
     ];
     if day == 0 || day > days[month] {
-        return false;
+        return None;
     }
     let mut hms = time.split(|b| *b == b':');
-    let (Some(h), Some(m), Some(s), None) = (hms.next(), hms.next(), hms.next(), hms.next()) else {
-        return false;
+    let (h, m) = (number(hms.next()?, 2, 2)?, number(hms.next()?, 2, 2)?);
+    let s = hms.next().map(|s| number(s, 2, 2));
+    if hms.next().is_some() || h > 23 || m > 59 {
+        return None;
+    }
+    let seconds = match s {
+        None => false,
+        // Second 60 is a leap second.
+        Some(Some(s)) if s <= 60 => true,
+        Some(_) => return None,
     };
-    // Second 60 is a leap second.
-    matches!(
-        (number(h, 2, 2), number(m, 2, 2), number(s, 2, 2)),
-        (Some(h), Some(m), Some(s)) if h < 24 && m < 60 && s <= 60
-    )
+    Some(DateAt {
+        wday: end - 4,
+        end: date_end,
+        relaxed: !seconds || remote || before == 2,
+    })
 }
 
 /// A zone: `+hhmm` or `-hhmm`, or a name of one to five ASCII letters (`Z`, `UTC`, `CEST`).
@@ -207,12 +291,14 @@ pub struct MboxEntry {
     /// Its separator line.
     pub separator: Separator,
     /// SHA-256 in lowercase hex of the unquoted contents (what mail-parser's
-    /// `MessageIterator` gives as `contents()`).
+    /// `MessageIterator` gives as `contents()`, and what [`unquote`] gives for the span
+    /// after the separator line).
     pub sha256: String,
     /// The unquoted header block, its closing empty line included, at most
-    /// [`MboxCaps::max_head_bytes`]. A head that does not end in an empty line was cut by
-    /// the cap or the message has no body.
+    /// [`MboxCaps::max_head_bytes`].
     pub head: Vec<u8>,
+    /// True when header bytes past [`MboxCaps::max_head_bytes`] were left out of `head`.
+    pub head_cut: bool,
 }
 
 /// What the splitter met, in file order.
@@ -226,10 +312,27 @@ pub enum MboxEvent {
     /// The bytes before the first separator (only when there are any). A file with no
     /// separator is all preamble.
     Preamble { len: u64 },
-    /// A `From ` line that is no separator, at file line `line` (counted from 1). It stays
-    /// body text of message `index`; in the preamble, `index` is that of the first message
-    /// to come. Reported before the event of the span it is in.
-    UndatedFrom { index: u64, line: u64 },
+    /// A `From ` line without a date (prose), kept as text, at file line `line` (counted
+    /// from 1). `index` is the span it is in: the [`MboxEntry::index`] of its message or the
+    /// index of its [`MboxEvent::TooLarge`] span; `None` in the preamble. Reported before
+    /// the event of that span.
+    UndatedFrom { index: Option<u64>, line: u64 },
+    /// A possible separator kept as text, messages may be merged: a `From ` line that ends
+    /// in a date but has no allowed shape, or a relaxed shape without an empty line before
+    /// it. `index` and `line` as for [`MboxEvent::UndatedFrom`].
+    PossibleSeparator { index: Option<u64>, line: u64 },
+}
+
+/// The quote check at the start of a line, carried across pieces so that a run of `>` of
+/// any length is unquoted as [`unquote`] does. Withheld bytes are only a count of `>` and at
+/// most four bytes of `From `, so nothing grows with the run.
+#[derive(Clone, Copy)]
+enum Quote {
+    Off,
+    /// This many `>` seen, nothing else yet.
+    Run(u64),
+    /// This many `>`, then this many bytes of `From `.
+    From(u64, usize),
 }
 
 struct Current {
@@ -243,7 +346,95 @@ struct Current {
     /// `None` once the message is too large.
     hasher: Option<Sha256>,
     head: Vec<u8>,
+    head_cut: bool,
     in_head: bool,
+    quote: Quote,
+}
+
+impl Current {
+    /// Adds unquoted content bytes: counted, hashed and, in the header block, kept up to the
+    /// cap.
+    fn emit(&mut self, bytes: &[u8], caps: &MboxCaps) {
+        self.contents += bytes.len() as u64;
+        if self.contents > caps.max_message_bytes {
+            self.hasher = None;
+            self.head = Vec::new();
+            self.in_head = false;
+        }
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(bytes);
+        }
+        if self.in_head {
+            let cap = caps.max_head_bytes;
+            let take = cap.saturating_sub(self.head.len()).min(bytes.len());
+            if take < bytes.len() {
+                self.head_cut = true;
+            }
+            let needed = self.head.len() + take;
+            if needed > self.head.capacity() {
+                // Doubling, but never past the cap: a plain extend could leave a buffer of
+                // nearly twice the cap.
+                let target = needed.max(self.head.capacity() * 2).min(cap);
+                self.head.reserve_exact(target - self.head.len());
+            }
+            self.head.extend_from_slice(&bytes[..take]);
+        }
+    }
+
+    /// Emits `count` withheld `>` bytes.
+    fn emit_quotes(&mut self, mut count: u64, caps: &MboxCaps) {
+        const QUOTES: [u8; 64] = [b'>'; 64];
+        while count > 0 {
+            let n = count.min(QUOTES.len() as u64);
+            self.emit(&QUOTES[..n as usize], caps);
+            count -= n;
+        }
+    }
+
+    /// Runs the line-start quote check over `bytes` and gives the number of bytes it took.
+    fn quote_step(&mut self, bytes: &[u8], caps: &MboxCaps) -> usize {
+        let mut i = 0;
+        loop {
+            match self.quote {
+                Quote::Off => return i,
+                Quote::Run(count) => match bytes.get(i) {
+                    None => return i,
+                    Some(b'>') => {
+                        self.quote = Quote::Run(count + 1);
+                        i += 1;
+                    }
+                    Some(_) if count == 0 => self.quote = Quote::Off,
+                    Some(_) => self.quote = Quote::From(count, 0),
+                },
+                Quote::From(count, matched) if matched == FROM.len() => {
+                    // `>From ` loses one `>`.
+                    self.quote = Quote::Off;
+                    self.emit_quotes(count - 1, caps);
+                    self.emit(FROM, caps);
+                }
+                Quote::From(count, matched) => match bytes.get(i) {
+                    None => return i,
+                    Some(b) if *b == FROM[matched] => {
+                        self.quote = Quote::From(count, matched + 1);
+                        i += 1;
+                    }
+                    Some(_) => self.flush_quote(caps),
+                },
+            }
+        }
+    }
+
+    /// Gives back withheld bytes unchanged: the line is no quoted `From ` line.
+    fn flush_quote(&mut self, caps: &MboxCaps) {
+        match std::mem::replace(&mut self.quote, Quote::Off) {
+            Quote::Off => {}
+            Quote::Run(count) => self.emit_quotes(count, caps),
+            Quote::From(count, matched) => {
+                self.emit_quotes(count, caps);
+                self.emit(&FROM[..matched], caps);
+            }
+        }
+    }
 }
 
 enum State {
@@ -261,11 +452,17 @@ pub struct Splitter<R: BufRead> {
     piece: Vec<u8>,
     /// The next piece starts a line.
     at_line_start: bool,
+    /// The last whole line was empty (the gate for relaxed separators).
+    after_empty_line: bool,
     /// File offset of the next piece.
     pos: u64,
     next_index: u64,
     line_no: u64,
     pieces: u64,
+}
+
+fn is_empty_line(piece: &[u8]) -> bool {
+    piece == b"\n" || piece == b"\r\n"
 }
 
 impl<R: BufRead> Splitter<R> {
@@ -276,6 +473,7 @@ impl<R: BufRead> Splitter<R> {
             state: State::Preamble { len: 0 },
             piece: Vec::with_capacity(LINE_PIECE_BYTES),
             at_line_start: true,
+            after_empty_line: false,
             pos: 0,
             next_index: 0,
             line_no: 0,
@@ -293,65 +491,58 @@ impl<R: BufRead> Splitter<R> {
     fn finish(&mut self, next: State) -> Option<MboxEvent> {
         match std::mem::replace(&mut self.state, next) {
             State::Preamble { len } => (len > 0).then_some(MboxEvent::Preamble { len }),
-            State::Message(m) => Some(match m.hasher {
-                None => MboxEvent::TooLarge {
-                    index: m.index,
-                    offset: m.offset,
-                    len: m.len,
-                },
-                Some(hasher) => MboxEvent::Message(MboxEntry {
-                    index: m.index,
-                    offset: m.offset,
-                    len: m.len,
-                    separator: m.separator,
-                    sha256: hasher
-                        .finalize()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect(),
-                    head: m.head,
-                }),
-            }),
+            State::Message(mut m) => {
+                m.flush_quote(&self.caps);
+                Some(match m.hasher {
+                    None => MboxEvent::TooLarge {
+                        index: m.index,
+                        offset: m.offset,
+                        len: m.len,
+                    },
+                    Some(hasher) => MboxEvent::Message(MboxEntry {
+                        index: m.index,
+                        offset: m.offset,
+                        len: m.len,
+                        separator: m.separator,
+                        sha256: hasher
+                            .finalize()
+                            .iter()
+                            .map(|b| format!("{b:02x}"))
+                            .collect(),
+                        head: m.head,
+                        head_cut: m.head_cut,
+                    }),
+                })
+            }
             State::Done => None,
         }
     }
 
+    /// The index of the span a line is in, for the line events.
+    fn span_index(&self) -> Option<u64> {
+        match &self.state {
+            State::Message(m) => Some(m.index),
+            _ => None,
+        }
+    }
+
     /// Adds the current piece as contents (or preamble).
-    fn feed(&mut self, line_start: bool, complete: bool) {
-        let n = self.piece.len() as u64;
-        self.pos += n;
-        match &mut self.state {
-            State::Preamble { len } => *len += n,
+    fn feed(&mut self, line_start: bool) {
+        let Splitter {
+            piece, state, caps, ..
+        } = self;
+        self.pos += piece.len() as u64;
+        match state {
+            State::Preamble { len } => *len += piece.len() as u64,
             State::Message(m) => {
-                m.len += n;
-                let bytes = if line_start && is_quoted_from(&self.piece) {
-                    &self.piece[1..]
-                } else {
-                    &self.piece[..]
-                };
-                m.contents += bytes.len() as u64;
-                if m.contents > self.caps.max_message_bytes {
-                    m.hasher = None;
-                    m.head = Vec::new();
+                m.len += piece.len() as u64;
+                if line_start {
+                    m.quote = Quote::Run(0);
+                }
+                let taken = m.quote_step(piece, caps);
+                m.emit(&piece[taken..], caps);
+                if line_start && m.in_head && is_empty_line(piece) {
                     m.in_head = false;
-                }
-                if let Some(hasher) = &mut m.hasher {
-                    hasher.update(bytes);
-                }
-                if m.in_head {
-                    let cap = self.caps.max_head_bytes;
-                    let take = cap.saturating_sub(m.head.len()).min(bytes.len());
-                    let needed = m.head.len() + take;
-                    if needed > m.head.capacity() {
-                        // Doubling, but never past the cap: a plain extend could leave a
-                        // buffer of nearly twice the cap.
-                        let target = needed.max(m.head.capacity() * 2).min(cap);
-                        m.head.reserve_exact(target - m.head.len());
-                    }
-                    m.head.extend_from_slice(&bytes[..take]);
-                    if line_start && complete && (bytes == b"\n" || bytes == b"\r\n") {
-                        m.in_head = false;
-                    }
                 }
             }
             State::Done => {}
@@ -364,74 +555,84 @@ impl<R: BufRead> Splitter<R> {
             .take(LINE_PIECE_BYTES as u64)
             .read_until(b'\n', &mut self.piece)
     }
+
+    /// One step: reads a piece and gives an event when one is due.
+    fn step(&mut self) -> io::Result<Option<MboxEvent>> {
+        let n = self.read_piece()?;
+        if n == 0 {
+            return Ok(self.finish(State::Done));
+        }
+        self.pieces += 1;
+        let line_start = self.at_line_start;
+        let ends_line = self.piece.last() == Some(&b'\n');
+        self.at_line_start = ends_line;
+        if !line_start {
+            self.after_empty_line = false;
+            self.feed(false);
+            return Ok(None);
+        }
+        self.line_no += 1;
+        let after_empty_line = std::mem::replace(
+            &mut self.after_empty_line,
+            ends_line && is_empty_line(&self.piece),
+        );
+        if !self.piece.starts_with(FROM) {
+            self.feed(true);
+            return Ok(None);
+        }
+        // A piece shorter than the window without a newline ends the file; a full one does
+        // when nothing follows it.
+        let complete = ends_line || n < LINE_PIECE_BYTES || self.reader.fill_buf()?.is_empty();
+        let kind = if complete {
+            classify(&self.piece)
+        } else {
+            Line::Text
+        };
+        let line = self.line_no;
+        let index = self.span_index();
+        let separator = match kind {
+            Line::Separator(sep) if !sep.relaxed || line == 1 || after_empty_line => sep,
+            Line::Separator(_) | Line::Dated => {
+                self.feed(true);
+                return Ok(Some(MboxEvent::PossibleSeparator { index, line }));
+            }
+            Line::Text => {
+                self.feed(true);
+                return Ok(Some(MboxEvent::UndatedFrom { index, line }));
+            }
+        };
+        let current = Current {
+            index: self.next_index,
+            offset: self.pos,
+            len: n as u64,
+            separator,
+            contents: 0,
+            hasher: Some(Sha256::new()),
+            head: Vec::new(),
+            head_cut: false,
+            in_head: true,
+            quote: Quote::Off,
+        };
+        self.next_index += 1;
+        self.pos += n as u64;
+        Ok(self.finish(State::Message(Box::new(current))))
+    }
 }
 
 impl<R: BufRead> Iterator for Splitter<R> {
     type Item = io::Result<MboxEvent>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            if matches!(self.state, State::Done) {
-                return None;
-            }
-            let n = match self.read_piece() {
-                Ok(n) => n,
+        while !matches!(self.state, State::Done) {
+            match self.step() {
+                Ok(None) => {}
+                Ok(Some(event)) => return Some(Ok(event)),
                 Err(err) => {
                     self.state = State::Done;
                     return Some(Err(err));
                 }
-            };
-            if n == 0 {
-                if let Some(event) = self.finish(State::Done) {
-                    return Some(Ok(event));
-                }
-                continue;
-            }
-            self.pieces += 1;
-            let line_start = self.at_line_start;
-            let ends_line = self.piece.last() == Some(&b'\n');
-            // A piece shorter than the window without a newline is the end of the file.
-            let complete = ends_line || n < LINE_PIECE_BYTES;
-            self.at_line_start = ends_line;
-            if !line_start {
-                self.feed(false, complete);
-                continue;
-            }
-            self.line_no += 1;
-            if !self.piece.starts_with(FROM) {
-                self.feed(true, complete);
-                continue;
-            }
-            let separator = if complete {
-                parse_separator(&self.piece)
-            } else {
-                None
-            };
-            let Some(separator) = separator else {
-                let index = match &self.state {
-                    State::Message(m) => m.index,
-                    _ => self.next_index,
-                };
-                let line = self.line_no;
-                self.feed(true, complete);
-                return Some(Ok(MboxEvent::UndatedFrom { index, line }));
-            };
-            let current = Current {
-                index: self.next_index,
-                offset: self.pos,
-                len: n as u64,
-                separator,
-                contents: 0,
-                hasher: Some(Sha256::new()),
-                head: Vec::new(),
-                in_head: true,
-            };
-            self.next_index += 1;
-            self.pos += n as u64;
-            let finished = self.finish(State::Message(Box::new(current)));
-            if let Some(event) = finished {
-                return Some(Ok(event));
             }
         }
+        None
     }
 }
