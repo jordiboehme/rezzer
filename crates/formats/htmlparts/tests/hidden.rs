@@ -737,3 +737,60 @@ fn content_below_the_depth_cap_keeps_the_state_of_its_lost_ancestors() {
     assert!(!h.is_hidden(text_node(&t, "VISIBLE three")));
     assert_eq!(h.count(), 3);
 }
+
+/// The text a reader is shown: every text node that is not hidden, in document order.
+fn shown_text(tree: &Tree, h: &Hidden) -> String {
+    nodes(tree)
+        .into_iter()
+        .filter(|&n| !h.is_hidden(n))
+        .filter_map(|n| match tree.kind(n) {
+            NodeKind::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn shadow_content_below_the_depth_cap_is_not_checked() {
+    let page = format!(
+        "<body>{}<my-el id=host><template shadowrootmode=open>\
+         <style>.x{{display:none}}</style><p class=\"x y\">SHADOWHIDDEN</p><slot name=s></slot>\
+         </template><i>UNSLOTTED</i><b slot=s>SLOTTED</b></my-el><p class=x>LIGHTX</p>",
+        "<div>".repeat(300)
+    );
+    let t = tree(&page);
+    // What `read_body` does: join the `style` elements of the document, leaving out the ones
+    // lifted out of a shadow tree.
+    let css: String = nodes(&t)
+        .into_iter()
+        .filter(|&n| t.element(n).is_some_and(|e| e.local == "style"))
+        .filter(|&n| !t.lifted_from_shadow(n))
+        .flat_map(|n| t.children(n).to_vec())
+        .filter_map(|n| match t.kind(n) {
+            NodeKind::Text(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(css, "", "the only style is the shadow one");
+    assert!(t.lifted_from_shadow(first(&t, "style")));
+    // A document rule does not reach the shadow `p` either.
+    let h = check(&t, &[sheet(&format!("{css}.y{{display:none}}"), None)]);
+    assert!(!h.is_hidden(text_node(&t, "LIGHTX")));
+    assert!(!t.lifted_from_shadow(text_node(&t, "LIGHTX")));
+    // Shadow content and the light children of the host cannot be decided: kept, and
+    // counted as not checked (the shadow `p` and `slot`, the light `i` and `b`).
+    assert_eq!(h.not_checked(), 4);
+    let hit = h.cut().iter().find(|c| c.cap == "shadow_depth").unwrap();
+    assert_eq!(hit.dropped, 4);
+    assert_eq!(h.count(), 0);
+}
+
+#[test]
+fn a_hidden_run_below_the_depth_cap_does_not_glue_shown_words() {
+    for inner in ["<span hidden>X</span>", "<script>var x=1</script>"] {
+        let page = format!("<body>{}<div>Name{inner}</div>Smith", "<div>".repeat(300));
+        let t = tree(&page);
+        let h = check(&t, &[]);
+        assert_eq!(shown_text(&t, &h), "Name\nSmith", "{inner}");
+    }
+}

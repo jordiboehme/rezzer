@@ -39,6 +39,15 @@
 //! recorded in [`Hidden::cut`]: "hiding not checked", never "visible for sure". A cap is
 //! recorded only when no other sheet decided the element.
 //!
+//! Below the depth cap (see `Caps::max_depth`) the tree is flat, and the walk reads each
+//! lifted node's state from its parent in the page. Two things are not kept there:
+//!
+//! - A node lifted out of a shadow tree has no scope any more: no sheet applies to it, and
+//!   an element of it that no own cue hides is counted as not checked (`shadow_depth`).
+//!   Light children of such a host cannot be matched to a slot and are counted the same way.
+//! - The math path is found on the flat tree, so a MediaWiki wrapper lifted below the cap is
+//!   hidden (counted and named, not silent).
+//!
 //! The walk visits every node reachable from the document once (shadow roots included,
 //! template contents never) plus each shadow tree once more to find its slots, and charges
 //! one work step per visit; the sheet checks are charged by the sheets.
@@ -121,8 +130,11 @@ impl Hidden {
 
     /// The caps reached, each recorded only for an element whose answer stayed incomplete:
     /// `css_checks` (`dropped` counts the elements), `css_keys` (`value` is the most keys one
-    /// element had, `dropped` the keys not looked up, summed) and `css_probes` (the page's
-    /// budget of sheet probes, `Caps::max_nodes`; `dropped` counts the elements).
+    /// element had, `dropped` the keys not looked up, summed), `css_probes` (the page's
+    /// budget of sheet probes, `Caps::max_nodes`; `dropped` counts the elements) and
+    /// `shadow_depth` (nodes the depth cap lifted out of a shadow tree, and light children
+    /// whose slot was lost with it; `dropped` counts them, `value` and `max` are 0: the depth
+    /// cap itself is in the parse facts).
     pub fn cut(&self) -> &[CapHit] {
         &self.cut
     }
@@ -317,9 +329,17 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                             }
                             false
                         } else {
-                            hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
-                                sheets_hide(tree, id, in_scope, &mut w, &mut out)
-                            })
+                            let shadowy = tree.lifted_from_shadow(id);
+                            let own =
+                                hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
+                                    // Lifted out of a shadow tree, it has lost its scope: no
+                                    // sheet applies to it.
+                                    !shadowy && sheets_hide(tree, id, in_scope, &mut w, &mut out)
+                                });
+                            if !own && (shadowy || tree.slot_lost.contains(&id)) {
+                                undecided(&mut out);
+                            }
+                            own
                         };
                         if own && !kept(tree, id, keep) {
                             if on_path {
@@ -380,6 +400,14 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 }
             }
             NodeKind::Text(t) => {
+                if under == Under::Shown
+                    && !in_math
+                    && pending.is_none()
+                    && tree.slot_lost.contains(&id)
+                    && !t.trim().is_empty()
+                {
+                    undecided(&mut out);
+                }
                 if under == Under::Shown && !in_math {
                     let off = pending.is_some() || unslotted(slotted, &out);
                     if off && t.trim().is_empty() {
@@ -430,6 +458,13 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         *buf = buf.chars().take(FIRST_TEXT_CHARS).collect::<String>() + "...";
     }
     out
+}
+
+/// A node the depth cap lifted out of its shadow tree, or a light child whose slot is lost
+/// with it: kept, counted as not checked and recorded as `shadow_depth`.
+fn undecided(out: &mut Hidden) {
+    out.not_checked = out.not_checked.saturating_add(1);
+    record_at(&mut out.cut, "shadow_depth", 0, 0, None, 0, 1, 0);
 }
 
 /// True when a light child is not shown: no slot takes it, or its slot is hidden.

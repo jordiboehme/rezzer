@@ -74,6 +74,18 @@ pub(crate) struct Node {
     pub(crate) children: Vec<NodeId>,
 }
 
+/// One node waiting in [`Tree::flatten`]'s stack.
+struct Lift {
+    id: NodeId,
+    depth: u32,
+    /// Its parent in the page.
+    from: NodeId,
+    /// Inside a shadow tree that is being flattened.
+    shadow: bool,
+    /// A light child of a host whose shadow tree is being flattened.
+    slot_lost: bool,
+}
+
 /// The tree of one page. Node 0 is the document. The arena may hold nodes that are no longer
 /// reachable from the document (moved out by the parser, or flattened by the depth cap);
 /// walk from [`Tree::document`] to see the page.
@@ -87,6 +99,11 @@ pub struct Tree {
     pub(crate) lifted: BTreeMap<NodeId, NodeId>,
     /// The values of `lifted`.
     pub(crate) lifted_parents: BTreeSet<NodeId>,
+    /// Nodes the depth cap lifted out of a shadow tree (see [`Tree::lifted_from_shadow`]).
+    pub(crate) shadow_lifted: BTreeSet<NodeId>,
+    /// Light children of a host whose shadow root the depth cap flattened: no slot can be
+    /// matched for them any more.
+    pub(crate) slot_lost: BTreeSet<NodeId>,
 }
 
 impl Tree {
@@ -99,6 +116,8 @@ impl Tree {
             }],
             lifted: BTreeMap::new(),
             lifted_parents: BTreeSet::new(),
+            shadow_lifted: BTreeSet::new(),
+            slot_lost: BTreeSet::new(),
         }
     }
 
@@ -137,6 +156,14 @@ impl Tree {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, v)| v.as_str())
+    }
+
+    /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
+    /// shadow root is gone, so the reader cannot scope it: such a `style` must not join the
+    /// document's sheet (it would hide light content), and the hidden check counts such
+    /// elements as not checked.
+    pub fn lifted_from_shadow(&self, id: NodeId) -> bool {
+        self.shadow_lifted.contains(&id)
     }
 
     /// The number of nodes in the arena, the document included.
@@ -229,15 +256,28 @@ impl Tree {
             deepest = deepest.max(self.drop_below(t, leaf));
         }
         // Each entry carries the node's parent in the page, so a lifted node keeps a link to
-        // it (`lifted`).
-        let mut stack: Vec<(NodeId, u32, NodeId)> = Vec::new();
+        // it (`lifted`), and two marks: lifted out of a shadow tree, and a light child of a
+        // host whose shadow tree was flattened (`shadow_lifted`, `slot_lost`).
+        let mut stack: Vec<Lift> = Vec::new();
         let old = std::mem::take(&mut self.node_mut(parent).children);
-        stack.extend(old.iter().rev().map(|&c| (c, leaf, parent)));
+        stack.extend(old.iter().rev().map(|&c| Lift {
+            id: c,
+            depth: leaf,
+            from: parent,
+            shadow: false,
+            slot_lost: shadow.is_some(),
+        }));
         if let Some(root) = shadow {
             deepest = deepest.max(Some(leaf + 1));
             self.node_mut(root).parent = None;
             let kids = std::mem::take(&mut self.node_mut(root).children);
-            stack.extend(kids.iter().rev().map(|&c| (c, leaf, parent)));
+            stack.extend(kids.iter().rev().map(|&c| Lift {
+                id: c,
+                depth: leaf,
+                from: parent,
+                shadow: true,
+                slot_lost: false,
+            }));
         }
         let mut last_from: Option<NodeId> = None;
         let mut out: Vec<NodeId> = Vec::with_capacity(old.len());
@@ -245,7 +285,14 @@ impl Tree {
         // element that breaks a line (not inline) was left since the last node emitted.
         let mut path: Vec<NodeId> = Vec::new();
         let mut line_break = false;
-        while let Some((id, d, from)) = stack.pop() {
+        while let Some(Lift {
+            id,
+            depth: d,
+            from,
+            shadow: in_shadow,
+            slot_lost,
+        }) = stack.pop()
+        {
             work::add(1);
             if d > leaf {
                 deepest = deepest.max(Some(d));
@@ -265,12 +312,24 @@ impl Tree {
                 deepest = deepest.max(Some(d + 1)).max(self.drop_below(t, d + 1));
             }
             // Light children after the shadow content, all one level down.
-            stack.extend(kids.iter().rev().map(|&k| (k, d + 1, id)));
+            stack.extend(kids.iter().rev().map(|&k| Lift {
+                id: k,
+                depth: d + 1,
+                from: id,
+                shadow: in_shadow,
+                slot_lost: shadow.is_some(),
+            }));
             if let Some(root) = shadow {
                 deepest = deepest.max(Some(d + 1));
                 self.node_mut(root).parent = None;
                 let inner = std::mem::take(&mut self.node_mut(root).children);
-                stack.extend(inner.iter().rev().map(|&k| (k, d + 1, id)));
+                stack.extend(inner.iter().rev().map(|&k| Lift {
+                    id: k,
+                    depth: d + 1,
+                    from: id,
+                    shadow: true,
+                    slot_lost: false,
+                }));
             }
             let texts = matches!(self.node(id).kind, NodeKind::Text(_))
                 && out
@@ -282,11 +341,12 @@ impl Tree {
             if texts
                 && !joins
                 && line_break
-                && let Some(&last) = out.last()
-                && let NodeKind::Text(prev) = &mut self.node_mut(last).kind
+                && let NodeKind::Text(cur) = &mut self.node_mut(id).kind
             {
-                // Kept apart, the runs still keep the line break between them.
-                prev.push('\n');
+                // Kept apart, the runs still keep the line break between them, at the start of
+                // the later run: that run sits in an ancestor of the earlier one's parent, so
+                // when it is hidden the earlier one is too, and a shown break is never lost.
+                cur.insert(0, '\n');
             }
             if let (true, Some(&last)) = (joins, out.last()) {
                 // Two runs of text that an element used to separate: a line-breaking element
@@ -310,6 +370,12 @@ impl Tree {
                 if from != parent {
                     self.lifted.insert(id, from);
                     self.lifted_parents.insert(from);
+                }
+                if in_shadow {
+                    self.shadow_lifted.insert(id);
+                }
+                if slot_lost {
+                    self.slot_lost.insert(id);
                 }
             }
             line_break = false;
