@@ -29,13 +29,22 @@ fn file(name: &str) -> DirEntry {
     }
 }
 
-fn try_path(levels: &[(&str, DirKind)]) -> Option<MailboxPath> {
+fn try_path_in(root: DirKind, levels: &[(&str, DirKind)]) -> Option<MailboxPath> {
     let owned: Vec<(String, DirKind)> = levels.iter().map(|(n, k)| (n.to_string(), *k)).collect();
-    mailbox_path(&owned)
+    mailbox_path(root, &owned)
+}
+
+fn path_in(root: DirKind, levels: &[(&str, DirKind)]) -> MailboxPath {
+    try_path_in(root, levels).unwrap_or_else(|| panic!("{root:?} {levels:?} has a path"))
+}
+
+/// The levels below a plain run root.
+fn try_path(levels: &[(&str, DirKind)]) -> Option<MailboxPath> {
+    try_path_in(Plain, levels)
 }
 
 fn path(levels: &[(&str, DirKind)]) -> MailboxPath {
-    try_path(levels).unwrap_or_else(|| panic!("{levels:?} has a path"))
+    path_in(Plain, levels)
 }
 
 fn segs(s: &[&str]) -> MailboxPath {
@@ -525,4 +534,134 @@ fn mailbox_paths_sort_by_segments() {
         ]
     );
     assert!("Archive/2019" > "Archive-x");
+}
+
+#[test]
+fn run_root_that_is_a_maildirpp_root() {
+    assert_eq!(path_in(MaildirRoot, &[]), segs(&["INBOX"]));
+    assert_eq!(path_in(MaildirRoot, &[("cur", Plain)]), segs(&["INBOX"]));
+    assert_eq!(path_in(MaildirRoot, &[(".Sent", Maildir)]), segs(&["Sent"]));
+    assert_eq!(
+        path_in(MaildirRoot, &[(".Archive.2019", Maildir), ("cur", Plain)]),
+        segs(&["Archive", "2019"])
+    );
+}
+
+#[test]
+fn run_root_kinds_act_as_the_parent_of_the_first_level() {
+    // The run root's own name is no level: a store root that is no account root has no name.
+    assert_eq!(path_in(Maildir, &[]), segs(&[]));
+    assert_eq!(path_in(Maildir, &[("new", Plain)]), segs(&[]));
+    assert_eq!(path_in(Maildir, &[("2019", Maildir)]), segs(&["2019"]));
+    assert_eq!(
+        path_in(AppleMailbox, &[(UUID, Plain), ("Data", Plain)]),
+        segs(&[])
+    );
+    assert_eq!(
+        path_in(AppleMailbox, &[("2019.mbox", AppleMailbox)]),
+        segs(&["2019"])
+    );
+    assert_eq!(
+        path_in(
+            AppleStore,
+            &[(UUID, AppleStore), ("INBOX.mbox", AppleMailbox)]
+        ),
+        segs(&["INBOX"])
+    );
+    assert_eq!(
+        path_in(ThunderbirdChildren, &[("Inbox", Plain)]),
+        segs(&["Inbox"])
+    );
+    assert_eq!(try_path_in(MaildirRoot, &[("..", Maildir)]), None);
+}
+
+/// One store: the run root folder's name and kind, and the levels below it of each mailbox.
+struct Store {
+    name: &'static str,
+    kind: DirKind,
+    /// The store folder is an account root, so a folder above it adds nothing to a path.
+    account_root: bool,
+    mailboxes: Vec<Levels>,
+}
+
+#[test]
+fn a_plain_folder_above_the_store_keeps_the_paths() {
+    // Rule: with the store as run root and with one plain folder above it (the store folder
+    // then being levels[0]) the paths are equal when the store folder is an account root
+    // (Maildir++ root, Apple store, Thunderbird account folder), which drops what is above.
+    // Else the store folder's own name comes first, as for any plain level.
+    let stores = vec![
+        Store {
+            name: "Maildir",
+            kind: MaildirRoot,
+            account_root: true,
+            mailboxes: vec![
+                vec![],
+                vec![("cur", Plain)],
+                vec![(".Sent", Maildir)],
+                vec![(".Archive.2019", Maildir), ("cur", Plain)],
+                vec![(".Entw&APw-rfe", Maildir)],
+                vec![(".INBOX", Maildir)],
+                vec![(".git", Plain), ("objects", Plain)],
+                vec![("Archive", Maildir)],
+            ],
+        },
+        Store {
+            name: "V10",
+            kind: AppleStore,
+            account_root: true,
+            mailboxes: vec![
+                vec![(UUID, AppleStore), ("INBOX.mbox", AppleMailbox)],
+                vec![
+                    (UUID, AppleStore),
+                    ("Archive.mbox", AppleMailbox),
+                    ("2019.mbox", AppleMailbox),
+                ],
+                vec![
+                    (UUID, AppleStore),
+                    ("INBOX.mbox", AppleMailbox),
+                    (UUID, Plain),
+                    ("Data", Plain),
+                ],
+            ],
+        },
+        Store {
+            name: "Local Folders",
+            kind: ThunderbirdChildren,
+            account_root: true,
+            mailboxes: vec![
+                vec![("Inbox", Plain)],
+                vec![("Inbox.sbd", ThunderbirdChildren), ("Projects", Plain)],
+            ],
+        },
+        Store {
+            name: "Mail",
+            kind: Plain,
+            account_root: false,
+            mailboxes: vec![
+                vec![("INBOX", Maildir)],
+                vec![("Sent", Maildir), ("cur", Plain)],
+                vec![("Archive", Maildir), ("2019", Maildir)],
+            ],
+        },
+        Store {
+            name: "exports",
+            kind: Plain,
+            account_root: false,
+            mailboxes: vec![vec![("2020", Plain)], vec![("2020", Plain), ("a", Plain)]],
+        },
+    ];
+    for store in &stores {
+        for levels in &store.mailboxes {
+            let as_root = path_in(store.kind, levels);
+            let mut above: Levels = vec![(store.name, store.kind)];
+            above.extend(levels.iter().copied());
+            let below_plain = path_in(Plain, &above);
+            let mut expected = as_root.0.clone();
+            if !store.account_root {
+                expected.insert(0, store.name.to_string());
+            }
+            assert_eq!(below_plain.0, expected, "{} {levels:?}", store.name);
+        }
+    }
 }

@@ -115,7 +115,14 @@ pub fn classify_dir(name: &str, entries: &[DirEntry]) -> DirKind {
 
 /// The mailbox path of the last of `levels`: the folders below the run root (the run root
 /// itself is not a level), outermost first, each with its [`classify_dir`] kind. The last level
-/// may be an mbox file (`Plain`).
+/// may be an mbox file (`Plain`). `root` is the run root's own kind and acts as the parent of
+/// `levels[0]`: with a Maildir++ root, no levels give `INBOX` and `.Sent` gives `Sent`. The run
+/// root's name is never a segment, so a run root that is a mailbox but no account root (a bare
+/// Maildir, an Apple mailbox) gives an empty path for its own messages; the caller names it.
+///
+/// A plain folder above a store changes no path when the store folder is an account root
+/// (a Maildir++ root, an Apple store, a Thunderbird account folder); else the store folder's
+/// name comes first, as for any plain level. The tests check this both ways.
 ///
 /// - An Apple store or account folder, a Thunderbird account folder (a `ThunderbirdChildren`
 ///   not named `.sbd`) and a Maildir++ root drop every level above and themselves; a Maildir++
@@ -136,14 +143,20 @@ pub fn classify_dir(name: &str, entries: &[DirEntry]) -> DirKind {
 ///
 /// `None` when a level's name could not come from a listing: empty, `.`, `..`, or holding
 /// `/`, `\` or NUL. The caller treats the folder as unknown.
-pub fn mailbox_path(levels: &[(String, DirKind)]) -> Option<MailboxPath> {
+pub fn mailbox_path(root: DirKind, levels: &[(String, DirKind)]) -> Option<MailboxPath> {
     if !levels.iter().all(|(name, _)| is_listed_name(name)) {
         return None;
     }
-    let mut out: Vec<String> = Vec::new();
-    // `out` is the root's `INBOX` and gives way to the first mailbox below the root.
-    let mut inbox_only = false;
-    let mut last_kept: Option<DirKind> = None;
+    // `out` is a Maildir++ root's `INBOX` while `inbox_only` holds; the first mailbox below the
+    // root takes its place. The run root's name is never a segment: as the account root it
+    // would be dropped, and a plain run root is where the walk starts, not a mailbox.
+    let mut inbox_only = root == DirKind::MaildirRoot;
+    let mut out: Vec<String> = if inbox_only {
+        vec![INBOX.to_string()]
+    } else {
+        Vec::new()
+    };
+    let mut last_kept: Option<DirKind> = Some(root);
     for (name, kind) in levels {
         let parent = last_kept;
         let below_maildir = matches!(parent, Some(DirKind::Maildir | DirKind::MaildirRoot));
