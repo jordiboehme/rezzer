@@ -9,11 +9,13 @@ use pagevision::model::ALL_FILES;
 use crate::VisionError;
 
 /// The memory the model needs on top of its four files: the llama context at
-/// `pagevision::model::MAX_CONTEXT_TOKENS` and the image buffers. 1 GiB to start. The
-/// measurement is pending: `peak_memory_fits_the_check` in `tests/real.rs` prints the peak
-/// resident memory of one read with the real model, and this value is set from it with a
-/// margin once those tests have run (`scripts/vision-model-tests.sh`).
-pub const WORK_ROOM_BYTES: u64 = 1 << 30;
+/// `pagevision::model::MAX_CONTEXT_TOKENS` and the image buffers. Measured on 2026-12-05 on
+/// macOS (Apple Silicon, Metal) with `peak_memory_fits_the_check` in `tests/real.rs`: a peak
+/// resident memory of 4861132800 bytes for one read, which is 1304620316 bytes (about 1.2 GiB)
+/// above the 3556512484 bytes of the four files. 1.5 GiB keeps a margin of about 300 MB for
+/// larger pages and other builds. Run `scripts/vision-model-tests.sh` again after a model or
+/// llama.cpp change and move this value with the new peak.
+pub const WORK_ROOM_BYTES: u64 = 3 << 29;
 
 /// The memory a load needs: the pinned sizes of the four model files plus [`WORK_ROOM_BYTES`].
 pub fn model_need() -> u64 {
