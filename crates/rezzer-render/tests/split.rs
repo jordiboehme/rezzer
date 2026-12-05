@@ -487,6 +487,7 @@ fn links_follow_their_targets_across_parts() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     d.body.push(heading(2, "Alpha"));
     d.body.push(para(&words(5_000)));
@@ -597,6 +598,7 @@ fn asset_rule_counts_import_length() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -653,6 +655,7 @@ fn known_limit_pictures_kept_under_another_note_pass_the_part_size() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.body.push(Block::Media {
             asset: id,
@@ -733,6 +736,7 @@ fn trailing_sections_are_units() {
         anchor: None,
         blocks: vec![Block::List {
             ordered: false,
+            start: None,
             items: vec![vec![para("Intro, page 1")], vec![para("End, page 2")]],
             anchor: None,
         }],
@@ -1861,6 +1865,7 @@ fn counted_doc(n: usize, formulas: usize) -> Document {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
         d.losses.push(loss(&format!("thing {i}")));
     }
@@ -2609,6 +2614,7 @@ fn list_items_doc() -> Document {
         2,
         Block::List {
             ordered: false,
+            start: None,
             items: vec![
                 item(vec![Inline::plain("See "), link("Three", "#chapter-3")]),
                 item(vec![
@@ -2633,6 +2639,7 @@ fn list_items_crystalline_would_read_get_a_star_in_one_file_too() {
     let mut d = doc(FormatId::Markdown);
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             vec![Block::Paragraph {
                 inlines: vec![
@@ -2969,6 +2976,7 @@ fn a_list_with_one_item_crystalline_would_read_stays_one_list() {
     };
     d.body.push(Block::List {
         ordered: false,
+        start: None,
         items: vec![
             item(vec![Inline::plain("first item")]),
             item(vec![

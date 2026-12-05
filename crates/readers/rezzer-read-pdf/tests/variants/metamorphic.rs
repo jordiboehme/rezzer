@@ -39,6 +39,8 @@ fn pages_of(shape: &axes::Shape) -> (Vec<layoutregions::PageIn>, bool) {
         .map(|p| {
             let mut input = p.input;
             input.given.clear();
+            // The face names the reader's runs; a change of the runs is judged anew.
+            input.face = layoutregions::FaceIn::Unjudged;
             input
         })
         .collect();
@@ -249,6 +251,8 @@ fn trace_change() {
             .map(|p| {
                 let mut input = p.input;
                 input.given.clear();
+                // The face names the reader's runs; a change of the runs is judged anew.
+                input.face = layoutregions::FaceIn::Unjudged;
                 input
             })
             .collect();
@@ -318,5 +322,54 @@ fn trace_change() {
     println!("CHANGED {change}");
     for l in &after {
         println!("{} {l}", if before.contains(l) { ' ' } else { '>' });
+    }
+}
+
+/// The lines of `page` as the engine joins their runs (`line::text_line`), each line's runs
+/// left to right.
+fn line_texts(page: &layoutregions::PageIn) -> Vec<String> {
+    let mut by_line: std::collections::BTreeMap<u32, Vec<&layoutregions::TextRun>> =
+        std::collections::BTreeMap::new();
+    for t in &page.texts {
+        by_line.entry(t.line).or_default().push(t);
+    }
+    by_line
+        .into_values()
+        .map(|mut runs| {
+            runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+            let runs: Vec<layoutregions::TextRun> = runs.into_iter().cloned().collect();
+            layoutregions::line::text_line(&runs).text
+        })
+        .collect()
+}
+
+/// The page of note markers after numbers under every change that keeps its meaning: each
+/// raised marker stays apart from the number before it (`2026 4`, `100 1`, `2025. 2`), never read
+/// into it, and raised cents join their price (`12,50`, `9.99`), whether the runs are cut at
+/// their words, joined, moved, scaled or shuffled.
+#[test]
+fn a_marker_after_a_number_stays_apart_under_every_change() {
+    let shape = all_shapes()
+        .into_iter()
+        .find(|s| s.name == "note markers after numbers in a heading and a sentence")
+        .expect("the shape");
+    let (pages, _) = pages_of(&shape);
+    for t in Transform::ALL {
+        let lines: Vec<String> = pages
+            .iter()
+            .flat_map(|p| line_texts(&t.apply(p).0))
+            .collect();
+        let has = |s: &str| lines.iter().any(|l| l.contains(s));
+        assert!(has("Harvest 2026 4"), "{t:?}: {lines:?}");
+        assert!(has("The mill sold 100 1 crates"), "{t:?}: {lines:?}");
+        assert!(!has("20264") && !has("1001"), "{t:?}: {lines:?}");
+        assert!(
+            has("A crate costs 12,50 and a tray 9.99 since 2025. 2 Prices hold"),
+            "{t:?}: {lines:?}"
+        );
+        assert!(
+            !has("12, 50") && !has("9. 99") && !has("2025.2"),
+            "{t:?}: {lines:?}"
+        );
     }
 }

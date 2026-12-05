@@ -239,8 +239,14 @@ impl<'b> Builder<'b> {
                 };
                 self.push_block(block);
             }
-            Frame::List { ordered, items, .. } => self.push_block(Block::List {
+            Frame::List {
                 ordered,
+                start,
+                items,
+                ..
+            } => self.push_block(Block::List {
+                ordered,
+                start,
                 items,
                 anchor: None,
             }),

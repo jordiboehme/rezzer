@@ -24,13 +24,16 @@ pub mod regions;
 pub mod resize;
 pub mod rules;
 pub mod snap;
+mod stop;
 pub mod textdet;
 pub mod textpass;
 mod types;
 
 pub use error::PageError;
+pub use model::fingerprint;
 pub use parse::DrawingClass;
 pub use regions::regions_from;
+pub use stop::{StopHook, StopReason};
 pub use types::{
     BBox, Block, BlockKind, Cell, Content, Fingerprint, PageResult, Region, RegionKind, Regions,
     Stats, Table,

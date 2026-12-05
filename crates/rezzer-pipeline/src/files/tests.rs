@@ -210,6 +210,7 @@ fn a_swap_between_pictures_and_cleaning_is_caught() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     let blobs = vec![Blob {
         asset: "page-1".into(),

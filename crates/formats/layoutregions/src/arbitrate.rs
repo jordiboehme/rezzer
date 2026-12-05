@@ -25,6 +25,9 @@ pub enum Offer {
     },
     /// The region limit is reached.
     Limit,
+    /// A piece of the candidate is one the engine cannot read (see [`PageIn::usable`]): the
+    /// page's segments name it as damage, so no region may hold it.
+    Unusable,
 }
 
 /// Arbitration by order: the first claim on a piece wins. [`arbitrate()`] is the scored rule.
@@ -33,16 +36,21 @@ pub struct InOrder {
     page: u32,
     limits: Limits,
     owner: HashMap<PrimId, RegionId>,
+    /// The pieces of the page the engine cannot read: taken by no region.
+    unusable: HashSet<PrimId>,
     regions: Vec<Region>,
     issues: Vec<Issue>,
 }
 
 impl InOrder {
+    /// Arbitration for `page`. The pieces of the page the engine cannot read (see
+    /// [`PageIn::unusable`]) count as taken: an offer that holds one is refused.
     pub fn new(page: &PageIn, limits: &Limits) -> InOrder {
         InOrder {
             page: page.page,
             limits: *limits,
             owner: HashMap::new(),
+            unusable: page.unusable().into_iter().collect(),
             regions: Vec::new(),
             issues: Vec::new(),
         }
@@ -63,6 +71,9 @@ impl InOrder {
             self.note_limit();
             return Offer::Limit;
         }
+        if !self.unusable.is_empty() && c.prims.iter().any(|p| self.unusable.contains(p)) {
+            return Offer::Unusable;
+        }
         if let Some(by) = c.prims.iter().find_map(|p| self.owner.get(p).copied()) {
             return Offer::Refused { by };
         }
@@ -75,9 +86,10 @@ impl InOrder {
         Offer::Accepted(id)
     }
 
-    /// Whether a region already holds the piece.
+    /// Whether a region already holds the piece, or the piece is one the engine cannot read
+    /// (see [`InOrder::new`]).
     pub fn is_taken(&self, p: PrimId) -> bool {
-        self.owner.contains_key(&p)
+        self.owner.contains_key(&p) || self.unusable.contains(&p)
     }
 
     pub fn finish(self) -> PageRegions {

@@ -751,7 +751,6 @@ pypdf-multicolumn.pdf	1	shift-grow	kind	band	1	31
 pypdf-multicolumn.pdf	2	shift-grow	kind	band	1	31
 pypdf-multicolumn.pdf	3	rule-as-box	order	table	1	after 0.1.0
 pypdf-multicolumn.pdf	3	shift-grow	kind	band	1	31
-pypdf-ocg-layers.pdf	1	scale-50	members	pairs	1	31
 pypdf-ocg-layers.pdf	1	scale-50	members	text	1	31
 pypdf-ocg-layers.pdf	1	scale-75	members	text	1	31
 pypdf-ocg-layers.pdf	1	split-runs	members	text	1	31

@@ -268,6 +268,7 @@ fn overview_lists_sections_and_counts() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     d.facets.formulas = vec![formula("Calc!A1", &["Input!A1", "Input!B2"])];
     d.facets.graphs.push(Graph {
@@ -350,6 +351,7 @@ fn overview_counts_one_picture_at_several_places_once_more() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         });
     }
     enrich(&mut d, &only(&[]));
@@ -381,6 +383,7 @@ fn overview_counts_no_picture_that_shows_a_block_of_the_text() {
             codes: Vec::new(),
             code_unread: false,
             shows: shows.map(|a| Anchor(a.into())),
+            vision_note: None,
         });
     }
     enrich(&mut d, &only(&[]));

@@ -11,7 +11,13 @@
 //! version (the reader set depends on cargo features), the limits except the page size and
 //! the disabled enrich passes. The request's output kind, sections, `math` and `generated_at` are not in the key: they
 //! only change rendering, so Markdown and JSON runs share an entry. A request with a password
-//! is never cached (decided by the pipeline).
+//! is never cached (decided by the pipeline). A vision run never reads or stores an entry here,
+//! but its selection and fingerprint are in the key anyway, so no entry of a plain run can ever
+//! match one.
+//!
+//! The model readings of a vision run are cached per model call in the `vision` folder of the
+//! cache dir ([`rezzer_vision::VisionCache`]). Those files share the cap and the eviction with
+//! the entries: eviction counts both and removes the oldest of both first.
 //!
 //! Entries are written atomically (temporary file, then rename). An entry that does not parse
 //! is ignored and rewritten. After a write that takes the cache over
@@ -25,7 +31,9 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rezzer_model::{Completeness, Document, MODEL_VERSION, Source};
+use pagevision::Fingerprint;
+use rezzer_model::{Completeness, Document, MODEL_VERSION, Source, VisionSelection};
+use rezzer_vision::{VISION_DIR, VisionCache};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -66,6 +74,16 @@ impl Cache {
         self.dir.join(format!("{key}.json"))
     }
 
+    /// The cache of the model readings, in the `vision` folder of the cache dir.
+    pub(crate) fn vision(&self) -> VisionCache {
+        VisionCache::new(self.dir.join(VISION_DIR))
+    }
+
+    /// Evicts down to the cap after a vision run, which wrote entries of its own.
+    pub(crate) fn trim(&self) {
+        self.evict(None);
+    }
+
     /// The entry for `key`, if there is one that parses and belongs to `src`.
     pub(crate) fn get(&self, key: &str, src: &Source) -> Option<(Document, Completeness)> {
         let path = self.path(key);
@@ -98,25 +116,30 @@ impl Cache {
         // Best effort: an unwritable cache only costs speed.
         let path = self.path(key);
         if write_atomic(&self.dir, &path, &entry).is_ok() {
-            self.evict(&path);
+            self.evict(Some(&path));
         }
     }
 
     /// Removes the oldest entries while the cache is over its cap, down to 90 % of it. The
-    /// entry just written goes last, and only if it alone is over the cap.
-    fn evict(&self, newest: &Path) {
-        let Ok(dir) = std::fs::read_dir(&self.dir) else {
-            return;
-        };
-        let mut entries: Vec<(bool, std::time::SystemTime, PathBuf, u64)> = dir
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| {
-                let meta = e.metadata().ok().filter(|m| m.is_file())?;
-                let path = e.path();
-                Some((path == newest, meta.modified().ok()?, path, meta.len()))
-            })
-            .collect();
+    /// entries are the results here and the model readings in the `vision` folder. The entry
+    /// just written, if any, goes last, and only if it alone is over the cap.
+    fn evict(&self, newest: Option<&Path>) {
+        let mut entries: Vec<(bool, std::time::SystemTime, PathBuf, u64)> = Vec::new();
+        for dir in [self.dir.clone(), self.dir.join(VISION_DIR)] {
+            let Ok(dir) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            entries.extend(
+                dir.filter_map(Result::ok)
+                    .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                    .filter_map(|e| {
+                        let meta = e.metadata().ok().filter(|m| m.is_file())?;
+                        let path = e.path();
+                        let is_newest = newest == Some(path.as_path());
+                        Some((is_newest, meta.modified().ok()?, path, meta.len()))
+                    }),
+            );
+        }
         let mut total: u64 = entries.iter().map(|e| e.3).sum();
         if total <= self.max_bytes {
             return;
@@ -160,8 +183,14 @@ fn write_entry<W: Write>(out: W, entry: &EntryRef<'_>) -> std::io::Result<()> {
     buffered.flush()
 }
 
-/// The cache key of one read, as lowercase hex.
-pub(crate) fn key(src: &Source, reader: Option<(&str, &str)>, config: &Config) -> String {
+/// The cache key of one read, as lowercase hex. A vision run adds its selection and the
+/// fingerprint of its engine, so no entry of a plain run matches it.
+pub(crate) fn key(
+    src: &Source,
+    reader: Option<(&str, &str)>,
+    config: &Config,
+    vision: Option<(&VisionSelection, &Fingerprint)>,
+) -> String {
     // The page and part sizes only change pagination and the split, which run after the
     // cache. The inline size limit is checked before the pipeline runs.
     let mut limits = serde_json::to_value(&config.limits).unwrap_or_default();
@@ -173,7 +202,7 @@ pub(crate) fn key(src: &Source, reader: Option<(&str, &str)>, config: &Config) -
     let mut disabled = config.enrich.disabled.clone();
     disabled.sort();
     disabled.dedup();
-    let material = json!({
+    let mut material = json!({
         "sha256": src.sha256,
         "name": src.name,
         "rezzer": VERSION,
@@ -184,6 +213,16 @@ pub(crate) fn key(src: &Source, reader: Option<(&str, &str)>, config: &Config) -
         "limits": limits,
         "enrich_disabled": disabled,
     });
+    // Added only for a vision run, so the keys of plain runs stay as they were.
+    if let (Some((selection, fingerprint)), Some(map)) = (vision, material.as_object_mut()) {
+        map.insert(
+            "vision".to_string(),
+            json!({
+                "selection": format!("{selection:?}"),
+                "fingerprint": serde_json::to_value(fingerprint).unwrap_or_default(),
+            }),
+        );
+    }
     // serde_json keeps object keys sorted, so the text is canonical.
     rezzer_model::text::hex(&Sha256::digest(material.to_string().as_bytes()))
 }
@@ -223,6 +262,128 @@ mod tests {
             .collect();
         files.sort();
         files
+    }
+
+    fn source() -> Source {
+        Source {
+            path: None,
+            name: "a.txt".into(),
+            bytes: rezzer_model::Bytes::Owned(std::sync::Arc::new(b"x".to_vec())),
+            sha256: "0".repeat(64),
+            size: 1,
+            format: FormatId::Text,
+            detection: Detection {
+                confidence: Confidence::Likely,
+                evidence: "test".into(),
+            },
+            modified: None,
+            created: None,
+            downloaded_from: None,
+            file_tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_key_changes_with_the_vision_selection() {
+        let (src, config) = (source(), Config::default());
+        let fp = Fingerprint::default();
+        let plain = key(&src, None, &config, None);
+        let needs = key(&src, None, &config, Some((&VisionSelection::Needs, &fp)));
+        let all = key(&src, None, &config, Some((&VisionSelection::All, &fp)));
+        let ids = key(
+            &src,
+            None,
+            &config,
+            Some((&VisionSelection::Ids(vec!["page-1".into()]), &fp)),
+        );
+        let other = Fingerprint {
+            prompt_sha256: "changed".into(),
+            ..Fingerprint::default()
+        };
+        let moved = key(&src, None, &config, Some((&VisionSelection::Needs, &other)));
+        let keys = [&plain, &needs, &all, &ids, &moved];
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        // The same inputs give the same key.
+        assert_eq!(
+            needs,
+            key(&src, None, &config, Some((&VisionSelection::Needs, &fp)))
+        );
+    }
+
+    /// A file of `len` bytes in `dir` with the modification time `age` seconds after the epoch.
+    fn file(dir: &Path, name: &str, len: usize, age: u64) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, vec![b'x'; len]).unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(age))
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn eviction_counts_vision_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            cache: true,
+            cache_dir: Some(dir.path().to_path_buf()),
+            cache_max_bytes: 1024,
+            ..Config::default()
+        };
+        let cache = Cache::with_default(&config, None).unwrap();
+        let vision = dir.path().join("vision");
+        // 1300 bytes in all: over the cap of 1 KiB, and the target is 922 bytes. The oldest
+        // go first, whichever folder they are in.
+        let oldest = file(&vision, "a.json", 300, 10);
+        let old_json = file(dir.path(), "b.json", 300, 20);
+        let newer = file(&vision, "c.json", 300, 30);
+        let newest = file(dir.path(), "d.json", 400, 40);
+        cache.trim();
+        assert!(!oldest.exists());
+        assert!(!old_json.exists());
+        assert!(newer.exists() && newest.exists());
+        // Now 700 bytes: under the cap, nothing more goes.
+        cache.trim();
+        assert!(newer.exists() && newest.exists());
+        // Over the cap again, mostly with vision files: the oldest of both go.
+        let a = file(&vision, "e.json", 400, 50);
+        let b = file(&vision, "f.json", 325, 60);
+        cache.trim();
+        assert!(!newer.exists() && !newest.exists());
+        assert!(a.exists() && b.exists());
+        // Temporary files of a write in progress are not entries.
+        let tmp = file(&vision, ".entry-x.tmp", 5000, 1);
+        cache.trim();
+        assert!(tmp.exists());
+    }
+
+    #[test]
+    fn the_cap_is_the_edge_of_eviction() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            cache: true,
+            cache_dir: Some(dir.path().to_path_buf()),
+            cache_max_bytes: 1000,
+            ..Config::default()
+        };
+        let cache = Cache::with_default(&config, None).unwrap();
+        let vision = dir.path().join("vision");
+        // Exactly at the cap: nothing goes.
+        let a = file(&vision, "a.json", 500, 10);
+        let b = file(dir.path(), "b.json", 500, 20);
+        cache.trim();
+        assert!(a.exists() && b.exists());
+        // One byte over: the oldest goes, down to 900 bytes.
+        let c = file(&vision, "c.json", 1, 30);
+        cache.trim();
+        assert!(!a.exists() && b.exists() && c.exists());
     }
 
     #[test]

@@ -377,7 +377,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/md-wikilinks-foam-docs.md",
     "reader": {
       "id": "markdown",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "d36b6cbab90d8a9ca7c581f3fdda417d8386310d0f0b22f401669e185be07088",
     "size": 4804

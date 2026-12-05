@@ -27,7 +27,7 @@ fn passed(doc: &Document, facts: &[Fact]) -> usize {
     parse(&written)
         .unwrap()
         .iter()
-        .filter(|w| check(&view, &w.fact).pass)
+        .filter(|w| check(&view, &w.fact).pass())
         .count()
 }
 
@@ -135,7 +135,7 @@ fn a_worse_read_of_the_same_file_fails_facts_of_its_tags() {
     let view = View::of(&worse);
     let failing: Vec<String> = facts
         .iter()
-        .filter(|f| !check(&view, f).pass)
+        .filter(|f| !check(&view, f).pass())
         .map(Fact::to_string)
         .collect();
     assert_eq!(
@@ -336,7 +336,7 @@ fn an_item_read_over_two_rows_fails_its_fact() {
     let view = View::of(&worse);
     let failing: Vec<String> = facts
         .iter()
-        .filter(|f| !check(&view, f).pass)
+        .filter(|f| !check(&view, f).pass())
         .map(Fact::to_string)
         .collect();
     // The totals are still printed, so their text facts hold: invoice truth does not see
@@ -501,4 +501,44 @@ fn a_tagged_pdf_loses_its_tags_and_nothing_else() {
     // Nothing left to take out.
     assert_eq!(strip_tags(&bytes).unwrap(), Stripped::NotTagged);
     assert!(strip_tags(b"no pdf").is_err());
+}
+
+#[test]
+fn the_tagged_truth_writes_a_list_item_with_its_number() {
+    let doc = document(
+        vec![list(
+            "p1:l1",
+            Some(16),
+            &[
+                "Plain wages from the yard abroad",
+                "Brim share of the quill",
+            ],
+        )],
+        vec![region("p1:l1", "list", "exact", STATED)],
+        Vec::new(),
+    );
+    let facts = tagged(&doc);
+    assert_eq!(
+        lines(&facts),
+        [
+            "order: ~16. Plain wages from the yard << ~17. Brim share of the quill [order]",
+            "text: ~16. Plain wages from the yard abroad [text]",
+            "text: ~17. Brim share of the quill [text]",
+        ]
+    );
+    assert_eq!(passed(&doc, &facts), facts.len());
+    // A read that prints other numbers fails the text facts.
+    let renumbered = document(
+        vec![list(
+            "p1:l1",
+            None,
+            &[
+                "Plain wages from the yard abroad",
+                "Brim share of the quill",
+            ],
+        )],
+        vec![region("p1:l1", "list", "exact", STATED)],
+        Vec::new(),
+    );
+    assert_eq!(passed(&renumbered, &facts), 0);
 }

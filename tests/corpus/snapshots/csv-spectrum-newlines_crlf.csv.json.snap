@@ -494,7 +494,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-spectrum-newlines_crlf.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "7d05c17ec14367b2cf0dc4777861b575b6ccc2a1d5145194f2dba4a1b8d9056f",
     "size": 42

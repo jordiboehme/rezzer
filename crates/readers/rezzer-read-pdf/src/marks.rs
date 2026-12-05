@@ -869,7 +869,7 @@ pub(crate) fn cut_at_dividers(glyphs: &mut Vec<Gl>, text: &mut String, rules: &[
 /// The spaces [`cut_at_dividers`] puts in on a page read upright: after which glyph each goes,
 /// and at which x (the divider's).
 fn divider_spaces(glyphs: &[Gl], text: &str, rules: &[Rule]) -> Vec<(usize, f32)> {
-    let upright = |r: &Rule| r.kind == RuleKind::Line && (r.x1 - r.x0).abs() < (r.y1 - r.y0).abs();
+    let upright = |r: &Rule| r.kind.line() && (r.x1 - r.x0).abs() < (r.y1 - r.y0).abs();
     if !rules.iter().any(upright) {
         return Vec::new();
     }

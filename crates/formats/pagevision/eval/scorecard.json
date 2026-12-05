@@ -141,7 +141,7 @@
       "engine": "pagevision-c",
       "baseline": false,
       "fingerprint": {
-        "crate": "0.1.0",
+        "crate": "0.1.1",
         "llama_cpp_2": "0.1.161",
         "model_sha256": [
           "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",

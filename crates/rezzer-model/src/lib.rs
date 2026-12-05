@@ -21,6 +21,7 @@ mod registry;
 mod sheet;
 pub mod text;
 mod value;
+mod vision;
 mod work;
 
 pub use block::{
@@ -45,11 +46,16 @@ pub use layout::{
 pub use loss::{
     BOX_FOUND_BY, FOOTNOTE_FOUND_BY, FOOTNOTE_LINKED, FOOTNOTES_LINKED, FOUND_BY_ROLE,
     KEPT_AS_LAID_OUT, LAID_OUT_ABOUT_EQUALLY, LAID_OUT_NO_EVIDENCE, LAID_OUT_NOT_CLEARLY, Loss,
-    LossReason, MARKED_IN_JSON_ONLY, SIDE_FOUND_BY, STALE_RESULTS, STRIP_FOUND_BY, Severity,
+    LossReason, MARKED_IN_JSON_ONLY, READ_BY_MODEL, SIDE_FOUND_BY, STALE_RESULTS, STRIP_FOUND_BY,
+    Severity, UNMAPPED_GLYPHS,
 };
 pub use reader::{Blob, Bytes, ReadOptions, ReadOutcome, Reader, Source, source_info};
 pub use region::{RegionAlternative, RegionKind, RegionNote};
 pub use registry::Registry;
 pub use sheet::{CellArea, locate_cells, table_headings};
 pub use value::Value;
+pub use vision::{
+    CellDiff, ModelMark, Png, TargetKind, VISION_NOTE_ROLE, VisionFacts, VisionFailure,
+    VisionSelection, VisionSkip, VisionTarget,
+};
 pub use work::work_steps;

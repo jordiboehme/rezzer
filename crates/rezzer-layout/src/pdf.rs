@@ -88,6 +88,7 @@ pub fn region_kind(kind: Kind) -> RegionKind {
         Kind::Totals => RegionKind::Totals,
         Kind::Figure => RegionKind::Figure,
         Kind::Code => RegionKind::Code,
+        Kind::Preformatted => RegionKind::Preformatted,
         Kind::FootnoteLegend => RegionKind::FootnoteLegend,
         Kind::Spatial => RegionKind::Spatial,
     }

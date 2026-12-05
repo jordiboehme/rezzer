@@ -57,7 +57,7 @@ A PDF page has no paragraphs and no tables. It has pieces of text at places, dra
 Regions:
 
 - Rezzer cuts each page into regions. It cuts at the boxes and grids the page draws, at the white space between columns and blocks and where the style of the text changes. Every piece of text ends in exactly one region
-- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, footnotes, running header or running footer. The title on page 1 is a kind of its own
+- Each region gets one kind: paragraph, heading, list, table, label and value pairs, totals, picture, barcode, code, footnotes, running header or running footer. The title on page 1 is a kind of its own
 - A kind needs evidence. Each kind looks for its own signs in the region. For a table these are drawn cells, a header row and columns that the rows share. The signs add up to a score from 0 to 1000. A kind wins only when its score is high enough and clearly ahead of the next kind
 - Where it can, Rezzer measures against the file itself, not against fixed numbers: its body text size, its heading sizes, the gaps between its lines. So a page set larger or smaller is read by the same rules
 - In a tagged PDF a region that the tags state keeps the kind the tags give it
@@ -67,8 +67,24 @@ Reading order:
 - Columns are read one after the other, each from top to bottom. A title, a picture or a table across the columns parts them into bands
 - Sections side by side are read one after the other, not line by line across both
 - A label stays with its value. Rezzer pairs them in drawn boxes, in rows of fields between rules, on `Label: value` lines, for a label over its value and for a row of labels over the row of their values. The pairs become a table of label and value pairs
+- One line with a colon alone is not enough. It is a pair only when its value is a number, a date or a code, when a gap stands before the value, when a line right over or under it has a label too, or when the page holds other pairs or a table. A title like `Rules in Eta: A Short Guide` stays text
 - The rows of a table stay in order, a heading stands before its section and a caption stays with its picture
 - The order of blocks that do not depend on each other has no meaning: an address beside a date box, boxes at the side, the columns of a footer. It can differ from the order you would read them in
+
+Code:
+
+- Code is often set in a monospaced font, where every character has the same width. Rezzer knows such a font by its flag in the file or by its widths. The name of the font does not count
+- A listing is all lines in a monospaced font with no line of other text between them. Blank lines between its parts do not end it. A gap of more than about three blank lines does. Rezzer reads the listing as a whole. It becomes one code block when some of its lines start one or more characters further right than the others and it is not the rows of a table. Lines at the left edge, a comment that wraps to the next line and comments set in a column after their values are part of the block. A blank gap between two parts becomes one empty line. A listing on one page is one block, also when it stands on a drawn background, and every line keeps its indent from the leftmost line of the listing. The block keeps its lines and the spaces at their start, so the indent of YAML or Python stays. Rezzer does not read pairs, tables or lists in it. It does not guess the language
+- A listing that goes on over a page break is read across the break. The running header, the footer and the page number do not end it. When the part on one page is code, the part on the other page is code too, even a single line. Each page gets its own block
+- On a page where the monospaced font is used for code, Rezzer never reads pairs or tables in its code, at any length. A line all in that font between lines of text is a code block, even a single line. A monospaced word or statement inside a line of text is inline code, also when it fills most of the line. A paragraph with inline code stays one paragraph
+- A table drawn with lines is a table on every page. Text in its cells is the text of the cells, also when it is set in a monospaced font, so a page with code keeps its tables whole. A value in that font a cell gap away from its label or from the other cells of its row is data too, and lines all in that font that are set in columns stay a table. Such pairs and tables read as on a page without code
+- A forms page or an invoice often sets its values, an address or a whole page in a monospaced font. Those lines are no code. Rezzer decides first, for each page, whether the font is used for code, for data or whether that is not clear. It is code only on a page with text in another font and only where it is not set larger than that text. A form sets its values larger than its labels. On top of that, at least half of the lines in that font must stand in indented listings, or, on a page with no such line, the font must stand inside running text, a word space from the words beside it. A form sets its values a cell gap away from their labels
+- It is data on the signs of a form or a print run: the page has no running text in another font, or the font is set larger than the text right around it, or its lines are set in columns, or a value stands a cell gap from its label. Such a page reads as any other
+- When neither is clear (a page with running text and lines in that font, but no indented listing), Rezzer does not guess. A line all in that font is kept as laid out, with a note, and is never read as pairs or a table. Code inside a line of text stays plain text of its paragraph
+- A listing that goes on from a page of code at the head of the next page is code there too, whatever that page is
+- A browser draws a light box behind inline code. Such a box is no cell and no part of a table, and it does not split the paragraph. A box after a label that ends in a colon, or a cell gap away from the text, stays a form field. Lines in a column of a wider line, lines that end in one column like amounts and the rows of a table with wide gaps between its cells are no code either
+- A monospaced word or statement inside a line of text becomes inline code, but only on a page where the font is used for code. It must be set on the same baseline as the text, not larger than it and about a word space away from it. A value that a form prints into a line of labels is set larger, off the baseline or a cell gap away, so it stays plain text. A number, an amount or a date stays plain text too. Inline code that goes over the end of a line stays one piece
+- In the JSON the region of a code block has the kind `preformatted`
 
 A region that no kind is clear for:
 
@@ -100,7 +116,7 @@ How many notes you get:
 Regions in the JSON:
 
 - The JSON model lists the regions of every page in `regions`. The Markdown does not show this list
-- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code`, `footnote_legend` or `spatial` (a region kept as laid out)
+- `kind`: `header_band`, `footer_band`, `title_block`, `heading`, `paragraph`, `list`, `table`, `label_value`, `totals`, `figure`, `code` (a barcode), `preformatted` (a code block), `footnote_legend` or `spatial` (a region kept as laid out)
 - `page` and `anchor`: the page and the block or table the region became, like `p1:b30` or `p1:t2`
 - `bounds`: the box of the region on the page in points, as `x0, y0, x1, y1` from the lower left corner
 - `certainty`: `exact` (the file states it), `rule` (found from the layout) or `unsure`. A region that is `unsure` with the kind `spatial` is kept as laid out. Text that a table finder did not read is `unsure` too, but it keeps its kind and is written as usual
@@ -231,6 +247,38 @@ What stays under "Not read", with the reason:
 - Bounds: 10 seconds a picture, a quarter of the time limit for the file, 50 codes a picture, 500 a file, 64 KiB a code, 500 parts of pages rendered again a file, pictures up to 100 million pixels, read in tiles of up to 4 million pixels. What is not read because of a bound is named in the output. When the time for codes runs out, the pages not read for codes are named in an info note and the read stays complete: their pictures keep their need of vision. When a page has more than 2,000 groups of small shapes to search for codes, only the largest 2,000 are searched and a note says so
 - A PDF with a user password is read with `--password-stdin` (command line) or the `password` option (MCP). The password never shows up in the output, in the logs or in the cache
 
+### Local vision
+
+Some parts of a PDF hold no text that Rezzer can read: a scanned page, a photo, a chart or a diagram drawn as a picture. With local vision a model on your machine reads them. It is off until you run `rezzer model pull` once. Then `rezzer read file.pdf --vision` (or the `vision` option of `rez` over MCP) reads them.
+
+- What is read: with `needs` (the default of `--vision`), every page and picture marked "Needs vision" and each region of text kept as laid out. With `all`, also every table and every figure that Rezzer found in the layout. With a list of IDs, only those parts. A page ID like `page-3` reads all parts of that page. A part ID like `page-3/table-1`, as a failed part is named, reads that part. A picture marked "No vision needed" is read only when an ID names it
+- A page without a text layer is read as a whole. The model finds the headings, paragraphs, lists and tables on it, and they become the text of that page. A table becomes a Markdown table when each of its rows has the cells of its header. Otherwise it stays text. They take part in the sections, the pages of the answer and the overview like any other text
+- A picture, a chart or a diagram on a page with a text layer is cut out of the page render and read on its own. The reading stands right below the picture. A diagram comes as Mermaid. A table in the reading becomes a Markdown table under the same rule as on a scanned page. Its cells are not compared, because there is no table from the text layer to compare with. The picture link stays
+- A picture too large for one model call is read in pieces. When the pieces stand side by side, a note in the reading says so. When the text where two pieces overlap does not match, both copies are kept and a note says that lines near the seam may appear twice
+- A table that Rezzer read from the text layer keeps its values. The model reads the table cut out of the page, and its Markdown table goes beside it, followed by "Cells that differ:" with the row, the column, the text layer value and the model value. When a table has merged cells, the cells are not compared and a note says so. When the model's answer holds no valid table, its text is kept as it is, a note says so, the cells are not compared and an `uncertain` loss names the table
+- A part the run leaves out on purpose is listed in the Embedded section under "Parts the vision run left out", with the reason. Examples are a logo or a picture repeated on many pages under `all`, and a picture on a scanned page that is read as a whole. This is a note, not a loss
+- The model's text is never mixed into the text of the file
+
+A picture can carry one of three markers:
+
+- `:status[Needs vision]{yellow}`: the picture may hold content that is not in the text
+- `:status[Read by model]{blue}`: the local model read it. The reading starts with a line like "Read by a local model (qwen3.5-4b-q4_k_m), certainty 0.82. This is a reading, not the file's text."
+- `:status[No vision needed]{grey}`: Rezzer knows why the picture needs no look, for example a logo, a code that Rezzer read or a picture repeated on many pages. The reason follows in brackets
+
+A picture without a marker needs no vision, and Rezzer has no reason to show for it. On a scanned page the marker stands on the first block and on each heading and table the model read.
+
+Certainty goes from 0 to 1. A reading below 0.5 is kept, and it also gets an `uncertain` loss that names the part.
+
+The frontmatter of a vision run has `vision_model` (the model), `vision_read` (the number of pictures and pages read) and `needs_vision` (the number of parts that still need vision). Over MCP the result also lists the IDs in `vision_read` and the parts that failed in `vision_failed`. A page with several pictures counts as read only when the model read all of them in the same run, so a retry of one part like `page-3/picture-2` leaves the page marked "Needs vision". A picture marked "No vision needed" that a list of IDs names counts as read when the model read it. A table or figure that Rezzer read from the text layer counts in neither number: the model's reading of it is an extra. When that reading fails, its loss is an info note that says nothing of the file is missing, and the result stays complete.
+
+A watchdog stops the reading of one page, one picture or one piece of a large picture after 5 minutes (`call_timeout_secs` in the `[vision]` table of the config file). A normal reading takes 10 to 30 seconds. The watchdog does not cover the search for the text regions on a scanned page. While the model takes in the picture, it cannot be stopped: the watchdog stops it when that step is done. The vision run as a whole has no time limit. A part the model could not read is listed under "Not read" with the reason, and the run goes on with the next part:
+
+- `limit`: the call ran past its time limit and was stopped, or the vision job was cancelled
+- `unsupported`: the model cannot take the picture at this size, or it gave no text. An ID that names no part of the file is listed here too, as an info note
+- `internal`: the model failed
+
+Before the model loads, Rezzer checks the memory. On Linux it checks the memory that is free. On macOS it checks the memory built into the machine, so the check passes even when other programs use much of it. If there is too little, the run fails with a message.
+
 ## Example
 
 Real output of `rezzer read` for two files of the test corpus, cut to the parts that show the form logic and an annotation. From `pdfjs-text-field-calc.pdf` (the empty page markers and the Embedded section are cut):
@@ -315,7 +363,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - A word space is left out where a file prints a line in pieces and starts each piece where the space before it starts, in two places of the line or more. A piece that starts inside the space keeps it. A line with only one such place keeps the space, also when no gap is printed there
 - Some line breaks are joined: lines of verse with five words or more, two-line blocks that are aligned right, label pairs and lines like "Suite 200 of the / Old Mill Building". No text is lost
 - Tables on pages with form fields and tables inside pictures are not rebuilt
-- Scans without a text layer need OCR. OCR is a separate, optional part of Rezzer. Until then the page is rendered and listed as needing vision
+- Without local vision (see above), a page without a text layer is rendered and listed as needing vision. Its text is not read. The Windows build has no vision in this release
 - A page render cannot stop in the middle of a page. A page whose pictures would take too much memory is not rendered, and the output says so
 - A small picture in a corner or in the top or bottom band is taken as a logo, even when it shows content. It is listed with its box, but not marked as needing vision
 - A QR code with a logo over more than about 15 % of its area cannot be read. The error correction does not reach that far
@@ -356,7 +404,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 ## How it is tested
 
-The corpus has 41 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, NIST and arXiv. 39 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
+The corpus has 42 public PDF files. Most come from the test suites of pdf.js, qpdf, PDFBox, py-pdf, pdfplumber and Mustang. The others come from the IRS, the National Archives, the USGS, NIST and arXiv. 40 of them are in the repository. The two large ones (NIST and arXiv) are fetched by a script.
 
 Extreme cases that were held, at the default limits unless a limit is named. Figures from the release build. The case of 100,000 pages is measured as the speed below. The other cases were measured on 2026-10-21 with the development version before the layout engine:
 

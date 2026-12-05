@@ -1,0 +1,98 @@
+{
+  "items": [
+    [
+      {
+        "inlines": [
+          {
+            "strong": true,
+            "text": "Type ",
+            "type": "text"
+          },
+          {
+            "text": "[[",
+            "type": "code"
+          },
+          {
+            "text": " and start typing a note name",
+            "type": "text"
+          }
+        ],
+        "type": "paragraph"
+      }
+    ],
+    [
+      {
+        "inlines": [
+          {
+            "strong": true,
+            "text": "Select from autocomplete",
+            "type": "text"
+          },
+          {
+            "text": " and press ",
+            "type": "text"
+          },
+          {
+            "text": "Tab",
+            "type": "code"
+          }
+        ],
+        "type": "paragraph"
+      }
+    ],
+    [
+      {
+        "inlines": [
+          {
+            "strong": true,
+            "text": "Navigate",
+            "type": "text"
+          },
+          {
+            "text": " with ",
+            "type": "text"
+          },
+          {
+            "text": "Ctrl+Click",
+            "type": "code"
+          },
+          {
+            "text": " (",
+            "type": "text"
+          },
+          {
+            "text": "Cmd+Click",
+            "type": "code"
+          },
+          {
+            "text": " on Mac) or ",
+            "type": "text"
+          },
+          {
+            "text": "F12",
+            "type": "code"
+          }
+        ],
+        "type": "paragraph"
+      }
+    ],
+    [
+      {
+        "inlines": [
+          {
+            "strong": true,
+            "text": "Create new notes",
+            "type": "text"
+          },
+          {
+            "text": " by clicking on non-existent wikilinks",
+            "type": "text"
+          }
+        ],
+        "type": "paragraph"
+      }
+    ]
+  ],
+  "ordered": true,
+  "type": "list"
+}

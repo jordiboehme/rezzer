@@ -676,6 +676,16 @@ fn stats(c: &Counts) -> Option<String> {
             "picture that needs vision",
             "pictures that need vision",
         ),
+        (
+            c.vision_read,
+            "picture read by the model",
+            "pictures read by the model",
+        ),
+        (
+            c.no_vision,
+            "picture that needs no vision",
+            "pictures that need no vision",
+        ),
         (c.regions, "region to look at", "regions to look at"),
         (c.not_read, "part not read", "parts not read"),
     ]

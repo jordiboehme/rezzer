@@ -402,3 +402,160 @@ checked on crates.io and none is yanked: rmcp 3.9.0, toml 1.2.1+spec-1.1.0, zip 
 1.1.11, formualizer-parse 4.2.0, lopdf 0.47.0, brotli-decompressor 6.3.1, rxing 0.9.4, skrifa
 0.50.0 and read-fonts 0.47.0. This replaces the date in "Release age and the dependabot
 cooldown" above.
+
+## HTTP client for `rezzer model pull` (2026-12-04)
+
+`rezzer model pull` downloads the four vision model files from Hugging Face. Jordi decided on
+2026-12-04: "add ISC to deny.toml; use the operating system's certificates instead". ISC is
+now in the general allow list of deny.toml and in `accepted` of about.toml, last in both so
+cargo-about keeps picking MIT for "Apache-2.0 OR ISC OR MIT". The single ISC exception for
+libloading is gone, as the allow list covers it.
+
+Checked on crates.io on 2026-12-04 (none yanked, no RUSTSEC advisory, `cargo deny` passes).
+All three are optional dependencies of rezzer-vision behind its `pull` feature; rezzer-cli's
+`pull` feature and rezzer's `vision` feature turn it on. Default and `--no-default-features`
+builds of rezzer have no ureq, rustls or ring (`cargo tree -p rezzer -e normal | grep -cE
+' ring v[0-9]'` is 0 there, 2 with `--features vision`). Without the feature `rezzer model
+pull` says "This build of Rezzer has no vision."
+
+| Crate | Pin | Released | Licence | Why |
+|---|---|---|---|---|
+| ureq | =3.5.2 | 2026-11-12 | MIT OR Apache-2.0 | blocking HTTP/1.1 client, pure Rust; no default features, only `rustls-no-provider` |
+| rustls | =0.23.46 | 2026-10-14 | Apache-2.0 OR ISC OR MIT | TLS; features `ring`, `std`, `tls12` |
+| rustls-native-certs | =0.8.5 | 2026-10-13 | Apache-2.0 OR ISC OR MIT | the root certificates of the operating system |
+
+New crates in the lock through them: ring 0.17.14 (Apache-2.0 AND ISC, 2025-03-11, the newest
+release), untrusted 0.9.0 (ISC), rustls-webpki 0.103.17 (ISC), subtle 2.6.1 (BSD-3-Clause),
+rustls-pki-types 1.16.0, ureq-proto 0.7.1, utf8-zero 0.8.1, http 1.6.0, httparse 1.10.1,
+getrandom 0.2.17, openssl-probe 0.2.2 (Linux), security-framework 3.7.0,
+security-framework-sys 2.17.0 and core-foundation 0.10.1 (macOS), schannel 0.1.30 (MIT,
+Windows), windows-sys 0.52.0 and windows-targets 0.52.6 with its windows_* crates (Windows);
+all of those without a licence named here are MIT OR Apache-2.0.
+
+Certificates: rustls-native-certs reads the keychain on macOS, the certificate store on
+Windows and the CA files on Linux (SSL_CERT_FILE, SSL_CERT_DIR, then the usual /etc/ssl
+places through openssl-probe). There is no bundled list: `webpki-roots` and
+`webpki-root-certs` (CDLA-Permissive-2.0) are not in the graph (`cargo tree -i` finds neither,
+also with `--target x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` and `all`). When the
+store holds no certificate, `pull` fails with a message that names it.
+
+Not chosen:
+
+- ureq's `rustls` feature: it brings webpki-roots.
+- ureq's `platform-verifier` feature: rustls-platform-verifier 0.7.1 brings webpki-root-certs
+  for wasm32, and cargo-deny checks all targets, so the licence check fails.
+- rustls' default aws-lc-rs provider: a large C library (aws-lc-sys) for what ring gives.
+
+Crypto provider: ring. Jordi decided on 2026-12-04 to keep ring as the rustls crypto provider,
+as an exception to the spec's "pure Rust with rustls". ring compiles C and assembly in its
+build script; its licence is Apache-2.0 AND ISC. It is only in builds with the `pull` feature,
+that is vision builds. rustls is pinned to 0.23.46, a version before the ring deprecation:
+0.23.48 (2026-12-03) marks `rustls::crypto::ring::default_provider` deprecated ("no support for
+post-quantum algorithms"), and 0.23.47 (2026-12-02) is inside the 7-day dependabot cooldown.
+0.23.46 meets ureq 3.5.2's `^0.23.46`. Look at the provider choice again when rustls drops ring.
+
+Notes:
+
+- Cross checks from macOS for linux-gnu and windows-msvc with the `pull` feature fail without a
+  C cross toolchain (ring's build script); without the feature they run.
+- Two new duplicates in vision builds: getrandom 0.2.17 and windows-sys 0.52.0, both through
+  ring 0.17.14. Not added to the skip list.
+- Requests have a connect timeout of 30 s and a per-read timeout of 60 s, never a limit on the
+  whole transfer. An https download refuses a redirect to plain http (`https_only`).
+- about.toml lists cargo-about's `ring` workaround for ring's LICENSE-BoringSSL and
+  LICENSE-other-bits.
+
+## Vision in the macOS and Linux builds (2026-12-04)
+
+rezzer's `vision` feature is now a default feature. It turns on rezzer-vision's `engine`
+(pagevision's detectors and Qwen through llama-cpp-2 =0.1.161 and llama-cpp-sys-2 0.1.161)
+and rezzer-cli's `pull` (ureq, rustls and ring, see the section above). The macOS and Linux
+release builds use the default features; the Windows release builds and the Windows CI legs
+use `--no-default-features --features fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf`.
+`cargo tree -p rezzer` with those flags finds neither llama-cpp-sys-2 nor ring for
+x86_64-pc-windows-msvc and aarch64-pc-windows-msvc. No OpenMP: `cargo tree -p rezzer -e features
+--target x86_64-unknown-linux-musl | grep -c openmp` is 0 (also for aarch64); pagevision takes
+llama-cpp-2 without default features, so its `openmp` feature is off and libgomp is never
+linked. llama-cpp-2 turns on llama-cpp-sys-2's default feature `common`, which builds
+llama.cpp's common library (with cpp-httplib) next to mtmd.
+
+So vision builds have C (ring) and C++ (llama.cpp and ggml). The crate licence of
+llama-cpp-sys-2 is MIT OR Apache-2.0, and cargo-deny and cargo-about see only that. The C and
+C++ code it compiles has its own licences. These files are compiled into the binary (CMake
+targets llama, ggml, mtmd, common and vendor/hash with the options of llama-cpp-sys-2's
+build.rs: no tools, no server, no curl, KleidiAI off; build.rs turns OpenSSL off only for
+Emscripten, so .cargo/config.toml sets `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON` and cpp-httplib
+finds no OpenSSL; before that it found Homebrew's libssl on a Mac, see the notes):
+
+| Code | Path in the crate | Licence | Copyright line |
+|---|---|---|---|
+| llama.cpp, ggml | llama.cpp/LICENSE | MIT | Copyright (c) 2023-2026 The ggml authors |
+| llamafile sgemm | ggml/src/ggml-cpu/llamafile/sgemm.cpp | MIT | Copyright 2024 Mozilla Foundation |
+| YaRN rope | ggml/src/ggml-cpu/ops.cpp, ggml-metal/kernels/rope.metal | MIT | Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng |
+| JSON for Modern C++ 3.12.0 | vendor/nlohmann | MIT | 2013 - 2025 Niels Lohmann (with parts by Evan Nemerson, The Abseil Authors, Björn Hoehrmann and Florian Loitsch, declared MIT in the file) |
+| cpp-httplib | vendor/cpp-httplib | MIT | Copyright (c) 2017 yhirose |
+| rotate-bits | vendor/hash/rotate-bits | MIT | Copyright (c) 2021 William Casarin |
+| stb_image | vendor/stb | MIT or Unlicense | Copyright (c) 2017 Sean Barrett |
+| miniaudio | vendor/miniaudio | Unlicense or MIT-0 | Copyright 2026 David Reid |
+| subprocess.h | vendor/sheredom | Unlicense | none (public domain dedication) |
+| base64.hpp | common/base64.hpp | Unlicense | none (public domain dedication) |
+| xxHash | vendor/hash/xxhash | BSD-2-Clause | Copyright (c) 2012-2021 Yann Collet |
+| SHA-1 | vendor/hash/sha1/sha1.c | public domain | By Steve Reid, "100% Public Domain" |
+| SHA-256 | vendor/hash/sha256 | public domain | "2010-06-11 : Igor Pavlov : Public domain" |
+| ring | crate ring 0.17.14 | Apache-2.0 AND ISC | Brian Smith; BoringSSL parts under Apache-2.0 |
+
+xxHash (BSD-2-Clause) and the two plain public domain dedications of SHA-1 and SHA-256 (no
+SPDX licence) were outside the allow list. mtmd links vendor/hash for its image hashes, so they
+are in every vision build. Jordi decided on 2026-12-04: "add all three". deny.toml and
+about.toml now allow `BSD-2-Clause` and `LicenseRef-Public-Domain`, and both tools have a
+clarification for llama-cpp-sys-2 with the expression `(MIT OR Apache-2.0) AND BSD-2-Clause AND
+LicenseRef-Public-Domain`, pinned to the three files (cargo-deny by its xxHash32 file hash,
+cargo-about by sha-256). `cargo deny list` now shows llama-cpp-sys-2 with MIT, Apache-2.0,
+BSD-2-Clause and LicenseRef-Public-Domain. The three texts are in
+licenses/vendored-native-code.txt and so in the release notices.
+
+Crates without a licence file in their package, which cargo-about `--fail` could not list:
+candle-nn 0.11.1 (MIT OR Apache-2.0), llama-cpp-2 0.1.161 and llama-cpp-sys-2 0.1.161 (MIT OR
+Apache-2.0), pulp-wasm-simd-flag 0.1.1 (MIT). about.toml clarifies each with the upstream
+LICENSE-MIT and LICENSE-APACHE (pulp: LICENSE) at the commit of the crate's
+.cargo_vcs_info.json, pinned by sha-256; all four are MIT or Apache-2.0 as declared. r-efi
+5.3.0 has no licence file either, but it is UEFI only and outside the six release targets.
+
+Notices: licenses/vendored-native-code.txt holds the texts above, copied unchanged from
+llama-cpp-sys-2 0.1.161, and scripts/third-party-notices.sh appends it to
+THIRD-PARTY-NOTICES.txt after the bundled data. The notices job in release.yml checks a line
+of each text and the crate entries llama-cpp-sys-2 and ring. ring's texts come through
+cargo-about's ring workaround (about.toml). On a bump of llama-cpp-2 or llama-cpp-sys-2, check
+the vendor folder and the CMake targets again and update the file.
+
+Linux musl: musl-tools has no C++ standard library for musl. The musl legs build with zig
+0.17.1 (PyPI ziglang) through cargo-zigbuild 0.24.1, both pinned by version and hash in
+scripts/ci/zig-requirements.txt; zig links musl and LLVM's libc++, libc++abi and libunwind
+statically. Those are build tools; the libc++ parts linked into the binary are Apache-2.0 WITH
+LLVM-exception, which asks for no notice in a binary. The static musl link of llama.cpp is not
+verified yet: it runs first in CI.
+
+Notes:
+
+- Subprocesses (AGENTS.md: no external processes). With llama.cpp's defaults, mtmd's video
+  input (MTMD_VIDEO, on unless LLAMA_SUBPROCESS is off) and common/subproc.cpp use the sheredom
+  subprocess.h code: mtmd_helper_bitmap_init_from_buf falls back to ffmpeg and ffprobe from
+  PATH, reachable through llama-cpp-2's `MtmdBitmap::from_file` and `from_buffer`. pagevision
+  uses only `from_image_data`. Two guards: clippy.toml forbids the two methods
+  (`disallowed-methods`), and the build turns the code off. llama-cpp-sys-2 passes every
+  `CMAKE_*` environment variable to CMake, so .cargo/config.toml sets `CMAKE_PROJECT_INCLUDE` to
+  cmake/llama-no-subprocess.cmake, which sets `LLAMA_SUBPROCESS` and `MTMD_VIDEO` OFF (cache,
+  FORCE); .cargo/config.toml itself sets `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON`. In CI the
+  rust-cache key includes the hash of both files, and scripts/ci/check-llama-cmake.sh fails a
+  job whose llama.cpp CMake cache has either option on or found an OpenSSL library. Checked on 2026-12-04 with a fresh
+  release build on macOS: the CMake cache has `LLAMA_SUBPROCESS:BOOL=OFF`, `MTMD_VIDEO:BOOL=OFF`
+  and `CMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON` and no OpenSSL library (before: ON, ON and
+  /opt/homebrew/lib/libssl.dylib found); libmtmd.a has no posix_spawn and no "ffprobe" string
+  (before: 7 posix_spawn symbols, 4 strings), libllama-common.a no posix_spawn (before: 7; only
+  the stub of common_subproc, whose create() always fails, and a help text naming ffprobe stay).
+  The release binary has no "ffmpeg" or "ffprobe" string before or after (the linker dropped the
+  unused code). Its posix_spawn and execvp imports (10) are the same before and after, so they
+  come from Rust code, not llama.cpp. llama-cpp-sys-2's build script does not rerun when these
+  variables change: after a change, `cargo clean -p llama-cpp-sys-2`.
+- musl itself (MIT) is linked statically into the Linux binaries, also before this change (Rust's
+  self-contained musl). THIRD-PARTY-NOTICES.txt does not carry its notice yet.

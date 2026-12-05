@@ -819,7 +819,13 @@ const BESIDE_SIZES: f32 = 6.0;
 fn value_of<'a, 'r>(all: &'a [Line<'r>], baselines: &Baselines, k: usize) -> Option<&'a Line<'r>> {
     let label = &all[k];
     let end = right_of(label);
-    let after = || all.iter().skip(k + 1).take(VALUE_LINES);
+    // A step per piece looked at, in each of the two looks below.
+    let after = || {
+        all.iter()
+            .skip(k + 1)
+            .take(VALUE_LINES)
+            .inspect(|_| crate::work::add(1))
+    };
     let beside = after()
         .filter(|v| {
             (v.y - label.y).abs() <= label.size / 2.0

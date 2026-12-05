@@ -148,6 +148,13 @@ pub enum Block {
     List {
         #[serde(default)]
         ordered: bool,
+        /// The number of the first item of an ordered list when it is not 1: `None` for 1 and
+        /// for a bullet list. Left out of the JSON when `None`, so a list without it is written
+        /// as before and an older consumer reads past it. Any `u32` is allowed: a list whose last
+        /// number passes nine digits (more than CommonMark reads) is written as a bullet list
+        /// with each item's number as its first text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u32>,
         /// One entry per list item, each a sequence of blocks.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         items: Vec<Vec<Block>>,
@@ -233,6 +240,26 @@ pub enum Block {
     },
     /// A thematic break.
     Rule {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<Anchor>,
+    },
+    /// What a local vision model read from a picture, a figure or a table of a page with a
+    /// text layer. It stands right after the block it reads and is never merged into the text
+    /// Rezzer read from the file.
+    ModelRead {
+        /// The ID of the target read (`page-1-pic-2`, `page-3/table-1`).
+        target: String,
+        /// The model's ID.
+        model: String,
+        /// The model's certainty, 0 to 1.
+        certainty: f32,
+        /// The reading. A paragraph with the role [`crate::VISION_NOTE_ROLE`] says how it
+        /// was read.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        blocks: Vec<Block>,
+        /// For a table Rezzer read: the cells whose text the model read otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        differs: Vec<crate::CellDiff>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         anchor: Option<Anchor>,
     },

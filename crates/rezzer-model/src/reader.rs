@@ -10,6 +10,7 @@ use rezzer_limits::Budget;
 
 use crate::document::{Detection, Document, SourceInfo};
 use crate::format::{Completeness, FormatId};
+use crate::vision::{VisionSelection, VisionTarget};
 
 /// Reads one family of formats into a [`Document`].
 ///
@@ -30,6 +31,9 @@ pub struct ReadOutcome {
     pub completeness: Completeness,
     /// Raw bytes of extracted assets, by [`crate::Asset`] id. Never serialized, never cached.
     pub blobs: Vec<Blob>,
+    /// The parts a vision model can read, when [`ReadOptions::vision`] asks for them. Never
+    /// serialized, never cached.
+    pub targets: Vec<VisionTarget>,
 }
 
 /// The bytes of one extracted asset. Deliberately no serde: it must never reach the
@@ -49,6 +53,8 @@ pub struct ReadOptions {
     pub extract_assets: bool,
     /// Fill `Document.geometry` where the reader knows the page geometry.
     pub geometry: bool,
+    /// Report the vision targets this selection can reach in `ReadOutcome::targets`.
+    pub vision: Option<VisionSelection>,
 }
 
 impl fmt::Debug for ReadOptions {
@@ -58,6 +64,7 @@ impl fmt::Debug for ReadOptions {
             .field("password", &password)
             .field("extract_assets", &self.extract_assets)
             .field("geometry", &self.geometry)
+            .field("vision", &self.vision)
             .finish()
     }
 }

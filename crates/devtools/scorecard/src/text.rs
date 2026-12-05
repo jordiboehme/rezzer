@@ -9,16 +9,79 @@
 /// The line break a table cell is written with in Markdown.
 const BREAK: &str = "<br>";
 
+/// The soft hyphen: a place where a word may be broken.
+const SOFT_HYPHEN: char = '\u{AD}';
+
+/// The bullet a list item or a tagged heading may start with.
+const BULLET: char = '\u{2022}';
+
+/// The most digits of a list number: CommonMark reads no more, so a longer number is no list
+/// label.
+const MAX_LIST_DIGITS: usize = 9;
+
 /// `text` with every run of white space as one space, `<br>` as white space, and none at the
-/// ends.
+/// ends. A soft hyphen before white space or at the end is a hyphen and the white space goes
+/// (a word broken there); a soft hyphen elsewhere goes. A hyphen and a space inside the text
+/// stay (`Brim- und Quill`); only where lines meet does a broken word join ([`join_lines`]).
+/// A bullet with white space at the start goes: it marks the text, it is no word of it. A
+/// start of 1 to 9 digits, `)` and a space reads the `)` as `.` (`22) Ink` is `22. Ink`).
 pub fn norm(text: &str) -> String {
     let text = text.replace(BREAK, " ");
-    let mut out = String::with_capacity(text.len());
+    let mut spaced = String::with_capacity(text.len());
     for word in text.split_whitespace() {
-        if !out.is_empty() {
+        if !spaced.is_empty() {
+            spaced.push(' ');
+        }
+        spaced.push_str(word);
+    }
+    let chars: Vec<char> = spaced.chars().collect();
+    let mut out = String::with_capacity(spaced.len());
+    let mut k = 0;
+    while k < chars.len() {
+        let c = chars[k];
+        let next = chars.get(k + 1).copied();
+        if c == SOFT_HYPHEN {
+            match next {
+                Some(' ') => {
+                    out.push('-');
+                    k += 2;
+                }
+                None => {
+                    out.push('-');
+                    k += 1;
+                }
+                Some(_) => k += 1,
+            }
+            continue;
+        }
+        out.push(c);
+        k += 1;
+    }
+    let mut start = out.chars();
+    if start.next() == Some(BULLET) && start.next() == Some(' ') {
+        out = out[BULLET.len_utf8() + 1..].to_string();
+    }
+    // A list number with a closing parenthesis reads as one with a point: the Markdown of a
+    // list prints either, and a cell may print `22)` where a list item has `22.`.
+    let digits = out.bytes().take_while(u8::is_ascii_digit).count();
+    if (1..=MAX_LIST_DIGITS).contains(&digits) && out[digits..].starts_with(") ") {
+        out.replace_range(digits..digits + 1, ".");
+    }
+    out
+}
+
+/// Normalised lines joined into one text: with a space, but without one after a hyphen that
+/// follows a letter when the next line starts with a letter (a word broken at the line end:
+/// `quill-` and `work` give `quill-work`). Empty lines are skipped.
+pub fn join_lines<S: AsRef<str>>(lines: &[S]) -> String {
+    let mut out = String::new();
+    for line in lines.iter().map(AsRef::as_ref).filter(|l| !l.is_empty()) {
+        let mut end = out.chars().rev();
+        let broken = end.next() == Some('-') && end.next().is_some_and(char::is_alphabetic);
+        if !out.is_empty() && !(broken && line.starts_with(char::is_alphabetic)) {
             out.push(' ');
         }
-        out.push_str(word);
+        out.push_str(line);
     }
     out
 }

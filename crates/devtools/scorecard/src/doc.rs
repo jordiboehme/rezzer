@@ -4,15 +4,20 @@
 
 //! A document as the facts see it: its texts in reading order, one unit per block, list item
 //! paragraph or table cell, with the lines of each; its tables as grids; its links and the
-//! kind of the region each block stands in. Form fields listed beside the body are not in it. Words Rezzer adds itself (the page
+//! kind of the region each block stands in. The first unit of each item of an ordered list
+//! carries the item's number as its label (`16.`), counted from the list's start: the Markdown
+//! prints it, so a fact can see a wrong number. Form fields listed beside the body are not in it. Words Rezzer adds itself (the page
 //! marker, "Found by" lines, picture notes, status marks) are left out: a fact is about the
 //! file.
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use rezzer_model::{Block, Cell, Document, Inline, RegionKind, RegionNote, Value};
 
-use crate::text::{Decimal, decimal_of, lines, norm};
+use crate::text::{Decimal, decimal_of, join_lines, lines, norm};
 
 /// Roles of paragraphs that hold Rezzer's own words.
 const OWN_ROLES: [&str; 3] = ["page", "found-by", "pictures"];
@@ -33,6 +38,28 @@ pub struct Unit {
     pub heading: Option<u8>,
     /// The table of a cell, as an index into [`View::tables`].
     pub table: Option<usize>,
+    /// The number of the list item this unit opens (`16.`), for the first unit of an item of an
+    /// ordered list. It is not in [`Unit::lines`] or [`Unit::text`].
+    pub label: Option<String>,
+    /// Whether the unit is a paragraph: running text, where two texts side by side are read as
+    /// one (unlike two pieces of a line kept as laid out).
+    pub paragraph: bool,
+}
+
+impl Unit {
+    /// The label, a space and the text; the text alone for a unit without a label.
+    pub fn labelled(&self) -> String {
+        self.said().into_owned()
+    }
+
+    /// [`Unit::labelled`], borrowed when there is no label.
+    pub fn said(&self) -> Cow<'_, str> {
+        match &self.label {
+            Some(label) if self.text.is_empty() => Cow::Borrowed(label.as_str()),
+            Some(label) => Cow::Owned(format!("{label} {}", self.text)),
+            None => Cow::Borrowed(self.text.as_str()),
+        }
+    }
 }
 
 /// A cell in the grid of a table: the unit of its text and the columns it covers.
@@ -75,17 +102,41 @@ pub fn short_name(name: &str) -> String {
     norm(last)
 }
 
+/// A stack of pieces of a run of blocks kept as laid out in the same columns
+/// ([`rezzer_model::spatial_runs`]): a chain of pieces of the run whose character columns
+/// overlap, top to bottom. A piece goes on the stack of the last piece over it in its columns
+/// when that piece is the only one there and stands over no other piece of this line; else it
+/// starts a stack. A line with text only in other columns does not part a stack: the lines of
+/// two columns side by side interleave, as a side note beside a column of heads. So a cell of
+/// several lines laid out in its column is one stack, and two cells that merge or part under
+/// each other are not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stack {
+    /// The texts of the pieces, normalised, top to bottom.
+    pub pieces: Vec<String>,
+}
+
 /// A document as the facts see it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     pub units: Vec<Unit>,
+    /// The stacks of the runs of blocks kept as laid out in the same columns (see [`Stack`]).
+    /// A text that stands down a stack stands in the read, though in no unit: it is not lost,
+    /// but it is no cell, row or pair either.
+    pub stacks: Vec<Stack>,
     pub tables: Vec<Table>,
-    /// The texts of all units in reading order, joined by spaces.
+    /// The texts of all units in reading order, each with its label, joined by spaces.
     pub stream: String,
+    /// Where the labels of [`Unit::label`] stand in [`View::stream`], as byte ranges: a text
+    /// found only inside one is no text of the file.
+    pub labels: Vec<Range<usize>>,
     /// The targets of the links, each with the unit it stands in.
     pub links: Vec<(String, usize)>,
     /// The mark the amounts of the document part their decimals with.
     pub decimal: Decimal,
+    /// The label and value spans of the lines `LABEL: VALUE`, read once when a fact first
+    /// needs them (see `check::line_pairs_of`).
+    pub(crate) line_pairs: OnceCell<Vec<(String, String)>>,
     /// The region listed for each anchor: the first, and a figure or a code only when no
     /// other region is listed there.
     regions: HashMap<String, RegionNote>,
@@ -120,14 +171,20 @@ impl View {
             }
         }
         view.blocks(&doc.body, &[]);
-        let texts: Vec<&str> = view
-            .units
-            .iter()
-            .map(|u| u.text.as_str())
-            .filter(|t| !t.is_empty())
-            .collect();
-        view.stream = texts.join(" ");
-        view.decimal = decimal_of(&view.stream);
+        let mut plain = Vec::new();
+        for unit in view.units.iter().filter(|u| !u.text.is_empty()) {
+            if !view.stream.is_empty() {
+                view.stream.push(' ');
+            }
+            if let Some(label) = &unit.label {
+                let at = view.stream.len();
+                view.labels.push(at..at + label.len());
+            }
+            view.stream.push_str(&unit.said());
+            plain.push(unit.text.as_str());
+        }
+        // A list number is no amount: the decimal mark is read from the texts alone.
+        view.decimal = decimal_of(&plain.join(" "));
         view
     }
 
@@ -149,6 +206,9 @@ impl View {
     fn blocks(&mut self, blocks: &[Block], around: &[String]) {
         for block in blocks {
             self.block(block, around);
+        }
+        for run in rezzer_model::spatial_runs(blocks) {
+            self.stacks.extend(stacks(run.iter().map(|&k| &blocks[k])));
         }
     }
 
@@ -184,7 +244,8 @@ impl View {
                     return;
                 }
                 let chain = View::chain(anchor.as_ref(), around);
-                self.inlines(inlines, chain, None, None);
+                let unit = self.inlines(inlines, chain, None, None);
+                self.units[unit].paragraph = true;
             }
             Block::Task {
                 inlines, anchor, ..
@@ -192,10 +253,20 @@ impl View {
                 let chain = View::chain(anchor.as_ref(), around);
                 self.inlines(inlines, chain, None, None);
             }
-            Block::List { items, anchor, .. } => {
+            Block::List {
+                items,
+                anchor,
+                ordered,
+                start,
+            } => {
                 let chain = View::chain(anchor.as_ref(), around);
-                for item in items {
+                let first = u64::from(start.unwrap_or(1));
+                for (n, item) in items.iter().enumerate() {
+                    let from = self.units.len();
                     self.blocks(item, &chain);
+                    if *ordered {
+                        self.label_item(from, first + n as u64);
+                    }
                 }
             }
             Block::Table {
@@ -238,8 +309,25 @@ impl View {
                     self.links.push((target.trim().to_string(), unit));
                 }
             }
-            Block::Media { .. } | Block::Rule { .. } => {}
+            // A model's reading is no text of the file.
+            Block::Media { .. } | Block::Rule { .. } | Block::ModelRead { .. } => {}
         }
+    }
+
+    /// Gives the first unit with text from `from` on, when it is no table cell, the label of
+    /// item `number`: the number and a point, as the Markdown prints it. A unit that opens a
+    /// nested item as well keeps both labels, the outer one first.
+    fn label_item(&mut self, from: usize, number: u64) {
+        let Some(unit) = self.units[from..].iter_mut().find(|u| !u.text.is_empty()) else {
+            return;
+        };
+        if unit.table.is_some() {
+            return;
+        }
+        unit.label = Some(match unit.label.take() {
+            Some(inner) => format!("{number}. {inner}"),
+            None => format!("{number}."),
+        });
     }
 
     /// Adds a unit of `lines` and gives its index.
@@ -255,13 +343,16 @@ impl View {
             .map(String::as_str)
             .filter(|l| !l.is_empty())
             .collect();
-        let text = held.join(" ");
+        // A word broken at the end of a line joins over the lines.
+        let text = join_lines(&held);
         self.units.push(Unit {
             lines,
             text,
             anchors,
             heading,
             table,
+            label: None,
+            paragraph: false,
         });
         self.units.len() - 1
     }
@@ -331,6 +422,71 @@ impl View {
             region,
         });
     }
+}
+
+/// The stacks of a run of blocks kept as laid out (see [`Stack`]): its lines with text, top
+/// to bottom, each piece over the character columns it covers. Pieces without text are left
+/// out, as the Markdown leaves them out.
+fn stacks<'a>(run: impl Iterator<Item = &'a Block>) -> Vec<Stack> {
+    let lines: Vec<Vec<(u64, u64, String)>> = run
+        .filter_map(|b| match b {
+            Block::Spatial { lines, .. } => Some(lines),
+            _ => None,
+        })
+        .flatten()
+        .map(|l| {
+            l.pieces
+                .iter()
+                .map(|p| (p.col, norm(&p.text)))
+                .filter(|(_, t)| !t.is_empty())
+                .map(|(col, t)| {
+                    let from = u64::from(col);
+                    (from, from + t.chars().count() as u64, t)
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let over = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
+    let mut out: Vec<Stack> = Vec::new();
+    // The last piece in each column so far: its columns and the stack it is on. They never
+    // overlap each other.
+    let mut open: Vec<((u64, u64), usize)> = Vec::new();
+    for line in lines {
+        let mut next = Vec::with_capacity(line.len());
+        for (from, to, text) in &line {
+            let at = (*from, *to);
+            let mut above = open.iter().filter(|(o, _)| over(*o, at));
+            let goes_on = match (above.next(), above.next()) {
+                (Some(&(o, s)), None)
+                    if line.iter().filter(|(f, t, _)| over(o, (*f, *t))).count() == 1 =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            };
+            let s = match goes_on {
+                Some(s) => {
+                    out[s].pieces.push(text.clone());
+                    s
+                }
+                None => {
+                    out.push(Stack {
+                        pieces: vec![text.clone()],
+                    });
+                    out.len() - 1
+                }
+            };
+            next.push((at, s));
+        }
+        // A column this line has no text in stays open below it.
+        next.extend(
+            open.iter()
+                .filter(|(o, _)| !line.iter().any(|(f, t, _)| over(*o, (*f, *t)))),
+        );
+        open = next;
+    }
+    out
 }
 
 /// The text of `inlines` with a line feed at each line break, and the targets of its links.

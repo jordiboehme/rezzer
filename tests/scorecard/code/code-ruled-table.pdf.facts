@@ -1,0 +1,23 @@
+# Written by hand from the content tables of the generator (code_blocks.rs: RUNNING, the
+# listing of Head::Listing, OPTIONS). A code page over a ruled table with names in the face.
+# Not measured (a gap of the fact kinds): whether a run reads as a code span or a line as
+# code, and the indentation of a listing; a text fact holds in a block of any kind.
+text: The pipe reads each new file once and keeps a note of the files it has read so far, [text]
+text: pipe: [text]
+text: name: load_events [text]
+text: stage: gamma_stage [text]
+text: mode: append [text]
+row: Name | Meaning | Default [table]
+row: batch_size | Rows read in one step | 500 [table]
+row: retry_count | Tries before the pipe gives up | 3 [table]
+row: timeout | Seconds to wait for a file | 30 [table]
+row: target_table | Where the rows are written | events [table]
+not_row: batch_size | 3 [table]
+not_row: timeout | 500 [table]
+not_row: name | load_events [table]
+not_row: stage | gamma_stage [table]
+order: pipe: << name: load_events [order]
+order: mode: append << Name [order]
+order: batch_size << retry_count [order]
+order: retry_count << timeout [order]
+order: timeout << target_table [order]

@@ -44,6 +44,20 @@ fn rate_over_its_divider_pairs_by_its_mark() {
     assert!(broken.is_empty(), "{broken:#?}\n{:#?}", blocks(&out));
 }
 
+/// A header grid whose tax class label carries a raised footnote marker, on a page without a
+/// legend: the label reads with its marker set apart (`Stkl 1`), never glued to it as one
+/// word, and every field pairs.
+#[test]
+fn a_header_grid_label_with_a_marker_reads_set_apart() {
+    let b = shape_page(&REAL, header_grid);
+    let out = read_pages(&[&b]);
+    let broken = check_fields(&out, &b);
+    assert!(broken.is_empty(), "{broken:#?}\n{:#?}", blocks(&out));
+    let labels: Vec<String> = pairs_of(blocks(&out)).into_iter().map(|p| p.0).collect();
+    assert!(labels.iter().any(|l| l == "Stkl 1"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Stkl1"), "{labels:?}");
+}
+
 #[test]
 fn rate_over_its_divider_without_a_mark_names_only_its_fields() {
     let g = Geo {

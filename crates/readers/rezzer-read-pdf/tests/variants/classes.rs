@@ -506,9 +506,9 @@ fn wrapped_text_beside_stacked_values(v: &Variant) -> Sheet {
 
 /// An item over its article number beside a unit price and a total,
 /// each a net over a gross amount under a title of two lines: one record a drawn row, each cell
-/// its two lines. Every line fills the band, so the band rule of the older ruled reader
-/// cuts each drawn row in two rows (the article number with the gross amounts): a known class
-/// (`known.rs`, kept after 0.1.0), not the wanted reading.
+/// its two lines. Every line fills the band, so the band rule alone would cut each drawn row in
+/// two rows; the titles of one, two and two lines prove that each band is one record of two
+/// lines, so each drawn row reads as one row, each cell its two lines.
 fn item_beside_net_over_gross(v: &Variant) -> Sheet {
     let rows: [&[&[&str]]; 2] = [
         &[

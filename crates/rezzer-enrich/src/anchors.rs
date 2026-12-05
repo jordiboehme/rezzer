@@ -274,6 +274,7 @@ pub(crate) fn block_anchor(block: &Block) -> Option<&Anchor> {
         | Block::Media { anchor, .. }
         | Block::Callout { anchor, .. }
         | Block::Rule { anchor }
+        | Block::ModelRead { anchor, .. }
         | Block::Task { anchor, .. } => anchor.as_ref(),
     }
 }

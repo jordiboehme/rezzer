@@ -88,6 +88,7 @@ fn table(rows: usize, cols: usize, range: Option<&str>) -> Block {
 fn list(entries: usize) -> Block {
     Block::List {
         ordered: false,
+        start: None,
         items: (0..entries)
             .map(|i| vec![para(&format!("entry {i}"))])
             .collect(),

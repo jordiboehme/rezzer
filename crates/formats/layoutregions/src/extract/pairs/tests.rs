@@ -1736,3 +1736,253 @@ fn rows_of_a_table_with_a_wrapped_cell_are_no_columns() {
     assert!(with(&|r| r[5].text = "Morgan 12".into()));
     assert!(!with(&|r| r[5].text = "1.250,00".into()));
 }
+
+/// The texts of the labels of one line: the word runs of `words` (text, x) in size 6.6, each
+/// with a raised run of `raised` (text, x) in size 4.7, 1.9 above the baseline (as a form sets
+/// a footnote marker), grouped by [`strips::labels_in_line`]. A label's text is its runs as
+/// the reader joins them: one after the other, a run that [`markers_apart`] names after one
+/// space.
+fn label_texts(words: &[(&str, f32)], raised: &[(&str, f32)]) -> Vec<String> {
+    let mut runs: Vec<TextRun> = words.iter().map(|&(t, x)| run(t, x, 700.0, 6.6)).collect();
+    runs.extend(raised.iter().map(|&(t, x)| run(t, x, 701.9, 4.7)));
+    let line: Vec<usize> = (0..runs.len()).collect();
+    strips::labels_in_line(&runs, &line)
+        .into_iter()
+        .map(|label| {
+            let parts: Vec<TextRun> = label.iter().map(|&i| runs[i].clone()).collect();
+            let apart = markers_apart(&parts);
+            let mut text = String::new();
+            for (k, r) in parts.iter().enumerate() {
+                if apart.contains(&k) {
+                    text.push(' ');
+                }
+                text.push_str(&r.text);
+            }
+            text
+        })
+        .collect()
+}
+
+/// The x right after the word run `t` at `x` in size 6.6 (see [`run`]): where a raised marker
+/// set right after it starts.
+fn after(t: &str, x: f32) -> f32 {
+    x + 0.6 * 6.6 * t.chars().count() as f32
+}
+
+#[test]
+fn a_raised_marker_is_set_apart_from_its_label() {
+    let texts = label_texts(
+        &[("Tally", 50.0), ("Rate %", 200.0)],
+        &[("1", after("Tally", 50.0)), ("8", after("Rate %", 200.0))],
+    );
+    assert_eq!(texts, ["Tally 1", "Rate % 8"]);
+}
+
+#[test]
+fn a_raised_star_is_set_apart_from_its_label() {
+    let texts = label_texts(&[("Tally", 50.0)], &[("*", after("Tally", 50.0))]);
+    assert_eq!(texts, ["Tally *"]);
+}
+
+#[test]
+fn an_ordinal_suffix_in_a_label_stays() {
+    let texts = label_texts(&[("21", 50.0)], &[("st", after("21", 50.0))]);
+    assert_eq!(texts, ["21st"]);
+}
+
+#[test]
+fn a_unit_power_in_a_label_stays() {
+    let texts = label_texts(
+        &[("Floor m", 50.0), ("Tank cm", 200.0)],
+        &[
+            ("2", after("Floor m", 50.0)),
+            ("3", after("Tank cm", 200.0)),
+        ],
+    );
+    assert_eq!(texts, ["Floor m2", "Tank cm3"]);
+    // A unit in brackets is the same unit.
+    let texts = label_texts(&[("Floor (m", 50.0)], &[("2", after("Floor (m", 50.0))]);
+    assert_eq!(texts, ["Floor (m2"]);
+    // A compound unit keeps its power: its last part is the unit word.
+    let texts = label_texts(
+        &[
+            ("Density kg/m", 50.0),
+            ("Load N/mm", 200.0),
+            ("Flow l·m", 350.0),
+        ],
+        &[
+            ("3", after("Density kg/m", 50.0)),
+            ("2", after("Load N/mm", 200.0)),
+            ("2", after("Flow l·m", 350.0)),
+        ],
+    );
+    assert_eq!(texts, ["Density kg/m3", "Load N/mm2", "Flow l·m2"]);
+    // A last part that is no unit word is no unit: the marker stays apart.
+    let texts = label_texts(&[("Rate a/mx", 50.0)], &[("2", after("Rate a/mx", 50.0))]);
+    assert_eq!(texts, ["Rate a/mx 2"]);
+}
+
+/// [`COMPOUND_UNIT_WORDS`] both ways: `s` after a `/` takes its power (`m/s2`); a lone `s`
+/// word, or one that ends a longer word, does not, and its raised digit is a marker.
+#[test]
+fn seconds_take_a_power_only_in_a_compound_unit() {
+    let texts = label_texts(
+        &[("Pull m/s", 50.0), ("Spin rad·s", 200.0)],
+        &[
+            ("2", after("Pull m/s", 50.0)),
+            ("2", after("Spin rad·s", 200.0)),
+        ],
+    );
+    assert_eq!(texts, ["Pull m/s2", "Spin rad·s2"]);
+    let texts = label_texts(
+        &[("Item s", 50.0), ("Tallys", 200.0)],
+        &[("2", after("Item s", 50.0)), ("2", after("Tallys", 200.0))],
+    );
+    assert_eq!(texts, ["Item s 2", "Tallys 2"]);
+}
+
+#[test]
+fn a_raised_digit_after_a_digit_is_set_apart() {
+    let texts = label_texts(&[("Box 4", 50.0)], &[("2", after("Box 4", 50.0))]);
+    assert_eq!(texts, ["Box 4 2"]);
+}
+
+#[test]
+fn a_raised_digit_after_in_is_set_apart() {
+    let texts = label_texts(&[("Paid in", 50.0)], &[("3", after("Paid in", 50.0))]);
+    assert_eq!(texts, ["Paid in 3"]);
+}
+
+/// [`UNIT_WORDS`] both ways: a raised `2` after a word of the list is a power and stays, after
+/// a word that is not on it a marker; after a unit word only a `2` or a `3` is a power.
+#[test]
+fn the_unit_words_move_both_ways() {
+    for unit in UNIT_WORDS {
+        let texts = label_texts(&[(unit, 50.0)], &[("2", after(unit, 50.0))]);
+        assert_eq!(texts, [format!("{unit}2")]);
+    }
+    let texts = label_texts(&[("mx", 50.0)], &[("2", after("mx", 50.0))]);
+    assert_eq!(texts, ["mx 2"]);
+    let texts = label_texts(&[("in", 50.0)], &[("2", after("in", 50.0))]);
+    assert_eq!(texts, ["in 2"]);
+    let texts = label_texts(&[("m", 50.0)], &[("5", after("m", 50.0))]);
+    assert_eq!(texts, ["m 5"]);
+}
+
+/// A marker that the page's legend explains is a note run: it stays a footnote reference.
+#[test]
+fn a_raised_marker_the_legend_explains_is_no_marker_set_apart() {
+    struct Noted(TextRun);
+    impl LineRun for Noted {
+        fn text(&self) -> &str {
+            self.0.text()
+        }
+        fn x(&self) -> f32 {
+            self.0.x
+        }
+        fn y(&self) -> f32 {
+            self.0.y
+        }
+        fn w(&self) -> f32 {
+            self.0.w
+        }
+        fn h(&self) -> f32 {
+            self.0.h
+        }
+        fn size(&self) -> f32 {
+            self.0.size
+        }
+        fn bold(&self) -> bool {
+            false
+        }
+        fn italic(&self) -> bool {
+            false
+        }
+        fn font(&self) -> u32 {
+            0
+        }
+        fn line(&self) -> u32 {
+            0
+        }
+        fn off_axis(&self) -> bool {
+            false
+        }
+        fn note(&self) -> bool {
+            self.0.text == "1"
+        }
+        fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
+            std::iter::empty()
+        }
+    }
+    let runs = [
+        Noted(run("Tally", 50.0, 700.0, 6.6)),
+        Noted(run("1", after("Tally", 50.0), 701.9, 4.7)),
+    ];
+    assert!(markers_apart(&runs).is_empty());
+}
+
+/// In a line of running text too a raised digit or star after a number is a marker written
+/// apart, never read into the number; a raised ordinal after a number stays with it.
+#[test]
+fn a_raised_marker_after_a_number_in_running_text_is_set_apart() {
+    let line = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+            run(" goes on", after(base, 50.0) + 2.8, 700.0, 6.6),
+        ];
+        crate::line::text_line(&runs).text
+    };
+    assert_eq!(line("Tally 100", "1"), "Tally 100 1 goes on");
+    assert_eq!(line("Tally 100", "*"), "Tally 100 * goes on");
+    assert_eq!(line("Tally 21", "st"), "Tally 21st goes on");
+    // After the point or comma that follows a number too: no decimal is made.
+    assert_eq!(line("Tally 2025.", "1"), "Tally 2025. 1 goes on");
+    assert_eq!(line("Tally 100,", "1"), "Tally 100, 1 goes on");
+    // A word that ends in a point takes no such rule.
+    assert_eq!(line("Tally mtl.", "1"), "Tally mtl.1 goes on");
+    // A number with its decimal comma is a number too.
+    assert_eq!(line("Tally 1,5", "1"), "Tally 1,5 1 goes on");
+    // A raised digit after a number with no mark is a marker, also where it could be a power:
+    // the read today, written apart.
+    assert_eq!(line("Tally 10", "6"), "Tally 10 6 goes on");
+}
+
+/// Two raised digits right after a number that ends with a point or comma are its cents (a
+/// price set as `12,⁵⁰`): they join it. A single raised digit or a star there is a marker and
+/// stays apart (`2025.` with a raised `2`).
+#[test]
+fn raised_cents_after_a_number_and_its_mark_join_it() {
+    let line = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+            run(" goes on", after(base, 50.0) + 5.6, 700.0, 6.6),
+        ];
+        crate::line::text_line(&runs).text
+    };
+    assert_eq!(line("Tally 12,", "50"), "Tally 12,50 goes on");
+    assert_eq!(line("Tally 9.", "99"), "Tally 9.99 goes on");
+    assert_eq!(line("Tally 12,", "5"), "Tally 12, 5 goes on");
+    assert_eq!(line("Tally 2025.", "2"), "Tally 2025. 2 goes on");
+    assert_eq!(line("Tally 12,", "*"), "Tally 12, * goes on");
+    // Two raised digits right after the number with no mark are no cents: a marker.
+    assert_eq!(line("Tally 12", "50"), "Tally 12 50 goes on");
+}
+
+/// In a cell or a pair value, raised cents after a number and its mark join it too; a single
+/// raised digit there is set apart.
+#[test]
+fn raised_cents_in_a_cell_are_not_set_apart() {
+    let cell = |base: &str, raised: &str| {
+        let runs = [
+            run(base, 50.0, 700.0, 6.6),
+            run(raised, after(base, 50.0), 701.9, 4.7),
+        ];
+        markers_apart(&runs)
+    };
+    assert!(cell("12,", "50").is_empty());
+    assert!(cell("9.", "99").is_empty());
+    assert_eq!(cell("12,", "5"), [1]);
+    assert_eq!(cell("12", "50"), [1]);
+}

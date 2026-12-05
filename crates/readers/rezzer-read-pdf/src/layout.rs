@@ -10,6 +10,7 @@
 //! reading order; a paragraph ends at a vertical gap over 1.5 times the line height, at a
 //! change of font size and where the text moves up (the next column).
 
+use std::borrow::Cow;
 use std::cell::Cell as Counter;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -26,7 +27,7 @@ use rezzer_model::{
 use layoutregions::GapIn;
 use layoutregions::extract::spatial::SpatialFrame;
 use layoutregions::extract::text::{
-    Demotion, TextBlock, TextCx, continues, list_marker, next_block, signed_amount,
+    Demotion, ListMark, TextBlock, TextCx, continues, list_marker, next_block, signed_amount,
 };
 #[cfg(doc)]
 use layoutregions::file::FileFacts;
@@ -236,6 +237,9 @@ pub(crate) struct Style {
     facts: layoutregions::file::FileFacts,
     /// The facts as the typers look them up.
     index: layoutregions::typers::FileIndex,
+    /// The listings in a monospaced face that go on over a page break as code, by page (see
+    /// [`layoutregions::segment::mono::listing_edges`]).
+    pub(crate) code_edges: BTreeMap<u32, layoutregions::segment::mono::Edges>,
 }
 
 /// One visual line.
@@ -281,6 +285,9 @@ impl LineRun for Run {
     fn note(&self) -> bool {
         self.note
     }
+    fn mono(&self) -> bool {
+        crate::text::is_monospaced(self.family)
+    }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.gaps.iter().map(|g| GapIn {
             words: g.words,
@@ -308,7 +315,7 @@ impl Style {
     ) -> (Style, bool) {
         let (facts, stopped) = file::learn_until(pages, tagged, &ends_in_amount, stop);
         let index = layoutregions::typers::FileIndex::new(&facts);
-        let style = Style {
+        let mut style = Style {
             body_size: facts.body_size,
             heading_sizes: facts.heading_sizes.clone(),
             running: RunningIndex::new(&facts.running),
@@ -316,8 +323,71 @@ impl Style {
             legends: facts.legends.clone(),
             facts,
             index,
+            code_edges: BTreeMap::new(),
         };
+        // A tagged file finds them on the runs its tags keep (see
+        // [`Style::listing_edges_kept`]), so it does not look at all runs first.
+        if !stopped && !tagged {
+            style.code_edges = style.listing_edges(pages, &|p| Cow::Borrowed(p.runs));
+        }
         (style, stopped)
+    }
+
+    /// Finds the listings that go on over a page break again on the runs each page's flow
+    /// keeps (`kept`, see [`flow_runs`]), so that the listing edges and the one judgement of a
+    /// page's face (see [`judge_face`]) read the same runs: on a tagged page an ActualText
+    /// drops the runs it stands for.
+    pub(crate) fn listing_edges_kept<'a>(
+        &mut self,
+        pages: &[PageText<'a>],
+        kept: &dyn Fn(&PageText<'a>) -> Vec<Run>,
+    ) {
+        self.code_edges = self.listing_edges(pages, &|p| Cow::Owned(kept(p)));
+    }
+
+    /// The listings in a monospaced face that go on over a page break as code (see
+    /// [`layoutregions::segment::mono::listing_edges`]): each page's runs in the order of
+    /// their places, its running headers and footers named. Only pages with a run in a
+    /// monospaced face are copied and looked at: a listing goes on over a break only between
+    /// two of them, and every other page stands as a page without runs.
+    fn listing_edges<'a>(
+        &self,
+        pages: &[PageText<'a>],
+        flow: &dyn Fn(&PageText<'a>) -> Cow<'a, [Run]>,
+    ) -> BTreeMap<u32, layoutregions::segment::mono::Edges> {
+        use layoutregions::segment::mono::{EdgePage, listing_edges};
+        if !pages
+            .iter()
+            .any(|p| p.runs.iter().any(|r| crate::text::is_monospaced(r.family)))
+        {
+            return BTreeMap::new();
+        }
+        let per_page: Vec<(Vec<layoutregions::TextRun>, Vec<u32>)> = pages
+            .iter()
+            .map(|p| {
+                if !p.runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+                    return (Vec::new(), Vec::new());
+                }
+                // The runs of the page's flow, and its running lines found on all its runs, as
+                // the layout finds them (`running_of` before `classified`).
+                let runs = flow(p);
+                let mut order: Vec<&Run> = runs.iter().collect();
+                order.sort_by(|a, b| a.line.cmp(&b.line).then(a.x.total_cmp(&b.x)));
+                let texts = order.into_iter().map(crate::engine::text_run).collect();
+                let furniture = self.running.running_lines(p.runs, p.height);
+                (texts, furniture)
+            })
+            .collect();
+        let edge_pages: Vec<EdgePage<'_>> = per_page
+            .iter()
+            .map(|(texts, furniture)| EdgePage { texts, furniture })
+            .collect();
+        pages
+            .iter()
+            .zip(listing_edges(&edge_pages))
+            .filter(|(_, e)| e.starts.is_some() || e.ends.is_some())
+            .map(|(p, e)| (p.page, e))
+            .collect()
     }
 
     /// The band of each line that is a running header or footer on its page (see
@@ -612,6 +682,9 @@ impl LineRun for NoteRun<'_> {
     fn note(&self) -> bool {
         self.0.shift == layoutregions::Shift::Raised
     }
+    fn mono(&self) -> bool {
+        self.0.font_kind == layoutregions::FontKind::Monospace
+    }
     fn gaps(&self) -> impl Iterator<Item = GapIn> + '_ {
         self.0.gaps.iter().copied()
     }
@@ -725,40 +798,9 @@ pub(crate) fn engine_decisions_why(
     pages: &[layoutregions::PageIn],
     tagged: bool,
 ) -> Vec<Vec<DecisionWhy>> {
-    // The lines of a file are learned with their runs in the order of their places,
-    // whatever order they are handed in (`file::learn` sorts them), on this path and on the
-    // read's (`Style::learn` in `lay_out`): the body size, the heading sizes and the running
-    // lines do not change with the order of the runs. The legend of a page is the exception:
-    // it is read in the order handed in, because only the reader's order says that a
-    // reference number opens its line, and it names its runs by the ids of the page handed
-    // in (`decide` renames them for the page in place order). For a tagged file the read
-    // learns before the runs an ActualText replaces are dropped, so there the set of runs
-    // differs. The metamorphic tests compare the facts of the two orders
-    // (`engine_facts_by_order`), and the facts of the lines also with the runs shuffled.
-    //
-    // This path has no reader's order to keep: its pages may come with their runs shuffled.
-    // So it reads the legends from the pages in place order, which is the reader's order on
-    // nearly every page.
-    let [_, facts] = engine_facts_by_order(pages, tagged);
-    let index = layoutregions::typers::FileIndex::new(&facts);
-    let limits = layoutregions::Limits::default();
-    let no_pre: HashMap<u32, usize> = HashMap::new();
-    let no_signal = |_: usize| -> (layoutregions::Signal, bool) {
-        unreachable!("no run is in a part of today's reading")
-    };
-    pages
-        .iter()
-        .map(|page| {
-            let grids = layoutregions::segment::drawn::grids(&page.rules);
-            let decided = decide::decide(
-                page,
-                &grids,
-                (&facts, &index),
-                &ends_in_amount,
-                (&no_pre, &no_signal),
-                &limits,
-                &|| false,
-            );
+    engine_decided(pages, tagged)
+        .into_iter()
+        .map(|decided| {
             (0..decided.decisions.len())
                 .map(|k| {
                     // What made the segment and each one over it, innermost first.
@@ -795,6 +837,82 @@ pub(crate) fn engine_decisions_why(
                     (d.kind, prims, made.join("<"), why)
                 })
                 .collect()
+        })
+        .collect()
+}
+
+/// How the engine alone judges the use of the monospaced face of each page of `pages` (see
+/// [`layoutregions::segment::mono::judged`]), on the path of [`engine_decisions_why`]; `None`
+/// for a page without a run in the face. A page the host judged keeps its judgement.
+pub(crate) fn engine_faces(
+    pages: &[layoutregions::PageIn],
+    tagged: bool,
+) -> Vec<Option<layoutregions::segment::mono::Face>> {
+    engine_decided(pages, tagged)
+        .into_iter()
+        .map(|d| d.segs.face.map(|f| f.face))
+        .collect()
+}
+
+/// The decisions of the region engine alone on each of `pages` (see [`engine_decisions_why`]).
+fn engine_decided(pages: &[layoutregions::PageIn], tagged: bool) -> Vec<decide::Decided> {
+    // The lines of a file are learned with their runs in the order of their places,
+    // whatever order they are handed in (`file::learn` sorts them), on this path and on the
+    // read's (`Style::learn` in `lay_out`): the body size, the heading sizes and the running
+    // lines do not change with the order of the runs. The legend of a page is the exception:
+    // it is read in the order handed in, because only the reader's order says that a
+    // reference number opens its line, and it names its runs by the ids of the page handed
+    // in (`decide` renames them for the page in place order). For a tagged file the read
+    // learns before the runs an ActualText replaces are dropped, so there the set of runs
+    // differs. The metamorphic tests compare the facts of the two orders
+    // (`engine_facts_by_order`), and the facts of the lines also with the runs shuffled.
+    //
+    // This path has no reader's order to keep: its pages may come with their runs shuffled.
+    // So it reads the legends from the pages in place order, which is the reader's order on
+    // nearly every page.
+    let [_, facts] = engine_facts_by_order(pages, tagged);
+    let index = layoutregions::typers::FileIndex::new(&facts);
+    let limits = layoutregions::Limits::default();
+    let no_pre: HashMap<u32, usize> = HashMap::new();
+    let no_signal = |_: usize| -> (layoutregions::Signal, bool) {
+        unreachable!("no run is in a part of today's reading")
+    };
+    // The listings over page breaks, from the pages in place order, their running headers and
+    // footers named by the running lines the facts learned, as the read names them
+    // (`Style::listing_edges`).
+    let ordered: Vec<layoutregions::PageIn> = pages
+        .iter()
+        .map(|p| layoutregions::RunOrder::of(p).map_or_else(|| p.clone(), |o| o.page))
+        .collect();
+    let running = RunningIndex::new(&facts.running);
+    let furniture: Vec<Vec<u32>> = ordered
+        .iter()
+        .map(|p| running.running_lines(&p.texts, p.size[1]))
+        .collect();
+    let edges = layoutregions::segment::mono::listing_edges(
+        &ordered
+            .iter()
+            .zip(&furniture)
+            .map(|(p, furniture)| layoutregions::segment::mono::EdgePage {
+                texts: &p.texts,
+                furniture,
+            })
+            .collect::<Vec<_>>(),
+    );
+    pages
+        .iter()
+        .enumerate()
+        .map(|(n, page)| {
+            let grids = layoutregions::segment::drawn::grids(&page.rules);
+            decide::decide(
+                page,
+                &grids,
+                (&facts, &index, edges.get(n).copied().unwrap_or_default()),
+                &ends_in_amount,
+                (&no_pre, &no_signal),
+                &limits,
+                &|| false,
+            )
         })
         .collect()
 }
@@ -923,8 +1041,8 @@ impl Flow {
 
     /// The flow parted by the class of each run (`class`, by index): one flow for each of
     /// [`Class::ALL`], each in the flow's order. The runs move, nothing is copied.
-    fn parted(self, class: &[Class]) -> [Flow; 7] {
-        let mut out: [Flow; 7] = Default::default();
+    fn parted(self, class: &[Class]) -> [Flow; 8] {
+        let mut out: [Flow; 8] = Default::default();
         let places = self.at.into_iter().zip(self.ids);
         for (i, ((r, s), (a, id))) in self
             .runs
@@ -1325,6 +1443,70 @@ impl Places {
     }
 }
 
+/// The line numbers of the running headers and footers of the page of `runs`, a page of
+/// `height`, when a run of the page is set in the monospaced face (else none): the engine
+/// judges the page's use of the face without them (see [`judge_face`]). They are found on the
+/// runs as the page gives them, before the flow is built.
+fn running_of(height: f32, runs: &[Run], cx: &Context<'_>) -> Vec<u32> {
+    if !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return Vec::new();
+    }
+    cx.style.running.running_lines(runs, height)
+}
+
+/// Judges once how the page uses its monospaced face (see
+/// [`layoutregions::segment::mono::judged`]), on the page as the region engine takes it
+/// (`engine_in`, whose run i is run i of `flow`), in the order of its places, and hands the
+/// judgement to the engine in [`layoutregions::PageIn::face`] by the ids of `engine_in`: the
+/// segmentation, the typers, the pre-pass readers and the blocks all read it, and none judges
+/// again. The engine judges the page without its running lines (`running`, see
+/// [`running_of`]), and names the runs that leave the face with the judgement
+/// ([`layoutregions::segment::mono::out_of_face`]): those of the running lines (a form's number
+/// at the foot of each page is no code), and on a page whose face is the face of its data
+/// every run but a listing that goes on from or onto another page as code, so no rule of code
+/// reads a print run's values, addresses or rows. Those runs are no longer taken for
+/// monospaced. The use of the face, `None` on a page without a run in it.
+fn judge_face(
+    engine_in: &mut layoutregions::PageIn,
+    flow: &mut Flow,
+    cx: &Context<'_>,
+    running: &[u32],
+) -> Option<layoutregions::segment::mono::Face> {
+    use layoutregions::FaceIn;
+    use layoutregions::segment::mono::Face;
+    engine_in.face = FaceIn::Unjudged;
+    if !engine_in
+        .texts
+        .iter()
+        .any(|r| r.font_kind == layoutregions::FontKind::Monospace)
+    {
+        engine_in.face = FaceIn::NoFace;
+        return None;
+    }
+    let edges = cx
+        .style
+        .code_edges
+        .get(&engine_in.page)
+        .copied()
+        .unwrap_or_default();
+    let per_line = layoutregions::extract::table::texted_per_line(&engine_in.texts);
+    let face = layoutregions::segment::mono::judged(engine_in, &per_line, edges, running);
+    let out = layoutregions::segment::mono::out_of_face(face.as_ref(), &engine_in.texts, running);
+    for i in out {
+        let (r, t) = (&mut flow.runs[i as usize], &mut engine_in.texts[i as usize]);
+        r.family &= !crate::text::MONOSPACED;
+        // The family key never carries the face (see `engine::text_run`): only the kind moves.
+        t.font_kind = layoutregions::FontKind::Unknown;
+    }
+    let Some(face) = face else {
+        engine_in.face = FaceIn::NoFace;
+        return None;
+    };
+    let use_of: Face = face.face;
+    engine_in.face = FaceIn::Judged(face);
+    Some(use_of)
+}
+
 /// A run taken out of a [`Flow`], with its slot, its place and its id.
 pub(crate) struct Taken {
     pub run: Run,
@@ -1412,6 +1594,7 @@ fn page_blocks_until(
 ) -> Laid {
     // The page's text, the measure the work of its detectors is held to.
     crate::work::add(runs.len() as u64);
+    let running = running_of(height, &runs, cx);
     let mut probes: Vec<(f32, f32, usize)> = points
         .iter()
         .enumerate()
@@ -1436,7 +1619,7 @@ fn page_blocks_until(
     }
     let mut flow = match cx.tree {
         Some(tree) => {
-            let (mut runs, mut slots) = classified(runs, tree, cx);
+            let (mut runs, mut slots) = classified(runs, tree, cx.roles);
             tagged_columns(&mut runs, &mut slots);
             Flow::new(runs, slots)
         }
@@ -1457,6 +1640,8 @@ fn page_blocks_until(
             p
         }
     };
+    // The one judgement of the face, which the code spans are read by (see `mono::code_spans`).
+    built.face = judge_face(&mut engine_in, &mut flow, cx, &running);
     let slots = flow.slots.clone();
     let mut notes: Vec<(String, LossReason, Severity)> = Vec::new();
     let mut placed: Vec<Placed> = Vec::new();
@@ -1542,12 +1727,15 @@ fn page_blocks_until(
         notes: today_notes,
         unsure: today_unsure,
         doubts: today_doubts,
+        laid: today_laid,
         issues: today_issues,
         cells: today_cells,
         own_lines: today_own_lines,
     } = reading;
     // The runs of blocks side by side that a wrapped paragraph shows: their lines stay lines.
     let mut own_lines: HashSet<u32> = today_own_lines.into_iter().collect();
+    // The runs the table readers keep as laid out, aligned (see `tables::Found::laid`).
+    let mut laid_runs: HashSet<u32> = today_laid.iter().copied().collect();
     // Each cell of a row of fields the ruled pass read apart is a block of its own, as a drawn
     // box is (keys past the boxes' indices): no paragraph goes on from one cell into another.
     let first_cell = u32::try_from(drawn.boxes.len()).unwrap_or(u32::MAX);
@@ -1613,15 +1801,22 @@ fn page_blocks_until(
     // The text a family kept refused: text where it stands, with why; no typer reads it. It is
     // given as a paragraph so that the walk writes it, and decided unsure (`decide::decide`).
     let mut pre_doubts: tables::Doubts = Vec::new();
+    let mut today_laid = today_laid;
+    today_laid.sort_unstable();
     for (f, ids, why) in today_doubts {
         let ids: Vec<u32> = ids.into_iter().filter(|i| !held.contains(i)).collect();
+        // The runs a family keeps as laid out, aligned (cells of several lines beside cells of
+        // one line), are given as a region of their own, kept as laid out; the rest stays
+        // paragraphs.
+        let (laid, text): (Vec<u32>, Vec<u32>) = ids
+            .iter()
+            .partition(|i| today_laid.binary_search(i).is_ok());
+        for (kind, ids) in [(Kind::Paragraph, text), (Kind::Spatial, laid)] {
+            if !ids.is_empty() {
+                give(&mut given, kind, &ids, today::Part::Refused(f, why));
+            }
+        }
         if !ids.is_empty() {
-            give(
-                &mut given,
-                Kind::Paragraph,
-                &ids,
-                today::Part::Refused(f, why),
-            );
             pre_doubts.push((ids, why));
         }
     }
@@ -1667,7 +1862,15 @@ fn page_blocks_until(
     let mut decided = decide::decide(
         &engine_in,
         &drawn.structure.grids,
-        (&cx.style.facts, &cx.style.index),
+        (
+            &cx.style.facts,
+            &cx.style.index,
+            cx.style
+                .code_edges
+                .get(&engine_in.page)
+                .copied()
+                .unwrap_or_default(),
+        ),
         &ends_in_amount,
         (&pre_of_run, &pre_signal),
         &limits,
@@ -1783,6 +1986,7 @@ fn page_blocks_until(
         mut table_flow,
         spatial_flow,
         _,
+        code_flow,
     ] = flow.parted(&classes);
     // The running headers, one paragraph a line, each placed by its first run in the page's
     // flow like every other part: a band the engine finds may hold body text
@@ -1821,6 +2025,36 @@ fn page_blocks_until(
     // out.
     let mut doubts: tables::Doubts = pre_doubts;
     placed.extend(pre_unsure.into_iter().map(Placed::Unsure));
+    // The preformatted blocks: each block's lines as written, with their indentation in
+    // characters of the face from the block's own left edge, placed where its first run
+    // stands. A block is one listing of the page, whatever segments the page was cut into:
+    // the runs are grouped by the block they stand in, not by the decision that holds them.
+    let block_key: Vec<u32> = {
+        let blocks = today::code_blocks(&engine_in);
+        // Keys past every decision's number: a block, else the run's decision.
+        let base = u32::try_from(decided.decisions.len()).unwrap_or(u32::MAX / 2);
+        decided
+            .of_run
+            .iter()
+            .enumerate()
+            .map(|(i, &d)| match blocks.get(&(i as u32)) {
+                Some(&b) => base.saturating_add(b),
+                None => d,
+            })
+            .collect()
+    };
+    for (_, area) in by_decision(code_flow, &block_key) {
+        placed.push(Placed::Code(CodePart {
+            at: area.at.first().copied().unwrap_or(0),
+            top: area.runs.iter().map(|r| r.y).fold(f32::MIN, f32::max),
+            texts: area.runs.iter().map(engine::text_run).collect(),
+            ids: area.ids,
+        }));
+    }
+    // The notes of the pre-pass reading, and the grids, bands and regions the table areas
+    // refused quietly so far, by kind and runs: each is said once on the page.
+    let pre_said: HashSet<String> = pre_notes.iter().map(|n| n.0.clone()).collect();
+    let mut quiet_seen: HashSet<(tables::Refused, [i32; 4])> = HashSet::new();
     notes.extend(pre_notes);
     // What a bound cut short in the segments the pre-pass readers read by is the page's too.
     let mut segment_issues = decided.segs.issues.clone();
@@ -1892,6 +2126,7 @@ fn page_blocks_until(
                 unsure.extend(f.unsure);
                 doubts.extend(f.doubts);
                 own_lines.extend(f.own_lines);
+                laid_runs.extend(f.laid);
                 // A limit of the page as a whole (the shapes it keeps) is said once, however
                 // many table areas of the page say it. What a table says of itself is kept
                 // for each table, also in the same words: two tables that start alike with
@@ -1904,11 +2139,15 @@ fn page_blocks_until(
                         said.push((w, LossReason::Limit));
                     }
                 }
-                for (list, why) in [
-                    (f.uncertain, LossReason::Uncertain),
-                    (refused_quietly(page, f.quiet), LossReason::Uncertain),
-                ] {
-                    said.extend(list.into_iter().map(|w| (w, why)));
+                said.extend(f.uncertain.into_iter().map(|w| (w, LossReason::Uncertain)));
+                // A grid refused quietly is the page's (its frame, say): each table area of
+                // the page reads it again, and it is said once. It is known by its kind and its
+                // runs, before its note is written: two grids refused alike in two areas keep
+                // a count of two.
+                for w in refused_quietly(page, unseen_quiet(&mut quiet_seen, f.quiet)) {
+                    if !pre_said.contains(&w) {
+                        said.push((w, LossReason::Uncertain));
+                    }
                 }
             }
         }
@@ -1955,9 +2194,14 @@ fn page_blocks_until(
     // run: they are text, as before.
     // The text the pre-pass readers refused is laid out from their copy of the flow: a
     // refused row of fields was put there cell by cell, each cell on lines of its own.
+    // Runs a reader refused and keeps as laid out, aligned, are a spatial region (see
+    // `Decided::class`): they are laid out once, in their columns, never from the copy too.
     let refused_run = |id: u32| {
         decided.of_run.get(id as usize).is_some_and(|&d| {
-            d != decide::NONE && matches!(decided.pre[d as usize], Some((_, true)))
+            d != decide::NONE
+                && matches!(decided.pre[d as usize], Some((_, true)))
+                && decided.source(d as usize)
+                    != layoutregions::segment::Source::Given(Kind::Spatial)
         })
     };
     let pre_left = {
@@ -2015,6 +2259,11 @@ fn page_blocks_until(
     let inked_before =
         layoutregions::line::inked_before(spatial_flow.runs.iter().map(|r| r.text.as_str()));
     let mut spatial_parts: BTreeMap<(u32, u32), SpatialPart> = BTreeMap::new();
+    // Runs a reader refused and keeps as laid out, aligned: a region given as such (see
+    // `tables::Found::laid`), written one block a line in its columns.
+    let refused_laid = |d: u32, id: u32| {
+        doubt_of.contains_key(&id) && matches!(decided.pre[d as usize], Some((_, true)))
+    };
     // By decision: its part, the place of its last run and that run's index in `spatial_flow`
     // (a run of another decision between them stands between them too).
     let mut last_of: HashMap<u32, (u32, usize, usize)> = HashMap::new();
@@ -2037,7 +2286,14 @@ fn page_blocks_until(
                 top: f32::MIN,
                 ids: Vec::new(),
                 pieces: Vec::new(),
-                why: if decided.untyped {
+                aligned: refused_laid(d, id),
+                why: if let Some(why) = doubt_of
+                    .get(&id)
+                    .filter(|_| matches!(decided.pre[d as usize], Some((_, true))))
+                {
+                    // Runs a reader refused and keeps as laid out: its reason.
+                    decide::unread_why(Kind::Table, Some(why))
+                } else if decided.untyped {
                     "the time limit was reached before its region type was looked for".to_string()
                 } else if decided.limit[d as usize] {
                     "a bound of the segmentation, or the time limit, left it whole before it \
@@ -2061,6 +2317,7 @@ fn page_blocks_until(
                 pieces: Vec::new(),
                 why,
                 limit: false,
+                aligned: false,
             },
         );
     }
@@ -2174,9 +2431,13 @@ fn page_blocks_until(
                         doubt_of.get(&id).copied(),
                     ),
                     limit: false,
+                    aligned: laid_runs.contains(&id),
                 });
             sp.at = sp.at.min(at);
             sp.top = sp.top.max(r.y);
+            // A part is aligned only when every run of it is kept as laid out by a reader: a
+            // note line or a sentence among them keeps the part plain, whatever run comes first.
+            sp.aligned &= laid_runs.contains(&id);
             // The pieces of a run the readers cut share its id: the ids are made unique below.
             sp.ids.push(id);
             sp.pieces.push(r);
@@ -2319,6 +2580,9 @@ fn page_blocks_until(
     let mut spatial_whys: Vec<(usize, String, bool)> = Vec::new();
     // Where each block kept as laid out stands on the page, by its place in the blocks.
     let mut spatial_frames: Vec<(usize, SpatialFrame)> = Vec::new();
+    // The blocks that are further rows of the block before them, by their writer (see
+    // `SpatialPart::aligned`).
+    let mut forced: HashSet<usize> = HashSet::new();
     // Why runs were written as they were, where the writing says it (see `decide::agree`):
     // the reason of each block kept as laid out, by its runs.
     let mut whys: Vec<String> = Vec::new();
@@ -2355,6 +2619,7 @@ fn page_blocks_until(
                     .collect()
             }
             Placed::Spatial(s) => s.ids.clone(),
+            Placed::Code(c) => c.ids.clone(),
             Placed::Unsure(_) | Placed::Header { .. } | Placed::Media { .. } => Vec::new(),
         };
         match p {
@@ -2404,6 +2669,7 @@ fn page_blocks_until(
                 }
             }
             Placed::Media { .. } => {}
+            Placed::Code(c) => built.code(&c.texts, cx),
             Placed::Unsure(u) => {
                 let what = u.text.unwrap_or_else(|| {
                     format!(
@@ -2478,6 +2744,9 @@ fn page_blocks_until(
                         boxes: Vec::new(),
                         pictures: Vec::new(),
                         codes: Vec::new(),
+                        // Its lines are read as laid out, never segmented: no part of
+                        // it asks the face.
+                        face: layoutregions::FaceIn::Unjudged,
                     };
                     let prims: Vec<layoutregions::PrimId> = (0..s.pieces.len())
                         .map(|i| layoutregions::PrimId::Text(i as u32))
@@ -2488,10 +2757,28 @@ fn page_blocks_until(
                 let k = whys.len();
                 whys.push(s.why.clone());
                 why_of.extend(s.ids.iter().map(|&i| (i, k)));
-                if built.spatial(lines, targets, cx) {
-                    let at = built.blocks.len() - 1;
-                    spatial_whys.push((at, s.why, s.limit));
-                    spatial_frames.extend(frame.map(|f| (at, f)));
+                // A refused table kept as laid out, aligned: a block a line, the lines after
+                // the first further rows of it on one grid; the note stands at the first.
+                let parts = if s.aligned {
+                    lines.into_iter().map(|l| vec![l]).collect()
+                } else {
+                    vec![lines]
+                };
+                let mut first = None;
+                for lines in parts {
+                    if built.spatial(lines, targets.clone(), cx) {
+                        let at = built.blocks.len() - 1;
+                        match first {
+                            None => {
+                                first = Some(at);
+                                spatial_whys.push((at, s.why.clone(), s.limit));
+                            }
+                            Some(_) => {
+                                forced.insert(at);
+                            }
+                        }
+                        spatial_frames.extend(frame.map(|f| (at, f)));
+                    }
                 }
             }
         }
@@ -2578,6 +2865,22 @@ fn page_blocks_until(
             Severity::Info,
         ));
     }
+    // Pieces the engine cannot read (a size or a place that is no finite number, a size that
+    // is no normal number above 0) are left out of its regions, and their text stands where
+    // the page's flow puts it; the page names them once, with their count.
+    for i in segment_issues
+        .iter()
+        .filter(|i| i.kind == layoutregions::IssueKind::Damaged)
+    {
+        notes.push((
+            format!(
+                "page {page}: {}; their text stands where the page's flow puts it",
+                i.what
+            ),
+            LossReason::Damaged,
+            Severity::Warning,
+        ));
+    }
     segment_issues.dedup_by(|a, b| a.kind == b.kind);
     // Each decision says what the page wrote of it, then stands at the block it became.
     let demoted = std::mem::take(&mut built.demoted);
@@ -2618,10 +2921,11 @@ fn page_blocks_until(
         .iter()
         .map(|r| r.host as usize)
         .collect();
-    spatial_frames.retain(|(k, _)| hosting.contains(k));
+    spatial_frames.retain(|(k, _)| hosting.contains(k) || forced.contains(k));
     place_spatial(
         &mut laid.blocks,
         &spatial_frames,
+        &forced,
         layoutregions::extract::spatial::page_grid(&engine_in),
     );
     laid.engine_in = Some(engine_in);
@@ -2871,6 +3175,7 @@ fn line_pairs(area: &mut Flow) -> Option<Planned> {
         row_span: 1,
         col_span: 1,
         status: None,
+        slotted: false,
     };
     // The only line of the area with ink is lone, as the typer reads a group of one line.
     let lone = one_line(area);
@@ -2897,6 +3202,7 @@ fn line_pairs(area: &mut Flow) -> Option<Planned> {
     let top = area.runs[first].y;
     area.take(|i, _| taken[i]);
     Some(Planned {
+        released: Vec::new(),
         at,
         top,
         rows,
@@ -2927,6 +3233,7 @@ fn label_over_value(area: &mut Flow) -> Option<Planned> {
         row_span: 1,
         col_span: 1,
         status,
+        slotted: false,
     };
     let rows: Vec<Vec<PlannedCell>> = under
         .iter()
@@ -2946,6 +3253,7 @@ fn label_over_value(area: &mut Flow) -> Option<Planned> {
     let ids = area.ids.clone();
     area.take(|_, _| true);
     Some(Planned {
+        released: Vec::new(),
         at,
         top,
         rows,
@@ -3367,7 +3675,7 @@ fn join_pair_rows(placed: Vec<Placed>, text: &Flow, drawn: &Drawn<'_>) -> Vec<Pl
     for r in drawn.rules {
         let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
         let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
-        if x1 - x0 > y1 - y0 || r.kind == tables::RuleKind::Rect {
+        if x1 - x0 > y1 - y0 || r.kind.rect() {
             sides(y0, y1, x0, x1);
         }
     }
@@ -3671,6 +3979,8 @@ enum Placed {
     Title(tables::BoxTitle),
     /// Runs of one decision kept as laid out.
     Spatial(SpatialPart),
+    /// The lines of a preformatted block, as written.
+    Code(CodePart),
     /// A line of the running header (its index in the page's header lines), where its first
     /// run stands in the page's order, and its baseline.
     Header {
@@ -3701,9 +4011,14 @@ enum Placed {
 ///
 /// The columns of a block are counted from its own left edge in its own character width
 /// They say nothing about another block until both stand on one grid.
+///
+/// A block of `forced` is a further row of the block before it by its writer (the lines of a
+/// refused table kept as laid out, aligned): it joins that block's run whatever its columns,
+/// as each of its lines may hold one piece.
 fn place_spatial(
     blocks: &mut [Block],
     frames: &[(usize, SpatialFrame)],
+    forced: &HashSet<usize>,
     page: Option<layoutregions::extract::spatial::PageGrid>,
 ) {
     let Some(page) = page.filter(|p| p.left.is_finite() && p.unit.is_finite() && p.unit > 0.0)
@@ -3728,17 +4043,21 @@ fn place_spatial(
         if !matches!(blocks.get(k), Some(Block::Spatial { .. })) {
             continue;
         }
-        let joins = runs.last().is_some_and(|run| {
-            let (&(first, start), &(last, above)) = (&run[0], &run[run.len() - 1]);
-            // Only pictures stand between the last block of the run and this one.
-            last < k
-                && blocks[last + 1..k]
-                    .iter()
-                    .all(|b| matches!(b, Block::Media { .. }))
-                && columns(&blocks[first])
-                && columns(&blocks[k])
-                && frame.under(&above, start.x0, &page)
-        });
+        let follows = |run: &Vec<(usize, SpatialFrame)>| run[run.len() - 1].0 + 1 == k;
+        let joins = runs
+            .last()
+            .is_some_and(|run| forced.contains(&k) && follows(run))
+            || runs.last().is_some_and(|run| {
+                let (&(first, start), &(last, above)) = (&run[0], &run[run.len() - 1]);
+                // Only pictures stand between the last block of the run and this one.
+                last < k
+                    && blocks[last + 1..k]
+                        .iter()
+                        .all(|b| matches!(b, Block::Media { .. }))
+                    && columns(&blocks[first])
+                    && columns(&blocks[k])
+                    && frame.under(&above, start.x0, &page)
+            });
         match runs.last_mut() {
             Some(run) if joins => run.push((k, frame)),
             _ => runs.push(vec![(k, frame)]),
@@ -3797,6 +4116,21 @@ struct SpatialPart {
     /// Kept as laid out because a limit or a stop ended the search before its kind was
     /// looked for: its loss is a `Limit` one.
     limit: bool,
+    /// A table candidate a reader refused and keeps as laid out, aligned: it is written one
+    /// block a line, each a further row of the one before, so that the Markdown writes its
+    /// lines as one block in their columns, each cell's lines in one column of characters.
+    aligned: bool,
+}
+
+/// A preformatted block (see [`layoutregions::segment::mono`]): where its first run stands,
+/// its top, its runs and its lines as written.
+struct CodePart {
+    at: usize,
+    top: f32,
+    ids: Vec<u32>,
+    /// The runs of the block in reading order: its text is built when it is written, after
+    /// its size is charged.
+    texts: Vec<layoutregions::TextRun>,
 }
 
 impl Placed {
@@ -3807,6 +4141,7 @@ impl Placed {
             Placed::Unsure(u) => (u.at, u.top),
             Placed::Title(t) => (t.at, t.top),
             Placed::Spatial(s) => (s.at, s.top),
+            Placed::Code(c) => (c.at, c.top),
             Placed::Header { at, top, .. } => (*at, *top),
             Placed::Media { at, .. } => (*at, f32::MAX),
         }
@@ -3845,6 +4180,9 @@ pub(crate) fn time_over(budget: &Budget) -> Result<(), LimitHit> {
 #[derive(Default)]
 struct Built {
     blocks: Vec<Block>,
+    /// The mark of the last item of the list built last (see [`Built::item`]), while that list
+    /// is open; cleared with it (see [`Built::close_list`]), so no later item reads a stale mark.
+    last_mark: Option<ListMark>,
     stop: Option<LimitHit>,
     /// What is being built now, which a stop cuts.
     pending: Pending,
@@ -3894,6 +4232,13 @@ struct Built {
     in_cells: Vec<(layoutregions::PrimId, usize, usize, usize)>,
     /// The boxes of the cells of each table (see [`Laid::cells`]).
     cells: Vec<(usize, Vec<[f32; 4]>)>,
+    /// The inlines being built are a table cell's: no code span is read in them (a value set
+    /// in a monospaced face is a value, not code).
+    in_cell: bool,
+    /// The page's one judgement of its monospaced face (see [`judge_face`]), `None` on a page
+    /// without a run in it: the engine reads the code spans by it (see
+    /// [`layoutregions::segment::mono::code_spans`]).
+    face: Option<layoutregions::segment::mono::Face>,
 }
 
 /// What a page's layout is building.
@@ -4102,6 +4447,33 @@ impl Built {
         self.blocks.len() > at
     }
 
+    /// A block of code of the runs `texts` (in reading order): lines kept as written (see
+    /// [`layoutregions::segment::mono::block_text`]), its size charged before the text is
+    /// built. No language is said: the file states none.
+    fn code(&mut self, texts: &[layoutregions::TextRun], cx: &Context<'_>) {
+        use layoutregions::segment::mono::{block_size, block_text};
+        if self.stop.is_some() || texts.iter().all(|t| t.text.trim().is_empty()) {
+            return;
+        }
+        self.pending = Pending::Block;
+        let order: Vec<u32> = (0..texts.len() as u32).collect();
+        if let Err(hit) =
+            time_over(cx.budget).and_then(|()| cx.budget.charge_text(block_size(texts, &order)))
+        {
+            self.stop_at(hit, cx);
+            return;
+        }
+        let text = block_text(texts, &order).join("\n");
+        self.push(
+            Block::Code {
+                lang: None,
+                text,
+                anchor: None,
+            },
+            cx,
+        );
+    }
+
     /// A paragraph that says something about the page, not its text.
     fn note(&mut self, text: &str, cx: &Context<'_>) {
         if self.stop.is_some() {
@@ -4123,6 +4495,7 @@ impl Built {
         if self.stop.is_some() {
             return;
         }
+        plan.leave_out_released();
         let earlier = plan.tagged.filter(|_| plan.continues);
         // Text for rows an earlier page began has no overhead (no new cells). It is built
         // first, so the overhead set aside below stays with the rows it is for.
@@ -4130,7 +4503,9 @@ impl Built {
             for add in std::mem::take(&mut plan.additions) {
                 self.pending = Pending::Added(t, add.row);
                 self.mark = Some(cx.links.mark());
-                let Some(inlines) = self.cell_inlines(&add.runs, cx) else {
+                let mut runs = add.runs;
+                markers_apart(&mut runs);
+                let Some(inlines) = self.cell_inlines(&runs, cx) else {
                     return;
                 };
                 self.mark = None;
@@ -4208,7 +4583,7 @@ impl Built {
             .rows
             .iter()
             .flatten()
-            .any(|c| c.runs.windows(2).any(|w| w[0].line != w[1].line));
+            .any(|c| c.slotted || c.runs.windows(2).any(|w| w[0].line != w[1].line));
         let ends = if lined {
             column_ends(&plan.rows, plan.drawn.map(|b| b[0].max(b[2])))
         } else {
@@ -4259,7 +4634,12 @@ impl Built {
         let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(plan.rows.len());
         // The boxes of the cells of the rows built, for a read that asks for page geometry.
         let mut cell_boxes: Vec<[f32; 4]> = Vec::new();
-        'rows: for (r, row) in plan.rows.into_iter().enumerate() {
+        'rows: for (r, mut row) in plan.rows.into_iter().enumerate() {
+            // A raised marker in any cell (a label, a header, a value) is written apart from
+            // the word before it, so a number never reads as another number.
+            for c in &mut row {
+                markers_apart(&mut c.runs);
+            }
             self.pending = Pending::Row(table, r + 1);
             if self.mark.is_none() {
                 self.mark = Some(cx.links.mark());
@@ -4273,6 +4653,23 @@ impl Built {
             // Each cell's lines stay lines unless a line wraps.
             let lines = if !lined {
                 vec![layoutregions::extract::table::lines::CellLines::default(); row.len()]
+            } else if let Some(slots) = row
+                .iter()
+                .any(|c| c.slotted)
+                .then(|| {
+                    // A drawn row kept whole for want of evidence, or joined by its drawn row, is
+                    // written by its line slots. The engine kept or joined it only when they are
+                    // sure, and the tables released the runs of a row whose slots are unsure in
+                    // the order of the flow (see `tables::release_unsure_slots`): no shape is
+                    // known where they are not sure here.
+                    let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
+                    let slots = layoutregions::extract::table::lines::slot_lines(&runs);
+                    debug_assert!(slots.is_some(), "a slotted row has no sure slots: {runs:?}");
+                    slots
+                })
+                .flatten()
+            {
+                slots
             } else {
                 let runs: Vec<&[Run]> = row.iter().map(|c| c.runs.as_slice()).collect();
                 let mut col = 0usize;
@@ -4398,7 +4795,10 @@ impl Built {
             return Some(Vec::new());
         }
         let refs: Vec<&Run> = runs.iter().collect();
-        self.inlines(&refs, cx)
+        self.in_cell = true;
+        let out = self.inlines(&refs, cx);
+        self.in_cell = false;
+        out
     }
 
     /// The inlines of the runs of a cell, with a line break before each run `lines` names and
@@ -4413,6 +4813,9 @@ impl Built {
     ) -> Option<Vec<Inline>> {
         if lines.broken.is_empty() && lines.glued.is_empty() && lines.lead == 0 {
             return self.cell_inlines(runs, cx);
+        }
+        if !lines.gaps.is_empty() {
+            return self.gapped_inlines(runs, lines, cx);
         }
         let charged = time_over(cx.budget).and_then(|()| cx.budget.add_elements(1));
         if let Err(hit) = charged {
@@ -4431,7 +4834,49 @@ impl Built {
         let (breaks, glued) = (lines_at(&lines.broken), lines_at(&lines.glued));
         let refs: Vec<&Run> = runs.iter().collect();
         let mut out: Vec<Inline> = std::iter::repeat_n(Inline::LineBreak, lines.lead).collect();
-        out.extend(self.joined_inlines(&refs, &breaks, &glued, cx)?);
+        self.in_cell = true;
+        let joined = self.joined_inlines(&refs, &breaks, &glued, cx);
+        self.in_cell = false;
+        out.extend(joined?);
+        Some(out)
+    }
+
+    /// [`Built::lined_inlines`] for a cell with empty lines between its lines (see
+    /// `lines.gaps`): the runs are written in stretches parted where an empty line stands, with
+    /// a line break and the empty lines between two stretches.
+    fn gapped_inlines(
+        &mut self,
+        runs: &[Run],
+        lines: &layoutregions::extract::table::lines::CellLines,
+        cx: &Context<'_>,
+    ) -> Option<Vec<Inline>> {
+        let mut out: Vec<Inline> = Vec::new();
+        let mut from = 0usize;
+        let mut cuts: Vec<(usize, usize)> = lines.gaps.clone();
+        cuts.push((runs.len(), 0));
+        let mut before = lines.lead;
+        for (at, empty) in cuts {
+            let part = layoutregions::extract::table::lines::CellLines {
+                lead: before,
+                broken: lines
+                    .broken
+                    .iter()
+                    .filter(|&&k| k > from && k < at)
+                    .map(|&k| k - from)
+                    .collect(),
+                glued: lines
+                    .glued
+                    .iter()
+                    .filter(|&&k| k > from && k < at)
+                    .map(|&k| k - from)
+                    .collect(),
+                gaps: Vec::new(),
+            };
+            out.extend(self.lined_inlines(&runs[from..at], &part, cx)?);
+            // The break that ends the stretch's last line, then its empty lines.
+            before = 1 + empty;
+            from = at;
+        }
         Some(out)
     }
 
@@ -4474,7 +4919,8 @@ impl Built {
             return None;
         }
         self.probe(runs);
-        match inlines(runs, breaks, glued, cx.links, cx.budget) {
+        let face = if self.in_cell { None } else { self.face };
+        match inlines(runs, (breaks, glued), face, cx.links, cx.budget) {
             Ok(mut built) => {
                 // Most blocks hold one or two inlines: the list keeps no spare room.
                 built.shrink_to_fit();
@@ -4567,15 +5013,28 @@ impl Built {
         }
     }
 
-    /// Adds a list item; it joins the list just built when `list` names the same list.
+    /// Closes the open list `open`: a block that is no item of it stands after it.
+    fn close_list(&mut self, open: &mut Option<Option<usize>>) {
+        *open = None;
+        self.last_mark = None;
+    }
+
+    /// Adds a list item; it joins the list just built when `list` names the same list and its
+    /// mark runs on from the mark of that list's last item (see [`ListMark::runs_on_to`]): a
+    /// tagged list whose numbers jump is two lists. A new list keeps the number of its first
+    /// item as its start.
     fn item(
         &mut self,
         list: Option<usize>,
-        ordered: bool,
+        mark: ListMark,
         runs: Vec<&Run>,
         cx: &Context<'_>,
         open: &mut Option<Option<usize>>,
     ) {
+        let runs_on = self.last_mark.is_some_and(|m| m.runs_on_to(mark));
+        if !runs_on {
+            *open = None;
+        }
         let joins = *open == Some(list) && matches!(self.blocks.last(), Some(Block::List { .. }));
         self.pending = if joins { Pending::Item } else { Pending::Block };
         let Some(inlines) = self.inlines(&runs, cx) else {
@@ -4586,6 +5045,7 @@ impl Built {
             && let Some(Block::List { items, .. }) = self.blocks.last_mut()
         {
             items.push(vec![para]);
+            self.last_mark = Some(mark);
             // The item joins a list that is kept already.
             self.mark = None;
             self.probes_found();
@@ -4593,12 +5053,17 @@ impl Built {
         }
         self.push(
             Block::List {
-                ordered,
+                ordered: mark.ordered(),
+                start: match mark {
+                    ListMark::Number(n) if n != 1 => Some(n),
+                    _ => None,
+                },
                 items: vec![vec![para]],
                 anchor: None,
             },
             cx,
         );
+        self.last_mark = Some(mark);
         *open = Some(list);
     }
 }
@@ -4638,6 +5103,18 @@ fn column_ends(rows: &[Vec<PlannedCell>], edge: Option<f32>) -> Vec<f32> {
         .collect()
 }
 
+/// Writes each raised marker of the cell `runs` apart from the word before it, with one space
+/// at its start (see [`layoutregions::extract::pairs::set_apart`]), as a marker that no footnote
+/// of the page explains is set apart in a paragraph.
+fn markers_apart(runs: &mut [Run]) {
+    for k in layoutregions::extract::pairs::markers_apart(runs) {
+        let run = &mut runs[k];
+        if !run.text.starts_with(char::is_whitespace) {
+            run.text.insert(0, ' ');
+        }
+    }
+}
+
 /// How a link goes on from the last run `a` of a line of a cell to the first run `b` of the
 /// next: both under one target. Its text is its address going on when the two words that meet
 /// stand in the target one after the other (`.../muster-` over `seite.pdf`).
@@ -4661,16 +5138,49 @@ fn link_runs_on(a: &Run, b: &Run) -> layoutregions::extract::table::lines::RunsO
     }
 }
 
+/// A line of a page: the page and the line's number on it.
+type PageLine = (u32, u32);
+
+/// For each of `runs`, whether the engine judges it a code span by the page's one judgement of
+/// its face (`face`, see [`layoutregions::segment::mono::code_spans`]), asked on the runs of
+/// each page apart (a line number is a line of its page). Empty when no run is in a monospaced
+/// face.
+fn code_spans_of(runs: &[&Run], face: Option<layoutregions::segment::mono::Face>) -> Vec<bool> {
+    if face.is_none() || !runs.iter().any(|r| crate::text::is_monospaced(r.family)) {
+        return Vec::new();
+    }
+    let mut out = vec![false; runs.len()];
+    let mut pages: Vec<u32> = runs.iter().map(|r| r.page).collect();
+    pages.sort_unstable();
+    pages.dedup();
+    for page in pages {
+        let at: Vec<usize> = (0..runs.len()).filter(|&k| runs[k].page == page).collect();
+        let texts: Vec<layoutregions::TextRun> =
+            at.iter().map(|&k| engine::text_run(runs[k])).collect();
+        let spans = layoutregions::segment::mono::code_spans(face, &texts);
+        for (&k, s) in at.iter().zip(spans) {
+            out[k] = s;
+        }
+    }
+    out
+}
+
 /// Inlines from runs in order. Runs on a new line are joined with a space, or without one
 /// after a hyphen that ends a word (not after a dash with white space before it); a line
 /// `breaks` names (page, line; sorted) starts after a line break, and a line `glued` names goes
 /// on right after the line before it (an address that runs on).
 /// Bold, italic and URI links are kept while `links` has room for their targets; past it a
 /// link's text stays without the link.
+///
+/// A run the engine judges a code span by the page's face (`face`, `None` where no span is
+/// read: a table cell, a page without a run in the face; see
+/// [`layoutregions::segment::mono::code_spans`]) is code in the text: one code span for each
+/// stretch of such runs, a stretch that goes on over a line end too. A run under a link is link
+/// text, and a footnote reference is a reference.
 fn inlines(
     runs: &[&Run],
-    breaks: &[(u32, u32)],
-    glued: &[(u32, u32)],
+    (breaks, glued): (&[PageLine], &[PageLine]),
+    face: Option<layoutregions::segment::mono::Face>,
     links: &LinkRoom,
     budget: &Budget,
 ) -> Result<Vec<Inline>, LimitHit> {
@@ -4678,6 +5188,8 @@ fn inlines(
         text: String,
         bold: bool,
         italic: bool,
+        /// Code in the text: a code span.
+        code: bool,
         uri: Option<Rc<UriTarget>>,
         page: u32,
         /// A line break stands before it.
@@ -4686,6 +5198,8 @@ fn inlines(
         note: bool,
     }
     let mut pieces: Vec<Piece> = Vec::new();
+    // The engine's code spans, by the place of each run in `runs`.
+    let span = code_spans_of(runs, face);
     let mut last: Option<(u32, u32)> = None;
     // Where the ink of the last run with text ends, on its line, and that run.
     let mut ink_end = f32::MIN;
@@ -4758,13 +5272,15 @@ fn inlines(
             // A reference stands right after its word.
             text = r.text.trim().to_string();
         }
+        let code = r.uri.is_none() && !r.note && span.get(k).copied().unwrap_or(false);
         match pieces.last_mut() {
+            // A code span keeps no style of its own: bold or italic words in it stay in it.
             Some(p)
                 if !broken
                     && !r.note
                     && !p.note
-                    && p.bold == r.bold
-                    && p.italic == r.italic
+                    && p.code == code
+                    && (code || (p.bold == r.bold && p.italic == r.italic))
                     && p.uri == r.uri =>
             {
                 p.text.push_str(&text)
@@ -4773,6 +5289,7 @@ fn inlines(
                 text,
                 bold: r.bold,
                 italic: r.italic,
+                code,
                 uri: r.uri.clone(),
                 page: r.page,
                 broken,
@@ -4816,6 +5333,21 @@ fn inlines(
             }
             refused = None;
             out.push(Inline::FootnoteRef { id: p.text });
+            continue;
+        }
+        if p.code {
+            // White space at the edge of a code span belongs outside it.
+            let body = p.text.trim_end();
+            let lead = body.len() - body.trim_start().len();
+            let before = std::mem::take(&mut trail) + &p.text[..lead];
+            if !before.is_empty() {
+                out.push(Inline::plain(before));
+            }
+            refused = None;
+            out.push(Inline::Code {
+                text: body[lead..].to_string(),
+            });
+            trail = p.text[body.len()..].to_string();
             continue;
         }
         // White space at the edge of a link belongs outside it.
@@ -5119,12 +5651,20 @@ fn without_marker(runs: &[&Run], cut: usize) -> Vec<Run> {
     runs
 }
 
+/// The refusals of `quiet` the page has not said yet (`seen`: each refused grid, band or region
+/// by its kind and its place, see [`tables::Quiet`]), and `seen` with them: a grid each table
+/// area reads again is said once, and two grids refused alike stay two.
+fn unseen_quiet(
+    seen: &mut HashSet<(tables::Refused, [i32; 4])>,
+    mut quiet: Vec<tables::Quiet>,
+) -> Vec<tables::Quiet> {
+    quiet.retain(|q| seen.insert((q.2, q.3)));
+    quiet
+}
+
 /// The losses for a page's grids, header bands and blocks in columns refused without a note:
 /// one for each kind, naming why, by reason in reading order.
-fn refused_quietly(
-    page: u32,
-    mut quiet: Vec<(usize, &'static str, tables::Refused)>,
-) -> Vec<String> {
+fn refused_quietly(page: u32, mut quiet: Vec<tables::Quiet>) -> Vec<String> {
     quiet.sort_by_key(|q| q.0);
     let mut out = Vec::new();
     for (kind, one, many, tail, tails) in [
@@ -5134,6 +5674,15 @@ fn refused_quietly(
             "grids of drawn rules",
             "its text is read without the grid",
             "their text is read without the grids",
+        ),
+        (
+            tables::Refused::Laid,
+            "a grid of drawn rules",
+            "grids of drawn rules",
+            "its text is read without the grid and kept as laid out where no table without \
+             rules takes it",
+            "their text is read without the grids and kept as laid out where no table without \
+             rules takes it",
         ),
         (
             tables::Refused::Band,
@@ -5148,6 +5697,13 @@ fn refused_quietly(
             "blocks of text in columns",
             "its text stays paragraphs",
             "their text stays paragraphs",
+        ),
+        (
+            tables::Refused::LaidRegion,
+            "a block of text in columns",
+            "blocks of text in columns",
+            "its text is kept as laid out",
+            "their text is kept as laid out",
         ),
     ] {
         let why: Vec<&str> = quiet.iter().filter(|q| q.2 == kind).map(|q| q.1).collect();
@@ -5240,7 +5796,7 @@ fn untagged(
     let mut i = 0;
     let mut open_list: Option<Option<usize>> = None;
     while i < all.len() && out.stop.is_none() {
-        let (found, j) = next_block(&all, i, open_list.is_some(), &text);
+        let (found, j) = next_block(&all, i, open_list.and(out.last_mark), &text);
         let kind = line_keys[i].0;
         let heading = kind == Some(Kind::Heading);
         let paragraph = matches!(kind, Some(Kind::Paragraph | Kind::List));
@@ -5296,24 +5852,20 @@ fn untagged(
             TextBlock::Item { .. } if kind == Some(Kind::Paragraph) => {
                 out.paragraph(runs(), None, cx);
             }
-            TextBlock::Item {
-                ordered,
-                cut,
-                joins,
-            } => {
+            TextBlock::Item { mark, cut, joins } => {
                 let owned = without_marker(&all[i].runs.iter().collect::<Vec<_>>(), cut);
                 let mut runs: Vec<&Run> = owned.iter().collect();
                 runs.extend(all[i + 1..j].iter().flat_map(|l| l.runs.iter()));
                 if !joins {
                     open_list = None;
                 }
-                out.item(None, ordered, runs, cx, &mut open_list);
+                out.item(None, mark, runs, cx, &mut open_list);
                 out.own(ids, span(flow, &all[i..j]));
                 i = j;
                 continue;
             }
         }
-        open_list = None;
+        out.close_list(&mut open_list);
         out.own(ids, span(flow, &all[i..j]));
         i = j;
     }
@@ -5444,13 +5996,17 @@ fn classify(tree: &StructTree, start: usize) -> (Slot, Option<usize>) {
 
 /// The slot of every run of a tagged page, with the ActualText of an element written into the
 /// first of its runs (the others are dropped). The runs are moved, not copied.
-fn classified(runs: Vec<Run>, tree: &StructTree, cx: &Context<'_>) -> (Vec<Run>, Vec<Slot>) {
+fn classified(
+    runs: Vec<Run>,
+    tree: &StructTree,
+    roles: &dyn Fn(u32) -> Option<usize>,
+) -> (Vec<Run>, Vec<Slot>) {
     let mut slots = Vec::with_capacity(runs.len());
     let mut kept = Vec::with_capacity(runs.len());
     // ActualText of an element replaces the text of all its runs: the first run carries it.
     let mut replaced: HashSet<usize> = HashSet::new();
     for mut r in runs {
-        let (slot, actual) = match r.mcid().and_then(|m| (cx.roles)(m)) {
+        let (slot, actual) = match r.mcid().and_then(roles) {
             Some(e) if e < tree.elems.len() => classify(tree, e),
             _ => (Slot::Free, None),
         };
@@ -5469,6 +6025,19 @@ fn classified(runs: Vec<Run>, tree: &StructTree, cx: &Context<'_>) -> (Vec<Run>,
         kept.push(r);
     }
     (kept, slots)
+}
+
+/// The runs of a tagged page's flow, as the layout makes it (see [`classified`] and
+/// [`tagged_columns`]): the runs an ActualText stands for dropped, its first run with that
+/// text, the paragraphs in columns in column order.
+pub(crate) fn flow_runs(
+    runs: &[Run],
+    tree: &StructTree,
+    roles: &dyn Fn(u32) -> Option<usize>,
+) -> Vec<Run> {
+    let (mut runs, mut slots) = classified(runs.to_vec(), tree, roles);
+    tagged_columns(&mut runs, &mut slots);
+    runs
 }
 
 /// Places the paragraph elements of a tagged page that stand in columns the page shows in
@@ -5682,7 +6251,7 @@ fn tagged(flow: &[Run], slots: &[Slot], ids: Option<&[u32]>, cx: &Context<'_>, o
         let taken = std::mem::take(current);
         match slot {
             Slot::Heading(level, _) => {
-                *open = None;
+                out.close_list(open);
                 out.heading(level, taken, cx);
             }
             Slot::Item { list, .. } => {
@@ -5690,19 +6259,19 @@ fn tagged(flow: &[Run], slots: &[Slot], ids: Option<&[u32]>, cx: &Context<'_>, o
                 // itself.
                 let text: String = taken.iter().map(|r| r.text.as_str()).collect();
                 match list_marker(text.trim_start()) {
-                    Some((ordered, cut)) => {
+                    Some((mark, cut)) => {
                         let owned = without_marker(&taken, cut);
-                        out.item(Some(list), ordered, owned.iter().collect(), cx, open);
+                        out.item(Some(list), mark, owned.iter().collect(), cx, open);
                     }
-                    None => out.item(Some(list), false, taken, cx, open),
+                    None => out.item(Some(list), ListMark::Bullet, taken, cx, open),
                 }
             }
             Slot::Para(_, role) => {
-                *open = None;
+                out.close_list(open);
                 out.paragraph(taken, role, cx);
             }
             Slot::Free | Slot::Cell { .. } => {
-                *open = None;
+                out.close_list(open);
                 out.paragraph(taken, None, cx);
             }
         }
@@ -6060,8 +6629,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6090,8 +6659,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6112,8 +6681,8 @@ mod tests {
         let refs: Vec<&Run> = runs.iter().collect();
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            Some(layoutregions::segment::mono::Face::Code),
             &LinkRoom::new(u64::MAX),
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6159,8 +6728,8 @@ mod tests {
             let refs: Vec<&Run> = runs.iter().collect();
             inlines(
                 &refs,
-                &at(&lines[0].broken),
-                &at(&lines[0].glued),
+                (&at(&lines[0].broken), &at(&lines[0].glued)),
+                None,
                 &LinkRoom::new(u64::MAX),
                 &Budget::new(rezzer_limits::Limits::default()),
             )
@@ -6215,8 +6784,8 @@ mod tests {
         let room = LinkRoom::new(2 * (a.written + LINK_COST));
         let built = inlines(
             &refs,
-            &[],
-            &[],
+            (&[], &[]),
+            Some(layoutregions::segment::mono::Face::Code),
             &room,
             &Budget::new(rezzer_limits::Limits::default()),
         )
@@ -6311,6 +6880,7 @@ mod tests {
             ..run("Muster Titel", 0, 700.0, 10.0)
         };
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: (0..rows)
@@ -6320,6 +6890,7 @@ mod tests {
                         row_span: 1,
                         col_span: 1,
                         status: None,
+                        slotted: false,
                     }]
                 })
                 .collect(),
@@ -6431,6 +7002,7 @@ mod tests {
         };
         let before = (links.left.get(), links.freed.get());
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: vec![vec![PlannedCell {
@@ -6438,6 +7010,7 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             }]],
             trs: Vec::new(),
             additions: Vec::new(),
@@ -6488,6 +7061,7 @@ mod tests {
             geometry: false,
         };
         let plan = Planned {
+            released: Vec::new(),
             at: 0,
             top: 710.0,
             rows: vec![vec![PlannedCell {
@@ -6495,6 +7069,7 @@ mod tests {
                 row_span: 1,
                 col_span: 1,
                 status: None,
+                slotted: false,
             }]],
             trs: Vec::new(),
             additions: Vec::new(),
@@ -6705,6 +7280,42 @@ mod tests {
             }
         }
         runs
+    }
+
+    /// A run whose size is no number is left out of the engine's regions; the page names it as
+    /// a damaged loss with the count, and its text is written once, where the flow puts it.
+    #[test]
+    fn a_run_the_engine_cannot_read_is_a_named_loss() {
+        let runs = vec![
+            run("Vell gorm zarn plim wex dorn tal", 0, 700.0, 10.0),
+            run("Wexdorn", 1, 688.0, f32::NAN),
+        ];
+        let laid = laid_page(runs, &NOTHING_DRAWN);
+        let damaged: Vec<&(String, LossReason, Severity)> = laid
+            .notes
+            .iter()
+            .filter(|n| n.1 == LossReason::Damaged)
+            .collect();
+        assert_eq!(damaged.len(), 1, "{:?}", laid.notes);
+        assert!(
+            damaged[0].0.starts_with("page 1: 1 pieces of the page"),
+            "{}",
+            damaged[0].0
+        );
+        let lost = laid
+            .blocks
+            .iter()
+            .filter(|b| match b {
+                Block::Paragraph { inlines, .. } => rezzer_model::plain_text(inlines) == "Wexdorn",
+                _ => false,
+            })
+            .count();
+        assert_eq!(lost, 1, "{:?}", laid.blocks);
+        let clean = laid_page(
+            vec![run("Vell gorm zarn plim", 0, 700.0, 10.0)],
+            &NOTHING_DRAWN,
+        );
+        assert!(clean.notes.iter().all(|n| n.1 != LossReason::Damaged));
     }
 
     /// The page laid out from `runs` and `drawn`, with nothing stopping it.
@@ -7901,7 +8512,7 @@ mod tests {
             links: &LinkRoom::new(u64::MAX),
             geometry: false,
         };
-        let (kept, slots) = classified(runs, &tree, &cx);
+        let (kept, slots) = classified(runs, &tree, cx.roles);
         let flow = Flow::new(kept, slots);
         let page = engine::page_in(
             &crate::text::PageItems::default(),
@@ -8410,10 +9021,30 @@ mod tests {
             .collect()
     }
 
-    /// A block kept as laid out joins the one before it only
-    /// on one grid of the page, and the columns of a run are counted on that grid.
+    /// A grid that two table areas refuse quietly is said once; two grids refused alike, each
+    /// in an area of its own, are said once each: the page keeps a note for each grid, where
+    /// the words alone made one of them.
+    #[test]
+    fn a_quiet_refusal_is_said_once_per_grid_not_per_wording() {
+        let why = layoutregions::extract::table::area::MANY_COLUMNS;
+        let grid = |y: i32| (0usize, why, tables::Refused::Grid, [28, y, 560, 740]);
+        let mut seen = HashSet::new();
+        // Each area of the page in turn, as the layout reads them.
+        let mut said = Vec::new();
+        for area in [vec![grid(30)], vec![grid(30)], vec![grid(400)]] {
+            said.extend(refused_quietly(1, unseen_quiet(&mut seen, area)));
+        }
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said.iter()
+                .all(|w| w.starts_with("a grid of drawn rules on page 1")),
+            "{said:?}"
+        );
+    }
+
     #[test]
     fn blocks_kept_as_laid_out_join_only_on_one_grid_of_the_page() {
+        let none = HashSet::new();
         // A frame of one line at `x0` on the baseline `y`, columns `adv` wide, in 10 points.
         let frame = |x0: f32, y: f32, adv: f32| SpatialFrame {
             x0,
@@ -8442,6 +9073,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (2, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8458,6 +9090,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(190.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8473,6 +9106,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 616.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
@@ -8482,6 +9116,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (2, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
@@ -8489,11 +9124,12 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert!(rezzer_model::spatial_runs(&blocks).is_empty());
         let mut blocks = vec![labels(), values()];
-        place_spatial(&mut blocks, &[(0, frame(90.0, 700.0, 5.0))], page);
+        place_spatial(&mut blocks, &[(0, frame(90.0, 700.0, 5.0))], &none, page);
         assert_eq!(
             grids(&blocks),
             [(Some((10, false)), vec![0, 20, 40]), (None, vec![0, 20])]
@@ -8510,6 +9146,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 4.0)), (1, frame(93.0, 688.0, 5.0))],
+            &none,
             page,
         );
         assert_eq!(
@@ -8524,6 +9161,7 @@ mod tests {
         place_spatial(
             &mut blocks,
             &[(0, frame(90.0, 700.0, 5.0)), (1, frame(90.0, 688.0, 5.0))],
+            &none,
             None,
         );
         assert_eq!(

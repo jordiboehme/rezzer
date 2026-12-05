@@ -340,7 +340,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-spectrum-json.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "27bebe48687aa0cc5858692c49e390f129b79063cd032caf8e329ca8b5ded355",
     "size": 65

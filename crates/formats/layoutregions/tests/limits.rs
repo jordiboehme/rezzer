@@ -57,6 +57,7 @@ fn page(size: [f32; 2], texts: Vec<TextRun>, rules: Vec<RuleIn>) -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -199,4 +200,103 @@ fn engine_work_is_bounded() {
             "{half} steps for 25,000 runs, {steps} for 50,000"
         );
     }
+}
+
+/// The steps `captions_near` takes for the box `b` over `runs` (one run a line) with the text
+/// sizes `sizes`, and the line of the table caption it finds.
+fn caption_search(runs: &[TextRun], b: [f32; 4], sizes: &[f32]) -> (Option<u64>, Option<usize>) {
+    use layoutregions::extract::table::caption::{ByY, captions_near};
+    let lines = layoutregions::extract::table::run_ranges(runs);
+    let by_y = ByY::new(runs, &lines);
+    let before = layoutregions::work_steps();
+    let (table, _) = captions_near(runs, &lines, &by_y, b, sizes, &|_| false);
+    let steps = layoutregions::work_steps().zip(before).map(|(a, z)| a - z);
+    (steps, table)
+}
+
+/// The caption search of a table looks at the lines in a band around its box as wide as four
+/// times its text size, and that size is at most 36 points ([`MAX_CAPTION_SIZE`]): a size as
+/// high as the page (one huge glyph, a broken size) once made every table look at every line
+/// of the page. Over 400 lines a page-high size looks at no more lines than a size of 36
+/// points does, those within 144 points of the box (the band of a table set at 36 points:
+/// raising the constant widens it), and a caption 100 points over a table set at 36 points is
+/// still found (lowering the constant to under 25 points loses it).
+#[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "work steps are counted in debug builds only"
+)]
+fn a_page_high_size_does_not_widen_the_caption_search() {
+    use layoutregions::extract::table::caption::MAX_CAPTION_SIZE;
+    let runs: Vec<TextRun> = (0..400u32)
+        .map(|k| run("x", 50.0, 10.0 + 12.0 * k as f32, 5.0, 10.0, k))
+        .collect();
+    let b = [50.0, 2000.0, 300.0, 2036.0];
+    let (huge, _) = caption_search(&runs, b, &[1.0e6]);
+    let (largest, _) = caption_search(&runs, b, &[36.0]);
+    let near = runs
+        .iter()
+        .filter(|r| r.y >= b[1] - 144.0 && r.y <= b[3] + 144.0)
+        .count() as u64;
+    if let (Some(huge), Some(largest)) = (huge, largest) {
+        assert_eq!(huge, largest, "a page-high size is taken as the largest");
+        assert!(
+            huge <= 1 + near,
+            "{huge} steps, {near} lines in the band of 36 points"
+        );
+    }
+    // A table set at 36 points with its caption 100 points over it.
+    let page = vec![
+        run("Table 1 Quill rates", 50.0, 2136.0, 300.0, 36.0, 0),
+        run("x", 50.0, 2010.0, 5.0, 36.0, 1),
+    ];
+    let (_, found) = caption_search(&page, b, &[36.0]);
+    assert_eq!(
+        found,
+        Some(0),
+        "the caption over a table at {MAX_CAPTION_SIZE} points"
+    );
+}
+
+/// A page of `n` lines without rules, each a label, a number set close before a second label
+/// (half a size or so apart, in one piece), and a count far right: the numbers end anywhere
+/// from 112 to 113 and the second labels start anywhere from 118 to 119, in another order, so
+/// no two gaps after the numbers share an end and every one matches all the others.
+fn jittered_column_page(n: usize) -> PageIn {
+    let mut texts = Vec::with_capacity(4 * n);
+    let top = 60.0 + 14.0 * n as f32;
+    for k in 0..n {
+        let y = top - 14.0 * k as f32;
+        let (j1, j2) = (k as f32 / n as f32, ((k * 7919) % n) as f32 / n as f32);
+        let line = k as u32;
+        texts.push(run("Plorn", 40.0, y, 30.0, 10.0, line));
+        texts.push(run("17", 100.0 + j1, y, 12.0, 10.0, line));
+        texts.push(run("Dorn kind", 118.0 + j2, y, 50.0, 10.0, line));
+        texts.push(run("3", 300.0, y, 6.0, 10.0, line));
+    }
+    page([600.0, top + 60.0], texts, Vec::new())
+}
+
+/// The engine typer names it in the page's issues when the look for column bounds inside the
+/// lines of a segment stops at its work bound (`GUTTER_WORK` steps a gap): a column jittered at
+/// both ends meets every other gap in each look, and three hundred lines pass the bound. The
+/// segment is read as no table of those lines, and every run stands once.
+#[test]
+fn the_engine_names_the_stop_of_the_look_for_gutters() {
+    let p = jittered_column_page(300);
+    let read = engine(&p, &Limits::default());
+    assert_every_run_once(&p, &read);
+    let said: Vec<&Issue> = read
+        .issues
+        .iter()
+        .filter(|i| {
+            i.what
+                .contains(layoutregions::extract::table::GUTTERS_STOPPED)
+        })
+        .collect();
+    assert!(
+        said.iter().any(|i| i.kind == IssueKind::Limit),
+        "{:?}",
+        read.issues
+    );
 }

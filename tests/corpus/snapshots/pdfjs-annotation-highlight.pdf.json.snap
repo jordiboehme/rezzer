@@ -166,7 +166,7 @@ assertion_line: 294
     "path": "<corpus>/pdf/pdfjs-annotation-highlight.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "72b6387356ccfdfb95a0a5eff5e1ceb9b7667019807d7b04abaf64dad7ea143a",
     "size": 92397

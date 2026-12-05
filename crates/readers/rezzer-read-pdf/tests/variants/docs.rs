@@ -3624,6 +3624,87 @@ fn full_width_under_two_columns(v: &Variant) -> Sheet {
     s
 }
 
+/// The second line of the sentence of [`markers_after_numbers`].
+const PROSE_AFTER_THE_MARKER: &str =
+    "harvest and kept the rest of the fruit in the cool cellar under the yard.";
+
+/// The second line of the prices of [`markers_after_numbers`].
+const PROSE_AFTER_THE_CENTS: &str =
+    "market for the whole of the season and for the season after it as well.";
+
+/// Note markers after numbers, with no legend on the page: a bold heading at 14 points that
+/// ends in a year with a raised `4`, and a sentence of two lines at 9 with an amount and a
+/// raised `1` in its first line, then a sentence of two lines whose first line holds prices with
+/// raised cents after the comma and the point (`12,⁵⁰`, `9.⁹⁹`) and a year with its point and a
+/// raised `2`. Each raised part is 0.6 of its line's size and 0.35 of it higher. A marker after a number is never read into it (`100`
+/// with a raised `1` is `100 1`, never `1001`, and `2025.` with a raised `2` is `2025. 2`): it is
+/// wanted apart after one space. Raised cents join their price (`12,50`, `9.99`). (A list item
+/// with a marker is tested on its own: the numbers of a list are no text of its items, so a
+/// generated page cannot want them as drawn values.)
+fn markers_after_numbers(v: &Variant) -> Sheet {
+    let k = v.k();
+    let (plain, bold) = v.faces();
+    let line = |font: &'static str, size: f32, y: f32, parts: &[(&str, &str)]| {
+        let mut t = String::new();
+        let mut x = 40.0;
+        for (text, raised) in parts {
+            t += &show(font, size, x, y, text);
+            x += font_width(font, text, size);
+            if !raised.is_empty() {
+                t += &show(font, 0.6 * size, x, y + 0.35 * size, raised);
+                x += font_width(font, raised, 0.6 * size);
+            }
+        }
+        t
+    };
+    let mut t = line(bold, 14.0 * k, 760.0, &[("Harvest 2026", "4")]);
+    let s9 = 9.0 * k;
+    t += &line(
+        plain,
+        s9,
+        725.0,
+        &[
+            ("The mill sold 100", "1"),
+            (" crates of plums to the town in the first week of the", ""),
+        ],
+    );
+    t += &line(plain, s9, 725.0 - 1.3 * s9, &[(PROSE_AFTER_THE_MARKER, "")]);
+    t += &line(
+        plain,
+        s9,
+        725.0 - 4.0 * s9,
+        &[
+            ("A crate costs 12,", "50"),
+            (" and a tray 9.", "99"),
+            (" since 2025.", "2"),
+            (" Prices hold at the stall of the", ""),
+        ],
+    );
+    t += &line(plain, s9, 725.0 - 5.3 * s9, &[(PROSE_AFTER_THE_CENTS, "")]);
+    let mut s = sheet(v, t, 620.0, None);
+    // A price is drawn as its number and its raised cents and read as one value.
+    s.once
+        .retain(|t| !["A crate costs 12,", "50", " and a tray 9.", "99"].contains(&t.as_str()));
+    s.once
+        .extend(["A crate costs 12,50", "and a tray 9.99"].map(String::from));
+    s.want.headings.push("Harvest 2026 4".into());
+    s.want.may_title.push("Harvest 2026 4".into());
+    s.want.paragraphs.push(format!(
+        "The mill sold 100 1 crates of plums to the town in the first week of the \
+         {PROSE_AFTER_THE_MARKER}"
+    ));
+    s.want.paragraphs.push(format!(
+        "A crate costs 12,50 and a tray 9.99 since 2025. 2 Prices hold at the stall of the \
+         {PROSE_AFTER_THE_CENTS}"
+    ));
+    s.want.order = vec![
+        "Harvest 2026 4".into(),
+        "The mill sold 100 1 crates".into(),
+        "A crate costs 12,50".into(),
+    ];
+    s
+}
+
 /// The shapes of business documents.
 pub(crate) fn shapes() -> Vec<Shape> {
     vec![
@@ -4307,6 +4388,11 @@ pub(crate) fn shapes() -> Vec<Shape> {
             name: "a row of labels over two blocks of fields in drawn boxes",
             axes: TRACED,
             draw: |v| (label_row_over_two_blocks(v, true), None),
+        },
+        Shape {
+            name: "note markers after numbers in a heading and a sentence",
+            axes: DOC,
+            draw: |v| (markers_after_numbers(v), None),
         },
     ]
 }

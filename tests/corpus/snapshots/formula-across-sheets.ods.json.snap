@@ -1446,7 +1446,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/formula-across-sheets.ods",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "e63f058d75938fc5e4b1f39002100e0fdc1b21d3ef208a6ce41339cefc7f5434",
     "size": 15572

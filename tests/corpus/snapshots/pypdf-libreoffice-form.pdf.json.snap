@@ -565,7 +565,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pypdf-libreoffice-form.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "9105eeef8c8cafdb141b7edd768a5e08adffe320d1d4f89e1a7112a2b37d1c57",
     "size": 34186

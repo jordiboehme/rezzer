@@ -1,0 +1,60 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /FontDescriptor /FontName /QWERTY+CodeFace /Flags 33 /FontBBox [0 -200 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /QWERTY+CodeFace /FirstChar 32 /LastChar 126 /Widths [600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600 600] /FontDescriptor 4 0 R /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<<  /Length 1102 >>
+stream
+BT /F1 10 Tf 72 760 Td (The pipe reads each new file once and keeps a note of the files it has read so far,) Tj ET
+BT /F1 10 Tf 72 746 Td (so a file that is written again under the same name is not read a second time.) Tj ET
+BT /F1 10 Tf 72 724 Td (The pipe reads each new file once and keeps a note of the files it has read so far,) Tj ET
+BT /F1 10 Tf 72 710 Td (so a file that is written again under the same name is not read a second time.) Tj ET
+BT /F3 9 Tf 72 682 Td (Item) Tj ET
+BT /F3 9 Tf 217.8 682 Td (Qty) Tj ET
+BT /F3 9 Tf 282.6 682 Td (Amount) Tj ET
+BT /F3 9 Tf 72 670 Td (Widget small) Tj ET
+BT /F3 9 Tf 228.6 670 Td (2) Tj ET
+BT /F3 9 Tf 288 670 Td (19.00) Tj ET
+BT /F3 9 Tf 72 658 Td (Widget large) Tj ET
+BT /F3 9 Tf 223.2 658 Td (10) Tj ET
+BT /F3 9 Tf 282.6 658 Td (250.00) Tj ET
+BT /F3 9 Tf 72 646 Td (Freight) Tj ET
+BT /F3 9 Tf 228.6 646 Td (1) Tj ET
+BT /F3 9 Tf 293.40002 646 Td (8.50) Tj ET
+BT /F3 9 Tf 72 634 Td (Total) Tj ET
+BT /F3 9 Tf 282.6 634 Td (277.50) Tj ET
+BT /F1 10 Tf 72 600 Td (The pipe reads each new file once and keeps a note of the files it has read so far,) Tj ET
+
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F3 5 0 R >> >> /Contents 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000364 00000 n 
+0000000907 00000 n 
+0000002062 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R  >>
+startxref
+2198
+%%EOF

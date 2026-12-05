@@ -87,8 +87,9 @@ pub struct Archive<'a> {
 
 impl<'a> Archive<'a> {
     /// Opens the archive and checks the entry count, every entry name and that the archive
-    /// can be read only one way: no two entries with one name, every local header naming
-    /// the entry its central directory record names, no entries that overlap.
+    /// can be read only one way: no two entries with one name (also when the names differ
+    /// only in `\` for `/`, in empty or `.` parts), every local header naming the entry its
+    /// central directory record names, no entries that overlap.
     pub fn open(bytes: &'a [u8], limits: Limits) -> Result<Archive<'a>, ZipError> {
         let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(open_error)?;
         if zip.len() > limits.max_entries {
@@ -98,7 +99,8 @@ impl<'a> Archive<'a> {
         }
         zip.validate_header_consistency()
             .map_err(|e| ZipError::Damaged(e.to_string()))?;
-        let mut names = Vec::with_capacity(zip.len());
+        let mut names: Vec<String> = Vec::with_capacity(zip.len());
+        let mut paths: HashMap<String, usize> = HashMap::with_capacity(zip.len());
         for name in zip.file_names() {
             let name = name.map_err(|e| ZipError::Damaged(format!("entry name: {e}")))?;
             if let Some(why) = unsafe_name(&name) {
@@ -107,6 +109,15 @@ impl<'a> Archive<'a> {
                     name.escape_debug()
                 )));
             }
+            let path = path_of(&name);
+            if let Some(&first) = paths.get(&path) {
+                return Err(ZipError::Damaged(format!(
+                    "entries {} and {} have the same name",
+                    names[first].escape_debug(),
+                    name.escape_debug()
+                )));
+            }
+            paths.insert(path, names.len());
             names.push(name.into_owned());
         }
         let index = names.iter().cloned().collect();
@@ -247,6 +258,22 @@ fn entry_error(name: &str, err: RawError) -> ZipError {
         RawError::InvalidPassword => ZipError::Encrypted(name.to_string()),
         other => ZipError::Damaged(format!("entry {name}: {other}")),
     }
+}
+
+/// The path an entry name stands for, as an unpacker sees it: `\` is a separator as in
+/// `unsafe_name`, and empty and `.` parts are left out. Letter case is kept, because ZIP names
+/// differ by case.
+fn path_of(name: &str) -> String {
+    let mut path = name
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    // A directory entry keeps its trailing separator, so `a/` and the file `a` stay apart.
+    if name.ends_with(['/', '\\']) {
+        path.push('/');
+    }
+    path
 }
 
 /// Why a name is not safe to use, or None.

@@ -13,12 +13,33 @@
 # These texts are copied unchanged into licenses/bundled-data.txt, which
 # scripts/third-party-notices.sh appends to THIRD-PARTY-NOTICES.txt in every release
 # archive. On a bump of hayro-interpret or hayro-cmap, check the files again and update it.
+# The C and C++ code that llama-cpp-sys-2 compiles into the vision builds (llama.cpp, ggml and
+# llama.cpp/vendor) is not seen either: its notices are in licenses/vendored-native-code.txt,
+# appended the same way (docs/research/2026-11-10-dependency-audit.md lists each licence).
 # about.toml `accepted` repeats the allow list below in the same order; change both.
 # Only licenses the tree uses are listed; add one (MIT-like or MPL) when a new crate needs it.
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "Zlib", "MPL-2.0", "Unicode-3.0", "Unlicense", "0BSD"]
-# libloading is a build-time dependency of llama-cpp-sys-2 (through bindgen and clang-sys),
-# behind pagevision's optional llama feature. ISC approved by Jordi on 2026-11-15.
-exceptions = [{ allow = ["ISC"], crate = "libloading" }]
+# ISC: Jordi, 2026-12-04, "add ISC to deny.toml; use the operating system's certificates
+# instead" (ring, untrusted and rustls-webpki under the HTTP client of `rezzer model pull`;
+# libloading under pagevision's llama feature had a single exception for it since 2026-11-15).
+# Last in the list so cargo-about keeps picking MIT for "Apache-2.0 OR ISC OR MIT".
+# BSD-2-Clause and LicenseRef-Public-Domain: Jordi, 2026-12-04, "add all three" (xxHash by Yann
+# Collet, BSD-2-Clause; SHA-1 by Steve Reid and SHA-256 by Igor Pavlov, public domain), C code
+# that llama-cpp-sys-2 compiles into the vision builds (llama.cpp/vendor/hash, linked by mtmd).
+# The clarify entry below makes cargo-deny see them.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-3-Clause", "Zlib", "MPL-2.0", "Unicode-3.0", "Unlicense", "0BSD", "ISC", "BSD-2-Clause", "LicenseRef-Public-Domain"]
+
+# llama-cpp-sys-2 declares only its own licence (MIT OR Apache-2.0), but compiles C code under
+# other licences (Jordi, 2026-12-04, see the allow list above). The hashes pin the three files;
+# a bump that changes them fails here and asks for a new look. The other vendored code (MIT and
+# Unlicense) is in the allow list already and listed in licenses/vendored-native-code.txt.
+[[licenses.clarify]]
+crate = "llama-cpp-sys-2"
+expression = "(MIT OR Apache-2.0) AND BSD-2-Clause AND LicenseRef-Public-Domain"
+license-files = [
+    { path = "llama.cpp/vendor/hash/xxhash/LICENSE", hash = 0x43fea851 },
+    { path = "llama.cpp/vendor/hash/sha256/LICENSE", hash = 0x25675dad },
+    { path = "llama.cpp/vendor/hash/sha1/sha1.c", hash = 0x185fa88c },
+]
 
 [bans]
 multiple-versions = "warn"

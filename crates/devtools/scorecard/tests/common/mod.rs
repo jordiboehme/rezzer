@@ -59,6 +59,22 @@ pub fn cell(text: &str) -> Value {
     spanned(text, 1, 1)
 }
 
+/// A list of `items`, each one paragraph of its text; ordered from `start` when `start` is
+/// given (`Some(1)` writes no start, as the model does for a list from 1).
+pub fn list(anchor: &str, start: Option<u32>, items: &[&str]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .enumerate()
+        .map(|(n, t)| json!([paragraph(&format!("{anchor}:i{n}"), t)]))
+        .collect();
+    let mut list =
+        json!({ "type": "list", "ordered": start.is_some(), "items": items, "anchor": anchor });
+    if let Some(start) = start.filter(|&s| s != 1) {
+        list["start"] = json!(start);
+    }
+    list
+}
+
 /// A cell that spans `rows` rows and `cols` columns.
 pub fn spanned(text: &str, rows: u32, cols: u32) -> Value {
     json!({ "inlines": inlines(text), "row_span": rows, "col_span": cols })
@@ -91,6 +107,28 @@ pub fn spatial(anchor: &str, lines: &[&[&str]], links: &[&str]) -> Value {
         })
         .collect();
     json!({ "type": "spatial", "lines": lines, "links": links, "anchor": anchor })
+}
+
+/// A run of blocks kept as laid out, one block a line, as a reader writes a table it keeps
+/// as laid out, aligned: each line its pieces at their character columns, every block after
+/// the first a further row of the one before at the same column of the page grid.
+pub fn laid_run(anchor: &str, lines: &[&[(u32, &str)]]) -> Vec<Value> {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(n, l)| {
+            let pieces: Vec<Value> = l
+                .iter()
+                .map(|(col, t)| json!({ "col": col, "text": t }))
+                .collect();
+            json!({
+                "type": "spatial",
+                "lines": [{ "pieces": pieces }],
+                "grid": { "col": 2, "joins": n > 0 },
+                "anchor": format!("{anchor}.{n}"),
+            })
+        })
+        .collect()
 }
 
 /// A region at `anchor` of `kind`, found by the rule `id`.

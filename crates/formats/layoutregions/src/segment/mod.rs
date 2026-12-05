@@ -12,6 +12,7 @@
 
 pub mod cut;
 pub mod drawn;
+pub mod mono;
 pub mod style;
 
 use crate::input::{GivenRegion, PageIn, PrimId, RuleIn, TextRun};
@@ -72,6 +73,10 @@ pub enum Source {
     /// what stands before the label. One line of text, kept as it is laid out. No typer
     /// reads it as a label and its value. It is one leaf.
     Line,
+    /// Lines in a monospaced face indented on the grid of the face: a preformatted block (see
+    /// [`mono::mono_blocks`]), parted from the rest of its text before the strips, the
+    /// whitespace cut and the style steps. It is one leaf.
+    Mono,
 }
 
 /// A candidate region: the primitives it holds and what parted it from the rest.
@@ -106,6 +111,11 @@ pub struct Segments {
     /// parted further (see the bounds of [`segment_page`]), ascending: their kind was not
     /// looked for in full.
     pub short: Vec<SegId>,
+    /// The listings the page shares with the pages around it (see [`mono::listing_edges`]).
+    pub edges: mono::Edges,
+    /// How the page uses its monospaced face, judged once (see [`mono::judged`]): every part
+    /// of the engine that reads the page after its segmentation reads this.
+    pub face: Option<mono::PageFace>,
 }
 
 impl Segments {
@@ -182,6 +192,7 @@ impl Segments {
 ///     pictures: Vec::new(),
 ///     codes: Vec::new(),
 ///     given: Vec::new(),
+///     face: layoutregions::FaceIn::Unjudged,
 /// };
 /// let s = segment_page(&page, &Limits::default(), &|| false);
 /// assert_eq!(s.all[s.root.0 as usize].source, Source::Page);
@@ -205,6 +216,23 @@ pub fn segment_page_drawn(
     segment_with(page, Some(grids), None, limits, stop)
 }
 
+/// [`segment_page_drawn`] with the listings the page shares with the pages around it (see
+/// [`mono::listing_edges`]), which the file knows and the page alone does not.
+///
+/// `running` names the page's running headers and footers by their line numbers (see
+/// [`crate::file::RunningIndex::running_lines`]): a page the host did not judge is judged
+/// without them (see [`mono::page_face`]).
+pub fn segment_page_drawn_edges(
+    page: &PageIn,
+    grids: &Result<drawn::Grids, drawn::Unsearched>,
+    edges: mono::Edges,
+    running: &[u32],
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> (Segments, Option<drawn::DrawnStructure>) {
+    segment_edges(page, Some(grids), None, (edges, running), limits, stop)
+}
+
 /// [`segment_page`] on the drawn structure a host found itself, in the frame of `page`: its
 /// grids and the boxes its own test found text in (a host that reads text into boxes keeps
 /// the boxes it read). The host says what its own search left out: a grid search that was not
@@ -226,6 +254,26 @@ fn segment_with(
     limits: &Limits,
     stop: &dyn Fn() -> bool,
 ) -> (Segments, Option<drawn::DrawnStructure>) {
+    segment_edges(
+        page,
+        grids,
+        found,
+        (mono::Edges::default(), &[]),
+        limits,
+        stop,
+    )
+}
+
+/// [`segment_with`] with the listings the page shares with the pages around it and its
+/// running lines.
+fn segment_edges(
+    page: &PageIn,
+    grids: Option<&Result<drawn::Grids, drawn::Unsearched>>,
+    found: Option<&drawn::DrawnStructure>,
+    (edges, running): (mono::Edges, &[u32]),
+    limits: &Limits,
+    stop: &dyn Fn() -> bool,
+) -> (Segments, Option<drawn::DrawnStructure>) {
     let mut b = Builder {
         page,
         grids,
@@ -240,7 +288,11 @@ fn segment_with(
         short: Vec::new(),
         joined: Vec::new(),
         joints: Vec::new(),
+        per_line: crate::extract::table::texted_per_line(&page.texts),
+        block_of: Vec::new(),
     };
+    let face = mono::judged(page, &b.per_line, edges, running);
+    b.block_of = mono::block_of_runs(face.as_ref(), page.texts.len());
     (b.joined, b.joints) = page_joints(page);
     // By height, once: each cut takes the stretch of its own heights (see `cut_runs`). The
     // cut sorts what it gets the same way and keeps the order of equal heights, so it sees
@@ -249,6 +301,16 @@ fn segment_with(
     b.joined.sort_by(|a, c| a.at.total_cmp(&c.at));
     let every = all_prims(page);
     work::add(every.len() as u64);
+    let unusable = page.unusable().len();
+    if unusable > 0 {
+        b.issues.push(Issue {
+            what: format!(
+                "{unusable} pieces of the page have a size or a place that is no finite number, \
+                 or a size that is no normal number above 0; the region search leaves them out"
+            ),
+            kind: IssueKind::Damaged,
+        });
+    }
     let frame = Bounds {
         x0: 0.0,
         y0: 0.0,
@@ -264,6 +326,8 @@ fn segment_with(
     short.sort_unstable();
     short.dedup();
     let out = Segments {
+        edges,
+        face,
         all: b.all,
         root,
         issues: b.issues,
@@ -302,6 +366,11 @@ struct Builder<'a> {
     /// once for the page, for every cut of its text. The rules are sorted by height.
     joined: Vec<Line>,
     joints: Vec<(f32, f32)>,
+    /// The runs with text of each line number of the page (see
+    /// [`crate::extract::table::texted_per_line`]), for the preformatted blocks.
+    per_line: HashMap<u32, u32>,
+    /// The preformatted block of each run of the page (see [`mono::block_of_runs`]).
+    block_of: Vec<u32>,
 }
 
 /// A grid or box of the page, or the page itself.
@@ -721,8 +790,12 @@ impl Builder<'_> {
             self.short.push(root);
             return None;
         }
-        // Given regions first; their primitives are taken out of the rest.
+        // Given regions first; their primitives are taken out of the rest. A piece the engine
+        // cannot read (see `PageIn::usable`) is taken before them: it is in no segment.
         let mut taken = Taken::new(page);
+        for p in page.unusable() {
+            taken.take(p);
+        }
         let mut given: Vec<&GivenRegion> = page.given.iter().collect();
         given.sort_by_key(|g| g.order);
         let mut regions: Vec<(Kind, Vec<PrimId>)> = Vec::new();
@@ -1064,6 +1137,10 @@ impl Builder<'_> {
         if ids.len() < 2 {
             return false;
         }
+        let blocks = self.blocks_in(ids);
+        if let Some(b) = blocks.first() {
+            return blocks.len() > 1 || b.len() < ids.len();
+        }
         if let Some((groups, rest)) = strips(self.page, ids, rules) {
             return match (groups.as_slice(), rest.is_empty()) {
                 ([one], true) => style_steps(&self.page.texts, one).len() > 1,
@@ -1103,6 +1180,9 @@ impl Builder<'_> {
             return;
         }
         work::add(ids.len() as u64);
+        if self.mono(s, ids, d, rules) {
+            return;
+        }
         if let Some((groups, rest)) = strips(self.page, ids, rules) {
             // The segment is one strip: it is parted by style steps only.
             if groups.len() == 1 && rest.is_empty() {
@@ -1190,6 +1270,71 @@ impl Builder<'_> {
         for (id, order) in made {
             self.style(id, &order, d + 1);
         }
+    }
+
+    /// The runs of `ids` (in their order) that stand in the page's preformatted blocks (see
+    /// [`mono::page_face`]), by block in the order of their first runs. The blocks are found
+    /// on the page as a whole, so a part of one that a drawn box or a cut gives a segment is
+    /// code as all of it is.
+    fn blocks_in(&self, ids: &[u32]) -> Vec<Vec<u32>> {
+        let mut out: Vec<Vec<u32>> = Vec::new();
+        let mut at: HashMap<u32, usize> = HashMap::new();
+        work::add(ids.len() as u64);
+        for &i in ids {
+            let Some(&b) = self.block_of.get(i as usize).filter(|b| **b != u32::MAX) else {
+                continue;
+            };
+            match at.get(&b) {
+                Some(&k) => out[k].push(i),
+                None => {
+                    at.insert(b, out.len());
+                    out.push(vec![i]);
+                }
+            }
+        }
+        out
+    }
+
+    /// Parts the preformatted blocks of the text runs `ids` of segment `s` (at depth `d`) off
+    /// the rest (see [`mono::page_face`]): each block is a leaf, and the rest is parted as
+    /// [`Builder::text`] parts text. Whether it parted anything; a segment that is one block
+    /// is left as it is, a leaf.
+    fn mono(&mut self, s: SegId, ids: &[u32], d: usize, rules: &[Line]) -> bool {
+        let blocks = self.blocks_in(ids);
+        let Some(first) = blocks.first() else {
+            return false;
+        };
+        if blocks.len() == 1 && first.len() == ids.len() {
+            return true;
+        }
+        if d >= self.max {
+            self.note(Note::Depth);
+            self.short.push(s);
+            return true;
+        }
+        let mut taken: Vec<u32> = blocks.concat();
+        taken.sort_unstable();
+        let rest: Vec<u32> = ids
+            .iter()
+            .copied()
+            .filter(|i| taken.binary_search(i).is_err())
+            .collect();
+        if !self.room(blocks.len() + usize::from(!rest.is_empty())) {
+            self.short.push(s);
+            return true;
+        }
+        for b in &blocks {
+            let mut prims: Vec<PrimId> = b.iter().map(|&t| PrimId::Text(t)).collect();
+            prims.sort_unstable();
+            self.push(Source::Mono, prims, None, Some(s), true);
+        }
+        if !rest.is_empty() {
+            let mut prims: Vec<PrimId> = rest.iter().map(|&t| PrimId::Text(t)).collect();
+            prims.sort_unstable();
+            let id = self.push(Source::Rest, prims, None, Some(s), true);
+            self.text(id, &rest, d + 1, rules);
+        }
+        true
     }
 
     /// Turns a cut that stopped early into its issue.
@@ -1308,6 +1453,23 @@ impl Builder<'_> {
         }
         if found.groups.len() < 2 {
             return;
+        }
+        // A cut that parts a preformatted block is no reading of the page: a listing is one
+        // block, its lines indented from its own left edge (see `mono`).
+        let mut block_group: HashMap<u32, usize> = HashMap::new();
+        for (g, group) in found.groups.iter().enumerate() {
+            for &k in group {
+                let Some(&b) = self
+                    .block_of
+                    .get(ids[k] as usize)
+                    .filter(|b| **b != u32::MAX)
+                else {
+                    continue;
+                };
+                if *block_group.entry(b).or_insert(g) != g {
+                    return;
+                }
+            }
         }
         let extent = |g: usize| extents[g];
         let bounded = found.splits.iter().enumerate().any(|(j, split)| {
@@ -1830,6 +1992,7 @@ fn page_joints(page: &PageIn) -> (Vec<Line>, Vec<(f32, f32)>) {
         .rules
         .iter()
         .map(|r| ([r.x0, r.y0, r.x1, r.y1], r.rect));
+    // `flat_and_upright` leaves out a stroke whose ends are no finite numbers.
     let (flat, upright) = cut::flat_and_upright(strokes);
     cut::joined(&flat, &upright)
 }
@@ -1855,6 +2018,16 @@ fn cut_runs(
         ..*ruled
     };
     let mut found = cut::xy_cut_ruled(&pieces, ruled, limits, stop);
+    // A piece far right of a name over its address is no part of the address.
+    let text = |k: usize| {
+        let words: Vec<&str> = members[k]
+            .iter()
+            .map(|&m| texts[ids[m] as usize].text.trim())
+            .filter(|t| !t.is_empty())
+            .collect();
+        words.join(" ")
+    };
+    cut::part_far_pieces(&mut found, &pieces, &text);
     let mut extents = Vec::with_capacity(found.groups.len());
     for group in &mut found.groups {
         extents.push(
@@ -1919,7 +2092,7 @@ pub(crate) fn prim_bounds(page: &PageIn, p: PrimId) -> Option<Bounds> {
     })
 }
 
-/// Every primitive of the page, sorted.
+/// Every primitive of the page the engine can read (see `PageIn::usable`), sorted.
 fn all_prims(page: &PageIn) -> Vec<PrimId> {
     let mut out = Vec::with_capacity(
         page.texts.len() + page.rules.len() + page.boxes.len() + page.pictures.len(),
@@ -1929,6 +2102,7 @@ fn all_prims(page: &PageIn) -> Vec<PrimId> {
     out.extend((0..page.boxes.len() as u32).map(PrimId::Box));
     out.extend((0..page.pictures.len() as u32).map(PrimId::Picture));
     out.extend((0..page.codes.len() as u32).map(PrimId::Code));
+    out.retain(|p| page.usable(*p));
     out
 }
 

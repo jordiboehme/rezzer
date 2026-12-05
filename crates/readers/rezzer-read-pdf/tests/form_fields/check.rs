@@ -84,11 +84,15 @@ pub(crate) enum Inv {
 #[derive(Debug)]
 pub(crate) struct Broken(pub Inv, pub String);
 
-/// A label as the read writes it without its raised marker.
+/// A label as the read writes it without a raised marker set apart from it (0.1.1: a marker
+/// glued to its label is a wrong read).
 fn bare<'a>(l: &'a str, b: &Built) -> &'a str {
     let mut l = l.trim();
-    for m in &b.markers {
-        if let Some(s) = l.strip_suffix(m) {
+    for (_, m) in &b.markers {
+        // Only a marker set apart: a marker glued to its label makes another word.
+        if let Some(s) = l.strip_suffix(m)
+            && s.ends_with(char::is_whitespace)
+        {
             l = s.trim_end();
         }
     }

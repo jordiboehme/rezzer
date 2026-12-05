@@ -145,7 +145,9 @@ fn joints_of(rules: &[Line]) -> Vec<(f32, f32)> {
     while k < sorted.len() {
         // The pieces within a snap of the first one of this height.
         let y = sorted[k].at;
-        let end = k + sorted[k..].partition_point(|r| r.at - y <= SNAP);
+        // At least the first piece: a height that is no number is within a snap of nothing,
+        // not even of itself, and the search would not move on.
+        let end = (k + sorted[k..].partition_point(|r| r.at - y <= SNAP)).max(k + 1);
         if end - k > 1 {
             let breaks = rule_breaks(&sorted[k..end], wide, &[y]);
             out.extend(breaks.into_iter().map(|x| (y, x)));
@@ -194,6 +196,11 @@ pub fn flat_and_upright(
     let mut n = 0u64;
     for ([ax, ay, bx, by], rect) in strokes {
         n += 1;
+        // A stroke with an end that is no finite number has no place: it is left out (the
+        // segments of its page name it as damage).
+        if !crate::input::finite(&[ax, ay, bx, by]) {
+            continue;
+        }
         let (x0, x1) = (ax.min(bx), ax.max(bx));
         let (y0, y1) = (ay.min(by), ay.max(by));
         let across = |at: f32| Line {
@@ -452,6 +459,142 @@ impl Seen {
         if !self.wanting.iter().any(|w| w.set_like(&own)) {
             self.wanting.push(own);
         }
+    }
+}
+
+/// Parts a piece far right of a name off the group of the name and its address: a letter
+/// sets its date on the baseline of the recipient's name, at the right of its head, and the
+/// cut keeps a lone piece on the baseline of a row in that row (see [`lone_row`]), so the
+/// date pieces would be read inside the address. The address test works on the pieces of a
+/// line (see [`crate::extract::text::address_far_piece`]): the group's rows, three to
+/// [`crate::extract::text::NAME_ADDRESS_LINES`], share one left edge; the second piece of
+/// the first row stands a piece gap or more right of the name and right of every row under
+/// it; and the name without it and the rows under it are a postal address. Then the far
+/// piece and what follows it on its row are a group of their own right after the group, at a
+/// gutter ([`Split::Gutter`]), and start a line ([`Cut::sides`]). A group kept whole by a
+/// bound, a group of labels over values, a group with a line of its own ([`Cut::breaks`])
+/// or a drawn box is left as it is. `text` is the text of a piece by its index. Each group
+/// is passed once; a group of three to [`crate::extract::text::NAME_ADDRESS_LINES`] lines
+/// with ink is sorted once: n log n in the pieces at most.
+pub fn part_far_pieces(found: &mut Cut, pieces: &[Piece], text: &dyn Fn(usize) -> String) {
+    use crate::extract::text::{NAME_ADDRESS_LINES, address_far_piece};
+    use crate::input::{FontKind, Shift, TextRun};
+    let mut g = 0;
+    while g < found.groups.len() {
+        let group = &found.groups[g];
+        work::add(group.len() as u64);
+        // The lines with ink of the group, as far as an address reaches: a group of more is
+        // passed before it is sorted.
+        let mut lines: Vec<u32> = Vec::new();
+        let tall = group.iter().any(|&k| {
+            let q = &pieces[k];
+            if q.inked && !lines.contains(&q.line) {
+                lines.push(q.line);
+            }
+            lines.len() > NAME_ADDRESS_LINES
+        });
+        let skip = tall
+            || lines.len() < 3
+            || found.kept.binary_search(&g).is_ok()
+            || found.cells.binary_search(&g).is_ok()
+            || group
+                .iter()
+                .any(|k| found.breaks.binary_search(k).is_ok() || pieces[*k].boxed.is_some());
+        // The rows of the group with ink, from the top down, each from left to right; a
+        // group of more rows with ink than an address has is passed at its first row too
+        // many.
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        if !skip {
+            let n = group.len() as u64;
+            work::add(n * u64::from(n.max(2).ilog2()));
+            let mut sorted: Vec<usize> = group.clone();
+            sorted.sort_by(|&a, &b| {
+                pieces[a]
+                    .line
+                    .cmp(&pieces[b].line)
+                    .then(pieces[a].bounds.x0.total_cmp(&pieces[b].bounds.x0))
+            });
+            let inked = |r: &[usize]| r.iter().any(|&k| pieces[k].inked);
+            // The rows with ink so far, and whether the open row has ink yet.
+            let (mut with_ink, mut open_inked) = (0usize, false);
+            for k in sorted {
+                match rows.last_mut() {
+                    Some(r) if pieces[r[0]].line == pieces[k].line => r.push(k),
+                    _ => {
+                        rows.push(vec![k]);
+                        open_inked = false;
+                    }
+                }
+                if pieces[k].inked && !open_inked {
+                    open_inked = true;
+                    with_ink += 1;
+                }
+                if with_ink > NAME_ADDRESS_LINES {
+                    break;
+                }
+            }
+            rows.retain(|r| inked(r));
+            rows.sort_by(|a, b| {
+                let top = |r: &[usize]| {
+                    r.iter()
+                        .map(|&k| pieces[k].baseline)
+                        .fold(f32::MIN, f32::max)
+                };
+                top(b).total_cmp(&top(a))
+            });
+        }
+        let far = (!skip && (3..=NAME_ADDRESS_LINES).contains(&rows.len()))
+            .then(|| {
+                // Each piece as a run of its text where its ink stands.
+                let runs: Vec<Vec<TextRun>> = rows
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|&k| {
+                                let p = &pieces[k];
+                                TextRun {
+                                    text: text(k),
+                                    x: p.bounds.x0,
+                                    y: p.baseline,
+                                    w: (p.ink_end() - p.bounds.x0).max(0.0),
+                                    h: p.bounds.y1 - p.bounds.y0,
+                                    size: p.size,
+                                    font: 0,
+                                    font_kind: FontKind::Unknown,
+                                    bold: p.bold,
+                                    italic: false,
+                                    color: None,
+                                    shift: Shift::Base,
+                                    line: p.line,
+                                    off_axis: false,
+                                    gaps: Vec::new(),
+                                }
+                            })
+                            .collect()
+                    })
+                    .collect();
+                let lines: Vec<_> = runs
+                    .iter()
+                    .map(|r| crate::line::text_line(r.as_slice()))
+                    .collect();
+                address_far_piece(&lines).map(|(row, at)| rows[row][at..].to_vec())
+            })
+            .flatten();
+        let Some(far) = far else {
+            g += 1;
+            continue;
+        };
+        found.groups[g].retain(|k| !far.contains(k));
+        found.groups.insert(g + 1, far);
+        found.splits.insert(g, Split::Gutter);
+        for list in [&mut found.sides, &mut found.kept, &mut found.cells] {
+            for at in list.iter_mut().filter(|at| **at > g) {
+                *at += 1;
+            }
+        }
+        let at = found.sides.partition_point(|&s| s < g + 1);
+        found.sides.insert(at, g + 1);
+        g += 2;
     }
 }
 
@@ -4017,6 +4160,76 @@ mod tests {
         all.sort_unstable();
         assert_eq!(all, (0..n).collect::<Vec<_>>());
         assert_eq!(cut.splits.len(), cut.groups.len().saturating_sub(1));
+    }
+
+    /// A title, a name over its street and town with a date label and its
+    /// date far right on the name's baseline, and prose far under them: the date pieces are
+    /// a group of their own right after the address, at a gutter, and start a line. Every
+    /// piece stays in one group, the cuts stay one fewer than the groups, and the lists of
+    /// groups stay ascending and in range.
+    #[test]
+    fn a_far_piece_beside_a_name_over_its_address_is_a_group_of_its_own() {
+        let words = [
+            "Ledger",
+            "Alma Quintberg",
+            "Day",
+            "01.02.2026",
+            "Lane 1",
+            "12345 Townly",
+        ];
+        let mut ps = vec![
+            text(40.0, 76.0, 0, 800.0, 10.0, 6),
+            text(40.0, 124.0, 1, 720.0, 10.0, 13),
+            text(400.0, 418.0, 1, 720.0, 10.0, 3),
+            text(440.0, 500.0, 1, 720.0, 10.0, 10),
+            text(40.0, 76.0, 2, 708.0, 10.0, 6),
+            text(40.0, 112.0, 3, 696.0, 10.0, 12),
+        ];
+        for k in 0..4u32 {
+            ps.push(text(40.0, 400.0, 4 + k, 500.0 - 12.0 * k as f32, 10.0, 60));
+        }
+        let text_of = |k: usize| {
+            words
+                .get(k)
+                .copied()
+                .unwrap_or("some words of prose")
+                .to_string()
+        };
+        let mut found = cut_of(&ps, &[]);
+        assert!(
+            found
+                .groups
+                .iter()
+                .any(|g| g.contains(&1) && g.contains(&2))
+        );
+        part_far_pieces(&mut found, &ps, &text_of);
+        assert_whole(&found, ps.len());
+        let at = found
+            .groups
+            .iter()
+            .position(|g| g == &[2, 3])
+            .expect("the date pieces");
+        let mut address = found.groups[at - 1].clone();
+        address.sort_unstable();
+        assert_eq!(address, [1, 4, 5]);
+        assert_eq!(found.splits[at - 1], Split::Gutter);
+        assert!(found.sides.contains(&at));
+        for list in [&found.sides, &found.kept, &found.cells] {
+            assert!(list.windows(2).all(|w| w[0] < w[1]), "{list:?}");
+            assert!(list.iter().all(|&g| g < found.groups.len()), "{list:?}");
+        }
+        // Without a postal address under the name the group stays as the cut made it.
+        let plain = |k: usize| {
+            if k == 5 {
+                "Some notes".to_string()
+            } else {
+                text_of(k)
+            }
+        };
+        let mut kept = cut_of(&ps, &[]);
+        let before = kept.clone();
+        part_far_pieces(&mut kept, &ps, &plain);
+        assert_eq!(kept, before);
     }
 
     /// Two columns of prose with a title and a footer across both.

@@ -15,7 +15,7 @@ expression: json
     },
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     }
   },
   "properties": {
@@ -801,7 +801,8 @@ expression: json
       "sha256": "",
       "mime": "image/png",
       "alt": "logo or small picture, 6 places on pages 1, 2: box 40, 770 to 140, 820 on page 1; box 455, 692 to 555, 732 on page 1; box 40, 30 to 100, 60 on page 1; box 40, 770 to 140, 820 on page 2; box 455, 692 to 555, 732 on page 2; box 40, 30 to 100, 60 on page 2",
-      "needs_vision": false
+      "needs_vision": false,
+      "vision_note": "logo"
     },
     {
       "id": "page-1-code-1",
@@ -815,7 +816,8 @@ expression: json
           "text": "0000000001",
           "bytes": 10
         }
-      ]
+      ],
+      "vision_note": "code read"
     }
   ],
   "losses": [

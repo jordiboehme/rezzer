@@ -415,7 +415,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/md-toml-frontmatter-rust-blog-traits.md",
     "reader": {
       "id": "markdown",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "3c8c21ca977b691b0f0292ed63778361377d3161703164b3aadfc5e03b07e53d",
     "size": 17852

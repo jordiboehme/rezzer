@@ -862,7 +862,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/ExcelTables.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "1e43011440eb39000d1751abaf9ded42d37b26f91b4f586a94bf91ce8ecbe9e5",
     "size": 9457

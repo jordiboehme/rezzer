@@ -641,7 +641,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/pdfjs-js-buttons.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "4679ee03ee84b48d8b67ba39975e946de49216ba744a729fa30ef8f32c3ea9ba",
     "size": 29410

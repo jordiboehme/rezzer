@@ -4,10 +4,13 @@
 #
 # Builds a release of <commit> in a worktree, reads every public set to model JSON, checks the
 # assertion files against it and writes, in <out-dir> (default $MEASURE_HOME/scorecard-<commit>):
-#   scorecard-<commit>.tsv   set  half  class  passed  total  unread_files
+#   scorecard-<commit>.tsv   set  half  class  passed  total  unread_files  wrong  missing
 #   regions-<commit>.tsv     set  half  kind  regions  facts_passed  facts_total
 #   scorecard-<commit>.md    a short summary of both
-#   check-<set>.txt          per file and class, with the failing facts
+#   check-<set>.txt          per file and class, with the failing facts, each WRONG or MISSING
+#   dump/<set>/              the reads
+#   truth/<set>/             the truth every set was checked against, so that the folder holds
+#                            all of it (rescore.sh checks the reads of the folder again)
 #
 # The sets:
 #   corpus            tests/corpus/pdf, against tests/scorecard/corpus
@@ -15,9 +18,13 @@
 #                     assertion files of those files: a lower bound for the layout engine
 #   forms, forms-untagged   the same for the folder in MEASURE_FORMS, when it is set. Its
 #                     assertion files are made once (truth.sh) and kept in
-#                     $MEASURE_HOME/truth/forms, outside the repo
+#                     $MEASURE_HOME/truth/forms, outside the repo; MEASURE_TRUTH_FORMS names
+#                     another folder of them
 #   generated         the generated variants, read at <commit>, against what the variants of
 #                     the repo as it is checked out must read as
+#   code              pages with code, generated once and kept in tests/corpus/code (CC0), against
+#                     the facts written by hand in tests/scorecard/code: listings, code spans,
+#                     a page whose use of the monospaced face is unsure and pages of data in it
 # Every set is split in a `dev` and a `held` half by a hash of the file name.
 #
 # The files of the corpus and the tools are taken from the repo as it is checked out, so two
@@ -35,6 +42,15 @@ mkdir -p "$OUT" || exit 2
 OUT=$(cd "$OUT" && pwd)
 FORMS=${MEASURE_FORMS:-}
 [ -n "$FORMS" ] && [ ! -d "$FORMS" ] && { echo "no folder $FORMS: the forms set is left out" >&2; FORMS=; }
+
+# The truth of the forms is copied into $OUT/truth, which is made new below: a truth inside
+# $OUT would be gone before it is read.
+FORMS_TRUTH=${MEASURE_TRUTH_FORMS:-$MEASURE_HOME/truth/forms}
+if [ -n "$FORMS" ] && [ -d "$FORMS_TRUTH" ]; then
+  case $(cd "$FORMS_TRUTH" && pwd)/ in
+    "$OUT"/*) echo "the forms truth $FORMS_TRUTH is inside $OUT" >&2; exit 2 ;;
+  esac
+fi
 
 SC=$(scorecard_tool)
 [ -x "$SC" ] || { echo "the scorecard tool is not built" >&2; exit 1; }
@@ -73,15 +89,20 @@ strip() {
 
 SETS=
 CORPUS=$REPO/tests/corpus/pdf
-TRUTH_corpus=$REPO/tests/scorecard/corpus
+mkdir -p "$OUT/truth/corpus"
+cp -R "$REPO/tests/scorecard/corpus/." "$OUT/truth/corpus" || exit 1
+TRUTH_corpus=$OUT/truth/corpus
 dump corpus "$CORPUS"
 strip corpus "$CORPUS" "$TRUTH_corpus"
 dump corpus-untagged "$OUT/stripped/corpus"
 SETS="corpus corpus-untagged"
 if [ -n "$FORMS" ]; then
   FORMS=$(cd "$FORMS" && pwd)
-  TRUTH_forms=$MEASURE_HOME/truth/forms
+  TRUTH_forms=$FORMS_TRUTH
   [ -d "$TRUTH_forms" ] || "$SCRIPTS/truth.sh" "$FORMS" "$TRUTH_forms" || exit 1
+  mkdir -p "$OUT/truth/forms"
+  cp -R "$TRUTH_forms/." "$OUT/truth/forms" || exit 1
+  TRUTH_forms=$OUT/truth/forms
   dump forms "$FORMS"
   strip forms "$FORMS" "$TRUTH_forms"
   dump forms-untagged "$OUT/stripped/forms"
@@ -94,18 +115,17 @@ REZZER_WANTS_DIR=$OUT/truth/generated repo_cargo nextest run -p rezzer-read-pdf 
   --test variants --run-ignored only dump_generated_wants > "$OUT/truth-generated.log" 2>&1 \
   || { echo "the truth of generated failed, see $OUT/truth-generated.log" >&2; exit 1; }
 SETS="$SETS generated"
+mkdir -p "$OUT/truth/code"
+cp -R "$REPO/tests/scorecard/code/." "$OUT/truth/code" || exit 1
+dump code "$REPO/tests/corpus/code"
+SETS="$SETS code"
 
 TSV=$OUT/scorecard-$C.tsv
 REGIONS=$OUT/regions-$C.tsv
 rm -f "$TSV" "$REGIONS"
 for set in $SETS; do
-  case $set in
-    corpus) truth=$TRUTH_corpus ;;
-    forms) truth=$TRUTH_forms ;;
-    *) truth=$OUT/truth/$set ;;
-  esac
   "$SC" check --names --set "$set" --tsv "$TSV" --regions-tsv "$REGIONS" \
-    "$truth" "$OUT/dump/$set" > "$OUT/check-$set.txt" || { echo "the check of $set failed" >&2; exit 1; }
+    "$OUT/truth/$set" "$OUT/dump/$set" > "$OUT/check-$set.txt" || { echo "the check of $set failed" >&2; exit 1; }
 done
 "$SC" summary "$C" "$TSV" "$REGIONS" > "$OUT/scorecard-$C.md" || exit 1
 cat "$OUT/scorecard-$C.md"

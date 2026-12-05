@@ -400,6 +400,7 @@ fn task_states() {
 fn lists_nest_and_neighbours_do_not_merge() {
     let list = |ordered, items: Vec<Vec<Block>>| Block::List {
         ordered,
+        start: None,
         items,
         anchor: None,
     };
@@ -897,6 +898,7 @@ fn rich_document() -> Document {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.facets.formulas = vec![formula("Sheet 1!B2", "=A2*2", &["Sheet 1!A2"], None)];
     d.facets.annotations = vec![Annotation {
@@ -1381,11 +1383,13 @@ fn emphasis_flanks_in_common_cases() {
 fn loose_list_items_keep_a_blank_line_before_nested_lists() {
     let md = body_of(vec![Block::List {
         ordered: false,
+        start: None,
         items: vec![vec![
             para("a"),
             para("b"),
             Block::List {
                 ordered: false,
+                start: None,
                 items: vec![vec![para("c")]],
                 anchor: None,
             },
@@ -2135,6 +2139,7 @@ fn task_items_inside_lists_get_one_marker() {
     };
     let list = |ordered, items: Vec<Vec<Block>>| Block::List {
         ordered,
+        start: None,
         items,
         anchor: None,
     };
@@ -2938,6 +2943,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         },
         Asset {
             id: "img2".into(),
@@ -2950,6 +2956,7 @@ fn a_picture_not_extracted_says_why_it_needs_a_look() {
             codes: Vec::new(),
             code_unread: false,
             shows: None,
+            vision_note: None,
         },
     ];
     let md = render(&d, Completeness::Complete, &opts());
@@ -3043,6 +3050,7 @@ fn asset(id: &str, path: Option<&str>, mime: &str, needs_vision: bool) -> Asset 
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }
 }
 
@@ -3759,6 +3767,7 @@ fn coded(texts: &[&str], places: usize) -> String {
             .collect(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.body = (0..places)
         .map(|k| Block::Media {
@@ -3793,6 +3802,7 @@ fn code_place_in_words() {
         }],
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     d.body = vec![Block::Media {
         asset: "page-1".into(),
@@ -6437,6 +6447,7 @@ fn vision_asset(id: &str) -> Asset {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }
 }
 
@@ -7423,6 +7434,7 @@ fn spatial_empty_lines_and_nesting() {
     assert!(md.contains("> a   b\\\n> c"), "{md}");
     let md = body_of(vec![Block::List {
         ordered: false,
+        start: None,
         items: vec![vec![spatial(&[&[(0, "a"), (3, "b")], &[(0, "c")]])]],
         anchor: None,
     }]);
@@ -7880,6 +7892,7 @@ fn a_picture_in_a_table_cell_is_written_in_its_cell_with_its_codes() {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     }];
     let cell = |text: &str, media: bool| {
         let mut c = rezzer_model::Cell::new(vec![Inline::plain(text)]);
@@ -7927,4 +7940,335 @@ fn a_picture_in_a_table_cell_is_written_in_its_cell_with_its_codes() {
         .find(|l| l.contains("Kaffeebecher"))
         .unwrap_or("");
     assert!(row.contains("Code 128: 0000000001"), "{md}");
+}
+
+fn ordered(start: Option<u32>, words: &[&str]) -> Block {
+    Block::List {
+        ordered: true,
+        start,
+        items: words.iter().map(|w| vec![para(w)]).collect(),
+        anchor: None,
+    }
+}
+
+/// The lists a CommonMark parse finds in `md`, in document order: the start number (`None`
+/// for a bullet list), the nesting depth and the plain text of each item.
+fn parsed_lists(md: &str) -> Vec<(Option<u64>, usize, Vec<String>)> {
+    let mut found: Vec<(Option<u64>, usize, Vec<String>)> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for event in Parser::new_ext(after_frontmatter(md), Options::empty()) {
+        match event {
+            Event::Start(Tag::List(start)) => {
+                open.push(found.len());
+                found.push((start, open.len() - 1, Vec::new()));
+            }
+            Event::End(TagEnd::List(_)) => {
+                open.pop();
+            }
+            Event::Start(Tag::Item) => {
+                if let Some(&k) = open.last() {
+                    found[k].2.push(String::new());
+                }
+            }
+            Event::Text(t) => {
+                if let Some(&k) = open.last()
+                    && let Some(item) = found[k].2.last_mut()
+                {
+                    item.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn an_ordered_list_prints_its_start() {
+    let md = body_of(vec![ordered(Some(16), &["Alpha", "Beta"])]);
+    assert!(md.contains("\n16. Alpha\n17. Beta\n"), "{md}");
+    assert_eq!(
+        parsed_lists(&md),
+        vec![(Some(16), 0, vec!["Alpha".into(), "Beta".into()])]
+    );
+    // A start of one, or none, prints as before.
+    let md = body_of(vec![ordered(Some(1), &["Alpha"]), para("Gamma")]);
+    assert!(md.contains("\n1. Alpha\n"), "{md}");
+    let md = body_of(vec![ordered(None, &["Alpha"])]);
+    assert!(md.contains("\n1. Alpha\n"), "{md}");
+}
+
+#[test]
+fn a_list_not_starting_at_one_after_a_paragraph_has_a_blank_line_before_it() {
+    // CommonMark lets only a list that starts at 1 break into a paragraph; any other start
+    // would join the paragraph as text.
+    let md = body_of(vec![para("Lead"), ordered(Some(16), &["Alpha"])]);
+    assert!(md.contains("\nLead\n\n16. Alpha\n"), "{md}");
+    assert_eq!(parsed_lists(&md), vec![(Some(16), 0, vec!["Alpha".into()])]);
+    // Inside an item, where a paragraph and a list join tightly.
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![vec![para("Lead"), ordered(Some(16), &["Alpha"])]],
+        anchor: None,
+    }]);
+    assert!(md.contains("\n- Lead\n\n  16. Alpha\n"), "{md}");
+    assert_eq!(
+        parsed_lists(&md),
+        vec![
+            (None, 0, vec!["Lead".into()]),
+            (Some(16), 1, vec!["Alpha".into()])
+        ]
+    );
+    // A list that starts at 1 still joins tightly.
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![vec![para("Lead"), ordered(None, &["Alpha"])]],
+        anchor: None,
+    }]);
+    assert!(md.contains("\n- Lead\n  1. Alpha\n"), "{md}");
+}
+
+#[test]
+fn a_nested_list_not_starting_at_one_is_apart_from_the_item_line() {
+    // The lead line of a task item.
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![vec![
+            Block::Task {
+                state: TaskState::Open,
+                inlines: vec![txt("Lead")],
+                anchor: None,
+            },
+            ordered(Some(16), &["Alpha"]),
+        ]],
+        anchor: None,
+    }]);
+    assert!(md.contains("\n- [ ] Lead\n\n  16. Alpha\n"), "{md}");
+    let lists = parsed_lists(&md);
+    assert_eq!(lists.len(), 2, "{md}");
+    assert_eq!(lists[1], (Some(16), 1, vec!["Alpha".into()]), "{md}");
+    // A task item without text: its check box is paragraph text to plain CommonMark, so the
+    // late list needs the blank line there too.
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![vec![
+            Block::Task {
+                state: TaskState::Open,
+                inlines: vec![],
+                anchor: None,
+            },
+            ordered(Some(16), &["Alpha"]),
+        ]],
+        anchor: None,
+    }]);
+    let lists = parsed_lists(&md);
+    assert_eq!(lists.len(), 2, "{md}");
+    assert_eq!(lists[1], (Some(16), 1, vec!["Alpha".into()]), "{md}");
+    // The lead line of an ordered item that itself starts late.
+    let md = body_of(vec![Block::List {
+        ordered: true,
+        start: Some(7),
+        items: vec![vec![para("Lead"), ordered(Some(3), &["Alpha"])]],
+        anchor: None,
+    }]);
+    assert_eq!(
+        parsed_lists(&md),
+        vec![
+            (Some(7), 0, vec!["Lead".into()]),
+            (Some(3), 1, vec!["Alpha".into()])
+        ],
+        "{md}"
+    );
+}
+
+#[test]
+fn a_list_starting_at_zero_prints_zero() {
+    let md = body_of(vec![ordered(Some(0), &["Alpha", "Beta"])]);
+    assert!(md.contains("\n0. Alpha\n1. Beta\n"), "{md}");
+    assert_eq!(
+        parsed_lists(&md),
+        vec![(Some(0), 0, vec!["Alpha".into(), "Beta".into()])]
+    );
+}
+
+/// The start of every list the workspace Markdown reader finds in `md`, in document order.
+fn read_back_starts(md: &str) -> Vec<Option<u32>> {
+    use rezzer_model::{Bytes, ReadOptions, Reader, Source};
+    fn walk(blocks: &[Block], out: &mut Vec<Option<u32>>) {
+        for b in blocks {
+            match b {
+                Block::List { start, items, .. } => {
+                    out.push(*start);
+                    for item in items {
+                        walk(item, out);
+                    }
+                }
+                Block::Section { blocks, .. } => walk(blocks, out),
+                _ => {}
+            }
+        }
+    }
+    let src = Source {
+        path: None,
+        name: "note.md".into(),
+        bytes: Bytes::Owned(std::sync::Arc::new(md.as_bytes().to_vec())),
+        sha256: "00".repeat(32),
+        size: md.len() as u64,
+        format: FormatId::Markdown,
+        detection: Detection {
+            confidence: Confidence::Likely,
+            evidence: "md".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+    };
+    let doc = rezzer_read_markdown::MarkdownReader
+        .read(
+            &src,
+            &ReadOptions::default(),
+            &rezzer_limits::Budget::new(rezzer_limits::Limits::default()),
+        )
+        .document;
+    let mut out = Vec::new();
+    walk(&doc.body, &mut out);
+    out
+}
+
+#[test]
+fn three_adjacent_lists_keep_their_starts() {
+    // CommonMark joins two adjacent lists with the same delimiter and drops the start of the
+    // second, so adjacent lists alternate `.` and `)`.
+    let three = vec![
+        ordered(Some(16), &["Alpha"]),
+        ordered(Some(20), &["Beta", "Gamma"]),
+        ordered(Some(23), &["Delta"]),
+    ];
+    let md = body_of(three.clone());
+    assert!(
+        md.contains("\n16. Alpha\n\n20) Beta\n21) Gamma\n\n23. Delta\n"),
+        "{md}"
+    );
+    assert_eq!(
+        read_back_starts(&md),
+        vec![Some(16), Some(20), Some(23)],
+        "{md}"
+    );
+    // The same three inside an item, where they join tightly.
+    let mut item = vec![para("Lead")];
+    item.extend(three);
+    let md = body_of(vec![Block::List {
+        ordered: false,
+        start: None,
+        items: vec![item],
+        anchor: None,
+    }]);
+    assert_eq!(
+        read_back_starts(&md),
+        vec![None, Some(16), Some(20), Some(23)],
+        "{md}"
+    );
+}
+
+#[test]
+fn a_list_whose_last_number_passes_nine_digits_keeps_every_number() {
+    // CommonMark reads at most nine digits as a list number: such a list is written as a
+    // bullet list with each item's number as its first text. The number is escaped like any
+    // text at the start of a line, so a number of nine digits opens no list inside the item.
+    let md = body_of(vec![ordered(Some(999_999_999), &["Alpha", "Beta"])]);
+    assert!(
+        md.contains("\n- 999999999\\. Alpha\n- 1000000000\\. Beta\n"),
+        "{md}"
+    );
+    assert_eq!(
+        parsed_lists(&md),
+        vec![(
+            None,
+            0,
+            vec!["999999999. Alpha".into(), "1000000000. Beta".into()]
+        )],
+        "{md}"
+    );
+    // The limit both ways: a last number of nine digits keeps the list numbers.
+    let md = body_of(vec![ordered(Some(999_999_998), &["Alpha", "Beta"])]);
+    assert!(md.contains("\n999999998. Alpha\n999999999. Beta\n"), "{md}");
+    assert_eq!(
+        parsed_lists(&md),
+        vec![(Some(999_999_998), 0, vec!["Alpha".into(), "Beta".into()])]
+    );
+    // A start of ten digits.
+    let md = body_of(vec![ordered(Some(u32::MAX), &["Alpha"])]);
+    assert_eq!(
+        parsed_lists(&md),
+        vec![(None, 0, vec!["4294967295. Alpha".into()])],
+        "{md}"
+    );
+    // Written as bullets, it alternates with a bullet list after it.
+    let md = body_of(vec![
+        ordered(Some(999_999_999), &["Alpha", "Beta"]),
+        Block::List {
+            ordered: false,
+            start: None,
+            items: vec![vec![para("Gamma")]],
+            anchor: None,
+        },
+    ]);
+    assert_eq!(parsed_lists(&md).len(), 2, "{md}");
+    // An item that does not start with a paragraph keeps its number on a line of its own.
+    let md = body_of(vec![Block::List {
+        ordered: true,
+        start: Some(1_000_000_000),
+        items: vec![vec![Block::Code {
+            lang: None,
+            text: "zorp".into(),
+            anchor: None,
+        }]],
+        anchor: None,
+    }]);
+    let lists = parsed_lists(&md);
+    assert_eq!(lists.len(), 1, "{md}");
+    assert!(lists[0].2[0].starts_with("1000000000.zorp"), "{md}");
+}
+
+/// A refused grid kept as laid out, aligned, as the PDF reader writes it: one block a line,
+/// each after the first a further row of the one before on the page grid. The run prints as
+/// one fenced block: a header cell of three lines stands in one column of characters, the
+/// cell beside it in another, and each value under its title.
+#[test]
+fn a_kept_grid_prints_aligned() {
+    let lines: [&[(u32, &str)]; 4] = [
+        &[(0, "(5) Mark if kept"), (24, "Plim"), (36, "Total")],
+        &[(0, "with you over"), (24, "Kind")],
+        &[(0, "most of the plorn")],
+        &[(2, "Aye"), (24, "12,50"), (36, "3,00")],
+    ];
+    let blocks: Vec<Block> = lines
+        .iter()
+        .enumerate()
+        .map(|(k, l)| on_grid(spatial(&[l]), 4, k > 0))
+        .collect();
+    let md = body_of(blocks);
+    let fences: Vec<&str> = md.split("```").collect();
+    assert_eq!(fences.len(), 3, "one fence:\n{md}");
+    let fence: Vec<&str> = fences[1]
+        .lines()
+        .filter(|l| !l.trim().is_empty() && *l != "text")
+        .collect();
+    assert_eq!(fence.len(), 4, "{md}");
+    let col = |line: &str, word: &str| {
+        line.find(word)
+            .map(|b| line[..b].chars().count())
+            .unwrap_or_else(|| panic!("{word} in {line:?}:\n{md}"))
+    };
+    assert_eq!(col(fence[0], "(5) Mark"), col(fence[1], "with you"));
+    assert_eq!(col(fence[1], "with you"), col(fence[2], "most of"));
+    assert_eq!(col(fence[0], "Plim"), col(fence[1], "Kind"));
+    assert_eq!(col(fence[0], "Plim"), col(fence[3], "12,50"));
+    assert_eq!(col(fence[0], "Total"), col(fence[3], "3,00"));
+    assert_eq!(col(fence[3], "Aye"), col(fence[0], "(5) Mark") + 2);
 }

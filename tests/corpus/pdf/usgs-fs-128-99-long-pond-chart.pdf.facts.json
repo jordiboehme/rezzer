@@ -1,0 +1,27 @@
+[
+  {
+    "pointer": "/source/format",
+    "equals": "pdf"
+  },
+  {
+    "pointer": "/properties/facts/pages",
+    "equals": 4
+  },
+  {
+    "pointer": "/assets/0/id",
+    "equals": "page-4"
+  },
+  {
+    "pointer": "/assets/0/needs_vision",
+    "equals": true
+  },
+  {
+    "contains": "Phosphorus Loads Entering Long Pond, A Small Embayment of Lake Ontario near Rochester, New York"
+  },
+  {
+    "contains": "| Undeveloped (agricultural) | 12,658 | 83.2 |"
+  },
+  {
+    "contains": "TOTAL ANNUAL FLOW IN NORTHRUP CREEK"
+  }
+]

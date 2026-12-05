@@ -87,7 +87,7 @@ pub fn trace(doc: &Document, what: &str) -> Vec<String> {
     let what = norm(what);
     let mut anchors: Vec<Option<&str>> = Vec::new();
     for (n, unit) in view.units.iter().enumerate() {
-        if has_words(&unit.text, &what) {
+        if has_words(&unit.said(), &what) {
             let anchor = view.region_of(n).map(|r| r.anchor.0.as_str());
             if !anchors.contains(&anchor) {
                 anchors.push(anchor);

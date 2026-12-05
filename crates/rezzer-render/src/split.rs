@@ -302,6 +302,7 @@ impl<'a> Splitter<'a> {
             table_style: self.opts.table_style,
             column_numbers: self.column_numbers,
             level: self.opts.notes,
+            vision: blocks::Vision::of(self.doc),
         }
     }
 

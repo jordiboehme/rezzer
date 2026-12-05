@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::input::{PageIn, TextRun};
 use crate::line::{
     LineRun, TextLine, in_place_order, ink, place_order, placed_text, size_key, text_lines,
+    usable_run,
 };
 
 mod legend;
@@ -285,6 +286,21 @@ impl RunningIndex {
             })
             .collect()
     }
+
+    /// The line numbers of the lines of `runs` (one page of `height`, the runs of each line
+    /// next to each other) that are a running header or footer on it (see
+    /// [`RunningIndex::bands`]): the lines that part no listing over a page break
+    /// ([`crate::segment::mono::EdgePage::furniture`]). Every host that finds the listing edges
+    /// of its pages names them so, the read and a path of the engine alone.
+    pub fn running_lines<R: LineRun>(&self, runs: &[R], height: f32) -> Vec<u32> {
+        let lines = crate::line::text_lines(runs);
+        self.bands(&lines, height, &[])
+            .iter()
+            .zip(&lines)
+            .filter(|(b, _)| b.is_some())
+            .filter_map(|(_, l)| l.runs.first().map(LineRun::line))
+            .collect()
+    }
 }
 
 /// Whether a line is large enough and short enough to be a heading against `body_size`: at
@@ -483,7 +499,11 @@ fn placed<R: LineRun>(runs: &[R]) -> Vec<&R> {
 
 /// [`placed`] with the number each run has among `runs`.
 fn placed_with_ids<R: LineRun>(runs: &[R]) -> (Vec<&R>, Vec<u32>) {
-    let mut ids: Vec<u32> = (0..runs.len() as u32).collect();
+    // A run whose size or place is no finite number, or whose size is no normal number above
+    // 0, is left out (see `PageIn::usable`); the others keep their numbers.
+    let mut ids: Vec<u32> = (0..runs.len() as u32)
+        .filter(|&i| usable_run(&runs[i as usize]))
+        .collect();
     if !in_place_order(runs) {
         // A stable sort: runs equal by their places keep the order they came in.
         ids.sort_by(|&a, &b| place_order(&runs[a as usize], &runs[b as usize]));
@@ -581,8 +601,11 @@ pub fn learn_until<R: LineRun>(
         let mut i = 0;
         while i < at.len() {
             let low = at[i].0;
-            let mut j = i;
-            let mut pages_at = BTreeSet::new();
+            // The group holds its first line even where the step is no number (a size that is
+            // no number or negative, a place that is not finite), so each group takes one line
+            // at least and the grouping ends.
+            let mut pages_at = BTreeSet::from([at[i].1]);
+            let mut j = i + 1;
             while j < at.len() && at[j].0 - low <= Y_STEP * at[i].2.max(at[j].2) {
                 pages_at.insert(at[j].1);
                 j += 1;
@@ -643,7 +666,8 @@ pub fn learn_until<R: LineRun>(
             let mut starts = Vec::with_capacity(all.len());
             let mut at = 0;
             for (l, b) in all.into_iter().zip(&bands) {
-                if b.is_none() {
+                // A line with a run the engine cannot read is no line of a legend.
+                if b.is_none() && l.runs.iter().all(|r| usable_run(r)) {
                     starts.push(at);
                     at += l.runs.len();
                     lines.push(l);
@@ -690,7 +714,9 @@ pub fn learn_until<R: LineRun>(
     // page printed at any scale.
     let body_size = chars
         .iter()
-        .max_by_key(|(size, (n, _))| (*n, -**size))
+        // `Reverse`, not a negation: a negative or infinite size has the least half point,
+        // which a negation would overflow.
+        .max_by_key(|(size, (n, _))| (*n, std::cmp::Reverse(**size)))
         .map(|(size, (n, sum))| match *n {
             0 => *size as f32 / 2.0,
             n => (sum / n as f64) as f32,
@@ -805,6 +831,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: crate::FaceIn::Unjudged,
         }
     }
 

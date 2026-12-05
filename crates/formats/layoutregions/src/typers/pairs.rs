@@ -190,7 +190,9 @@ fn rule_frames_under(rules: &[crate::segment::drawn::Line]) -> Vec<(Place, usize
     let mut k = 0;
     while k < sorted.len() {
         let top = sorted[k].1.at;
-        let end = k + sorted[k..].partition_point(|l| top - l.1.at <= snap);
+        // At least the first line: a height that is no number is within a snap of nothing,
+        // not even of itself, and the walk would not move on.
+        let end = (k + sorted[k..].partition_point(|l| top - l.1.at <= snap)).max(k + 1);
         let level = &sorted[k..end];
         for (_, low) in level {
             for (_, &(a, b, at, piece)) in sky.range(first(&sky, low.from)..) {
@@ -1155,11 +1157,89 @@ fn colon_column(view: &PageView<'_>, range: &crate::extract::table::RunRange, x:
         })
 }
 
+/// Whether a line next to the line `range` of `runs` backs it as a pair: a line of the page
+/// whose baseline is at most [`BLOCK_PITCH`] sizes over or under this one (the most the lines
+/// of one block are apart; a block of fields often sets its lines further apart than the
+/// lines of a paragraph, each a segment of its own; a line on this baseline is the line
+/// itself), that
+/// starts at this line's left edge, within [`EDGE_SIZES`] of the text size (the column of the
+/// labels), and parts as a pair among other lines ([`line_pair`] with [`Stand::Among`]) or
+/// opens with a short label and a colon ([`colon_label_opens`]), whatever its value. The
+/// lines are found by their place on the page, in whatever segments the cut put them: two
+/// lines that share the split are a block of pairs, one line with a colon alone may be a
+/// title or a sentence.
+///
+/// [`EDGE_SIZES`]: crate::line::EDGE_SIZES
+/// [`BLOCK_PITCH`]: crate::segment::cut::BLOCK_PITCH
+fn pair_beside(
+    view: &PageView<'_>,
+    runs: &[&TextRun],
+    range: &crate::extract::table::RunRange,
+) -> bool {
+    let left = runs[range.start..range.end]
+        .iter()
+        .map(|r| r.x)
+        .fold(f32::INFINITY, f32::min);
+    if !left.is_finite() {
+        return false;
+    }
+    let near = crate::segment::cut::BASELINE_NEAR * range.size;
+    let reach = crate::segment::cut::BLOCK_PITCH * range.size;
+    let edge = crate::line::EDGE_SIZES * range.size;
+    let (by, lines, texts) = (view.by_y(), view.lines(), &view.page.texts);
+    let from = by.line_y.partition_point(|y| *y < range.y - reach);
+    let to = by.line_y.partition_point(|y| *y <= range.y + reach);
+    crate::work::add(1 + to.saturating_sub(from) as u64);
+    (from..to)
+        .filter(|&i| (by.line_y[i] - range.y).abs() > near)
+        .any(|i| {
+            let l = &lines[by.lines[i]];
+            let line = &texts[l.start.min(texts.len())..l.end.min(texts.len())];
+            crate::work::add(line.len() as u64);
+            let mut inked: Vec<&TextRun> = line
+                .iter()
+                .filter(|r| !r.off_axis && crate::line::ink(&r.text) > 0)
+                .collect();
+            inked.sort_by(|a, b| a.x.total_cmp(&b.x));
+            if inked.first().is_none_or(|r| (r.x - left).abs() > edge) {
+                return false;
+            }
+            let pieces = crate::extract::table::grid::pieces_of(&inked, 0, inked.len());
+            line_pair(&inked, &pieces, Stand::Among, &|_| false).is_some()
+                || colon_label_opens(&words(&inked, &(0..inked.len()).collect::<Vec<_>>()))
+        })
+}
+
+/// Whether `text` opens with a short label that ends with a colon (at most
+/// [`PAIR_LABEL_WORDS`] words, one with a letter) and goes on after it, whatever follows: a
+/// line of a column of labels (`Status:   a sentence that says more`). A caption opens no
+/// such column.
+fn colon_label_opens(text: &str) -> bool {
+    text.find(": ").is_some_and(|at| {
+        let label = &text[..at];
+        let n = label.split_whitespace().count();
+        (1..=PAIR_LABEL_WORDS).contains(&n)
+            && label.chars().any(char::is_alphabetic)
+            && crate::extract::table::caption::caption(text).is_none()
+    })
+}
+
 /// How a line stands in its group, to the rule of line pairs ([`line_pair`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stand {
     /// The only line of its group.
     Lone,
+    /// The only line of its group, its pair backed by more than its own colon: a line of its
+    /// block that parts the same way (see [`pair_beside`]), or what a caller of
+    /// [`line_pair_cut`] knows of it (a value a cell gap left of it, the totals of a table,
+    /// a line the typer read as a pair). Read as [`Stand::Lone`] but for one piece with a
+    /// short value without a shape, which is a pair here.
+    Backed,
+    /// The only line of its group on a page that reads as a page of pairs (see
+    /// [`page_of_pairs`]): read as [`Stand::Backed`], but a value that holds a label of its
+    /// own (a word that ends with a colon: `Program: AB12  Version: 3`) is no value of one
+    /// label, and a label that ends in a number (`Scenario 3:`) names a part, not a field.
+    Paged,
     /// One of several lines of its group.
     Among,
     /// A line whose two pieces are cells whatever they read as: it stands in a drawn grid
@@ -1174,7 +1254,10 @@ enum Stand {
 ///
 /// - one piece that holds a colon after a short label (at most [`PAIR_LABEL_WORDS`] words with
 ///   a letter): the value after it is shaped as a number, date or code, or short (at most
-///   [`PAIR_VALUE_WORDS`] words) and no sentence; the line parts after the colon;
+///   [`PAIR_VALUE_WORDS`] words) and no sentence; the line parts after the colon. As the only
+///   line of its group with nothing that backs it ([`Stand::Lone`], not [`Stand::Backed`]) a
+///   short value without a shape is no pair: one colon in one line says nothing a title or a
+///   sentence with a run-in label does not say too;
 /// - as the only line of its group ([`Stand::Lone`]), two pieces: a short label with a letter and a
 ///   value shaped as a number, a date or a code (`Rechnungs-Nr.   2026004711`), or, after a
 ///   label that ends with a colon, a short value that is no sentence and no label; the value
@@ -1211,7 +1294,7 @@ fn line_pair<R: LineRun>(
     stand: Stand,
     column: &dyn Fn(f32) -> bool,
 ) -> Option<LinePair> {
-    let lone = stand == Stand::Lone;
+    let lone = matches!(stand, Stand::Lone | Stand::Backed | Stand::Paged);
     let text =
         |p: &crate::extract::table::grid::Piece| words(runs, &(p.start..p.end).collect::<Vec<_>>());
     let short_label = |l: &str| {
@@ -1235,6 +1318,27 @@ fn line_pair<R: LineRun>(
             let (label, value) = (t[..=at].trim(), t[at + 1..].trim());
             let label_words = label.trim_end_matches(':');
             if value.is_empty() || !short_label(label_words) {
+                return None;
+            }
+            // The only line of its group with nothing that backs it: the colon is its one
+            // cue, and a title (`Lorem Ipsum: Dolor Sit Amet`) or a sentence after a bold
+            // run-in label shows one as well. A value shaped as a number, a date or a code is
+            // a cue of its own; without it the line stays a line. Among other lines each line
+            // must part so, and the lines that share the split are the support.
+            if stand == Stand::Lone && !value_shape(value) {
+                return None;
+            }
+            // On the support of the page alone, a value of words that holds a label of its own is no
+            // value of one label, and a label that ends in a number names a part of the
+            // document (`Scenario 3: Lorem Ipsum`, as `Figure 1:` does), not a field.
+            if stand == Stand::Paged
+                && !value_shape(value)
+                && (value.split_whitespace().any(|w| w.ends_with(':'))
+                    || label_words
+                        .split_whitespace()
+                        .last()
+                        .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit())))
+            {
                 return None;
             }
             if !(value_shape(value) || no_sentence(value)) {
@@ -1337,8 +1441,10 @@ pub fn line_pair_cut<R: LineRun>(line: &[R], lone: bool) -> Option<PairCut> {
     let inked: Vec<&R> = at.iter().map(|&k| &line[k]).collect();
     let pieces = crate::extract::table::grid::pieces_of(&inked, 0, inked.len());
     crate::work::add(line.len() as u64);
-    let stand = if lone { Stand::Lone } else { Stand::Among };
-    // The readers ask for a line the typer read as a pair: its colon has its column.
+    // The callers ask for a line that has evidence of its own beside the rule (a value a cell
+    // gap left of it, the totals of a table), or for a line the typer read as a pair: a lone
+    // line is backed, and its colon has its column.
+    let stand = if lone { Stand::Backed } else { Stand::Among };
     let cut = line_pair(&inked, &pieces, stand, &|_| true)?.cut;
     // A cut between two inked runs: at the widest gap between them, blank runs included.
     let between = |before: usize| -> PairCut {
@@ -1367,10 +1473,30 @@ pub(crate) fn value_shape(text: &str) -> bool {
     matches!(
         Shape::of(text),
         Some(Shape::Number | Shape::Percent | Shape::Date)
-    ) || (kind_of(text) == ValueKind::Code
-        && text
-            .split_whitespace()
-            .all(|w| w.chars().any(|c| c.is_ascii_digit())))
+    ) || dotted_date(text.trim())
+        || (kind_of(text) == ValueKind::Code
+            && text
+                .split_whitespace()
+                .all(|w| w.chars().any(|c| c.is_ascii_digit())))
+}
+
+/// Whether `text` is a day, a month and a year parted by dots, the day and the month of one
+/// or two digits, the year of two or four (`1.03.25`, `1.10.80`, `01.10.1980`), with a day
+/// of 1 to 31 and a month of 1 to 12: the date of a print run, which [`Shape::of`] leaves
+/// without a shape so that a column of versions (`1.2.24`, `1.10.24`) is not read as dates.
+/// As the value of a label a version and a date are both a value of a shape of its own, so
+/// the two need no telling apart here.
+fn dotted_date(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('.').collect();
+    let [d, m, y] = parts[..] else { return false };
+    let num =
+        |p: &str, lens: &[usize]| lens.contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    let value = |p: &str| p.parse::<u32>().unwrap_or(0);
+    num(d, &[1, 2])
+        && num(m, &[1, 2])
+        && num(y, &[2, 4])
+        && (1..=31).contains(&value(d))
+        && (1..=12).contains(&value(m))
 }
 
 /// How a box is read as one field, as the boxes of a page are (see
@@ -1510,6 +1636,116 @@ pub fn type_label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 
 /// [`type_label_value`] worked out (the view keeps it per segment).
 pub(crate) fn label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
+    label_value_in(view, seg, true)
+}
+
+/// A page reads as a page of pairs when at least this many lines other than the one asked
+/// for read as pairs on their own evidence (see [`page_pair_lines`]): one other line may be
+/// a title of the same kind (two references with a colon in their titles), two make a
+/// count of the page's own, as a form or the head of an invoice holds.
+pub(crate) const PAGE_PAIRS: usize = 2;
+
+/// The lines of the page (their numbers, sorted, each once) that read as pairs by evidence
+/// of their own: the lines of a segment that [`label_value`] reads as pairs without the
+/// support of the page, and each line that the line pair rule reads as a pair alone
+/// ([`Stand::Lone`]: a value with a shape, or a label and a value a cell gap apart). A
+/// title with a colon and a value of words is none of these.
+pub(crate) fn page_pair_lines(view: &PageView<'_>) -> Vec<u32> {
+    let mut out = Vec::new();
+    for seg in &view.segs.all {
+        crate::work::add(1 + seg.prims.len() as u64);
+        if label_value_in(view, seg, false).is_some() {
+            out.extend(seg.prims.iter().filter_map(|p| match p {
+                crate::PrimId::Text(i) => view.page.texts.get(*i as usize).map(|t| t.line),
+                _ => None,
+            }));
+        }
+    }
+    // A line that reads as a pair alone by the line pair rule: a value shaped as a number, a
+    // date or a code, or two pieces apart (the rows of a form the cut put in a table).
+    let texts = &view.page.texts;
+    for l in view.lines() {
+        let line = &texts[l.start.min(texts.len())..l.end.min(texts.len())];
+        crate::work::add(1 + line.len() as u64);
+        let mut inked: Vec<&TextRun> = line
+            .iter()
+            .filter(|r| !r.off_axis && crate::line::ink(&r.text) > 0)
+            .collect();
+        if inked.is_empty() {
+            continue;
+        }
+        inked.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let pieces = crate::extract::table::grid::pieces_of(&inked, 0, inked.len());
+        if line_pair(&inked, &pieces, Stand::Lone, &|_| false).is_some() {
+            out.push(inked[0].line);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The lines (sorted, each once) of each table of the page over two lines or more, on its own
+/// evidence: each table or pair region the host gives, and each segment the table typer reads
+/// as a table ([`crate::typers::table::type_table`]).
+pub(crate) fn page_table_lines(view: &PageView<'_>) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    let lines_of = |prims: &[crate::PrimId]| {
+        let mut lines: Vec<u32> = prims
+            .iter()
+            .filter_map(|p| match p {
+                crate::PrimId::Text(i) => view.page.texts.get(*i as usize).map(|t| t.line),
+                _ => None,
+            })
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    };
+    // The tables and the pair regions the host gives (a reader's own pass over ruled or
+    // borderless tables), over two lines or more.
+    for g in &view.page.given {
+        crate::work::add(1 + g.prims.len() as u64);
+        if matches!(g.kind, Kind::Table | Kind::LabelValue) {
+            let lines = lines_of(&g.prims);
+            if lines.len() >= 2 {
+                out.push(lines);
+            }
+        }
+    }
+    for seg in &view.segs.all {
+        crate::work::add(1);
+        if crate::typers::table::type_table(view, seg).is_none() {
+            continue;
+        }
+        crate::work::add(seg.prims.len() as u64);
+        let lines = lines_of(&seg.prims);
+        if lines.len() >= 2 {
+            out.push(lines);
+        }
+    }
+    out
+}
+
+/// Whether the page reads as a page of pairs to the line `line` (see [`PAGE_PAIRS`]): the
+/// other lines that read as pairs on their own evidence, and each table of the page that does
+/// not hold the line counted as [`PAGE_PAIRS`] of them (a page that holds a table of data is
+/// a page of data, as a form is).
+fn page_of_pairs(view: &PageView<'_>, line: u32) -> bool {
+    let lines = view.pair_lines();
+    crate::work::add(1);
+    let own = usize::from(lines.binary_search(&line).is_ok());
+    if lines.len() - own >= PAGE_PAIRS {
+        return true;
+    }
+    let tables = view.table_lines();
+    crate::work::add(1 + tables.len() as u64);
+    tables.iter().any(|t| t.binary_search(&line).is_err())
+}
+
+/// [`label_value`], with the support of the page (see [`page_of_pairs`]) for a lone line of
+/// one piece when `page` says so.
+fn label_value_in(view: &PageView<'_>, seg: &Segment, page: bool) -> Option<Typed> {
     if view.totals_of(seg, |t| t.is_some()) {
         return None;
     }
@@ -1694,6 +1930,15 @@ pub(crate) fn label_value(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
                     .map(|(k, p)| {
                         let stand = match ranges.len() {
                             _ if cells(k) => Stand::Cells,
+                            1 if p.len() == 1 && pair_beside(view, &runs, &ranges[k]) => {
+                                Stand::Backed
+                            }
+                            1 if page
+                                && p.len() == 1
+                                && page_of_pairs(view, runs[ranges[k].start].line) =>
+                            {
+                                Stand::Paged
+                            }
                             1 => Stand::Lone,
                             _ => Stand::Among,
                         };
@@ -1943,6 +2188,36 @@ mod tests {
     use crate::segment::drawn::drawn;
     use crate::segment::segment_page;
     use crate::typers::FileIndex;
+
+    /// Lines at a height that is no number: the walk over the levels of heights took no line a
+    /// turn and ran without end. On a thread, so a read that does not end fails the test.
+    #[test]
+    fn lines_at_no_height_end_the_frames() {
+        use crate::segment::drawn::Line;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let lines = [
+                Line {
+                    at: f32::NAN,
+                    from: 0.0,
+                    to: 100.0,
+                },
+                Line {
+                    at: f32::NAN,
+                    from: 0.0,
+                    to: 100.0,
+                },
+                Line {
+                    at: 10.0,
+                    from: 0.0,
+                    to: 100.0,
+                },
+            ];
+            let _ = tx.send(rule_frames_under(&lines).len());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the frames end");
+    }
 
     /// The frames of [`rule_frames_under`] without their top pieces.
     fn rule_frames(rules: &[crate::segment::drawn::Line]) -> Vec<Place> {
@@ -2212,6 +2487,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: crate::FaceIn::Unjudged,
             };
             let facts = FileFacts::default();
             let index = FileIndex::new(&facts);
@@ -2261,6 +2537,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: crate::FaceIn::Unjudged,
         };
         let mut segs = segment_page(&page, &Limits::default(), &|| false);
         crate::typers::say_unparted(&mut segs, false);
@@ -2297,7 +2574,7 @@ mod tests {
                 y: 683.0,
                 w: 20.0,
                 h: 0.0,
-                size: 0.0,
+                size: f32::MIN_POSITIVE,
                 font: 1,
                 font_kind: FontKind::Proportional,
                 bold: false,
@@ -2325,6 +2602,7 @@ mod tests {
             pictures: Vec::new(),
             codes: Vec::new(),
             given: Vec::new(),
+            face: crate::FaceIn::Unjudged,
         };
         let facts = FileFacts::default();
         let index = FileIndex::new(&facts);
@@ -2375,6 +2653,7 @@ mod tests {
                 pictures: Vec::new(),
                 codes: Vec::new(),
                 given: Vec::new(),
+                face: crate::FaceIn::Unjudged,
             };
             let facts = FileFacts::default();
             let index = FileIndex::new(&facts);
@@ -2720,6 +2999,60 @@ mod tests {
             assert_eq!(found, labels, "{text}");
             assert_eq!(empty, none, "{text}");
         }
+    }
+
+    /// One line in one piece with a colon after a short label: alone and with nothing that
+    /// backs it, it is a pair only by a value shaped as a number, a date or a code, as a title
+    /// or a sentence after a run-in label holds a colon too; backed (a line beside it that
+    /// parts the same way, or a caller's own evidence) or among other lines it is a pair by
+    /// its short value. Both ways: the same line in each stand.
+    /// A day, a month and a year parted by dots, with a day and a month of one or two digits
+    /// and a year of two or four, in range, is a value of a shape; a version of three parts
+    /// with a last part of one digit, a day or a month out of range, or other marks are not.
+    #[test]
+    fn a_dotted_date_with_short_parts_is_a_value_shape() {
+        for (text, want) in [
+            ("1.03.25", true),
+            ("1.10.80", true),
+            ("01.10.1980", true),
+            ("31.12.99", true),
+            ("3.3.6", false),
+            ("10.0.1", false),
+            ("32.1.25", false),
+            ("1.13.25", false),
+            ("0.1.25", false),
+            ("1.03.250", false),
+            ("1/03/25", false),
+        ] {
+            assert_eq!(value_shape(text), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_lone_line_with_a_colon_is_a_pair_only_by_the_shape_of_its_value_or_its_backing() {
+        let pairs = |line: &[TextRun], stand: Stand| {
+            let refs: Vec<&TextRun> = line.iter().collect();
+            let pieces = crate::extract::table::grid::pieces_of(&refs, 0, refs.len());
+            line_pair(&refs, &pieces, stand, &|_| false).is_some()
+        };
+        let title = [on_line("Alpha Beta and Gamma: Delta Practices Today", 40.0)];
+        let run_in = [
+            on_line("Diagram:", 40.0),
+            on_line(" The architecture can be shown as:", 80.0),
+        ];
+        for line in [&title[..], &run_in[..]] {
+            assert!(!pairs(line, Stand::Lone), "{line:?}");
+            assert!(pairs(line, Stand::Backed), "{line:?}");
+            assert!(pairs(line, Stand::Among), "{line:?}");
+        }
+        let coded = [on_line("Order: 4711", 40.0)];
+        assert!(pairs(&coded, Stand::Lone));
+        // The callers of the cut ask for a line with evidence of its own: a lone line is
+        // backed there.
+        assert_eq!(
+            line_pair_cut(&title, true),
+            Some(PairCut { run: 0, byte: 21 })
+        );
     }
 
     /// The line pair rule says where a line parts: in a run after the colon

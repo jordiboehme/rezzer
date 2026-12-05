@@ -7,7 +7,7 @@ title: "text-utf8-gutenberg-faust.txt"
 description: "Text, 1144 paragraphs."
 resource: "<corpus>/web-text/text-utf8-gutenberg-faust.txt"
 tags: ["rezzer", "text"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: text
 detected_by: "text (UTF-8)"
 encoding: "UTF-8"
-reader: "text/0.1.0"
+reader: "text/0.1.1"
 completeness: complete
 losses: 0
 language: "de"

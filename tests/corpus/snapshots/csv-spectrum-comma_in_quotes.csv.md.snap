@@ -7,7 +7,7 @@ title: "csv-spectrum-comma_in_quotes.csv"
 description: "CSV, 1 row x 5 columns. 1 table."
 resource: "<corpus>/web-text/csv-spectrum-comma_in_quotes.csv"
 tags: ["rezzer", "csv"]
-generated: { by: rezzer/0.1.0, at: 2026-01-01T00:00:00Z }
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
 source_date: <modified>
 temporal_confidence: inferred
 status: stable
@@ -17,7 +17,7 @@ file_modified: <modified>
 format: csv
 detected_by: "delimited text (UTF-8), delimiter ',', 100% of rows with the same field count"
 encoding: "UTF-8"
-reader: "csv/0.1.0"
+reader: "csv/0.1.1"
 completeness: complete
 losses: 0
 ---

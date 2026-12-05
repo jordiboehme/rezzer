@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use crate::stop::StopReason;
+
 /// Why reading a page failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -28,6 +30,16 @@ pub enum PageError {
         expected: u32,
         actual: u32,
     },
+    /// A model file has another size than the pinned one.
+    #[error("model file {} has {actual} bytes, expected {expected}", path.display())]
+    ModelSize {
+        path: PathBuf,
+        expected: u64,
+        actual: u64,
+    },
+    /// The stop hook ended the call.
+    #[error("stopped: {0:?}")]
+    Stopped(StopReason),
     #[error("image error: {0}")]
     Image(String),
     #[error("engine error: {0}")]

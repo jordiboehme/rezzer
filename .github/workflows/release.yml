@@ -334,9 +334,12 @@ jobs:
       # The licenses and crates the file must name. A license id must end a
       # heading line "<name> (<id>)": a plain "MIT" also matches "LIMITED", and
       # a regex would read the "." in "Apache-2.0" as any character. The
-      # bundled data is checked by lines from the copied texts, not by our own
-      # summary at the top of bundled-data.txt. windows-sys proves the Windows
-      # targets are in the graph.
+      # bundled data and the C and C++ code of llama.cpp are checked by lines
+      # from the copied texts, not by our own summaries at the top of
+      # bundled-data.txt and vendored-native-code.txt. windows-sys proves the
+      # Windows targets are in the graph; llama-cpp-sys-2 and ring prove the
+      # vision builds are (ring's texts come through cargo-about's ring
+      # workaround in about.toml).
       - name: Check the notices
         run: |
           set -euo pipefail
@@ -349,10 +352,16 @@ jobs:
             ' "$file" || { echo "::error::$file has no $id license"; missing=1; }
           done
           for text in 'Copyright 1990-2023 Adobe' 'Copyright 2014 PDFium Authors' \
-            'Original code copyright 2014 Foxit Software Inc.' 'CC0 1.0 Universal'; do
+            'Original code copyright 2014 Foxit Software Inc.' 'CC0 1.0 Universal' \
+            'Copyright (c) 2023-2026 The ggml authors' 'Copyright 2024 Mozilla Foundation' \
+            'Jeffrey Quesnelle and Bowen Peng' 'Niels Lohmann' 'Copyright (c) 2017 yhirose' \
+            'Copyright (c) 2017 Sean Barrett' 'Copyright 2026 David Reid' \
+            'https://github.com/sheredom/subprocess.h' 'William Casarin' \
+            'Copyright (c) 2012-2021 Yann Collet' 'Igor Pavlov : Public domain' \
+            'By Steve Reid'; do
             grep -qF -- "$text" "$file" || { echo "::error::$file lacks '$text'"; missing=1; }
           done
-          for crate in rxing hayro-interpret calamine windows-sys; do
+          for crate in rxing hayro-interpret calamine windows-sys llama-cpp-sys-2 ring; do
             grep -qE -- "^  - $crate [0-9]" "$file" \
               || { echo "::error::$file does not list the crate $crate"; missing=1; }
           done
@@ -385,13 +394,16 @@ jobs:
         # exe is the binary's file name, archive_ext the package format.
         # rustflags reaches the build through `env:`, never pasted into a
         # script. pe_machine is the COFF machine field the Windows binary must
-        # carry (8664 for x64, aa64 for ARM64).
+        # carry (8664 for x64, aa64 for ARM64). vision says whether the leg
+        # builds rezzer's default features, vision among them (llama.cpp:
+        # Metal on macOS, CPU on Linux), or leaves vision out (Windows).
         include:
           - target: aarch64-apple-darwin
             platform: macos-arm64
             os: macos-latest
             archive_ext: tar.gz
             exe: rezzer
+            vision: "yes"
           - target: x86_64-apple-darwin
             platform: macos-intel
             # The last Intel image GitHub ships; it retires in August 2027.
@@ -399,24 +411,31 @@ jobs:
             os: macos-15-intel
             archive_ext: tar.gz
             exe: rezzer
+            vision: "yes"
           # Static musl binaries, built natively on each architecture so the
-          # smoke test runs the binary that ships. The workspace has no C
-          # dependencies, so musl-tools is all the linker needs.
+          # smoke test runs the binary that ships. Vision builds have C (ring)
+          # and C++ (llama.cpp), and musl-tools has no C++ standard library
+          # for musl: zig compiles and links them (cargo-zigbuild), with musl
+          # and libc++ linked statically. bindgen needs libclang, llama.cpp
+          # cmake.
           - target: x86_64-unknown-linux-musl
             platform: linux-amd64
             os: ubuntu-latest
             archive_ext: tar.gz
             exe: rezzer
             musl: true
+            vision: "yes"
           - target: aarch64-unknown-linux-musl
             platform: linux-arm64
             os: ubuntu-24.04-arm
             archive_ext: tar.gz
             exe: rezzer
             musl: true
+            vision: "yes"
           # Native builds on each architecture, so the smoke test runs the
           # binary that ships. +crt-static links the C runtime into the
           # binary, so it runs without the Visual C++ redistributable.
+          # Without vision in 0.2.0: rezzer's default features minus vision.
           - target: x86_64-pc-windows-msvc
             platform: windows-amd64
             os: windows-latest
@@ -424,6 +443,8 @@ jobs:
             exe: rezzer.exe
             rustflags: "-C target-feature=+crt-static"
             pe_machine: "8664"
+            vision: "no"
+            features: fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf
           - target: aarch64-pc-windows-msvc
             platform: windows-arm64
             os: windows-11-arm
@@ -431,6 +452,8 @@ jobs:
             exe: rezzer.exe
             rustflags: "-C target-feature=+crt-static"
             pe_machine: "aa64"
+            vision: "no"
+            features: fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf
     env:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
@@ -452,11 +475,16 @@ jobs:
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 rustup target add "$TARGET"
           rustup show active-toolchain
 
-      - name: Install musl-tools
+      # llama.cpp needs cmake, bindgen needs libclang. zig and cargo-zigbuild
+      # compile and link the C and C++ code for musl, pinned by version and
+      # hash (scripts/ci/zig-requirements.txt). The package list is the one of
+      # the CI musl leg (ci.yml test job), which tests this path.
+      - name: Install the C and C++ build tools
         if: ${{ matrix.musl }}
         run: |
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y musl-tools
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools python3-venv
+          bash scripts/ci/install-zig.sh
 
       # No Rust cache in a release build: a tag run can only restore what
       # main saved, so a poisoned cache entry would end up in a shipped
@@ -500,15 +528,37 @@ jobs:
       # RUSTFLAGS is empty on the legs without matrix rustflags. An empty
       # value still overrides any rustflags a .cargo/config.toml might set
       # later, so such a file must move its flags into the matrix.
+      # FEATURES is set on the Windows legs only: they build without vision.
+      # The musl legs build through cargo-zigbuild (`cargo auditable`
+      # passes any cargo command through).
       - name: Build
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
-        run: cargo auditable build --release --frozen --target "$TARGET" -p rezzer
+          FEATURES: ${{ matrix.features }}
+          MUSL: ${{ matrix.musl }}
+        run: |
+          set -euo pipefail
+          features=()
+          if [ -n "$FEATURES" ]; then
+            features=(--no-default-features --features "$FEATURES")
+          fi
+          build=build
+          if [ "$MUSL" = "true" ]; then
+            build=zigbuild
+          fi
+          cargo auditable "$build" --release --frozen --target "$TARGET" -p rezzer ${features[@]+"${features[@]}"}
+
+      # The llama.cpp build options (.cargo/config.toml, cmake/llama-no-subprocess.cmake):
+      # no subprocesses, no video input, no OpenSSL (AGENTS.md: no external processes).
+      - name: Check the llama.cpp build options
+        if: ${{ matrix.vision == 'yes' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
 
       - name: Smoke test
         shell: bash
         env:
           MUSL: ${{ matrix.musl }}
+          VISION: ${{ matrix.vision }}
         run: |
           set -euo pipefail
           bin="target/$TARGET/release/$EXE"
@@ -529,6 +579,27 @@ jobs:
           said="$("$bin" --version | head -n1 | tr -d '\r')"
           if [ "$said" != "rezzer $crate" ]; then
             echo "::error::$bin --version says '$said', expected 'rezzer $crate'"
+            exit 1
+          fi
+          # Vision in the macOS and Linux builds, none in the Windows builds.
+          # `model status` reads no model and makes no connection.
+          status="$("$bin" model status | tr -d '\r')"
+          echo "$status"
+          grep -qxF "This build has vision: $VISION" <<< "$status" \
+            || { echo "::error::$bin model status does not say 'This build has vision: $VISION'"; exit 1; }
+
+      # The macOS binary may link only the system's libraries (/usr/lib and
+      # /System): a dylib from Homebrew or the build machine would be missing on
+      # the user's Mac.
+      - name: Check the macOS binary's libraries
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          set -euo pipefail
+          bin="target/$TARGET/release/$EXE"
+          otool -L "$bin"
+          other="$(otool -L "$bin" | tail -n +2 | awk '{ print $1 }' | grep -vE '^(/usr/lib/|/System/)' || true)"
+          if [ -n "$other" ]; then
+            echo "::error::$bin links libraries outside /usr/lib and /System: $other"
             exit 1
           fi
 
@@ -856,14 +927,21 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.notes.outputs.version }}
           CARGO_NET_OFFLINE: "true"
+          # rezzer's default features without vision, as the Windows legs build.
+          WINDOWS_FEATURES: fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf
         run: |
           set -euo pipefail
           mkdir -p sbom
           while read -r target platform; do
             [ -n "$platform" ] || continue
             name="rezzer-${RELEASE_VERSION}-${platform}.cdx"
+            # The features of the build leg: Windows without vision (see the build matrix).
+            features=()
+            case "$platform" in
+              windows-*) features=(--no-default-features --features "$WINDOWS_FEATURES") ;;
+            esac
             cargo cyclonedx --manifest-path crates/rezzer/Cargo.toml \
-              --format json --spec-version 1.5 \
+              --format json --spec-version 1.5 ${features[@]+"${features[@]}"} \
               --target "$target" --override-filename "$name"
             mv "crates/rezzer/${name}.json" "sbom/${name}.json"
             find . \( -path ./target -o -path ./.git -o -path ./sbom \) -prune \
@@ -873,7 +951,8 @@ jobs:
 
       # Cheap guards against an SBOM that is empty or describes the wrong
       # platform: windows-sys is only in the Windows graph, rxing (the
-      # barcode reader) is in every binary.
+      # barcode reader) is in every binary, llama-cpp-sys-2 (vision) is in
+      # every binary but the Windows ones.
       - name: Check the SBOMs
         env:
           RELEASE_VERSION: ${{ needs.notes.outputs.version }}
@@ -893,6 +972,10 @@ jobs:
             case "$f" in
               *-windows-*) has "$f" windows-sys || { echo "::error::$f does not list windows-sys"; bad=1; } ;;
               *-linux-*) ! has "$f" windows-sys || { echo "::error::$f lists windows-sys"; bad=1; } ;;
+            esac
+            case "$f" in
+              *-windows-*) ! has "$f" llama-cpp-sys-2 || { echo "::error::$f lists llama-cpp-sys-2"; bad=1; } ;;
+              *) has "$f" llama-cpp-sys-2 || { echo "::error::$f does not list llama-cpp-sys-2"; bad=1; } ;;
             esac
           done
           exit "$bad"

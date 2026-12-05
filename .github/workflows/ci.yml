@@ -164,9 +164,14 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all --check
 
+  # The ubuntu and macOS legs build the workspace with rezzer's default features, vision among
+  # them: llama.cpp (C++, Metal on macOS) and ring (C and assembly). The Windows leg leaves
+  # vision out, as the Windows release does: rezzer alone without its default features, the
+  # rest of the workspace as it is.
   clippy:
     name: clippy (${{ matrix.os }})
-    timeout-minutes: 30
+    # 45, not 30: the first build of llama.cpp on a cold cache.
+    timeout-minutes: 45
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ${{ matrix.os }}
@@ -194,16 +199,52 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: clippy
+          # The llama.cpp build options are in .cargo/config.toml and the cmake file, which
+          # llama-cpp-sys-2's build script does not track; rust-cache uses config.toml only
+          # after its restore key, so a fallback restore could bring back an old llama.cpp.
+          key: llama-${{ hashFiles('.cargo/config.toml', 'cmake/llama-no-subprocess.cmake') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # llama.cpp needs cmake and a C++ compiler, bindgen needs libclang.
+      - name: Install the C and C++ build tools
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++
 
       # --locked: Cargo.lock is the input, and a lockfile that would need an
       # update fails the check instead of being re-resolved on the runner.
       - name: cargo clippy
+        if: ${{ runner.os != 'Windows' }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  # pagevision's detect feature: the layout and text line detectors on Candle. It is
-  # pure Rust but off by default, so the workspace jobs never build it. Linux only;
-  # the llama feature is never built in CI.
+      # The real-model tests are behind the model-tests feature, which no workspace build turns
+      # on. clippy builds them here so they keep compiling; it runs no test and needs no model
+      # files. They run locally only (scripts/vision-model-tests.sh).
+      - name: cargo clippy (real-model tests, built only)
+        if: ${{ runner.os != 'Windows' }}
+        run: cargo clippy -p pagevision -p rezzer-vision --features pagevision/model-tests,rezzer-vision/model-tests --all-targets --locked -- -D warnings
+
+      # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
+      # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
+      # built with subprocesses on. This fails on such a build (AGENTS.md: no external
+      # processes).
+      - name: Check the llama.cpp build options
+        if: ${{ runner.os != 'Windows' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
+
+      # Windows has no vision: rezzer without its default features, then the rest.
+      - name: cargo clippy (without vision)
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          cargo clippy --workspace --exclude rezzer --all-targets --locked -- -D warnings
+          cargo clippy -p rezzer --no-default-features --features fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf --all-targets --locked -- -D warnings
+
+  # pagevision's detect feature alone: the layout and text line detectors on Candle, pure
+  # Rust, without llama.cpp. The workspace jobs build pagevision with its engine feature
+  # (detect and llama), turned on by rezzer's default `vision` feature, on ubuntu and macOS.
+  # Tests that need the model files are behind pagevision's model-tests feature: the clippy
+  # job builds them without running them, no CI job runs them, and they run locally only.
   pagevision-detect:
     name: pagevision-detect
     timeout-minutes: 30
@@ -249,14 +290,20 @@ jobs:
       - name: cargo clippy
         run: cargo clippy -p pagevision --features detect --all-targets --locked -- -D warnings
 
-      # The tests that need the model files are ignored here; they run locally.
+      # The tests that need the model files are not built here (feature model-tests).
       - name: run tests
         run: cargo nextest run -p pagevision --features detect --locked --no-tests=warn --no-fail-fast
 
+  # The ubuntu and macOS legs build and test the workspace with rezzer's default features,
+  # vision among them (llama.cpp and ring); this is the CI job that builds and tests vision on
+  # each release target. The Windows leg leaves vision out, as the Windows release does. Tests
+  # that need the model files are behind the model-tests feature, which no step here turns
+  # on, and no step sets PAGEVISION_MODEL_DIR: real-model tests run only locally.
   test:
     name: test (${{ matrix.os }}${{ matrix.libc == 'musl' && ', musl' || '' }})
-    # 60, not 45: a cold Windows build (a pull request restores the cache but never saves it).
-    timeout-minutes: 60
+    # 75, not 60: a cold Windows build (a pull request restores the cache but never saves it),
+    # and a cold build of llama.cpp on the other legs.
+    timeout-minutes: 75
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' }}
     runs-on: ${{ matrix.os }}
@@ -265,6 +312,8 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # rezzer's default features without vision, for the Windows leg.
+      WINDOWS_FEATURES: fmt-text,fmt-markdown,fmt-csv,fmt-xlsx,fmt-ods,fmt-pdf
     strategy:
       fail-fast: false
       matrix:
@@ -276,7 +325,7 @@ jobs:
         include:
           # The Linux release binaries are static musl builds, and the allocator decision
           # needs numbers from musl. Only rezzer-limits and rezzer are built and tested, to
-          # keep the CI compile time down.
+          # keep the CI compile time down. rezzer is built with vision, as it ships.
           - os: ubuntu-latest
             libc: musl
             target: x86_64-unknown-linux-musl
@@ -295,16 +344,31 @@ jobs:
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 rustup toolchain install
           rustup show active-toolchain
 
-      # musl-tools gives the linker for the musl target. The workspace has no C
-      # dependencies, so nothing else is needed.
+      # Vision builds compile C and C++: llama.cpp needs cmake and a C++ compiler, bindgen
+      # needs libclang, ring compiles C and assembly. musl-tools gives the linker for the
+      # pure Rust rezzer-limits tests on the musl target, python3-venv the virtual environment
+      # of scripts/ci/install-zig.sh. llama.cpp's build options (no subprocesses, no OpenSSL)
+      # come from .cargo/config.toml; no step sets CMAKE_* variables.
+      - name: Install the C and C++ build tools
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y cmake clang libclang-dev g++ musl-tools python3-venv
+
       - name: Add the musl target
         if: ${{ matrix.libc == 'musl' }}
         env:
           TARGET: ${{ matrix.target }}
         run: |
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 rustup target add "$TARGET"
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get update
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 sudo apt-get install -y musl-tools
+
+      # musl-tools has no C++ standard library for musl, and llama.cpp is C++. Zig is the C
+      # and C++ compiler and the linker for rezzer on musl: it brings musl and libc++ and links
+      # them statically. cargo-zigbuild sets it up for cargo. Both come from PyPI, pinned by
+      # version and hash in scripts/ci/zig-requirements.txt.
+      - name: Install zig and cargo-zigbuild
+        if: ${{ matrix.libc == 'musl' }}
+        run: bash scripts/ci/install-zig.sh
 
       # The install-action download can fail on a bad network day. The second
       # step is the same install and runs only after the first one failed.
@@ -329,6 +393,10 @@ jobs:
         with:
           # The musl leg has its own cache, so it does not replace the glibc one.
           shared-key: ${{ matrix.libc == 'musl' && 'test-musl' || 'test' }}
+          # The llama.cpp build options are in .cargo/config.toml and the cmake file, which
+          # llama-cpp-sys-2's build script does not track; rust-cache uses config.toml only
+          # after its restore key, so a fallback restore could bring back an old llama.cpp.
+          key: llama-${{ hashFiles('.cargo/config.toml', 'cmake/llama-no-subprocess.cmake') }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The build step compiles the test binaries, so its time shows alone. The run
@@ -336,33 +404,83 @@ jobs:
       # target directory twice on the runner, which does not fit.
       # --locked: the build fails instead of re-resolving Cargo.lock.
       - name: build tests
-        if: ${{ matrix.libc != 'musl' }}
+        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
         run: cargo nextest run --workspace --locked --no-run
 
+      # Windows has no vision: rezzer without its default features, then the rest.
+      - name: build tests (without vision)
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          cargo nextest run --workspace --exclude rezzer --locked --no-run
+          cargo nextest run -p rezzer --no-default-features --features "$WINDOWS_FEATURES" --locked --no-run
+
+      # rezzer-limits is pure Rust and runs under nextest. rezzer with vision links C++, so
+      # cargo-zigbuild builds its tests; nextest cannot drive cargo-zigbuild. The binary is
+      # called directly: `cargo zigbuild test` makes cargo pass `zigbuild` as the subcommand,
+      # and cargo-zigbuild 0.24.1 then reads `test` as a stray argument of its build command.
       - name: build tests (musl)
         if: ${{ matrix.libc == 'musl' }}
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo nextest run -p rezzer-limits -p rezzer --locked --target "$TARGET" --no-run
+        run: |
+          cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-run
+          cargo-zigbuild test -p rezzer --locked --target "$TARGET" --no-run
+
+      # llama-cpp-sys-2 does not rerun its build script when .cargo/config.toml or
+      # cmake/llama-no-subprocess.cmake change, so a restored cache could hold a llama.cpp
+      # built with subprocesses on. This fails on such a build (AGENTS.md: no external
+      # processes).
+      - name: Check the llama.cpp build options
+        if: ${{ runner.os != 'Windows' }}
+        run: bash scripts/ci/check-llama-cmake.sh target
 
       # --no-tests=warn: a workspace whose crates have no tests yet is not an
       # error. --no-fail-fast: one red run shows every failing test, at no cost
       # when all pass.
       - name: run tests
-        if: ${{ matrix.libc != 'musl' }}
+        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
         run: cargo nextest run --workspace --locked --no-tests=warn --no-fail-fast
 
+      - name: run tests (without vision)
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          status=0
+          cargo nextest run --workspace --exclude rezzer --locked --no-tests=warn --no-fail-fast || status=1
+          cargo nextest run -p rezzer --no-default-features --features "$WINDOWS_FEATURES" --locked --no-tests=warn --no-fail-fast || status=1
+          exit "$status"
+
+      # The feature-gated tests of rezzer-vision on their own: the scripted engine (fake) and
+      # `rezzer model pull` against a local server (pull). The workspace run gets these
+      # features only through feature unification (rezzer-mcp's dev-dependency and rezzer's
+      # `vision`); this run does not rely on it. No real model and no network. Not on
+      # Windows, which has no vision.
+      - name: run tests (vision features)
+        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
+        run: cargo nextest run -p rezzer-vision --features fake,pull --locked --no-tests=warn --no-fail-fast
+
+      # --show-output keeps the printed figures in the log. Under cargo test the memory
+      # figures come from corpus.rs and are for the whole test process (getrusage
+      # RUSAGE_SELF, all test threads together), not for one test as under nextest.
       - name: run tests (musl)
         if: ${{ matrix.libc == 'musl' }}
         env:
           TARGET: ${{ matrix.target }}
-        run: cargo nextest run -p rezzer-limits -p rezzer --locked --target "$TARGET" --no-tests=warn --no-fail-fast
+        run: |
+          status=0
+          cargo nextest run -p rezzer-limits --locked --target "$TARGET" --no-tests=warn --no-fail-fast || status=1
+          cargo-zigbuild test -p rezzer --locked --target "$TARGET" --no-fail-fast -- --show-output || status=1
+          exit "$status"
 
       # nextest does not run doctests. The musl leg leaves them out: they run on the
-      # host target, which the ubuntu-latest leg covers.
+      # host target, which the ubuntu-latest leg covers. rezzer is a binary without doctests,
+      # so the Windows leg leaves it out and needs no feature split.
       - name: doctests
-        if: ${{ matrix.libc != 'musl' }}
+        if: ${{ matrix.libc != 'musl' && runner.os != 'Windows' }}
         run: cargo test --workspace --doc --locked
+
+      - name: doctests (without vision)
+        if: ${{ runner.os == 'Windows' }}
+        run: cargo test --workspace --exclude rezzer --doc --locked
 
   # Dependency audit: advisories (RustSec), licenses (the allowlist in
   # deny.toml), sources and bans. security.yml also checks advisories every

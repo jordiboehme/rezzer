@@ -119,7 +119,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/pdf/scan-truman-letter-nara.pdf",
     "reader": {
       "id": "pdf",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "a775d592b0780a097bd41a3738b9ce369a98cc2eabf4831a17251beb9f0cb7fd",
     "size": 266833

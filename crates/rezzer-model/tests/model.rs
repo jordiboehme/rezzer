@@ -126,6 +126,7 @@ fn full_document() -> Document {
         },
         Block::List {
             ordered: true,
+            start: None,
             items: vec![vec![Block::Paragraph {
                 inlines: vec![text("one")],
                 role: None,
@@ -399,6 +400,7 @@ fn full_document() -> Document {
         codes: Vec::new(),
         code_unread: false,
         shows: None,
+        vision_note: None,
     });
     doc.losses.push(Loss {
         location: "Costs!D1".into(),
@@ -727,12 +729,14 @@ fn read_options_debug_hides_password() {
         password: Some("secret".into()),
         extract_assets: true,
         geometry: true,
+        vision: Some(rezzer_model::VisionSelection::All),
     };
     let debug = format!("{opts:?}");
     assert!(!debug.contains("secret"));
     assert!(debug.contains("redacted"));
     assert!(debug.contains("extract_assets: true"));
     assert!(debug.contains("geometry: true"));
+    assert!(debug.contains("vision: Some(All)"));
 }
 
 #[test]
@@ -1415,6 +1419,7 @@ fn region_kinds_are_snake_case() {
         (RegionKind::HeaderBand, "header_band"),
         (RegionKind::FootnoteLegend, "footnote_legend"),
         (RegionKind::LabelValue, "label_value"),
+        (RegionKind::Preformatted, "preformatted"),
         (RegionKind::Spatial, "spatial"),
     ] {
         assert_eq!(serde_json::to_value(kind).unwrap(), name);
@@ -1494,4 +1499,107 @@ fn spatial_runs_are_blocks_in_a_row_that_join_at_one_column_of_the_page_grid() {
     ];
     assert_eq!(spatial_runs(&blocks), vec![vec![0, 2, 3], vec![13, 14]]);
     assert!(spatial_runs(&[]).is_empty());
+}
+
+fn ordered_list(start: Option<u32>) -> Block {
+    Block::List {
+        ordered: true,
+        start,
+        items: vec![
+            vec![Block::Paragraph {
+                inlines: vec![text("Alpha")],
+                role: None,
+                anchor: None,
+            }],
+            vec![Block::Paragraph {
+                inlines: vec![text("Beta")],
+                role: None,
+                anchor: None,
+            }],
+        ],
+        anchor: None,
+    }
+}
+
+#[test]
+fn a_list_start_is_left_out_of_the_json_when_it_is_one() {
+    let json = serde_json::to_string(&ordered_list(None)).unwrap();
+    assert!(!json.contains("start"), "{json}");
+    let json = serde_json::to_string(&ordered_list(Some(16))).unwrap();
+    assert!(json.contains(r#""start":16"#), "{json}");
+}
+
+#[test]
+fn a_list_starting_at_one_serializes_as_in_0_1_0() {
+    // An ordered list object as v0.1.0 wrote it: lines 45 to 142 of
+    // `v0.1.0:tests/corpus/snapshots/md-wikilinks-foam-docs.md.json.snap`. The text is from the
+    // Foam docs (MIT), listed in `tests/corpus/MANIFEST.md`.
+    let fixture = include_str!("fixtures/list-0.1.0.json");
+    let block: Block = serde_json::from_str(fixture).expect("a 0.1.0 list reads");
+    let Block::List { ordered, start, .. } = &block else {
+        panic!("{block:?}");
+    };
+    assert!(*ordered);
+    assert_eq!(*start, None);
+    let written = serde_json::to_value(&block).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    assert_eq!(written, expected);
+}
+
+/// Walks a JSON schema and calls `f` on every object in it.
+fn each_object(
+    value: &serde_json::Value,
+    f: &mut dyn FnMut(&serde_json::Map<String, serde_json::Value>),
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            f(map);
+            for v in map.values() {
+                each_object(v, f);
+            }
+        }
+        serde_json::Value::Array(list) => {
+            for v in list {
+                each_object(v, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn no_model_type_forbids_unknown_fields() {
+    // A 0.1.0 consumer reads past a field it does not know, such as a list's start, only when
+    // no model type forbids unknown fields.
+    let schema = serde_json::to_value(schemars::schema_for!(Document)).unwrap();
+    let mut forbids = 0;
+    let mut lists = 0;
+    each_object(&schema, &mut |map| {
+        if map.get("additionalProperties") == Some(&serde_json::Value::Bool(false)) {
+            forbids += 1;
+        }
+        let Some(props) = map.get("properties").and_then(|p| p.as_object()) else {
+            return;
+        };
+        if props.contains_key("ordered") && props.contains_key("start") {
+            lists += 1;
+            let required = map.get("required").and_then(|r| r.as_array());
+            assert!(
+                !required.is_some_and(|r| r.iter().any(|k| k == "start")),
+                "a list's start is required: {map:?}"
+            );
+        }
+    });
+    assert_eq!(forbids, 0, "{schema}");
+    assert_eq!(lists, 1, "{schema}");
+}
+
+#[test]
+fn a_list_start_round_trips() {
+    for start in [None, Some(0), Some(16), Some(999_999_999), Some(u32::MAX)] {
+        let list = ordered_list(start);
+        let json = serde_json::to_string(&list).unwrap();
+        let back: Block = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, list, "{json}");
+    }
 }

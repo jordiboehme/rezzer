@@ -356,7 +356,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/web-text/csv-spectrum-escaped_quotes.csv",
     "reader": {
       "id": "csv",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "a0d378e3045aefd50a6eacb40d8ab488a2f3cadcbb79f1cfd727eba95bbb0ca3",
     "size": 25

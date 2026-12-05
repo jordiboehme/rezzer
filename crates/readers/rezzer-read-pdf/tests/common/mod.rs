@@ -332,8 +332,17 @@ pub fn assert_every_run_in_one_region(bytes: &[u8]) {
         .document
         .body
         .iter()
-        .filter(|b| matches!(b, Block::Section { .. }))
+        .filter(|b| {
+            matches!(
+                b,
+                Block::Section {
+                    kind: rezzer_model::SectionKind::Page,
+                    ..
+                }
+            )
+        })
         .count();
+    // Only the page sections: a file with an outline has an outline section before them.
     assert_eq!(pages.len(), read, "pages with regions");
     for p in &pages {
         let regions = &p.regions;
@@ -383,6 +392,13 @@ pub fn block_text(block: &Block, out: &mut String) {
                     out.push_str(&plain_text(&cell.inlines));
                     out.push('|');
                 }
+                out.push('\n');
+            }
+        }
+        // Code: its lines as written.
+        Block::Code { text, .. } => {
+            for line in text.lines() {
+                out.push_str(line);
                 out.push('\n');
             }
         }
@@ -2185,6 +2201,14 @@ pub struct Cpu(std::time::Duration, std::time::Instant);
 /// The wall time after which a read is taken to hang, whatever the machine's load.
 pub const HANG: std::time::Duration = std::time::Duration::from_secs(600);
 
+/// The time limit of a read whose result a test holds by counted work: an hour, as the dump of
+/// the generated reads takes (`dump_generated_reads`). The reader's own time stops (the read,
+/// and the barcode scans with a quarter of it) are then far past what such a read takes on a
+/// busy machine, so the load cannot change what the read gives; a read that hangs is ended by
+/// nextest (`.config/nextest.toml`) and by [`HANG`]. One wall-time stop is left: a picture's
+/// decode may take at most 10 seconds whatever the limit (`Scans::new`).
+pub const NO_TIME_STOP: std::time::Duration = std::time::Duration::from_secs(3600);
+
 impl Cpu {
     pub fn now() -> Cpu {
         Cpu(thread_cpu(), std::time::Instant::now())
@@ -2240,4 +2264,116 @@ pub fn assert_steps_under(what: &str, steps: Option<u64>, max: u64) {
     if let Some(s) = steps {
         assert!(s <= max, "{what}: {s} steps of work, bound {max}");
     }
+}
+
+/// How [`drawn_rows_page`] draws its grid of tall cells.
+#[allow(dead_code)]
+#[derive(Clone, Copy, PartialEq)]
+pub enum DrawnRows {
+    /// A rule across the whole grid over and under each of its three rows.
+    Rules,
+    /// The same rules, each drawn in three touching pieces.
+    RulesInPieces,
+    /// No rule across the grid: only the dividers of its columns and the check boxes.
+    NoRules,
+    /// The rules of [`DrawnRows::Rules`] and one more through the third row, between the first
+    /// and the second line of its cells: their text runs on across a drawn rule.
+    RuleThroughCells,
+}
+
+/// The texts of the grid of [`drawn_rows_page`]: three drawn rows, each a label cell of one to
+/// three lines and four cells of the same two pieces side by side, of two or three lines,
+/// with a check box before each piece. The lines of the third row's cells run on like prose
+/// (a line of three words or more without an end mark, the next opening small).
+#[allow(dead_code)]
+pub const DRAWN_ROWS: [[&str; 2]; 3] = [
+    [
+        "(5) Mark if kept with you over most of the plorn",
+        "(a) Aye (b) Also in the town",
+    ],
+    [
+        "(6) Mark if",
+        "Fulltimer Lastingly pupil and wholly unfitted",
+    ],
+    ["(7) Grants", "Small levy Grant for grant other relatives"],
+];
+
+/// A page whose grid of tall cells stands in drawn rows (see [`DrawnRows`]): the lines of each
+/// cell stand apart (two, three lines in a row of about 21 points), the cells of one row
+/// side by side, so read line by line the lines of a cell are rows of their own. It stands in
+/// the drawn frame of a form.
+#[allow(dead_code)]
+pub fn drawn_rows_page(how: DrawnRows) -> Vec<u8> {
+    // The frame of the form, around the page: with the dividers and the boxes it is one grid of
+    // many columns over most of the page, refused as the page's frame.
+    let c = String::from("0.5 w 28 30 560 740 re S\n") + &drawn_rows_grid(how);
+    pdf(&[Page::text(c)], "")
+}
+
+/// The content of the grid of [`drawn_rows_page`], without the frame of the form.
+#[allow(dead_code)]
+pub fn drawn_rows_grid(how: DrawnRows) -> String {
+    let xs = [155.0f32, 263.0, 371.0, 479.0];
+    let mut c = String::new();
+    // Label cells, at the left.
+    for (y, bold, text) in [
+        (427.9, "(5)", "Mark if kept"),
+        (402.9, "(6)", "Mark if"),
+        (381.9, "(7)", "Grants"),
+    ] {
+        c += &show("F2", 7.0, 93.6, y, bold);
+        c += &show("F1", 7.0, 103.6, y, text);
+    }
+    c += &show("F1", 7.0, 93.6, 420.6, "with you over");
+    c += &show("F1", 7.0, 93.6, 413.4, "most of the plorn");
+    for x in xs {
+        let mut boxes = Vec::new();
+        for (y, mark, text) in [(426.0, "(a)", "Aye"), (414.0, "(b)", "Also in the town")] {
+            c += &show("F2", 7.0, x + 0.3, y, mark);
+            c += &show("F1", 7.0, x + 26.0, y, text);
+            boxes.push((x + 14.0, y - 0.5));
+        }
+        for (y, first, second) in [
+            (404.0, "Fulltimer", "Lastingly"),
+            (398.0, "pupil", "and wholly"),
+            (392.0, "", "unfitted"),
+            (383.0, "Small levy", "Grant for"),
+            (377.0, "grant", "other"),
+            (371.0, "", "relatives"),
+        ] {
+            if !first.is_empty() {
+                c += &show("F1", 7.0, x + 4.6, y, first);
+            }
+            c += &show("F1", 7.0, x + 55.0, y, second);
+        }
+        boxes.extend([
+            (x - 2.5, 403.5),
+            (x + 47.0, 403.5),
+            (x - 2.5, 382.5),
+            (x + 47.0, 382.5),
+        ]);
+        for (bx, by) in boxes {
+            c += &format!("0.5 w {bx} {by} 6 6 re S\n");
+        }
+        c += &format!("0.5 w {} 369 m {} 435 l S\n", x - 5.0, x - 5.0);
+    }
+    let through: &[f32] = if how == DrawnRows::RuleThroughCells {
+        &[380.0]
+    } else {
+        &[]
+    };
+    for &y in [435.0f32, 410.0, 389.0, 369.0].iter().chain(through) {
+        match how {
+            DrawnRows::Rules | DrawnRows::RuleThroughCells => {
+                c += &format!("0.5 w 28 {y} m 588 {y} l S\n");
+            }
+            DrawnRows::RulesInPieces => {
+                for (a, b) in [(28.0, 250.0), (250.0, 420.0), (420.0, 588.0)] {
+                    c += &format!("0.5 w {a} {y} m {b} {y} l S\n");
+                }
+            }
+            DrawnRows::NoRules => {}
+        }
+    }
+    c
 }

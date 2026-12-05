@@ -2617,3 +2617,129 @@ fn words_keep_their_blanks_and_split_words_stay_joined() {
         Some("Erika Mustermann wohnt hier")
     );
 }
+
+/// A letter's head: the bold `name` over its bold street and `town`, and a `label` with its
+/// `value` in a smaller plain face far right on the name's line, over a bold title, a total
+/// and a body in 7 points.
+fn letter_head_named(name: &str, town: &str, label: &str, value: &str) -> Vec<u8> {
+    let mut c = show("F2", 9.0, 40.0, 720.0, name)
+        + &show("F1", 8.0, 400.0, 720.0, label)
+        + &show("F1", 8.0, 440.0, 720.0, value)
+        + &show("F2", 9.0, 40.0, 708.3, "Lane 1")
+        + &show("F2", 9.0, 40.0, 696.6, town)
+        + &show("F2", 9.0, 40.0, 640.0, "Bill")
+        + &show("F2", 9.0, 40.0, 600.0, "Total sum 2.345,67 EUR")
+        + &show("F1", 9.0, 40.0, 580.0, "Sum 1.234,56");
+    for k in 0..10 {
+        let y = 500.0 - 9.1 * k as f32;
+        c += &show(
+            "F1",
+            7.0,
+            40.0,
+            y,
+            "the firm sends the goods on the terms agreed with the buyer and",
+        );
+    }
+    pdf(&[Page::text(c)], "")
+}
+
+/// A letter's head with a piece far right of the name in the shape of a street with its
+/// number (a date with its month in words, a short number after a label word): the address
+/// test can neither part it out nor prove it a line of the address, so the band of the name
+/// and its address is no paragraph. The piece is no part of the address paragraph and is
+/// kept as laid out, with its note. Both ways: a date in figures is parted out as a label
+/// and its value; a given name without a digit stays on the name's line.
+#[test]
+fn an_unsure_piece_beside_a_name_is_kept_as_laid_out() {
+    use rezzer_read_pdf::layoutregions::Kind;
+    let read = |label: &str, value: &str| {
+        let bytes = letter_head_named("Alma Quintbergsen", "12345 Townlyburg", label, value);
+        common::assert_every_run_in_one_region(&bytes);
+        let (_, pages) = common::read_engine_pages(&bytes);
+        let page = &pages[0];
+        let of = |text: &str| {
+            page.regions
+                .regions
+                .iter()
+                .find(|r| {
+                    common::region_texts(page, r)
+                        .iter()
+                        .any(|t| t.contains(text))
+                })
+                .map(|r| {
+                    let texts: Vec<String> = common::region_texts(page, r)
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect();
+                    (r.kind, texts)
+                })
+                .expect("a region")
+        };
+        (of("Lane 1"), of(label))
+    };
+    for (label, value) in [("March", "3, 2026"), ("Tel.", "0301 2345")] {
+        let (address, piece) = read(label, value);
+        assert_eq!(address.0, Kind::Paragraph, "{label}: {address:?}");
+        assert!(
+            !address.1.iter().any(|t| t.contains(label)),
+            "{label}: {address:?}"
+        );
+        assert_eq!(piece.0, Kind::Spatial, "{label}: {piece:?}");
+    }
+    let (address, piece) = read("Day", "01.02.2026");
+    assert!(!address.1.iter().any(|t| t.contains("Day")), "{address:?}");
+    assert_eq!(piece.0, Kind::LabelValue, "{piece:?}");
+    let (address, _) = read("Alma", "Maria");
+    assert!(address.1.iter().any(|t| t.contains("Maria")), "{address:?}");
+}
+
+/// The letter head of `an_unsure_piece_beside_a_name_is_kept_as_laid_out` repeated at the top
+/// of each of three pages, all in plain 9 points, with the piece as one run: the head is a
+/// running band of the file. No region of another kind than one kept as laid out holds the
+/// name and the piece on any page (the reader writes a header band as a paragraph, which
+/// would glue the piece into the address); the head is kept as laid out with its note.
+#[test]
+fn an_unsure_piece_beside_a_name_in_a_running_head_is_kept_as_laid_out() {
+    use rezzer_read_pdf::layoutregions::Kind;
+    let bodies = [
+        "the firm sends the goods on the terms agreed with the buyer and",
+        "the buyer pays the bill within ten days of the day it arrives and",
+        "a part that is missing is sent on as soon as it is in the store and",
+    ];
+    for piece in ["March 3, 2026", "Tel 0301"] {
+        let pages: Vec<Page> = bodies
+            .iter()
+            .map(|line| {
+                let mut c = show("F1", 9.0, 40.0, 800.0, "Alma Quintberg")
+                    + &show("F1", 9.0, 400.0, 800.0, piece)
+                    + &show("F1", 9.0, 40.0, 788.3, "Lane 1")
+                    + &show("F1", 9.0, 40.0, 776.6, "12345 Townly");
+                for k in 0..10 {
+                    c += &show("F1", 7.0, 40.0, 500.0 - 9.1 * k as f32, line);
+                }
+                Page::text(c)
+            })
+            .collect();
+        let bytes = pdf(&pages, "");
+        common::assert_every_run_in_one_region(&bytes);
+        let (out, engine) = common::read_engine_pages(&bytes);
+        for page in &engine {
+            for r in &page.regions.regions {
+                let texts = common::region_texts(page, r);
+                let both = texts.iter().any(|t| t.contains("Quintberg"))
+                    && texts
+                        .iter()
+                        .any(|t| t.contains(piece.split(' ').next().unwrap()));
+                assert!(
+                    !both || r.kind == Kind::Spatial,
+                    "{piece}, page {}: {:?} holds {texts:?}",
+                    page.input.page,
+                    r.kind
+                );
+            }
+        }
+        // Kept as laid out, the head is written line by line as it stands, with its note.
+        let md = common::markdown(&out);
+        assert!(md.contains("is kept as laid out"), "{piece}:\n{md}");
+    }
+}

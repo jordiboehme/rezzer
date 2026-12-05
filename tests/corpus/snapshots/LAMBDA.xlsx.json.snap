@@ -815,7 +815,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/LAMBDA.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "6fda1c171601204eb5ce8d9b2a48706c5a60adbd6d60d59d13db5a24675f01bb",
     "size": 10383

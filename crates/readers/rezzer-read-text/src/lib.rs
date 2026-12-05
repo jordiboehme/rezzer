@@ -198,6 +198,7 @@ impl Reader for TextReader {
         });
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: doc,
             completeness,
         }

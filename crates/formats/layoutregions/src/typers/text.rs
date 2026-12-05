@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use crate::extract::table::grid::{Piece, piece_count, pieces_of};
-use crate::extract::text::{Demotion, TextBlock, TextCx, next_block, sentences};
+use crate::extract::text::{Demotion, ListMark, TextBlock, TextCx, next_block, sentences};
 use crate::file::{Band, bold_led, in_text_size, plain_size};
 use crate::input::{PrimId, TextRun};
 use crate::line::{ink, text_lines};
@@ -122,6 +122,9 @@ pub(crate) struct SegText {
     /// A line of it stands in cells aligned with the cells of the page line over or under it
     /// (see [`aligned_cells`]).
     pub(crate) aligned: bool,
+    /// It is a name over its address with a far piece beside the name that the address test
+    /// reads as unsure (see [`unsure_far_piece`]).
+    unsure_far: bool,
 }
 
 /// A block of lines is a column for a piece beside it when it has this many lines or more
@@ -196,6 +199,56 @@ fn block_beside(view: &PageView<'_>, seg: &Segment) -> bool {
             && first.x0 < first_end
             && pieces[1..].iter().any(|piece| piece.x0 - last_end > gap)
     })
+}
+
+/// Whether the lines of `seg`, from the top down and each from left to right, are a name over
+/// its address with a far piece beside the name that the address test reads as unsure (see
+/// [`crate::extract::text::FarPiece::Unsure`]). A line is the runs of one baseline (within
+/// [`crate::segment::cut::BASELINE_NEAR`] of their size), not of one host line: a host may
+/// number the far piece as a line of its own. Only a segment of three to
+/// [`crate::extract::text::NAME_ADDRESS_LINES`] such lines is asked, and only one of three to
+/// twice that many host lines with ink (`host_lines`) is looked at.
+fn unsure_far_piece(view: &PageView<'_>, seg: &Segment, host_lines: usize) -> bool {
+    use crate::extract::text::{FarPiece, NAME_ADDRESS_LINES, far_piece_of_address};
+    // The host lines with ink of the segment, as far as an address with a far piece
+    // numbered as lines of their own reaches (two host lines a baseline at most): a segment
+    // of more or fewer is passed before its runs are looked at.
+    if !(3..=2 * NAME_ADDRESS_LINES).contains(&host_lines) {
+        return false;
+    }
+    let (refs, _) = super::seg_runs(view, seg);
+    if refs.iter().any(|r| r.off_axis) {
+        return false;
+    }
+    let mut runs: Vec<&TextRun> = refs.into_iter().filter(|r| ink(&r.text) > 0).collect();
+    let n = runs.len() as u64;
+    crate::work::add(n * u64::from(n.max(2).ilog2()));
+    runs.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x.total_cmp(&b.x)));
+    let mut rows: Vec<Vec<&TextRun>> = Vec::new();
+    for r in runs {
+        match rows.last_mut() {
+            Some(row)
+                if (row[0].y - r.y).abs()
+                    <= crate::segment::cut::BASELINE_NEAR * row[0].size.max(r.size) =>
+            {
+                row.push(r);
+            }
+            _ => {
+                if rows.len() == NAME_ADDRESS_LINES {
+                    return false;
+                }
+                rows.push(vec![r]);
+            }
+        }
+    }
+    if rows.len() < 3 {
+        return false;
+    }
+    for row in &mut rows {
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+    }
+    let text: Vec<_> = rows.iter().map(|row| crate::line::text_line(row)).collect();
+    far_piece_of_address(&text) == Some(FarPiece::Unsure)
 }
 
 impl SegText {
@@ -275,7 +328,7 @@ impl SegText {
         // leaves it as it is, a heading or a paragraph closes it.
         let mut blocks = Vec::new();
         let mut spans = Vec::new();
-        let mut open = false;
+        let mut open: Option<ListMark> = None;
         let mut i = before;
         while i < end {
             let (found, j) = next_block(&all, i, open, &cx);
@@ -283,7 +336,7 @@ impl SegText {
             let read = match found {
                 TextBlock::Empty => None,
                 TextBlock::Heading { demoted, .. } => {
-                    open = false;
+                    open = None;
                     Some(Read::Heading {
                         size: all[i].size,
                         plain: plain_size(all[i].size, view.file.body_size),
@@ -292,7 +345,7 @@ impl SegText {
                     })
                 }
                 TextBlock::Paragraph { .. } => {
-                    open = false;
+                    open = None;
                     Some(Read::Paragraph {
                         lines: j - i,
                         sentences: sentences(&all[i..j]),
@@ -306,8 +359,8 @@ impl SegText {
                             .unwrap_or(0),
                     })
                 }
-                TextBlock::Item { joins, .. } => {
-                    open = true;
+                TextBlock::Item { mark, joins, .. } => {
+                    open = Some(mark);
                     Some(Read::Item {
                         joins,
                         lines: j - i,
@@ -322,6 +375,7 @@ impl SegText {
         }
         Some(SegText {
             aligned: aligned_cells(view, seg),
+            unsure_far: unsure_far_piece(view, seg, lines.len()),
             runs: ids,
             lines,
             blocks,
@@ -626,6 +680,12 @@ pub fn type_paragraph(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
         {
             return None;
         }
+        // A name over its address with a far piece beside it that the address test can
+        // neither part out nor prove a line of the address (see `FarPiece::Unsure`) is no
+        // paragraph: kept as laid out, so no value is glued into the address.
+        if prose.is_none() && t.unsure_far {
+            return None;
+        }
         // A line with a piece that is another block beside its block is no line of a
         // paragraph: the two blocks stay apart (see [`block_beside`]). Asked last, of the
         // segments that would read as a paragraph only.
@@ -746,6 +806,11 @@ pub fn type_heading(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
         return None;
     }
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         let mut size = f32::MAX;
         let mut plain = false;
         let mut bold = true;
@@ -803,6 +868,11 @@ pub fn type_heading(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// items that go on right of their marker (`list.hanging`).
 pub fn type_list(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         let mut items = 0;
         let mut joined = 0;
         let mut hanging = 0;
@@ -843,6 +913,12 @@ pub fn type_list(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// Header band: every line with ink is a running header of the file on this page.
 pub fn type_header_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer, a band
+        // of running lines too: the reader writes a band as a paragraph (see
+        // `type_paragraph`). Kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         t.lines
             .iter()
             .all(|&l| view.band(l) == Some(Band::Top))
@@ -861,6 +937,12 @@ pub fn type_header_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
 /// the two-page rule say so in a second signal.
 pub fn type_footer_band(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer, a band
+        // of running lines too: the reader writes a band as a paragraph (see
+        // `type_paragraph`). Kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         if !t.lines.iter().all(|&l| view.band(l) == Some(Band::Bottom)) {
             return None;
         }
@@ -915,6 +997,11 @@ pub fn type_footnote_legend(view: &PageView<'_>, seg: &Segment) -> Option<Typed>
 pub fn type_title_block(view: &PageView<'_>, seg: &Segment) -> Option<Typed> {
     let title = view.title()?;
     view.with_text(seg, |t| {
+        // A name over its address with an unsure far piece is taken by no text typer (see
+        // `type_paragraph`): kept as laid out.
+        if t.unsure_far {
+            return None;
+        }
         if t.lines != title.lines {
             return None;
         }

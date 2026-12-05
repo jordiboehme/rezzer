@@ -7,12 +7,19 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# `rezzer model pull`. Off by default: its TLS stack (ring) compiles C. rezzer's `vision`
+# feature turns it on.
+pull = ["rezzer-vision/pull"]
+
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }
 rezzer-derez = { path = "../rezzer-derez" }
+pagevision = { path = "../formats/pagevision" }
+rezzer-vision = { path = "../rezzer-vision" }
 clap = { workspace = true, features = ["derive"] }
 rezzer-mcp = { path = "../rezzer-mcp" }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

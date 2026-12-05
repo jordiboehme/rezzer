@@ -44,15 +44,32 @@ pub fn sample<T>(items: Vec<T>, cap: usize) -> Vec<T> {
         .collect()
 }
 
-/// The first `words` words of `text` (all of it when it has no more).
+/// The words of the lead a generator writes for a block of text (`~` with the first words):
+/// a `~` text shorter than this is a whole block of the file (see `check::split`).
+pub const LEAD_WORDS: usize = 10;
+
+/// The first `words` words of `text` (all of it when it has no more). A word of dots only is
+/// a leader, layout and not text: it is left out.
 pub fn lead(text: &str, words: usize) -> String {
-    let parts: Vec<&str> = text.split(' ').take(words).collect();
+    let parts: Vec<&str> = text
+        .split(' ')
+        .filter(|w| w.is_empty() || !w.chars().all(|c| c == '.'))
+        .take(words)
+        .collect();
     parts.join(" ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leader_dots_are_no_lead_words() {
+        assert_eq!(
+            lead("Tick if (see notes) . . . . . 1a", 5),
+            "Tick if (see notes) 1a"
+        );
+    }
 
     #[test]
     fn a_sample_is_spread_evenly_and_never_over_the_cap() {

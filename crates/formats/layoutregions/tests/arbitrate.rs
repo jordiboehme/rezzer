@@ -15,6 +15,7 @@ fn page() -> PageIn {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     }
 }
 
@@ -218,7 +219,8 @@ fn next(k: Kind) -> Option<Kind> {
         Kind::LabelValue => Some(Kind::Totals),
         Kind::Totals => Some(Kind::Figure),
         Kind::Figure => Some(Kind::Code),
-        Kind::Code => Some(Kind::FootnoteLegend),
+        Kind::Code => Some(Kind::Preformatted),
+        Kind::Preformatted => Some(Kind::FootnoteLegend),
         Kind::FootnoteLegend => Some(Kind::Spatial),
         Kind::Spatial => None,
     }
@@ -360,6 +362,8 @@ impl Build {
             root: SegId(0),
             issues: Vec::new(),
             short: Vec::new(),
+            edges: Default::default(),
+            face: None,
         }
     }
 }
@@ -845,6 +849,7 @@ fn figure_with_caption() {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     };
     page.pictures.push(PictureIn {
         bounds: Bounds {
@@ -920,6 +925,7 @@ fn a_caption_line_makes_no_figure_of_the_text_around_it() {
         pictures: Vec::new(),
         codes: Vec::new(),
         given: Vec::new(),
+        face: layoutregions::FaceIn::Unjudged,
     };
     page.pictures.push(PictureIn {
         bounds: Bounds {

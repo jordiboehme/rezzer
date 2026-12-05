@@ -2,9 +2,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The page handle on the public pages, with the real models. Opt in with `--features engine`,
-//! `--ignored` and `PAGEVISION_MODEL_DIR`.
-#![cfg(feature = "engine")]
+//! The page handle on the public pages, with the real models. Built only with the
+//! `model-tests` feature, which no CI job and no workspace run turns on; run them with
+//! `scripts/vision-model-tests.sh` and `PAGEVISION_MODEL_DIR`.
+#![cfg(feature = "model-tests")]
 
 use std::path::PathBuf;
 
@@ -34,7 +35,6 @@ fn public_png(page: &str) -> Vec<u8> {
 /// test2 has one text region and two diagram regions. The page read writes both diagrams in one
 /// block; its two unconnected parts fill the two regions.
 #[test]
-#[ignore = "needs the model files"]
 fn read_page_test2_has_two_diagrams() {
     let mut pv = page_vision();
     let page = pv.read_page(&public_png("test2")).unwrap();
@@ -63,7 +63,6 @@ fn read_page_test2_has_two_diagrams() {
 }
 
 #[test]
-#[ignore = "needs the model files"]
 fn read_with_given_regions_skips_detection() {
     let mut pv = page_vision();
     // The text lines at the top of test2, given as one text region.
@@ -88,5 +87,24 @@ fn read_with_given_regions_skips_detection() {
     // Only the given region is read: none of the diagram labels below it.
     for word in ["search", "teach", "MCP", "App"] {
         assert!(!page.markdown.contains(word), "{word} in {}", page.markdown);
+    }
+}
+
+/// The stop hook ends a call: from its 20th check on it asks to stop, which happens inside the
+/// first call (before the encode, after it, then once per token).
+#[test]
+fn a_stop_hook_ends_a_call() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let mut pv = page_vision();
+    let png = public_png("test1");
+    let regions = pv.regions(&png).unwrap();
+    let checks = AtomicUsize::new(0);
+    let stop = pagevision::StopHook::new(move || {
+        (checks.fetch_add(1, Ordering::Relaxed) + 1 >= 20)
+            .then_some(pagevision::StopReason::Cancelled)
+    });
+    match pv.read_stoppable(&png, &regions.regions, &stop) {
+        Err(pagevision::PageError::Stopped(pagevision::StopReason::Cancelled)) => {}
+        other => panic!("{other:?}"),
     }
 }

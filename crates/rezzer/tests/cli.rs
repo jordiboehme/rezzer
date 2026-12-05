@@ -517,6 +517,73 @@ fn formats_lists_text_markdown_csv() {
     }
 }
 
+/// `rezzer skill` prints the skill the MCP server serves, byte for byte, without the config: a
+/// broken config file does not stop it.
+#[test]
+fn rezzer_skill_prints_the_skill() {
+    let env = Env::new();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD))
+        .stderr(predicate::str::is_empty());
+    let config = env.root.path().join("config/rezzer/config.toml");
+    std::fs::write(&config, "colour = \"red\"\n").unwrap();
+    env.cmd()
+        .arg("skill")
+        .assert()
+        .code(0)
+        .stdout(predicate::eq(rezzer_mcp::skill::SKILL_MD));
+}
+
+/// Every command (`rezzer ...`) the skill names runs, and every flag (`--...` or `-o`) it names
+/// is in the help of `rezzer read`.
+#[test]
+fn the_skill_names_only_commands_and_flags_that_exist() {
+    let env = Env::new();
+    let out = env.cmd().args(["read", "--help"]).output().expect("help");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout).to_string();
+    let spans: Vec<&str> = rezzer_mcp::skill::SKILL_MD
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .collect();
+    let mut checked = 0;
+    for span in spans {
+        if let Some(command) = span.strip_prefix("rezzer ") {
+            let mut args: Vec<&str> = command.split_whitespace().collect();
+            args.push("--help");
+            env.cmd().args(&args).assert().code(0);
+            checked += 1;
+        } else if span.starts_with('-') {
+            let flag = span.split('=').next().unwrap();
+            let listed = help
+                .split_whitespace()
+                .any(|w| w.trim_end_matches(',') == flag || w.starts_with(&format!("{flag}[")));
+            assert!(listed, "{flag} is not a flag of rezzer read");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "the skill names commands");
+    // The two lines of `rezzer model status` the skill quotes.
+    let skill = rezzer_mcp::skill::SKILL_MD;
+    let out = env
+        .cmd()
+        .args(["model", "status"])
+        .output()
+        .expect("status");
+    let status = String::from_utf8_lossy(&out.stdout).to_string();
+    for (line, quoted) in [
+        ("Vision model: ", "\"Vision model: installed and verified\""),
+        ("This build has vision: ", "\"This build has vision: yes\""),
+    ] {
+        assert!(status.contains(line), "{status}");
+        assert!(skill.contains(quoted), "the skill quotes {quoted}");
+    }
+}
+
 #[test]
 fn version_and_help_exit_0() {
     let env = Env::new();
@@ -1365,4 +1432,266 @@ fn a_short_alignment_field_is_a_named_loss() {
         .stdout(predicate::str::contains(
             "| document | the whole file: the package could not be opened: damaged ZIP archive: Alignment extra field too short | damaged | error |",
         ));
+}
+
+/// An environment whose config file points `[vision] model_dir` at a temp folder.
+fn vision_env() -> (Env, PathBuf) {
+    let env = Env::new();
+    let models = env.root.path().join("models");
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!(
+        "[vision]\nmodel_dir = {:?}\n",
+        models.to_str().unwrap()
+    ));
+    std::fs::write(&config, text).unwrap();
+    (env, models)
+}
+
+#[test]
+fn model_status_says_not_installed() {
+    let (env, models) = vision_env();
+    let vision = if cfg!(feature = "vision") {
+        "yes"
+    } else {
+        "no"
+    };
+    env.cmd()
+        .args(["model", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"))
+        .stdout(predicate::str::contains(models.to_str().unwrap()))
+        .stdout(predicate::str::contains(format!(
+            "This build has vision: {vision}"
+        )));
+    // No subcommand is status.
+    env.cmd()
+        .arg("model")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("not installed"));
+}
+
+#[test]
+fn model_path_prints_the_folder() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .success()
+        .stdout(format!("{}\n", models.display()));
+}
+
+#[test]
+fn model_remove_without_files_succeeds() {
+    let (env, _) = vision_env();
+    env.cmd().args(["model", "remove"]).assert().success();
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_verify_in_a_build_without_vision_says_so() {
+    let (env, _) = vision_env();
+    env.cmd()
+        .args(["model", "verify"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn model_pull_without_a_terminal_and_without_yes_names_yes() {
+    let (env, models) = vision_env();
+    // A proxy that would see any download: ureq reads these variables. The listener never
+    // answers, so a wrong connection fails the check below instead of reaching the internet.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let out = env
+        .cmd()
+        .args(["model", "pull"])
+        .env("HTTPS_PROXY", &proxy_url)
+        .env("https_proxy", &proxy_url)
+        .env("ALL_PROXY", &proxy_url)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        // Only a guard so a wrong build cannot hang the test run; nothing is timed.
+        .timeout(std::time::Duration::from_secs(120))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    for f in pagevision::model::ALL_FILES {
+        assert!(stdout.contains(f.local), "{stdout}");
+    }
+    assert!(stdout.contains("Apache-2.0"), "{stdout}");
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "rezzer model pull needs your yes to the licences: run it in a terminal, or pass --yes to accept them."
+        ),
+        "{stderr}"
+    );
+    let empty = std::fs::read_dir(&models).map_or(true, |mut d| d.next().is_none());
+    assert!(empty, "the model folder is not empty");
+    proxy.set_nonblocking(true).unwrap();
+    assert_eq!(
+        proxy.accept().map(|_| ()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "pull made a connection"
+    );
+}
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn model_pull_in_a_build_without_vision_says_so() {
+    let (env, models) = vision_env();
+    env.cmd()
+        .args(["model", "pull", "--yes"])
+        // An empty pipe: not a terminal, and at its end at once.
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "This build of Rezzer has no vision.",
+        ));
+    assert!(!models.exists());
+}
+
+#[test]
+fn a_bad_vision_config_is_one_line_error() {
+    let (env, _) = vision_env();
+    let config = env
+        .root
+        .path()
+        .join("config")
+        .join("rezzer")
+        .join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("colour = \"red\"\n");
+    std::fs::write(&config, text).unwrap();
+    env.cmd()
+        .args(["model", "path"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("colour"));
+}
+
+// --vision. A usage error exits 1 in this CLI (2 always means a partial read).
+
+#[cfg(not(feature = "vision"))]
+#[test]
+fn vision_in_a_build_without_vision_says_so() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr("rezzer: This build of Rezzer has no vision.\n");
+}
+
+#[cfg(feature = "vision")]
+#[test]
+fn vision_without_the_model_says_how_to_install() {
+    let env = Env::new();
+    let file = env.file("a.csv", b"a,b\n1,2\n");
+    env.cmd()
+        .arg("read")
+        .arg(&file)
+        .arg("--vision")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
+/// The install is checked before the file is read, as over MCP: a missing model says so even
+/// when the file is missing too, and nothing is read or rendered first.
+#[cfg(feature = "vision")]
+#[test]
+fn vision_checks_the_install_before_the_file_is_read() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "rezzer: The vision model is not installed. Run `rezzer model pull` in a terminal.\n",
+        );
+}
+
+#[test]
+fn vision_values_parse() {
+    // The parse is checked by clap before anything is read, so a missing file shows that
+    // the value was accepted: the error is about the install or the file, not about the
+    // value.
+    let env = Env::new();
+    for args in [
+        &["--vision"][..],
+        &["--vision", "all"],
+        &["--vision=needs"],
+        &["--vision", "page-3,page-7-pic-2"],
+    ] {
+        env.cmd()
+            .args(["read", "missing.pdf"])
+            .args(args)
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains("neither needs").not());
+    }
+    env.cmd()
+        .args(["read", "missing.pdf", "--vision", ""])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "neither needs, all nor a list of IDs",
+        ));
+}
+
+#[test]
+fn page_and_vision_are_separate() {
+    let env = Env::new();
+    env.cmd()
+        .args(["read", "missing.pdf", "--page", "2", "--vision", "page-3"])
+        .assert()
+        .stderr(predicate::str::contains("cannot be used with").not())
+        .stderr(predicate::str::contains("unexpected argument").not());
+}
+
+#[test]
+fn vision_never_swallows_the_path() {
+    let env = Env::new();
+    let file = env.file("scan.pdf", b"%PDF-1.4\n");
+    env.cmd()
+        .arg("read")
+        .arg("--vision")
+        .arg(&file)
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("required arguments"))
+        .stderr(predicate::str::contains("<PATH>"));
+    env.cmd()
+        .args(["read", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--vision=needs"));
 }

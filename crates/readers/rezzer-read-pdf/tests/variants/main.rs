@@ -519,6 +519,7 @@ shape_tests! {
     an_amount_in_its_box_before_a_note_column => "an amount in its box before a note column",
     a_row_of_labels_over_two_blocks_of_fields => "a row of labels over two blocks of fields",
     a_row_of_labels_in_drawn_boxes_over_two_blocks_of_fields => "a row of labels over two blocks of fields in drawn boxes",
+    note_markers_after_numbers => "note markers after numbers in a heading and a sentence",
     template_logos => "template logos",
     a_ruler_of_short_ticks => "a ruler of short ticks",
     codes_in_a_barcode_font_named_for_codes_size_10 => "codes in a barcode font named for codes, size 10, gap 5",
@@ -1015,7 +1016,12 @@ fn want_facts(page: &axes::Page) -> Vec<scorecard::facts::Fact> {
                 && !label.trim().is_empty()
                 && !value.trim().is_empty()
             {
-                facts.push(Fact::pair(Term::exact(label), Term::exact(value)));
+                // A label with a raised marker is wanted with the marker set apart.
+                let label = match sheet.built.markers.iter().find(|(l, _)| l == label) {
+                    Some((l, m)) => format!("{l} {m}"),
+                    None => label.to_string(),
+                };
+                facts.push(Fact::pair(Term::exact(&label), Term::exact(value)));
             }
         }
     }
@@ -1057,6 +1063,23 @@ fn dump_generated_wants() {
     }
 }
 
+/// A raised marker the page prints right after a label is wanted set apart from it: the
+/// pair of a marked label names the label and its marker as two words.
+#[test]
+fn a_raised_marker_is_wanted_set_apart() {
+    let shape = shape("header grid");
+    let page = axes::page_of(&shape, axes::BASE);
+    let lines: Vec<String> = want_facts(&page).iter().map(|f| f.to_string()).collect();
+    assert!(
+        lines.iter().any(|l| l == "pair: Stkl 1 == 3 [pair]"),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l == "pair: Stkl == 3 [pair]"),
+        "{lines:#?}"
+    );
+}
+
 /// The exported facts say what the variant's own checks say: on a shape that reads right
 /// today, the read holds every fact, and the facts are of more than one class.
 #[test]
@@ -1073,7 +1096,7 @@ fn the_exported_wants_hold_on_a_right_read() {
     // Through the written form, as the scorecard reads them.
     let written: Vec<String> = facts.iter().map(|f| f.to_string()).collect();
     for w in scorecard::facts::parse(&written.join("\n")).unwrap() {
-        assert!(scorecard::check::check(&view, &w.fact).pass, "{}", w.line);
+        assert!(scorecard::check::check(&view, &w.fact).pass(), "{}", w.line);
     }
 }
 

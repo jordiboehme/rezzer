@@ -41,6 +41,9 @@ pub struct Document {
     /// The structured overview, filled by the enrich pass `overview`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overview: Option<Overview>,
+    /// What a vision run read and could not read; `None` without a vision run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<crate::VisionFacts>,
     /// Where a paged source puts its blocks, rules and pictures, when the read asked for it.
     /// Never serialized: not in the model JSON, the JSON schema or the cache.
     #[serde(skip)]
@@ -61,6 +64,7 @@ impl Document {
             losses: Vec::new(),
             regions: Vec::new(),
             overview: None,
+            vision: None,
             geometry: None,
         }
     }
@@ -192,6 +196,10 @@ pub struct Asset {
     /// it to read what the lines of that block cannot say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shows: Option<Anchor>,
+    /// Why a picture needs no vision, in a few words (`logo`, `code read`, `repeated on 4
+    /// pages`), when `needs_vision` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision_note: Option<String>,
 }
 
 /// A barcode or QR code read from a picture. Its payload is data from the file: it is never

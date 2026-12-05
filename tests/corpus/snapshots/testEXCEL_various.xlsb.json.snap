@@ -1004,7 +1004,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/testEXCEL_various.xlsb",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "8c600e97d719b0266dcfb49c1872feb8d10c6ed12bc768ff16ace7dae555ebfc",
     "size": 22715

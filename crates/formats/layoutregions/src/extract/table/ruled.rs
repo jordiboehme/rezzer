@@ -8,10 +8,12 @@
 use std::collections::{HashMap, HashSet};
 
 use super::banded::{BAND_EDGE, BODY_GAP, row_starts};
+#[cfg(doc)]
+use super::lines;
 use super::{
-    CELL_GAP, CROSSES_LINES, CellOut, Cells, EMPTY_CELLS, MAX_SQUARES, NO_ROWS_AND_COLUMNS,
-    PROSE_LINE, PROSE_WORDS, RUNS_INTO_CELL, RunRange, SENTENCE_ACROSS, TableOut, alone_on_line,
-    middle, numeric, run_ranges, texted_per_line,
+    CELL_GAP, CROSSES_LINES, CellOut, Cells, EMPTY_CELLS, LINES_UNSURE, MAX_SQUARES,
+    NO_ROWS_AND_COLUMNS, PROSE_LINE, PROSE_WORDS, RUNS_INTO_CELL, RunRange, SENTENCE_ACROSS,
+    TableOut, alone_on_line, middle, numeric, run_ranges, texted_per_line,
 };
 use crate::line::{LABEL_STEP, LineRun, PIECE_GAP, is_placeholder};
 use crate::segment::drawn::{Line, SNAP, clustered};
@@ -501,7 +503,7 @@ pub fn ruled_cells<R: LineRun>(
     let cell_at = |x: f32, y: f32| cells.cell_at(x, y);
     // Rows of the body that only column rules part: the lines of a band that fill at
     // least half of its columns with text, the first of them included, each start a row.
-    let mut anchors = anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
+    let (mut anchors, kept) = anchor_rows(runs, within, head, &cells, &row_at, &cell_at);
     // The lines under a header of hanging rules are rows by the header's columns.
     open_anchors(runs, within, (xs, ys), s.open, &row_at, &mut anchors);
     let bands = Bands { anchors };
@@ -630,15 +632,161 @@ pub fn ruled_cells<R: LineRun>(
     for &p in gone.iter().rev() {
         planned_rows.remove(p);
     }
+    // The rows of the bands kept whole for want of evidence are written by their line slots.
+    // A row whose runs cannot all be set on one slot for sure is no row of the table: its runs
+    // keep their text where it stands, as laid out, and the reader says so.
+    let (mut slotted, mut unsure_lines) = (Vec::new(), 0usize);
+    let mut parts: Vec<usize> = Vec::new();
+    if !kept.is_empty() {
+        let mut out_rows: Vec<usize> = Vec::new();
+        for (k, row) in planned_rows.iter().enumerate() {
+            let Some(&first) = row.iter().flat_map(|c| &c.runs).next() else {
+                continue;
+            };
+            let band = cells.row_at(middle(&runs[first]).1);
+            let Some(&(_, lines)) = kept.iter().find(|b| b.0 == band) else {
+                continue;
+            };
+            let of: Vec<Vec<&R>> = row
+                .iter()
+                .map(|c| c.runs.iter().map(|&i| &runs[i]).collect())
+                .collect();
+            let of: Vec<&[&R]> = of.iter().map(Vec::as_slice).collect();
+            if super::lines::slot_lines(&of).is_some() {
+                slotted.push(k);
+                unsure_lines += lines;
+            } else {
+                out_rows.push(k);
+            }
+        }
+        for &k in out_rows.iter().rev() {
+            for c in &mut planned_rows[k] {
+                why.extend(c.runs.drain(..).map(|i| (i, LINES_UNSURE)));
+            }
+            planned_rows.remove(k);
+            for s in slotted.iter_mut().filter(|s| **s > k) {
+                *s -= 1;
+            }
+        }
+        why.sort_unstable_by_key(|w| w.0);
+        // The table goes on after each such row: its rows after it are a part of their own,
+        // so the row's text stands between the rows it stood between.
+        parts = out_rows
+            .iter()
+            .enumerate()
+            .map(|(j, k)| k - j)
+            .filter(|&k| k > 0 && k < planned_rows.len())
+            .collect();
+        parts.dedup();
+    }
+    let Some(parts_a_cell) = parts_drawn_cell(runs, within, &planned_rows, &cells, &borders, stop)
+    else {
+        return Cells::Stopped;
+    };
     Cells::Table(TableOut {
+        parts_a_cell,
         rows: planned_rows,
         header_rows,
         unplaced: why,
         icons,
         cuts: Vec::new(),
         pictures: Vec::new(),
-        unsure_lines: 0,
+        unsure_lines,
+        slotted,
+        parts,
     })
+}
+
+/// The drawn cells of a grid of column edges `xs` and row edges `ys` (from the top): for each
+/// square (row by row) the number of its drawn cell. Two squares side by side or one over the
+/// other are one cell when no rule is drawn between them (the test of [`cell_owners`]), so a
+/// drawn cell is the area the rules close, whatever rows and columns the other cells give the
+/// grid. Each square and each segment its two sides are looked up in is a counted step (a
+/// column edge holds a segment for each row it is ruled in). None when the time limit (`stop`)
+/// was reached, as [`cell_owners`] says it.
+pub(super) fn drawn_cells(
+    borders: &Borders,
+    xs: &[f32],
+    ys: &[f32],
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<usize>> {
+    let (cols, rows) = (xs.len() - 1, ys.len() - 1);
+    let mut up: Vec<usize> = (0..rows * cols).collect();
+    fn root(up: &mut [usize], mut k: usize) -> usize {
+        while up[k] != k {
+            up[k] = up[up[k]];
+            k = up[k];
+        }
+        k
+    }
+    fn join(up: &mut [usize], a: usize, b: usize) {
+        let (a, b) = (root(up, a), root(up, b));
+        if a != b {
+            up[a.max(b)] = a.min(b);
+        }
+    }
+    for r in 0..rows {
+        if r % 1024 == 1023 && stop() {
+            return None;
+        }
+        for c in 0..cols {
+            crate::work::add(1);
+            if c > 0 {
+                crate::work::add(borders.on_x[c].len() as u64);
+                if !Borders::covered(&borders.on_x[c], ys[r + 1], ys[r]) {
+                    join(&mut up, r * cols + c - 1, r * cols + c);
+                }
+            }
+            if r > 0 {
+                crate::work::add(borders.on_y[r].len() as u64);
+                if !Borders::covered(&borders.on_y[r], xs[c], xs[c + 1]) {
+                    join(&mut up, (r - 1) * cols + c, r * cols + c);
+                }
+            }
+        }
+    }
+    Some((0..rows * cols).map(|k| root(&mut up, k)).collect())
+}
+
+/// Whether the rows of a table part one cell of the drawing: two runs with text of one drawn
+/// cell (see [`drawn_cells`]) stand in `rows` (the table's rows as written) in the rows of two
+/// grid rows. The rows the text cuts one grid row in (the records of a band only column rules
+/// part, see [`anchor_rows`]) cut every cell of the band alike: they part no drawn cell. Rows
+/// of two grid rows hold one drawn cell's text only when the grid's row edges cross the cell
+/// where no rule is drawn: a piece of the cell then stands in another row. The steps are
+/// counted. None when the time limit (`stop`) was reached.
+fn parts_drawn_cell<R: LineRun>(
+    runs: &[R],
+    within: &[usize],
+    rows: &[Vec<CellOut>],
+    cells: &Squares<'_>,
+    borders: &Borders,
+    stop: &dyn Fn() -> bool,
+) -> Option<bool> {
+    let cols = cells.cols();
+    let drawn = drawn_cells(borders, cells.xs, cells.ys, stop)?;
+    // The grid row of the first run of each drawn cell met.
+    let mut row_of: HashMap<usize, usize> = HashMap::new();
+    for cell in rows.iter().flatten() {
+        for &i in &cell.runs {
+            crate::work::add(1);
+            if within.binary_search(&i).is_err() {
+                continue;
+            }
+            let (cx, cy) = middle(&runs[i]);
+            let r = cells.row_at(cy);
+            let c = cells
+                .xs
+                .partition_point(|e| *e < cx)
+                .saturating_sub(1)
+                .min(cols - 1);
+            let grid_row = cells.owner[r][c].0;
+            if *row_of.entry(drawn[r * cols + c]).or_insert(grid_row) != grid_row {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// The runs of `within` (sorted) that reach over a side of their cell (by more than
@@ -750,13 +898,13 @@ fn crosses<R: LineRun>(r: &R, cells: &Squares<'_>) -> Option<((usize, usize), f3
 /// The segments on each boundary of a section of column edges `xs` and row edges `ys` (from
 /// the top), found once: its vertical segments by column edge, its horizontal ones by row
 /// edge.
-struct Borders {
+pub(super) struct Borders {
     on_x: Vec<Vec<Line>>,
     on_y: Vec<Vec<Line>>,
 }
 
 impl Borders {
-    fn new(h: &[Line], v: &[Line], xs: &[f32], ys: &[f32]) -> Borders {
+    pub(super) fn new(h: &[Line], v: &[Line], xs: &[f32], ys: &[f32]) -> Borders {
         let nearest = |edges: &[f32], at: f32| -> Option<usize> {
             let k = edges.partition_point(|e| *e < at);
             [k.checked_sub(1), Some(k)]
@@ -1258,12 +1406,153 @@ fn open_bands<R: LineRun>(
     }
 }
 
+/// How many columns must have a title of the same count of lines (two or more) before those
+/// lines prove that a drawn band is one record. One title of several lines is often a long
+/// title that wraps in a narrow column; two titles that agree on their count are a layout
+/// choice: the table sets each record in that many lines. The count is a floor: the titles of
+/// that count must also be more than half of the columns (see [`titles_prove_records`]).
+pub(super) const PROVING_TITLES: usize = 2;
+
+/// How many bands of the body must agree with the titles before they prove the records. One
+/// band of `k` lines may be one record whose cells wrap, or a pair of records; two bands that
+/// agree show the table's pattern. A total band is no evidence either way (see
+/// [`band_fit`]).
+pub(super) const PROVING_BANDS: usize = 2;
+
+/// How a band of the body stands to titles of `k` lines (see [`titles_prove_records`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BandFit {
+    /// Every column of a `k`-line title holds `k` lines or none: one record of `k` lines.
+    Agrees,
+    /// Every column of a `k`-line title holds one line or none (a total or a note): no
+    /// second line to cut, so no evidence; the band keeps its own rows.
+    Summary,
+    /// Anything else: a band the titles neither prove nor explain.
+    Other,
+}
+
+/// How the band `band` (lines of each column) stands to the titles `heads` of `k` lines. The
+/// columns of a one-line title may hold any count: a name that wraps to more lines than the
+/// titles is still one record when the columns of the titles agree.
+pub(super) fn band_fit(heads: &[usize], k: usize, band: &[usize]) -> BandFit {
+    if band.len() != heads.len() {
+        return BandFit::Other;
+    }
+    let proving = || {
+        heads
+            .iter()
+            .zip(band)
+            .filter(|(h, _)| **h == k)
+            .map(|p| *p.1)
+    };
+    if proving().all(|n| n <= 1) {
+        BandFit::Summary
+    } else if proving().all(|n| n == 0 || n == k) {
+        BandFit::Agrees
+    } else {
+        BandFit::Other
+    }
+}
+
+/// The count `k` of lines in a record when the titles prove that each drawn band of the body
+/// that agrees with them is one record. `heads` holds the lines of each column's title,
+/// `lines_per_band` the lines of each column in each band of the body that has text. The
+/// proof needs all of:
+/// - at least [`PROVING_TITLES`] columns have a title of `k` lines (`k` 2 or more), and they
+///   are more than half of the columns: in a wide table two titles that wrap in narrow columns
+///   are no layout choice of the whole table;
+/// - every other column has a title of one line (a column without a title or with a title of
+///   a third count is no evidence, and no proof);
+/// - at least [`PROVING_BANDS`] bands agree with the titles (see [`band_fit`]), and they are
+///   more than the bands of [`BandFit::Other`]; total bands count neither way;
+/// - the title row is no band like the others: at least one column holds another count of
+///   lines in every full agreeing band (each column of a `k`-line title holds `k`) than its
+///   title. A grid without a header takes its first band
+///   as the titles, and a band of two records over bands of two records proves nothing.
+pub(super) fn titles_prove_records(
+    heads: &[usize],
+    lines_per_band: &[Vec<usize>],
+) -> Option<usize> {
+    let k = heads.iter().copied().max()?;
+    let support = heads.iter().filter(|&&h| h == k).count();
+    if k < 2 || support < PROVING_TITLES || 2 * support <= heads.len() {
+        return None;
+    }
+    if heads.iter().any(|&h| h != 1 && h != k) {
+        return None;
+    }
+    let fits: Vec<BandFit> = lines_per_band
+        .iter()
+        .map(|b| band_fit(heads, k, b))
+        .collect();
+    let agree: Vec<&Vec<usize>> = lines_per_band
+        .iter()
+        .zip(&fits)
+        .filter(|p| *p.1 == BandFit::Agrees)
+        .map(|p| p.0)
+        .collect();
+    let other = fits.iter().filter(|f| **f == BandFit::Other).count();
+    if agree.len() < PROVING_BANDS || agree.len() <= other {
+        return None;
+    }
+    // Judged on the full bands (each column of a title of `k` lines holds `k`): a total with
+    // an empty cell says nothing of the title row.
+    let full: Vec<&&Vec<usize>> = agree
+        .iter()
+        .filter(|b| heads.iter().zip(b.iter()).all(|(&h, &n)| h != k || n == k))
+        .collect();
+    let apart = !full.is_empty() && (0..heads.len()).any(|c| full.iter().all(|b| b[c] != heads[c]));
+    apart.then_some(k)
+}
+
+/// The lines of each column's title among the runs of the header `titles` (baseline, size,
+/// cell): `None` when the runs of one column lie in more than one header cell (a group title
+/// over its sub titles), whose lines are no title of that many lines.
+fn title_lines(titles: &[(f32, f32, (usize, usize))], cols: usize) -> Option<Vec<usize>> {
+    let mut cell_of: Vec<Option<(usize, usize)>> = vec![None; cols];
+    for t in titles {
+        let at = cell_of.get_mut(t.2.1)?;
+        match at {
+            Some(o) if *o != t.2 => return None,
+            _ => *at = Some(t.2),
+        }
+    }
+    let runs: Vec<(f32, f32, usize)> = titles.iter().map(|t| (t.0, t.1, t.2.1)).collect();
+    Some(lines_per_column(&runs, cols))
+}
+
+/// The lines of each of `cols` columns among `runs` (baseline, size, column): runs of one
+/// column whose baselines lie within a third of their size of the line's first are one line.
+fn lines_per_column(runs: &[(f32, f32, usize)], cols: usize) -> Vec<usize> {
+    let mut out = vec![0usize; cols];
+    for (c, n) in out.iter_mut().enumerate() {
+        let mut ys: Vec<(f32, f32)> = runs
+            .iter()
+            .filter(|r| r.2 == c)
+            .map(|r| (r.0, r.1))
+            .collect();
+        ys.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut first: Option<f32> = None;
+        for (y, size) in ys {
+            if first.is_none_or(|f| f - y > 0.3 * size) {
+                first = Some(y);
+                *n += 1;
+            }
+        }
+    }
+    out
+}
+
 /// For each grid row of `cells` (its `is_open` says which are rows under a header of hanging
 /// rules), the baselines of the lines that start a row in it, going up: empty when the band
 /// is one row. A band of the body whose cells are each one square and of which at least two
 /// hold text is cut when at least two of its lines are anchors: lines with text in at least
 /// half of the cells that hold text in the band (an empty first cell included). No band is
-/// cut when the rules part most bands into one record each.
+/// cut when the rules part most bands into one record each, nor when the titles prove that it
+/// is one record or leave it unexplained (see [`titles_prove_records`]); with it, the count of
+/// the grid rows of such unexplained bands, each with the count of its lines the cut would
+/// have made rows (unsure lines; the band is written by line slots, see
+/// [`lines::slot_lines`]).
 fn anchor_rows<R: LineRun>(
     runs: &[R],
     within: &[usize],
@@ -1271,7 +1560,7 @@ fn anchor_rows<R: LineRun>(
     cells: &Squares<'_>,
     row_at: &dyn Fn(f32) -> usize,
     cell_at: &dyn Fn(f32, f32) -> (usize, usize),
-) -> Vec<Vec<f32>> {
+) -> (Vec<Vec<f32>>, Vec<(usize, usize)>) {
     let (is_open, owner, extent) = (&cells.is_open, &cells.owner, &cells.extent);
     let rows = is_open.len();
     let mut out: Vec<Vec<f32>> = vec![Vec::new(); rows];
@@ -1280,6 +1569,8 @@ fn anchor_rows<R: LineRun>(
     let (mut texted, mut records) = (0usize, 0usize);
     // The runs of each band, by baseline from the top.
     let mut bands: Vec<Vec<(f32, f32, usize)>> = vec![Vec::new(); rows];
+    // The runs of the header, by their cell, for the lines of each title.
+    let mut titles: Vec<(f32, f32, (usize, usize))> = Vec::new();
     for &i in within {
         let r = &runs[i];
         let (cx, cy) = middle(r);
@@ -1287,12 +1578,26 @@ fn anchor_rows<R: LineRun>(
         let o = cell_at(cx, cy);
         if row >= head && o.0 == row {
             bands[row].push((r.y(), r.size().max(1.0), o.1));
+        } else if row < head {
+            titles.push((r.y(), r.size().max(1.0), o));
         }
     }
+    // The lines of each column in each band of the body with text, for the proof of the
+    // titles; a band merged across its squares or open is no record of the grid's columns,
+    // so it leaves no proof. Bands without text say nothing and are left out.
+    let cols = owner.first().map_or(0, Vec::len);
+    let mut lines_per_band: Vec<Vec<usize>> = Vec::new();
+    let mut band_rows: Vec<usize> = Vec::new();
+    let mut whole_bands = head >= 1;
     for (r, band) in bands.iter_mut().enumerate() {
         let one_high = owner[r]
             .iter()
             .all(|o| o.0 == r && extent.get(o) == Some(&(1, 1)));
+        if r >= head && !band.is_empty() {
+            whole_bands &= one_high && !is_open[r];
+            lines_per_band.push(lines_per_column(band, cols));
+            band_rows.push(r);
+        }
         // An open row is cut by its own lines (see [`open_anchors`]).
         if band.len() < 2 || !one_high || is_open[r] {
             continue;
@@ -1340,5 +1645,30 @@ fn anchor_rows<R: LineRun>(
     if texted >= 2 && 2 * records < texted {
         out.iter_mut().for_each(Vec::clear);
     }
-    out
+    // When the titles have as many lines as the bands hold (see [`titles_prove_records`]), a
+    // band that agrees is one record set in that many lines: it is not cut, its lines stay
+    // lines of its cells. A total band keeps its own rows. A band the titles neither prove
+    // nor explain is not cut either (a cut would part a record on no evidence): its lines stay
+    // in its cells and are counted as unsure, so the table says so.
+    let mut kept: Vec<(usize, usize)> = Vec::new();
+    let heads = title_lines(&titles, cols);
+    let proof = heads
+        .as_ref()
+        .filter(|_| whole_bands)
+        .and_then(|h| titles_prove_records(h, &lines_per_band).map(|k| (h, k)));
+    if let Some((heads, k)) = proof {
+        for (r, band) in band_rows.iter().zip(&lines_per_band) {
+            match band_fit(heads, k, band) {
+                BandFit::Agrees => out[*r].clear(),
+                BandFit::Summary => {}
+                BandFit::Other => {
+                    if !out[*r].is_empty() {
+                        kept.push((*r, out[*r].len() - 1));
+                    }
+                    out[*r].clear();
+                }
+            }
+        }
+    }
+    (out, kept)
 }

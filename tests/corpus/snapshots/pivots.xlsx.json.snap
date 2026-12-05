@@ -4749,7 +4749,7 @@ source: crates/rezzer/tests/corpus.rs
     "path": "<corpus>/office/pivots.xlsx",
     "reader": {
       "id": "sheet",
-      "version": "0.1.0"
+      "version": "0.1.1"
     },
     "sha256": "632407ef8f5a5b45d93781b78b303c662aeea83c11d43e04ce5b07da96595235",
     "size": 34944

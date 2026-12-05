@@ -80,6 +80,7 @@ impl Reader for MarkdownReader {
         };
         ReadOutcome {
             blobs: Vec::new(),
+            targets: Vec::new(),
             document: doc,
             completeness,
         }
