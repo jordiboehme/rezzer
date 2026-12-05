@@ -9,8 +9,10 @@
 mod file_uri;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rezzer_model::{Completeness, Confidence};
+use rezzer_collection::{ConvertOptions, ConvertSource, ProgressCell, default_workers};
+use rezzer_model::{Completeness, Confidence, FormatId};
 use rezzer_pipeline::{
     CancelToken, NoteLevel, OutputKind, OutputSection, Pipeline, Request, RunResult, TableStyle,
 };
@@ -19,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 pub use file_uri::{FileData, parse_file_uri};
+
+use crate::jobs::{JobStarted, JobStatus, Jobs, status_text};
 
 /// Message for a `source` reference, until the source archive exists.
 pub const SOURCE_NOT_AVAILABLE: &str = "The source archive is not available yet";
@@ -34,7 +38,11 @@ pub const EXACTLY_ONE_INPUT: &str = "Give exactly one of path, file or source";
 /// Read a file: give exactly one of path, file or source.
 #[derive(Default, Clone, PartialEq, Deserialize, JsonSchema)]
 pub struct RezParams {
-    /// Path of a local file, absolute or relative to the server's working directory.
+    /// Path of a local file, a folder or a ZIP archive, absolute or relative to the server's
+    /// working directory. A folder or a ZIP archive needs output_dir: rez then starts a job
+    /// that converts it into a folder of its own in output_dir and answers at once with the
+    /// job_id. Follow the job with the job tool. A later rez of the same source into the same
+    /// output_dir resumes a stopped run and converts only what changed.
     #[serde(default)]
     pub path: Option<String>,
     /// The file itself as a data: URI, for example
@@ -78,6 +86,8 @@ pub struct RezParams {
     /// stops the read. This includes the output of another file with the same name and
     /// other content. It also includes a name that differs only in case, on a file system
     /// that ignores case. Without it nothing is written.
+    /// For a folder or a ZIP archive output_dir is required: the run folder is made in it,
+    /// named after the source, and the answer names it as address.
     #[serde(default)]
     pub output_dir: Option<String>,
     /// Largest part in tokens when output_dir is set. A larger document is written as a main
@@ -104,6 +114,11 @@ pub struct RezParams {
     /// Markdown only: `json` gives all sheets.
     #[serde(default)]
     pub sheets: Option<Vec<String>>,
+    /// For a folder or a ZIP archive: also convert files and folders whose name starts with
+    /// '.'. Default false: they are listed as not read.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    pub include_hidden: Option<bool>,
 }
 
 fn table_style_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -150,6 +165,7 @@ impl std::fmt::Debug for RezParams {
             .field("table_style", &self.table_style)
             .field("notes", &self.notes)
             .field("sheets", &self.sheets)
+            .field("include_hidden", &self.include_hidden)
             .finish()
     }
 }
@@ -218,15 +234,8 @@ impl RezParams {
                 )
             })?),
         };
-        let math = match take(&mut args, "math") {
-            None => None,
-            Some(Value::Bool(b)) => Some(b),
-            Some(Value::String(s)) if s.trim() == "true" => Some(true),
-            Some(Value::String(s)) if s.trim() == "false" => Some(false),
-            Some(other) => {
-                return Err(format!("math must be true or false, not {}", shown(&other)));
-            }
-        };
+        let math = boolean(&mut args, "math")?;
+        let include_hidden = boolean(&mut args, "include_hidden")?;
         Ok(RezParams {
             path: string(&mut args, "path")?,
             file: string(&mut args, "file")?,
@@ -241,6 +250,7 @@ impl RezParams {
             table_style: string(&mut args, "table_style")?,
             notes: string(&mut args, "notes")?,
             sheets,
+            include_hidden,
         })
     }
 }
@@ -266,6 +276,20 @@ impl InspectParams {
 /// The value of `key`, with null as absent. The value is moved out, never copied.
 fn take(args: &mut Map<String, Value>, key: &str) -> Option<Value> {
     args.remove(key).filter(|value| !value.is_null())
+}
+
+/// A boolean from `true`, `false` or the strings `"true"` and `"false"`.
+fn boolean(args: &mut Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
+    match take(args, key) {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(b)),
+        Some(Value::String(s)) if s.trim() == "true" => Ok(Some(true)),
+        Some(Value::String(s)) if s.trim() == "false" => Ok(Some(false)),
+        Some(other) => Err(format!(
+            "{key} must be true or false, not {}",
+            shown(&other)
+        )),
+    }
 }
 
 fn string(args: &mut Map<String, Value>, key: &str) -> Result<Option<String>, String> {
@@ -328,8 +352,14 @@ pub struct Answer {
     pub failed: bool,
 }
 
-/// The `rez` tool. `cancel` stops a running read at its next budget check.
-pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -> Answer {
+/// The `rez` tool. `cancel` stops a running read at its next budget check. A folder or a ZIP
+/// archive starts a job in `jobs` instead; the job has a cancel of its own.
+pub fn rez(
+    pipeline: &Arc<Pipeline>,
+    jobs: &Jobs,
+    args: Map<String, Value>,
+    cancel: CancelToken,
+) -> Answer {
     let mut params = match RezParams::from_arguments(args) {
         Ok(params) => params,
         Err(message) => return rez_failed(message),
@@ -340,6 +370,24 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
         .count();
     if inputs != 1 {
         return rez_failed(EXACTLY_ONE_INPUT.to_string());
+    }
+    let container = params.path.as_deref().and_then(container_kind);
+    if container.is_none() && params.include_hidden.is_some() {
+        return rez_failed("include_hidden applies to a folder or a ZIP archive only".to_string());
+    }
+    if let (Some(kind), Some(path)) = (container, &params.path) {
+        if params.output_dir.is_none() {
+            return rez_failed(format!(
+                "{path} is {}: give output_dir to convert it, then use overview, list and read",
+                kind.noun()
+            ));
+        }
+        if params.page.is_some() {
+            return rez_failed(format!(
+                "page does not apply to {}: use overview, list and read once it is converted",
+                kind.noun()
+            ));
+        }
     }
     let output = match params.format.as_deref().map(str::trim) {
         None | Some("markdown") => OutputKind::Markdown,
@@ -403,7 +451,7 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
             Some(n)
         }
     };
-    let request = Request {
+    let mut request = Request {
         output,
         sections,
         math: params.math.unwrap_or(true),
@@ -416,6 +464,27 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
         sheets: params.sheets.take().unwrap_or_default(),
         ..Request::default()
     };
+    if let (Some(_), Some(path)) = (container, &params.path)
+        && let Some(output) = request.output_dir.take()
+    {
+        // The job outlives this call: it gets a cancel of its own, which `job` and the end
+        // of the connection set.
+        request.cancel = CancelToken::default();
+        let opts = ConvertOptions {
+            source: ConvertSource::Path(PathBuf::from(path)),
+            output,
+            request,
+            workers: default_workers(),
+            include_hidden: params.include_hidden.unwrap_or(false),
+            progress: Arc::new(ProgressCell::new()),
+            hooks: Default::default(),
+        };
+        let output_dir = opts.output.to_string_lossy().into_owned();
+        return match jobs.start(Arc::clone(pipeline), opts) {
+            Ok(started) => job_started(path, &output_dir, started),
+            Err(e) => rez_failed(e.to_string()),
+        };
+    }
     let result = if let Some(path) = &params.path {
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(file) = params.file.take() {
@@ -431,11 +500,80 @@ pub fn rez(pipeline: &Pipeline, args: Map<String, Value>, cancel: CancelToken) -
     rez_answer(result, output, page)
 }
 
+/// What a `path` names that `rez` converts as a job, not as one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Container {
+    Folder,
+    Zip,
+}
+
+impl Container {
+    fn noun(self) -> &'static str {
+        match self {
+            Container::Folder => "a folder",
+            Container::Zip => "a ZIP archive",
+        }
+    }
+}
+
+/// Whether `path` is a folder or a file detected as a plain ZIP archive by its content (an
+/// office file, an EPUB and the like are ZIP files too, but detect as their own format and
+/// stay one document). Anything that cannot be opened is no container: the file read then
+/// says why.
+fn container_kind(path: &str) -> Option<Container> {
+    let path = Path::new(path);
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.is_dir() {
+        return Some(Container::Folder);
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (format, _) = rezzer_detect::detect_file(&file, &name).ok()?;
+    (format == FormatId::Zip).then_some(Container::Zip)
+}
+
+/// The answer of a `rez` that started a job.
+fn job_started(path: &str, output_dir: &str, started: JobStarted) -> Answer {
+    let JobStarted { id, address } = started;
+    let text = format!(
+        "Started {id}: converting {path} into {address} in {output_dir}. Call job with job_id \
+         {id} to follow it (wait_seconds up to 50); once it is done, use overview, list and \
+         read.\n"
+    );
+    let structured = RezOutput {
+        status: "started",
+        page: None,
+        pages: 0,
+        format: None,
+        sha256: None,
+        losses: 0,
+        assets: 0,
+        needs_vision: Vec::new(),
+        message: None,
+        parts: Vec::new(),
+        main_file: None,
+        job_id: Some(id),
+        output_dir: Some(output_dir.to_string()),
+        address: Some(address),
+    };
+    Answer {
+        text,
+        structured: to_value(&structured),
+        failed: false,
+    }
+}
+
 /// The structured content of a `rez` result. Also the tool's output schema.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct RezOutput {
-    /// complete, partial or failed.
-    #[schemars(extend("enum" = ["complete", "partial", "failed"]))]
+    /// complete, partial or failed; started when a folder or a ZIP archive became a job.
+    #[schemars(extend("enum" = ["complete", "partial", "failed", "started"]))]
     pub status: &'static str,
     /// The page in the text, starting at 1; null when there is none.
     pub page: Option<usize>,
@@ -461,6 +599,16 @@ pub struct RezOutput {
     pub parts: Vec<RezPart>,
     /// Absolute path of the main document written to output_dir; null without output_dir.
     pub main_file: Option<String>,
+    /// The job that converts a folder or a ZIP archive (status started). Follow it with the
+    /// job tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    /// The output folder the job writes into (status started).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_dir: Option<String>,
+    /// The job's run address: the name of its run folder in output_dir (status started).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 /// One part file in the `rez` structured content.
@@ -524,6 +672,9 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
             message: Some(message.clone()),
             parts,
             main_file,
+            job_id: None,
+            output_dir: None,
+            address: None,
         };
         return Answer {
             text: message,
@@ -555,6 +706,9 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
         message: result.message.clone(),
         parts,
         main_file,
+        job_id: None,
+        output_dir: None,
+        address: None,
     };
     let Some(text) = text.filter(|_| page <= pages) else {
         let noun = if pages == 1 { "page" } else { "pages" };
@@ -610,6 +764,9 @@ fn rez_failed(message: String) -> Answer {
         message: Some(message.clone()),
         parts: Vec::new(),
         main_file: None,
+        job_id: None,
+        output_dir: None,
+        address: None,
     };
     Answer {
         structured: to_value(&structured),
@@ -705,6 +862,78 @@ pub fn formats(pipeline: &Pipeline) -> Answer {
     Answer {
         text,
         structured: json!({ "formats": list }),
+        failed: false,
+    }
+}
+
+// Parameters of the `job` tool, and its input schema. Read by hand and leniently, like
+// [`RezParams`].
+/// Report on a job that rez started, wait for it or cancel it.
+#[derive(Debug, Default, Clone, PartialEq, Deserialize, JsonSchema)]
+pub struct JobParams {
+    /// The job_id that rez returned.
+    #[serde(default)]
+    pub job_id: Option<String>,
+    /// Ask the job to stop. It finishes or cuts the files in work and stores its state, so a
+    /// later rez of the same source into the same output_dir resumes it. Default false.
+    #[serde(default)]
+    #[schemars(extend("default" = false))]
+    pub cancel: Option<bool>,
+    /// Wait up to this many seconds (0 to 50) for the job to end before answering. Default 0.
+    /// With a progress token the wait sends progress notifications.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 50), extend("default" = 0))]
+    pub wait_seconds: Option<i64>,
+}
+
+/// The longest wait a `job` call may ask for, in seconds: below the usual client timeout of
+/// 60 s, so the answer comes before the client gives up.
+pub const MAX_WAIT_SECONDS: i64 = 50;
+
+/// A checked `job` call: the id, whether to cancel and how many seconds to wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobCall {
+    pub id: String,
+    pub cancel: bool,
+    pub wait_seconds: u64,
+}
+
+impl JobParams {
+    /// Reads and checks the tool arguments.
+    pub fn from_arguments(mut args: Map<String, Value>) -> Result<JobCall, String> {
+        let wait_seconds = match take(&mut args, "wait_seconds") {
+            None => 0,
+            Some(value) => integer(&value)
+                .filter(|n| (0..=MAX_WAIT_SECONDS).contains(n))
+                .ok_or_else(|| {
+                    format!(
+                        "wait_seconds must be an integer from 0 to {MAX_WAIT_SECONDS}, not {}",
+                        shown(&value)
+                    )
+                })?,
+        };
+        let cancel = boolean(&mut args, "cancel")?.unwrap_or(false);
+        let id = string(&mut args, "job_id")?.ok_or_else(|| "job needs a job_id".to_string())?;
+        Ok(JobCall {
+            id,
+            cancel,
+            wait_seconds: u64::try_from(wait_seconds).unwrap_or(0),
+        })
+    }
+}
+
+/// The answer for an id the server never gave.
+pub fn unknown_job(id: &str) -> Answer {
+    simple_failed(format!(
+        "There is no job {id:?}: job ids come from rez and last as long as the server"
+    ))
+}
+
+/// The answer of a `job` call: the state, and the job's state object as structured content.
+pub fn job_answer(status: &JobStatus) -> Answer {
+    Answer {
+        text: status_text(status),
+        structured: serde_json::to_value(status).expect("a job status serializes"),
         failed: false,
     }
 }

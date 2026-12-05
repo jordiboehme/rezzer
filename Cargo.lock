@@ -3011,6 +3011,8 @@ dependencies = [
  "base64 0.23.1",
  "insta",
  "percent-encoding",
+ "rezzer-collection",
+ "rezzer-detect",
  "rezzer-limits",
  "rezzer-model",
  "rezzer-pipeline",
@@ -3025,6 +3027,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]

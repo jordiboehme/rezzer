@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+rezzer-collection = { path = "../rezzer-collection" }
+rezzer-detect = { path = "../rezzer-detect" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }
@@ -28,4 +30,5 @@ rezzer-read-sheet = { path = "../readers/rezzer-read-sheet" }
 rmcp = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
 tempfile.workspace = true
+zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 insta.workspace = true

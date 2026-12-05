@@ -81,7 +81,7 @@ fn write(dir: &Path, name: &str, content: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lists_three_tools() {
+async fn lists_four_tools() {
     let client = connect(config()).await;
     let mut names: Vec<String> = client
         .list_all_tools()
@@ -91,7 +91,7 @@ async fn lists_three_tools() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["formats", "inspect", "rez"]);
+    assert_eq!(names, ["formats", "inspect", "job", "rez"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -422,7 +422,7 @@ async fn rez_declares_an_output_schema() {
     }
     assert_eq!(
         properties["status"]["enum"],
-        json!(["complete", "partial", "failed"])
+        json!(["complete", "partial", "failed", "started"])
     );
 }
 
@@ -1435,7 +1435,7 @@ async fn every_served_method_answers_after_initialize_in_every_version() {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         names.sort_unstable();
-        assert_eq!(names, ["formats", "inspect", "rez"], "{version}");
+        assert_eq!(names, ["formats", "inspect", "job", "rez"], "{version}");
         for (tool, args) in [
             ("rez", json!({ "path": path })),
             ("inspect", json!({ "path": path })),
@@ -1530,6 +1530,7 @@ async fn tool_results_keep_their_shape_in_every_version() {
                 "rez" => (json!({ "path": path }), Some("status")),
                 "inspect" => (json!({ "path": path }), Some("sha256")),
                 "formats" => (json!({}), Some("formats")),
+                "job" => (json!({}), Some("status")),
                 _ => (json!({}), None),
             };
             let answer = raw
