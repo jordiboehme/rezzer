@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Keys for mails, threads and attachments, derived from the mail alone, and a bounded mbox splitter"
+description = "Keys for mails, threads and attachments, derived from the mail alone, a bounded mbox splitter, emlx framing and mailbox store layouts"
 repository = "https://github.com/jordiboehme/rezzer"
 
 [dependencies]

@@ -1,0 +1,402 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Maildir names and mailbox store layouts. Every listing is built in code.
+
+use mailstore::{
+    DirEntry, DirKind, MailboxPath, classify_dir, is_maildir, mailbox_path, maildirpp_path,
+    unique_name,
+};
+use std::collections::BTreeMap;
+
+type Level = (&'static str, DirKind);
+type Levels = Vec<Level>;
+
+const UUID: &str = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9";
+
+fn dir(name: &str) -> DirEntry {
+    DirEntry {
+        name: name.to_string(),
+        dir: true,
+    }
+}
+
+fn file(name: &str) -> DirEntry {
+    DirEntry {
+        name: name.to_string(),
+        dir: false,
+    }
+}
+
+fn path(levels: &[(&str, DirKind)]) -> MailboxPath {
+    let owned: Vec<(String, DirKind)> = levels.iter().map(|(n, k)| (n.to_string(), *k)).collect();
+    mailbox_path(&owned)
+}
+
+fn segs(s: &[&str]) -> MailboxPath {
+    MailboxPath(s.iter().map(|s| s.to_string()).collect())
+}
+
+use DirKind::{AppleMailbox, AppleStore, Maildir, Plain, ThunderbirdChildren};
+
+#[test]
+fn maildir_unique_name_ignores_flags_and_folder() {
+    let base = "1234.M1P2.host,S=4542,W=4642";
+    assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642:2,Sb"), base);
+    assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642:2,RSb"), base);
+    // The same message in new/, before any flag was set.
+    assert_eq!(unique_name(base), base);
+    // File systems that forbid ':' get '!' from some tools.
+    assert_eq!(unique_name("1234.M1P2.host,S=4542,W=4642!2,S"), base);
+    assert_eq!(unique_name("1234.M1P2.host:2,"), "1234.M1P2.host");
+}
+
+#[test]
+fn unique_name_is_stable_when_flags_are_added() {
+    for x in ["a", "a!2,b", "a:2,b", "a!2,", "", "x,S=1"] {
+        let flagged = format!("{x}:2,S");
+        assert_eq!(unique_name(&flagged), unique_name(x), "{x:?}");
+        let banged = format!("{x}!2,RS");
+        assert_eq!(unique_name(&banged), unique_name(x), "{x:?}");
+    }
+}
+
+#[test]
+fn is_maildir_needs_cur_and_new_folders() {
+    assert!(is_maildir(&[dir("cur"), dir("new"), dir("tmp")]));
+    assert!(is_maildir(&[dir("cur"), dir("new")]));
+    assert!(!is_maildir(&[dir("cur"), dir("tmp")]));
+    assert!(!is_maildir(&[file("cur"), dir("new")]));
+    assert!(!is_maildir(&[dir("Cur"), dir("New")]));
+    assert!(!is_maildir(&[]));
+}
+
+#[test]
+fn maildirpp_names_split_on_dots() {
+    let v = |s: &[&str]| Some(s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(maildirpp_path(".Archive.2019"), v(&["Archive", "2019"]));
+    assert_eq!(maildirpp_path(".Sent"), v(&["Sent"]));
+    assert_eq!(maildirpp_path(".Sent Items"), v(&["Sent Items"]));
+    for bad in [
+        ".",
+        "..",
+        "...",
+        "",
+        "Archive",
+        ".Archive..2019",
+        ".Archive.",
+        "..Archive",
+        ".a\\b",
+        ".a\0b",
+        ".a/b",
+    ] {
+        assert_eq!(maildirpp_path(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn layouts_by_name() {
+    assert_eq!(
+        classify_dir("Maildir", &[dir("cur"), dir("new"), dir("tmp")]),
+        Maildir
+    );
+    assert_eq!(classify_dir("Maildir", &[dir("cur"), dir("new")]), Maildir);
+    assert_eq!(
+        classify_dir("INBOX.mbox", &[file("Info.plist"), dir("Messages")]),
+        AppleMailbox
+    );
+    assert_eq!(classify_dir("INBOX.mbox", &[dir(UUID)]), AppleMailbox);
+    assert_eq!(
+        classify_dir("V10", &[dir(UUID), dir("MailData")]),
+        AppleStore
+    );
+    assert_eq!(
+        classify_dir("Inbox.sbd", &[file("Projects"), file("Projects.msf")]),
+        ThunderbirdChildren
+    );
+    assert_eq!(
+        classify_dir("exports", &[dir("2020"), file("notes.txt")]),
+        Plain
+    );
+}
+
+#[test]
+fn more_layout_cues() {
+    // The account folder below V<n> holds the mailboxes.
+    assert_eq!(
+        classify_dir(UUID, &[dir("INBOX.mbox"), dir("Archive.mbox")]),
+        AppleStore
+    );
+    assert_eq!(classify_dir("V2", &[dir(UUID)]), AppleStore);
+    // A mailbox that only holds child mailboxes.
+    assert_eq!(
+        classify_dir("Archive.mbox", &[dir("2019.mbox")]),
+        AppleMailbox
+    );
+    // A Thunderbird account folder: mbox files with their .msf summaries.
+    assert_eq!(
+        classify_dir(
+            "Local Folders",
+            &[file("Inbox"), file("Inbox.msf"), dir("Inbox.sbd")]
+        ),
+        ThunderbirdChildren
+    );
+    // Apple Mail's "Export Mailbox" writes a plain mbox file into X.mbox/: no cue.
+    assert_eq!(
+        classify_dir("INBOX.mbox", &[file("mbox"), file("table_of_contents")]),
+        Plain
+    );
+    // Takeout keeps mbox files in Takeout/Mail/: the name Mail is no cue.
+    assert_eq!(classify_dir("Mail", &[file("Inbox.mbox")]), Plain);
+    assert_eq!(classify_dir("V10", &[dir("notes")]), Plain);
+    assert_eq!(classify_dir("Vx", &[dir(UUID)]), Plain);
+    assert_eq!(classify_dir("V", &[dir(UUID)]), Plain);
+    assert_eq!(classify_dir("V10", &[file(UUID)]), Plain);
+    assert_eq!(classify_dir("Box.mbox", &[file("Messages")]), Plain);
+    // Content cues come before name cues.
+    assert_eq!(
+        classify_dir("Inbox.sbd", &[dir("cur"), dir("new")]),
+        Maildir
+    );
+}
+
+#[test]
+fn mailbox_path_strips_account_roots() {
+    assert_eq!(
+        path(&[
+            ("V10", AppleStore),
+            (UUID, AppleStore),
+            ("Archive.mbox", AppleMailbox),
+            ("2019.mbox", AppleMailbox),
+        ]),
+        segs(&["Archive", "2019"])
+    );
+    assert_eq!(
+        path(&[
+            ("Mail", Plain),
+            ("Local Folders", ThunderbirdChildren),
+            ("Inbox.sbd", ThunderbirdChildren),
+            ("Projects", Plain),
+        ]),
+        segs(&["Inbox", "Projects"])
+    );
+    assert_eq!(
+        path(&[("Maildir", Maildir), (".Archive.2019", Maildir)]),
+        segs(&["Archive", "2019"])
+    );
+    assert_eq!(
+        path(&[("exports", Plain), ("2020", Plain)]),
+        segs(&["exports", "2020"])
+    );
+}
+
+#[test]
+fn maildir_root_is_inbox_and_storage_levels_are_skipped() {
+    assert_eq!(path(&[("Maildir", Maildir)]), segs(&["INBOX"]));
+    // A Maildir++ ".INBOX" would read as the root: it keeps its name.
+    assert_eq!(
+        path(&[("Maildir", Maildir), (".INBOX", Maildir)]),
+        segs(&[".INBOX"])
+    );
+    assert_eq!(
+        path(&[("mail", Plain), ("Maildir", Maildir)]),
+        segs(&["INBOX"])
+    );
+    assert_eq!(
+        path(&[("Maildir", Maildir), ("cur", Plain)]),
+        segs(&["INBOX"])
+    );
+    assert_eq!(
+        path(&[("Maildir", Maildir), (".Sent", Maildir), ("new", Plain)]),
+        segs(&["Sent"])
+    );
+    // Dovecot's LAYOUT=fs: a plain-named Maildir below the root.
+    assert_eq!(
+        path(&[("Maildir", Maildir), ("Archive", Maildir)]),
+        segs(&["Archive"])
+    );
+    // The folders inside an Apple mailbox are its storage, not mailboxes.
+    assert_eq!(
+        path(&[
+            ("V10", AppleStore),
+            (UUID, AppleStore),
+            ("INBOX.mbox", AppleMailbox),
+            (UUID, Plain),
+            ("Data", Plain),
+            ("0", Plain),
+            ("Messages", Plain),
+        ]),
+        segs(&["INBOX"])
+    );
+    assert_eq!(path(&[]), segs(&[]));
+}
+
+#[test]
+fn unsafe_names_are_kept_as_escaped_text() {
+    // A stripped suffix never leaves a step up or an empty segment.
+    assert_eq!(path(&[("...mbox", AppleMailbox)]), segs(&["...mbox"]));
+    assert_eq!(path(&[("..mbox", AppleMailbox)]), segs(&["..mbox"]));
+    assert_eq!(path(&[(".mbox", AppleMailbox)]), segs(&[".mbox"]));
+    assert_eq!(
+        path(&[("..sbd", ThunderbirdChildren), ("x", Plain)]),
+        segs(&["..sbd", "x"])
+    );
+    // A Maildir++ name that does not split is one segment, as written.
+    assert_eq!(
+        path(&[("Maildir", Maildir), (".Archive..2019", Maildir)]),
+        segs(&[".Archive..2019"])
+    );
+    // Names a listing never gives are escaped, so joining the segments stays safe.
+    assert_eq!(path(&[(".", Plain)]), segs(&["%2E"]));
+    assert_eq!(path(&[("..", Plain)]), segs(&["%2E%2E"]));
+    assert_eq!(path(&[("", Plain)]), segs(&["%"]));
+    assert_eq!(path(&[("a/b", Plain)]), segs(&["a%2Fb"]));
+    assert_eq!(path(&[("a\\b", Plain)]), segs(&["a%5Cb"]));
+    assert_eq!(path(&[("a\0b", Plain)]), segs(&["a%00b"]));
+    // The escape sign itself is escaped, so no two names share a segment.
+    assert_eq!(path(&[("50% off", Plain)]), segs(&["50%25 off"]));
+    assert_ne!(path(&[("a%2Fb", Plain)]), path(&[("a/b", Plain)]));
+    assert_ne!(path(&[("a/b", Plain)]), path(&[("a", Plain), ("b", Plain)]));
+}
+
+#[test]
+fn distinct_folders_of_one_store_never_collide() {
+    let stores: Vec<Vec<Levels>> = vec![
+        // Maildir++.
+        vec![
+            vec![("Maildir", Maildir)],
+            vec![("Maildir", Maildir), (".Archive", Maildir)],
+            vec![("Maildir", Maildir), (".Archive.2019", Maildir)],
+            vec![("Maildir", Maildir), (".Archive2019", Maildir)],
+            vec![("Maildir", Maildir), (".Archive 2019", Maildir)],
+            vec![("Maildir", Maildir), (".Archive..2019", Maildir)],
+            vec![("Maildir", Maildir), ("Archive.2019", Maildir)],
+            vec![("Maildir", Maildir), (".INBOX", Maildir)],
+            vec![("Maildir", Maildir), (".INBOX.sub", Maildir)],
+        ],
+        // Apple Mail, one account.
+        vec![
+            vec![
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("INBOX.mbox", AppleMailbox),
+            ],
+            vec![
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("Archive.mbox", AppleMailbox),
+            ],
+            vec![
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("Archive.mbox", AppleMailbox),
+                ("2019.mbox", AppleMailbox),
+            ],
+            vec![
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("Archive 2019.mbox", AppleMailbox),
+            ],
+        ],
+        // Thunderbird, one account.
+        vec![
+            vec![
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Inbox", Plain),
+            ],
+            vec![
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Inbox.sbd", ThunderbirdChildren),
+                ("Projects", Plain),
+            ],
+            vec![
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Projects", Plain),
+            ],
+            vec![
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Inbox.Projects", Plain),
+            ],
+        ],
+        // No store.
+        vec![
+            vec![("exports", Plain), ("2020", Plain)],
+            vec![("exports", Plain), ("2020", Plain), ("a", Plain)],
+            vec![("exports", Plain), ("2020.a", Plain)],
+            vec![("exports", Plain), ("2020/a", Plain)],
+        ],
+    ];
+    for folders in &stores {
+        let mut seen: BTreeMap<MailboxPath, &Levels> = BTreeMap::new();
+        for levels in folders {
+            let p = path(levels);
+            if let Some(other) = seen.insert(p.clone(), levels) {
+                panic!("{levels:?} and {other:?} both give {p:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn parent_mailbox_path_is_a_prefix_of_its_child() {
+    let pairs: [(&[Level], &[Level]); 2] = [
+        (
+            &[
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("Archive.mbox", AppleMailbox),
+            ],
+            &[
+                ("V10", AppleStore),
+                (UUID, AppleStore),
+                ("Archive.mbox", AppleMailbox),
+                ("2019.mbox", AppleMailbox),
+            ],
+        ),
+        (
+            &[
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Inbox", Plain),
+            ],
+            &[
+                ("Mail", Plain),
+                ("Local Folders", ThunderbirdChildren),
+                ("Inbox.sbd", ThunderbirdChildren),
+                ("Projects", Plain),
+            ],
+        ),
+    ];
+    for (parent, child) in pairs {
+        let (p, c) = (path(parent), path(child));
+        assert!(!p.0.is_empty());
+        assert!(c.0.starts_with(&p.0), "{p:?} is no prefix of {c:?}");
+    }
+}
+
+#[test]
+fn mailbox_paths_sort_by_segments() {
+    let mut paths = vec![
+        segs(&["Archive-x"]),
+        segs(&["Archive", "2019"]),
+        segs(&["Archive"]),
+        segs(&["INBOX"]),
+    ];
+    paths.sort();
+    // By segments "Archive/2019" comes before "Archive-x", though '/' sorts after '-'.
+    assert_eq!(
+        paths,
+        vec![
+            segs(&["Archive"]),
+            segs(&["Archive", "2019"]),
+            segs(&["Archive-x"]),
+            segs(&["INBOX"]),
+        ]
+    );
+    assert!("Archive/2019" > "Archive-x");
+}
