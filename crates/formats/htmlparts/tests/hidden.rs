@@ -794,3 +794,25 @@ fn a_hidden_run_below_the_depth_cap_does_not_glue_shown_words() {
         assert_eq!(shown_text(&t, &h), "Name\nSmith", "{inner}");
     }
 }
+
+#[test]
+fn a_stop_leaves_the_rest_unchecked_and_keeps_scripts_out() {
+    let t = tree("<p class=x>A</p><p class=x>B</p><script>SECRET</script><p class=x>C</p>");
+    let sheets = [sheet(".x{display:none}", None)];
+    // No stop: all three are hidden.
+    let h = htmlparts::hidden_with(&t, &sheets, &|_| false, &mut || true);
+    assert_eq!(h.count(), 3);
+    // A stop at once: nothing is probed, each `p` is counted as not checked, and the script
+    // stays out.
+    let h = htmlparts::hidden_with(&t, &sheets, &|_| false, &mut || false);
+    assert_eq!(h.count(), 0);
+    assert_eq!(h.not_checked(), 3);
+    let hit = h
+        .cut()
+        .iter()
+        .find(|c| c.cap == "stopped")
+        .expect("a stop hit");
+    assert_eq!(hit.dropped, 3);
+    assert!(!shown_text(&t, &h).contains("SECRET"));
+    assert!(shown_text(&t, &h).contains('C'));
+}

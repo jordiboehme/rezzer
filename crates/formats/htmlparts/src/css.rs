@@ -429,6 +429,14 @@ struct View<'a> {
 }
 
 /// One element's walk over the index, with its checks counted against the cap.
+/// Bytes of an attribute value a rule test compares or lowers per check it is charged. Reason:
+/// a check is one key lookup or one test of a short value, tens of nanoseconds; comparing or
+/// lowering 64 bytes costs about as much. Without a charge per byte, one test of a 1 MiB value
+/// (the attribute cap) costs as much as about 16,000 checks, so the per-element cap
+/// (`Caps::max_css_checks`) would not bound the time of an element. With it an element scans
+/// at most `max_css_checks * 64` bytes in its rule tests (128 KiB with the default caps).
+pub const CSS_BYTES_PER_CHECK: usize = 64;
+
 struct Prober<'a> {
     sheet: &'a StyleSheet,
     view: &'a View<'a>,
@@ -454,18 +462,18 @@ impl Prober<'_> {
             return false;
         };
         for &i in bucket {
-            self.used += 1;
+            let Some(rule) = self.sheet.rules.get(i as usize) else {
+                continue;
+            };
+            // Charged before the test, so a test the element cannot pay for is never run.
+            self.used = self.used.saturating_add(rule.cost(self.view));
             if self.used > self.sheet.max_checks {
+                self.used = self.sheet.max_checks + 1;
                 self.stopped = true;
                 out.not_checked = true;
                 return true;
             }
-            if self
-                .sheet
-                .rules
-                .get(i as usize)
-                .is_some_and(|r| r.matches(self.view))
-            {
+            if rule.matches(self.view) {
                 self.found = true;
                 self.stopped = true;
                 return true;
@@ -555,6 +563,11 @@ fn is_page_root(tag: &str) -> bool {
 
 impl AttrTest {
     fn matches(&self, have: &str) -> bool {
+        if self.op == Op::Exists {
+            return true;
+        }
+        // The bytes compared, and lowered for a value compared without case.
+        work::add(have.len() as u64);
         let have_lower;
         let have = if ci_values(&self.name) {
             have_lower = have.to_ascii_lowercase();
@@ -580,6 +593,18 @@ impl AttrTest {
 }
 
 impl Compound {
+    /// The checks a test of this compound against `view` is charged: 1, and 1 per
+    /// [`CSS_BYTES_PER_CHECK`] bytes of each value its attribute tests compare.
+    fn cost(&self, view: &View<'_>) -> usize {
+        self.attrs
+            .iter()
+            .filter(|t| t.op != Op::Exists)
+            .filter_map(|t| view.attrs.get(&t.name))
+            .fold(1usize, |n, v| {
+                n.saturating_add(v.len() / CSS_BYTES_PER_CHECK)
+            })
+    }
+
     fn matches(&self, view: &View<'_>) -> bool {
         if self.tag.as_deref().is_some_and(|t| t != view.tag) {
             return false;
@@ -1229,9 +1254,24 @@ impl Sheet<'_> {
                     if level > 0 {
                         return;
                     }
+                    // CSS Syntax: a `}` with nothing open goes into the prelude of the rule
+                    // that follows, which is then no selector (or at-rule), so a browser drops
+                    // that rule. It is skipped unread, to the end of its block.
+                    self.drop_rule();
                 }
                 Some(b'@') => self.at_rule(level),
                 Some(_) => self.qualified_rule(level),
+            }
+        }
+    }
+
+    /// Skips a top-level rule whose prelude is spoilt: to its block and past it.
+    fn drop_rule(&mut self) {
+        if self.s.skip_to(b"{") == Some(b'{') {
+            self.s.pos += 1;
+            self.s.skip_to(b"}");
+            if self.s.peek(0) == Some(b'}') {
+                self.s.pos += 1;
             }
         }
     }

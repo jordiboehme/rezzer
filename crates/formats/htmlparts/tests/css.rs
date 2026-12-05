@@ -302,8 +302,10 @@ fn hostile_text_ends_at_the_end_of_the_text() {
     );
     let (s, _) = scan("<!-- .a{display:none} -->");
     assert!(hides(&s, "p", &[("class", "a")]));
-    let (s, _) = scan("}}} .a{display:none}");
-    assert!(hides(&s, "p", &[("class", "a")]));
+    // Stray closing braces spoil the prelude of the rule after them, which a browser drops.
+    let (s, _) = scan("}}} .a{display:none} .c{display:none}");
+    assert!(!hides(&s, "p", &[("class", "a")]));
+    assert!(hides(&s, "p", &[("class", "c")]));
     let (s, _) = scan(".a{background:url(a;b}c) } .b{display:none}");
     assert!(hides(&s, "p", &[("class", "b")]));
     assert!(!hides(&s, "p", &[("class", "a")]));
@@ -1056,8 +1058,9 @@ fn a_dash_match_looks_up_a_segment_of_256_bytes_and_not_257() {
     let mut checks = 0;
     let got = s.hides_counted("div", &[("data-x", &format!("{rule}-x"))], &mut checks);
     assert!(got.hidden && got.complete(), "{got:?}");
-    // `<div`, `[data-x`, then `[data-x|...` and the one rule in its bucket.
-    assert_eq!(checks, 4);
+    // `<div`, `[data-x`, then `[data-x|...` and the one rule in its bucket, which is charged
+    // 1 and 1 per 64 bytes of the 258-byte value it compares: 3 + 1 + 4.
+    assert_eq!(checks, 8);
     let mut checks = 0;
     let longer = format!("{rule}a-x");
     let got = s.hides_counted("div", &[("data-x", &longer)], &mut checks);
@@ -1113,4 +1116,54 @@ fn the_work_of_a_probe_grows_with_its_checks_and_its_text() {
         "{spent} steps for {} bytes",
         text.len()
     );
+}
+
+#[test]
+fn a_stray_closing_brace_at_the_top_spoils_the_next_rule() {
+    // CSS Syntax: a `}` with nothing open goes into the next rule's prelude, which is then not
+    // a selector, so a browser drops that rule; the rule after it is read.
+    let (s, _) = scan("} .s{display:none} .t{display:none}");
+    assert!(!hides(&s, "p", &[("class", "s")]));
+    assert!(hides(&s, "p", &[("class", "t")]));
+    let (s, _) = scan(".a{color:red} } @media screen { .s{display:none} } .t{display:none}");
+    assert!(!hides(&s, "p", &[("class", "s")]));
+    assert!(hides(&s, "p", &[("class", "t")]));
+}
+
+/// The answer for a `p` whose `data-x` value is `n` letters and then `zz`, against one rule
+/// that looks for `zz` in it, with 10 checks per element.
+fn substring_check(n: usize) -> htmlparts::HideCheck {
+    let caps = Caps {
+        max_css_checks: 10,
+        ..Caps::default()
+    };
+    let (s, _) = style_sheet("[data-x*=\"zz\"]{display:none}", &caps);
+    let value = "a".repeat(n) + "zz";
+    s.hides_counted("p", &[("data-x", &value)], &mut 0)
+}
+
+#[test]
+fn a_test_on_a_long_value_costs_its_bytes() {
+    // Two lookups (`<p`, `[data-x`), then the rule: 1 check and 1 per 64 bytes of the value.
+    // 3 + 511 / 64 = 10 checks fit, 3 + 512 / 64 = 11 do not.
+    let fits = substring_check(509);
+    assert!(fits.hidden && fits.complete(), "{fits:?}");
+    let over = substring_check(510);
+    assert!(!over.hidden && over.not_checked, "{over:?}");
+}
+
+#[test]
+fn rule_tests_on_huge_attributes_stay_linear() {
+    // 256 rules that each scan the whole `align` value (compared without case, so it is
+    // lowered for each test): without a charge per byte, every test scans 64 KiB.
+    let css: String = (0..256)
+        .map(|k| format!("[align*=\"q{k}\"]{{display:none}}"))
+        .collect();
+    let (s, _) = scan(&css);
+    let value = "a".repeat(64 << 10);
+    let before = work_steps().unwrap_or(0);
+    let got = s.hides_counted("p", &[("align", &value)], &mut 0);
+    let steps = work_steps().unwrap_or(0) - before;
+    assert!(!got.hidden);
+    assert!(steps < 10 * value.len() as u64, "{steps}");
 }

@@ -134,7 +134,8 @@ impl Hidden {
     /// budget of sheet probes, `Caps::max_nodes`; `dropped` counts the elements) and
     /// `shadow_depth` (nodes the depth cap lifted out of a shadow tree, and light children
     /// whose slot was lost with it; `dropped` counts them, `value` and `max` are 0: the depth
-    /// cap itself is in the parse facts).
+    /// cap itself is in the parse facts), and `stopped` (elements not probed after a stop of
+    /// [`hidden_with`]; `dropped` counts them).
     pub fn cut(&self) -> &[CapHit] {
         &self.cut
     }
@@ -250,6 +251,22 @@ impl Walk {
 /// multiply the cost; the page's budget of probes (`Caps::max_nodes`, see [`Hidden::cut`])
 /// bounds a caller that does not join them.
 pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) -> Hidden {
+    hidden_with(tree, sheets, keep, &mut || true)
+}
+
+/// [`hidden`] with a stop: `tick` is asked before each element until it returns false. From
+/// then on no element is probed against the style sheets: each element a sheet of its scope
+/// would have been asked about is kept, counted in [`Hidden::not_checked`] and recorded as
+/// `CapHit "stopped"` (`dropped` counts them). The rest of the check goes on (the `hidden`
+/// attribute, inline styles, elements that are not content), so a script's text never shows
+/// because of a stop; that part is linear in the nodes.
+pub fn hidden_with(
+    tree: &Tree,
+    sheets: &[ScopedSheet],
+    keep: &dyn Fn(&str) -> bool,
+    tick: &mut dyn FnMut() -> bool,
+) -> Hidden {
+    let mut stopped = false;
     let mut out = Hidden {
         marks: vec![false; tree.len()],
         ..Hidden::default()
@@ -309,6 +326,9 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         let in_scope = by_scope.get(&scope).unwrap_or(&none);
         match tree.kind(id) {
             NodeKind::Element(e) => {
+                if !stopped && !tick() {
+                    stopped = true;
+                }
                 let html = e.ns == Ns::Html;
                 if under == Under::Quiet && frameset && html && e.local == "noframes" {
                     // A frameset page's only readable content, also when it sits in `head`.
@@ -324,7 +344,7 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                         let own = if html && e.local == "noscript" {
                             false
                         } else if html && matches!(e.local.as_str(), "html" | "body") {
-                            if !out.page_root {
+                            if !out.page_root && !stopped {
                                 out.page_root = page_root_hides(tree, id, in_scope);
                             }
                             false
@@ -334,7 +354,14 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                                 hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
                                     // Lifted out of a shadow tree, it has lost its scope: no
                                     // sheet applies to it.
-                                    !shadowy && sheets_hide(tree, id, in_scope, &mut w, &mut out)
+                                    if shadowy {
+                                        false
+                                    } else if stopped {
+                                        not_probed(in_scope, &mut out);
+                                        false
+                                    } else {
+                                        sheets_hide(tree, id, in_scope, &mut w, &mut out)
+                                    }
                                 });
                             if !own && (shadowy || tree.slot_lost.contains(&id)) {
                                 undecided(&mut out);
@@ -458,6 +485,16 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         *buf = buf.chars().take(FIRST_TEXT_CHARS).collect::<String>() + "...";
     }
     out
+}
+
+/// An element the sheets of its scope were not asked about because the check stopped: kept,
+/// counted as not checked and recorded as `stopped`.
+fn not_probed(sheets: &[&StyleSheet], out: &mut Hidden) {
+    if sheets.is_empty() {
+        return;
+    }
+    out.not_checked = out.not_checked.saturating_add(1);
+    record_at(&mut out.cut, "stopped", 0, 0, None, 0, 1, 0);
 }
 
 /// A node the depth cap lifted out of its shadow tree, or a light child whose slot is lost
