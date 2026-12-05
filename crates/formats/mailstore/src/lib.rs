@@ -5,7 +5,8 @@
 //! Keys for mails, threads and attachments, derived from the mail alone, a bounded splitter
 //! for mbox files ([`Splitter`]), the framing of Apple Mail `.emlx` files ([`parse_emlx`]),
 //! Maildir names ([`unique_name`]) and mailbox store layouts ([`classify_dir`],
-//! [`mailbox_path`]). Nothing here reads a file: callers pass bytes and folder listings.
+//! [`mailbox_path`]), sent mailbox names, folder tags and Gmail labels ([`is_sent_mailbox`],
+//! [`folder_tag`], [`gmail_label`]). Nothing here reads a file: callers pass bytes and folder listings.
 //!
 //! A key is the first [`KEY_HEX`] (24) lowercase hex digits, 96 bits, of a SHA-256. For n
 //! mails the chance that any two share a key is about n^2 / 2^97: for 4 million mails in one
@@ -26,6 +27,7 @@ mod ids;
 mod layout;
 mod maildir;
 mod mbox;
+mod roles;
 pub use emlx::{Emlx, EmlxError, parse_emlx, partial_part_path};
 pub use ids::{
     ContentKeyInput, KEY_HEX, MailKey, attachment_key, content_key, id_key, is_key_safe,
@@ -35,4 +37,8 @@ pub use layout::{DirEntry, DirKind, MailboxPath, classify_dir, mailbox_path};
 pub use maildir::{is_maildir, maildirpp_path, unique_name};
 pub use mbox::{
     LINE_PIECE_BYTES, MboxCaps, MboxEntry, MboxEvent, Separator, Splitter, parse_separator, unquote,
+};
+pub use roles::{
+    GmailLabel, MailboxRole, SENT_NAMES, fold_tag, folder_tag, gmail_label, is_sent_mailbox,
+    mailbox_role, parse_gmail_labels,
 };
