@@ -15,7 +15,10 @@ pub(super) const DEFAULT_NAME: &str = "file";
 /// A file sent inline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileData {
+    /// The name in the URI, else [`DEFAULT_NAME`].
     pub name: String,
+    /// True when the URI gave a name (`;name=` with a value).
+    pub named: bool,
     /// The type the sender declared, a detection hint only.
     pub mime: Option<String>,
     pub bytes: Vec<u8>,
@@ -78,10 +81,10 @@ pub fn parse_file_uri(uri: String, max: u64) -> Result<FileData, String> {
         bytes
     };
     drop(uri);
+    let name = name.filter(|n| !n.is_empty());
     Ok(FileData {
-        name: name
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| DEFAULT_NAME.to_string()),
+        named: name.is_some(),
+        name: name.unwrap_or_else(|| DEFAULT_NAME.to_string()),
         mime,
         bytes,
     })

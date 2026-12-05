@@ -2,8 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Rezzer's MCP server: the tools `rez`, `job`, `inspect` and `formats` on top of the
-//! [`Pipeline`], served on stdio by `rezzer mcp`.
+//! Rezzer's MCP server: the tools `rez`, `job`, `overview`, `list`, `read`, `inspect` and
+//! `formats` on top of the [`Pipeline`], served on stdio by `rezzer mcp`.
 //!
 //! Every call that runs answers with one text block (the page, the JSON or the message) and
 //! a structured object. Bad input is a result with status `failed` and `isError` set, never
@@ -15,9 +15,13 @@
 //!
 //! A folder or a ZIP archive given to `rez` with `output_dir` becomes a job (see [`jobs`]):
 //! it runs on a thread of its own after the call has answered, and `job` reports on it. The
-//! end of the connection stops every job; a later run on the same output resumes it.
+//! end of the connection stops every job; a later run on the same output resumes it. A ZIP
+//! archive may also come inline as a `file` data URI with `output_dir`. The converted
+//! collection is read with `overview`, `list` and `read` (see [`nav_tools`]), also while its
+//! job runs.
 
 pub mod jobs;
+pub mod nav_tools;
 pub mod tools;
 pub mod transport;
 
@@ -40,6 +44,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::jobs::Jobs;
+use crate::nav_tools::{NavList, NavPage, NavParams, PageTool};
 use crate::tools::{Answer, InspectParams, JobParams, RezParams};
 
 /// The server's name in the handshake.
@@ -48,8 +53,10 @@ pub const SERVER_NAME: &str = "rezzer";
 /// What the server tells a connecting agent.
 pub const INSTRUCTIONS: &str = "Rezzer reads files and returns their knowledge as Markdown \
 with OKF frontmatter: structure, metadata, formulas, comments and what could not be read. \
-Call rez with a local path. Long results come in pages. A folder or a ZIP archive with \
-output_dir becomes a job: follow it with job.";
+Call rez with a local path. Long results come in pages. A folder or a ZIP archive needs \
+output_dir: rez then starts a job that converts it into that folder, and job follows it. \
+Read the result with overview, list and read, each with the same output_dir; they work \
+while the job runs too and show what is done so far.";
 
 /// How long one step of a `job` wait is: the progress is looked at once a step.
 const WAIT_STEP: Duration = Duration::from_secs(1);
@@ -85,6 +92,11 @@ impl RezzerServer {
         if let Some(route) = tool_router.map.get_mut("job") {
             route.attr.input_schema = schema_for_type::<JobParams>();
         }
+        for name in ["overview", "list", "read"] {
+            if let Some(route) = tool_router.map.get_mut(name) {
+                route.attr.input_schema = schema_for_type::<NavParams>();
+            }
+        }
         RezzerServer {
             pipeline,
             tool_router,
@@ -95,7 +107,7 @@ impl RezzerServer {
 
     #[tool(
         output_schema = rmcp::handler::server::common::schema_for_output::<tools::RezOutput>(),
-        description = "Read a file and return it as Markdown with frontmatter. Give exactly one of path (a local file, or a folder or ZIP archive to convert as a job), file (a data: URI) or source. Optional: page (starting at 1), sections (a list of section names), math (false leaves out the LaTeX form of formulas), format (markdown or json), table_style (table or records: one list item per row), notes (full, brief or none; brief, the default, leaves out notes that only say how something was read and keeps those that touch a value or say that something is missing; none shows no notes and says so in one line where it leaves something out) and sheets (sheet names or positions such as #2). The result says the status, the page count, the format, the SHA-256 and how many parts could not be read. A result of several pages ends with a line that names the next page."
+        description = "Read a file and return it as Markdown with frontmatter. Give exactly one of path (a local file, or a folder or ZIP archive to convert as a job), file (a data: URI; a ZIP archive sent this way with output_dir is converted as a job too) or source. Optional: page (starting at 1), sections (a list of section names), math (false leaves out the LaTeX form of formulas), format (markdown or json), table_style (table or records: one list item per row), notes (full, brief or none; brief, the default, leaves out notes that only say how something was read and keeps those that touch a value or say that something is missing; none shows no notes and says so in one line where it leaves something out) and sheets (sheet names or positions such as #2). The result says the status, the page count, the format, the SHA-256 and how many parts could not be read. A result of several pages ends with a line that names the next page."
     )]
     async fn rez(
         &self,
@@ -159,6 +171,34 @@ impl RezzerServer {
             }
         }
         Ok(into_result(tools::job_answer(&status, call.cancel)))
+    }
+
+    #[tool(
+        output_schema = rmcp::handler::server::common::schema_for_output::<NavPage>(),
+        description = "Show the overview of a converted collection: counted facts about a level (the run or a folder in it), its files and what could not be read. Input: output_dir (the absolute path rez was given for a folder or a ZIP archive). Optional: address (a level from list; default the run, or the list of runs when output_dir holds more than one) and page (starting at 1). While the job still runs, the overview says so and counts what is done so far. A long overview comes in pages, and the text names the next page."
+    )]
+    async fn overview(&self, args: JsonObject) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .blocking(move |p| nav_tools::page(p, PageTool::Overview, args))
+            .await)
+    }
+
+    #[tool(
+        output_schema = rmcp::handler::server::common::schema_for_output::<NavList>(),
+        description = "List the children of an address in a converted collection, 100 to a page: the files and folders of a level, or the parts of a long file. Each item has its address, kind (run, level, unit or part), name, size, date and losses. Input: output_dir (the absolute path rez was given for a folder or a ZIP archive). Optional: address (default the run, or the list of runs when output_dir holds more than one) and page (starting at 1). The result has the total count and the number of pages, and says when the run's journal was cut at the entry limit."
+    )]
+    async fn list(&self, args: JsonObject) -> Result<CallToolResult, ErrorData> {
+        Ok(self.blocking(move |p| nav_tools::list(p, args)).await)
+    }
+
+    #[tool(
+        output_schema = rmcp::handler::server::common::schema_for_output::<NavPage>(),
+        description = "Read one converted file (or one part of a long file) of a collection as Markdown with frontmatter. Input: output_dir (the absolute path rez was given for a folder or a ZIP archive) and address (from list). Optional: page (starting at 1). A long file comes in pages, and the text names the next page."
+    )]
+    async fn read(&self, args: JsonObject) -> Result<CallToolResult, ErrorData> {
+        Ok(self
+            .blocking(move |p| nav_tools::page(p, PageTool::Read, args))
+            .await)
     }
 
     #[tool(

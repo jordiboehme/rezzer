@@ -694,3 +694,436 @@ fn options(src: &str, out: &str) -> ConvertOptions {
         hooks: TestHooks::default(),
     }
 }
+
+/// Waits for the job `id` to end (up to 50 s) and gives its structured state.
+async fn wait_done(client: &RunningService<RoleClient, ()>, id: &str) -> Value {
+    let result = call(client, "job", json!({ "job_id": id, "wait_seconds": 50 })).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    structured(&result).clone()
+}
+
+/// The addresses of a `list` result.
+fn addresses(s: &Value) -> Vec<String> {
+    s["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("items: {s}"))
+        .iter()
+        .map(|i| i["address"].as_str().expect("an address").to_string())
+        .collect()
+}
+
+/// The Markdown body after the frontmatter.
+fn body(markdown: &str) -> &str {
+    markdown
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map_or(markdown, |(_, body)| body)
+        .trim_start()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_after_a_job_lists_and_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 3);
+    let client = connect(setup().pipeline).await;
+    let id = start(&client, &src, &out).await;
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+
+    let result = call(
+        &client,
+        "list",
+        json!({ "output_dir": out, "address": "src" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let s = structured(&result);
+    assert_eq!(s["status"], "ok", "{s}");
+    assert_eq!(s["address"], "src", "{s}");
+    assert_eq!(s["total"], 3, "{s}");
+    assert_eq!(s["page"], 1, "{s}");
+    assert_eq!(s["pages"], 1, "{s}");
+    assert_eq!(s["journal_cut"], false, "{s}");
+    assert_eq!(s["entries_skipped"], 0, "{s}");
+    let units = addresses(s);
+    assert_eq!(units.len(), 3, "{s}");
+    assert!(units.iter().all(|a| a.starts_with("src/")), "{units:?}");
+    assert_eq!(s["items"][0]["kind"], "unit", "{s}");
+    assert!(
+        text(&result).contains("Page 1 of 1, 3 items"),
+        "{}",
+        text(&result)
+    );
+
+    // Without an address the only run is listed as its root, the same as with "src".
+    let result = call(&client, "list", json!({ "output_dir": out })).await;
+    assert_eq!(addresses(structured(&result)), units);
+
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": units[0] }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let s = structured(&result);
+    assert_eq!(s["status"], "ok", "{s}");
+    assert_eq!(s["address"], units[0].as_str(), "{s}");
+    assert_eq!(s["page"], 1, "{s}");
+    assert_eq!(s["pages"], 1, "{s}");
+    assert!(text(&result).starts_with("---\n"), "{}", text(&result));
+    assert_eq!(s["markdown"], text(&result), "{s}");
+
+    let result = call(&client, "overview", json!({ "output_dir": out })).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let s = structured(&result);
+    assert_eq!(s["status"], "ok", "{s}");
+    assert_eq!(s["address"], "src", "{s}");
+    let overview = text(&result);
+    assert!(overview.starts_with("---\n"), "{overview}");
+    assert!(
+        !body(overview).starts_with(rezzer_render::LABEL_NOT_FINISHED),
+        "{overview}"
+    );
+
+    // A unit has no overview: the message of the navigation core says to read it.
+    let result = call(
+        &client,
+        "overview",
+        json!({ "output_dir": out, "address": units[0] }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    assert!(
+        text(&result).contains("read it with read"),
+        "{}",
+        text(&result)
+    );
+
+    // A page past the end is a failed result that names the pages there are.
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": units[0], "page": 2 }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    assert_eq!(structured(&result)["status"], "failed");
+    assert!(text(&result).contains("has 1 page"), "{}", text(&result));
+}
+
+/// A text cut into pages says which page it is and how to get the next one, in the text the
+/// agent reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_page_says_page_n_of_m() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 0);
+    let paragraphs: String = (0..400)
+        .map(|i| format!("Paragraph {i} has a few words in it.\n\n"))
+        .collect();
+    std::fs::write(Path::new(&src).join("long.md"), paragraphs).unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_markdown::MarkdownReader));
+    let mut config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    config.limits.page_tokens = 1000;
+    let client = connect(Pipeline::new(config, registry)).await;
+    let id = start(&client, &src, &out).await;
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/long.md" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let s = structured(&result);
+    let pages = s["pages"].as_u64().expect("pages");
+    assert!(pages > 1, "{s}");
+    let said = text(&result);
+    assert!(
+        said.contains(&format!("Page 1 of {pages}. Call read again with page: 2")),
+        "{said}"
+    );
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/long.md", "page": pages }),
+    )
+    .await;
+    assert_eq!(structured(&result)["page"], pages);
+    assert!(
+        text(&result).ends_with(&format!("Page {pages} of {pages}.\n")),
+        "{}",
+        text(&result)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_tools_refuse_addresses_that_leave_the_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 1);
+    std::fs::write(dir.path().join("x.md"), "secret\n").unwrap();
+    let client = connect(setup().pipeline).await;
+    let id = start(&client, &src, &out).await;
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+
+    for (tool, address) in [
+        ("read", "../x"),
+        ("read", "src/../../x"),
+        ("read", "/x"),
+        ("list", "../x"),
+        ("overview", "src/.."),
+    ] {
+        let result = call(
+            &client,
+            tool,
+            json!({ "output_dir": out, "address": address }),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{tool} {address}: {result:?}");
+        let said = text(&result);
+        assert!(said.contains("is not valid"), "{tool} {address}: {said}");
+        assert!(!said.contains("secret"), "{said}");
+        let s = structured(&result);
+        assert_eq!(s["status"], "failed", "{s}");
+        assert_eq!(s["message"], said, "{s}");
+    }
+
+    // Bad arguments are failed results with a structured object too.
+    for (tool, args) in [
+        ("read", json!({ "output_dir": out })),
+        ("read", json!({ "address": "src" })),
+        ("list", json!({})),
+        ("overview", json!({ "output_dir": "relative/out" })),
+        ("list", json!({ "output_dir": out, "page": 0 })),
+        ("list", json!({ "output_dir": out, "page": "two" })),
+        ("overview", json!({ "output_dir": out, "address": 3 })),
+        (
+            "read",
+            json!({ "output_dir": dir.path().join("none"), "address": "src/a" }),
+        ),
+    ] {
+        let result = call(&client, tool, args.clone()).await;
+        assert_eq!(result.is_error, Some(true), "{tool} {args}: {result:?}");
+        assert_eq!(structured(&result)["status"], "failed", "{tool} {args}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_list_names_the_new_tools_with_schemas() {
+    let client = connect(setup().pipeline).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+    names.sort_unstable();
+    for name in ["job", "list", "overview", "read"] {
+        assert!(names.contains(&name), "{names:?}");
+    }
+    for name in ["overview", "list", "read"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let properties = &tool.input_schema["properties"];
+        for key in ["output_dir", "address", "page"] {
+            assert!(
+                properties.get(key).is_some(),
+                "{name} lacks {key}: {properties}"
+            );
+        }
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(description.contains("output_dir"), "{name}: {description}");
+        assert!(!description.contains(" - "), "{name}: {description}");
+        let output = tool.output_schema.as_ref().expect("an output schema");
+        assert_eq!(output["type"], "object", "{name}");
+        let fields = &output["properties"];
+        for key in ["status", "address", "page", "pages"] {
+            assert!(fields.get(key).is_some(), "{name} lacks {key}: {fields}");
+        }
+    }
+    let list = tools.iter().find(|t| t.name == "list").unwrap();
+    let fields = &list.output_schema.as_ref().unwrap()["properties"];
+    for key in ["total", "items", "journal_cut", "entries_skipped"] {
+        assert!(fields.get(key).is_some(), "list lacks {key}: {fields}");
+    }
+    let info = client.peer_info().expect("server info");
+    let instructions = info.instructions.as_deref().expect("instructions");
+    for word in ["output_dir", "overview", "list", "read"] {
+        assert!(instructions.contains(word), "{instructions}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_during_a_running_job_shows_what_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = folder(dir.path(), 2);
+    std::fs::write(Path::new(&src).join("s1.txt"), "held\n").unwrap();
+    let setup = setup();
+    let release = setup.release.clone();
+    let client = connect(setup.pipeline).await;
+    let id = start(&client, &src, &out).await;
+
+    let mut steps = 0;
+    loop {
+        let result = call(&client, "job", json!({ "job_id": id })).await;
+        let s = structured(&result).clone();
+        if s["progress"]["read"] == 2 {
+            assert_eq!(s["state"], "running", "{s}");
+            break;
+        }
+        steps += 1;
+        assert!(steps < 1500, "the run did not read the quick files: {s}");
+        tokio::time::sleep(STEP).await;
+    }
+
+    let result = call(&client, "overview", json!({ "output_dir": out })).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let overview = text(&result);
+    assert!(
+        body(overview).starts_with(rezzer_render::LABEL_NOT_FINISHED),
+        "{overview}"
+    );
+    let result = call(
+        &client,
+        "list",
+        json!({ "output_dir": out, "address": "src" }),
+    )
+    .await;
+    let units = addresses(structured(&result));
+    assert_eq!(units, ["src/f000.txt", "src/f001.txt"], "{result:?}");
+    let result = call(
+        &client,
+        "read",
+        json!({ "output_dir": out, "address": "src/f000.txt" }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+
+    release.store(1, Ordering::SeqCst);
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+    // The server opens the output again for each call, so it sees the finished run.
+    let result = call(&client, "overview", json!({ "output_dir": out })).await;
+    let overview = text(&result);
+    assert!(
+        !body(overview).starts_with(rezzer_render::LABEL_NOT_FINISHED),
+        "{overview}"
+    );
+    let result = call(
+        &client,
+        "list",
+        json!({ "output_dir": out, "address": "src" }),
+    )
+    .await;
+    assert_eq!(structured(&result)["total"], 3);
+}
+
+/// A ZIP archive with the files `(name, text)`, as bytes.
+fn zip_bytes(files: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in files {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+fn data_uri(name: Option<&str>, bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    match name {
+        Some(name) => format!("data:application/zip;name={name};base64,{encoded}"),
+        None => format!("data:application/zip;base64,{encoded}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zip_data_uri_with_output_dir_starts_a_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let out = out.to_string_lossy().into_owned();
+    let client = connect(setup().pipeline).await;
+    let zip = zip_bytes(&[("a.txt", "hello\n"), ("b.txt", "world\n")]);
+    let uri = data_uri(Some("docs.zip"), &zip);
+
+    let result = call(&client, "rez", json!({ "file": uri, "output_dir": out })).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let s = structured(&result);
+    assert_eq!(s["status"], "started", "{s}");
+    assert_eq!(s["address"], "docs.zip", "{s}");
+    assert_eq!(s["output_dir"], out.as_str(), "{s}");
+    assert!(text(&result).contains("docs.zip"), "{}", text(&result));
+    let id = s["job_id"].as_str().unwrap().to_string();
+    let s = wait_done(&client, &id).await;
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["summary"]["read"], 2, "{s}");
+    let result = call(
+        &client,
+        "list",
+        json!({ "output_dir": out, "address": "docs.zip" }),
+    )
+    .await;
+    let units = addresses(structured(&result));
+    assert_eq!(units, ["docs.zip/a.txt", "docs.zip/b.txt"], "{result:?}");
+
+    // The same bytes again: nothing changed.
+    let result = call(&client, "rez", json!({ "file": uri, "output_dir": out })).await;
+    let again = structured(&result)["job_id"].as_str().unwrap().to_string();
+    let s = wait_done(&client, &again).await;
+    assert_eq!(s["state"], "done", "{s}");
+    assert_eq!(s["summary"]["unchanged"], 2, "{s}");
+    assert_eq!(s["summary"]["read"], 0, "{s}");
+
+    // Other bytes with the same name are another source: the job fails and says so.
+    let other = data_uri(Some("docs.zip"), &zip_bytes(&[("c.txt", "other\n")]));
+    let result = call(&client, "rez", json!({ "file": other, "output_dir": out })).await;
+    assert_eq!(structured(&result)["status"], "started", "{result:?}");
+    let id = structured(&result)["job_id"].as_str().unwrap().to_string();
+    let s = wait_done(&client, &id).await;
+    assert_eq!(s["state"], "failed", "{s}");
+    let message = s["message"].as_str().unwrap_or_default();
+    assert!(message.contains("with other bytes"), "{s}");
+    assert!(message.contains("another output folder"), "{s}");
+
+    // Without a name the archive is upload.zip.
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": data_uri(None, &zip), "output_dir": out }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_eq!(s["status"], "started", "{s}");
+    assert_eq!(s["address"], "upload.zip", "{s}");
+    let id = s["job_id"].as_str().unwrap().to_string();
+    assert_eq!(wait_done(&client, &id).await["state"], "done");
+
+    // A data URI that is not a ZIP archive is no collection.
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": "data:text/plain;name=a.txt;base64,aGVsbG8K", "output_dir": out }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    let expected = rezzer_collection::ConvertError::NotAContainer("a.txt".into()).to_string();
+    assert_eq!(text(&result), expected);
+    let s = structured(&result);
+    assert_eq!(s["status"], "failed", "{s}");
+    assert_eq!(s["message"], expected.as_str(), "{s}");
+
+    // page does not apply to a ZIP archive sent with output_dir.
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": uri, "output_dir": out, "page": 2 }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true), "{result:?}");
+    assert!(
+        text(&result).contains("page does not apply"),
+        "{}",
+        text(&result)
+    );
+}

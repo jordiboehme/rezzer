@@ -81,7 +81,7 @@ fn write(dir: &Path, name: &str, content: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lists_four_tools() {
+async fn lists_seven_tools() {
     let client = connect(config()).await;
     let mut names: Vec<String> = client
         .list_all_tools()
@@ -91,7 +91,12 @@ async fn lists_four_tools() {
         .map(|t| t.name.to_string())
         .collect();
     names.sort();
-    assert_eq!(names, ["formats", "inspect", "job", "rez"]);
+    assert_eq!(
+        names,
+        [
+            "formats", "inspect", "job", "list", "overview", "read", "rez"
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1435,7 +1440,13 @@ async fn every_served_method_answers_after_initialize_in_every_version() {
             .map(|t| t["name"].as_str().unwrap())
             .collect();
         names.sort_unstable();
-        assert_eq!(names, ["formats", "inspect", "job", "rez"], "{version}");
+        assert_eq!(
+            names,
+            [
+                "formats", "inspect", "job", "list", "overview", "read", "rez"
+            ],
+            "{version}"
+        );
         for (tool, args) in [
             ("rez", json!({ "path": path })),
             ("inspect", json!({ "path": path })),
@@ -1501,8 +1512,8 @@ async fn methods_of_unadvertised_capabilities_are_method_not_found() {
 
 /// What a client of each protocol version receives for each tool: one text block, a
 /// structured content that is a JSON object (rmcp 3.11.0 omits a non-object one for
-/// versions before 2026-07-28, so an object must pass), and for `rez` an output schema
-/// whose root type is `object`.
+/// versions before 2026-07-28, so an object must pass), and for `rez`, `overview`, `list`
+/// and `read` an output schema whose root type is `object`.
 #[tokio::test(flavor = "multi_thread")]
 async fn tool_results_keep_their_shape_in_every_version() {
     let dir = tempfile::tempdir().unwrap();
@@ -1513,7 +1524,7 @@ async fn tool_results_keep_their_shape_in_every_version() {
         for tool in list["result"]["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
             assert_eq!(tool["inputSchema"]["type"], "object", "{version} {name}");
-            if name == "rez" {
+            if ["rez", "overview", "list", "read"].contains(&name) {
                 assert_eq!(tool["outputSchema"]["type"], "object", "{version} {name}");
             }
         }
@@ -1531,6 +1542,9 @@ async fn tool_results_keep_their_shape_in_every_version() {
                 "inspect" => (json!({ "path": path }), Some("sha256")),
                 "formats" => (json!({}), Some("formats")),
                 "job" => (json!({}), Some("status")),
+                "overview" => (json!({}), Some("status")),
+                "list" => (json!({}), Some("status")),
+                "read" => (json!({}), Some("status")),
                 _ => (json!({}), None),
             };
             let answer = raw

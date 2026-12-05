@@ -625,7 +625,7 @@ fn mcp_serves_on_stdio_and_writes_only_the_protocol() {
     assert_eq!(replies.len(), 2, "{stdout}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "rezzer");
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 4, "{stdout}");
+    assert_eq!(tools.len(), 7, "{stdout}");
 }
 
 #[test]

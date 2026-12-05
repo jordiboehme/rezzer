@@ -30,6 +30,8 @@ pub const SOURCE_NOT_AVAILABLE: &str = "The source archive is not available yet"
 pub const MCP_FILE_NOT_SUPPORTED: &str = "mcp-file references are not supported yet";
 /// Message when not exactly one input is given.
 pub const EXACTLY_ONE_INPUT: &str = "Give exactly one of path, file or source";
+/// The name of a ZIP archive sent inline without a name: its run folder is named after it.
+pub const UPLOAD_NAME: &str = "upload.zip";
 
 // Parameters of the `rez` tool, and the tool's input schema (the doc comment below is its
 // description). The arguments are read by hand ([`RezParams::from_arguments`]) and
@@ -48,7 +50,9 @@ pub struct RezParams {
     /// The file itself as a data: URI, for example
     /// `data:text/csv;name=budget.csv;base64,<data>`. The type and the name are optional;
     /// the name is percent-encoded. The file may be up to maxSize bytes (32 MiB by default);
-    /// give a larger file by path.
+    /// give a larger file by path. A ZIP archive sent this way with output_dir starts a job,
+    /// as a ZIP archive given by path does; its run folder is named after the name in the
+    /// URI, else upload.zip. Any other file sent with output_dir is refused.
     #[serde(default)]
     #[schemars(extend("format" = "uri"))]
     pub file: Option<String>,
@@ -87,7 +91,8 @@ pub struct RezParams {
     /// other content. It also includes a name that differs only in case, on a file system
     /// that ignores case. Without it nothing is written.
     /// For a folder or a ZIP archive output_dir is required: the run folder is made in it,
-    /// named after the source, and the answer names it as address.
+    /// named after the source, and the answer names it as address. With file, output_dir
+    /// means a ZIP archive to convert as a job.
     #[serde(default)]
     pub output_dir: Option<String>,
     /// Largest part in tokens when output_dir is set. A larger document is written as a main
@@ -274,7 +279,7 @@ impl InspectParams {
 }
 
 /// The value of `key`, with null as absent. The value is moved out, never copied.
-fn take(args: &mut Map<String, Value>, key: &str) -> Option<Value> {
+pub(crate) fn take(args: &mut Map<String, Value>, key: &str) -> Option<Value> {
     args.remove(key).filter(|value| !value.is_null())
 }
 
@@ -292,7 +297,7 @@ fn boolean(args: &mut Map<String, Value>, key: &str) -> Result<Option<bool>, Str
     }
 }
 
-fn string(args: &mut Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+pub(crate) fn string(args: &mut Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     match take(args, key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
@@ -304,7 +309,7 @@ fn string(args: &mut Map<String, Value>, key: &str) -> Result<Option<String>, St
 
 /// An integer from a JSON integer, an integral number or a numeric string. Values beyond
 /// the i64 range saturate (a page that large does not exist anyway).
-fn integer(value: &Value) -> Option<i64> {
+pub(crate) fn integer(value: &Value) -> Option<i64> {
     fn from_f64(f: f64) -> Option<i64> {
         // `as` saturates, which is what a page number wants.
         (f.is_finite() && f.fract() == 0.0).then_some(f as i64)
@@ -326,7 +331,7 @@ fn integer(value: &Value) -> Option<i64> {
 
 /// A short description of a wrong value for a message: its JSON type, and the value when
 /// it is short.
-fn shown(value: &Value) -> String {
+pub(crate) fn shown(value: &Value) -> String {
     let kind = match value {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -372,8 +377,18 @@ pub fn rez(
         return rez_failed(EXACTLY_ONE_INPUT.to_string());
     }
     let container = params.path.as_deref().and_then(container_kind);
-    if container.is_none() && params.include_hidden == Some(true) {
+    // A file sent inline with output_dir is a ZIP archive to convert as a job (Q12): the
+    // job's plan refuses anything else.
+    let inline_zip = params.file.is_some() && params.output_dir.is_some();
+    if container.is_none() && !inline_zip && params.include_hidden == Some(true) {
         return rez_failed("include_hidden applies to a folder or a ZIP archive only".to_string());
+    }
+    if inline_zip && params.page.is_some() {
+        return rez_failed(
+            "page does not apply to a ZIP archive sent with output_dir: use overview, list and \
+             read once it is converted"
+                .to_string(),
+        );
     }
     if let (Some(kind), Some(path)) = (container, &params.path) {
         if params.output_dir.is_none() {
@@ -464,14 +479,40 @@ pub fn rez(
         sheets: params.sheets.take().unwrap_or_default(),
         ..Request::default()
     };
-    if let (Some(_), Some(path)) = (container, &params.path)
+    let job_source = match (container, &params.path) {
+        (Some(_), Some(path)) => Some((ConvertSource::Path(PathBuf::from(path)), path.clone())),
+        _ if inline_zip => {
+            let max = pipeline.config().limits.inline_bytes();
+            let Some(file) = params.file.take() else {
+                return rez_failed(EXACTLY_ONE_INPUT.to_string());
+            };
+            match parse_file_uri(file, max) {
+                Ok(data) => {
+                    let name = if data.named {
+                        data.name
+                    } else {
+                        UPLOAD_NAME.to_string()
+                    };
+                    let label = format!("{name} (sent inline)");
+                    let source = ConvertSource::Bytes {
+                        name,
+                        bytes: data.bytes,
+                    };
+                    Some((source, label))
+                }
+                Err(message) => return rez_failed(message),
+            }
+        }
+        _ => None,
+    };
+    if let Some((source, label)) = job_source
         && let Some(output) = request.output_dir.take()
     {
         // The job outlives this call: it gets a cancel of its own, which `job` and the end
         // of the connection set.
         request.cancel = CancelToken::default();
         let opts = ConvertOptions {
-            source: ConvertSource::Path(PathBuf::from(path)),
+            source,
             output,
             request,
             workers: default_workers(),
@@ -481,7 +522,7 @@ pub fn rez(
         };
         let output_dir = opts.output.to_string_lossy().into_owned();
         return match jobs.start(Arc::clone(pipeline), opts) {
-            Ok(started) => job_started(path, &output_dir, started),
+            Ok(started) => job_started(&label, &output_dir, started),
             Err(e) => rez_failed(e.to_string()),
         };
     }
@@ -699,7 +740,7 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
             let text = page
                 .checked_sub(1)
                 .and_then(|i| result.markdown_pages.get(i))
-                .map(|markdown| with_paging_line(markdown, page, pages));
+                .map(|markdown| with_paging_line(markdown, page, pages, "rez"));
             (text, pages)
         }
     };
@@ -740,8 +781,8 @@ fn rez_answer(result: RunResult, output: OutputKind, page: usize) -> Answer {
 }
 
 /// The Markdown page, unchanged, then for a result of several pages a blank line and one
-/// line that says which page this is and how to get the next one.
-fn with_paging_line(markdown: &str, page: usize, pages: usize) -> String {
+/// line that says which page this is and how to get the next one from the tool `tool`.
+pub(crate) fn with_paging_line(markdown: &str, page: usize, pages: usize, tool: &str) -> String {
     if pages <= 1 {
         return markdown.to_string();
     }
@@ -751,7 +792,7 @@ fn with_paging_line(markdown: &str, page: usize, pages: usize) -> String {
     }
     if page < pages {
         text.push_str(&format!(
-            "Page {page} of {pages}. Call rez again with page: {} for the next page.\n",
+            "Page {page} of {pages}. Call {tool} again with page: {} for the next page.\n",
             page + 1
         ));
     } else {
