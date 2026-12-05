@@ -768,3 +768,153 @@ fn deep_nesting_maps_without_overflow() {
         body.losses
     );
 }
+
+/// 20,000 paragraphs read with a counted clock that stops after `max_steps` readings, with
+/// pieces of 1 KiB for the parser, and a style sheet so the hidden check probes each `p`.
+fn timed_long(max_steps: u64) -> Body {
+    let mut page = String::from("<style>.x{display:none}</style>");
+    for n in 0..20_000 {
+        page.push_str(&format!("<p>Paragraph {n}</p>"));
+    }
+    let caps = Caps {
+        chunk_bytes: 1024,
+        ..Caps::default()
+    };
+    let limits = Limits {
+        max_time: Duration::from_millis(max_steps),
+        ..Limits::default()
+    };
+    let clock = Clock::steps(Duration::from_millis(1));
+    let budget = Budget::with_clock(limits, CancelToken::default(), clock);
+    read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    )
+}
+
+#[test]
+fn a_stop_while_parsing_maps_what_was_parsed() {
+    let body = timed_long(10);
+    assert!(body.cut);
+    assert!(!body.blocks.is_empty());
+    assert!(body.blocks.len() < 20_000, "{}", body.blocks.len());
+    let t = texts(&body.blocks);
+    for (k, s) in t.iter().enumerate() {
+        assert_eq!(s, &format!("Paragraph {k}"), "an in-order prefix");
+    }
+    let l = find(&body, LossReason::Limit, "parsing").expect("a limit loss");
+    assert_eq!(l.severity, Severity::Warning);
+}
+
+#[test]
+fn a_stop_in_the_hidden_check_keeps_the_rest_unchecked() {
+    // 1 KiB pieces: the 400 KiB page takes about 400 readings to parse; the stop comes in the
+    // hidden check, which keeps what it did not check, and the walk reads the whole tree.
+    let body = timed_long(1000);
+    assert_eq!(body.blocks.len(), 20_000);
+    assert!(!body.cut, "{:#?}", body.losses);
+    let l = find(&body, LossReason::Limit, "hiding check").expect("a stop loss");
+    assert_eq!(l.severity, Severity::Info);
+}
+
+#[test]
+fn one_style_element_does_not_change_another() {
+    // An open block ends with its element, as in a browser.
+    let body = read(
+        "<style>.a{color:red</style><style>.b{display:none}</style><p class=b>B text</p><p>x</p>",
+    );
+    assert_eq!(texts(&body.blocks), ["x"]);
+    let body = read(
+        "<style>@media print { .z{color:red}</style><style>.c{display:none}</style>\
+         <p class=c>C text</p><p>x</p>",
+    );
+    assert_eq!(texts(&body.blocks), ["x"]);
+    // A stray `}` in a print sheet does not let its rules hide on screen; the element is not
+    // applied and said so.
+    let body = read("<style media=print>} .s{display:none}</style><p class=s>S text</p>");
+    assert_eq!(texts(&body.blocks), ["S text"]);
+    assert!(
+        find(&body, LossReason::Uncertain, "not applied").is_some(),
+        "{:?}",
+        body.losses
+    );
+    assert!(
+        find(&body, LossReason::Unsupported, "hidden").is_none(),
+        "{:?}",
+        body.losses
+    );
+    // An open comment or string ends with its element too.
+    let body =
+        read("<style>/* note</style><style>.d{display:none}</style><p class=d>D</p><p>x</p>");
+    assert_eq!(texts(&body.blocks), ["x"]);
+    let body = read(
+        "<style>.e{content:\"open</style><style>.f{display:none}</style><p class=f>F</p><p>x</p>",
+    );
+    assert_eq!(texts(&body.blocks), ["x"]);
+}
+
+/// Carry 2: a shadow tree flattened by the depth cap must not lend its `style` to the
+/// document. The page's outcome is pinned here; note that today a lifted `style` holds no text
+/// of its own (the cap lifts its text beside it), so the skip in `scan` is a guard for a tree
+/// that keeps such text.
+#[test]
+fn a_style_lifted_out_of_a_shadow_tree_is_not_applied() {
+    let page = format!(
+        "<body>{}<my-el><template shadowrootmode=open>\
+         <style>.x{{display:none}}</style><p>SHADOW</p></template></my-el>\
+         <p class=x>LIGHTX</p>",
+        "<div>".repeat(300)
+    );
+    let body = read(&page);
+    assert!(
+        format!("{:?}", body.blocks).contains("LIGHTX"),
+        "{:?}",
+        body.losses
+    );
+}
+
+#[test]
+fn hostile_attribute_tests_cost_their_bytes() {
+    let css: String = (0..256)
+        .map(|k| format!("[align*=\"q{k}\"]{{display:none}}"))
+        .collect();
+    let value = "a".repeat(256 << 10);
+    let page = format!("<style>{css}</style><p align=\"{value}\">kept</p>");
+    let before = htmlparts::work_steps().unwrap_or(0);
+    let body = read(&page);
+    let steps = htmlparts::work_steps().unwrap_or(0) - before;
+    assert_eq!(texts(&body.blocks), ["kept"]);
+    assert!(steps < 40 * page.len() as u64, "{steps}");
+}
+
+#[test]
+fn a_singlefile_save_date_is_read_as_rfc3339() {
+    let body = read(
+        "<!DOCTYPE html><html><!--\n Page saved with SingleFile \n url: https://example.org/a \n \
+         saved date: Mon Nov 03 2026 10:00:00 GMT+0100 (Central European Standard Time)\n-->\
+         <p>x</p></html>",
+    );
+    let saved = body.page.saved.expect("a save record");
+    assert_eq!(saved.tool.as_deref(), Some("SingleFile"));
+    assert_eq!(saved.date.as_deref(), Some("2026-11-03T10:00:00+01:00"));
+    assert!(
+        saved
+            .date_written
+            .as_deref()
+            .unwrap()
+            .starts_with("Mon Nov 03 2026")
+    );
+}
+
+#[test]
+fn items_flattened_past_the_nesting_cap_keep_their_numbers() {
+    let page = format!(
+        "{}<ol reversed><li>two</li><li>one</li></ol><details><summary>Sum</summary><p>in</p></details>{}",
+        "<blockquote>".repeat(70),
+        "</blockquote>".repeat(70)
+    );
+    let json = format!("{:?}", read(&page).blocks);
+    assert!(json.contains("2. two") && json.contains("1. one"), "{json}");
+    assert!(json.contains("Sum"), "{json}");
+}

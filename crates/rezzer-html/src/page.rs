@@ -62,10 +62,61 @@ pub(crate) fn provenance(p: &Provenance, page: &mut Page) {
         }
         page.saved = Some(SavedBy {
             tool: Some("SingleFile".into()),
-            date: None,
+            date: sf.date.as_deref().and_then(js_date),
             date_written: sf.date.clone(),
         });
     }
+}
+
+/// A date in the form of JavaScript's `Date.toString()`, which SingleFile writes
+/// (`Mon Nov 03 2026 10:00:00 GMT+0100 (Central European Standard Time)`), as RFC 3339
+/// (`2026-11-03T10:00:00+01:00`). `None` for any other form or a day the calendar does not
+/// have. The weekday and the zone name are not checked.
+pub(crate) fn js_date(s: &str) -> Option<String> {
+    let mut w = s.split_ascii_whitespace();
+    let _weekday = w.next()?;
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let name = w.next()?;
+    let month = MONTHS.iter().position(|m| *m == name)? + 1;
+    let num = |t: &str, len: usize| -> Option<u32> {
+        (t.len() == len && t.bytes().all(|c| c.is_ascii_digit())).then(|| t.parse().ok())?
+    };
+    let day = num(w.next()?, 2)?;
+    let year = num(w.next()?, 4)?;
+    let time = w.next()?;
+    let mut hms = time.split(':');
+    let (h, m, sec) = (
+        num(hms.next()?, 2)?,
+        num(hms.next()?, 2)?,
+        num(hms.next()?, 2)?,
+    );
+    if hms.next().is_some() || h > 23 || m > 59 || sec > 59 {
+        return None;
+    }
+    let zone = w.next()?.strip_prefix("GMT")?;
+    let (sign, digits) = zone.split_at_checked(1)?;
+    if !matches!(sign, "+" | "-") {
+        return None;
+    }
+    let (zh, zm) = (num(digits.get(..2)?, 2)?, num(digits.get(2..)?, 2)?);
+    if zh > 23 || zm > 59 {
+        return None;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day == 0 || day > days {
+        return None;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{h:02}:{m:02}:{sec:02}{sign}{zh:02}:{zm:02}"
+    ))
 }
 
 /// What the scan of the tree found.
@@ -154,10 +205,92 @@ fn base_of(input_base: Option<&str>, href: &str) -> Option<String> {
     }
 }
 
+/// What closes what one sheet leaves open at its end (a pending escape, a string, a comment,
+/// blocks and brackets), as a browser ends a sheet at the end of its text, so the next
+/// element's rules are read on their own. `None` when the sheet closes a block it never
+/// opened (a `}` with nothing open): in the joined text that brace would end a block around
+/// it (an `@media` wrapper) or spoil the next element's first rule, so the element is not
+/// applied. One pass with the token rules of CSS Syntax that matter here: comments, strings
+/// that end at their quote or at a line break, escapes. Linear in the text.
+fn sheet_end(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    let mut open: Vec<u8> = Vec::new();
+    let mut i = 0;
+    work::add(b.len() as u64);
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'*') => match text[i + 2..].find("*/") {
+                Some(n) => i += 2 + n + 2,
+                None => {
+                    let mut end = String::from("*/");
+                    end.extend(open.iter().rev().map(|&c| char::from(c)));
+                    return Some(end);
+                }
+            },
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None => {
+                            // An escape at the very end would take the quote: a space first.
+                            let mut end = String::new();
+                            if b.last() == Some(&b'\\') {
+                                end.push(' ');
+                            }
+                            end.push(char::from(q));
+                            end.extend(open.iter().rev().map(|&c| char::from(c)));
+                            return Some(end);
+                        }
+                        Some(&c) if c == q => {
+                            i += 1;
+                            break;
+                        }
+                        Some(b'\n') => break,
+                        Some(b'\\') => i += 2,
+                        Some(_) => i += 1,
+                    }
+                }
+            }
+            b'\\' => {
+                if i + 1 >= b.len() {
+                    let mut end = String::from(" ");
+                    end.extend(open.iter().rev().map(|&c| char::from(c)));
+                    return Some(end);
+                }
+                i += 2;
+            }
+            b'{' => {
+                open.push(b'}');
+                i += 1;
+            }
+            b'(' => {
+                open.push(b')');
+                i += 1;
+            }
+            b'[' => {
+                open.push(b']');
+                i += 1;
+            }
+            c @ (b'}' | b')' | b']') => {
+                if open.last() == Some(&c) {
+                    open.pop();
+                } else if open.is_empty() && c == b'}' {
+                    return None;
+                }
+                // Any other closer is a token inside what is open, as in CSS Syntax.
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    Some(open.iter().rev().map(|&c| char::from(c)).collect())
+}
+
 /// Adds the text of one `style` element to the joined sheet. A `media` attribute other than
 /// empty, `all` or `screen` wraps the text in an `@media` block, so the scanner applies the
 /// rules only where it would (a print sheet hides nothing on screen). A `media` value that
-/// could break out of that block (see [`safe_media`]) is not applied and is counted.
+/// could break out of that block (see [`safe_media`]), or a sheet with a stray `}` (see
+/// [`sheet_end`]), is not applied and is counted.
 fn style_text(tree: &Tree, id: htmlparts::NodeId, out: &mut Scan) {
     let mut text = String::new();
     for &c in tree.children(id) {
@@ -166,6 +299,12 @@ fn style_text(tree: &Tree, id: htmlparts::NodeId, out: &mut Scan) {
             text.push_str(t);
         }
     }
+    // Each element is a sheet of its own in a browser: what it leaves open ends with it.
+    let Some(end) = sheet_end(&text) else {
+        out.style_skipped = out.style_skipped.saturating_add(1);
+        return;
+    };
+    text.push_str(&end);
     let media = tree.attr(id, "media").map(str::trim).unwrap_or("");
     let plain = media.is_empty()
         || media.eq_ignore_ascii_case("all")
@@ -216,4 +355,43 @@ fn doctype(name: &str, public_id: &str, system_id: &str) -> String {
         s.push_str(&format!(" SYSTEM \"{system_id}\""));
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn javascript_dates_become_rfc3339() {
+        let d = "Mon Nov 03 2026 10:00:00 GMT+0100 (Central European Standard Time)";
+        assert_eq!(js_date(d).as_deref(), Some("2026-11-03T10:00:00+01:00"));
+        assert_eq!(
+            js_date("Thu Feb 29 2024 23:59:59 GMT-0530").as_deref(),
+            Some("2024-02-29T23:59:59-05:30")
+        );
+        for bad in [
+            "Fri Feb 29 2025 10:00:00 GMT+0000",
+            "Mon Nov 3 2026 10:00:00 GMT+0100",
+            "Mon Nov 03 2026 24:00:00 GMT+0100",
+            "Mon Nov 03 2026 10:00:00 UTC",
+            "2026-11-03T10:00:00Z",
+            "",
+        ] {
+            assert_eq!(js_date(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_end_closes_what_is_open() {
+        assert_eq!(sheet_end(".a{color:red").as_deref(), Some("}"));
+        assert_eq!(sheet_end("@media x { .a{b:url(c").as_deref(), Some(")}}"));
+        assert_eq!(sheet_end("/* x").as_deref(), Some("*/"));
+        assert_eq!(sheet_end(".a{content:\"x").as_deref(), Some("\"}"));
+        assert_eq!(sheet_end(".a{content:\"x\\").as_deref(), Some(" \"}"));
+        assert_eq!(sheet_end(".a{content:\"}\"}").as_deref(), Some(""));
+        assert_eq!(sheet_end(".a{x:(}").as_deref(), Some(")}"));
+        assert_eq!(sheet_end("/* } */ .a{}").as_deref(), Some(""));
+        assert_eq!(sheet_end("} .s{display:none}"), None);
+        assert_eq!(sheet_end(".a{} }"), None);
+    }
 }

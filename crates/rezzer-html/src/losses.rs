@@ -14,10 +14,10 @@
 //! - The parser's caps act before the hidden check, on text the reader has not seen. A cap
 //!   that can drop or move text or elements (nodes, depth, work and the list gates) counts
 //!   as a cut: the reader cannot know the text was hidden. A cap that drops only attributes
-//!   keeps every text, so it is Info and no cut. `data_url_bytes` is the exception among the
-//!   attribute caps: it drops a picture stored in the page (a saved page's pictures are shown
-//!   content), and as the drop happens before the hidden check it cannot be told from a
-//!   hidden picture, so it is a cut.
+//!   keeps every text, so it is Info and no cut. `data_url_bytes` is one of them: the sink
+//!   drops only the attribute, the element stays in the tree and goes through the hidden check;
+//!   no picture is read yet, so nothing shown is lost. When pictures are read, a shown picture
+//!   whose address was dropped is the cut, at the picture.
 //! - The caps of the style sheet scan and of the hidden check, and the elements whose hiding
 //!   was not checked, can only leave content shown that a browser would hide; they never drop
 //!   text, so they are Info and no cut.
@@ -209,12 +209,13 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
             ),
             LossReason::Limit,
         ),
-        "data_url_bytes" => l.cut(
+        "data_url_bytes" => l.info(
             MARKUP,
             format!(
                 "a picture or address stored in the page (data: URL) of {value} bytes is over \
-                 the cap of {max} bytes and was dropped"
+                 the cap of {max} bytes and was dropped; its element and text are kept"
             ),
+            LossReason::Limit,
         ),
         "nodes" => l.cut(
             MARKUP,
@@ -251,6 +252,18 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
 /// The loss of a cap of the style sheet scan or the hidden check: hiding is less sure, no
 /// text is dropped.
 pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
+    if hit.cap == "stopped" {
+        l.info(
+            STYLES,
+            format!(
+                "the read reached its time limit during the hiding check; {} elements were not \
+                 checked against the style sheets and are kept",
+                hit.dropped
+            ),
+            LossReason::Limit,
+        );
+        return;
+    }
     let CapHit {
         cap,
         value,
@@ -479,7 +492,7 @@ mod tests {
             ("attr_bytes", false),
             ("formatting_attr_bytes", false),
             ("xml_prefix_bytes", false),
-            ("data_url_bytes", true),
+            ("data_url_bytes", false),
             ("nodes", true),
             ("depth", true),
             ("work", true),

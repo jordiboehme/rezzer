@@ -211,8 +211,22 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
     let sheets = [ScopedSheet { sheet, scope: None }];
     let keep = &scan.keep;
-    let hidden = htmlparts::hidden(tree, &sheets, &|id| keep.contains(id));
+    // Once the time is out, the steps over the tree already built still run, stopped only by
+    // a cancel: their work is bounded by the nodes built (which the parse paid for), and what
+    // was built is mapped (spec 21). The time limit stops what grows past the tree: reading
+    // more input, probing the style sheets.
+    let mut cancel_only = || !budget.is_cancelled();
+    let late = parsed.stopped;
+    let hidden = htmlparts::hidden_with(
+        tree,
+        &sheets,
+        &|id| keep.contains(id),
+        if late { &mut cancel_only } else { &mut tick },
+    );
+    work::add(hidden.checks());
     style_losses(&css, &hidden, scan.style_skipped, &mut l);
+    let late =
+        late || hidden.cut().iter().any(|c| c.cap == "stopped") || budget.check_time().is_err();
 
     // Form controls are read before the walk; until then no control is known.
     let controls = ControlMap::default();
@@ -222,9 +236,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         &controls,
         &WalkOptions::default(),
         caps,
-        &mut tick,
+        if late { &mut cancel_only } else { &mut tick },
     );
-    if let Some(s) = stop.get() {
+    if budget.is_cancelled() {
+        l.note_stop("cancelled");
+    } else if let Some(s) = stop.get() {
         l.note_stop(s);
     }
     losses::walk(&walked.facts, &mut l);
@@ -252,12 +268,24 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             ),
         );
     }
+    if mapper.targets_cut > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} link targets are over the limit of {} bytes and were left out; the link \
+                 text is kept",
+                mapper.targets_cut,
+                budget.limits().max_text_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
     if mapper.flattened > 0 {
         l.info(
             losses::BODY,
             format!(
                 "{} lists, quotes or boxes nested deeper than {} levels were written in place; \
-                 their text is kept, their nesting is not",
+                 their text and item numbers are kept, their nesting is not",
                 mapper.flattened,
                 map::MAX_NEST
             ),

@@ -47,6 +47,8 @@ pub(crate) struct Mapper<'a> {
     pub(crate) text_cut_max: u64,
     /// Containers written flat because they are nested deeper than [`MAX_NEST`].
     pub(crate) flattened: u32,
+    /// Link targets left out because each is over the text size limit.
+    pub(crate) targets_cut: u32,
 }
 
 impl<'a> Mapper<'a> {
@@ -58,6 +60,7 @@ impl<'a> Mapper<'a> {
             text_cut: 0,
             text_cut_max: 0,
             flattened: 0,
+            targets_cut: 0,
         }
     }
 
@@ -182,6 +185,12 @@ impl<'a> Mapper<'a> {
                     return;
                 }
                 let title = self.title(summary);
+                if depth + 1 >= MAX_NEST
+                    && let Some(t) = &title
+                {
+                    // Written in place, the summary stays as a paragraph before its content.
+                    out.push(Block::paragraph(vec![Inline::plain(t.clone())]));
+                }
                 if let Some(blocks) = self.inner(blocks, depth, out) {
                     out.push(Block::Callout {
                         kind: CalloutKind::Details,
@@ -251,8 +260,19 @@ impl<'a> Mapper<'a> {
         if depth + 1 >= MAX_NEST {
             // Too deep to nest: the items are written in place, one after the other.
             self.flattened = self.flattened.saturating_add(1);
-            for item in items {
-                self.into(item, depth, out);
+            // Item numbers are values: each keeps its number as its first text.
+            for (k, item) in items.into_iter().enumerate() {
+                let mut blocks = Vec::new();
+                self.into(item, depth, &mut blocks);
+                let n = match &numbers {
+                    Some(n) => n.get(k).copied(),
+                    None if ordered => i64::from(start.unwrap_or(1)).checked_add(k as i64),
+                    None => None,
+                };
+                if let Some(n) = n {
+                    number_first(&mut blocks, n);
+                }
+                out.extend(blocks);
             }
             return;
         }
@@ -384,7 +404,13 @@ impl<'a> Mapper<'a> {
                     }
                     // In-page links are resolved by the final pass with the anchors.
                     let target = stored_href(&resolve(self.base, &href));
-                    if !self.charge_text(target.len()) || !self.charge() {
+                    if self.budget.charge_text(target.len()).is_err() {
+                        // The target is dropped, the link text is kept.
+                        self.targets_cut = self.targets_cut.saturating_add(1);
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
+                    if !self.charge() {
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
