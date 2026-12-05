@@ -1080,6 +1080,15 @@ const MIN_CRYSTALLINE: (u32, u32, u32) = (0, 29, 1);
 /// Fails the test when the `crystalline` of `cr` is older than [`MIN_CRYSTALLINE`]; returns
 /// what `crystalline --version` printed.
 fn require_min_version(cr: &Isolated) -> String {
+    require_version(cr, MIN_CRYSTALLINE)
+}
+
+/// The oldest Crystalline the mail tests rely on: late wikilink binding (spec section 5),
+/// checked on 0.34.1.
+const MIN_CRYSTALLINE_MAIL: (u32, u32, u32) = (0, 34, 1);
+
+/// Like [`require_min_version`] for any minimum.
+fn require_version(cr: &Isolated, min: (u32, u32, u32)) -> String {
     let (_, text, _) = cr.call(&["--version"], false);
     let version = crystalline_version(&text);
     let found = match version {
@@ -1087,9 +1096,12 @@ fn require_min_version(cr: &Isolated) -> String {
         None => format!("{:?}", text.lines().next().unwrap_or("")),
     };
     assert!(
-        version.is_some_and(|v| v >= MIN_CRYSTALLINE),
-        "crystalline on PATH is {found}; Rezzer's output needs 0.29.1 or later: update it or \
-         take it off PATH"
+        version.is_some_and(|v| v >= min),
+        "crystalline on PATH is {found}; Rezzer's output needs {}.{}.{} or later: update it or \
+         take it off PATH",
+        min.0,
+        min.1,
+        min.2
     );
     text
 }
@@ -1669,4 +1681,190 @@ fn lookalike_bullets_import_as_plain_text() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// Starts the mail tests: skips without `crystalline`, otherwise checks the version and prints
+/// it as the first output line.
+fn mail_crystalline(tmp: &Path) -> Option<Isolated> {
+    let Some(bin) = crystalline_on_path() else {
+        println!("skipped: crystalline is not on PATH");
+        return None;
+    };
+    let cr = Isolated::new(bin, &tmp.join("crystalline"));
+    let version = require_version(&cr, MIN_CRYSTALLINE_MAIL);
+    println!("{}", version.lines().next().unwrap_or(""));
+    Some(cr)
+}
+
+/// Creates the scratch domain `mail` once, in the scratch config of `cr`.
+fn mail_domain(cr: &Isolated) {
+    let dom = cr.root.join("mail-dom");
+    let dom_arg = dom.to_str().unwrap();
+    cr.run(&["domain", "init", dom_arg, "--name", "mail"]);
+    cr.run(&["domain", "add", "mail", dom_arg]);
+}
+
+/// Writes `files` into the fresh output folder `name` and imports it into the scratch domain
+/// `mail`, then syncs. Returns what `import --json` printed.
+fn mail_import(cr: &Isolated, name: &str, files: &[(&str, String)]) -> Value {
+    let src = cr.root.join(name);
+    for (path, text) in files {
+        let file = src.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let out = cr.run(&[
+        "import",
+        "--domain",
+        "mail",
+        "--json",
+        src.to_str().unwrap(),
+    ]);
+    println!("import {name}: {out}");
+    cr.run(&["sync", "--domain", "mail"]);
+    serde_json::from_str(&out).unwrap()
+}
+
+/// `crystalline read <permalink> --json` in the scratch domain `mail`.
+fn mail_read(cr: &Isolated, permalink: &str) -> Value {
+    let out = cr.run(&["read", permalink, "--domain", "mail", "--json"]);
+    println!("read {permalink}: {out}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// The import reported no error: no file with an error action and no error count above zero.
+fn assert_no_import_errors(import: &Value) {
+    let text = import.to_string();
+    for file in import["files"].as_array().into_iter().flatten() {
+        let action = file["action"].as_str().unwrap_or("");
+        assert!(!action.contains("error"), "import error: {file}");
+    }
+    for key in ["errors", "error_count"] {
+        if let Some(n) = import.get(key) {
+            let zero = n.as_u64() == Some(0) || n.as_array().is_some_and(Vec::is_empty);
+            assert!(zero, "import reports {key}: {text}");
+        }
+    }
+}
+
+const MAIL_K1: &str = "0123456789abcdef01234567";
+const MAIL_K2: &str = "89abcdef0123456789abcdef";
+const MAIL_A1: &str = "fedcba9876543210fedcba98";
+
+fn mail_head(title: &str, extra: &str) -> String {
+    format!(
+        "---\ntype: engram\ntitle: \"{title}\"\ntags: [\"rezzer\", \"mail\", \"eml\"]\n{extra}---\n"
+    )
+}
+
+/// Output folder `out-a`: an original mail and an attachment.
+fn mail_out_a() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "mail/0123456789abcdef01234567.md",
+            format!("{}Original body.\n", mail_head("Original", "")),
+        ),
+        (
+            "attachment/fedcba9876543210fedcba98.md",
+            format!("{}The attachment.\n", mail_head("Attachment", "")),
+        ),
+    ]
+}
+
+/// Output folder `out-b`: a reply that links the original and the attachment.
+fn mail_out_b() -> Vec<(&'static str, String)> {
+    vec![(
+        "mail/89abcdef0123456789abcdef.md",
+        format!(
+            "{}Reply body.\n\nQuoted from [[mail/{MAIL_K1}]]\n\n## Relations\n\n\
+             - replies_to [[mail/{MAIL_K1}]]\n- has_attachment [[attachment/{MAIL_A1}]]\n",
+            mail_head("Reply", "")
+        ),
+    )]
+}
+
+fn relation_state(engram: &Value, rel: &str) -> Option<(String, bool)> {
+    engram["relations"]
+        .as_array()?
+        .iter()
+        .find(|r| r["rel_type"] == rel)
+        .map(|r| {
+            (
+                r["target"]["target"].as_str().unwrap_or("").to_string(),
+                r["resolved"] == true,
+            )
+        })
+}
+
+#[test]
+fn mail_wikilinks_resolve_across_two_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()));
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()));
+
+    let k1 = mail_read(&cr, &format!("mail/{MAIL_K1}"));
+    let k2 = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    let a1 = mail_read(&cr, &format!("attachment/{MAIL_A1}"));
+    assert_eq!(k1["permalink"], format!("mail/{MAIL_K1}"));
+    assert_eq!(k2["permalink"], format!("mail/{MAIL_K2}"));
+    assert_eq!(a1["permalink"], format!("attachment/{MAIL_A1}"));
+    assert_eq!(
+        relation_state(&k2, "replies_to"),
+        Some((format!("mail/{MAIL_K1}"), true))
+    );
+    assert_eq!(
+        relation_state(&k2, "has_attachment"),
+        Some((format!("attachment/{MAIL_A1}"), true))
+    );
+}
+
+#[test]
+fn unresolved_link_binds_when_its_target_arrives() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    assert_no_import_errors(&mail_import(&cr, "out-b", &mail_out_b()));
+    let before = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    let state = relation_state(&before, "replies_to").expect("the relation is kept");
+    assert!(!state.1, "resolved before its target exists: {before}");
+
+    assert_no_import_errors(&mail_import(&cr, "out-a", &mail_out_a()));
+    let after = mail_read(&cr, &format!("mail/{MAIL_K2}"));
+    assert_eq!(
+        relation_state(&after, "replies_to"),
+        Some((format!("mail/{MAIL_K1}"), true))
+    );
+}
+
+#[test]
+fn mail_frontmatter_shapes_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(cr) = mail_crystalline(tmp.path()) else {
+        return;
+    };
+    mail_domain(&cr);
+    let head = format!(
+        "---\ntype: engram\ntitle: \"Shapes\"\n\
+         tags: [\"rezzer\", \"mail\", \"eml\", \"received\", \"folder-inbox\"]\n\
+         mail_to: [\"Mary Smith <mary@example.net>\"]\n\
+         mail_attachments:\n  - {{ name: \"a.pdf\", type: \"application/pdf\", size: 12, \
+         link: \"attachment/{MAIL_A1}\" }}\n---\nBody.\n"
+    );
+    let import = mail_import(&cr, "out-s", &[("mail/0123456789abcdef01234567.md", head)]);
+    assert_no_import_errors(&import);
+    let engram = mail_read(&cr, &format!("mail/{MAIL_K1}"));
+    let text = engram.to_string();
+    let attachments = engram["frontmatter"]["extra"]["mail_attachments"]
+        .as_array()
+        .unwrap_or_else(|| panic!("mail_attachments is not a list: {text}"));
+    assert!(attachments[0].is_object(), "not a map: {text}");
+    assert_eq!(attachments[0]["name"], "a.pdf");
+    assert_eq!(attachments[0]["link"], format!("attachment/{MAIL_A1}"));
+    assert_eq!(attachments[0]["size"], 12);
 }
