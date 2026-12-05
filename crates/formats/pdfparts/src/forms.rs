@@ -519,7 +519,8 @@ impl<'a> Build<'a> {
         let value: Option<Arc<str>> = match (here.v, here.v.and_then(|v| resolve(doc, v))) {
             (Some(v), Some(Object::String(..) | Object::Name(_))) => self.text(v)?,
             (_, Some(Object::Integer(i))) => Some(i.to_string().into()),
-            (_, Some(Object::Real(r))) => Some(r.to_string().into()),
+            // Printed as f32, as before lopdf 0.48, so the value gets no new digits.
+            (_, Some(Object::Real(r))) => Some((*r as f32).to_string().into()),
             (_, Some(Object::Array(items))) => {
                 self.count(items.len())?;
                 let mut parts: Vec<Arc<str>> = Vec::new();
