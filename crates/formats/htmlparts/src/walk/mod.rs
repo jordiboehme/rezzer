@@ -38,11 +38,13 @@ use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
 
 mod inline;
 mod layout;
+mod rope;
 mod table;
 
 pub use inline::HInline;
 use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{Chunks, TableMarks};
+use rope::Inls;
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
 
@@ -474,6 +476,10 @@ struct Walker<'a> {
     /// Below the depth cap: the shown line-breaking flat elements, with their depth, whose
     /// end the walk has not reached.
     flat_blocks: Vec<(NodeId, u32)>,
+    /// For each of [`Walker::flat_blocks`]: how many of them, up to it, open a container of
+    /// their own above the cap ([`opens_container`]). A list sits straight in a cell when
+    /// none opened between them, as above the cap.
+    flat_framers: Vec<u32>,
     /// Below the depth cap: shown line-breaking flat elements that ended, whose block
     /// boundary the walk has not read yet.
     ended_blocks: Vec<NodeId>,
@@ -501,6 +507,48 @@ struct Walker<'a> {
     /// Marked `data` values written into cells, and those their tables took.
     values_made: u32,
     values_taken: u32,
+    /// The text of data table cells and the data tables kept inside cells (the `rope`
+    /// module).
+    inls: Inls,
+    /// Table cells open now.
+    open_cells: u32,
+    /// `tick` returned false: frames still open close without flattening.
+    stopped: bool,
+}
+
+/// Elements that open a container of their own above the depth cap (a list is not counted:
+/// see [`Walker::list_in_cell`]).
+fn opens_container(local: &str) -> bool {
+    matches!(
+        local,
+        "blockquote"
+            | "aside"
+            | "figure"
+            | "figcaption"
+            | "details"
+            | "summary"
+            | "li"
+            | "dt"
+            | "dd"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "pre"
+            | "xmp"
+            | "listing"
+            | "plaintext"
+            | "table"
+            | "caption"
+            | "thead"
+            | "tbody"
+            | "tfoot"
+            | "tr"
+            | "td"
+            | "th"
+    )
 }
 
 /// Elements whose own block keeps their id in flow: every other element gives its id as an
@@ -569,6 +617,7 @@ pub fn walk(
         vdepth: BTreeMap::new(),
         flat: None,
         flat_blocks: Vec::new(),
+        flat_framers: Vec::new(),
         ended_blocks: Vec::new(),
         slot_id: None,
         spans: (caps.max_col_span, caps.max_row_span),
@@ -581,6 +630,9 @@ pub fn walk(
         table_facts_left_out: 0,
         values_made: 0,
         values_taken: 0,
+        inls: Inls::default(),
+        open_cells: 0,
+        stopped: false,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -592,6 +644,12 @@ pub fn walk(
     while let Some(step) = stack.pop() {
         let id = match step {
             Step::Exit(close) => {
+                // Ends are steps too: closing a table does work, and a stop request is heard
+                // between them.
+                if !tick() {
+                    stopped = true;
+                    break;
+                }
                 w.close(close);
                 continue;
             }
@@ -628,6 +686,9 @@ pub fn walk(
                     && !crate::tree::inline(e)
                 {
                     w.flat_blocks.push((id, d));
+                    let framer = e.ns == Ns::Html && opens_container(&e.local);
+                    let before = w.flat_framers.last().copied().unwrap_or(0);
+                    w.flat_framers.push(before + u32::from(framer));
                 }
                 if e.ns == Ns::Svg || e.ns == Ns::MathMl || (e.ns == Ns::Html && not_read(&e.local))
                 {
@@ -698,6 +759,7 @@ pub fn walk(
             NodeKind::Document | NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {}
         }
     }
+    w.stopped = stopped;
     // Inline elements still open (the walk stopped, or the page ended inside them) end with
     // what they hold.
     while !w.inl_state.opens.is_empty() {
@@ -712,6 +774,8 @@ pub fn walk(
         // A marked value no table took (its cell ended without its table): written as flow.
         layout::resolve(&mut root);
     }
+    // A data table kept for flattening that reached the page another way: built now.
+    w.inls.build_in(&mut root);
     Walked {
         blocks: root,
         facts: WalkFacts {
@@ -963,7 +1027,9 @@ impl Walker<'_> {
                 (None, None) => break,
                 (Some(v), Some((b, d))) if d > v => {
                     self.flat_blocks.pop();
+                    self.flat_framers.pop();
                     self.ended_blocks.push(b);
+                    self.list_flat_end(b);
                     self.close_flat_frame(b);
                 }
                 (Some(_), _) => {
@@ -977,7 +1043,9 @@ impl Walker<'_> {
                 }
                 (None, Some((b, _))) => {
                     self.flat_blocks.pop();
+                    self.flat_framers.pop();
                     self.ended_blocks.push(b);
+                    self.list_flat_end(b);
                     self.close_flat_frame(b);
                 }
             }
@@ -986,6 +1054,61 @@ impl Walker<'_> {
             && let Some((_, by)) = &mut self.pending
         {
             by.retain(|e| !done.contains(e));
+        }
+    }
+
+    /// Whether a list element starting here sits straight in a table cell: the cell is the
+    /// open container, and below the depth cap (where containers close at once) no element
+    /// that opens one came between.
+    fn list_in_cell(&self) -> bool {
+        let framers = self.flat_framers.last().copied().unwrap_or(0);
+        matches!(self.frames.last().map(|f| &f.kind), Some(Kind::Cell(c)) if c.framers == framers)
+    }
+
+    /// A list element straight in a cell has opened its frame: the cell holds a list, and
+    /// the blocks until it ends are its items.
+    fn list_opened(&mut self, in_cell: bool, id: NodeId) {
+        let n = self.frames.len();
+        if in_cell
+            && n >= 2
+            && let Kind::Cell(c) = &mut self.frames[n - 2].kind
+        {
+            c.shape.list = true;
+            if c.shape.in_list.is_none() {
+                c.shape.in_list = Some(id);
+            }
+        }
+    }
+
+    /// A list frame closed into its container: above the depth cap the list has ended. Below
+    /// it (the element is still open as a flat element) its items come after, and its end is
+    /// read by [`Walker::list_flat_end`].
+    fn list_closed(&mut self, node: Option<NodeId>) {
+        let Some(node) = node else {
+            return;
+        };
+        if self.flat_blocks.last().is_some_and(|b| b.0 == node) {
+            return;
+        }
+        if let Some(Kind::Cell(c)) = self.frames.last_mut().map(|f| &mut f.kind)
+            && c.shape.in_list == Some(node)
+        {
+            c.shape.in_list = None;
+        }
+    }
+
+    /// Below the depth cap: a list element straight in a cell ended. The paragraph being read
+    /// is its last item.
+    fn list_flat_end(&mut self, b: NodeId) {
+        let Some(f) = self.frames.last_mut() else {
+            return;
+        };
+        let pending = f.inl.items.iter().any(|i| !matches!(i, HInline::Id(_)));
+        if let Kind::Cell(c) = &mut f.kind
+            && c.shape.in_list == Some(b)
+        {
+            c.shape.in_list = None;
+            c.shape.list_tail = pending;
         }
     }
 
@@ -1079,7 +1202,8 @@ impl Walker<'_> {
                     }
                     "ul" | "ol" | "menu" | "dir" => {
                         let ordered = local == "ol";
-                        self.push_frame(
+                        let in_cell = self.list_in_cell();
+                        let close = self.push_frame(
                             id,
                             Kind::List {
                                 ordered,
@@ -1092,19 +1216,26 @@ impl Walker<'_> {
                                 values: Vec::new(),
                                 before: Vec::new(),
                             },
-                        )
+                        );
+                        self.list_opened(in_cell, id);
+                        close
                     }
                     "li" if matches!(top, Some((Kind::List { .. }, _))) => {
                         let value = tree.attr(id, "value").and_then(parse_int);
                         self.push_frame(id, Kind::Item { value })
                     }
-                    "dl" => self.push_frame(
-                        id,
-                        Kind::Dl {
-                            id: own.clone(),
-                            groups: Vec::new(),
-                        },
-                    ),
+                    "dl" => {
+                        let in_cell = self.list_in_cell();
+                        let close = self.push_frame(
+                            id,
+                            Kind::Dl {
+                                id: own.clone(),
+                                groups: Vec::new(),
+                            },
+                        );
+                        self.list_opened(in_cell, id);
+                        close
+                    }
                     "dt" if matches!(top, Some((Kind::Dl { .. }, _))) => {
                         self.push_frame(id, Kind::Dt)
                     }
@@ -1145,6 +1276,9 @@ impl Walker<'_> {
                         let marks = TableMarks::of(
                             tree.attr(id, "role"),
                             tree.attr(id, "summary").is_some(),
+                            ["aria-label", "aria-labelledby", "aria-describedby"]
+                                .iter()
+                                .any(|a| tree.attr(id, a).is_some()),
                         );
                         self.push_frame(
                             id,
@@ -1207,6 +1341,7 @@ impl Walker<'_> {
             Close::EndFlat => {
                 self.end_flat_to(1);
                 self.flat_blocks.clear();
+                self.flat_framers.clear();
                 self.ended_blocks.clear();
                 self.flat = None;
             }
@@ -1222,6 +1357,9 @@ impl Walker<'_> {
         let Some(mut f) = self.frames.pop() else {
             return;
         };
+        if matches!(f.kind, Kind::Cell(_)) {
+            self.open_cells = self.open_cells.saturating_sub(1);
+        }
         // Ids inside `pre` stay with its code block.
         let code_ids: Vec<String> = if f.mode() == Mode::Code {
             f.inl
@@ -1237,9 +1375,14 @@ impl Walker<'_> {
         };
         let inlines = trimmed(f.inl.take());
         let blocks = f.blocks;
+        let node = f.node;
         let kind = match f.kind {
             Kind::Table(t) => {
-                let (out, facts) = table::finish(*t, blocks, &mut self.chunks);
+                let at = table::Ending {
+                    in_cell: self.open_cells > 0,
+                    stopped: self.stopped,
+                };
+                let (out, facts) = table::finish(*t, blocks, &mut self.chunks, &mut self.inls, at);
                 self.table_model_errors = self
                     .table_model_errors
                     .saturating_add(u32::from(facts.model_error));
@@ -1404,7 +1547,11 @@ impl Walker<'_> {
                     Some(Kind::Group(g)) => g.loose_cell(c),
                     Some(Kind::Table(t)) => t.direct().loose_cell(c),
                     _ => {
-                        for b in self.chunks.take(c.seq) {
+                        let mut blocks = self.chunks.take(c.seq);
+                        if self.open_cells == 0 {
+                            self.inls.build_in(&mut blocks);
+                        }
+                        for b in blocks {
                             self.top().emit(b);
                         }
                     }
@@ -1448,13 +1595,17 @@ impl Walker<'_> {
                 }
             }
         }
+        self.list_closed(node);
     }
 
     /// Gives what a table ended with to its container. The content of a layout table goes
     /// into a containing cell as linked chunks, so an outer table never copies it again.
     fn table_out(&mut self, out: table::Out) {
         match out {
-            table::Out::Blocks(blocks) => {
+            table::Out::Blocks(mut blocks) => {
+                if self.open_cells == 0 {
+                    self.inls.build_in(&mut blocks);
+                }
                 let parent = self.top();
                 for b in blocks {
                     parent.emit(b);
@@ -1469,12 +1620,17 @@ impl Walker<'_> {
                         c.own.push(n);
                     }
                     c.shape.table = true;
-                    c.shape.blocks = c.shape.blocks.saturating_add(seq.len);
+                    c.shape.others = c.shape.others.saturating_add(seq.len);
                     chunks.join(&mut c.seq, seq);
                     // The last block is no longer the one a value may still add to.
                     f.emitted = f.emitted.saturating_add(1);
                 } else {
-                    for b in chunks.take(seq) {
+                    let mut blocks = chunks.take(seq);
+                    if self.open_cells == 0 {
+                        // Out of cell context: data tables kept for flattening are built.
+                        self.inls.build_in(&mut blocks);
+                    }
+                    for b in blocks {
                         f.emit(b);
                     }
                 }

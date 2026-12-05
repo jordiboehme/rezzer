@@ -230,6 +230,12 @@ fn header_rows_from_thead_else_leading_th_rows() {
     );
     assert_eq!(grid(&t), rows(&[&["H"], &["x"], &["F"]]));
     assert_eq!(t.header_rows, 1);
+    // As CSS shows them: only the first tfoot goes last, later ones stay where they are.
+    let t = table(
+        "<table><tfoot><tr><th>F1</th></tr></tfoot><tbody><tr><td>B</td></tr></tbody>\
+         <tfoot><tr><td>F2</td></tr></tfoot><tbody><tr><td>C</td></tr></tbody></table>",
+    );
+    assert_eq!(grid(&t), rows(&[&["B"], &["F2"], &["C"], &["F1"]]));
     // An empty thead gives no header rows; the th rule applies.
     let t = table(
         "<table><thead></thead><tbody><tr><th>A</th></tr><tr><td>x</td></tr></tbody></table>",

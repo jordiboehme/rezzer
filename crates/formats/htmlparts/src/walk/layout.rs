@@ -25,7 +25,7 @@
 
 use super::inline::{append, plain};
 use super::{HBlock, HInline};
-use crate::work;
+use crate::{NodeId, work};
 
 /// The `href` of the link that holds the text of a `data` value inside a table cell until its
 /// table decides. A parsed page never holds a NUL in an attribute value (the HTML parser
@@ -407,21 +407,33 @@ pub(super) struct CellShape {
     /// A `th`, or a cell with `scope` or `headers`.
     pub(super) marked: bool,
     pub(super) heading: bool,
+    /// A list element (`ul`, `ol`, `menu`, `dir`, `dl`) straight in the cell. Read from the
+    /// element, so the depth cap (which reads its items as paragraphs) does not change it.
     pub(super) list: bool,
+    /// The list element straight in the cell that has not ended yet: blocks emitted while
+    /// it is open are its items.
+    pub(super) in_list: Option<NodeId>,
+    /// Below the depth cap: the paragraph being read when the list ended is its last item.
+    pub(super) list_tail: bool,
     pub(super) form: bool,
     /// A table ended inside it (data or layout).
     pub(super) table: bool,
-    /// Its blocks, the blocks of unwrapped tables included.
-    pub(super) blocks: usize,
+    /// Blocks besides its lists and their items (paragraphs of ids only not counted), the
+    /// blocks of unwrapped tables included.
+    pub(super) others: usize,
 }
 
 impl CellShape {
     /// Notes a block emitted straight into the cell.
     pub(super) fn note(&mut self, b: &HBlock) {
-        self.blocks = self.blocks.saturating_add(1);
+        let ids_only = matches!(b, HBlock::Paragraph { inlines, id: None, .. }
+            if inlines.iter().all(|i| matches!(i, HInline::Id(_))));
+        let tail = std::mem::take(&mut self.list_tail) && matches!(b, HBlock::Paragraph { .. });
+        if self.in_list.is_none() && !tail && !ids_only && !matches!(b, HBlock::List { .. }) {
+            self.others = self.others.saturating_add(1);
+        }
         match b {
             HBlock::Heading { .. } => self.heading = true,
-            HBlock::List { .. } => self.list = true,
             HBlock::Table(_) => self.table = true,
             _ => {}
         }
@@ -429,7 +441,7 @@ impl CellShape {
 
     /// Block structure: a heading, a nested table, a form, or a list next to other blocks.
     pub(super) fn structure(&self) -> bool {
-        self.heading || self.table || self.form || (self.list && self.blocks > 1)
+        self.heading || self.table || self.form || (self.list && self.others > 0)
     }
 }
 
@@ -443,14 +455,18 @@ pub(super) struct TableMarks {
 }
 
 impl TableMarks {
-    pub(super) fn of(role: Option<&str>, summary: bool) -> TableMarks {
-        // The first role token a browser knows is the role; these are the ones read here.
+    /// `aria`: the table has a global ARIA naming or describing attribute (`aria-label`,
+    /// `aria-labelledby`, `aria-describedby`); ARIA then has browsers ignore
+    /// `presentation` and `none`, so the table keeps its role.
+    pub(super) fn of(role: Option<&str>, summary: bool, aria: bool) -> TableMarks {
+        // The first token of `role` is read (a browser takes the first token it knows; a
+        // page that starts with an unknown token keeps the table).
         let role = role
             .and_then(|r| r.split_ascii_whitespace().next())
             .map(str::to_ascii_lowercase);
         let role = role.as_deref();
         TableMarks {
-            presentation: matches!(role, Some("presentation" | "none")),
+            presentation: !aria && matches!(role, Some("presentation" | "none")),
             data: summary || matches!(role, Some("table" | "grid")),
         }
     }

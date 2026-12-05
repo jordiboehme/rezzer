@@ -869,10 +869,10 @@ fn walk_work_is_one_step_per_node() {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tables {
     No,
-    /// Tables whose cells hold text, forms and tables: they read the same below the depth
-    /// cap.
+    /// Tables whose cells hold text, lists, forms and tables. Below the depth cap a list
+    /// reads as paragraphs, but the table decision is the same.
     Flat,
-    /// Also headings and lists in cells, which the depth cap reads as paragraphs.
+    /// Also headings in cells, which the depth cap reads as paragraphs.
     Blocks,
 }
 
@@ -955,8 +955,9 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: Tables) -> String
 
 /// A small table: an optional role, caption and row group, one to three rows of one to three
 /// cells (some `th`, some hidden, some with spans, ids or a sort key), some rows hidden, each
-/// cell holding a fragment, some also a form or a nested table (with [`Tables::Blocks`] also a
-/// heading or a list next to it), so data tables, layout tables and nested tables all come up.
+/// cell holding a fragment, some also a list next to it, a form or a nested table (with
+/// [`Tables::Blocks`] also a heading), so data tables, layout tables and nested tables all
+/// come up.
 fn table(rng: &mut Rng, depth: u32, word: &mut u32, tables: Tables) -> String {
     let role = ["", "", "", " role=presentation", " role=table"][rng.below(5) as usize];
     let mut out = format!("<table{role}>");
@@ -1003,9 +1004,7 @@ fn table(rng: &mut Rng, depth: u32, word: &mut u32, tables: Tables) -> String {
                 0 if tables == Tables::Blocks => {
                     inner.insert_str(0, &format!("<h3>h{word}</h3>"));
                 }
-                1 if tables == Tables::Blocks => {
-                    inner.push_str(&format!("<ul><li>l{word}</li></ul>"));
-                }
+                1 => inner.push_str(&format!("<ul><li>l{word}</li></ul>")),
                 2 => inner.push_str(&format!("<form>f{word}</form>")),
                 3 if depth > 0 => inner.push_str(&table(rng, depth - 1, word, tables)),
                 _ => {}
@@ -1052,8 +1051,29 @@ fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
         let mut word = 0;
         cases.push(fragment(&mut rng, 2, &mut word, Tables::Flat));
     }
+    // Below the cap a list reads as paragraphs (in flow too), so with lists the table
+    // decisions are compared, not the blocks.
+    let decision = |html: &str| {
+        let w = walked(html);
+        let tables = w
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, HBlock::Table(_)))
+            .count();
+        (tables, w.facts.layout_tables, w.facts.nested_tables)
+    };
     for case in &cases {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        if case.contains("<ul") {
+            for levels in [249, 250, 251, 252, 253, 300] {
+                assert_eq!(
+                    decision(&page(levels)),
+                    decision(&page(10)),
+                    "{levels}: {case}"
+                );
+            }
+            continue;
+        }
         assert_eq!(blocks(&page(300)), blocks(&page(10)), "flow: {case}");
         if case.contains("<table") {
             // The cap at the table, its row group, a row or a cell.
@@ -1110,6 +1130,12 @@ fn a_data_value_in_a_data_cell_is_not_written() {
         "<sup><data value=3>2</data></sup>",
         "<abbr title=T>A<data value=V>v</data></abbr> <abbr title=T>A</abbr>",
         "<em>x <data value=V>y</data> </em>z",
+        // Shapes the generator found: a space before ids, at a line start, at a line end,
+        // and across marks.
+        "<span> 1 <data value=V> 2 <span id=i3></span></data>w4w5</span>",
+        "<data value=V><abbr title=T hidden> 1 w2</abbr></data> 5 <span id=i6></span>w7",
+        "<div>w1</div> 10 <data value=V><abbr title=T hidden>w11</abbr></data>",
+        "<data value=V>w1 2 <em>w4 5 </em></data><span id=i6></span> 7 w8",
     ]
     .iter()
     .map(|s| (*s).to_owned())

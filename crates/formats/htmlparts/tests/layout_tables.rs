@@ -294,6 +294,14 @@ fn data_values_in_unwrapped_tables_are_written_once() {
         "<table><tr><td><em>x <data value=V></data></em> <a href=u><data value=W>w</data></a></td><td>y</td></tr></table>",
     );
     assert_eq!(shape(&b), lines(&["P:x V w (W) y"]));
+    // Known difference, pinned: in a layout cell a value inside raised text is not raised
+    // with it (the visible text decides the form), where flow raises both.
+    let b = blocks("<table><tr><td><sup><data value=3>2</data></sup></td></tr></table>");
+    assert_eq!(shape(&b), lines(&["P:\u{b2} (3)"]));
+    assert_eq!(
+        shape(&blocks("<sup><data value=3>2</data></sup>")),
+        lines(&["P:^(2 (3))"])
+    );
     // In a data table the value stays a sort key and is not written.
     let w = walked(
         "<table><tr><td><data value=5>five</data></td><td>b</td></tr>\
@@ -385,5 +393,133 @@ fn nested_layout_tables_are_read_in_linear_work() {
     }
     if let (Some(s), Some(l)) = (steps(&small), steps(&large)) {
         assert!(l <= s * 6, "{s} {l}");
+    }
+}
+
+#[test]
+fn nested_data_table_cells_keep_their_slots() {
+    // An empty or hidden cell keeps its slot up to the last cell with content in its row, so
+    // a value stays in its column.
+    let w = walked(
+        "<table><tr><th>K</th></tr><tr><td><table><tr><th>Name</th><th>Age</th></tr>\
+         <tr><td></td><td>42</td></tr><tr><td hidden>h</td><td>7</td></tr>\
+         <tr><td>Bob</td><td></td></tr><tr><td></td><td></td></tr></table></td></tr></table>",
+    );
+    let t = &tables_in(&w.blocks)[0];
+    assert_eq!(text(&t.rows[1][0].inlines), "Name / Age;  / 42;  / 7; Bob");
+    // Ids of empty cells stay in place.
+    let w = walked(
+        "<table><tr><th>K</th></tr><tr><td><table><tr><th>A</th><th>B</th></tr>\
+         <tr><td id=e></td><td>2</td><td id=f></td></tr></table></td></tr></table>",
+    );
+    assert_eq!(
+        text(&tables_in(&w.blocks)[0].rows[1][0].inlines),
+        "A / B; #e / 2#f"
+    );
+}
+
+#[test]
+fn a_list_directly_in_a_cell_decides_the_same_below_the_depth_cap() {
+    for (cell, layout) in [
+        ("<p>p</p><ul><li>u</li></ul>", true),
+        ("t<ul><li>u</li></ul>", true),
+        ("<ul><li>u</li></ul>t", true),
+        ("<ul><li>a</li><li>b</li></ul>", false),
+        ("<ol><li>a</li></ol><ul><li>b</li></ul>", false),
+        (
+            "<blockquote><p>p</p><ul><li>u</li></ul></blockquote>",
+            false,
+        ),
+    ] {
+        let case = format!(
+            "<table><tr><td>{cell}</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>"
+        );
+        for levels in [10, 300] {
+            let w = walked(&format!("<body>{}{case}", "<div>".repeat(levels)));
+            assert_eq!(
+                (tables_in(&w.blocks).is_empty(), w.facts.layout_tables),
+                (layout, u32::from(layout)),
+                "{levels}: {cell}"
+            );
+        }
+    }
+}
+
+/// A data table inside a data table, `n` levels, around `k` runs of text.
+fn nested_data(n: usize, k: usize) -> String {
+    format!(
+        "<body>{}{}{}",
+        "<table><tr><th>h</th></tr><tr><td>x".repeat(n),
+        "a<b>b</b>".repeat(k),
+        "</td></tr></table>".repeat(n)
+    )
+}
+
+#[test]
+fn nested_data_tables_are_flattened_in_linear_work() {
+    let w = walked(&nested_data(4, 2));
+    assert_eq!(w.facts.nested_tables, 3);
+    assert_eq!(
+        text(&tables_in(&w.blocks)[0].rows[1][0].inlines),
+        "x|h; x|h; x|h; xabab"
+    );
+    // Twice the levels and twice the text: about twice the work, not four times.
+    if let (Some(s), Some(l)) = (steps(&nested_data(40, 1000)), steps(&nested_data(80, 2000))) {
+        assert!(l <= s * 5 / 2, "{s} {l}");
+    }
+}
+
+#[test]
+fn a_stopped_walk_does_not_flatten_what_is_left() {
+    let page = nested_data(60, 2000);
+    let t = tree(&page);
+    let h = hidden(&t, &[], &|_| false);
+    let run = |limit: Option<u64>| {
+        let mut n = 0u64;
+        let before = work_steps();
+        let w = walk(
+            &t,
+            &h,
+            &ControlMap::default(),
+            &WalkOptions::default(),
+            &Caps::default(),
+            &mut || {
+                n += 1;
+                limit.is_none_or(|l| n <= l)
+            },
+        );
+        (w, n, work_steps().zip(before).map(|(a, b)| a - b))
+    };
+    let (full, ticks, _) = run(None);
+    assert!(!full.facts.stopped);
+    assert_eq!(full.facts.nested_tables, 59);
+    // Stopped where the tables start to close (each level ends a cell, a row, a row group
+    // and the table): every table still open is closed without being flattened, and its
+    // text is kept.
+    let (part, _, _) = run(Some(ticks - 4 * 60 + 4));
+    assert!(part.facts.stopped);
+    assert!(part.facts.nested_tables < 5, "{}", part.facts.nested_tables);
+    assert!(format!("{:?}", part.blocks).contains("\"a\""));
+}
+
+#[test]
+fn layout_rows_are_read_in_shown_order() {
+    // The first tfoot is shown last (as CSS does); a later one stays in its place.
+    let b = blocks(
+        "<table role=presentation><tfoot><tr><td>F1</td></tr></tfoot><tbody><tr><td>B</td>\
+         </tr></tbody><tfoot><tr><td>F2</td></tr></tfoot><tbody><tr><td>C</td></tr></tbody></table>",
+    );
+    assert_eq!(shape(&b), lines(&["P:B", "P:F2", "P:C", "P:F1"]));
+}
+
+#[test]
+fn presentation_with_an_aria_name_or_description_keeps_the_table() {
+    // ARIA: a global naming or describing attribute makes a browser ignore the role.
+    for attr in ["aria-label=x", "aria-labelledby=x", "aria-describedby=x"] {
+        let w = walked(&format!(
+            "<p id=x>d</p><table role=presentation {attr}><tr><td>a</td><td>b</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table>"
+        ));
+        assert_eq!(tables_in(&w.blocks).len(), 1, "{attr}");
     }
 }

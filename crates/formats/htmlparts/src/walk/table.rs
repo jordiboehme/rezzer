@@ -14,7 +14,8 @@
 //! value are 1; `rowspan` 0 runs to the end of the row group; a value that is not a number is
 //! 1; larger values are clamped to [`crate::Caps::max_col_span`] and
 //! [`crate::Caps::max_row_span`] as a browser does; every row span ends at the end of its row
-//! group. The first `thead` is shown first and every `tfoot` last, as a browser shows them.
+//! group. The first `thead` is shown first and the first `tfoot` last, as CSS shows them; the
+//! other row groups stay in document order.
 //!
 //! Hidden content is never shown. A hidden cell keeps its slot as an empty cell (same spans),
 //! so the cells after it stay in their columns. A row with no shown cell (a hidden row, a row
@@ -45,8 +46,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::inline::{append, collapse, plain, text_of, trimmed};
+use super::inline::{collapse, plain};
 use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
+use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker};
 use crate::{NodeId, NodeKind, Ns, Tree, work};
 
@@ -100,6 +102,8 @@ pub(super) struct CellBuild {
     pub(super) shape: CellShape,
     /// `data-sort-value` is set on it.
     sort_attr: bool,
+    /// Below the depth cap: the containers opened up to it ([`Walker::list_in_cell`]).
+    pub(super) framers: u32,
     header: bool,
     row_scope: bool,
     /// 0: to the end of the row group.
@@ -408,6 +412,7 @@ impl Walker<'_> {
                 ..CellShape::default()
             },
             sort_attr,
+            framers: self.flat_framers.last().copied().unwrap_or(0),
             header: local == "th",
             row_scope: tree
                 .attr(id, "scope")
@@ -446,6 +451,7 @@ impl Walker<'_> {
         }
         let cell = self.cell_build(id, local, false);
         let close = self.push_frame(id, Kind::Cell(cell));
+        self.open_cells = self.open_cells.saturating_add(1);
         for v in ids {
             self.top().inl.push(HInline::Id(v));
         }
@@ -772,13 +778,24 @@ pub(super) struct TableFacts {
     pub(super) values: u32,
 }
 
+/// Where a table ends: inside a table cell (a data table is then kept lazy, it may be
+/// flattened), and whether the walk was stopped.
+#[derive(Clone, Copy)]
+pub(super) struct Ending {
+    pub(super) in_cell: bool,
+    pub(super) stopped: bool,
+}
+
 /// Ends a table: what it gives its container, in order, and its facts. `stray`: the blocks
 /// the table frame holds outside its cells.
 pub(super) fn finish(
     mut t: TableBuild,
     stray: Vec<HBlock>,
     chunks: &mut Chunks,
+    inls: &mut Inls,
+    at: Ending,
 ) -> (Out, TableFacts) {
+    let Ending { in_cell, stopped } = at;
     let mut ids = std::mem::take(&mut t.ids);
     let moved = route(stray, &mut t.before, &mut ids);
     let mut out = std::mem::take(&mut t.before);
@@ -794,15 +811,19 @@ pub(super) fn finish(
             structure |= !c.hidden && c.shape.structure();
         }
     }
-    // The first thead first, every tfoot last.
+    // As CSS shows them (CSS 2.1, 17.2): the first thead first, the first tfoot last; other
+    // row groups, later theads and tfoots too, in document order.
     let mut groups = t.groups;
     let head = groups
         .iter()
         .position(|g| g.section == Section::Head)
         .map(|i| groups.remove(i));
     let has_head = head.is_some();
-    let (feet, body): (Vec<GroupBuild>, Vec<GroupBuild>) =
-        groups.into_iter().partition(|g| g.section == Section::Foot);
+    let feet = groups
+        .iter()
+        .position(|g| g.section == Section::Foot)
+        .map(|i| groups.remove(i));
+    let body = groups;
     let mut rows: Vec<Vec<Placed>> = Vec::new();
     let mut heads: Vec<(bool, usize)> = Vec::new();
     let mut unsure = false;
@@ -863,9 +884,11 @@ pub(super) fn finish(
     // only without a table model error).
     let one_row = rows.len() == 1;
     let by_cells = !marked && (structure || one_row || (!unsure && width == 1));
-    if t.marks.presentation || by_cells {
-        facts.layout = !t.marks.presentation;
-        let mut left = t.description.is_some() || header_rows > 0 || header_column;
+    // A stopped walk flattens nothing more: the table is read like a layout table, its
+    // content kept as it is (the walk reports that it stopped).
+    if t.marks.presentation || by_cells || stopped {
+        facts.layout = by_cells && !t.marks.presentation && !stopped;
+        let mut left = !stopped && (t.description.is_some() || header_rows > 0 || header_column);
         let mut lead: Vec<String> = t.id.into_iter().collect();
         lead.append(&mut caption_ids);
         let mut content = Seq::default();
@@ -923,7 +946,7 @@ pub(super) fn finish(
             }
         }
         layout::place_ids(chunks, &mut content, lead, ids);
-        facts.left_out = u32::from(left);
+        facts.left_out = u32::from(left && !stopped);
         let mut seq = Seq::default();
         chunks.push(&mut seq, out);
         chunks.join(&mut seq, content);
@@ -933,36 +956,39 @@ pub(super) fn finish(
     let mut flat = Flat::default();
     let mut sort: BTreeMap<usize, u64> = BTreeMap::new();
     let last = rows.len() - 1;
-    let mut out_rows: Vec<Vec<HCell>> = Vec::with_capacity(rows.len());
+    let mut out_rows: Vec<Vec<LCell>> = Vec::with_capacity(rows.len());
     for (r, row) in rows.into_iter().enumerate() {
         let n = row.len();
         let mut cells = Vec::with_capacity(n);
         for (c, p) in row.into_iter().enumerate() {
             work::add(1);
-            let mut inlines = if p.cell.hidden {
-                Vec::new()
+            let mut seq = if p.cell.hidden {
+                ISeq::default()
             } else {
                 let blocks = chunks.take(p.cell.seq);
-                flatten(blocks, &mut flat)
+                flatten(blocks, inls, &mut flat)
             };
             if !unsure
                 && let Some(key) = &p.cell.sort_key
-                && collapse(key) != collapse(&text_of(&inlines))
+                && collapse(key) != collapse(&inls.text(&seq))
             {
                 *sort
                     .entry(usize::try_from(p.x).unwrap_or(usize::MAX))
                     .or_default() += 1;
             }
             if r == 0 && c == 0 && !caption_ids.is_empty() {
-                let mut first: Vec<HInline> = std::mem::take(&mut caption_ids)
+                let first: Vec<HInline> = std::mem::take(&mut caption_ids)
                     .into_iter()
                     .map(HInline::Id)
                     .collect();
-                first.append(&mut inlines);
-                inlines = first;
+                inls.push_front(&mut seq, first);
             }
             if r == last && c + 1 == n {
-                inlines.extend(std::mem::take(&mut ids).into_iter().map(HInline::Id));
+                let end: Vec<HInline> = std::mem::take(&mut ids)
+                    .into_iter()
+                    .map(HInline::Id)
+                    .collect();
+                inls.push(&mut seq, end);
             }
             let col_span = if unsure {
                 p.cell.col_span
@@ -970,8 +996,8 @@ pub(super) fn finish(
                 let room = width.saturating_sub(p.x).max(1);
                 u32::try_from(u64::from(p.cell.col_span).min(room)).unwrap_or(p.cell.col_span)
             };
-            cells.push(HCell {
-                inlines,
+            cells.push(LCell {
+                seq,
                 row_span: p.row_span,
                 col_span,
                 header: p.cell.header,
@@ -982,7 +1008,7 @@ pub(super) fn finish(
     facts.nested = flat.nested;
     facts.left_out = flat.left_out;
     facts.values = flat.values;
-    out.push(HBlock::Table(HTable {
+    let table = Lazy {
         caption,
         header_rows,
         rows: out_rows,
@@ -990,7 +1016,13 @@ pub(super) fn finish(
         sort_keys: sort.into_iter().collect(),
         description: t.description,
         id: t.id,
-    }));
+    };
+    // Inside a cell it may still be flattened into an outer data table: kept, not built.
+    out.push(if in_cell {
+        inls.keep(table)
+    } else {
+        HBlock::Table(inls.build(table))
+    });
     (Out::Blocks(out), facts)
 }
 
@@ -1003,46 +1035,35 @@ struct Flat {
     values: u32,
 }
 
-/// Adds the inlines of one block to a cell's inlines: a line break before them when both have
-/// content. `content`: `out` has content. Marked `data` values are left out: in a data table
-/// they are sort keys.
-fn push_part(out: &mut Vec<HInline>, content: &mut bool, part: Vec<HInline>, flat: &mut Flat) {
+/// Adds the inlines of one block to a cell's text. Marked `data` values are left out: in a
+/// data table they are sort keys.
+fn push_part(cell: &mut CellText, inls: &mut Inls, part: Vec<HInline>, flat: &mut Flat) {
     let (part, taken) = layout::strip(part);
     flat.values = flat.values.saturating_add(taken);
-    let has = part
-        .iter()
-        .any(|i| !matches!(i, HInline::Id(_) | HInline::Break));
-    if has && *content {
-        out.push(HInline::Break);
-    }
-    *content |= has;
-    for i in part {
-        work::add(1);
-        append(out, i);
-    }
+    cell.part(inls, part);
 }
 
-/// A cell's blocks as inlines, a line break between blocks; a data table inside a cell is
-/// flattened by [`nested`].
-fn flatten(blocks: Vec<HBlock>, flat: &mut Flat) -> Vec<HInline> {
-    let mut out = Vec::new();
-    let mut content = false;
+/// A cell's blocks as text, a line break between blocks; a data table inside it is
+/// flattened by [`Inls::flatten_lazy`].
+fn flatten(blocks: Vec<HBlock>, inls: &mut Inls, flat: &mut Flat) -> ISeq {
+    let mut cell = CellText::new();
     for b in blocks {
-        push_block(&mut out, &mut content, b, flat);
+        push_block(&mut cell, inls, b, flat);
     }
-    trimmed(out)
+    cell.done(inls)
 }
 
 fn ids_of(id: Option<String>) -> Vec<HInline> {
     id.into_iter().map(HInline::Id).collect()
 }
 
-fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut Flat) {
+fn push_block(cell: &mut CellText, inls: &mut Inls, b: HBlock, flat: &mut Flat) {
+    work::add(1);
     match b {
         HBlock::Heading { inlines, id, .. } | HBlock::Paragraph { inlines, id, .. } => {
             let mut part = ids_of(id);
             part.extend(inlines);
-            push_part(out, content, part, flat);
+            push_part(cell, inls, part, flat);
         }
         HBlock::List {
             ordered,
@@ -1051,10 +1072,10 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut 
             items,
             id,
         } => {
-            push_part(out, content, ids_of(id), flat);
+            push_part(cell, inls, ids_of(id), flat);
             let first = i64::from(start.unwrap_or(1));
             for (k, item) in items.into_iter().enumerate() {
-                let mut part = Vec::new();
+                let mut seq = flatten(item, inls, flat);
                 if ordered {
                     let n = numbers
                         .as_ref()
@@ -1062,18 +1083,15 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut 
                         .unwrap_or_else(|| {
                             first.saturating_add(i64::try_from(k).unwrap_or(i64::MAX))
                         });
-                    part.push(plain(&format!("{n}. ")));
+                    inls.push_front(&mut seq, vec![plain(&format!("{n}. "))]);
                 }
-                for i in flatten(item, flat) {
-                    append(&mut part, i);
-                }
-                push_part(out, content, part, flat);
+                cell.rope(inls, seq);
             }
         }
         HBlock::Quote { blocks, id, .. } | HBlock::Aside { blocks, id } => {
-            push_part(out, content, ids_of(id), flat);
+            push_part(cell, inls, ids_of(id), flat);
             for b in blocks {
-                push_block(out, content, b, flat);
+                push_block(cell, inls, b, flat);
             }
         }
         HBlock::Code { text, id, .. } => {
@@ -1092,7 +1110,7 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut 
                     });
                 }
             }
-            push_part(out, content, part, flat);
+            push_part(cell, inls, part, flat);
         }
         HBlock::Rule => {}
         HBlock::Details {
@@ -1103,9 +1121,9 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut 
         } => {
             let mut part = ids_of(id);
             part.extend(summary);
-            push_part(out, content, part, flat);
+            push_part(cell, inls, part, flat);
             for b in blocks {
-                push_block(out, content, b, flat);
+                push_block(cell, inls, b, flat);
             }
         }
         HBlock::Figure {
@@ -1113,55 +1131,53 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut 
             caption,
             id,
         } => {
-            push_part(out, content, ids_of(id), flat);
+            push_part(cell, inls, ids_of(id), flat);
             for b in blocks {
-                push_block(out, content, b, flat);
+                push_block(cell, inls, b, flat);
             }
-            push_part(out, content, caption, flat);
+            push_part(cell, inls, caption, flat);
         }
         HBlock::Table(t) => {
             flat.nested = flat.nested.saturating_add(1);
-            let left = t.description.is_some()
-                || t.header_rows > 0
-                || t.header_column
-                || !t.sort_keys.is_empty();
-            flat.left_out = flat.left_out.saturating_add(u32::from(left));
-            push_part(out, content, nested(t), flat);
+            let lazy = match inls.take_lazy(&t) {
+                Some(l) => l,
+                // A built table (none is built inside a cell; kept for safety).
+                None => lazy_of(t, inls),
+            };
+            flat.left_out = flat.left_out.saturating_add(u32::from(lazy.has_facts()));
+            let seq = inls.flatten_lazy(lazy);
+            cell.rope(inls, seq);
         }
     }
 }
 
-/// A data table inside a data cell as inlines (R18): its caption, then its cells joined with
-/// " / " and its rows with "; ", so its row breaks stay. Its description, header rows,
-/// header column and sort keys are left out (counted by the caller).
-fn nested(t: HTable) -> Vec<HInline> {
-    let mut out = ids_of(t.id);
-    if let Some(c) = t.caption {
-        for i in c {
-            append(&mut out, i);
-        }
-        out.push(HInline::Break);
+/// A built table as a lazy one.
+fn lazy_of(t: HTable, inls: &mut Inls) -> Lazy {
+    let rows = t
+        .rows
+        .into_iter()
+        .map(|r| {
+            r.into_iter()
+                .map(|c| {
+                    let mut seq = ISeq::default();
+                    inls.push(&mut seq, c.inlines);
+                    LCell {
+                        seq,
+                        row_span: c.row_span,
+                        col_span: c.col_span,
+                        header: c.header,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Lazy {
+        caption: t.caption,
+        header_rows: t.header_rows,
+        rows,
+        header_column: t.header_column,
+        sort_keys: t.sort_keys,
+        description: t.description,
+        id: t.id,
     }
-    // Separators go between cells with content only; ids of empty cells stay in place.
-    let mut any_row = false;
-    for row in t.rows {
-        let mut in_row = false;
-        for c in row {
-            let has = c.inlines.iter().any(|i| !matches!(i, HInline::Id(_)));
-            if has {
-                if in_row {
-                    append(&mut out, plain(" / "));
-                } else if any_row {
-                    append(&mut out, plain("; "));
-                }
-                in_row = true;
-            }
-            for i in c.inlines {
-                work::add(1);
-                append(&mut out, i);
-            }
-        }
-        any_row |= in_row;
-    }
-    out
 }
