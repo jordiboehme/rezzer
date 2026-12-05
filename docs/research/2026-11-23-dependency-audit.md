@@ -535,7 +535,7 @@ Call sites in pdfparts:
 
 - `parse/lexer.rs`: the lexer stores the parsed value as f64. It was already parsed as f64 and only cast down.
 - `objects.rs`: `number()` and `get_int` narrow the real to f32 first and check that it is finite. So a value past the f32 range is `None` as before.
-- `revisions.rs` (`value_text`) and `forms.rs` (field value): the real is printed as f32, so the text gets no new digits. A field value with more than about 7 significant digits would be more faithful as f64; this is left as it was on purpose.
+- `revisions.rs` (`value_text`) and `forms.rs` (field value): the real was printed as f32 in d3676249. d1f2284e prints the full f64 in its shortest form, so a value like 1234567.89 keeps all its digits (it was 1234567.9) and 0.1 stays 0.1. No golden changed.
 
 No other code puts f32 into lopdf objects. The scorecard crate only uses `Document::load_mem`.
 
@@ -558,4 +558,4 @@ The scorecard and regions tables of all three are byte-identical. The baseline t
 - rmcp and rmcp-macros stay at 3.11.0. 3.12.1 is still the newest. It still answers an over-long stdio line itself, so one request id gets two answers. The follow-up upstream (configured limit in the message, late ids) is not released.
 - hayro, hayro-interpret and hayro-syntax stay at 0.8.0. 0.9.0 is still the newest. #1620 (`font_cache_key` replacement) and #1864 (i32 overflow in the glyph cache) are still open. A likely fix for #1865 (#1908) is on main but not released.
 - Rust stays at 1.99.1. There is no 1.99.2. 1.100.0 and 1.100.1 have open regressions that touch the gate (#166324 debuginfo on x86_64-pc-windows-msvc, #164727 coherence time).
-- Not in this update: rustls 0.23.48 (vision branch), CI pins (own PR on main).
+- Not in this update: rustls stays at 0.23.46 (Jordi, 2026-12-05): 0.23.48 deprecates `ring::default_provider()` with no replacement, and the ring provider is a recorded exception. CI pins are in their own PR on main.
