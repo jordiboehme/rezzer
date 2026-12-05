@@ -24,10 +24,11 @@
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat: runs of text that sat in
 //! different elements become neighbours, and a run after a line-breaking element starts with
-//! a line break the cap kept ([`Tree::cap_break`]). When one of the elements behind that
-//! break is shown, the walk reads it as a block boundary (in `pre`, as one line break, never
-//! doubled and never leading the block); when all of them are hidden, the break is dropped,
-//! so the page reads as it does above the cap.
+//! a line break the cap kept. The walk drops that break and decides itself: it collects the
+//! line-breaking elements that ended before each flat node ([`Tree::cap_break`]) across the
+//! runs it leaves out, and when one of them is shown it reads a block boundary before the
+//! next shown run (in `pre`, one line break, never doubled and never leading the block). So
+//! the page reads as it does above the cap.
 
 use std::collections::BTreeMap;
 
@@ -398,6 +399,9 @@ struct Walker<'a> {
     address: Vec<(usize, bool)>,
     raw_markup: u32,
     not_read: u32,
+    /// Below the depth cap: the flat parent and the line-breaking elements that ended since
+    /// the last shown run of text in it ([`Tree::cap_break`]), hidden runs between included.
+    pending: Option<(Option<NodeId>, Vec<NodeId>)>,
 }
 
 /// Walks the shown content of `tree` into blocks. `controls`, `opts` and `caps` are read by
@@ -425,6 +429,7 @@ pub fn walk(
         address: Vec::new(),
         raw_markup: 0,
         not_read: 0,
+        pending: None,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -446,6 +451,7 @@ pub fn walk(
             break;
         }
         work::add(1);
+        w.collect_breaks(id);
         match tree.kind(id) {
             NodeKind::Text(t) => {
                 if !hidden.is_hidden(id) {
@@ -957,30 +963,24 @@ impl Walker<'_> {
             self.raw_markup = self.raw_markup.saturating_add(1);
             return;
         }
-        // The line break the depth cap kept for the line-breaking elements that ended between
-        // this run and the one before it (never one of the page's own). When all of them are
-        // hidden, a browser shows no break there: it is dropped.
+        // Below the depth cap: the line break the cap added is replaced by the walk's own
+        // decision. A line breaks before this run when one of the line-breaking elements that
+        // ended since the last shown run is shown; when all of them are hidden, a browser
+        // shows no break there.
         let mut t = t;
-        let mut marker = false;
-        if let Some(by) = tree.cap_break(id)
-            && let Some(rest) = t.strip_prefix('\n')
-        {
-            if by.iter().any(|&e| !self.hidden.is_hidden(e)) {
-                marker = true;
-            } else {
-                t = rest;
-            }
+        if tree.cap_newline(id) {
+            t = t.strip_prefix('\n').unwrap_or(t);
         }
+        let marker = self
+            .pending
+            .take()
+            .is_some_and(|(_, by)| by.iter().any(|&e| !self.hidden.is_hidden(e)));
         match self.mode() {
             Mode::Code => {
                 if let Kind::Code { text, brk, .. } = &mut self.top().kind {
-                    let mut s = t;
-                    if marker
-                        && (text.is_empty() || text.ends_with('\n') || s[1..].starts_with('\n'))
-                    {
-                        // Not leading the block, and never doubled.
-                        s = &s[1..];
-                    }
+                    // One line break, not leading the block and never doubled.
+                    *brk |= marker;
+                    let s = t;
                     if s.is_empty() {
                         return;
                     }
@@ -1003,6 +1003,21 @@ impl Walker<'_> {
                 }
                 self.fold(t);
             }
+        }
+    }
+
+    /// Collects the line-breaking elements the depth cap recorded before `id`, across the
+    /// runs the walk leaves out, until the next shown run of the same flat parent.
+    fn collect_breaks(&mut self, id: NodeId) {
+        let parent = self.tree.parent(id);
+        if self.pending.as_ref().is_some_and(|(p, _)| *p != parent) {
+            self.pending = None;
+        }
+        if let Some(by) = self.tree.cap_break(id) {
+            self.pending
+                .get_or_insert_with(|| (parent, Vec::new()))
+                .1
+                .extend_from_slice(by);
         }
     }
 

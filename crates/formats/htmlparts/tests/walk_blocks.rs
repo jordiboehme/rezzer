@@ -839,3 +839,67 @@ fn walk_work_is_one_step_per_node() {
         assert!(l as usize <= large.len() * 2, "{l} {}", large.len());
     }
 }
+
+/// A small fixed-seed generator for the metamorphic test (xorshift64).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+}
+
+/// A short sequence of shown and hidden `div`, `p` and `span` elements and text, at most two
+/// levels deep. Words are numbered, so a glued or lost word shows.
+fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
+    let mut out = String::new();
+    for _ in 0..=rng.below(4) {
+        if depth == 0 || rng.below(3) == 0 {
+            *word += 1;
+            out.push_str(&format!("w{word}"));
+            continue;
+        }
+        let tag = ["div", "p", "span"][rng.below(3) as usize];
+        let attr = if rng.below(3) == 0 { " hidden" } else { "" };
+        let inner = fragment(rng, depth - 1, word);
+        out.push_str(&format!("<{tag}{attr}>{inner}</{tag}>"));
+    }
+    out
+}
+
+/// Metamorphic: a page nested past the depth cap reads like the same page above it. The
+/// reviewer's probes come first, then generated sequences.
+#[test]
+fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
+    let mut cases: Vec<String> = [
+        "<div>X</div><div hidden>H</div>B",
+        "<p>X</p><div hidden>H</div>B",
+        "<div>X</div><p hidden>H</p>B",
+        "<div>A<p>M</p><div hidden>H</div>B</div>",
+        "<div>A<div hidden>H</div>B</div>",
+        "<div>X<div hidden>H</div></div>B",
+        "<b>A</b> B",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let mut rng = Rng(0x5eed_b3a2);
+    for _ in 0..400 {
+        let mut word = 0;
+        cases.push(fragment(&mut rng, 2, &mut word));
+    }
+    for case in &cases {
+        let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        assert_eq!(blocks(&page(300)), blocks(&page(10)), "flow: {case}");
+        // In `pre`: 252 divs put it one above the cap, so its content is flattened into it.
+        let pre = |levels: usize| format!("<body>{}<pre>{case}</pre>", "<div>".repeat(levels));
+        assert_eq!(blocks(&pre(252)), blocks(&pre(10)), "pre: {case}");
+    }
+}

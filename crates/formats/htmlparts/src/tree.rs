@@ -104,10 +104,12 @@ pub struct Tree {
     /// Light children of a host whose shadow root the depth cap flattened: no slot can be
     /// matched for them any more.
     pub(crate) slot_lost: BTreeSet<NodeId>,
-    /// Text runs that start with a line break the depth cap put there (see [`Tree::cap_depth`]),
-    /// not one of the page's own, with the line-breaking elements that ended between the run
-    /// and the one before it.
+    /// For nodes the depth cap flattened (see [`Tree::cap_depth`]): the line-breaking elements
+    /// that ended right before the node, when there were any.
     pub(crate) cap_breaks: BTreeMap<NodeId, Vec<NodeId>>,
+    /// Text runs that start with a line break the depth cap put there, not one of the page's
+    /// own.
+    pub(crate) cap_newlines: BTreeSet<NodeId>,
 }
 
 impl Tree {
@@ -123,6 +125,7 @@ impl Tree {
             shadow_lifted: BTreeSet::new(),
             slot_lost: BTreeSet::new(),
             cap_breaks: BTreeMap::new(),
+            cap_newlines: BTreeSet::new(),
         }
     }
 
@@ -171,12 +174,18 @@ impl Tree {
         self.shadow_lifted.contains(&id)
     }
 
-    /// For a text node that starts with a line break the depth cap added: the line-breaking
-    /// elements that ended between it and the run before it, which the cap flattened. The
-    /// break stands for them, so it is shown only when one of them is. `None` for any other
-    /// node (its line breaks are the page's own).
+    /// For a node the depth cap flattened: the line-breaking elements that ended right before
+    /// it in the page, which the flat list no longer shows. A reader of the flat list
+    /// collects them across the nodes it leaves out (hidden runs) and breaks the line before
+    /// the next shown run when one of them is shown. `None` when no such element ended there.
     pub fn cap_break(&self, id: NodeId) -> Option<&[NodeId]> {
         self.cap_breaks.get(&id).map(Vec::as_slice)
+    }
+
+    /// True when the text node starts with a line break the depth cap added for the elements
+    /// of [`Tree::cap_break`] (its own text starts after it).
+    pub fn cap_newline(&self, id: NodeId) -> bool {
+        self.cap_newlines.contains(&id)
     }
 
     /// The number of nodes in the arena, the document included.
@@ -363,10 +372,10 @@ impl Tree {
                 && let NodeKind::Text(cur) = &mut self.node_mut(id).kind
             {
                 // Kept apart, the runs still keep the line break between them, at the start of
-                // the later run: that run sits in an ancestor of the earlier one's parent, so
-                // when it is hidden the earlier one is too, and a shown break is never lost.
+                // the later run. Whether a browser shows it depends on which of the elements
+                // behind it are hidden: `cap_breaks` names them for the reader.
                 cur.insert(0, '\n');
-                self.cap_breaks.insert(id, std::mem::take(&mut breakers));
+                self.cap_newlines.insert(id);
             }
             if let (true, Some(&last)) = (joins, out.last()) {
                 // Two runs of text that an element used to separate: a line-breaking element
@@ -396,6 +405,9 @@ impl Tree {
                 }
                 if slot_lost {
                     self.slot_lost.insert(id);
+                }
+                if !breakers.is_empty() {
+                    self.cap_breaks.insert(id, std::mem::take(&mut breakers));
                 }
             }
             line_break = false;
