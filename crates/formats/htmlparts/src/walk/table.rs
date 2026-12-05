@@ -253,8 +253,9 @@ fn row_span(v: Option<&str>, max: u32) -> u32 {
 }
 
 /// Blocks a table holds outside its cells: paragraphs of ids only give their ids, the rest is
-/// shown before the table.
-fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) {
+/// shown before the table. Returns how many blocks moved before it.
+fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) -> u32 {
+    let mut moved = 0u32;
     for b in blocks {
         match b {
             HBlock::Paragraph { inlines, id, .. }
@@ -266,9 +267,13 @@ fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) {
                     _ => None,
                 }));
             }
-            b => before.push(b),
+            b => {
+                moved = moved.saturating_add(1);
+                before.push(b);
+            }
         }
     }
+    moved
 }
 
 /// The page's ids and the text of the elements `aria-describedby` names, read once per walk.
@@ -403,7 +408,8 @@ impl Walker<'_> {
             }
             if let Kind::Table(b) = &mut self.frames[t].kind {
                 let b = &mut **b;
-                route(stray, &mut b.before, &mut b.ids);
+                let moved = route(stray, &mut b.before, &mut b.ids);
+                self.table_stray = self.table_stray.saturating_add(moved);
                 ids = std::mem::take(&mut b.ids);
             }
         }
@@ -498,8 +504,9 @@ impl Walker<'_> {
 struct Occupancy {
     /// Maximal runs of held columns: start to end.
     runs: BTreeMap<u64, u64>,
-    /// The cells: start column to end column and whether the cell heads its rows.
-    cells: BTreeMap<u64, (u64, bool)>,
+    /// The cells: start column to end column, whether the cell heads its rows, and the kept
+    /// row of the table it starts in.
+    cells: BTreeMap<u64, (u64, bool, usize)>,
     /// The row where cells stop holding their slots, to their start columns.
     ends: BTreeMap<usize, Vec<u64>>,
 }
@@ -513,7 +520,7 @@ impl Occupancy {
             }
             for s in entry.remove() {
                 work::add(1);
-                if let Some((e, _)) = self.cells.remove(&s) {
+                if let Some((e, _, _)) = self.cells.remove(&s) {
                     self.unrun(s, e);
                 }
             }
@@ -534,9 +541,9 @@ impl Occupancy {
     }
 
     /// Holds `[s, e)` until row `end`.
-    fn hold(&mut self, s: u64, e: u64, end: usize, heads: bool) {
+    fn hold(&mut self, s: u64, e: u64, end: usize, heads: (bool, usize)) {
         work::add(1);
-        self.cells.insert(s, (e, heads));
+        self.cells.insert(s, (e, heads.0, heads.1));
         self.ends.entry(end).or_default().push(s);
         let mut start = s;
         let mut stop = e;
@@ -565,9 +572,9 @@ impl Occupancy {
         self.runs.range(x..).next().map(|(&s, _)| s)
     }
 
-    /// Whether the cell holding column 0 heads its rows.
-    fn heads_column_0(&self) -> bool {
-        self.cells.get(&0).is_some_and(|c| c.1)
+    /// Whether the cell holding column 0 heads its rows, and the kept row it starts in.
+    fn heads_column_0(&self) -> (bool, usize) {
+        self.cells.get(&0).map_or((false, 0), |c| (c.1, c.2))
     }
 }
 
@@ -579,12 +586,13 @@ struct Placed {
 }
 
 /// Places the cells of one row group and adds its kept rows to `rows`, with per kept row
-/// whether its first column holds a header cell (`heads`). `unsure`: a span ran into a held
+/// whether its first column holds a header cell and the kept row that cell starts in
+/// (`heads`). `unsure`: a span ran into a held
 /// slot (from then on positions are not read).
 fn place_group(
     g: GroupBuild,
     rows: &mut Vec<Vec<Placed>>,
-    heads: &mut Vec<bool>,
+    heads: &mut Vec<(bool, usize)>,
     unsure: &mut bool,
 ) {
     let n = g.rows.len();
@@ -615,8 +623,10 @@ fn place_group(
     for (i, row) in g.rows.into_iter().enumerate() {
         occ.expire(i);
         let mut cur = 0u64;
-        let mut first: Option<bool> = None;
-        let mut held: Vec<(u64, u64, usize, bool)> = Vec::new();
+        // The kept row this row becomes (a row with a cell spanning down is always kept).
+        let at = rows.len();
+        let mut first: Option<(bool, usize)> = None;
+        let mut held: Vec<(u64, u64, usize, (bool, usize))> = Vec::new();
         let mut placed = Vec::with_capacity(row.cells.len());
         for cell in row.cells {
             work::add(1);
@@ -630,10 +640,10 @@ fn place_group(
                 }
                 cur = end;
                 if x == 0 {
-                    first = Some(cell.heads_row());
+                    first = Some((cell.heads_row(), at));
                 }
                 if r > 1 {
-                    held.push((x, end, i + r, cell.heads_row()));
+                    held.push((x, end, i + r, (cell.heads_row(), at)));
                 }
             }
             // Rows left out between do not count.
@@ -680,11 +690,19 @@ fn empty_table(id: Option<String>, caption: Option<Vec<HInline>>, ids: Vec<Strin
     }]
 }
 
-/// Ends a table: the blocks it gives its container, in order. `stray`: the blocks the table
-/// frame holds outside its cells.
-pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
+/// What ending a table found besides its blocks.
+pub(super) struct TableFacts {
+    /// Cell spans overlap: the header column and sort keys were not read.
+    pub(super) model_error: bool,
+    /// Blocks outside the cells moved before the table.
+    pub(super) stray: u32,
+}
+
+/// Ends a table: the blocks it gives its container, in order, and its facts. `stray`: the
+/// blocks the table frame holds outside its cells.
+pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, TableFacts) {
     let mut ids = std::mem::take(&mut t.ids);
-    route(stray, &mut t.before, &mut ids);
+    let moved = route(stray, &mut t.before, &mut ids);
     let mut out = std::mem::take(&mut t.before);
     // The first thead first, every tfoot last.
     let mut groups = t.groups;
@@ -696,7 +714,7 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
     let (feet, body): (Vec<GroupBuild>, Vec<GroupBuild>) =
         groups.into_iter().partition(|g| g.section == Section::Foot);
     let mut rows: Vec<Vec<Placed>> = Vec::new();
-    let mut heads: Vec<bool> = Vec::new();
+    let mut heads: Vec<(bool, usize)> = Vec::new();
     let mut unsure = false;
     let mut head_rows = 0;
     for (k, g) in head.into_iter().chain(body).chain(feet).enumerate() {
@@ -706,12 +724,27 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
             head_rows = rows.len() - before;
         }
     }
-    let caption = t
-        .caption
-        .filter(|c| c.iter().any(|i| !matches!(i, HInline::Id(_))));
+    // A caption with no text gives no caption; its ids go to the start of the first cell.
+    let mut caption_ids: Vec<String> = Vec::new();
+    let caption = match t.caption {
+        Some(c) if c.iter().any(|i| !matches!(i, HInline::Id(_))) => Some(c),
+        Some(c) => {
+            caption_ids.extend(c.into_iter().filter_map(|i| match i {
+                HInline::Id(v) => Some(v),
+                _ => None,
+            }));
+            None
+        }
+        None => None,
+    };
+    let facts = TableFacts {
+        model_error: unsure,
+        stray: moved,
+    };
     if rows.is_empty() {
-        out.extend(empty_table(t.id, caption, ids));
-        return out;
+        caption_ids.append(&mut ids);
+        out.extend(empty_table(t.id, caption, caption_ids));
+        return (out, facts);
     }
     let header_rows = if head_rows > 0 {
         head_rows
@@ -720,8 +753,12 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
             .take_while(|r| !r.is_empty() && r.iter().all(|p| p.cell.header))
             .count()
     };
-    let header_column =
-        !unsure && rows.len() > header_rows && heads[header_rows..].iter().all(|h| *h);
+    // A header cell of a header row that spans into the body does not start the body rows.
+    let header_column = !unsure
+        && rows.len() > header_rows
+        && heads[header_rows..]
+            .iter()
+            .all(|&(h, from)| h && from >= header_rows);
     // The real width: the column after the last one a cell starts in. A span past it covers
     // columns no cell starts in, so it ends there (only the last cell of a row can reach it,
     // so no cell moves).
@@ -752,6 +789,14 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
                     .entry(usize::try_from(p.x).unwrap_or(usize::MAX))
                     .or_default() += 1;
             }
+            if r == 0 && c == 0 && !caption_ids.is_empty() {
+                let mut first: Vec<HInline> = std::mem::take(&mut caption_ids)
+                    .into_iter()
+                    .map(HInline::Id)
+                    .collect();
+                first.append(&mut inlines);
+                inlines = first;
+            }
             if r == last && c + 1 == n {
                 inlines.extend(std::mem::take(&mut ids).into_iter().map(HInline::Id));
             }
@@ -779,7 +824,7 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> Vec<HBlock> {
         description: t.description,
         id: t.id,
     }));
-    out
+    (out, facts)
 }
 
 /// Adds the inlines of one block to a cell's inlines: a line break before them when both have

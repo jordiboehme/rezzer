@@ -261,6 +261,10 @@ fn header_column_when_every_body_row_starts_with_th() {
          <tr><th rowspan=2>a</th><td>1</td></tr><tr><td>2</td></tr></table>",
     );
     assert!(t.header_column);
+    // A header-row th spanning into the body does not start the body rows.
+    let t = table("<table><tr><th rowspan=2>H</th><th>A</th></tr><tr><td>1</td></tr></table>");
+    assert_eq!(t.header_rows, 1);
+    assert!(!t.header_column);
     // A hidden header cell keeps its slot but is no header column.
     let t =
         table("<table><tr><th>N</th><th>V</th></tr><tr><th hidden>a</th><td>1</td></tr></table>");
@@ -304,6 +308,14 @@ fn overlapping_spans_keep_their_spans_and_drop_column_facts() {
     );
     assert!(t.sort_keys.is_empty());
     assert!(!t.header_column);
+    // The left-out facts are counted, never a silent gap; a table without overlap is not.
+    let facts = |html: &str| walked_with(&tree(html), &Caps::default()).facts;
+    let f = facts(
+        "<table><tr><th>A</th><th rowspan=2>b</th><th>C</th><th>D</th></tr>\
+         <tr><th colspan=3>c</th><td data-sort-value=k>d</td></tr></table>\
+         <table><tr><td rowspan=2>a</td><td>b</td></tr><tr><td>c</td></tr></table>",
+    );
+    assert_eq!(f.table_model_errors, 1);
 }
 
 #[test]
@@ -380,6 +392,17 @@ fn empty_and_caption_only_tables() {
 }
 
 #[test]
+fn ids_in_a_caption_without_text_are_kept() {
+    let t = table("<table><caption><span id=x></span></caption><tr><td>a</td></tr></table>");
+    assert_eq!(t.caption, None);
+    assert_eq!(grid(&t), rows(&[&["#xa"]]));
+    let b = blocks("<table><caption id=c></caption></table>");
+    assert!(format!("{b:?}").contains("Id(\"c\")"), "{b:?}");
+    let b = blocks("<table id=t><caption id=c></caption><tr></tr></table>");
+    assert!(format!("{b:?}").contains("Id(\"c\")"), "{b:?}");
+}
+
+#[test]
 fn caption_and_description() {
     let t = table(
         "<p id=d1>Prices in <b>EUR</b>.</p><p id=d2>Rounded.<script>x()</script></p>\
@@ -441,7 +464,10 @@ fn xhtml_stray_content_in_a_table_goes_before_it_and_loose_cells_form_a_row() {
         &Caps::default(),
         &mut || true,
     );
-    let b = walked_with(&parsed.tree, &Caps::default()).blocks;
+    let w = walked_with(&parsed.tree, &Caps::default());
+    // Both runs of text outside the cells are counted: they no longer sit where they were.
+    assert_eq!(w.facts.table_stray_text, 2);
+    let b = w.blocks;
     let s = format!("{b:?}");
     assert!(s.contains("stray") && s.contains("more"), "{s}");
     let t = &tables_in(&b)[0];

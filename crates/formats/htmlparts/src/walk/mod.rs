@@ -139,6 +139,12 @@ pub struct WalkFacts {
     /// Table descriptions (`aria-describedby` text) left out because the descriptions of the
     /// page already copied as much text as the page holds.
     pub descriptions_left_out: u32,
+    /// Tables whose cell spans overlap (a table model error of the HTML standard): their
+    /// header column and sort keys are not read.
+    pub table_model_errors: u32,
+    /// Runs of content a table held outside its cells (XHTML only; HTML parsing moves them
+    /// itself), shown before the table instead.
+    pub table_stray_text: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -461,6 +467,10 @@ struct Walker<'a> {
     spans: (u32, u32),
     /// The page's ids and the texts table descriptions name, read at the first one.
     desc: Option<Descriptions>,
+    /// Tables whose spans overlap ([`WalkFacts::table_model_errors`]).
+    table_model_errors: u32,
+    /// Content outside cells moved before its table ([`WalkFacts::table_stray_text`]).
+    table_stray: u32,
 }
 
 /// Elements whose own block keeps their id in flow: every other element gives its id as an
@@ -533,6 +543,8 @@ pub fn walk(
         slot_id: None,
         spans: (caps.max_col_span, caps.max_row_span),
         desc: None,
+        table_model_errors: 0,
+        table_stray: 0,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -669,6 +681,8 @@ pub fn walk(
             not_read: w.not_read,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
+            table_model_errors: w.table_model_errors,
+            table_stray_text: w.table_stray,
         },
     }
 }
@@ -1169,9 +1183,24 @@ impl Walker<'_> {
         };
         let inlines = trimmed(f.inl.take());
         let blocks = f.blocks;
+        let kind = match f.kind {
+            Kind::Table(t) => {
+                let (out, facts) = table::finish(*t, blocks);
+                self.table_model_errors = self
+                    .table_model_errors
+                    .saturating_add(u32::from(facts.model_error));
+                self.table_stray = self.table_stray.saturating_add(facts.stray);
+                let parent = self.top();
+                for b in out {
+                    parent.emit(b);
+                }
+                return;
+            }
+            k => k,
+        };
         let parent = self.top();
-        match f.kind {
-            Kind::Root => {}
+        match kind {
+            Kind::Root | Kind::Table(_) => {}
             Kind::Heading { level, id } => {
                 if !inlines.is_empty() {
                     parent.emit(HBlock::Heading { level, inlines, id });
@@ -1339,11 +1368,6 @@ impl Walker<'_> {
                 }
                 if let Kind::Table(t) = &mut parent.kind {
                     t.groups.push(g);
-                }
-            }
-            Kind::Table(t) => {
-                for b in table::finish(*t, blocks) {
-                    parent.emit(b);
                 }
             }
             Kind::Code { lang, id, text, .. } => {
