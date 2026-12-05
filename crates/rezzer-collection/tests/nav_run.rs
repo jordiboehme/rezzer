@@ -10,13 +10,13 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use common::counting_pipeline;
+use common::{counting_pipeline, counting_pipeline_with, zip_of};
 use rezzer_collection::{
-    ConvertOptions, ConvertSource, Nav, NavError, ProgressCell, RunReport, RunStatus, Target,
-    TestHooks, convert,
+    ConvertOptions, ConvertSource, Nav, NavError, ProgressCell, RunFile, RunReport, RunStatus,
+    STATE_DIR, Target, TestHooks, convert,
 };
 use rezzer_limits::Limits;
-use rezzer_pipeline::{Pipeline, Request};
+use rezzer_pipeline::{Config, Folder, Pipeline, Request};
 
 const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -152,4 +152,48 @@ fn the_not_read_page_is_reachable_by_its_address() {
     assert!(live.contains("link.txt"), "{live}");
     assert!(live.contains("src/.git"), "{live}");
     assert!(live.contains("counted from the journal"), "{live}");
+}
+
+/// I2: each archive has its own entry limit on top of the folder walk's, so a complete run may
+/// journal more lines than `max_container_entries`. Navigation reads what the run wrote.
+#[test]
+fn a_journal_longer_than_the_entry_limit_is_read_whole() {
+    let (_dir, src, out) = dirs();
+    let files: Vec<(String, Vec<u8>)> = (0..8)
+        .map(|i| (format!("f{i:02}.txt"), format!("file {i}\n").into_bytes()))
+        .collect();
+    let entries: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    std::fs::write(src.join("one.zip"), zip_of(&entries)).unwrap();
+    std::fs::write(src.join("two.zip"), zip_of(&entries)).unwrap();
+    let mut config = Config::default();
+    config.limits.max_container_entries = 12;
+    let p = counting_pipeline_with("1", Arc::default(), config.clone());
+    let r = run(&p, &opts(&src, &out));
+    assert_eq!(r.summary.units, 16, "{:?}", r.summary);
+    // The run file says how many lines the journal holds: one per key after the compaction.
+    let state = Folder::open(&r.run_dir.join(STATE_DIR)).unwrap().unwrap();
+    let journal = std::fs::read_to_string(r.run_dir.join(STATE_DIR).join("journal.jsonl")).unwrap();
+    let said = RunFile::load(&state).unwrap().unwrap().journal_lines;
+    assert_eq!(said, Some(journal.lines().count() as u64));
+    assert!(said.unwrap() > 12, "{said:?}");
+
+    let nav = Nav::open(&out, &config.limits).unwrap();
+    let listed = nav.list(Some("src/two.zip"), 1).unwrap();
+    assert_eq!(listed.total, 8, "{listed:?}");
+    assert!(!listed.journal_cut);
+    let page = nav.read("src/two.zip/f03.txt", 1).unwrap();
+    assert!(!page.journal_cut);
+    assert!(page.markdown.contains("file 3"), "{}", page.markdown);
+
+    // A navigation with a lower limit than the run's still reads what the run wrote.
+    let low = Limits {
+        max_container_entries: 3,
+        ..Limits::default()
+    };
+    let nav = Nav::open(&out, &low).unwrap();
+    assert_eq!(nav.list(Some("src/two.zip"), 1).unwrap().total, 8);
+    assert!(nav.read("src/two.zip/f07.txt", 1).is_ok());
 }

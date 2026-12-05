@@ -44,7 +44,7 @@ use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
 
 use crate::error::ConvertError;
-use crate::journal::{Entry, Journal, JournalKind, Output, compact, load, rewrite};
+use crate::journal::{Entry, Journal, JournalKind, Output, compact, load_bounded, rewrite};
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
@@ -653,6 +653,13 @@ struct Ctx<'a> {
 /// journal, so its lines stay whole and in one order per unit.
 struct Run<'a> {
     ctx: &'a Ctx<'a>,
+    /// The state folder, for the run file stored after the walk.
+    state: &'a Folder,
+    /// The run file as stored at the start (status running), for the store after the walk.
+    run_file: RunFile,
+    /// The most lines the journal may hold now, as the run file says: the lines loaded, then
+    /// the bound stored after the walk, then the lines of the compacted journal.
+    journal_lines: u64,
     leaf: String,
     journal: Option<Journal>,
     entries: BTreeMap<String, Entry>,
@@ -1004,21 +1011,28 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         settings: settings.clone(),
         status: RunStatus::Running,
         message: None,
+        // The journal is as the last run left it until this run appends, which it does only
+        // after it stored its own bound (see `Run::allow_appends`).
+        journal_lines: previous.as_ref().and_then(|p| p.journal_lines),
         last: previous.and_then(|p| p.last),
     };
     run_file
         .store(&state)
         .map_err(|e| write_error(&state_path, e))?;
-    // From here on every failure stores the run file as stopped before the lock goes.
-    let loaded = match load(&state) {
+    // From here on every failure stores the run file as stopped before the lock goes. Every
+    // line is read: the run reads what earlier runs wrote, also more than the limits allow.
+    let loaded = match load_bounded(&state, u64::MAX, usize::MAX) {
         Ok(loaded) => loaded,
         Err(e) => return Err(stopped(&state, &mut run_file, e)),
     };
-    if loaded.torn
-        && let Err(e) = rewrite(&state, &loaded.entries)
-    {
-        // A new line must not be glued to the torn one.
-        return Err(stopped(&state, &mut run_file, write_error(&state_path, e)));
+    let mut journal_lines = loaded.lines_read;
+    let loaded = loaded.loaded;
+    if loaded.torn {
+        if let Err(e) = rewrite(&state, &loaded.entries) {
+            // A new line must not be glued to the torn one.
+            return Err(stopped(&state, &mut run_file, write_error(&state_path, e)));
+        }
+        journal_lines = loaded.entries.len() as u64;
     }
     let journal = match Journal::open(&state, Clock::Real) {
         Ok(journal) => journal,
@@ -1042,6 +1056,9 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     };
     let mut r = Run {
         ctx: &ctx,
+        state: &state,
+        run_file: run_file.clone(),
+        journal_lines,
         leaf: plan.leaf.clone(),
         journal: Some(journal),
         entries: loaded.entries,
@@ -1072,6 +1089,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     run_file.status = status;
     run_file.message = message.clone();
     run_file.last = Some(r.summary);
+    run_file.journal_lines = Some(r.journal_lines);
     run_file
         .store(&state)
         .map_err(|e| write_error(&state_path, e))?;
@@ -2167,6 +2185,7 @@ impl Run<'_> {
             skip: self.skip,
         };
         let (walked, carried) = self.walk(&walk_opts)?;
+        self.allow_appends(&walked)?;
 
         for level in &walked.levels {
             self.titles
@@ -2299,6 +2318,36 @@ impl Run<'_> {
                 Ok(false)
             }
         }
+    }
+
+    /// Stores in the run file the most lines the journal may hold by the end of this run, before
+    /// the first line is appended, so navigation never reads fewer lines than the run wrote.
+    /// The lines this run may append, by where they come from (each a line per key at most):
+    /// - a line per level, per walk loss and per unit of the walk (each unit is journalled
+    ///   once: read, not read or settled), and a line per container stamped at the end;
+    /// - the write-ahead of the pages: a line per level line, in each of its two passes (see
+    ///   [`Run::end`]); the level lines are the old ones and the walk's;
+    /// - a removed-file line per old line that the walk no longer gives.
+    ///
+    /// A walk key and an old key of the same address are both counted, so the bound is never
+    /// short; it is exact only after the compaction at the end, which stores the line count.
+    fn allow_appends(&mut self, walked: &Walked) -> Result<(), String> {
+        let old = self.entries.len() as u64;
+        let len = |n: usize| n as u64;
+        let levels = old.saturating_add(len(walked.levels.len()));
+        let appends = len(walked.levels.len())
+            .saturating_add(len(walked.losses.len()))
+            .saturating_add(len(walked.units.len()))
+            .saturating_add(len(self.containers.len()))
+            .saturating_add(levels.saturating_mul(2))
+            .saturating_add(old);
+        let bound = self.journal_lines.saturating_add(appends);
+        self.run_file.journal_lines = Some(bound);
+        self.run_file
+            .store(self.state)
+            .map_err(|e| format!("cannot write the run file: {e}"))?;
+        self.journal_lines = bound;
+        Ok(())
     }
 
     /// Stores each container's stamp in its level line, after a run that read all of it.
@@ -2462,6 +2511,8 @@ impl Run<'_> {
         self.ctx.event(|| "compact".to_string());
         let journal = compact(state, &self.entries, journal).map_err(journal_error)?;
         drop(journal);
+        // One line per key now; the run file stored at the end says so.
+        self.journal_lines = self.entries.len() as u64;
         Ok((!notes.is_empty()).then(|| notes.join("; ")))
     }
 

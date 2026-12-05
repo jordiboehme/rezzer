@@ -126,6 +126,7 @@ fn the_run_file_round_trips_and_a_missing_one_is_none() {
             unchanged: 1,
             ..Summary::default()
         }),
+        journal_lines: Some(7),
     };
     run.store(&state).unwrap();
     assert_eq!(RunFile::load(&state).unwrap(), Some(run.clone()));
@@ -324,6 +325,7 @@ fn a_tmp_that_is_a_symlink_fails_closed() {
         status: RunStatus::Running,
         message: None,
         last: None,
+        journal_lines: None,
     };
     assert!(run.store(&state).is_err());
     assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 1);

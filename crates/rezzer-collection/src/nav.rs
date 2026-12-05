@@ -17,9 +17,10 @@
 //!
 //! The output folder and its journal may have been changed by someone else. A journal entry
 //! whose address, parent or outputs are not plain paths is skipped and counted, never
-//! followed. A journal is read once per call and only up to `max_container_entries` lines;
-//! what is past that is counted and said in the list, never dropped silently. The number of
-//! lines read is the counted work ([`Nav::entries_read`]).
+//! followed. A journal is read once per call and only up to the lines its run file says it may
+//! hold, at least `max_container_entries`; when there is more, the list, the overview and the
+//! read say so, never silently. The number of lines read is the counted work
+//! ([`Nav::entries_read`]).
 //!
 //! A page of a list holds [`PAGE_ITEMS`] items. The spec names `page_items` as a setting; it
 //! stays a constant in 0.2.0.
@@ -219,8 +220,9 @@ pub struct ListPage {
     /// All children of the address.
     pub total: u64,
     pub items: Vec<ListItem>,
-    /// The journal has more entries than the limit (or a line longer than the line limit):
-    /// the rest was not read, so its children may be missing from the list.
+    /// The journal has more lines than its run file says it may hold (at least
+    /// `max_container_entries`), or a line longer than the line limit: the rest was not read,
+    /// so its children may be missing from the list.
     pub journal_cut: bool,
     /// Journal entries skipped because they name a path that is not plain.
     pub entries_skipped: u64,
@@ -633,6 +635,16 @@ impl Nav {
         })
     }
 
+    /// How many journal lines of `run` are read: as many as its run file says the journal may
+    /// hold (a run may journal more lines than `max_container_entries`: each archive has its
+    /// own entry limit on top of the folder walk's, and a run appends to the old lines), and at
+    /// least `max_container_entries`, the bound of a run file that does not say (one made by
+    /// hand, or by a run that never got to store it).
+    fn max_lines(&self, run: &RunInfo) -> u64 {
+        let said = run.file.as_ref().ok().and_then(|f| f.journal_lines);
+        said.unwrap_or(0).max(self.max_entries)
+    }
+
     /// Reads the journal of `run` once, bounded, and drops the entries that are not safe.
     fn view(&self, run: &RunInfo) -> Result<View, NavError> {
         let run_err = |why: String| NavError::Run {
@@ -646,7 +658,7 @@ impl Nav {
         let state = folder
             .sub(STATE_DIR, false)
             .map_err(|e| run_err(e.to_string()))?;
-        let loaded = load_bounded(&state, self.max_entries, JOURNAL_LINE_MAX)
+        let loaded = load_bounded(&state, self.max_lines(run), JOURNAL_LINE_MAX)
             .map_err(|e| run_err(e.to_string()))?;
         self.read.fetch_add(loaded.lines_read, Ordering::Relaxed);
         let mut skipped = 0;
@@ -1269,6 +1281,7 @@ mod tests {
                 status: RunStatus::Done,
                 message: None,
                 last: None,
+                journal_lines: None,
             };
             let state = Folder::open(&dir.path().join(run).join(STATE_DIR))
                 .unwrap()

@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use rezzer_collection::{Nav, Paged};
+use rezzer_collection::{Nav, Paged, journal_cut_note};
 use rezzer_pipeline::Config;
 
 use crate::print;
@@ -63,12 +63,16 @@ pub(crate) fn read(
 
 /// Prints the page. When the text has more than one page, a plain `Page N of M` line follows
 /// it on stdout (as the footer of `rezzer list`), so a caller that reads only stdout sees that
-/// the page is cut; `page N of M` also goes to stderr, as `rezzer read` does for a file.
+/// the page is cut; `page N of M` also goes to stderr, as `rezzer read` does for a file. A page
+/// found or counted in a journal that was not read to its end says so last, as a list does.
 fn show(paged: &Paged) -> Result<ExitCode, String> {
     print(&paged.markdown)?;
     if paged.pages > 1 {
         print(&format!("\nPage {} of {}\n", paged.page, paged.pages))?;
         eprintln!("page {} of {}", paged.page, paged.pages);
+    }
+    if paged.journal_cut {
+        print(&journal_cut_note())?;
     }
     Ok(ExitCode::SUCCESS)
 }

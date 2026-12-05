@@ -78,6 +78,7 @@ fn make_run(out: &Path, name: &str, status: RunStatus, list: Vec<Entry>, files: 
         status,
         message: None,
         last: None,
+        journal_lines: None,
     }
     .store(&state)
     .unwrap();
@@ -432,6 +433,38 @@ fn the_journal_is_read_once_per_call_and_bounded() {
     let nav = Nav::open(dir.path(), &limits).unwrap();
     assert!(!nav.list(Some("run"), 1).unwrap().journal_cut);
     assert_eq!(nav.entries_read(), 247);
+}
+
+/// A journal cut at the bound is said by read and overview too, not only by list: an address
+/// past the cut is not "nothing", and a counted overview may be short.
+#[test]
+fn a_cut_journal_is_said_by_read_and_overview_too() {
+    let dir = tempfile::tempdir().unwrap();
+    many(dir.path(), 245, 8);
+    let limits = Limits {
+        max_container_entries: 50,
+        ..Limits::default()
+    };
+    let nav = Nav::open(dir.path(), &limits).unwrap();
+    let err = nav.read("run/dir/0200nnnn", 1).unwrap_err();
+    assert!(matches!(err, NavError::JournalCut { .. }), "{err}");
+    let text = err.to_string();
+    assert!(
+        text.contains("run/dir/0200nnnn") && text.contains("they were not read"),
+        "{text}"
+    );
+    let err = nav.overview(Some("run/dir/0200nnnn"), 1).unwrap_err();
+    assert!(matches!(err, NavError::JournalCut { .. }), "{err}");
+    // A done run without its overview file is counted from the cut journal: said.
+    let counted = nav.overview(Some("run/dir"), 1).unwrap();
+    assert!(counted.journal_cut);
+    // Read whole, nothing is cut.
+    let all = Nav::open(dir.path(), &Limits::default()).unwrap();
+    assert!(!all.overview(Some("run/dir"), 1).unwrap().journal_cut);
+    assert!(matches!(
+        all.read("run/dir/0200nnnn", 1).unwrap_err(),
+        NavError::Unreadable { .. }
+    ));
 }
 
 #[test]

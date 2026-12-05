@@ -82,6 +82,12 @@ pub struct RunFile {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<Summary>,
+    /// The most lines the run's journal may hold: the lines it held when the run loaded it,
+    /// plus every line the run may still append (see the engine). Stored at the start of a run,
+    /// after its walk and at its end, always before the lines it allows are appended, so
+    /// navigation reads the journal up to it and never fewer lines than the run wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_lines: Option<u64>,
 }
 
 impl RunFile {

@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use rezzer_collection::{ListPage, Nav, Paged};
+use rezzer_collection::{ListPage, Nav, Paged, journal_cut_note};
 use rezzer_pipeline::Pipeline;
 use rmcp::handler::server::common::schema_for_type;
 use schemars::JsonSchema;
@@ -113,6 +113,9 @@ pub struct NavPage {
     pub page: Option<usize>,
     /// How many pages the text has; 0 when the call failed.
     pub pages: usize,
+    /// True when the run's journal was not read to its end: an overview counted from it may
+    /// be short, and the text says so.
+    pub journal_cut: bool,
 }
 
 /// One child in the structured content of `list`.
@@ -151,8 +154,8 @@ pub struct NavList {
     pub total: u64,
     /// The children on this page, in address order.
     pub items: Vec<NavItem>,
-    /// True when the run's journal has more entries than the limit (max_container_entries):
-    /// the rest was not read, so children may be missing from the list.
+    /// True when the run's journal has more entries than its run says it may hold (at least
+    /// max_container_entries): the rest was not read, so children may be missing from the list.
     pub journal_cut: bool,
     /// How many journal entries were skipped because they name a path that is not safe.
     pub entries_skipped: u64,
@@ -222,7 +225,10 @@ fn given_address(args: &Map<String, Value>) -> String {
 }
 
 fn page_answer(paged: Paged, tool: PageTool) -> Answer {
-    let text = with_paging_line(&paged.markdown, paged.page, paged.pages, tool.name());
+    let mut text = with_paging_line(&paged.markdown, paged.page, paged.pages, tool.name());
+    if paged.journal_cut {
+        text.push_str(&journal_cut_note());
+    }
     // The page goes into the text only.
     let structured = NavPage {
         status: "ok",
@@ -230,6 +236,7 @@ fn page_answer(paged: Paged, tool: PageTool) -> Answer {
         address: paged.address,
         page: Some(paged.page),
         pages: paged.pages,
+        journal_cut: paged.journal_cut,
     };
     Answer {
         text,
@@ -245,6 +252,7 @@ fn page_failed(address: String, message: String) -> Answer {
         address,
         page: None,
         pages: 0,
+        journal_cut: false,
     };
     Answer {
         text: message,
