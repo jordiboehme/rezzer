@@ -883,10 +883,11 @@ impl Rng {
 
 /// A short sequence of shown and hidden block and inline elements (`div`, `p`, `span`, marks,
 /// links, raised text, ruby, `abbr`, `q`, `time`, `data`, `meter`, empty elements with an id)
-/// and text, at most two levels deep. Words are
+/// and text, at most two levels deep; with `tables`, also tables with hidden cells and rows,
+/// spans, ids and sort keys. Words are
 /// numbered, so a glued or lost word shows; some are bare numbers, so raised text maps to
 /// Unicode, the others take the `^(...)` form.
-fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
+fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: bool) -> String {
     const TAGS: [(&str, &str); 15] = [
         ("div", ""),
         ("p", ""),
@@ -922,11 +923,15 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
             }
             continue;
         }
+        if tables && rng.below(4) == 0 {
+            out.push_str(&table(rng, depth - 1, word));
+            continue;
+        }
         let (tag, attrs) = TAGS[rng.below(TAGS.len() as u64) as usize];
         let attr = if rng.below(3) == 0 { " hidden" } else { "" };
-        let inner = fragment(rng, depth - 1, word);
+        let inner = fragment(rng, depth - 1, word, tables);
         if tag == "ruby" {
-            let reading = fragment(rng, depth - 1, word);
+            let reading = fragment(rng, depth - 1, word, tables);
             out.push_str(&format!(
                 "<ruby{attr}>{inner}<rp>(</rp><rt>{reading}</rt><rp>)</rp></ruby>"
             ));
@@ -934,6 +939,60 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
             out.push_str(&format!("<{tag}{attrs}{attr}>{inner}</{tag}>"));
         }
     }
+    out
+}
+
+/// A small table: an optional caption and row group, two or three rows of one to three cells
+/// (some `th`, some hidden, some with spans, ids or a sort key), some rows hidden, each cell
+/// holding a fragment.
+fn table(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
+    let mut out = String::from("<table>");
+    if rng.below(3) == 0 {
+        *word += 1;
+        out.push_str(&format!("<caption>c{word}</caption>"));
+    }
+    let group = ["", "tbody", "thead"][rng.below(3) as usize];
+    if !group.is_empty() {
+        out.push_str(&format!("<{group}>"));
+    }
+    for _ in 0..=1 + rng.below(2) {
+        let hide = if rng.below(6) == 0 { " hidden" } else { "" };
+        let id = if rng.below(6) == 0 {
+            *word += 1;
+            format!(" id=r{word}")
+        } else {
+            String::new()
+        };
+        out.push_str(&format!("<tr{hide}{id}>"));
+        for _ in 0..=rng.below(3) {
+            let tag = ["td", "th"][rng.below(2) as usize];
+            let mut attrs = String::new();
+            match rng.below(10) {
+                0 => attrs.push_str(" hidden"),
+                1 => attrs.push_str(" rowspan=2"),
+                2 => attrs.push_str(" colspan=2"),
+                3 => attrs.push_str(" rowspan=0"),
+                4 => {
+                    *word += 1;
+                    attrs.push_str(&format!(" id=c{word}"));
+                }
+                5 => attrs.push_str(" data-sort-value=k"),
+                _ => {}
+            }
+            let inner = if depth == 0 {
+                *word += 1;
+                format!("w{word}")
+            } else {
+                fragment(rng, depth, word, false)
+            };
+            out.push_str(&format!("<{tag}{attrs}>{inner}</{tag}>"));
+        }
+        out.push_str("</tr>");
+    }
+    if !group.is_empty() {
+        out.push_str(&format!("</{group}>"));
+    }
+    out.push_str("</table>");
     out
 }
 
@@ -959,11 +1018,24 @@ fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
     let mut rng = Rng(0x5eed_b3a2);
     for _ in 0..400 {
         let mut word = 0;
-        cases.push(fragment(&mut rng, 2, &mut word));
+        cases.push(fragment(&mut rng, 2, &mut word, false));
+    }
+    // Tables: the cap cuts them at the table, its row group, a row or a cell, wherever it
+    // falls in the 300 levels and in `pre`.
+    let mut rng = Rng(0x7ab1_e5b4);
+    for _ in 0..200 {
+        let mut word = 0;
+        cases.push(fragment(&mut rng, 2, &mut word, true));
     }
     for case in &cases {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
         assert_eq!(blocks(&page(300)), blocks(&page(10)), "flow: {case}");
+        if case.contains("<table") {
+            // The cap at the table, its row group, a row or a cell.
+            for levels in 249..=253 {
+                assert_eq!(blocks(&page(levels)), blocks(&page(10)), "{levels}: {case}");
+            }
+        }
         // In `pre`: 252 divs put it one above the cap, so its content is flattened into it.
         let pre = |levels: usize| format!("<body>{}<pre>{case}</pre>", "<div>".repeat(levels));
         assert_eq!(blocks(&pre(252)), blocks(&pre(10)), "pre: {case}");

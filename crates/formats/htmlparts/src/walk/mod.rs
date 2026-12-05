@@ -37,9 +37,12 @@ use std::collections::BTreeMap;
 use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
 
 mod inline;
+mod table;
 
 pub use inline::HInline;
 use inline::{Inl, Inlines, append, plain, trimmed};
+use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
+pub use table::{HCell, HTable};
 
 /// A block of shown content.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +99,7 @@ pub enum HBlock {
         blocks: Vec<HBlock>,
         id: Option<String>,
     },
+    Table(HTable),
 }
 
 /// A form control, by its number in the forms read before the walk.
@@ -132,6 +136,9 @@ pub struct WalkFacts {
     pub not_read: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
+    /// Table descriptions (`aria-describedby` text) left out because the descriptions of the
+    /// page already copied as much text as the page holds.
+    pub descriptions_left_out: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -304,6 +311,24 @@ enum Kind {
         /// A line-breaking element started or ended since the last text.
         brk: bool,
     },
+    // Tables (see the `table` module). Blocks emitted into a table, a row group or a row
+    // are content outside the cells.
+    Table(Box<TableBuild>),
+    Group(GroupBuild),
+    Row(RowBuild),
+    Cell(CellBuild),
+    /// Inline only.
+    TableCaption,
+}
+
+impl Kind {
+    /// A part of a table: below the depth cap it ends where its content in the page ends.
+    fn table_part(&self) -> bool {
+        matches!(
+            self,
+            Kind::Table(_) | Kind::Group(_) | Kind::Row(_) | Kind::Cell(_) | Kind::TableCaption
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -321,6 +346,9 @@ struct Frame {
     inl: Inl,
     /// Blocks emitted into it so far.
     emitted: u32,
+    /// Opened below the depth cap by a flat element: it ends where that element's content in
+    /// the page ends ([`Walker::end_flat_to`]), not at a step of the walk.
+    flat: bool,
 }
 
 impl Frame {
@@ -342,7 +370,11 @@ impl Frame {
 
     fn mode(&self) -> Mode {
         match self.kind {
-            Kind::Heading { .. } | Kind::Caption | Kind::Summary | Kind::Dt => Mode::Inline,
+            Kind::Heading { .. }
+            | Kind::Caption
+            | Kind::Summary
+            | Kind::Dt
+            | Kind::TableCaption => Mode::Inline,
             Kind::Code { .. } => Mode::Code,
             _ => Mode::Flow,
         }
@@ -425,6 +457,10 @@ struct Walker<'a> {
     /// Below the depth cap: the depth of each element that was a parent in the page under
     /// the flat parent (1 for its children there).
     vdepth: BTreeMap<NodeId, u32>,
+    /// `Caps::max_col_span` and `Caps::max_row_span`.
+    spans: (u32, u32),
+    /// The page's ids and the texts table descriptions name, read at the first one.
+    desc: Option<Descriptions>,
 }
 
 /// Elements whose own block keeps their id in flow: every other element gives its id as an
@@ -451,6 +487,7 @@ fn keeps_id(local: &str) -> bool {
             | "aside"
             | "figure"
             | "details"
+            | "table"
     )
 }
 
@@ -475,6 +512,7 @@ pub fn walk(
             blocks: Vec::new(),
             inl: Inl::default(),
             emitted: 0,
+            flat: false,
         }],
         hidden,
         address: Vec::new(),
@@ -493,6 +531,8 @@ pub fn walk(
         flat_blocks: Vec::new(),
         ended_blocks: Vec::new(),
         slot_id: None,
+        spans: (caps.max_col_span, caps.max_row_span),
+        desc: None,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -529,7 +569,10 @@ pub fn walk(
                 if hidden.is_hidden(id) || w.inl_state.skip > 0 {
                     // Not shown. Its children are hidden too, except a frameset page's
                     // `noframes` in `head`, which the hidden check shows. Inside an `rp`
-                    // nothing is shown.
+                    // nothing is shown. A hidden table cell keeps its slot.
+                    if hidden.is_hidden(id) {
+                        w.hidden_table_part(id);
+                    }
                     stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
                     continue;
                 }
@@ -562,6 +605,16 @@ pub fn walk(
                     w.place_ids(id, local);
                 }
                 let close = w.enter(id, local);
+                // Below the depth cap a table part with content ends where its content in
+                // the page ends.
+                let flat_frame = vdepth.is_some()
+                    && matches!(close, Some(Close::Frame))
+                    && w.frames
+                        .last()
+                        .is_some_and(|f| f.node == Some(id) && f.kind.table_part());
+                if flat_frame {
+                    w.top().flat = true;
+                }
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
                 }
@@ -569,7 +622,7 @@ pub fn walk(
                     // Below the depth cap a `p` with content has its content after it, not
                     // inside: its end is read from the collected line breaks, so its id stays
                     // with that content.
-                    if !(matches!(close, Close::Para) && vdepth.is_some()) {
+                    if !(matches!(close, Close::Para) && vdepth.is_some()) && !flat_frame {
                         stack.push(Step::Exit(close));
                     }
                 } else if !local.is_empty()
@@ -615,6 +668,7 @@ pub fn walk(
             raw_markup: w.raw_markup,
             not_read: w.not_read,
             stopped,
+            descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
         },
     }
 }
@@ -723,6 +777,7 @@ impl Walker<'_> {
                 ..Inl::default()
             },
             emitted: 0,
+            flat: false,
         });
         Some(Close::Frame)
     }
@@ -852,6 +907,7 @@ impl Walker<'_> {
                 (Some(v), Some((b, d))) if d > v => {
                     self.flat_blocks.pop();
                     self.ended_blocks.push(b);
+                    self.close_flat_frame(b);
                 }
                 (Some(_), _) => {
                     // Line-breaking elements that ended before it (now or at an earlier node
@@ -865,6 +921,7 @@ impl Walker<'_> {
                 (None, Some((b, _))) => {
                     self.flat_blocks.pop();
                     self.ended_blocks.push(b);
+                    self.close_flat_frame(b);
                 }
             }
         }
@@ -872,6 +929,18 @@ impl Walker<'_> {
             && let Some((_, by)) = &mut self.pending
         {
             by.retain(|e| !done.contains(e));
+        }
+    }
+
+    /// Below the depth cap: ends the container a flat element opened, where its content in the
+    /// page ended.
+    fn close_flat_frame(&mut self, b: NodeId) {
+        if self
+            .frames
+            .last()
+            .is_some_and(|f| f.flat && f.node == Some(b))
+        {
+            self.close_frame();
         }
     }
 
@@ -1012,6 +1081,30 @@ impl Walker<'_> {
                     ),
                     "summary" if matches!(top, Some((Kind::Details { summary: None, .. }, n)) if n == parent) => {
                         self.push_frame(id, Kind::Summary)
+                    }
+                    "table" => {
+                        let description = self.table_description(id);
+                        self.push_frame(
+                            id,
+                            Kind::Table(Box::new(TableBuild::new(own.clone(), description))),
+                        )
+                    }
+                    "thead" | "tbody" | "tfoot" if matches!(top, Some((Kind::Table(_), _))) => {
+                        self.push_frame(id, Kind::Group(GroupBuild::new(local)))
+                    }
+                    "tr" if matches!(top, Some((Kind::Table(_) | Kind::Group(_), _))) => {
+                        self.push_frame(id, Kind::Row(RowBuild::new(id)))
+                    }
+                    "td" | "th"
+                        if matches!(
+                            top,
+                            Some((Kind::Table(_) | Kind::Group(_) | Kind::Row(_), _))
+                        ) =>
+                    {
+                        self.open_cell(id, local)
+                    }
+                    "caption" if matches!(top, Some((Kind::Table(t), _)) if t.caption.is_none()) => {
+                        self.push_frame(id, Kind::TableCaption)
                     }
                     "address" => {
                         self.flush();
@@ -1209,6 +1302,48 @@ impl Walker<'_> {
                     });
                 } else if let Some(id) = id {
                     parent.emit(id_paragraph(id));
+                }
+            }
+            Kind::TableCaption => {
+                if let Kind::Table(t) = &mut parent.kind {
+                    t.caption = Some(inlines);
+                }
+            }
+            Kind::Cell(mut c) => {
+                c.blocks = blocks;
+                match &mut parent.kind {
+                    Kind::Row(r) => r.cells.push(c),
+                    Kind::Group(g) => g.loose_cell(c),
+                    Kind::Table(t) => t.direct().loose_cell(c),
+                    _ => {
+                        for b in c.blocks {
+                            parent.emit(b);
+                        }
+                    }
+                }
+            }
+            Kind::Row(r) => {
+                // Content outside the cells stays with the table.
+                for b in blocks {
+                    parent.emit(b);
+                }
+                match &mut parent.kind {
+                    Kind::Group(g) => g.push_row(r),
+                    Kind::Table(t) => t.direct().push_row(r),
+                    _ => {}
+                }
+            }
+            Kind::Group(g) => {
+                for b in blocks {
+                    parent.emit(b);
+                }
+                if let Kind::Table(t) = &mut parent.kind {
+                    t.groups.push(g);
+                }
+            }
+            Kind::Table(t) => {
+                for b in table::finish(*t, blocks) {
+                    parent.emit(b);
                 }
             }
             Kind::Code { lang, id, text, .. } => {

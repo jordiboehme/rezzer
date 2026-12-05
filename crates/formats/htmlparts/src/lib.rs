@@ -62,7 +62,9 @@ pub use url::{
     DataUrl, DataUrlError, data_url, decode_data_url, fragment, host, resolve, same_document,
     scheme, stored_href, without_userinfo,
 };
-pub use walk::{ControlMap, ControlRef, HBlock, HInline, WalkFacts, WalkOptions, Walked, walk};
+pub use walk::{
+    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, WalkFacts, WalkOptions, Walked, walk,
+};
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;
 
@@ -259,6 +261,16 @@ pub struct Caps {
     /// 50 microseconds, so a page of N elements costs at most N times that: the caller
     /// charges the checks of each element to its work budget, not once per page.
     pub max_css_checks: usize,
+    /// The largest `colspan` of a table cell; a larger one is clamped to it. Reason: the HTML
+    /// standard's own clamp (1,000), which browsers apply, so a cell spans what a browser
+    /// shows. The walk never builds a grid of span slots: its work is linear in the cells, and
+    /// the size of a table is bounded by [`Caps::max_nodes`] only.
+    pub max_col_span: u32,
+    /// The largest `rowspan` of a table cell; a larger one is clamped to it, and every span
+    /// ends at the end of its row group (`rowspan=0` runs to it). Reason: the HTML standard's
+    /// own clamp (65,534), which browsers apply. It is a span clamp, not a table size: a table
+    /// of 70,000 rows is kept whole.
+    pub max_row_span: u32,
 }
 
 impl Default for Caps {
@@ -287,6 +299,8 @@ impl Default for Caps {
             max_css_bucket: 256,
             max_css_keys: 64,
             max_css_checks: 2048,
+            max_col_span: 1_000,
+            max_row_span: 65_534,
         }
     }
 }

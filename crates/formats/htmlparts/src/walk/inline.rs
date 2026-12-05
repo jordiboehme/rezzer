@@ -158,9 +158,11 @@ pub(super) enum OpenKind {
     Abbr {
         title: String,
     },
-    /// `time datetime` and `data value`.
+    /// `time datetime` and `data value`. `in_cell`: a `data` inside a table cell, whose
+    /// value is the cell's sort key and is not written (the `table` module).
     Value {
         value: String,
+        in_cell: bool,
     },
     /// `meter` and `progress`: "value of max" when they hold no text.
     Meter {
@@ -415,7 +417,7 @@ impl Inl {
 }
 
 /// The text of inline content (links included).
-fn text_of(items: &[HInline]) -> String {
+pub(super) fn text_of(items: &[HInline]) -> String {
     let mut out = String::new();
     for i in items {
         match i {
@@ -640,7 +642,10 @@ impl Walker<'_> {
             "time" | "data" => {
                 let name = if local == "time" { "datetime" } else { "value" };
                 match attr(name).map(collapse).filter(|v| !v.is_empty()) {
-                    Some(value) => OpenKind::Value { value },
+                    Some(value) => {
+                        let in_cell = local == "data" && self.data_in_cell(&value);
+                        OpenKind::Value { value, in_cell }
+                    }
                     None => return false,
                 }
             }
@@ -977,7 +982,8 @@ impl Walker<'_> {
     fn add_value(&mut self, open: &Open, last_text: bool, marks: Marks) {
         let last = self.frames.len() - 1;
         match &open.kind {
-            OpenKind::Value { value } => {
+            OpenKind::Value { in_cell: true, .. } => {}
+            OpenKind::Value { value, .. } => {
                 if open.parts.is_empty() {
                     self.frames[last].inl.literal(value, marks);
                     return;
