@@ -64,6 +64,7 @@ fn caps_defaults_are_pinned() {
     assert_eq!(caps.max_header_bytes, 256 << 10);
     assert_eq!(caps.min_search_bytes, 4 << 20);
     assert_eq!(caps.max_total_header_bytes, 4 << 20);
+    assert_eq!(caps.max_list_items, 1_000);
 }
 
 #[test]

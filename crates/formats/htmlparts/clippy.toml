@@ -30,4 +30,14 @@ disallowed-methods = [
   { path = "std::os::unix::fs::symlink", reason = "no file access", allow-invalid = true },
   { path = "std::os::windows::fs::symlink_file", reason = "no file access", allow-invalid = true },
   { path = "std::os::windows::fs::symlink_dir", reason = "no file access", allow-invalid = true },
+  # mail-parser's converted bodies: only parts that are in the mail are shown (a text part
+  # made from HTML or HTML made from text is not). Invalid in the crates without mail-parser.
+  { path = "mail_parser::Message::body_html", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::body_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::text_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::Message::html_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_html", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::body_text", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::text_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
+  { path = "mail_parser::MessageRef::html_bodies", reason = "use the parts that are in the mail", allow-invalid = true },
 ]

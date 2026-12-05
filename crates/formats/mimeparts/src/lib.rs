@@ -12,6 +12,13 @@
 //! [`Message::envelope`] holds the typed mail headers (ids, addresses, dates), parsed by
 //! own code from the raw field values: mail-parser keeps those fields raw.
 //!
+//! Each part has its role in its own message ([`PartRole`], the lists of RFC 8621 section
+//! 4.1.4 as mail-parser classifies them), its disposition, file name and own header fields,
+//! and the id of the nested message it belongs to. Only parts that are in the input are
+//! listed: mail-parser's converted bodies (`body_text`, `body_html`, `text_bodies`,
+//! `html_bodies`) are never used (`clippy.toml`). The envelope of a nested message is read
+//! by parsing that part's bytes again.
+//!
 //! Part ids follow IMAP (RFC 3501 section 6.4.5): the parts of the top multipart are `1`,
 //! `2`, ..., the parts of a multipart at `2` are `2.1`, `2.2`, ..., and a message whose body
 //! is not a multipart has the one part `1`. A `message/rfc822` part is listed itself, and
@@ -35,7 +42,9 @@ pub use date::{MailDate, parse_date};
 pub use envelope::Envelope;
 pub use work::work_steps;
 
-use mail_parser::{Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind};
+use mail_parser::{
+    Encoding, HeaderForm, MessageParser, MessagePart, PartFlags, PartKind, PartRole as MpRole,
+};
 
 /// The caps of one parse. MHTML uses the defaults; the mail reader passes its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +95,12 @@ pub struct Caps {
     /// per byte, to about 0.6 s per message. Fields past it are not parsed; the first part
     /// cut and the count are named in [`Problem::HeadersTotalCut`].
     pub max_total_header_bytes: usize,
+    /// The most Message-IDs or addresses kept from one header field (`References`,
+    /// `In-Reply-To`, `To`, `Cc`, ...). 1,000: the longest References in mail-parser's test
+    /// corpus and in RFC 5322 threads have under 100 ids, so this cuts only crafted fields
+    /// while the frontmatter built from them stays bounded. The items past it are not built
+    /// and are counted in [`Problem::ListCut`].
+    pub max_list_items: usize,
 }
 
 impl Default for Caps {
@@ -97,6 +112,7 @@ impl Default for Caps {
             max_header_bytes: 256 << 10,
             min_search_bytes: 4 << 20,
             max_total_header_bytes: 4 << 20,
+            max_list_items: 1_000,
         }
     }
 }
@@ -154,6 +170,10 @@ pub enum Problem {
     /// in the middle of a line ended it) or `no_blank_line` (its header block did not end
     /// with a blank line).
     Malformed { part: String, what: &'static str },
+    /// A top header field with more Message-IDs or addresses than [`Caps::max_list_items`]:
+    /// the first ones are in the envelope, `more` were not read. `field` is the field's
+    /// name (`References`, `To`, ...).
+    ListCut { field: String, more: u64 },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -181,6 +201,42 @@ impl Message {
     }
 }
 
+/// The role of a part in its own message: the lists of RFC 8621 section 4.1.4 (JMAP
+/// `textBody`, `htmlBody`, `attachments`) as mail-parser's classifier builds them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PartRole {
+    /// A text part of the body.
+    TextBody,
+    /// An HTML part of the body.
+    HtmlBody,
+    /// A body part of a `multipart/alternative` that has no version of the other type:
+    /// the same part stands in the other body list too. It is listed once, as itself.
+    Copied,
+    /// An image, audio or video part shown in the body (it may also be offered as an
+    /// attachment).
+    MediaBody,
+    /// A part offered as an attachment and in no body list; a nested message too.
+    Attachment,
+    /// A part in no list, for example the other parts of a `multipart/alternative` past
+    /// the chosen ones.
+    Dropped,
+}
+
+impl PartRole {
+    fn of(part: &MessagePart<'_>) -> PartRole {
+        match part.role() {
+            MpRole::TextBody => PartRole::TextBody,
+            MpRole::HtmlBody => PartRole::HtmlBody,
+            MpRole::CopiedBody => PartRole::Copied,
+            MpRole::MediaBody => PartRole::MediaBody,
+            MpRole::Attachment => PartRole::Attachment,
+            // A multipart is never listed as a leaf; one that reaches here (cut by depth or
+            // the search budget) is in no list of its own.
+            MpRole::Container | MpRole::Dropped => PartRole::Dropped,
+        }
+    }
+}
+
 /// One leaf part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
@@ -204,6 +260,19 @@ pub struct Part {
     /// The transfer-decoded length, measured before decoding; 0 when the part was cut by
     /// depth or search budget, or its transfer encoding is unknown.
     pub decoded_len: u64,
+    /// The role in the part's own message (a part of a nested message: in that message).
+    pub role: PartRole,
+    /// The `Content-Disposition` type (`attachment`, `inline`), lowercase.
+    pub disposition: Option<String>,
+    /// The `Content-Disposition` `filename`, else the `Content-Type` `name`, with RFC 2231
+    /// continuations joined and RFC 2047 encoded words and RFC 2231 charsets decoded.
+    pub filename: Option<String>,
+    /// The part's own header fields in order, as [`Message::headers`]. For the root part of
+    /// a nested message these are that message's header fields.
+    pub headers: Vec<(String, String)>,
+    /// The id of the nearest `message/rfc822` part this part is inside; `None` for the parts
+    /// of the message itself (a `message/rfc822` part included).
+    pub in_message: Option<String>,
     bytes: Option<Vec<u8>>,
 }
 
@@ -288,17 +357,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if root.headers().is_empty() && !root_cut {
         return Err(MimeError::NotMime);
     }
-    let headers: Vec<(String, String)> = root
-        .headers()
-        .iter()
-        .map(|header| {
-            let value = match header.value().as_text() {
-                Some(text) => unfold(text),
-                None => unfold(&String::from_utf8_lossy(header.raw_value())),
-            };
-            (header.raw_name().to_string(), value)
-        })
-        .collect();
+    let headers = header_fields(&root);
     let mut walk = Walk {
         caps,
         bytes,
@@ -311,10 +370,10 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         walk.header_cut("0", &root);
     }
     if root.is_multipart() {
-        walk.container(root, "", 1);
+        walk.container(root, "", 1, None);
     } else {
         // The root header block is named "0" above.
-        walk.visit(root, "1".to_string(), 0, true);
+        walk.visit(root, "1".to_string(), 0, true, None);
     }
     let total = message.parts().len();
     if total > caps.max_parts.saturating_add(1) {
@@ -339,7 +398,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
             .and_then(|ct| ct.attribute(name))
     };
     let index = mhtml::Index::build(&walk.parts, root_param("start"), root_param("type"));
-    let envelope = Envelope::build(&headers);
+    let envelope = Envelope::build(&headers, caps.max_list_items, &mut walk.problems);
     Ok(Message {
         envelope,
         headers,
@@ -347,6 +406,21 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         problems: walk.problems,
         index,
     })
+}
+
+/// The header fields of a part in order: the name as written, the value unfolded and
+/// trimmed (the text form where mail-parser has one, else the raw bytes read lossily).
+fn header_fields(part: &MessagePart<'_>) -> Vec<(String, String)> {
+    part.headers()
+        .iter()
+        .map(|header| {
+            let value = match header.value().as_text() {
+                Some(text) => unfold(text),
+                None => unfold(&String::from_utf8_lossy(header.raw_value())),
+            };
+            (header.raw_name().to_string(), value)
+        })
+        .collect()
 }
 
 /// Unfolds a header value: line breaks go (a field holds them only as folds), the ends
@@ -405,17 +479,31 @@ impl Walk<'_> {
         }
     }
 
-    /// The children of a multipart, at `depth`, with ids under `prefix`.
-    fn container(&mut self, part: MessagePart<'_>, prefix: &str, depth: u32) {
+    /// The children of a multipart, at `depth`, with ids under `prefix`, inside the nested
+    /// message `in_message` (`None`: the message itself).
+    fn container(
+        &mut self,
+        part: MessagePart<'_>,
+        prefix: &str,
+        depth: u32,
+        in_message: Option<&str>,
+    ) {
         if part.flags().contains(PartFlags::UNTERMINATED) {
             self.unterminated = true;
         }
         for (index, child) in part.children().enumerate() {
-            self.visit(child, child_id(prefix, index + 1), depth, false);
+            self.visit(child, child_id(prefix, index + 1), depth, false, in_message);
         }
     }
 
-    fn visit(&mut self, part: MessagePart<'_>, id: String, depth: u32, nested_root: bool) {
+    fn visit(
+        &mut self,
+        part: MessagePart<'_>,
+        id: String,
+        depth: u32,
+        nested_root: bool,
+        in_message: Option<&str>,
+    ) {
         if self.over_cap(&part) {
             return;
         }
@@ -424,10 +512,10 @@ impl Walk<'_> {
         }
         match part.kind() {
             PartKind::Multipart => {
-                self.container(part, &id, depth.saturating_add(1));
+                self.container(part, &id, depth.saturating_add(1), in_message);
             }
             PartKind::Message(nested) => {
-                self.leaf(part, id.clone(), depth);
+                self.leaf(part, id.clone(), depth, in_message);
                 let root = nested.root_part();
                 if self.over_cap(&root) {
                     return;
@@ -436,16 +524,17 @@ impl Walk<'_> {
                     self.header_cut(&id, &root);
                 }
                 if root.is_multipart() {
-                    self.container(root, &id, depth.saturating_add(2));
+                    self.container(root, &id, depth.saturating_add(2), Some(&id));
                 } else {
-                    self.visit(root, child_id(&id, 1), depth.saturating_add(1), true);
+                    let child = child_id(&id, 1);
+                    self.visit(root, child, depth.saturating_add(1), true, Some(&id));
                 }
             }
-            _ => self.leaf(part, id, depth),
+            _ => self.leaf(part, id, depth, in_message),
         }
     }
 
-    fn leaf(&mut self, part: MessagePart<'_>, id: String, depth: u32) {
+    fn leaf(&mut self, part: MessagePart<'_>, id: String, depth: u32, in_message: Option<&str>) {
         let flags = part.flags();
         let content_type = part.content_type();
         let media_type = content_type.map_or_else(
@@ -521,6 +610,13 @@ impl Walk<'_> {
             content_language: text("Content-Language"),
             transfer_encoding,
             decoded_len,
+            role: PartRole::of(&part),
+            disposition: part
+                .content_disposition()
+                .map(|cd| cd.ctype().to_ascii_lowercase()),
+            filename: part.attachment_name().map(str::to_string),
+            headers: header_fields(&part),
+            in_message: in_message.map(str::to_string),
             bytes,
         });
     }

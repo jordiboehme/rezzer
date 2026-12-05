@@ -23,6 +23,7 @@ fuzz_target!(|data: &[u8]| {
         max_header_bytes: 16 + usize::from(opts) * 4,
         min_search_bytes: u64::from(opts) * 1024,
         max_total_header_bytes: 64 + usize::from(opts) * 16,
+        max_list_items: usize::from(opts & 3),
     };
     let Ok(message) = parse(bytes, &caps) else {
         return;

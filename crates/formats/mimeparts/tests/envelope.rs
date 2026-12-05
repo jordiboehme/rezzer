@@ -6,7 +6,10 @@
 //! RFC example style; the expected instants were computed with Python's `calendar.timegm`,
 //! not with the code under test.
 
-use mimeparts::{Caps, Envelope, MailDate, Mailbox, parse, parse_date, parse_ids, parse_mailboxes};
+use mimeparts::{
+    Caps, Envelope, MailDate, Mailbox, Message, Part, PartRole, Problem, parse, parse_date,
+    parse_ids, parse_mailboxes,
+};
 
 fn envelope(headers: &str) -> Envelope {
     let mut bytes = headers.replace('\n', "\r\n").into_bytes();
@@ -674,5 +677,331 @@ fn leap_second_only_at_the_end_of_a_day_and_utc_zone() {
             1_704_103_200,
             "Mon, 1 Jan 2024 10:00:00 UTC"
         )
+    );
+}
+
+/// Parses a message written with `\n` line ends, sent with CRLF as on the wire.
+fn message(text: &str, caps: &Caps) -> Message {
+    parse(text.replace('\n', "\r\n").as_bytes(), caps).expect("a mail message")
+}
+
+fn part<'m>(message: &'m Message, id: &str) -> &'m Part {
+    message
+        .parts
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap_or_else(|| panic!("no part {id}"))
+}
+
+fn roles(message: &Message) -> Vec<(&str, PartRole)> {
+    message
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.role))
+        .collect()
+}
+
+#[test]
+fn part_roles_follow_rfc8621() {
+    let mixed = message(
+        r#"From: a@example.com
+Subject: Roles
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed"
+
+--mixed
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Hello.
+--alt
+Content-Type: text/html; charset=utf-8
+
+<p>Hello.</p>
+--alt--
+--mixed
+Content-Type: application/pdf; name="report.pdf"
+Content-Disposition: ATTACHMENT; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0=
+--mixed--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(
+        roles(&mixed),
+        vec![
+            ("1.1", PartRole::TextBody),
+            ("1.2", PartRole::HtmlBody),
+            ("2", PartRole::Attachment),
+        ]
+    );
+    let pdf = part(&mixed, "2");
+    assert_eq!(pdf.disposition.as_deref(), Some("attachment"));
+    assert_eq!(pdf.filename.as_deref(), Some("report.pdf"));
+    let names: Vec<&str> = pdf.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "Content-Type",
+            "Content-Disposition",
+            "Content-Transfer-Encoding"
+        ]
+    );
+    assert_eq!(pdf.headers[2].1, "base64");
+    let text = part(&mixed, "1.1");
+    assert_eq!(text.disposition, None);
+    assert_eq!(text.filename, None);
+    assert_eq!(
+        text.headers,
+        vec![(
+            "Content-Type".to_string(),
+            "text/plain; charset=utf-8".to_string()
+        )]
+    );
+
+    // A lone HTML body is the HTML body; no text part is made up for it.
+    let lone = message(
+        "From: a@example.com
+Content-Type: text/html; charset=utf-8
+
+<p>Only HTML.</p>
+",
+        &Caps::default(),
+    );
+    assert_eq!(roles(&lone), vec![("1", PartRole::HtmlBody)]);
+
+    // An alternative with only a text version: the text part stands in for the missing HTML
+    // one; it is listed once, as itself.
+    let text_only = message(
+        r#"From: a@example.com
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain
+
+Only text.
+--alt--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(roles(&text_only), vec![("1", PartRole::Copied)]);
+}
+
+#[test]
+fn rfc2231_filename_is_joined_and_decoded() {
+    let mail = message(
+        r#"From: a@example.com
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: application/pdf
+Content-Disposition: attachment;
+ filename*0*=utf-8''Pr%C3%BCfbericht%20;
+ filename*1*=M%C3%A4rz.pdf
+
+x
+--b
+Content-Type: application/pdf; name="=?utf-8?Q?Gr=C3=BC=C3=9Fe.pdf?="
+
+y
+--b
+Content-Type: application/pdf; name="fallback.pdf"
+Content-Disposition: attachment; filename="chosen.pdf"
+
+z
+--b--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(
+        part(&mail, "1").filename.as_deref(),
+        Some("Prüfbericht März.pdf")
+    );
+    // No Content-Disposition: the Content-Type `name`, encoded word decoded.
+    assert_eq!(part(&mail, "2").filename.as_deref(), Some("Grüße.pdf"));
+    assert_eq!(part(&mail, "2").disposition, None);
+    // The Content-Disposition `filename` wins over the Content-Type `name`.
+    assert_eq!(part(&mail, "3").filename.as_deref(), Some("chosen.pdf"));
+}
+
+#[test]
+fn nested_message_parts_name_their_message() {
+    let mail = message(
+        r#"From: a@example.com
+Subject: Fwd: Inner
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: text/plain
+
+See below.
+--outer
+Content-Type: message/rfc822
+
+From: b@example.net
+Subject: Inner
+Content-Type: multipart/alternative; boundary="inner"
+
+--inner
+Content-Type: text/plain
+
+Inner text.
+--inner
+Content-Type: text/html
+
+<p>Inner text.</p>
+--inner--
+--outer
+Content-Type: message/rfc822
+
+From: c@example.net
+Subject: Single
+
+Single part.
+--outer--
+"#,
+        &Caps::default(),
+    );
+    let in_message: Vec<(&str, Option<&str>)> = mail
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.in_message.as_deref()))
+        .collect();
+    assert_eq!(
+        in_message,
+        vec![
+            ("1", None),
+            ("2", None),
+            ("2.1", Some("2")),
+            ("2.2", Some("2")),
+            ("3", None),
+            ("3.1", Some("3")),
+        ]
+    );
+    // Roles are relative to each part's own message: the forwarded mail is an attachment of
+    // the outer one, its parts are the bodies of the inner one.
+    assert_eq!(
+        roles(&mail),
+        vec![
+            ("1", PartRole::TextBody),
+            ("2", PartRole::Attachment),
+            ("2.1", PartRole::TextBody),
+            ("2.2", PartRole::HtmlBody),
+            ("3", PartRole::Attachment),
+            ("3.1", PartRole::TextBody),
+        ]
+    );
+    // The nested envelope is read by parsing the part's bytes again.
+    let inner = parse(
+        part(&mail, "2").bytes().expect("the nested message"),
+        &Caps::default(),
+    )
+    .expect("a mail message");
+    assert_eq!(inner.envelope.subject.as_deref(), Some("Inner"));
+    assert_eq!(
+        part(&mail, "3.1").headers.first().map(|(n, _)| n.as_str()),
+        Some("From")
+    );
+}
+
+#[test]
+fn iso_2022_jp_name_decodes() {
+    // "日本語" in ISO-2022-JP is 1b2442467c4b5c386c1b2842 (Python's iso2022_jp codec);
+    // base64 GyRCRnxLXDhsGyhC.
+    let mail = message(
+        r#"From: a@example.com
+Subject: =?ISO-2022-JP?B?GyRCRnxLXDhsGyhC?=
+Content-Type: multipart/mixed; boundary="b"
+
+--b
+Content-Type: application/pdf; name="=?ISO-2022-JP?B?GyRCRnxLXDhsGyhC?="
+
+x
+--b
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*=iso-2022-jp''%1B%24BF%7CK%5C8l%1B%28B
+
+y
+--b--
+"#,
+        &Caps::default(),
+    );
+    assert_eq!(mail.envelope.subject.as_deref(), Some("日本語"));
+    assert_eq!(part(&mail, "1").filename.as_deref(), Some("日本語"));
+    assert_eq!(part(&mail, "2").filename.as_deref(), Some("日本語"));
+}
+
+/// A message whose References field has `count` ids.
+fn references(count: usize) -> String {
+    let list: Vec<String> = (0..count).map(|i| format!("<{i}@example.com>")).collect();
+    format!(
+        "From: a@example.com\nReferences: {}\nSubject: Ids\n\nBody.\n",
+        list.join("\n ")
+    )
+}
+
+#[test]
+fn list_cap_default_is_1000() {
+    let caps = Caps::default();
+    assert_eq!(caps.max_list_items, 1_000);
+    let over = message(&references(1_001), &caps);
+    assert_eq!(over.envelope.references.len(), 1_000);
+    assert_eq!(over.envelope.references[999], "999@example.com");
+    assert_eq!(
+        over.problems,
+        vec![Problem::ListCut {
+            field: "References".to_string(),
+            more: 1
+        }]
+    );
+    let at = message(&references(1_000), &caps);
+    assert_eq!(at.envelope.references.len(), 1_000);
+    assert_eq!(at.problems, vec![]);
+}
+
+#[test]
+fn list_cap_moves_both_ways() {
+    let caps = Caps {
+        max_list_items: 3,
+        ..Caps::default()
+    };
+    let four = message(&references(4), &caps);
+    assert_eq!(
+        four.envelope.references,
+        ids(&["0@example.com", "1@example.com", "2@example.com"])
+    );
+    assert_eq!(
+        four.problems,
+        vec![Problem::ListCut {
+            field: "References".to_string(),
+            more: 1
+        }]
+    );
+    let three = message(&references(3), &caps);
+    assert_eq!(three.envelope.references.len(), 3);
+    assert_eq!(three.problems, vec![]);
+
+    // Address fields are cut by the same cap, each named by its field.
+    let addresses = message(
+        "From: a@example.com
+To: b@example.com, c@example.com, d@example.com, e@example.com, f@example.com
+Cc: g@example.com, h@example.com, i@example.com
+
+Body.
+",
+        &caps,
+    );
+    assert_eq!(addresses.envelope.to.len(), 3);
+    assert_eq!(addresses.envelope.cc.len(), 3);
+    assert_eq!(
+        addresses.problems,
+        vec![Problem::ListCut {
+            field: "To".to_string(),
+            more: 2
+        }]
     );
 }

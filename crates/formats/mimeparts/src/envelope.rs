@@ -6,7 +6,7 @@
 //! [`crate::Message::headers`] holds. The address, date, id and trace fields stay raw in
 //! mail-parser (`RAW_HEADERS`); the `addr` and `date` modules read them here.
 
-use crate::{MailDate, Mailbox, parse_date, parse_ids, parse_mailboxes};
+use crate::{MailDate, Mailbox, Problem, parse_date, parse_ids, parse_mailboxes};
 
 /// The typed mail headers of a message. A field that is missing is `None` or empty; a field
 /// that does not parse keeps its text where the type has room for it ([`MailDate::written`],
@@ -38,8 +38,14 @@ pub struct Envelope {
 }
 
 impl Envelope {
-    /// Builds the envelope from the top header fields in order (name, unfolded value).
-    pub(crate) fn build(headers: &[(String, String)]) -> Envelope {
+    /// Builds the envelope from the top header fields in order (name, unfolded value),
+    /// keeping at most `max` ids or addresses per field; each cut field is named in
+    /// `problems`.
+    pub(crate) fn build(
+        headers: &[(String, String)],
+        max: usize,
+        problems: &mut Vec<Problem>,
+    ) -> Envelope {
         let first = |name: &str| {
             headers
                 .iter()
@@ -47,27 +53,36 @@ impl Envelope {
                 .map(|(_, v)| v.as_str())
         };
         let text = |name: &str| first(name).filter(|v| !v.is_empty()).map(str::to_string);
-        // The cap on list items arrives with `Caps::max_list_items`; until then every item
-        // is kept.
-        let max = usize::MAX;
-        let mailboxes = |name: &str| {
-            first(name)
-                .map(|v| parse_mailboxes(v, max).0)
-                .unwrap_or_default()
+        let mut cut = |name: &str, more: u64| {
+            if more > 0 {
+                problems.push(Problem::ListCut {
+                    field: name.to_string(),
+                    more,
+                });
+            }
         };
-        let ids = |name: &str| first(name).map(|v| parse_ids(v, max).0).unwrap_or_default();
+        let mut mailboxes = |name: &str| listed(name, first(name), max, parse_mailboxes, &mut cut);
+        let from = mailboxes("From");
+        let sender = mailboxes("Sender");
+        let reply_to = mailboxes("Reply-To");
+        let to = mailboxes("To");
+        let cc = mailboxes("Cc");
+        let bcc = mailboxes("Bcc");
+        let mut ids = |name: &str| listed(name, first(name), max, parse_ids, &mut cut);
+        let in_reply_to = ids("In-Reply-To");
+        let references = ids("References");
         Envelope {
             message_id: first("Message-ID").and_then(crate::addr::message_id),
-            in_reply_to: ids("In-Reply-To"),
-            references: ids("References"),
+            in_reply_to,
+            references,
             subject: text("Subject"),
             date: first("Date").map(parse_date),
-            from: mailboxes("From"),
-            sender: mailboxes("Sender"),
-            reply_to: mailboxes("Reply-To"),
-            to: mailboxes("To"),
-            cc: mailboxes("Cc"),
-            bcc: mailboxes("Bcc"),
+            from,
+            sender,
+            reply_to,
+            to,
+            cc,
+            bcc,
             delivered: first("Received")
                 .and_then(|v| {
                     let semicolon = crate::addr::last_semicolon(v)?;
@@ -77,4 +92,21 @@ impl Envelope {
             gmail_labels: text("X-Gmail-Labels"),
         }
     }
+}
+
+/// The items of the list field `name` (its first value, if any) read by `parse` up to `max`;
+/// the count of items past `max` goes to `cut`.
+fn listed<T>(
+    name: &str,
+    value: Option<&str>,
+    max: usize,
+    parse: fn(&str, usize) -> (Vec<T>, u64),
+    cut: &mut impl FnMut(&str, u64),
+) -> Vec<T> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let (list, more) = parse(value, max);
+    cut(name, more);
+    list
 }

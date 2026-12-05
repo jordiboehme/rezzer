@@ -2037,6 +2037,7 @@ name = "mail-parser"
 version = "1.0.1"
 dependencies = [
  "encodify",
+ "encoding_rs",
  "hashify",
  "memchr",
  "simdutf8",
