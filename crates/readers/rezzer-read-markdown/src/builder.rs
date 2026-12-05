@@ -12,6 +12,7 @@ use pulldown_cmark::{
     TagEnd,
 };
 use rezzer_limits::{Budget, DepthGuard};
+use rezzer_model::text::SlugState;
 use rezzer_model::{
     Align, Anchor, Block, Cell, Document, Edge, Embedded, Inline, Loss, LossReason, Node,
     SectionKind, Severity, TaskState,
@@ -148,7 +149,7 @@ pub(super) struct Builder<'b> {
     /// The line where the parser input was cut to bound the parser's own tree.
     input_cut: Option<usize>,
     footnotes: Vec<(String, Vec<Block>)>,
-    heading_slugs: HashMap<String, u32>,
+    heading_slugs: SlugState,
     pub(super) first_h1: Option<String>,
     properties: rezzer_model::Properties,
     losses: Vec<Loss>,
@@ -186,7 +187,7 @@ impl<'b> Builder<'b> {
             elements_stopped: false,
             input_cut: None,
             footnotes: Vec::new(),
-            heading_slugs: HashMap::new(),
+            heading_slugs: SlugState::default(),
             first_h1: None,
             properties: rezzer_model::Properties::default(),
             losses: Vec::new(),

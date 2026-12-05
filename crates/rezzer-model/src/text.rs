@@ -22,6 +22,33 @@ pub fn heading_slug(text: &str) -> String {
     slug
 }
 
+/// Hands out heading slugs that stay unique inside one document. The first use of a slug keeps
+/// it, the next ones get `-1`, `-2` and so on. A slug counts by its own text only: a later
+/// heading whose own slug already looks like `a-1` is not checked against the numbered ones.
+#[derive(Debug, Clone, Default)]
+pub struct SlugState {
+    seen: std::collections::HashMap<String, u32>,
+}
+
+impl SlugState {
+    /// `heading_slug(text)`, `section` when that is empty, then `-1`, `-2` on repeats (the
+    /// Markdown reader's rule).
+    pub fn unique(&mut self, text: &str) -> String {
+        let mut slug = heading_slug(text);
+        if slug.is_empty() {
+            slug = "section".into();
+        }
+        let seen = self.seen.entry(slug.clone()).or_insert(0);
+        let unique = if *seen == 0 {
+            slug
+        } else {
+            format!("{slug}-{seen}")
+        };
+        *seen += 1;
+        unique
+    }
+}
+
 /// `text` without HTML tags: a `<` followed by a letter, `/` or `!` up to the next `>`.
 /// Any other `<` stays.
 pub fn strip_html_tags(text: &str) -> String {
@@ -111,6 +138,26 @@ mod tests {
         assert_eq!(heading_slug(" A_b, c-d! "), "a_b-c-d");
         assert_eq!(heading_slug("1 < 2"), "1--2");
         assert_eq!(heading_slug("Über"), "über");
+    }
+
+    #[test]
+    fn slug_state_matches_the_markdown_reader() {
+        let mut s = SlugState::default();
+        assert_eq!(s.unique("Summary"), "summary");
+        assert_eq!(s.unique("Summary"), "summary-1");
+        assert_eq!(s.unique("Summary"), "summary-2");
+        assert_eq!(s.unique(""), "section");
+        assert_eq!(s.unique("<b></b>"), "section-1");
+    }
+
+    #[test]
+    fn slug_state_keeps_the_readers_rule_for_a_slug_that_ends_in_a_number() {
+        // The old builder counted by the plain slug only, so "A-1" after "A", "A" repeats "a-1".
+        let mut s = SlugState::default();
+        assert_eq!(s.unique("A"), "a");
+        assert_eq!(s.unique("A"), "a-1");
+        assert_eq!(s.unique("A-1"), "a-1");
+        assert_eq!(s.unique("A-1"), "a-1-1");
     }
 
     #[test]

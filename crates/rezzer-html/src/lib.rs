@@ -9,3 +9,15 @@
 mod work;
 
 pub use work::work_steps;
+
+use rezzer_model::text::SlugState;
+
+/// State a caller owns across `read_body` and `read_fragment` calls, so heading slugs and
+/// picture numbers stay unique in one document.
+#[derive(Debug, Clone, Default)]
+pub struct BodyState {
+    /// Unique heading slugs handed out so far.
+    pub slugs: SlugState,
+    /// Pictures numbered so far.
+    pub pictures: u32,
+}
