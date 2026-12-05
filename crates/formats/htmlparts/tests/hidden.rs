@@ -707,3 +707,33 @@ fn checks_stay_bounded_over_sheets_times_elements() {
         "10 sheets: {w10} steps, 100 sheets: {w100}"
     );
 }
+
+#[test]
+fn content_below_the_depth_cap_keeps_the_state_of_its_lost_ancestors() {
+    // 300 levels: everything below the cap (256) is lifted flat under one element, so the
+    // script and the hidden divs are no longer ancestors of their text in the tree.
+    let page = format!(
+        "<body>{}<p>VISIBLE one</p><script>var tok='SCRIPTSECRET'</script>\
+         <div style=\"display:none\"><p>HIDDENTEXT</p></div><div class=gone><b>SHEETTEXT</b>\
+         </div>VISIBLE two<span hidden>HIDDENRUN</span>VISIBLE three",
+        "<div>".repeat(300)
+    );
+    let t = tree(&page);
+    let h = check(&t, &[sheet(".gone{display:none}", None)]);
+    assert!(h.is_hidden(text_node(&t, "SCRIPTSECRET")));
+    assert!(h.is_hidden(text_node(&t, "HIDDENTEXT")));
+    assert!(h.is_hidden(text_node(&t, "SHEETTEXT")));
+    assert!(!h.is_hidden(text_node(&t, "VISIBLE one")));
+    assert!(!h.is_hidden(text_node(&t, "VISIBLE two")));
+    // A hidden run next to shown text is not joined with it.
+    assert!(h.is_hidden(text_node(&t, "HIDDENRUN")));
+    assert!(!h.is_hidden(text_node(&t, "VISIBLE three")));
+    assert_eq!(h.count(), 3);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("HIDDENTEXT"));
+    // At 250 levels nothing is lifted, and the answer is the same.
+    let t = tree(&page.replace(&"<div>".repeat(300), &"<div>".repeat(250)));
+    let h = check(&t, &[sheet(".gone{display:none}", None)]);
+    assert!(h.is_hidden(text_node(&t, "SCRIPTSECRET")));
+    assert!(!h.is_hidden(text_node(&t, "VISIBLE three")));
+    assert_eq!(h.count(), 3);
+}

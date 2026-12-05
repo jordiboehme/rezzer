@@ -5,6 +5,8 @@
 //! Rezzer's own HTML tree: an arena of nodes addressed by [`NodeId`]. It holds facts only
 //! (names, attributes, text); comments are counted, not kept.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::work;
 
 /// HTML elements that stay inside a line of text; any other element breaks the line when
@@ -78,6 +80,13 @@ pub(crate) struct Node {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tree {
     pub(crate) nodes: Vec<Node>,
+    /// For a node the depth cap lifted (see [`Tree::cap_depth`]): the parent it had in the
+    /// page, when that parent is itself one of the lifted nodes (a sibling before it now). The
+    /// hidden check reads a lifted node's state from it, so a script's text or the text of a
+    /// hidden element is not shown because the cap flattened their nesting.
+    pub(crate) lifted: BTreeMap<NodeId, NodeId>,
+    /// The values of `lifted`.
+    pub(crate) lifted_parents: BTreeSet<NodeId>,
 }
 
 impl Tree {
@@ -88,6 +97,8 @@ impl Tree {
                 parent: None,
                 children: Vec::new(),
             }],
+            lifted: BTreeMap::new(),
+            lifted_parents: BTreeSet::new(),
         }
     }
 
@@ -160,14 +171,17 @@ impl Tree {
 
     /// Holds the depth cap: no node reachable from the document is deeper than `max_depth`
     /// (at least 1). Content below that becomes children of the deepest allowed element (its
-    /// ancestor at `max_depth - 1`) in document order, each without children. Text runs that
-    /// become neighbours join, with a line break where a line-breaking element stood between
-    /// them. The children of a shadow root below the cap join the flat list where its host
-    /// is (shadow content first, then the light children); template contents below the cap
-    /// are dropped (inert, never shown). Runs once after the build, because html5ever moves whole
-    /// subtrees (misnested formatting, foster parenting), so a check on each append cannot
-    /// hold the bound. Returns the deepest depth the page asked for when it was over the cap.
-    /// Work: one step per node visited; each node is visited once.
+    /// ancestor at `max_depth - 1`) in document order, each without children. Text runs of
+    /// the same parent in the page that become neighbours join, with a line break where a
+    /// line-breaking element stood between them; runs of different parents stay apart (the
+    /// first one ends with that line break). A lifted node whose parent in the page was lifted
+    /// too keeps a link to it in `lifted`, so the hidden check can still see a `script` or a
+    /// hidden element above it. The children of a shadow root below the cap join the flat
+    /// list where its host is (shadow content first, then the light children); template
+    /// contents below the cap are dropped (inert, never shown). Runs once after the build,
+    /// because html5ever moves whole subtrees (misnested formatting, foster parenting), so a
+    /// check on each append cannot hold the bound. Returns the deepest depth the page asked
+    /// for when it was over the cap. Work: one step per node visited; each node is visited once.
     pub(crate) fn cap_depth(&mut self, max_depth: u32) -> Option<u64> {
         let max = max_depth.max(1);
         let mut deepest = None;
@@ -214,21 +228,24 @@ impl Tree {
         if let Some(t) = template.filter(|&t| !self.node(t).children.is_empty()) {
             deepest = deepest.max(self.drop_below(t, leaf));
         }
-        let mut stack: Vec<(NodeId, u32)> = Vec::new();
+        // Each entry carries the node's parent in the page, so a lifted node keeps a link to
+        // it (`lifted`).
+        let mut stack: Vec<(NodeId, u32, NodeId)> = Vec::new();
         let old = std::mem::take(&mut self.node_mut(parent).children);
-        stack.extend(old.iter().rev().map(|&c| (c, leaf)));
+        stack.extend(old.iter().rev().map(|&c| (c, leaf, parent)));
         if let Some(root) = shadow {
             deepest = deepest.max(Some(leaf + 1));
             self.node_mut(root).parent = None;
             let kids = std::mem::take(&mut self.node_mut(root).children);
-            stack.extend(kids.iter().rev().map(|&c| (c, leaf)));
+            stack.extend(kids.iter().rev().map(|&c| (c, leaf, parent)));
         }
+        let mut last_from: Option<NodeId> = None;
         let mut out: Vec<NodeId> = Vec::with_capacity(old.len());
         // The elements above the current node inside the flattened part, and whether an
         // element that breaks a line (not inline) was left since the last node emitted.
         let mut path: Vec<NodeId> = Vec::new();
         let mut line_break = false;
-        while let Some((id, d)) = stack.pop() {
+        while let Some((id, d, from)) = stack.pop() {
             work::add(1);
             if d > leaf {
                 deepest = deepest.max(Some(d));
@@ -248,17 +265,29 @@ impl Tree {
                 deepest = deepest.max(Some(d + 1)).max(self.drop_below(t, d + 1));
             }
             // Light children after the shadow content, all one level down.
-            stack.extend(kids.iter().rev().map(|&k| (k, d + 1)));
+            stack.extend(kids.iter().rev().map(|&k| (k, d + 1, id)));
             if let Some(root) = shadow {
                 deepest = deepest.max(Some(d + 1));
                 self.node_mut(root).parent = None;
                 let inner = std::mem::take(&mut self.node_mut(root).children);
-                stack.extend(inner.iter().rev().map(|&k| (k, d + 1)));
+                stack.extend(inner.iter().rev().map(|&k| (k, d + 1, id)));
             }
-            let joins = matches!(self.node(id).kind, NodeKind::Text(_))
+            let texts = matches!(self.node(id).kind, NodeKind::Text(_))
                 && out
                     .last()
                     .is_some_and(|&l| matches!(self.node(l).kind, NodeKind::Text(_)));
+            // Text joins only text of the same parent in the page: runs of different parents
+            // may differ in what hides them (a `script`, a hidden element).
+            let joins = texts && last_from == Some(from);
+            if texts
+                && !joins
+                && line_break
+                && let Some(&last) = out.last()
+                && let NodeKind::Text(prev) = &mut self.node_mut(last).kind
+            {
+                // Kept apart, the runs still keep the line break between them.
+                prev.push('\n');
+            }
             if let (true, Some(&last)) = (joins, out.last()) {
                 // Two runs of text that an element used to separate: a line-breaking element
                 // keeps them apart with a line break, so `<div>Name</div>Smith` never reads
@@ -277,6 +306,11 @@ impl Tree {
             } else {
                 self.node_mut(id).parent = Some(parent);
                 out.push(id);
+                last_from = Some(from);
+                if from != parent {
+                    self.lifted.insert(id, from);
+                    self.lifted_parents.insert(from);
+                }
             }
             line_break = false;
             if self.element(id).is_some() {

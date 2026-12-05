@@ -264,6 +264,8 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         probes: 0,
         budget,
     };
+    // What each parent of lifted nodes passed down (see `Tree::lifted`).
+    let mut lost: BTreeMap<NodeId, Inherit> = BTreeMap::new();
     let mut stack = vec![Entry {
         id: tree.document(),
         inherit: Inherit {
@@ -282,6 +284,11 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
     }) = stack.pop()
     {
         work::add(1);
+        // A node the depth cap lifted takes the state its parent in the page passed down.
+        let inherit = match tree.lifted.get(&id) {
+            Some(from) => lost.get(from).copied().unwrap_or(inherit),
+            None => inherit,
+        };
         let Inherit {
             mut under,
             mut pending,
@@ -339,6 +346,9 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                     pending,
                     in_math,
                 };
+                if tree.lifted_parents.contains(&id) {
+                    lost.insert(id, inherit);
+                }
                 let assign = match e.shadow {
                     Some(root) => slots(tree, root),
                     None => BTreeMap::new(),

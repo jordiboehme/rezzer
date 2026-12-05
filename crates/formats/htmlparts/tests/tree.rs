@@ -317,7 +317,13 @@ fn depth_cap_appends_deeper_content_to_the_deepest_allowed_element() {
     assert_eq!(divs.len(), 20, "no element is lost, only its nesting");
     let fifth = divs[4];
     let kids = p.tree.children(fifth);
-    assert_eq!(kids.len(), 15 + 1 + 1 + 1, "15 divs, the text, b, the text");
+    // "words" (in b) and " kept" (in the last div) stay two runs: text joins only text of
+    // the same parent in the page, which may be hidden apart (the hidden check reads it).
+    assert_eq!(
+        kids.len(),
+        15 + 1 + 1 + 2,
+        "15 divs, the text, b, the two texts"
+    );
     for &k in kids {
         assert!(p.tree.children(k).is_empty(), "content at the cap is flat");
         assert_eq!(p.tree.parent(k), Some(fifth));
