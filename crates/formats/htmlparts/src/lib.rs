@@ -32,6 +32,7 @@
 
 mod css;
 mod encoding;
+mod hidden;
 mod parse;
 mod probe;
 mod prolog;
@@ -48,6 +49,7 @@ pub use css::{CssFacts, HideCheck, StyleSheet, inline_style_hides, style_sheet};
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
+pub use hidden::{Hidden, ScopedSheet, hidden};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
 };

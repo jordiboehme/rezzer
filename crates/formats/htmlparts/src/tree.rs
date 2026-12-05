@@ -15,7 +15,7 @@ const INLINE: [&str; 33] = [
     "strong", "sub", "sup", "time", "tt", "u", "var",
 ];
 
-fn inline(e: &Element) -> bool {
+pub(crate) fn inline(e: &Element) -> bool {
     e.ns == Ns::Html && INLINE.contains(&e.local.as_str())
 }
 

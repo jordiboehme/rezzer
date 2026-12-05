@@ -278,6 +278,12 @@ impl StyleSheet {
         }
     }
 
+    /// The per-element limits this sheet was built with: `Caps::max_css_keys` and
+    /// `Caps::max_css_checks`, for the caller's cap reports.
+    pub(crate) fn limits(&self) -> (usize, usize) {
+        (self.max_keys, self.max_checks)
+    }
+
     /// Number of selectors kept.
     pub fn len(&self) -> usize {
         self.rules.len()
