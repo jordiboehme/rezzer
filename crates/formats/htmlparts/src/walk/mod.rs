@@ -34,19 +34,10 @@ use std::collections::BTreeMap;
 
 use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
 
-/// A piece of inline content.
-#[derive(Debug, Clone, PartialEq)]
-pub enum HInline {
-    Text {
-        text: String,
-        em: bool,
-        strong: bool,
-        strike: bool,
-        code: bool,
-    },
-    /// A line break inside a block.
-    Break,
-}
+mod inline;
+
+pub use inline::HInline;
+use inline::{append, plain, trimmed};
 
 /// A block of shown content.
 #[derive(Debug, Clone, PartialEq)]
@@ -521,55 +512,6 @@ fn language(class: Option<&str>) -> Option<String> {
         .find_map(|w| w.strip_prefix("language-"))
         .filter(|n| !n.is_empty())
         .map(str::to_owned)
-}
-
-/// Appends an inline, joining it to the last one when both are text with the same marks.
-fn append(items: &mut Vec<HInline>, inl: HInline) {
-    if let (
-        Some(HInline::Text {
-            text,
-            em,
-            strong,
-            strike,
-            code,
-        }),
-        HInline::Text {
-            text: more,
-            em: e2,
-            strong: s2,
-            strike: k2,
-            code: c2,
-        },
-    ) = (items.last_mut(), &inl)
-        && (*em, *strong, *strike, *code) == (*e2, *s2, *k2, *c2)
-    {
-        text.push_str(more);
-        return;
-    }
-    items.push(inl);
-}
-
-fn plain(text: &str) -> HInline {
-    HInline::Text {
-        text: text.to_owned(),
-        em: false,
-        strong: false,
-        strike: false,
-        code: false,
-    }
-}
-
-/// Drops line breaks at both ends.
-fn trimmed(mut items: Vec<HInline>) -> Vec<HInline> {
-    while matches!(items.last(), Some(HInline::Break)) {
-        items.pop();
-    }
-    let lead = items
-        .iter()
-        .take_while(|i| matches!(i, HInline::Break))
-        .count();
-    items.drain(..lead);
-    items
 }
 
 impl Walker<'_> {
