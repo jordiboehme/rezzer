@@ -549,3 +549,161 @@ fn template_contents_are_not_walked() {
     assert!(!h.is_hidden(p), "inert contents are never reached");
     assert_eq!(h.count(), 0);
 }
+
+// Fix round 1.
+
+#[test]
+fn only_the_path_to_the_math_is_kept() {
+    let m = "<math><mi>x</mi></math>";
+    for page in [
+        format!("<div style=\"display:none\"><p>SECRET para</p>{m}</div>"),
+        format!("<div hidden>SECRET answer is {m}</div>"),
+        format!("<dialog><p>SECRET cookie banner</p>{m}</dialog>"),
+        format!("<div class=spoiler style=\"display:none\">SECRET spoiler <span>{m}</span></div>"),
+    ] {
+        let t = tree(&page);
+        let h = check(&t, &[]);
+        assert!(!h.is_hidden(first(&t, "math")), "{page}");
+        assert!(!h.is_hidden(first(&t, "mi")), "{page}");
+        assert!(h.is_hidden(text_node(&t, "SECRET")), "{page}");
+        if page.contains("<p>") {
+            assert!(
+                h.is_hidden(first(&t, "p")),
+                "the element off the path: {page}"
+            );
+        }
+        assert_eq!(h.count(), 1, "{page}");
+        assert!(
+            h.first_hidden_text()
+                .is_some_and(|n| n.starts_with("SECRET")),
+            "{page}: {:?}",
+            h.first_hidden_text()
+        );
+    }
+}
+
+#[test]
+fn parts_with_text_are_counted_apart() {
+    let t = tree(
+        "<div hidden></div><div hidden>Text</div><svg style=\"display:none\"><symbol id=i>\
+         </symbol></svg><img hidden src=a.png>",
+    );
+    let h = check(&t, &[]);
+    assert_eq!(h.count(), 4);
+    assert_eq!(h.parts_with_text(), 1);
+    assert_eq!(check(&tree("<p>a</p>"), &[]).parts_with_text(), 0);
+}
+
+#[test]
+fn noframes_in_the_head_of_a_frameset_page_is_content() {
+    let t = tree(
+        "<html><head><title>T</title><noframes>Only text</noframes></head>\
+         <frameset><frame src=a.html></frameset></html>",
+    );
+    let nf = first(&t, "noframes");
+    assert_eq!(
+        t.element(t.parent(nf).unwrap()).map(|e| e.local.as_str()),
+        Some("head")
+    );
+    let h = check(&t, &[]);
+    assert!(!h.is_hidden(nf));
+    assert!(!h.is_hidden(text_node(&t, "Only text")));
+    assert!(
+        h.is_hidden(first(&t, "title")),
+        "the rest of head is still not content"
+    );
+    assert_eq!(h.count(), 0);
+}
+
+#[test]
+fn an_a_name_target_is_kept() {
+    let t = tree("<a name=top style=\"display:none\">Top</a><a name=other hidden>Other</a>");
+    let h = hidden(&t, &[], &|n| n == "top");
+    assert!(!h.is_hidden(first(&t, "a")));
+    assert!(h.is_hidden(text_node(&t, "Other")));
+    assert_eq!(h.count(), 1);
+}
+
+#[test]
+fn a_cap_is_recorded_only_when_the_answer_stayed_incomplete() {
+    let caps = Caps {
+        max_css_checks: 3,
+        ..Caps::default()
+    };
+    let css: String = (0..5)
+        .map(|i| format!("[a^=\"{i}\"]{{display:none}}"))
+        .collect();
+    let stops = ScopedSheet {
+        sheet: style_sheet(&css, &caps).0,
+        scope: None,
+    };
+    let t = tree("<div class=x a=zz>Gone</div>");
+    let h = check(&t, &[stops.clone(), sheet(".x{display:none}", None)]);
+    assert!(h.is_hidden(first(&t, "div")));
+    assert_eq!(h.not_checked(), 0);
+    assert!(h.cut().is_empty(), "{:?}", h.cut());
+    // Without the deciding sheet, the stop is counted and recorded.
+    let h = check(&t, &[stops]);
+    assert_eq!(h.not_checked(), 1);
+    assert_eq!(h.cut().len(), 1);
+}
+
+/// `k` sheets of one rule each, built with `max_nodes` as the page's probe budget.
+fn many_sheets(k: usize, max_nodes: usize) -> Vec<ScopedSheet> {
+    let caps = Caps {
+        max_nodes,
+        ..Caps::default()
+    };
+    (0..k)
+        .map(|i| ScopedSheet {
+            sheet: style_sheet(&format!(".a{i}{{display:none}}"), &caps).0,
+            scope: None,
+        })
+        .collect()
+}
+
+#[test]
+fn sheet_probes_per_page_are_capped_both_ways() {
+    // Ten elements and three sheets: 30 probes.
+    let t = tree(&"<p class=b>x</p>".repeat(10));
+    let h = check(&t, &many_sheets(3, 30));
+    assert_eq!(h.not_checked(), 0);
+    assert!(h.cut().is_empty(), "{:?}", h.cut());
+    let h = check(&t, &many_sheets(3, 29));
+    assert_eq!(h.not_checked(), 1, "the last element missed its last sheet");
+    let hit = h.cut().iter().find(|c| c.cap == "css_probes").unwrap();
+    assert_eq!((hit.max, hit.dropped), (29, 1));
+    assert!(!h.is_hidden(first(&t, "p")));
+}
+
+#[test]
+fn checks_stay_bounded_over_sheets_times_elements() {
+    // 1,000 elements: each probe of one sheet costs 6 checks (`<p`, `.b`, `[class` and the
+    // three value keys). With a budget of 2,000 probes the checks stay at most 12,000
+    // however many sheets come; without it they grow with sheets times elements.
+    let t = tree(&"<p class=b>x</p>".repeat(1000));
+    let mut seen = Vec::new();
+    for k in [1usize, 10, 100] {
+        let h = check(&t, &many_sheets(k, 2000));
+        assert!(h.checks() <= 12_000, "{k} sheets: {} checks", h.checks());
+        seen.push((k, h.checks(), h.not_checked()));
+    }
+    assert_eq!(seen[0], (1, 6000, 0));
+    assert_eq!(
+        seen[2].2,
+        1000 - 2000 / 100,
+        "elements past the budget: {seen:?}"
+    );
+    let Some(_) = work_steps() else { return };
+    let steps = |k: usize| {
+        let sheets = many_sheets(k, 2000);
+        let before = work_steps().unwrap();
+        let _ = check(&t, &sheets);
+        work_steps().unwrap() - before
+    };
+    let (w10, w100) = (steps(10), steps(100));
+    assert!(
+        w100 <= 2 * w10,
+        "10 sheets: {w10} steps, 100 sheets: {w100}"
+    );
+}

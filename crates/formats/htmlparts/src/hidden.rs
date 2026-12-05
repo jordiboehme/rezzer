@@ -15,24 +15,29 @@
 //! - Not content: `head`, `script`, `style`, `template`, `input type=hidden`, `param`,
 //!   `datalist`, `area` and `rp`. Left out like hidden content, but never counted and never
 //!   named, so a script's text (a session token) never reaches a loss text.
-//! - Never hidden: a `math` element, everything inside it and its ancestors up to and
-//!   including the nearest block (MediaWiki hides the MathML of every formula behind a
-//!   picture; the display form wraps it in a hidden `div`, which is that block); a
+//! - Never hidden: a `math` element, everything inside it, and the path to it: each ancestor
+//!   from the nearest block (included) down to the `math` ignores its own hiding cue
+//!   (MediaWiki hides the MathML of every formula behind a picture; the display form wraps it
+//!   in a hidden `div`, which is that block). Only the path is shown: every other child of a
+//!   path element whose cue was ignored stays hidden, and all such children of one element
+//!   are one hidden part (counted once, named); a
 //!   `noscript` element (scripts never run, so its content is what a reader sees; what the
 //!   author hid inside it stays hidden); the targets the caller keeps (the in-page targets of
 //!   links, so a skip link's target is kept); and the `html` and `body` elements, where a
 //!   hiding rule is a script's anti-flicker pattern that would drop the whole page (such a
 //!   page is flagged, see [`Hidden::page_root_hidden`]). `aria-hidden` and the
-//!   visually-hidden clip pattern hide nothing from a reader and are not read.
+//!   visually-hidden clip pattern hide nothing from a reader and are not read. In a frameset
+//!   page `noframes` is content wherever it sits, also in `head`.
 //!
 //! A style sheet applies in its scope only: a sheet with `scope: None` to the document tree,
 //! one with a shadow root to that shadow tree. Light children of a host are in the host's
 //! tree, so a shadow root's sheet does not reach them, and a document sheet does not reach
 //! into a shadow tree.
 //!
-//! An element whose sheet check stopped at a cap (`css_checks`, `css_keys`) is kept, counted
-//! in [`Hidden::not_checked`] and recorded in [`Hidden::cut`]: "hiding not checked", never
-//! "visible for sure".
+//! An element whose sheet check stopped at a cap (`css_checks`, `css_keys`, or the page's
+//! budget of sheet probes, `css_probes`) is kept, counted in [`Hidden::not_checked`] and
+//! recorded in [`Hidden::cut`]: "hiding not checked", never "visible for sure". A cap is
+//! recorded only when no other sheet decided the element.
 //!
 //! The walk visits every node reachable from the document once (shadow roots included,
 //! template contents never) plus each shadow tree once more to find its slots, and charges
@@ -62,6 +67,7 @@ pub struct Hidden {
     /// One flag per node of the arena.
     marks: Vec<bool>,
     count: u32,
+    with_text: u32,
     first_text: Option<String>,
     not_checked: u32,
     page_root: bool,
@@ -88,6 +94,13 @@ impl Hidden {
         self.count
     }
 
+    /// The author-hidden parts that hold text (not white space only, not the text of
+    /// elements that are not content): at most [`Hidden::count`]. A part without text is an
+    /// empty element, a picture or an icon sprite.
+    pub fn parts_with_text(&self) -> u32 {
+        self.with_text
+    }
+
     /// Elements whose style sheet check stopped at a cap before it was complete. They are
     /// kept; the caller reports them as "hiding not checked".
     pub fn not_checked(&self) -> u32 {
@@ -106,8 +119,10 @@ impl Hidden {
         self.checks
     }
 
-    /// The caps reached: `css_checks` (`dropped` counts the elements) and `css_keys` (`value`
-    /// is the most keys one element had, `dropped` the keys not looked up, summed).
+    /// The caps reached, each recorded only for an element whose answer stayed incomplete:
+    /// `css_checks` (`dropped` counts the elements), `css_keys` (`value` is the most keys one
+    /// element had, `dropped` the keys not looked up, summed) and `css_probes` (the page's
+    /// budget of sheet probes, `Caps::max_nodes`; `dropped` counts the elements).
     pub fn cut(&self) -> &[CapHit] {
         &self.cut
     }
@@ -132,17 +147,96 @@ enum Slotted {
     Nowhere,
 }
 
+/// What a node passes to its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Inherit {
+    under: Under,
+    /// A path element above ignored its own hiding cue for a `math` below: children off the
+    /// math path are hidden, as the part with this number (in `Walk::lazy`).
+    pending: Option<usize>,
+    in_math: bool,
+}
+
 struct Entry {
     id: NodeId,
-    under: Under,
+    inherit: Inherit,
     scope: Option<NodeId>,
-    in_math: bool,
     slotted: Slotted,
+}
+
+/// The state of one walk besides the answer.
+struct Walk {
+    /// Part numbers of the pending cues, given when the first child off the path is found.
+    lazy: Vec<Option<u32>>,
+    /// Whether each part has text yet.
+    texty: Vec<bool>,
+    first_root: Option<u32>,
+    first_len: usize,
+    first_full: bool,
+    /// Sheet probes so far, and the page's budget.
+    probes: usize,
+    budget: usize,
+}
+
+impl Walk {
+    fn new_part(&mut self, out: &mut Hidden) -> u32 {
+        let r = out.count;
+        out.count = out.count.saturating_add(1);
+        self.texty.push(false);
+        r
+    }
+
+    fn pending_part(&mut self, slot: usize, out: &mut Hidden) -> u32 {
+        if let Some(r) = self.lazy.get(slot).copied().flatten() {
+            return r;
+        }
+        let r = self.new_part(out);
+        if let Some(l) = self.lazy.get_mut(slot) {
+            *l = Some(r);
+        }
+        r
+    }
+
+    /// Notes the text of part `r`: counts the part as one with text, and collects the name.
+    fn text(&mut self, r: u32, t: &str, out: &mut Hidden) {
+        if t.trim().is_empty() {
+            return;
+        }
+        if let Some(seen) = self.texty.get_mut(r as usize)
+            && !*seen
+        {
+            *seen = true;
+            out.with_text = out.with_text.saturating_add(1);
+        }
+        if self.first_full || self.first_root.is_some_and(|f| f != r) {
+            return;
+        }
+        let buf = out.first_text.get_or_insert_with(String::new);
+        self.first_root = Some(r);
+        for w in t.split_whitespace() {
+            if self.first_len > 0 {
+                buf.push(' ');
+                self.first_len += 1;
+            }
+            buf.push_str(w);
+            self.first_len += w.chars().count();
+            if self.first_len > FIRST_TEXT_CHARS {
+                self.first_full = true;
+                return;
+            }
+        }
+    }
 }
 
 /// Finds the nodes of `tree` that a browser does not show. `keep` gets the `id` of an
 /// element (and the `name` of an `a`) that would be hidden; true keeps it. `read_body`
 /// passes the `#fragment` targets of the page's links.
+///
+/// Callers pass one sheet per scope: the text of every `style` element and style sheet part
+/// of one tree joined, read with one [`crate::style_sheet`] call (`read_body` and the shadow
+/// root task do so). Each element is probed once per sheet of its scope, so separate sheets
+/// multiply the cost; the page's budget of probes (`Caps::max_nodes`, see [`Hidden::cut`])
+/// bounds a caller that does not join them.
 pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) -> Hidden {
     let mut out = Hidden {
         marks: vec![false; tree.len()],
@@ -155,55 +249,96 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
         by_scope.entry(s.scope).or_default().push(&s.sheet);
     }
     let none: Vec<&StyleSheet> = Vec::new();
-    let mut first_root: Option<u32> = None;
-    let mut first_len = 0usize;
-    let mut first_full = false;
+    // Reason for the budget: with one sheet per scope an element is probed once, and a page
+    // has at most `Caps::max_nodes` nodes, so a caller that joins its sheets never reaches
+    // it; past it, k separate sheets cost what one sheet costs for `max_nodes` elements
+    // (each probe is bounded by `Caps::max_css_checks`). All sheets of a page are built with
+    // the same caps; the smallest value is taken.
+    let budget = sheets.iter().map(|s| s.sheet.limits().2).min().unwrap_or(0);
+    let mut w = Walk {
+        lazy: Vec::new(),
+        texty: Vec::new(),
+        first_root: None,
+        first_len: 0,
+        first_full: false,
+        probes: 0,
+        budget,
+    };
     let mut stack = vec![Entry {
         id: tree.document(),
-        under: Under::Shown,
+        inherit: Inherit {
+            under: Under::Shown,
+            pending: None,
+            in_math: false,
+        },
         scope: None,
-        in_math: false,
         slotted: Slotted::No,
     }];
     while let Some(Entry {
         id,
-        mut under,
+        inherit,
         scope,
-        mut in_math,
         slotted,
     }) = stack.pop()
     {
         work::add(1);
+        let Inherit {
+            mut under,
+            mut pending,
+            mut in_math,
+        } = inherit;
         let in_scope = by_scope.get(&scope).unwrap_or(&none);
         match tree.kind(id) {
             NodeKind::Element(e) => {
                 let html = e.ns == Ns::Html;
+                if under == Under::Quiet && frameset && html && e.local == "noframes" {
+                    // A frameset page's only readable content, also when it sits in `head`.
+                    under = Under::Shown;
+                }
                 if under != Under::Quiet && html && not_content(&e.local, tree, id) {
                     under = Under::Quiet;
-                } else if under == Under::Shown {
-                    let own = if in_math || exempt[id.0 as usize] || (html && e.local == "noscript")
-                    {
-                        false
-                    } else if html && matches!(e.local.as_str(), "html" | "body") {
-                        if !out.page_root {
-                            out.page_root = page_root_hides(tree, id, in_scope);
-                        }
-                        false
+                } else if under == Under::Shown && !in_math {
+                    let on_path = exempt[id.0 as usize];
+                    if let (Some(slot), false) = (pending, on_path) {
+                        under = Under::Author(w.pending_part(slot, &mut out));
                     } else {
-                        hides(tree, id, frameset, slotted, &out)
-                            .unwrap_or_else(|| sheets_hide(tree, id, in_scope, &mut out))
-                    };
-                    if own && !kept(tree, id, keep) {
-                        under = Under::Author(out.count);
-                        out.count = out.count.saturating_add(1);
+                        let own = if html && e.local == "noscript" {
+                            false
+                        } else if html && matches!(e.local.as_str(), "html" | "body") {
+                            if !out.page_root {
+                                out.page_root = page_root_hides(tree, id, in_scope);
+                            }
+                            false
+                        } else {
+                            hides(tree, id, frameset, slotted, &out).unwrap_or_else(|| {
+                                sheets_hide(tree, id, in_scope, &mut w, &mut out)
+                            })
+                        };
+                        if own && !kept(tree, id, keep) {
+                            if on_path {
+                                // Shown for the math below; its other children are not.
+                                if pending.is_none() {
+                                    w.lazy.push(None);
+                                    pending = Some(w.lazy.len() - 1);
+                                }
+                            } else {
+                                under = Under::Author(w.new_part(&mut out));
+                            }
+                        }
                     }
                 }
                 if e.ns == Ns::MathMl && e.local == "math" {
                     in_math = true;
+                    pending = None;
                 }
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
+                let inherit = Inherit {
+                    under,
+                    pending,
+                    in_math,
+                };
                 let assign = match e.shadow {
                     Some(root) => slots(tree, root),
                     None => BTreeMap::new(),
@@ -218,9 +353,8 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                     };
                     stack.push(Entry {
                         id: c,
-                        under,
+                        inherit,
                         scope,
-                        in_math,
                         slotted,
                     });
                 }
@@ -229,49 +363,31 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 if let Some(root) = e.shadow {
                     stack.push(Entry {
                         id: root,
-                        under,
+                        inherit,
                         scope: Some(root),
-                        in_math,
                         slotted: Slotted::No,
                     });
                 }
             }
             NodeKind::Text(t) => {
-                if under == Under::Shown && unslotted(slotted, &out) {
-                    if t.trim().is_empty() {
+                if under == Under::Shown && !in_math {
+                    let off = pending.is_some() || unslotted(slotted, &out);
+                    if off && t.trim().is_empty() {
                         // White space a browser drops anyway: left out, not counted.
                         out.marks[id.0 as usize] = true;
                         continue;
                     }
-                    under = Under::Author(out.count);
-                    out.count = out.count.saturating_add(1);
+                    if let Some(slot) = pending {
+                        under = Under::Author(w.pending_part(slot, &mut out));
+                    } else if off {
+                        under = Under::Author(w.new_part(&mut out));
+                    }
                 }
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
-                if let Under::Author(r) = under
-                    && !first_full
-                    && first_root.is_none_or(|f| f == r)
-                {
-                    for w in t.split_whitespace() {
-                        if first_root.is_none() {
-                            first_root = Some(r);
-                            out.first_text = Some(String::new());
-                        }
-                        let Some(buf) = out.first_text.as_mut() else {
-                            break;
-                        };
-                        if first_len > 0 {
-                            buf.push(' ');
-                            first_len += 1;
-                        }
-                        buf.push_str(w);
-                        first_len += w.chars().count();
-                        if first_len > FIRST_TEXT_CHARS {
-                            first_full = true;
-                            break;
-                        }
-                    }
+                if let Under::Author(r) = under {
+                    w.text(r, t, &mut out);
                 }
             }
             NodeKind::Document => {
@@ -281,9 +397,12 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
                 for &c in tree.children(id).iter().rev() {
                     stack.push(Entry {
                         id: c,
-                        under,
+                        inherit: Inherit {
+                            under,
+                            pending,
+                            in_math,
+                        },
                         scope,
-                        in_math,
                         slotted: Slotted::No,
                     });
                 }
@@ -295,7 +414,9 @@ pub fn hidden(tree: &Tree, sheets: &[ScopedSheet], keep: &dyn Fn(&str) -> bool) 
             }
         }
     }
-    if first_full && let Some(buf) = out.first_text.as_mut() {
+    if w.first_full
+        && let Some(buf) = out.first_text.as_mut()
+    {
         *buf = buf.chars().take(FIRST_TEXT_CHARS).collect::<String>() + "...";
     }
     out
@@ -334,9 +455,15 @@ fn hides(tree: &Tree, id: NodeId, frameset: bool, slotted: Slotted, out: &Hidden
     hit.then_some(true)
 }
 
-/// Asks the sheets of the element's scope. An incomplete answer keeps the element and is
-/// counted.
-fn sheets_hide(tree: &Tree, id: NodeId, sheets: &[&StyleSheet], out: &mut Hidden) -> bool {
+/// Asks the sheets of the element's scope, within the page's budget of probes. An
+/// incomplete answer keeps the element and is counted; its caps are recorded only then.
+fn sheets_hide(
+    tree: &Tree,
+    id: NodeId,
+    sheets: &[&StyleSheet],
+    w: &mut Walk,
+    out: &mut Hidden,
+) -> bool {
     let Some(e) = tree.element(id) else {
         return false;
     };
@@ -348,41 +475,66 @@ fn sheets_hide(tree: &Tree, id: NodeId, sheets: &[&StyleSheet], out: &mut Hidden
         .iter()
         .map(|(n, v)| (n.as_str(), v.as_str()))
         .collect();
-    let mut incomplete = false;
+    // The caps this element reached: (max_checks, max_keys, keys dropped), and the budget.
+    let mut checks_cap: Option<usize> = None;
+    let mut keys_cap: Option<(usize, u32)> = None;
+    let mut over_budget = false;
     for s in sheets {
+        if w.probes >= w.budget {
+            over_budget = true;
+            break;
+        }
+        w.probes += 1;
         let got = s.hides_counted(&e.local, &attrs, &mut out.checks);
         if got.hidden {
             return true;
         }
-        let (max_keys, max_checks) = s.limits();
+        let (max_keys, max_checks, _) = s.limits();
         if got.not_checked {
-            incomplete = true;
-            record_at(
-                &mut out.cut,
-                "css_checks",
-                max_checks as u64 + 1,
-                max_checks as u64,
-                None,
-                0,
-                1,
-                0,
-            );
+            checks_cap = Some(max_checks);
         }
         if got.keys_dropped > 0 {
-            incomplete = true;
-            record_at(
-                &mut out.cut,
-                "css_keys",
-                max_keys as u64 + u64::from(got.keys_dropped),
-                max_keys as u64,
-                None,
-                0,
-                u64::from(got.keys_dropped),
-                0,
-            );
+            let dropped = keys_cap.map_or(0, |k| k.1).max(got.keys_dropped);
+            keys_cap = Some((max_keys, dropped));
         }
     }
-    if incomplete {
+    if let Some(max) = checks_cap {
+        record_at(
+            &mut out.cut,
+            "css_checks",
+            max as u64 + 1,
+            max as u64,
+            None,
+            0,
+            1,
+            0,
+        );
+    }
+    if let Some((max, dropped)) = keys_cap {
+        record_at(
+            &mut out.cut,
+            "css_keys",
+            max as u64 + u64::from(dropped),
+            max as u64,
+            None,
+            0,
+            u64::from(dropped),
+            0,
+        );
+    }
+    if over_budget {
+        record_at(
+            &mut out.cut,
+            "css_probes",
+            w.budget as u64 + 1,
+            w.budget as u64,
+            None,
+            0,
+            1,
+            0,
+        );
+    }
+    if checks_cap.is_some() || keys_cap.is_some() || over_budget {
         out.not_checked = out.not_checked.saturating_add(1);
     }
     false
@@ -476,8 +628,9 @@ fn frameset_page(tree: &Tree) -> bool {
         .any(|&h| tree.children(h).iter().any(|&c| is(c, "frameset")))
 }
 
-/// Marks each `math` element and its ancestors up to and including the nearest block (an
-/// HTML element that does not stay inside a line), within the math element's own tree.
+/// Marks the math paths: each `math` element and its ancestors up to and including the
+/// nearest block (an HTML element that does not stay inside a line), within the math
+/// element's own tree.
 fn math_exempt(tree: &Tree) -> Vec<bool> {
     let mut exempt = vec![false; tree.len()];
     let mut stack = vec![tree.document()];

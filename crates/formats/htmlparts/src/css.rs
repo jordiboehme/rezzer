@@ -213,12 +213,14 @@ pub struct StyleSheet {
     /// The per-element limits of [`Caps`] this sheet was built with.
     max_keys: usize,
     max_checks: usize,
+    /// `Caps::max_nodes`: the hidden check's budget of sheet probes per page.
+    max_probes: usize,
 }
 
 impl Default for StyleSheet {
     fn default() -> Self {
         let caps = Caps::default();
-        StyleSheet::with_limits(caps.max_css_keys, caps.max_css_checks)
+        StyleSheet::with_limits(&caps)
     }
 }
 
@@ -267,21 +269,22 @@ pub struct CssFacts {
 }
 
 impl StyleSheet {
-    fn with_limits(max_keys: usize, max_checks: usize) -> Self {
+    fn with_limits(caps: &Caps) -> Self {
         StyleSheet {
             rules: Vec::new(),
             index: BTreeMap::new(),
             seen: BTreeSet::new(),
             refused: BTreeSet::new(),
-            max_keys,
-            max_checks,
+            max_keys: caps.max_css_keys,
+            max_checks: caps.max_css_checks,
+            max_probes: caps.max_nodes,
         }
     }
 
-    /// The per-element limits this sheet was built with: `Caps::max_css_keys` and
-    /// `Caps::max_css_checks`, for the caller's cap reports.
-    pub(crate) fn limits(&self) -> (usize, usize) {
-        (self.max_keys, self.max_checks)
+    /// The limits this sheet was built with: `Caps::max_css_keys` and `Caps::max_css_checks`
+    /// per element, and `Caps::max_nodes`, the hidden check's budget of sheet probes per page.
+    pub(crate) fn limits(&self) -> (usize, usize, usize) {
+        (self.max_keys, self.max_checks, self.max_probes)
     }
 
     /// Number of selectors kept.
@@ -1499,7 +1502,7 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
     let mut sheet = Sheet {
         s: Scan::new(&css.as_bytes()[..end], caps.max_css_depth as usize),
         caps,
-        out: StyleSheet::with_limits(caps.max_css_keys, caps.max_css_checks),
+        out: StyleSheet::with_limits(caps),
         facts: CssFacts::default(),
         stopped: false,
         skipping: 0,
