@@ -1,0 +1,181 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The mail reader of Rezzer: one RFC 5322 message into the model.
+//!
+//! [`read_message`] reads one message with the facts its caller knows about it (the
+//! [`MessageContext`]: the format it came in, the mailboxes it was met in, the account's
+//! addresses, the copies a run met). [`MailReader`] is the [`Reader`] for a mail file given
+//! alone, with a context that knows nothing beyond the file.
+//!
+//! The MIME parts are read by `mimeparts` (the only crate that reaches mail-parser), keys and
+//! roles come from `mailstore`. Every name and link of a mail comes from the mail alone.
+
+#![forbid(unsafe_code)]
+
+mod envelope;
+
+use mailstore::{MailboxPath, MailboxRole};
+use rezzer_limits::Budget;
+use rezzer_model::{FormatId, Loss, MailCopies, ReadOptions, ReadOutcome, Reader, Source};
+
+/// The file format a message was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceFormat {
+    Eml,
+    Emlx,
+    Mbox,
+    Maildir,
+}
+
+impl SourceFormat {
+    /// The name in [`rezzer_model::MailFacts::source_format`] and in the tags.
+    pub fn name(self) -> &'static str {
+        match self {
+            SourceFormat::Eml => "eml",
+            SourceFormat::Emlx => "emlx",
+            SourceFormat::Mbox => "mbox",
+            SourceFormat::Maildir => "maildir",
+        }
+    }
+
+    /// The source format of a file detected as `format`: `Emlx` and `Mbox` as they are, every
+    /// other format (a mail file given alone) `Eml`.
+    pub fn of(format: FormatId) -> SourceFormat {
+        match format {
+            FormatId::Emlx => SourceFormat::Emlx,
+            FormatId::Mbox => SourceFormat::Mbox,
+            _ => SourceFormat::Eml,
+        }
+    }
+}
+
+/// The bytes of the parts a partial `.emlx` keeps outside the file.
+pub trait PartialFiles {
+    /// The decoded bytes of part `part_id` (an IMAP-style id, `2`, `1.3`), or why there are
+    /// none.
+    fn part_bytes(&self, part_id: &str) -> Result<Vec<u8>, String>;
+}
+
+/// What the caller knows about one message beyond its bytes.
+pub struct MessageContext<'a> {
+    pub source_format: SourceFormat,
+    /// The mailboxes the message was met in, sorted; empty when unknown.
+    pub folders: Vec<MailboxPath>,
+    /// The role of the mailbox of the primary copy.
+    pub role: MailboxRole,
+    /// The account's own addresses, lowercased.
+    pub account_addresses: &'a [String],
+    /// How many copies of the message the run met; `None` for one copy.
+    pub copies: Option<MailCopies>,
+    /// The parts a partial `.emlx` keeps outside the file.
+    pub partial: Option<&'a dyn PartialFiles>,
+    /// 0 for a mail of its own, n for a mail forwarded n levels deep.
+    pub depth: u32,
+    /// Info losses the caller found about the message (for example an mbox separator line
+    /// without a date); appended to the losses of the read.
+    pub notes: Vec<Loss>,
+    /// (part bytes, media type as a hint): true when the pipeline has a reader for the format
+    /// the bytes are detected as by content.
+    pub reads: &'a (dyn Fn(&[u8], &str) -> bool + Sync),
+    /// `Some(d)`: the direction an earlier read fixed (`d` may be `None`); `None`: decide it
+    /// from the role, the Gmail labels and the account's addresses.
+    pub known_direction: Option<Option<String>>,
+}
+
+/// The `reads` of a context that knows no reader: no part is read.
+fn no_reader(_: &[u8], _: &str) -> bool {
+    false
+}
+
+impl MessageContext<'static> {
+    /// The context of a mail file given alone: no folder, role `Unknown`, no account
+    /// addresses, one copy, no partial files, depth 0, no notes, no reader for parts.
+    pub fn alone(source_format: SourceFormat) -> MessageContext<'static> {
+        MessageContext {
+            source_format,
+            folders: Vec::new(),
+            role: MailboxRole::Unknown,
+            account_addresses: &[],
+            copies: None,
+            partial: None,
+            depth: 0,
+            notes: Vec::new(),
+            reads: &no_reader,
+            known_direction: None,
+        }
+    }
+}
+
+/// The result of reading one message: its document, and the parts that are read as documents
+/// of their own.
+#[derive(Debug, Clone)]
+pub struct MailRead {
+    pub outcome: ReadOutcome,
+    pub derived: Vec<DerivedPart>,
+}
+
+/// What a derived part is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DerivedKind {
+    /// A file attached to the mail (`attachment/<key>`).
+    Attachment,
+    /// A mail attached as `message/rfc822` (`mail/<key>`).
+    Forward,
+}
+
+/// A part of a message that is read as a document of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DerivedPart {
+    pub kind: DerivedKind,
+    /// The IMAP-style id of the part (`2`, `1.3`).
+    pub part: String,
+    /// The file name the part gives, decoded.
+    pub name: Option<String>,
+    /// The media type, lowercase, without parameters.
+    pub mime: String,
+    /// The transfer-decoded bytes.
+    pub bytes: Vec<u8>,
+    /// The SHA-256 of `bytes`, lowercase hex.
+    pub sha256: String,
+    /// The key of the part's document.
+    pub key: String,
+}
+
+/// Reads one message with what the caller knows about it.
+pub fn read_message(
+    src: &Source,
+    ctx: &MessageContext<'_>,
+    opts: &ReadOptions,
+    budget: &Budget,
+) -> MailRead {
+    envelope::read(src, ctx, opts, budget)
+}
+
+/// The reader of a mail file given alone (`.eml`, `.emlx`): [`read_message`] with
+/// [`MessageContext::alone`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MailReader;
+
+impl Reader for MailReader {
+    fn id(&self) -> &'static str {
+        READER_ID
+    }
+
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn formats(&self) -> &'static [FormatId] {
+        &[FormatId::Eml, FormatId::Emlx]
+    }
+
+    fn read(&self, src: &Source, opts: &ReadOptions, budget: &Budget) -> ReadOutcome {
+        let ctx = MessageContext::alone(SourceFormat::of(src.format));
+        read_message(src, &ctx, opts, budget).outcome
+    }
+}
+
+/// The id of the mail reader in [`rezzer_model::SourceInfo::reader`].
+const READER_ID: &str = "mail";

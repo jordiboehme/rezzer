@@ -1,0 +1,15 @@
+[package]
+name = "rezzer-read-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The mail reader of Rezzer"
+
+[dependencies]
+rezzer-model = { path = "../../rezzer-model" }
+rezzer-limits = { path = "../../rezzer-limits" }
+mimeparts = { path = "../../formats/mimeparts" }
+mailstore = { path = "../../formats/mailstore" }
+percent-encoding.workspace = true

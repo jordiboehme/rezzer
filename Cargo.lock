@@ -3210,6 +3210,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rezzer-read-mail"
+version = "0.1.1"
+dependencies = [
+ "mailstore",
+ "mimeparts",
+ "percent-encoding",
+ "rezzer-limits",
+ "rezzer-model",
+]
+
+[[package]]
 name = "rezzer-read-markdown"
 version = "0.1.1"
 dependencies = [
