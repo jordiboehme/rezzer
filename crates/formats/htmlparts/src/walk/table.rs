@@ -998,6 +998,7 @@ pub(super) fn finish(
             };
             cells.push(LCell {
                 seq,
+                x: p.x,
                 row_span: p.row_span,
                 col_span,
                 header: p.cell.header,
@@ -1157,12 +1158,16 @@ fn lazy_of(t: HTable, inls: &mut Inls) -> Lazy {
         .rows
         .into_iter()
         .map(|r| {
+            let mut x = 0u64;
             r.into_iter()
                 .map(|c| {
                     let mut seq = ISeq::default();
                     inls.push(&mut seq, c.inlines);
+                    let at = x;
+                    x = x.saturating_add(u64::from(c.col_span.max(1)));
                     LCell {
                         seq,
+                        x: at,
                         row_span: c.row_span,
                         col_span: c.col_span,
                         header: c.header,

@@ -419,6 +419,33 @@ fn nested_data_table_cells_keep_their_slots() {
 }
 
 #[test]
+fn nested_data_table_rows_keep_slots_held_by_spans() {
+    // A slot held by a rowspan from above, or by the further columns of a colspan, stays an
+    // empty slot: the spanning cell's text is not repeated, and later values keep their
+    // column.
+    let flat = |inner: &str| {
+        let w = walked(&format!(
+            "<table><tr><th>K</th></tr><tr><td><table>{inner}</table></td></tr></table>"
+        ));
+        text(&tables_in(&w.blocks)[0].rows[1][0].inlines)
+    };
+    assert_eq!(
+        flat(
+            "<tr><th>A</th><th>B</th></tr><tr><td rowspan=2>r</td><td>1</td></tr><tr><td>2</td></tr>"
+        ),
+        "A / B; r / 1;  / 2"
+    );
+    assert_eq!(
+        flat(
+            "<tr><th>A</th><th>B</th><th>C</th></tr>\
+             <tr><td colspan=2 rowspan=2>w</td><td>1</td></tr><tr><td>2</td></tr>\
+             <tr><td>x</td><td colspan=2>y</td></tr><tr><td colspan=2>z</td></tr>"
+        ),
+        "A / B / C; w /  / 1;  /  / 2; x / y; z"
+    );
+}
+
+#[test]
 fn a_list_directly_in_a_cell_decides_the_same_below_the_depth_cap() {
     for (cell, layout) in [
         ("<p>p</p><ul><li>u</li></ul>", true),

@@ -33,6 +33,8 @@ struct IChunk {
 /// A cell of a [`Lazy`] table.
 pub(super) struct LCell {
     pub(super) seq: ISeq,
+    /// Its first column in the table grid.
+    pub(super) x: u64,
     pub(super) row_span: u32,
     pub(super) col_span: u32,
     pub(super) header: bool,
@@ -241,7 +243,9 @@ impl Inls {
 
     /// A lazy table flattened into a cell (R18): its id and caption, then its rows joined
     /// with "; ", a row's cells with " / ". Every cell up to the last one with content in its
-    /// row keeps its slot, an empty or hidden one too, so each value stays in its column.
+    /// row keeps its slot, an empty or hidden one too, so each value stays in its column. A
+    /// slot held by a rowspan from above or by the further columns of a colspan is an empty
+    /// slot (the spanning cell's text is not repeated): cells are placed by their column.
     /// Linked, not copied: a few steps per cell. Separators are not bracketed: a table
     /// flattened inside a flattened table (three levels) reads with the same `; ` and ` / `.
     pub(super) fn flatten_lazy(&mut self, t: Lazy) -> ISeq {
@@ -261,10 +265,22 @@ impl Inls {
             if last.is_some() && any_row {
                 self.push(&mut out, vec![plain("; ")]);
             }
+            let mut prev = 0;
             for (k, c) in row.into_iter().enumerate() {
-                if k > 0 && last.is_some_and(|l| k <= l) {
-                    self.push(&mut out, vec![plain(" / ")]);
+                if last.is_some_and(|l| k <= l) {
+                    // Slots from the previous cell's column to this one. Cells overlap only
+                    // with a table model error: then at least one separator.
+                    let n = if k == 0 {
+                        c.x
+                    } else {
+                        c.x.saturating_sub(prev).max(1)
+                    };
+                    for _ in 0..n {
+                        work::add(1);
+                        self.push(&mut out, vec![plain(" / ")]);
+                    }
                 }
+                prev = c.x;
                 self.join(&mut out, c.seq);
             }
             any_row |= last.is_some();
