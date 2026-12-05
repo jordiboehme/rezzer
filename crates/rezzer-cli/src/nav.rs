@@ -1,0 +1,72 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `rezzer overview`, `rezzer list` and `rezzer read <DIR> <ADDRESS>`: thin commands over
+//! [`rezzer_collection::Nav`]. They read what `rezzer convert` wrote, also while a run is
+//! stopped. Output goes to stdout; an error is one line from the navigation core.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use rezzer_collection::{Nav, Paged};
+use rezzer_pipeline::Config;
+
+use crate::print;
+
+/// The form of the navigation read, named in the usage error.
+pub(crate) const READ_FORM: &str = "rezzer read <DIR> <ADDRESS> [--page N]";
+
+fn open(config: &Config, dir: &Path) -> Result<Nav, String> {
+    Nav::open(dir, &config.limits).map_err(|e| e.to_string())
+}
+
+/// `rezzer overview <DIR> [ADDRESS] [--page N]`.
+pub(crate) fn overview(
+    config: &Config,
+    dir: &Path,
+    address: Option<&str>,
+    page: usize,
+) -> Result<ExitCode, String> {
+    let paged = open(config, dir)?
+        .overview(address, page)
+        .map_err(|e| e.to_string())?;
+    show(&paged)
+}
+
+/// `rezzer list <DIR> [ADDRESS] [--page N]`.
+pub(crate) fn list(
+    config: &Config,
+    dir: &Path,
+    address: Option<&str>,
+    page: usize,
+) -> Result<ExitCode, String> {
+    let listed = open(config, dir)?
+        .list(address, page)
+        .map_err(|e| e.to_string())?;
+    print(&listed.to_markdown())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `rezzer read <DIR> <ADDRESS> [--page N]`.
+pub(crate) fn read(
+    config: &Config,
+    dir: &Path,
+    address: &str,
+    page: usize,
+) -> Result<ExitCode, String> {
+    let paged = open(config, dir)?
+        .read(address, page)
+        .map_err(|e| e.to_string())?;
+    show(&paged)
+}
+
+/// Prints the page; with more than one page, `page N of M` goes to stderr as `rezzer read`
+/// does for a file.
+fn show(paged: &Paged) -> Result<ExitCode, String> {
+    print(&paged.markdown)?;
+    if paged.pages > 1 {
+        eprintln!("page {} of {}", paged.page, paged.pages);
+    }
+    Ok(ExitCode::SUCCESS)
+}

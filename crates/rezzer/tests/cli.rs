@@ -1135,11 +1135,19 @@ fn derez_is_hidden() {
     assert_eq!(dere.status.code(), Some(1));
     let dere_err = String::from_utf8(dere.stderr).unwrap();
     assert!(!dere_err.contains("derez"), "{dere_err}");
+    // `dere` is close to the visible `overview`, so clap rightly tips that. The control word
+    // `oere` gets the same tip from the visible commands, and not `derez` (so the two errors
+    // match only when `derez` adds nothing).
+    assert!(dere_err.contains("tip:"), "{dere_err}");
+    assert!(dere_err.contains("'overview'"), "{dere_err}");
+    let control = env.cmd().arg("oere").output().unwrap();
+    assert_eq!(control.status.code(), Some(1));
+    let control_err = String::from_utf8(control.stderr).unwrap();
+    assert!(!control_err.contains("derez"), "{control_err}");
+    assert_eq!(dere_err.replace("dere", "oere"), control_err);
+    // A word near nothing visible has no tip at all.
     let zzzz = env.cmd().arg("zzzz").output().unwrap();
-    assert_eq!(
-        dere_err.replace("dere", "zzzz"),
-        String::from_utf8(zzzz.stderr).unwrap()
-    );
+    assert!(!String::from_utf8(zzzz.stderr).unwrap().contains("tip:"));
     // Without the stripping clap suggests `derez` with `read` for `eread` and with `rez` for
     // `reez`; the other suggestion stays.
     for (input, other) in [("eread", "'read'"), ("reez", "'rez'")] {

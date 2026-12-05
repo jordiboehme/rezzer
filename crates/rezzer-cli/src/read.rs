@@ -12,7 +12,42 @@ use rezzer_pipeline::{Config, OutputKind, Pipeline, Request, RunResult};
 
 use crate::{ReadArgs, print};
 
+/// `rezzer read <DIR> <ADDRESS>`: the options of the file read are refused, `--page` stays.
+pub(crate) fn navigate(config: &Config, args: &ReadArgs, address: &str) -> Result<(), String> {
+    let mut given = Vec::new();
+    for (name, set) in [
+        ("--output-dir", args.output_dir.is_some()),
+        ("--part-size", args.part_size.is_some()),
+        ("--password-stdin", args.password_stdin),
+        ("--json", args.json),
+        ("--sections", args.sections.is_some()),
+        ("--no-cache", args.no_cache),
+        ("--no-math", args.no_math),
+        ("--table-style", args.table_style.is_some()),
+        ("--notes", args.notes.is_some()),
+        ("--sheet", !args.sheets.is_empty()),
+    ] {
+        if set {
+            given.push(name);
+        }
+    }
+    if !given.is_empty() {
+        return Err(format!(
+            "{} cannot be used with an address. Reading from a converted folder is {}.",
+            given.join(", "),
+            crate::nav::READ_FORM
+        ));
+    }
+    crate::nav::read(config, &args.path, address, args.page.unwrap_or(1)).map(|_| ())
+}
+
 pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result<ExitCode, String> {
+    if args.path.is_dir() {
+        let dir = args.path.display();
+        return Err(format!(
+            "{dir} is a folder: give an address to read (rezzer list {dir}), or convert it with rezzer convert"
+        ));
+    }
     let pipeline = Pipeline::new(config, registry);
     let password = if args.password_stdin {
         if args.path.as_os_str() == "-" {

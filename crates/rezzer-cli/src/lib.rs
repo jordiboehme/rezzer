@@ -2,7 +2,7 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! The `rezzer` command line: `read` (alias `rez`), `convert`, `inspect`, `formats` and `mcp`.
+//! The `rezzer` command line: `read` (alias `rez`), `convert`, `overview`, `list`, `inspect`, `formats` and `mcp`.
 //!
 //! `convert` turns a folder or a ZIP archive into a collection in an output folder: one
 //! Markdown file per source file, an overview per folder and a journal. It shows how far it
@@ -21,6 +21,7 @@ mod convert;
 mod derez;
 mod formats;
 mod inspect;
+mod nav;
 mod read;
 
 use std::io::Write;
@@ -63,6 +64,12 @@ enum Command {
     /// Convert a folder or a ZIP archive into a collection of Markdown files with
     /// overviews. Stop it with Ctrl-C and run the same command again to resume.
     Convert(ConvertArgs),
+    /// Show the overview of a converted collection: its runs, or one folder or file in it.
+    /// Works while a run is still going or was stopped.
+    Overview(NavArgs),
+    /// List the children of a converted collection or of a folder in it, with their
+    /// addresses.
+    List(NavArgs),
     /// Show the detected format of a file, its size and hash, without reading it.
     Inspect {
         /// The file to inspect.
@@ -87,9 +94,33 @@ struct DerezArgs {
 }
 
 #[derive(Debug, Args)]
+struct NavArgs {
+    /// The output folder of `rezzer convert`.
+    dir: PathBuf,
+    /// An address from a list, for example docs/sub. Without one: the runs in the folder.
+    address: Option<String>,
+    /// The page to show (1-based). Default 1.
+    #[arg(long, value_name = "N", default_value_t = 1, value_parser = page_number)]
+    page: usize,
+}
+
+/// A `--page` value of a navigation command: a whole number from 1 on.
+fn page_number(text: &str) -> Result<usize, String> {
+    match text.trim().parse::<usize>() {
+        Ok(n) if n >= 1 => Ok(n),
+        _ => Err(format!("{text:?} is not a page number: pages start at 1")),
+    }
+}
+
+#[derive(Debug, Args)]
 struct ReadArgs {
-    /// The file to read.
+    /// The file to read. With a second argument, the output folder of `rezzer convert`:
+    /// `rezzer read <DIR> <ADDRESS> [--page N]` then prints the converted file at ADDRESS,
+    /// and takes no other option.
     path: PathBuf,
+    /// An address from `rezzer list`. Needs the output folder of `rezzer convert` as the
+    /// first argument.
+    address: Option<String>,
     // The angle brackets are help text for clap, not HTML.
     #[allow(rustdoc::invalid_html_tags)]
     /// Write <DIR>/<file name>.md (and <file name>.json with --json) instead of printing,
@@ -297,11 +328,22 @@ fn run(cli: Cli, registry: Registry, after_read: fn(&std::path::Path)) -> Result
             if args.no_cache {
                 config.cache = false;
             }
+            if let Some(address) = &args.address {
+                return read::navigate(&config, &args, address).map(|()| ExitCode::SUCCESS);
+            }
             let code = read::run(config, registry, &args)?;
             after_read(&args.path);
             Ok(code)
         }
         Command::Convert(args) => convert::run(load_config()?, registry, &args),
+        Command::Overview(args) => {
+            let config = load_config()?;
+            nav::overview(&config, &args.dir, args.address.as_deref(), args.page)
+        }
+        Command::List(args) => {
+            let config = load_config()?;
+            nav::list(&config, &args.dir, args.address.as_deref(), args.page)
+        }
         Command::Inspect { path } => inspect::run(load_config()?, registry, &path),
         Command::Formats => formats::run(&registry),
         Command::Mcp => mcp(load_config()?, registry),
@@ -371,15 +413,21 @@ mod tests {
         assert!(before.contains(&"read".to_string()), "{before:?}");
         assert_eq!(suggested(&hide_suggestion(e)), ["read"]);
 
+        // `dere` is also close to the visible `overview`: that tip stays, `derez` goes. `oere`
+        // is a control with the same visible match; clap suggests `derez` for it too, so both
+        // go through `hide_suggestion` and must render alike.
         let e = Cli::try_parse_from(["rezzer", "dere"]).unwrap_err();
-        assert_eq!(suggested(&e), ["derez"]);
+        let before = suggested(&e);
+        assert!(before.contains(&"derez".to_string()), "{before:?}");
         let e = hide_suggestion(e);
         assert_eq!(e.kind(), ErrorKind::InvalidSubcommand);
-        assert!(suggested(&e).is_empty());
-        let zzzz = Cli::try_parse_from(["rezzer", "zzzz"]).unwrap_err();
+        assert_eq!(suggested(&e), ["overview"]);
+        let control = Cli::try_parse_from(["rezzer", "oere"]).unwrap_err();
+        let control = hide_suggestion(control);
+        assert_eq!(suggested(&control), ["overview"]);
         assert_eq!(
-            e.render().to_string().replace("dere", "zzzz"),
-            zzzz.render().to_string()
+            e.render().to_string().replace("dere", "oere"),
+            control.render().to_string()
         );
     }
 
