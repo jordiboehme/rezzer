@@ -167,9 +167,9 @@ dependencies = [
 
 [[package]]
 name = "brotli-decompressor"
-version = "6.4.1"
+version = "6.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50986a054f56ca3e15382f3c09abee2bf494c00311b238daae118a06bc1c15f1"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
 dependencies = [
  "alloc-no-stdlib 3.0.0",
  "alloc-stdlib 0.3.0",
@@ -581,18 +581,18 @@ dependencies = [
 
 [[package]]
 name = "formualizer-common"
-version = "4.3.0"
+version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfa4c6d1b0df68a7f8f8748a03ebc80cbda74eef0d97acd16fda6b9737211db0"
+checksum = "aa03caeac5b141bbaecd031edcc5bbb6ffb2429174618f020a99dc0feeb782ae"
 dependencies = [
  "chrono",
 ]
 
 [[package]]
 name = "formualizer-parse"
-version = "4.3.0"
+version = "4.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "925fca675b8d6a563a22045273052681e64e318dd0f9df6d2b9ea92c63937dab"
+checksum = "aaddf544cbf3c84dfd090ad95c757396dfbf4a4a97cf5dbd69939f8de69731eb"
 dependencies = [
  "formualizer-common",
  "smallvec",
@@ -1110,7 +1110,7 @@ name = "pdfparts"
 version = "0.1.1"
 dependencies = [
  "adler2",
- "brotli-decompressor 6.4.1",
+ "brotli-decompressor 6.4.2",
  "flate2",
  "lopdf",
  "quick-xml",
@@ -1184,9 +1184,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "png"
