@@ -114,16 +114,10 @@ fn sample_case(s: &Sample) -> (String, Vec<Segment>) {
             format!("{block}\n> the quoted line"),
             vec![header(&block), quoted(1, "the quoted line")],
         ),
-        "outlook-block" => {
-            let rest = s.lines[1..].join("\n");
-            (
-                format!("{block}\nthe old body"),
-                vec![
-                    header(s.lines[0]),
-                    quoted(1, &format!("{rest}\nthe old body")),
-                ],
-            )
-        }
+        "outlook-block" => (
+            format!("{block}\nthe old body"),
+            vec![header(&block), quoted(1, "the old body")],
+        ),
         other => panic!("unknown section {other} at line {}", s.line),
     }
 }
@@ -347,11 +341,8 @@ fn outlook_block_quotes_the_rest() {
         segments(input),
         vec![
             text("My answer.\n"),
-            header("From: Alice <alice@example.com>"),
-            quoted(
-                1,
-                "Sent: Monday\nTo: Bob\nSubject: Plan\n\nOld body\n> old quote"
-            ),
+            header("From: Alice <alice@example.com>\nSent: Monday\nTo: Bob\nSubject: Plan"),
+            quoted(1, "\nOld body\n> old quote"),
         ]
     );
     // Date stands for Sent.
@@ -359,8 +350,22 @@ fn outlook_block_quotes_the_rest() {
     assert_eq!(
         segments(input),
         vec![
-            header("Von: Alice"),
-            quoted(1, "Datum: Montag\nAn: Bob\nbody")
+            header("Von: Alice\nDatum: Montag\nAn: Bob"),
+            quoted(1, "body")
+        ]
+    );
+}
+
+#[test]
+fn outlook_label_folded_onto_an_indented_line_counts() {
+    let input = "From: Alice\nTo: Bob <bob@example.com>;\n    Carol <carol@example.com>\nSubject: Plan\nbody";
+    assert_eq!(
+        segments(input),
+        vec![
+            header(
+                "From: Alice\nTo: Bob <bob@example.com>;\n    Carol <carol@example.com>\nSubject: Plan"
+            ),
+            quoted(1, "body")
         ]
     );
 }
@@ -381,21 +386,55 @@ fn outlook_prose_stays_text() {
     assert_eq!(segments(input), vec![text(input)]);
 }
 
+/// The labels must follow From on consecutive lines: a blank line or a prose line between them
+/// ends the run, so the writer's own text after it is never quoted.
+#[test]
+fn outlook_labels_broken_by_a_blank_or_prose_line_stay_text() {
+    for input in [
+        "Hi,\nFrom: the team\n\nTo: everyone\nSubject: our year\nmy own text",
+        "Hi,\nFrom: the team\nTo: everyone\n\nSubject: our year\nmy own text",
+        "Hi,\nFrom: the team\nTo: everyone\nwe wish you a good year\nSubject: our year\nmy own text",
+        "Hi,\nFrom: the team\nwe all\nTo: everyone\nSubject: our year\nmy own text",
+        "De : moi\n\nÀ : toi\nDate : hier\nmon texte",
+        "De : moi\nÀ : toi\n\nDate : hier\nmon texte",
+        "De : moi\nÀ : toi\net voilà\nDate : hier\nmon texte",
+        "De : moi\nmerci\nÀ : toi\nDate : hier\nmon texte",
+    ] {
+        assert_eq!(segments(input), vec![text(input)], "{input:?}");
+    }
+}
+
 #[test]
 fn outlook_window_moves_both_ways() {
     assert_eq!(OUTLOOK_LABEL_WINDOW, 5);
-    // The second label on line 5 after From: is inside the window.
-    let inside = "From: Alice\nTo: Bob\na\nb\nc\nSubject: Plan\nbody";
+    // The second counted label on line 5 after From: is inside the window.
+    let inside = "From: Alice\nTo: Bob\nCc: a\nCc: b\nCc: c\nSubject: Plan\nbody";
     assert_eq!(
         segments(inside),
         vec![
-            header("From: Alice"),
-            quoted(1, "To: Bob\na\nb\nc\nSubject: Plan\nbody")
+            header("From: Alice\nTo: Bob\nCc: a\nCc: b\nCc: c\nSubject: Plan"),
+            quoted(1, "body")
         ]
     );
     // On line 6 it is not.
-    let outside = "From: Alice\nTo: Bob\na\nb\nc\nd\nSubject: Plan\nbody";
+    let outside = "From: Alice\nTo: Bob\nCc: a\nCc: b\nCc: c\nCc: d\nSubject: Plan\nbody";
     assert_eq!(segments(outside), vec![text(outside)]);
+}
+
+#[test]
+fn a_sentence_never_opens_a_fold() {
+    for first in [
+        "On 12 Dec I will be away.",
+        "On 3 points I agree!",
+        "On 12 Dec, are you free?",
+    ] {
+        let input = format!("{first}\nBob Example wrote:\n> q");
+        assert_eq!(
+            segments(&input),
+            vec![text(first), header("Bob Example wrote:"), quoted(1, "q")],
+            "{first}"
+        );
+    }
 }
 
 #[test]
@@ -433,6 +472,9 @@ fn nothing_is_cut() {
             "From: Alice\nTo: Bob\na\nb\nc\nd\nSubject: Plan\nbody",
             "Hello all,\n\nFrom: the team\nTo: everyone\nwe wish you a good year.",
             "Thanks\n-- \nAlice Example",
+            "From: Alice\nTo: Bob <bob@example.com>;\n    Carol\nSubject: Plan\nbody",
+            "Hi,\nFrom: the team\nTo: everyone\n\nSubject: our year\nmy own text",
+            "On 12 Dec I will be away.\nBob Example wrote:\n> q",
             "\n\n\n",
             ">",
             "a\r\nb\r\n",

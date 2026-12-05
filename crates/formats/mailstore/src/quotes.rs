@@ -13,12 +13,18 @@
 //!   them, then at most one space after the last `>`, so the indentation of quoted code stays.
 //! - **Reply header**: a line, or two lines folded, that [`is_reply_header`] accepts, and only
 //!   when the next non-empty line is quoted. Prose that ends in "wrote:" with no quote after it
-//!   stays text.
-//! - **Outlook block**: a `From:` line (`Von:`, `De:`, `Da:`, `Van:`) with at least two different
-//!   kinds of label (Sent or Date, To, Subject, localized) on the next [`OUTLOOK_LABEL_WINDOW`]
-//!   lines. The `From:` line is the reply header, and every line after it to the end of the body,
-//!   the other label lines included, is quoted at depth 1, as written (no `>` markers are removed
-//!   there: Outlook does not write any).
+//!   stays text. A fold is tried only at a first line that opens with a language's opener word
+//!   (`On`, `Am`, `Le`, `El`, `Il`, `Op`), holds a digit and does not end in `.`, `!` or `?`
+//!   (a sentence, not the start of a header), and the two lines joined must have the opener form.
+//! - **Outlook block**: a `From:` line (`Von:`, `De:`, `Da:`, `Van:`) directly followed by a run
+//!   of label lines: no blank or prose line between them. A label line starts with a counted
+//!   label (Sent or Date, To, Subject, localized) or with `Cc:`; a line that starts with a space
+//!   or tab right after a label line is that label folded onto a second line. The run must hold
+//!   at least two different counted kinds within the next [`OUTLOOK_LABEL_WINDOW`] lines. The
+//!   reply header then spans the `From:` line through the last line of the run, and every line
+//!   after it to the end of the body is quoted at depth 1, as written (no `>` markers are removed
+//!   there: Outlook does not write any). A blank or prose line inside the run ends it, so the
+//!   writer's own text after a header-like block is not quoted.
 //! - **Text**: every other line.
 //!
 //! Neighbouring lines of one role (text, or quoted at one depth) form one segment, their lines
@@ -33,13 +39,13 @@
 //! keeps them as written.
 //!
 //! Case: matching is case-sensitive, as the clients write the forms. The reply header samples
-//! show every form in one case only. Of the Outlook labels only `Cc:` appears in two cases
-//! (`Cc:` and `CC:`), and Cc is not a counted label, so no label is case-folded either.
+//! show every form in one case only. Of the Outlook labels only Cc appears in two cases (`Cc:`
+//! and `CC:`); both spellings are listed, and no label is case-folded.
 
-/// Lines after an Outlook `From:` line in which the other labels must appear. The Outlook block
-/// has at most four label lines after `From:` (Sent, To, Cc, Subject), so a window of 5 holds all
-/// of them plus one folded line; a longer window would match prose that names a sender, and a
-/// wrong match quotes the rest of the mail.
+/// Lines after an Outlook `From:` line in which the run of label lines is looked at. The Outlook
+/// block has at most four label lines after `From:` (Sent, To, Cc, Subject), so a window of 5
+/// holds all of them plus one folded line; a longer window would take a run of `Cc:` or folded
+/// lines that no Outlook block writes, and a wrong match quotes the rest of the mail.
 pub const OUTLOOK_LABEL_WINDOW: usize = 5;
 
 /// One run of a mail body with its role (see the module doc).
@@ -193,12 +199,14 @@ fn is_folded_opener_form(joined: &str) -> bool {
 }
 
 /// The first line of a folded header: it opens with a language's opener and holds a digit (the
-/// date; every folded form in the samples has the date on its first line). The digit keeps a
-/// prose line such as "On the other hand, ..." out of a fold.
+/// date; every folded form in the samples has the date on its first line), and does not end in
+/// `.`, `!` or `?` (no folded sample does: they end in `>`, a digit, a name, `,` or a space). The
+/// digit keeps "On the other hand, ..." out of a fold, the end mark "On 12 Dec I will be away.".
 fn may_open_fold(line: &str) -> bool {
     let plain = plain_spaces(line);
     LANGUAGES.iter().any(|w| opens_with(&plain, w.opener))
         && plain.bytes().any(|b| b.is_ascii_digit())
+        && !plain.ends_with(['.', '!', '?'])
 }
 
 /// Depth and text of a quoted line, or `None` when `line` is not quoted.
@@ -229,6 +237,9 @@ enum Label {
 
 /// Labels that open an Outlook block, as the samples write them.
 const FROM_LABELS: [&str; 5] = ["From", "Von", "De", "Da", "Van"];
+
+/// Cc as the samples write it: a label line of the run that is not counted, as Cc is optional.
+const CC_LABELS: [&str; 2] = ["Cc", "CC"];
 
 /// Labels that count for an Outlook block, as the samples and the plan write them. Date stands
 /// for Sent. Cc is not counted: it is optional in the block.
@@ -268,6 +279,34 @@ fn counted_label(line: &str) -> Option<Label> {
         .iter()
         .find(|(l, _)| has_label(line, l))
         .map(|&(_, k)| k)
+}
+
+/// The last line of the Outlook block whose `From:` line is `lines[from]`, or `None` when the
+/// label lines after it do not make one (see the module doc).
+fn outlook_block_end(lines: &[&str], from: usize, work: &mut usize) -> Option<usize> {
+    let mut kinds: Vec<Label> = Vec::new();
+    // The last line of the run so far.
+    let mut last: Option<usize> = None;
+    for (k, next) in lines
+        .iter()
+        .enumerate()
+        .skip(from + 1)
+        .take(OUTLOOK_LABEL_WINDOW)
+    {
+        *work += 1;
+        if let Some(kind) = counted_label(next) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        } else if CC_LABELS.iter().any(|l| has_label(next, l)) {
+            // Part of the run, not counted.
+        } else if !(last.is_some() && next.starts_with([' ', '\t']) && !is_blank(next)) {
+            // A blank or prose line ends the run.
+            break;
+        }
+        last = Some(k);
+    }
+    if kinds.len() >= 2 { last } else { None }
 }
 
 /// Collects lines into segments, joining neighbours of one role.
@@ -364,23 +403,14 @@ fn split(text: &str, work: &mut usize) -> Vec<Segment> {
             i += 1;
             continue;
         }
-        if FROM_LABELS.iter().any(|l| has_label(line, l)) {
-            let mut kinds: Vec<Label> = Vec::new();
-            for next in lines.iter().skip(i + 1).take(OUTLOOK_LABEL_WINDOW) {
-                *work += 1;
-                if let Some(k) = counted_label(next)
-                    && !kinds.contains(&k)
-                {
-                    kinds.push(k);
-                }
+        if FROM_LABELS.iter().any(|l| has_label(line, l))
+            && let Some(end) = outlook_block_end(&lines, i, work)
+        {
+            b.header(lines[i..=end].join("\n"));
+            if end + 1 < n {
+                b.quoted(1, &lines[end + 1..].join("\n"));
             }
-            if kinds.len() >= 2 {
-                b.header(line.to_string());
-                if i + 1 < n {
-                    b.quoted(1, &lines[i + 1..].join("\n"));
-                }
-                break;
-            }
+            break;
         }
         b.text(line);
         i += 1;
