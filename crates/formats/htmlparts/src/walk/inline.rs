@@ -3,6 +3,32 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Inline content of the neutral walk.
+//!
+//! White space folds as HTML renders it: a run of white space is one space, none at the start
+//! of a paragraph or after a line break, and a space between two runs with different marks
+//! takes only the marks both sides share (so `<b>a</b> b` keeps the space outside the strong
+//! run and `x <a>y</a>` keeps it outside the link).
+//!
+//! Marks: `em`, `i`, `var`, `cite`, `dfn` are emphasis; `strong`, `b`, `mark` strong; `s`,
+//! `strike`, `del` strike; `code`, `kbd`, `samp` inline code. Every other inline element (old
+//! presentational ones such as `font`, `big`, `small`, `tt`, `blink` included) gives its
+//! content; `wbr` gives nothing.
+//!
+//! Elements that act on their content keep a range of the paragraph from where they start:
+//! `a href` (a link), `sub` and `sup`, `rt` (the reading of a ruby), `abbr title`, `time
+//! datetime` and `data value`, `meter` and `progress`. A block boundary inside such an element
+//! (a `div` inside a link) ends the paragraph: a link is closed there and opened again after
+//! it, so each part keeps its target. A container opened inside a link (a heading inside a
+//! card link) gets its own part of the link. A link opened inside a link (only XHTML can nest
+//! them) ends the outer one where it starts, and the outer one goes on after it.
+//!
+//! Below the depth cap the tree is flat, so an inline element there has no children: the walk
+//! finds where it ends from the parent each lifted node had in the page (`Tree::lifted`), and
+//! keeps it open across its flat siblings until a node outside it comes.
+
+use std::collections::BTreeSet;
+
+use super::Walker;
 
 /// A piece of inline content.
 #[derive(Debug, Clone, PartialEq)]
@@ -16,27 +42,476 @@ pub enum HInline {
     },
     /// A line break inside a block.
     Break,
+    /// `href` is the attribute as written, not resolved; `title` is the `title` attribute.
+    Link {
+        href: String,
+        title: Option<String>,
+        inlines: Vec<HInline>,
+    },
+    /// An element id (or an `a name`) starts here.
+    Id(String),
 }
 
-/// Appends an inline, joining it to the last one when both are text with the same marks.
-pub(super) fn append(items: &mut Vec<HInline>, inl: HInline) {
-    if let (
-        Some(HInline::Text {
-            text,
-            em,
-            strong,
-            strike,
-            code,
-        }),
+/// The marks of a run of text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Marks {
+    em: bool,
+    strong: bool,
+    strike: bool,
+    code: bool,
+}
+
+impl Marks {
+    /// The marks both have.
+    fn and(self, o: Marks) -> Marks {
+        Marks {
+            em: self.em && o.em,
+            strong: self.strong && o.strong,
+            strike: self.strike && o.strike,
+            code: self.code && o.code,
+        }
+    }
+
+    fn of(item: &HInline) -> Option<Marks> {
+        match item {
+            HInline::Text {
+                em,
+                strong,
+                strike,
+                code,
+                ..
+            } => Some(Marks {
+                em: *em,
+                strong: *strong,
+                strike: *strike,
+                code: *code,
+            }),
+            _ => None,
+        }
+    }
+
+    fn text(self, text: String) -> HInline {
         HInline::Text {
-            text: more,
-            em: e2,
-            strong: s2,
-            strike: k2,
-            code: c2,
-        },
-    ) = (items.last_mut(), &inl)
-        && (*em, *strong, *strike, *code) == (*e2, *s2, *k2, *c2)
+            text,
+            em: self.em,
+            strong: self.strong,
+            strike: self.strike,
+            code: self.code,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    Em,
+    Strong,
+    Strike,
+    Code,
+}
+
+/// How many elements of each mark are open: the marks of new text, in one step each.
+#[derive(Debug, Default)]
+pub(super) struct MarkCount([u32; 4]);
+
+impl MarkCount {
+    pub(super) fn marks(&self) -> Marks {
+        Marks {
+            em: self.0[0] > 0,
+            strong: self.0[1] > 0,
+            strike: self.0[2] > 0,
+            code: self.0[3] > 0,
+        }
+    }
+
+    fn change(&mut self, m: Mark, open: bool) {
+        let n = &mut self.0[m as usize];
+        *n = if open {
+            n.saturating_add(1)
+        } else {
+            n.saturating_sub(1)
+        };
+    }
+}
+
+/// What an open inline element does with its content.
+#[derive(Debug)]
+pub(super) enum OpenKind {
+    Mark(Mark),
+    Link {
+        href: String,
+        title: Option<String>,
+    },
+    Sub,
+    Sup,
+    /// The reading of a ruby: in parentheses after its base.
+    Rt,
+    Abbr {
+        title: String,
+    },
+    /// `time datetime` and `data value`.
+    Value {
+        value: String,
+    },
+    /// `meter` and `progress`: "value of max" when they hold no text.
+    Meter {
+        fallback: Option<String>,
+    },
+    /// `q`: quotation marks around it.
+    Quote,
+    /// `rp` in a ruby: not shown.
+    Skip,
+}
+
+impl OpenKind {
+    /// Keeps a range of the paragraph (see [`Inl::starts`]).
+    fn ranged(&self) -> bool {
+        matches!(
+            self,
+            OpenKind::Link { .. }
+                | OpenKind::Sub
+                | OpenKind::Sup
+                | OpenKind::Rt
+                | OpenKind::Abbr { .. }
+                | OpenKind::Value { .. }
+                | OpenKind::Meter { .. }
+        )
+    }
+
+    /// Changes its content where the paragraph ends, not only at its own end: a container
+    /// opened inside it gets a range of its own.
+    fn wraps(&self) -> bool {
+        matches!(
+            self,
+            OpenKind::Link { .. } | OpenKind::Sub | OpenKind::Sup | OpenKind::Rt
+        )
+    }
+}
+
+/// An open inline element.
+#[derive(Debug)]
+pub(super) struct Open {
+    pub(super) kind: OpenKind,
+    /// Below the depth cap: its depth below the flat parent; it ends at the first later node
+    /// that is not deeper. `None` above the cap, where its end is a step of the walk.
+    pub(super) vdepth: Option<u32>,
+    /// A link ended where a link inside it started; it goes on after that one.
+    suspended: bool,
+}
+
+/// The paragraph being collected.
+#[derive(Default)]
+pub(super) struct Inl {
+    pub(super) items: Vec<HInline>,
+    /// White space was seen after the last content, with the marks it had.
+    pub(super) space: bool,
+    pub(super) space_marks: Marks,
+    /// Content was added since the start or the last line break.
+    pub(super) started: bool,
+    /// The id of the `p` it belongs to.
+    pub(super) id: Option<String>,
+    /// The open ranged elements with a part here: their index in the walker's open stack and
+    /// the first item of their part. The first items never go down along the list; text is
+    /// never joined across the last one.
+    pub(super) starts: Vec<(usize, usize)>,
+}
+
+fn ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
+}
+
+/// White space folded and trimmed.
+pub(super) fn collapse(s: &str) -> String {
+    s.split(ws)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl Inl {
+    fn seal(&self) -> usize {
+        self.starts.last().map_or(0, |s| s.1)
+    }
+
+    /// Adds text with these marks, joining it to the last item when that has the same marks
+    /// and is not before the last open range.
+    pub(super) fn push_text(&mut self, s: &str, m: Marks) {
+        if s.is_empty() {
+            return;
+        }
+        let seal = self.seal();
+        let n = self.items.len();
+        if n > seal
+            && Marks::of(&self.items[n - 1]) == Some(m)
+            && let Some(HInline::Text { text, .. }) = self.items.last_mut()
+        {
+            text.push_str(s);
+        } else {
+            self.items.push(m.text(s.to_owned()));
+        }
+        self.started = true;
+    }
+
+    /// Adds an item (text joins as in [`Inl::push_text`]).
+    pub(super) fn push(&mut self, item: HInline) {
+        match item {
+            HInline::Text { ref text, .. } => {
+                if let Some(m) = Marks::of(&item) {
+                    self.push_text(text, m);
+                }
+            }
+            HInline::Break => {
+                self.items.push(HInline::Break);
+                self.started = false;
+                self.space = false;
+            }
+            HInline::Id(_) => self.items.push(item),
+            HInline::Link { .. } => {
+                self.items.push(item);
+                self.started = true;
+            }
+        }
+    }
+
+    /// Adds text with its white space folded as HTML renders it.
+    pub(super) fn fold(&mut self, t: &str, m: Marks) {
+        let mut run = String::new();
+        let mut gap = false;
+        for c in t.chars() {
+            if ws(c) {
+                if !run.is_empty() {
+                    gap = true;
+                } else if self.started {
+                    self.space_marks = if self.space {
+                        self.space_marks.and(m)
+                    } else {
+                        m
+                    };
+                    self.space = true;
+                }
+            } else {
+                if gap {
+                    run.push(' ');
+                    gap = false;
+                } else if run.is_empty() && self.space {
+                    self.resolve_space(m);
+                }
+                run.push(c);
+            }
+        }
+        self.push_text(&run, m);
+        if gap {
+            self.space = true;
+            self.space_marks = m;
+        }
+    }
+
+    /// Adds text that is not from the page (a quotation mark, a value), after the pending
+    /// white space.
+    pub(super) fn literal(&mut self, s: &str, m: Marks) {
+        if self.space {
+            self.resolve_space(m);
+        }
+        self.push_text(s, m);
+    }
+
+    /// Writes the pending space before content with marks `m`: into the last text when the
+    /// marks fit, else as its own text before every range that has no content yet.
+    fn resolve_space(&mut self, m: Marks) {
+        self.space = false;
+        let mut want = self.space_marks.and(m);
+        // The last item that is not an id (ids mark a place, they hold no text).
+        let last = self
+            .items
+            .iter()
+            .rposition(|i| !matches!(i, HInline::Id(_)));
+        if let Some(l) = last
+            && let Some(lm) = Marks::of(&self.items[l])
+        {
+            want = want.and(lm);
+            if lm == want
+                && let HInline::Text { text, .. } = &mut self.items[l]
+            {
+                text.push(' ');
+                return;
+            }
+        }
+        let n = self.items.len();
+        for s in &mut self.starts {
+            if s.1 == n {
+                s.1 += 1;
+            }
+        }
+        self.items.push(want.text(" ".to_owned()));
+    }
+
+    /// A line-breaking element inside an inline-only container: a space where it stood.
+    pub(super) fn separate(&mut self) {
+        if self.started {
+            self.space = true;
+            self.space_marks = Marks::default();
+        }
+    }
+
+    /// Takes the paragraph; every open range starts again at its beginning.
+    pub(super) fn take(&mut self) -> Vec<HInline> {
+        self.space = false;
+        self.started = false;
+        for s in &mut self.starts {
+            s.1 = 0;
+        }
+        std::mem::take(&mut self.items)
+    }
+}
+
+/// The text of inline content (links included).
+fn text_of(items: &[HInline]) -> String {
+    let mut out = String::new();
+    for i in items {
+        match i {
+            HInline::Text { text, .. } => out.push_str(text),
+            HInline::Link { inlines, .. } => {
+                for j in inlines {
+                    if let HInline::Text { text, .. } = j {
+                        out.push_str(text);
+                    }
+                }
+            }
+            HInline::Break => out.push(' '),
+            HInline::Id(_) => {}
+        }
+    }
+    out
+}
+
+/// Characters with a superscript form in Unicode's superscripts (digits, `+ - = ( )`, `i`,
+/// `n`). The phonetic modifier letters are not used: they are letters of their own, not raised
+/// forms, and fonts draw them unlike the others.
+fn sup_char(c: char) -> Option<char> {
+    Some(match c {
+        '0' => '\u{2070}',
+        '1' => '\u{b9}',
+        '2' => '\u{b2}',
+        '3' => '\u{b3}',
+        '4'..='9' => char::from_u32(0x2074 + (c as u32 - '4' as u32))?,
+        '+' => '\u{207a}',
+        '-' | '\u{2212}' => '\u{207b}',
+        '=' => '\u{207c}',
+        '(' => '\u{207d}',
+        ')' => '\u{207e}',
+        'i' => '\u{2071}',
+        'n' => '\u{207f}',
+        _ => return None,
+    })
+}
+
+/// Characters with a subscript form in Unicode's subscripts (digits, `+ - = ( )` and the
+/// letters a, e, o, x, schwa, h, k, l, m, n, p, s, t).
+fn sub_char(c: char) -> Option<char> {
+    Some(match c {
+        '0'..='9' => char::from_u32(0x2080 + (c as u32 - '0' as u32))?,
+        '+' => '\u{208a}',
+        '-' | '\u{2212}' => '\u{208b}',
+        '=' => '\u{208c}',
+        '(' => '\u{208d}',
+        ')' => '\u{208e}',
+        'a' => '\u{2090}',
+        'e' => '\u{2091}',
+        'o' => '\u{2092}',
+        'x' => '\u{2093}',
+        '\u{259}' => '\u{2094}',
+        'h' => '\u{2095}',
+        'k' => '\u{2096}',
+        'l' => '\u{2097}',
+        'm' => '\u{2098}',
+        'n' => '\u{2099}',
+        'p' => '\u{209a}',
+        's' => '\u{209b}',
+        't' => '\u{209c}',
+        _ => return None,
+    })
+}
+
+/// The content in raised or lowered characters, when every character has one; else `None`
+/// (a partial mapping is never used).
+fn shifted(content: &[HInline], map: fn(char) -> Option<char>) -> Option<Vec<HInline>> {
+    let mut out = Vec::with_capacity(content.len());
+    for i in content {
+        match i {
+            HInline::Text { text, .. } => {
+                let m = Marks::of(i)?;
+                let t: Option<String> = text.chars().map(map).collect();
+                out.push(m.text(t?));
+            }
+            HInline::Id(_) => out.push(i.clone()),
+            HInline::Break | HInline::Link { .. } => return None,
+        }
+    }
+    Some(out)
+}
+
+/// True when a number is a valid floating-point number by the HTML rules (an optional `-`,
+/// digits with an optional fraction, an optional exponent).
+fn html_float(s: &str) -> bool {
+    let b = s.strip_prefix('-').unwrap_or(s).as_bytes();
+    let mut i = 0;
+    let digits = |i: &mut usize| {
+        let from = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - from
+    };
+    let int = digits(&mut i);
+    let mut frac = 0;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        frac = digits(&mut i);
+        if frac == 0 {
+            return false;
+        }
+    }
+    if int == 0 && frac == 0 {
+        return false;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
+}
+
+/// "value of max" for a `meter` or `progress` without text: the attributes as written when
+/// they are numbers, else the defaults of the HTML standard (`max` 1; `meter` value 0). A
+/// `progress` without a value is indeterminate: `None`.
+pub(super) fn meter_fallback(
+    meter: bool,
+    value: Option<&str>,
+    max: Option<&str>,
+) -> Option<String> {
+    let value = value.map(str::trim).filter(|v| html_float(v));
+    let value = match (value, meter) {
+        (Some(v), _) => v,
+        (None, true) => "0",
+        (None, false) => return None,
+    };
+    let max = max
+        .map(str::trim)
+        .filter(|v| html_float(v) && v.parse::<f64>().is_ok_and(|m| m > 0.0))
+        .unwrap_or("1");
+    Some(format!("{value} of {max}"))
+}
+
+/// Merges `items` into a list, joining text with the same marks.
+pub(super) fn append(items: &mut Vec<HInline>, inl: HInline) {
+    if let (Some(a), Some(b)) = (items.last().and_then(Marks::of), Marks::of(&inl))
+        && a == b
+        && let (Some(HInline::Text { text, .. }), HInline::Text { text: more, .. }) =
+            (items.last_mut(), &inl)
     {
         text.push_str(more);
         return;
@@ -45,24 +520,359 @@ pub(super) fn append(items: &mut Vec<HInline>, inl: HInline) {
 }
 
 pub(super) fn plain(text: &str) -> HInline {
-    HInline::Text {
-        text: text.to_owned(),
-        em: false,
-        strong: false,
-        strike: false,
-        code: false,
+    Marks::default().text(text.to_owned())
+}
+
+/// Drops line breaks before the first content and after the last (ids stay where they are).
+pub(super) fn trimmed(items: Vec<HInline>) -> Vec<HInline> {
+    let content = |i: &HInline| !matches!(i, HInline::Break | HInline::Id(_));
+    let first = items.iter().position(content);
+    let last = items.iter().rposition(content);
+    items
+        .into_iter()
+        .enumerate()
+        .filter(|(n, i)| {
+            !matches!(i, HInline::Break)
+                || matches!((first, last), (Some(f), Some(l)) if *n > f && *n < l)
+        })
+        .map(|(_, i)| i)
+        .collect()
+}
+
+/// Open inline elements of the walk: the open stack, the marks and the `abbr` first uses.
+#[derive(Default)]
+pub(super) struct Inlines {
+    pub(super) opens: Vec<Open>,
+    pub(super) marks: MarkCount,
+    /// Open `rp` elements: their content is not shown.
+    pub(super) skip: u32,
+    /// Open ranged elements, held below `Caps::max_depth`.
+    pub(super) ranged: u32,
+    /// The innermost open link, and the links it ended (XHTML nesting).
+    pub(super) link: Option<usize>,
+    pub(super) suspended: Vec<usize>,
+    /// The most ranged elements open at once: `Caps::max_depth`.
+    pub(super) max_ranged: u32,
+    /// The `abbr` text and full form pairs whose full form was shown in this walk (R36).
+    pub(super) abbrs: BTreeSet<(String, String)>,
+}
+
+impl Walker<'_> {
+    /// Opens what an inline element does; returns false when it does nothing.
+    pub(super) fn open_inline(
+        &mut self,
+        id: crate::NodeId,
+        local: &str,
+        vdepth: Option<u32>,
+    ) -> bool {
+        let tree = self.tree;
+        let attr = |n: &str| tree.attr(id, n);
+        let kind = match local {
+            "em" | "i" | "var" | "cite" | "dfn" => OpenKind::Mark(Mark::Em),
+            "strong" | "b" | "mark" => OpenKind::Mark(Mark::Strong),
+            "s" | "strike" | "del" => OpenKind::Mark(Mark::Strike),
+            "code" | "kbd" | "samp" => OpenKind::Mark(Mark::Code),
+            "a" => match attr("href") {
+                Some(href) => OpenKind::Link {
+                    href: href.to_owned(),
+                    title: attr("title").map(collapse).filter(|t| !t.is_empty()),
+                },
+                None => return false,
+            },
+            "sub" => OpenKind::Sub,
+            "sup" => OpenKind::Sup,
+            "rt" => OpenKind::Rt,
+            "rp" => {
+                let parent = tree.lifted.get(&id).copied().or_else(|| tree.parent(id));
+                let in_ruby = parent.and_then(|p| tree.element(p)).is_some_and(|e| {
+                    e.ns == crate::Ns::Html && matches!(e.local.as_str(), "ruby" | "rtc")
+                });
+                if !in_ruby {
+                    return false;
+                }
+                OpenKind::Skip
+            }
+            "abbr" => match attr("title").map(collapse).filter(|t| !t.is_empty()) {
+                Some(title) => OpenKind::Abbr { title },
+                None => return false,
+            },
+            "time" | "data" => {
+                let name = if local == "time" { "datetime" } else { "value" };
+                match attr(name).map(collapse).filter(|v| !v.is_empty()) {
+                    Some(value) => OpenKind::Value { value },
+                    None => return false,
+                }
+            }
+            "meter" | "progress" => OpenKind::Meter {
+                fallback: meter_fallback(local == "meter", attr("value"), attr("max")),
+            },
+            "q" => OpenKind::Quote,
+            _ => return false,
+        };
+        if kind.ranged() {
+            // Held below the depth cap: past it, an element gives its content only (the cap
+            // is reported as a loss by the parser).
+            if self.inl_state.ranged >= self.inl_state.max_ranged {
+                return false;
+            }
+            self.inl_state.ranged += 1;
+        }
+        let idx = self.inl_state.opens.len();
+        let marks = self.inl_state.marks.marks();
+        match &kind {
+            OpenKind::Mark(m) => self.inl_state.marks.change(*m, true),
+            OpenKind::Skip => self.inl_state.skip += 1,
+            OpenKind::Quote => self.top().inl.literal("\"", marks),
+            OpenKind::Link { .. } => {
+                if let Some(outer) = self.inl_state.link {
+                    self.suspend(outer);
+                    self.inl_state.opens[outer].suspended = true;
+                    self.inl_state.suspended.push(outer);
+                }
+                self.inl_state.link = Some(idx);
+            }
+            _ => {}
+        }
+        if kind.ranged() {
+            let inl = &mut self.top().inl;
+            let n = inl.items.len();
+            inl.starts.push((idx, n));
+        }
+        self.inl_state.opens.push(Open {
+            kind,
+            vdepth,
+            suspended: false,
+        });
+        true
+    }
+
+    /// Ends the top open inline element.
+    pub(super) fn close_inline(&mut self) {
+        let Some(open) = self.inl_state.opens.pop() else {
+            return;
+        };
+        let idx = self.inl_state.opens.len();
+        let marks = self.inl_state.marks.marks();
+        match &open.kind {
+            OpenKind::Mark(m) => self.inl_state.marks.change(*m, false),
+            OpenKind::Skip => self.inl_state.skip = self.inl_state.skip.saturating_sub(1),
+            OpenKind::Quote => self.top().inl.literal("\"", marks),
+            _ => {}
+        }
+        if !open.kind.ranged() {
+            return;
+        }
+        self.inl_state.ranged = self.inl_state.ranged.saturating_sub(1);
+        let last = self.frames.len() - 1;
+        let pos = self.frames[last]
+            .inl
+            .starts
+            .iter()
+            .rposition(|s| s.0 == idx);
+        if let Some(j) = pos {
+            // Ranges that started after it end here as at a block boundary, then go on.
+            let later = self.cut(j + 1);
+            let (_, start) = self.frames[last].inl.starts.remove(j);
+            self.finish(&open.kind, start, true);
+            self.resume(later);
+        }
+        if matches!(open.kind, OpenKind::Link { .. }) && self.inl_state.link == Some(idx) {
+            self.inl_state.link = self.inl_state.suspended.pop();
+            if let Some(outer) = self.inl_state.link {
+                self.inl_state.opens[outer].suspended = false;
+                let inl = &mut self.top().inl;
+                let n = inl.items.len();
+                inl.starts.push((outer, n));
+            }
+        }
+    }
+
+    /// A block boundary in the top container: every open range ends its part there (a link
+    /// is closed, raised text converted) and starts again after it.
+    pub(super) fn boundary(&mut self) {
+        let later = self.cut(0);
+        self.resume(later);
+    }
+
+    /// Ends the parts of the ranges from position `from` of the top container's list, inner
+    /// first, and takes them off the list.
+    fn cut(&mut self, from: usize) -> Vec<usize> {
+        let last = self.frames.len() - 1;
+        let mut taken = Vec::new();
+        while self.frames[last].inl.starts.len() > from {
+            let Some((idx, start)) = self.frames[last].inl.starts.pop() else {
+                break;
+            };
+            if idx < self.inl_state.opens.len() {
+                let kind = std::mem::replace(&mut self.inl_state.opens[idx].kind, OpenKind::Skip);
+                self.finish(&kind, start, false);
+                self.inl_state.opens[idx].kind = kind;
+            }
+            taken.push(idx);
+        }
+        taken.reverse();
+        taken
+    }
+
+    /// Puts ranges taken by [`Walker::cut`] back, starting at the end of the paragraph.
+    fn resume(&mut self, idxs: Vec<usize>) {
+        let inl = &mut self.top().inl;
+        let n = inl.items.len();
+        inl.starts.extend(idxs.into_iter().map(|i| (i, n)));
+    }
+
+    /// Ends the outer link where a link inside it starts (XHTML only).
+    fn suspend(&mut self, outer: usize) {
+        let last = self.frames.len() - 1;
+        if let Some(j) = self.frames[last]
+            .inl
+            .starts
+            .iter()
+            .rposition(|s| s.0 == outer)
+        {
+            let mut later = self.cut(j);
+            later.retain(|&i| i != outer);
+            self.resume(later);
+        }
+    }
+
+    /// Applies what an element does to its part of the top paragraph, from item `start`. At
+    /// its own end (`end`) an `abbr`, `time`, `data`, `meter` or `progress` adds its value.
+    fn finish(&mut self, kind: &OpenKind, start: usize, end: bool) {
+        let marks = self.inl_state.marks.marks();
+        let last = self.frames.len() - 1;
+        let start = start.min(self.frames[last].inl.items.len());
+        if end && !kind.wraps() {
+            // Its range is closed: read its text, then join it to the text before it again.
+            let text = collapse(&text_of(&self.frames[last].inl.items[start..]));
+            let content = self.frames[last].inl.items.split_off(start);
+            let inl = &mut self.frames[last].inl;
+            for i in content {
+                inl.push(i);
+            }
+            self.add_value(kind, &text, marks);
+            return;
+        }
+        match kind {
+            OpenKind::Link { href, title } => {
+                let content = self.frames[last].inl.items.split_off(start);
+                let inl = &mut self.frames[last].inl;
+                if content.iter().any(|i| !matches!(i, HInline::Id(_))) {
+                    inl.push(HInline::Link {
+                        href: href.clone(),
+                        title: title.clone(),
+                        inlines: content,
+                    });
+                } else {
+                    for i in content {
+                        inl.push(i);
+                    }
+                }
+            }
+            OpenKind::Sub | OpenKind::Sup | OpenKind::Rt => {
+                let content = self.frames[last].inl.items.split_off(start);
+                let inl = &mut self.frames[last].inl;
+                if !content.iter().any(|i| !matches!(i, HInline::Id(_))) {
+                    for i in content {
+                        inl.push(i);
+                    }
+                    return;
+                }
+                let (map, open): (fn(char) -> Option<char>, &str) = match kind {
+                    OpenKind::Sub => (sub_char, "_("),
+                    OpenKind::Sup => (sup_char, "^("),
+                    _ => (|_| None, "("),
+                };
+                if let Some(raised) = shifted(&content, map) {
+                    for i in raised {
+                        inl.push(i);
+                    }
+                } else {
+                    inl.push_text(open, marks);
+                    for i in content {
+                        inl.push(i);
+                    }
+                    inl.push_text(")", marks);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// At the end of an `abbr`, `time`, `data`, `meter` or `progress` whose content reads
+    /// `text`: the full form at its first use, the value when it differs, "value of max".
+    fn add_value(&mut self, kind: &OpenKind, text: &str, marks: Marks) {
+        let last = self.frames.len() - 1;
+        match kind {
+            OpenKind::Abbr { title } => {
+                if !text.is_empty()
+                    && text != title
+                    && self
+                        .inl_state
+                        .abbrs
+                        .insert((text.to_owned(), title.clone()))
+                {
+                    self.frames[last]
+                        .inl
+                        .push_text(&format!(" ({title})"), marks);
+                }
+            }
+            OpenKind::Value { value } => {
+                let inl = &mut self.frames[last].inl;
+                if text.is_empty() {
+                    inl.literal(value, marks);
+                } else if text != value {
+                    inl.push_text(&format!(" ({value})"), marks);
+                }
+            }
+            OpenKind::Meter { fallback: Some(f) } if text.is_empty() => {
+                self.frames[last].inl.literal(f, marks);
+            }
+            _ => {}
+        }
+    }
+
+    /// The open ranges a container opened now takes a part of: links, raised text and ruby
+    /// readings, each from the container's first item.
+    pub(super) fn inherited_starts(&self) -> Vec<(usize, usize)> {
+        self.inl_state
+            .opens
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.kind.wraps() && !o.suspended)
+            .map(|(i, _)| (i, 0))
+            .collect()
     }
 }
 
-/// Drops line breaks at both ends.
-pub(super) fn trimmed(mut items: Vec<HInline>) -> Vec<HInline> {
-    while matches!(items.last(), Some(HInline::Break)) {
-        items.pop();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_floats() {
+        for ok in ["0", "0.5", "-3", "1e5", "2.5E-3", ".5"] {
+            assert!(html_float(ok), "{ok}");
+        }
+        for bad in ["", "-", "1.", "+1", "inf", "NaN", "1e", "1 ", "x"] {
+            assert!(!html_float(bad), "{bad}");
+        }
     }
-    let lead = items
-        .iter()
-        .take_while(|i| matches!(i, HInline::Break))
-        .count();
-    items.drain(..lead);
-    items
+
+    #[test]
+    fn trimmed_keeps_ids_and_inner_breaks() {
+        let id = || HInline::Id("a".into());
+        assert_eq!(
+            trimmed(vec![
+                id(),
+                HInline::Break,
+                plain("x"),
+                HInline::Break,
+                plain("y"),
+                HInline::Break,
+                id()
+            ]),
+            vec![id(), plain("x"), HInline::Break, plain("y"), id()]
+        );
+    }
 }

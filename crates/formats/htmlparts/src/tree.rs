@@ -10,11 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::work;
 
 /// HTML elements that stay inside a line of text; any other element breaks the line when
-/// the depth cap flattens text around it.
-const INLINE: [&str; 33] = [
-    "a", "abbr", "b", "bdi", "bdo", "big", "cite", "code", "data", "dfn", "em", "font", "i", "kbd",
-    "label", "mark", "nobr", "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strike",
-    "strong", "sub", "sup", "time", "tt", "u", "var",
+/// the depth cap flattens text around it. `br` is here too: the walk reads it as the line
+/// break it is, as above the cap.
+const INLINE: [&str; 43] = [
+    "a", "abbr", "b", "bdi", "bdo", "big", "blink", "br", "cite", "code", "data", "del", "dfn",
+    "em", "font", "i", "ins", "kbd", "label", "mark", "meter", "nobr", "output", "progress", "q",
+    "rb", "rp", "rt", "rtc", "ruby", "s", "samp", "small", "span", "strike", "strong", "sub",
+    "sup", "time", "tt", "u", "var", "wbr",
 ];
 
 pub(crate) fn inline(e: &Element) -> bool {

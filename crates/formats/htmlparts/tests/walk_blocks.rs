@@ -430,7 +430,16 @@ fn figure_keeps_its_caption() {
         blocks("<figure id=f><p>Body</p><figcaption>The <b>caption</b></figcaption></figure>"),
         vec![HBlock::Figure {
             blocks: vec![p("Body")],
-            caption: t("The caption"),
+            caption: vec![
+                t("The ").remove(0),
+                HInline::Text {
+                    text: "caption".into(),
+                    em: false,
+                    strong: true,
+                    strike: false,
+                    code: false
+                }
+            ],
             id: Some("f".into())
         }]
     );
@@ -727,7 +736,23 @@ fn below_the_depth_cap_a_source_line_break_after_inline_markup_is_white_space() 
     // Runs of different parents stay apart below the cap; only an inline element stood
     // between these, so the page's own line break is white space, not a block boundary.
     let deep = "<div>".repeat(300);
-    assert_eq!(blocks(&format!("<body>{deep}<b>A</b>\nB")), vec![p("A B")]);
+    assert_eq!(
+        blocks(&format!("<body>{deep}<b>A</b>\nB")),
+        vec![HBlock::Paragraph {
+            inlines: vec![
+                HInline::Text {
+                    text: "A".into(),
+                    em: false,
+                    strong: true,
+                    strike: false,
+                    code: false
+                },
+                t(" B").remove(0)
+            ],
+            role: None,
+            id: None
+        }]
+    );
 }
 
 #[test]
@@ -856,20 +881,47 @@ impl Rng {
     }
 }
 
-/// A short sequence of shown and hidden `div`, `p` and `span` elements and text, at most two
-/// levels deep. Words are numbered, so a glued or lost word shows.
+/// A short sequence of shown and hidden block and inline elements (`div`, `p`, `span`, marks,
+/// links, raised text, ruby, `abbr`, `q`) and text, at most two levels deep. Words are
+/// numbered, so a glued or lost word shows; some are bare numbers, so raised text maps to
+/// Unicode, the others take the `^(...)` form.
 fn fragment(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
+    const TAGS: [(&str, &str); 12] = [
+        ("div", ""),
+        ("p", ""),
+        ("span", ""),
+        ("em", ""),
+        ("strong", ""),
+        ("a", " href=u"),
+        ("sub", ""),
+        ("sup", ""),
+        ("abbr", " title=T"),
+        ("q", ""),
+        ("ruby", ""),
+        ("b", ""),
+    ];
     let mut out = String::new();
     for _ in 0..=rng.below(4) {
         if depth == 0 || rng.below(3) == 0 {
             *word += 1;
-            out.push_str(&format!("w{word}"));
+            if rng.below(4) == 0 {
+                out.push_str(&format!(" {word} "));
+            } else {
+                out.push_str(&format!("w{word}"));
+            }
             continue;
         }
-        let tag = ["div", "p", "span"][rng.below(3) as usize];
+        let (tag, attrs) = TAGS[rng.below(TAGS.len() as u64) as usize];
         let attr = if rng.below(3) == 0 { " hidden" } else { "" };
         let inner = fragment(rng, depth - 1, word);
-        out.push_str(&format!("<{tag}{attr}>{inner}</{tag}>"));
+        if tag == "ruby" {
+            let reading = fragment(rng, depth - 1, word);
+            out.push_str(&format!(
+                "<ruby{attr}>{inner}<rp>(</rp><rt>{reading}</rt><rp>)</rp></ruby>"
+            ));
+        } else {
+            out.push_str(&format!("<{tag}{attrs}{attr}>{inner}</{tag}>"));
+        }
     }
     out
 }
@@ -886,6 +938,9 @@ fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
         "<div>A<div hidden>H</div>B</div>",
         "<div>X<div hidden>H</div></div>B",
         "<b>A</b> B",
+        "<p>a <em>b <strong>c</strong></em> d</p>",
+        "<a href=u>x<div>y</div>z</a>",
+        "<p>A<br>B<wbr>C</p>",
     ]
     .iter()
     .map(|s| (*s).to_owned())

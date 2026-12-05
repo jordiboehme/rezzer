@@ -28,7 +28,9 @@
 //! line-breaking elements that ended before each flat node ([`Tree::cap_break`]) across the
 //! runs it leaves out, and when one of them is shown it reads a block boundary before the
 //! next shown run (in `pre`, one line break, never doubled and never leading the block). So
-//! the page reads as it does above the cap.
+//! the page reads as it does above the cap. Inline elements there keep their marks, links
+//! and values: the walk reads where each one ends from the parent it had in the page (see
+//! the `inline` module), and an end of a line-breaking element inside one comes before it.
 
 use std::collections::BTreeMap;
 
@@ -37,7 +39,7 @@ use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
 mod inline;
 
 pub use inline::HInline;
-use inline::{append, plain, trimmed};
+use inline::{Inl, Inlines, append, plain, trimmed};
 
 /// A block of shown content.
 #[derive(Debug, Clone, PartialEq)]
@@ -311,16 +313,6 @@ enum Mode {
     Code,
 }
 
-/// The paragraph being collected.
-#[derive(Default)]
-struct Inl {
-    items: Vec<HInline>,
-    /// White space was seen after the last content.
-    space: bool,
-    /// The id of the `p` it belongs to.
-    id: Option<String>,
-}
-
 struct Frame {
     /// The element that opened it.
     node: Option<NodeId>,
@@ -374,6 +366,11 @@ enum Close {
     Separate,
     /// End of a line-breaking element inside `pre`.
     CodeBreak,
+    /// End of an inline element above the depth cap.
+    Inline,
+    /// End of the flat content of an element at the depth cap: the inline elements still
+    /// open in it end.
+    EndFlat,
 }
 
 enum Step {
@@ -393,6 +390,46 @@ struct Walker<'a> {
     /// Below the depth cap: the flat parent and the line-breaking elements that ended since
     /// the last shown run of text in it ([`Tree::cap_break`]), hidden runs between included.
     pending: Option<(Option<NodeId>, Vec<NodeId>)>,
+    /// Open inline elements, marks and `abbr` first uses.
+    inl_state: Inlines,
+    /// Below the depth cap: the element whose content is flat, while the walk is in it.
+    flat: Option<NodeId>,
+    /// Below the depth cap: the shown line-breaking flat elements, with their depth, whose
+    /// end the walk has not reached.
+    flat_blocks: Vec<(NodeId, u32)>,
+    /// Below the depth cap: shown line-breaking flat elements that ended, whose block
+    /// boundary the walk has not read yet.
+    ended_blocks: Vec<NodeId>,
+    /// Below the depth cap: the depth of each element that was a parent in the page under
+    /// the flat parent (1 for its children there).
+    vdepth: BTreeMap<NodeId, u32>,
+}
+
+/// Elements whose own block keeps their id in flow: every other element gives its id as an
+/// [`HInline::Id`] where it starts.
+fn keeps_id(local: &str) -> bool {
+    matches!(
+        local,
+        "h1" | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "p"
+            | "pre"
+            | "xmp"
+            | "listing"
+            | "plaintext"
+            | "ul"
+            | "ol"
+            | "menu"
+            | "dir"
+            | "dl"
+            | "blockquote"
+            | "aside"
+            | "figure"
+            | "details"
+    )
 }
 
 /// Walks the shown content of `tree` into blocks. `controls`, `opts` and `caps` are read by
@@ -407,7 +444,7 @@ pub fn walk(
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
 ) -> Walked {
-    let _ = (controls, opts, caps);
+    let _ = (controls, opts);
     let mut w = Walker {
         tree,
         frames: vec![Frame {
@@ -421,6 +458,17 @@ pub fn walk(
         raw_markup: 0,
         not_read: 0,
         pending: None,
+        inl_state: Inlines {
+            // As many open links, raised runs, readings and values as the tree may be deep:
+            // past the depth cap the parser has already reported the loss, and the bound
+            // keeps the work at each block boundary small.
+            max_ranged: caps.max_depth.max(1),
+            ..Inlines::default()
+        },
+        vdepth: BTreeMap::new(),
+        flat: None,
+        flat_blocks: Vec::new(),
+        ended_blocks: Vec::new(),
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -443,18 +491,28 @@ pub fn walk(
         }
         work::add(1);
         w.collect_breaks(id);
+        let flat = w.flat_depth(id);
+        // An element that was a parent in the page below the cap: an inline element there
+        // stays open across its flat siblings.
+        let vdepth = flat.filter(|_| tree.lifted_parents.contains(&id));
         match tree.kind(id) {
             NodeKind::Text(t) => {
-                if !hidden.is_hidden(id) {
+                if !hidden.is_hidden(id) && w.inl_state.skip == 0 {
                     w.text(id, t);
                 }
             }
             NodeKind::Element(e) => {
-                if hidden.is_hidden(id) {
+                if hidden.is_hidden(id) || w.inl_state.skip > 0 {
                     // Not shown. Its children are hidden too, except a frameset page's
-                    // `noframes` in `head`, which the hidden check shows.
+                    // `noframes` in `head`, which the hidden check shows. Inside an `rp`
+                    // nothing is shown.
                     stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
                     continue;
+                }
+                if let Some(d) = flat
+                    && !crate::tree::inline(e)
+                {
+                    w.flat_blocks.push((id, d));
                 }
                 if e.ns == Ns::Svg || e.ns == Ns::MathMl || (e.ns == Ns::Html && not_read(&e.local))
                 {
@@ -474,18 +532,45 @@ pub fn walk(
                 } else {
                     ""
                 };
-                if let Some(close) = w.enter(id, local) {
+                w.apply_pending();
+                let flow = w.mode() == Mode::Flow;
+                let close = w.enter(id, local);
+                if !(flow && keeps_id(local)) {
+                    w.id_marks(id, local);
+                }
+                if let Some(close) = close {
                     stack.push(Step::Exit(close));
+                } else if !local.is_empty()
+                    && w.mode() != Mode::Code
+                    && !is_block(local)
+                    && w.open_inline(id, local, vdepth)
+                    && vdepth.is_none()
+                {
+                    stack.push(Step::Exit(Close::Inline));
+                }
+                if !tree.lifted_parents.is_empty()
+                    && tree
+                        .children(id)
+                        .iter()
+                        .any(|c| tree.lifted_parents.contains(c))
+                {
+                    w.flat = Some(id);
+                    stack.push(Step::Exit(Close::EndFlat));
                 }
                 stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
             }
             NodeKind::Document | NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {}
         }
     }
+    // Inline elements still open (the walk stopped, or the page ended inside them) end with
+    // what they hold.
+    while !w.inl_state.opens.is_empty() {
+        w.close_inline();
+    }
     while w.frames.len() > 1 {
         w.close_frame();
     }
-    w.flush();
+    w.flush_end();
     let root = w.frames.pop().map(|f| f.blocks).unwrap_or_default();
     Walked {
         blocks: root,
@@ -524,17 +609,34 @@ impl Walker<'_> {
         self.frames.last().map_or(Mode::Flow, Frame::mode)
     }
 
-    /// Ends the open paragraph of the top container (flow containers only).
+    /// Ends the open paragraph of the top container (flow containers only). Ids with no
+    /// content after them yet stay for the next paragraph.
     fn flush(&mut self) {
+        self.flush_with(false);
+    }
+
+    /// Ends the open paragraph at the end of its container: ids with no content after them
+    /// are a paragraph of their own, so no id is lost.
+    fn flush_end(&mut self) {
+        self.flush_with(true);
+    }
+
+    fn flush_with(&mut self, end: bool) {
         let depth = self.frames.len();
         let first = matches!(self.address.last(), Some(&(d, false)) if d == depth);
-        let f = self.top();
-        if f.mode() != Mode::Flow {
+        if self.top().mode() != Mode::Flow {
             return;
         }
-        f.inl.space = false;
-        let inlines = trimmed(std::mem::take(&mut f.inl.items));
+        self.boundary();
+        let f = self.top();
+        let inlines = trimmed(f.inl.take());
         if inlines.is_empty() {
+            return;
+        }
+        if !end && inlines.iter().all(|i| matches!(i, HInline::Id(_))) {
+            for i in inlines {
+                f.inl.push(i);
+            }
             return;
         }
         let id = f.inl.id.take();
@@ -547,10 +649,7 @@ impl Walker<'_> {
 
     /// A line-breaking element inside an inline-only container: a space where it stood.
     fn separate(&mut self) {
-        let inl = &mut self.top().inl;
-        if !inl.items.is_empty() && !matches!(inl.items.last(), Some(HInline::Break)) {
-            inl.space = true;
-        }
+        self.top().inl.separate();
     }
 
     fn code_break(&mut self) {
@@ -565,20 +664,100 @@ impl Walker<'_> {
             text.push('\n');
             *brk = false;
         } else {
-            f.inl.items.push(HInline::Break);
-            f.inl.space = false;
+            f.inl.push(HInline::Break);
         }
     }
 
     fn push_frame(&mut self, node: NodeId, kind: Kind) -> Option<Close> {
         self.flush();
+        let starts = self.inherited_starts();
         self.frames.push(Frame {
             node: Some(node),
             kind,
             blocks: Vec::new(),
-            inl: Inl::default(),
+            inl: Inl {
+                starts,
+                ..Inl::default()
+            },
         });
         Some(Close::Frame)
+    }
+
+    /// The element's id, and the `name` of an `a`, as ids where it starts.
+    fn id_marks(&mut self, id: NodeId, local: &str) {
+        let tree = self.tree;
+        let own = id_attr(tree, id);
+        let name = (local == "a")
+            .then(|| tree.attr(id, "name").filter(|v| !v.is_empty()))
+            .flatten()
+            .filter(|n| own.as_deref() != Some(*n))
+            .map(str::to_owned);
+        for v in own.into_iter().chain(name) {
+            self.top().inl.push(HInline::Id(v));
+        }
+    }
+
+    /// Below the depth cap: the depth of a flat node under its flat parent, read from the
+    /// parent it had in the page; ends what it is not inside. `None` for a node above the cap,
+    /// whose ends the walk sees as steps.
+    fn flat_depth(&mut self, id: NodeId) -> Option<u32> {
+        let tree = self.tree;
+        if self.flat.is_none() || tree.parent(id) != self.flat {
+            return None;
+        }
+        let depth = match tree.lifted.get(&id) {
+            Some(p) => self.vdepth.get(p).copied().unwrap_or(0).saturating_add(1),
+            None => 1,
+        };
+        self.end_flat_to(depth);
+        if tree.lifted_parents.contains(&id) {
+            self.vdepth.insert(id, depth);
+        }
+        Some(depth)
+    }
+
+    /// Below the depth cap: ends the open inline elements and the shown line-breaking
+    /// elements at `depth` or deeper, deepest first, as their ends come above the cap (a `p`
+    /// inside an `abbr` ends before it). All of them are ancestors of the last flat node, so
+    /// depth orders them. A line-breaking element that ended reads its block boundary before
+    /// the next inline end and is then taken off the collected breaks; until then, and when
+    /// no inline end comes, the collected breaks read it ([`Walker::apply_pending`]).
+    fn end_flat_to(&mut self, depth: u32) {
+        let mut done: Vec<NodeId> = Vec::new();
+        loop {
+            let open = self
+                .inl_state
+                .opens
+                .last()
+                .and_then(|o| o.vdepth)
+                .filter(|&v| v >= depth);
+            let block = self.flat_blocks.last().copied().filter(|b| b.1 >= depth);
+            match (open, block) {
+                (None, None) => break,
+                (Some(v), Some((b, d))) if d > v => {
+                    self.flat_blocks.pop();
+                    self.ended_blocks.push(b);
+                }
+                (Some(_), _) => {
+                    // Line-breaking elements that ended before it (now or at an earlier node
+                    // with no inline end) are inside it: their boundary comes first.
+                    if !self.ended_blocks.is_empty() {
+                        self.line_boundary();
+                        done.append(&mut self.ended_blocks);
+                    }
+                    self.close_inline();
+                }
+                (None, Some((b, _))) => {
+                    self.flat_blocks.pop();
+                    self.ended_blocks.push(b);
+                }
+            }
+        }
+        if !done.is_empty()
+            && let Some((_, by)) = &mut self.pending
+        {
+            by.retain(|e| !done.contains(e));
+        }
     }
 
     /// Opens what the element starts; returns what its end does.
@@ -751,16 +930,32 @@ impl Walker<'_> {
             }
             Close::Separate => self.separate(),
             Close::CodeBreak => self.code_break(),
+            Close::Inline => self.close_inline(),
+            Close::EndFlat => {
+                self.end_flat_to(1);
+                self.flat_blocks.clear();
+                self.ended_blocks.clear();
+                self.flat = None;
+            }
         }
     }
 
     /// Ends the top container and hands its block to the one below.
     fn close_frame(&mut self) {
-        self.flush();
-        let Some(f) = self.frames.pop() else {
+        self.flush_end();
+        if self.top().mode() == Mode::Inline {
+            self.boundary();
+        }
+        let Some(mut f) = self.frames.pop() else {
             return;
         };
-        let inlines = trimmed(f.inl.items);
+        if f.mode() == Mode::Code {
+            // Ids inside `pre` start the content after it.
+            for i in f.inl.take() {
+                self.top().inl.push(i);
+            }
+        }
+        let inlines = trimmed(f.inl.take());
         let blocks = f.blocks;
         let parent = self.top();
         match f.kind {
@@ -913,15 +1108,12 @@ impl Walker<'_> {
         if tree.cap_newline(id) {
             t = t.strip_prefix('\n').unwrap_or(t);
         }
-        let marker = self
-            .pending
-            .take()
-            .is_some_and(|(_, by)| by.iter().any(|&e| !self.hidden.is_hidden(e)));
+        self.apply_pending();
+        let marks = self.inl_state.marks.marks();
         match self.mode() {
             Mode::Code => {
                 if let Kind::Code { text, brk, .. } = &mut self.top().kind {
                     // One line break, not leading the block and never doubled.
-                    *brk |= marker;
                     let s = t;
                     if s.is_empty() {
                         return;
@@ -933,18 +1125,33 @@ impl Walker<'_> {
                     text.push_str(s);
                 }
             }
-            Mode::Inline => {
-                if marker {
-                    self.separate();
-                }
-                self.fold(t);
-            }
-            Mode::Flow => {
-                if marker {
-                    self.flush();
-                }
-                self.fold(t);
-            }
+            Mode::Inline | Mode::Flow => self.top().inl.fold(t, marks),
+        }
+    }
+
+    /// Below the depth cap: reads the block boundary of the line-breaking elements collected
+    /// since the last shown node ([`Walker::collect_breaks`]) before the next shown content,
+    /// a run of text or an element (so a `q` mark or a link starts after it, as above the
+    /// cap). A line break happens when one of them is shown; when all of them are hidden, a
+    /// browser shows no break there.
+    fn apply_pending(&mut self) {
+        let marker = self
+            .pending
+            .take()
+            .is_some_and(|(_, by)| by.iter().any(|&e| !self.hidden.is_hidden(e)));
+        if marker {
+            self.line_boundary();
+            self.ended_blocks.clear();
+        }
+    }
+
+    /// A block boundary where the walk is: a new paragraph in flow, a space in an inline-only
+    /// container, a line break in `pre`.
+    fn line_boundary(&mut self) {
+        match self.mode() {
+            Mode::Code => self.code_break(),
+            Mode::Inline => self.separate(),
+            Mode::Flow => self.flush(),
         }
     }
 
@@ -960,31 +1167,6 @@ impl Walker<'_> {
                 .get_or_insert_with(|| (parent, Vec::new()))
                 .1
                 .extend_from_slice(by);
-        }
-    }
-
-    /// Adds text with its white space folded as HTML renders it: runs of white space become
-    /// one space, none at the start of a paragraph or after a line break.
-    fn fold(&mut self, t: &str) {
-        let inl = &mut self.top().inl;
-        let mut run = String::new();
-        for c in t.chars() {
-            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
-                let started = !run.is_empty()
-                    || (!inl.items.is_empty() && !matches!(inl.items.last(), Some(HInline::Break)));
-                if started {
-                    inl.space = true;
-                }
-            } else {
-                if inl.space {
-                    run.push(' ');
-                    inl.space = false;
-                }
-                run.push(c);
-            }
-        }
-        if !run.is_empty() {
-            append(&mut inl.items, plain(&run));
         }
     }
 }
