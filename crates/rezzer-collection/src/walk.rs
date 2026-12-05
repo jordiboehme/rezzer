@@ -25,6 +25,7 @@ use rezzer_limits::Limits;
 use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_with};
+pub(crate) use zip::encrypted_why;
 pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
 
 /// How a unit is found again in its source.
@@ -132,6 +133,9 @@ pub struct WalkOptions {
     /// not-read line ("the output folder, not read as source"), so a run does not read its own
     /// output. A folder that holds a Rezzer run (`.rezzer/run.json`) is left out the same way.
     pub skip: Option<(u64, u64)>,
+    /// The request has a password. ZIP member passwords are not supported, so an encrypted
+    /// member's reason then says so instead of "no password given".
+    pub password_given: bool,
 }
 
 /// The stamp of a file at walk time: `f:<size>:<modified_ns>`. A re-run reads a unit again when

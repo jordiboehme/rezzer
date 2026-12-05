@@ -2205,6 +2205,7 @@ impl Run<'_> {
         let walk_opts = WalkOptions {
             include_hidden: ctx.opts.include_hidden,
             skip: self.skip,
+            password_given: ctx.request.password.is_some(),
         };
         let (walked, carried) = self.walk(&walk_opts)?;
         self.allow_appends(&walked)?;
@@ -2737,6 +2738,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
                 .member_read_error
                 .as_ref()
                 .and_then(|hook| hook(&item.address)),
+            ctx.request.password.is_some(),
         )?;
         if spilled {
             self.run.spills += 1;

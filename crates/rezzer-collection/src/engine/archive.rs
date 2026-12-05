@@ -31,7 +31,7 @@ use rezzer_pipeline::{Folder, file_meta};
 use zipguard::{Caps, ZipError};
 
 use super::{Ctx, changed};
-use crate::walk::{ZipContainer, ZipPlace, file_stamp, member_stamp};
+use crate::walk::{ZipContainer, ZipPlace, encrypted_why, file_stamp, member_stamp};
 
 /// Where a run finds an archive again.
 pub(super) enum Origin {
@@ -330,7 +330,12 @@ impl Ctx<'_> {
                         Some((_, text)) => {
                             OpenFail::Unreadable(format!("could not be read: {text}"))
                         }
-                        None => OpenFail::Why(member_why(&e, &shown, Some(size))),
+                        None => OpenFail::Why(member_why(
+                            &e,
+                            &shown,
+                            Some(size),
+                            self.request.password.is_some(),
+                        )),
                     });
                 }
                 bytes
@@ -462,9 +467,15 @@ pub(super) enum Unpacked {
 
 /// The not-read reason of a member that zipguard stopped, naming the limit and where it is
 /// set. `declared` says the entry cap was the member's declared size.
-pub(super) fn member_why(e: &ZipError, name: &str, declared: Option<u64>) -> String {
+/// `password_given` says the request has a password (see [`encrypted_why`]).
+pub(super) fn member_why(
+    e: &ZipError,
+    name: &str,
+    declared: Option<u64>,
+    password_given: bool,
+) -> String {
     match e {
-        ZipError::Encrypted(_) => "encrypted, no password given".to_string(),
+        ZipError::Encrypted(_) => encrypted_why(password_given),
         ZipError::Limit { what } if what.contains("compression ratio") => format!(
             "limit reached: {name} exceeds the compression ratio limit; raise max_ratio in the \
              [limits] section of the config"
@@ -508,6 +519,7 @@ pub(super) fn unpack<'c>(
     cut: u64,
     tmp: &'c Folder,
     inject: Option<String>,
+    password_given: bool,
 ) -> Result<(Member<'c>, bool), Unpacked> {
     let Some(info) = open.entries().get(index) else {
         return Err(Unpacked::NotRead(changed("the archive changed")));
@@ -558,7 +570,12 @@ pub(super) fn unpack<'c>(
                 return Err(Unpacked::NotRead(format!("could not be read: {text}")));
             }
             let shown = format!("{}{}", archive.prefix, parts.join("/"));
-            return Err(Unpacked::Settled(member_why(&e, &shown, declared)));
+            return Err(Unpacked::Settled(member_why(
+                &e,
+                &shown,
+                declared,
+                password_given,
+            )));
         }
     }
     let (payload, spilled) = match sink.file.take() {

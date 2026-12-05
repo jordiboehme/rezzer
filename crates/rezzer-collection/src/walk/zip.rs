@@ -132,6 +132,17 @@ fn join(address: &str, leaf: &str) -> String {
     format!("{address}/{leaf}")
 }
 
+/// The reason of an encrypted archive member. ZIP member passwords are not supported, so a
+/// given password is not tried on it, and the reason says so.
+pub(crate) fn encrypted_why(password_given: bool) -> String {
+    if password_given {
+        "encrypted; ZIP member passwords are not supported, so the given password was not tried"
+            .to_string()
+    } else {
+        "encrypted, no password given".to_string()
+    }
+}
+
 /// A label for a name in a not-read line: control characters and quotes escaped, so a NUL
 /// byte or a line break never reaches a page.
 fn label(name: &str) -> String {
@@ -225,11 +236,8 @@ impl<R: Read + Seek> ZipContainer<R> {
                     "symbolic link, not followed".to_string(),
                 ));
             } else if e.encrypted {
-                dir.losses.push((
-                    label(&name),
-                    "file",
-                    "encrypted, no password given".to_string(),
-                ));
+                dir.losses
+                    .push((label(&name), "file", encrypted_why(opts.password_given)));
             } else if total.over || e.size > total.bytes_left {
                 total.over = true;
                 dir.losses.push((

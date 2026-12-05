@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use common::{RIGHT_PASSWORD, counting_pipeline, zip_stored};
+use common::{RIGHT_PASSWORD, counting_pipeline, mark_encrypted, zip_stored};
 use rezzer_collection::{
     ConvertOptions, ConvertSource, ProgressCell, RunReport, RunStatus, TestHooks, convert,
 };
@@ -132,4 +132,26 @@ fn a_member_that_failed_for_a_password_is_read_again() {
     );
     assert_eq!(reads.load(Ordering::SeqCst), 1);
     no_password_in(&out);
+}
+
+/// ZIP member passwords are not supported: with a password given, the reason says so instead
+/// of "no password given".
+#[test]
+fn an_encrypted_member_with_a_password_says_member_passwords_are_not_supported() {
+    let (_dir, src, out) = dirs();
+    let mut bytes = zip_stored(&[("secret.txt", b"classified"), ("open.txt", b"public")]);
+    mark_encrypted(&mut bytes, b"secret.txt");
+    std::fs::write(src.join("e.zip"), bytes).unwrap();
+    let (p, _) = counting_pipeline("1");
+    let r = run(&p, &opts(&src, &out, Some(RIGHT_PASSWORD)));
+    let journal = std::fs::read_to_string(r.run_dir.join(".rezzer").join("journal.jsonl")).unwrap();
+    let line = journal
+        .lines()
+        .find(|l| l.contains("secret.txt"))
+        .unwrap_or_else(|| panic!("{journal}"));
+    assert!(
+        line.contains("ZIP member passwords are not supported"),
+        "{line}"
+    );
+    assert!(!line.contains("no password given"), "{line}");
 }
