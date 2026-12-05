@@ -7,8 +7,8 @@
 //! A table is read through frames like every other container: `table`, its row groups
 //! (`thead`, `tbody`, `tfoot`), `tr`, `td` and `th` (cells are flow containers), and its
 //! `caption` (inline only). Each cell keeps its blocks until the table ends; only then are
-//! they flattened to inlines with a line break between blocks ([`flatten`]), so the decision
-//! whether a table is data or page layout (B4b) can still read them.
+//! they flattened to inlines with a line break between blocks ([`flatten`]), or read again as
+//! flow when the table is page layout (the `layout` module decides).
 //!
 //! Spans follow the HTML standard: `colspan` 0, a value that is not a number and a negative
 //! value are 1; `rowspan` 0 runs to the end of the row group; a value that is not a number is
@@ -27,9 +27,14 @@
 //! id after the last cell to its end. Text a table holds outside its cells (XHTML, which has
 //! no foster parenting) is shown before the table, where HTML parsing puts it.
 //!
-//! A `data` element inside a cell is the cell's sort key: its value is not written into the
-//! cell (the visible text is the content), and a key that differs from the cell's text is
-//! counted per column in [`HTable::sort_keys`].
+//! A `data` element inside a cell of a data table is the cell's sort key: its value is not
+//! written into the cell (the visible text is the content), and a key that differs from the
+//! cell's text is counted per column in [`HTable::sort_keys`]. In a layout table it is written
+//! as in flow.
+//!
+//! A data table inside a cell of a data table is flattened into the cell: its caption, then
+//! its cells joined with " / " and its rows with "; " (R18); its other facts (description,
+//! header rows, header column, sort keys) are left out and counted.
 //!
 //! The grid is never built: column positions come from the runs of slots that row spans hold
 //! ([`Occupancy`]), a few map steps per cell, so the work is linear in the cells (up to a log
@@ -41,6 +46,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::inline::{append, collapse, plain, text_of, trimmed};
+use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker};
 use crate::{NodeId, NodeKind, Ns, Tree, work};
 
@@ -84,7 +90,16 @@ pub(super) enum Section {
 
 /// A cell while its table is read.
 pub(super) struct CellBuild {
-    pub(super) blocks: Vec<HBlock>,
+    /// Its blocks, linked in the walk's [`Chunks`].
+    pub(super) seq: Seq,
+    /// The chunks of blocks read in this cell itself (not those of tables unwrapped in it):
+    /// the ones that may hold marked `data` values.
+    pub(super) own: Vec<usize>,
+    /// `data` values read in it: when 0, no chunk needs resolving.
+    values: u32,
+    pub(super) shape: CellShape,
+    /// `data-sort-value` is set on it.
+    sort_attr: bool,
     header: bool,
     row_scope: bool,
     /// 0: to the end of the row group.
@@ -180,6 +195,7 @@ impl GroupBuild {
 pub(super) struct TableBuild {
     id: Option<String>,
     description: Option<String>,
+    marks: TableMarks,
     pub(super) caption: Option<Vec<HInline>>,
     /// Content outside the cells: shown before the table.
     before: Vec<HBlock>,
@@ -189,10 +205,15 @@ pub(super) struct TableBuild {
 }
 
 impl TableBuild {
-    pub(super) fn new(id: Option<String>, description: Option<String>) -> TableBuild {
+    pub(super) fn new(
+        id: Option<String>,
+        description: Option<String>,
+        marks: TableMarks,
+    ) -> TableBuild {
         TableBuild {
             id,
             description,
+            marks,
             caption: None,
             before: Vec::new(),
             groups: Vec::new(),
@@ -375,8 +396,18 @@ impl Walker<'_> {
     /// A cell's facts from its element.
     fn cell_build(&self, id: NodeId, local: &str, hidden: bool) -> CellBuild {
         let tree = self.tree;
+        let sort_attr = !hidden && tree.attr(id, "data-sort-value").is_some();
         CellBuild {
-            blocks: Vec::new(),
+            seq: Seq::default(),
+            own: Vec::new(),
+            values: 0,
+            shape: CellShape {
+                marked: local == "th"
+                    || tree.attr(id, "scope").is_some()
+                    || tree.attr(id, "headers").is_some(),
+                ..CellShape::default()
+            },
+            sort_attr,
             header: local == "th",
             row_scope: tree
                 .attr(id, "scope")
@@ -473,6 +504,31 @@ impl Walker<'_> {
         }
     }
 
+    /// A heading or a `form` element: the cell it is in (the nearest, inside its table)
+    /// holds block structure. Read from the element, not its block, so the depth cap (which
+    /// reads a heading as a paragraph) does not change the decision.
+    pub(super) fn mark_cell(&mut self, heading: bool) {
+        for f in self.frames.iter_mut().rev() {
+            work::add(1);
+            match &mut f.kind {
+                Kind::Cell(c) => {
+                    if heading {
+                        c.shape.heading = true;
+                    } else {
+                        c.shape.form = true;
+                    }
+                    return;
+                }
+                Kind::Table(_)
+                | Kind::Group(_)
+                | Kind::Row(_)
+                | Kind::TableCaption
+                | Kind::Root => return,
+                _ => {}
+            }
+        }
+    }
+
     /// A `data` element with a value inside a table cell: the value is the cell's sort key
     /// (when it has none), not text of the cell. False outside a cell.
     pub(super) fn data_in_cell(&mut self, value: &str) -> bool {
@@ -483,6 +539,7 @@ impl Walker<'_> {
                     if c.sort_key.is_none() {
                         c.sort_key = Some(value.to_owned());
                     }
+                    c.values = c.values.saturating_add(1);
                     return true;
                 }
                 Kind::Table(_)
@@ -690,20 +747,53 @@ fn empty_table(id: Option<String>, caption: Option<Vec<HInline>>, ids: Vec<Strin
     }]
 }
 
+/// What ending a table gives its container.
+pub(super) enum Out {
+    /// Blocks: a data table with what goes before it, or what an empty table leaves.
+    Blocks(Vec<HBlock>),
+    /// The content of a layout table, read as flow.
+    Layout(Seq),
+}
+
 /// What ending a table found besides its blocks.
+#[derive(Default)]
 pub(super) struct TableFacts {
-    /// Cell spans overlap: the header column and sort keys were not read.
+    /// Cell spans overlap: the header column and sort keys were not read (data tables only).
     pub(super) model_error: bool,
     /// Blocks outside the cells moved before the table.
     pub(super) stray: u32,
+    /// Unwrapped as layout by the evidence of its cells (not by its role).
+    pub(super) layout: bool,
+    /// Tables whose facts were left out: this one (unwrapped) and those flattened in it.
+    pub(super) left_out: u32,
+    /// Data tables flattened into its cells.
+    pub(super) nested: u32,
+    /// Marked `data` values written or left out.
+    pub(super) values: u32,
 }
 
-/// Ends a table: the blocks it gives its container, in order, and its facts. `stray`: the
-/// blocks the table frame holds outside its cells.
-pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, TableFacts) {
+/// Ends a table: what it gives its container, in order, and its facts. `stray`: the blocks
+/// the table frame holds outside its cells.
+pub(super) fn finish(
+    mut t: TableBuild,
+    stray: Vec<HBlock>,
+    chunks: &mut Chunks,
+) -> (Out, TableFacts) {
     let mut ids = std::mem::take(&mut t.ids);
     let moved = route(stray, &mut t.before, &mut ids);
     let mut out = std::mem::take(&mut t.before);
+    // The data marks and the block structure, read on every cell (hidden ones and those of
+    // rows left out too: a mark is what the page wrote).
+    let mut marked = t.marks.data || t.caption.is_some();
+    let mut structure = false;
+    for g in &t.groups {
+        marked |= g.section == Section::Head;
+        for c in g.rows.iter().flat_map(|r| r.cells.iter()) {
+            work::add(1);
+            marked |= c.shape.marked;
+            structure |= !c.hidden && c.shape.structure();
+        }
+    }
     // The first thead first, every tfoot last.
     let mut groups = t.groups;
     let head = groups
@@ -737,14 +827,14 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, Tab
         }
         None => None,
     };
-    let facts = TableFacts {
-        model_error: unsure,
+    let mut facts = TableFacts {
         stray: moved,
+        ..TableFacts::default()
     };
     if rows.is_empty() {
         caption_ids.append(&mut ids);
         out.extend(empty_table(t.id, caption, caption_ids));
-        return (out, facts);
+        return (Out::Blocks(out), facts);
     }
     let header_rows = if head_rows > 0 {
         head_rows
@@ -768,6 +858,79 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, Tab
         .map(|p| p.x.saturating_add(1))
         .max()
         .unwrap_or(1);
+    // Page layout (spec 9.2 and the revision note): by its role, else with no data mark by
+    // the block structure of a cell or by having one row or one column (positions are known
+    // only without a table model error).
+    let one_row = rows.len() == 1;
+    let by_cells = !marked && (structure || one_row || (!unsure && width == 1));
+    if t.marks.presentation || by_cells {
+        facts.layout = !t.marks.presentation;
+        let mut left = t.description.is_some() || header_rows > 0 || header_column;
+        let mut lead: Vec<String> = t.id.into_iter().collect();
+        lead.append(&mut caption_ids);
+        let mut content = Seq::default();
+        if let Some(c) = caption {
+            chunks.push(
+                &mut content,
+                vec![HBlock::Paragraph {
+                    inlines: c,
+                    role: None,
+                    id: None,
+                }],
+            );
+        }
+        for row in rows {
+            // Cells of one row that each hold at most one block: one paragraph when they
+            // hold only inlines (R18). Read in place, so this is a few steps per cell.
+            let small = one_row && row.iter().all(|p| p.cell.seq.len <= 1);
+            let mut taken: Vec<Vec<HBlock>> = Vec::new();
+            for p in row {
+                work::add(1);
+                let c = p.cell;
+                if c.hidden {
+                    continue;
+                }
+                if c.sort_attr
+                    && let Some(key) = &c.sort_key
+                    && collapse(key) != collapse(&chunks.text(&c.seq))
+                {
+                    left = true;
+                }
+                if c.values > 0 {
+                    for &n in &c.own {
+                        facts.values = facts
+                            .values
+                            .saturating_add(layout::resolve(chunks.chunk_mut(n)));
+                    }
+                }
+                if small {
+                    taken.push(chunks.take(c.seq));
+                } else {
+                    chunks.join(&mut content, c.seq);
+                }
+            }
+            if small {
+                match layout::one_paragraph(taken) {
+                    Ok(blocks) => {
+                        chunks.push(&mut content, blocks);
+                    }
+                    Err(cells) => {
+                        for blocks in cells {
+                            chunks.push(&mut content, blocks);
+                        }
+                    }
+                }
+            }
+        }
+        layout::place_ids(chunks, &mut content, lead, ids);
+        facts.left_out = u32::from(left);
+        let mut seq = Seq::default();
+        chunks.push(&mut seq, out);
+        chunks.join(&mut seq, content);
+        return (Out::Layout(seq), facts);
+    }
+    facts.model_error = unsure;
+    let mut flat = Flat::default();
     let mut sort: BTreeMap<usize, u64> = BTreeMap::new();
     let last = rows.len() - 1;
     let mut out_rows: Vec<Vec<HCell>> = Vec::with_capacity(rows.len());
@@ -779,7 +942,8 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, Tab
             let mut inlines = if p.cell.hidden {
                 Vec::new()
             } else {
-                flatten(p.cell.blocks)
+                let blocks = chunks.take(p.cell.seq);
+                flatten(blocks, &mut flat)
             };
             if !unsure
                 && let Some(key) = &p.cell.sort_key
@@ -815,6 +979,9 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, Tab
         }
         out_rows.push(cells);
     }
+    facts.nested = flat.nested;
+    facts.left_out = flat.left_out;
+    facts.values = flat.values;
     out.push(HBlock::Table(HTable {
         caption,
         header_rows,
@@ -824,12 +991,24 @@ pub(super) fn finish(mut t: TableBuild, stray: Vec<HBlock>) -> (Vec<HBlock>, Tab
         description: t.description,
         id: t.id,
     }));
-    (out, facts)
+    (Out::Blocks(out), facts)
+}
+
+/// What flattening cells found: data tables flattened, those of them whose facts were left
+/// out, and marked `data` values left out.
+#[derive(Default)]
+struct Flat {
+    nested: u32,
+    left_out: u32,
+    values: u32,
 }
 
 /// Adds the inlines of one block to a cell's inlines: a line break before them when both have
-/// content. `content`: `out` has content.
-fn push_part(out: &mut Vec<HInline>, content: &mut bool, part: Vec<HInline>) {
+/// content. `content`: `out` has content. Marked `data` values are left out: in a data table
+/// they are sort keys.
+fn push_part(out: &mut Vec<HInline>, content: &mut bool, part: Vec<HInline>, flat: &mut Flat) {
+    let (part, taken) = layout::strip(part);
+    flat.values = flat.values.saturating_add(taken);
     let has = part
         .iter()
         .any(|i| !matches!(i, HInline::Id(_) | HInline::Break));
@@ -843,13 +1022,13 @@ fn push_part(out: &mut Vec<HInline>, content: &mut bool, part: Vec<HInline>) {
     }
 }
 
-/// A cell's blocks as inlines, a line break between blocks. The seam for B4b: a table inside
-/// a cell is flattened by [`nested`].
-pub(super) fn flatten(blocks: Vec<HBlock>) -> Vec<HInline> {
+/// A cell's blocks as inlines, a line break between blocks; a data table inside a cell is
+/// flattened by [`nested`].
+fn flatten(blocks: Vec<HBlock>, flat: &mut Flat) -> Vec<HInline> {
     let mut out = Vec::new();
     let mut content = false;
     for b in blocks {
-        push_block(&mut out, &mut content, b);
+        push_block(&mut out, &mut content, b, flat);
     }
     trimmed(out)
 }
@@ -858,12 +1037,12 @@ fn ids_of(id: Option<String>) -> Vec<HInline> {
     id.into_iter().map(HInline::Id).collect()
 }
 
-fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
+fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock, flat: &mut Flat) {
     match b {
         HBlock::Heading { inlines, id, .. } | HBlock::Paragraph { inlines, id, .. } => {
             let mut part = ids_of(id);
             part.extend(inlines);
-            push_part(out, content, part);
+            push_part(out, content, part, flat);
         }
         HBlock::List {
             ordered,
@@ -872,7 +1051,7 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
             items,
             id,
         } => {
-            push_part(out, content, ids_of(id));
+            push_part(out, content, ids_of(id), flat);
             let first = i64::from(start.unwrap_or(1));
             for (k, item) in items.into_iter().enumerate() {
                 let mut part = Vec::new();
@@ -885,16 +1064,16 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
                         });
                     part.push(plain(&format!("{n}. ")));
                 }
-                for i in flatten(item) {
+                for i in flatten(item, flat) {
                     append(&mut part, i);
                 }
-                push_part(out, content, part);
+                push_part(out, content, part, flat);
             }
         }
         HBlock::Quote { blocks, id, .. } | HBlock::Aside { blocks, id } => {
-            push_part(out, content, ids_of(id));
+            push_part(out, content, ids_of(id), flat);
             for b in blocks {
-                push_block(out, content, b);
+                push_block(out, content, b, flat);
             }
         }
         HBlock::Code { text, id, .. } => {
@@ -913,7 +1092,7 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
                     });
                 }
             }
-            push_part(out, content, part);
+            push_part(out, content, part, flat);
         }
         HBlock::Rule => {}
         HBlock::Details {
@@ -924,9 +1103,9 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
         } => {
             let mut part = ids_of(id);
             part.extend(summary);
-            push_part(out, content, part);
+            push_part(out, content, part, flat);
             for b in blocks {
-                push_block(out, content, b);
+                push_block(out, content, b, flat);
             }
         }
         HBlock::Figure {
@@ -934,18 +1113,27 @@ fn push_block(out: &mut Vec<HInline>, content: &mut bool, b: HBlock) {
             caption,
             id,
         } => {
-            push_part(out, content, ids_of(id));
+            push_part(out, content, ids_of(id), flat);
             for b in blocks {
-                push_block(out, content, b);
+                push_block(out, content, b, flat);
             }
-            push_part(out, content, caption);
+            push_part(out, content, caption, flat);
         }
-        HBlock::Table(t) => push_part(out, content, nested(t)),
+        HBlock::Table(t) => {
+            flat.nested = flat.nested.saturating_add(1);
+            let left = t.description.is_some()
+                || t.header_rows > 0
+                || t.header_column
+                || !t.sort_keys.is_empty();
+            flat.left_out = flat.left_out.saturating_add(u32::from(left));
+            push_part(out, content, nested(t), flat);
+        }
     }
 }
 
-/// A table inside a cell as inlines: its caption, then its cells joined with " / " and its
-/// rows with "; " (R18). B4b decides layout tables and refines this.
+/// A data table inside a data cell as inlines (R18): its caption, then its cells joined with
+/// " / " and its rows with "; ", so its row breaks stay. Its description, header rows,
+/// header column and sort keys are left out (counted by the caller).
 fn nested(t: HTable) -> Vec<HInline> {
     let mut out = ids_of(t.id);
     if let Some(c) = t.caption {

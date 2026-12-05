@@ -865,6 +865,17 @@ fn walk_work_is_one_step_per_node() {
     }
 }
 
+/// Which tables a generated fragment holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tables {
+    No,
+    /// Tables whose cells hold text, forms and tables: they read the same below the depth
+    /// cap.
+    Flat,
+    /// Also headings and lists in cells, which the depth cap reads as paragraphs.
+    Blocks,
+}
+
 /// A small fixed-seed generator for the metamorphic test (xorshift64).
 struct Rng(u64);
 
@@ -887,7 +898,7 @@ impl Rng {
 /// spans, ids and sort keys. Words are
 /// numbered, so a glued or lost word shows; some are bare numbers, so raised text maps to
 /// Unicode, the others take the `^(...)` form.
-fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: bool) -> String {
+fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: Tables) -> String {
     const TAGS: [(&str, &str); 15] = [
         ("div", ""),
         ("p", ""),
@@ -923,8 +934,8 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: bool) -> String {
             }
             continue;
         }
-        if tables && rng.below(4) == 0 {
-            out.push_str(&table(rng, depth - 1, word));
+        if tables != Tables::No && rng.below(4) == 0 {
+            out.push_str(&table(rng, depth - 1, word, tables));
             continue;
         }
         let (tag, attrs) = TAGS[rng.below(TAGS.len() as u64) as usize];
@@ -942,11 +953,13 @@ fn fragment(rng: &mut Rng, depth: u32, word: &mut u32, tables: bool) -> String {
     out
 }
 
-/// A small table: an optional caption and row group, two or three rows of one to three cells
-/// (some `th`, some hidden, some with spans, ids or a sort key), some rows hidden, each cell
-/// holding a fragment.
-fn table(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
-    let mut out = String::from("<table>");
+/// A small table: an optional role, caption and row group, one to three rows of one to three
+/// cells (some `th`, some hidden, some with spans, ids or a sort key), some rows hidden, each
+/// cell holding a fragment, some also a form or a nested table (with [`Tables::Blocks`] also a
+/// heading or a list next to it), so data tables, layout tables and nested tables all come up.
+fn table(rng: &mut Rng, depth: u32, word: &mut u32, tables: Tables) -> String {
+    let role = ["", "", "", " role=presentation", " role=table"][rng.below(5) as usize];
+    let mut out = format!("<table{role}>");
     if rng.below(3) == 0 {
         *word += 1;
         out.push_str(&format!("<caption>c{word}</caption>"));
@@ -955,7 +968,7 @@ fn table(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
     if !group.is_empty() {
         out.push_str(&format!("<{group}>"));
     }
-    for _ in 0..=1 + rng.below(2) {
+    for _ in 0..=rng.below(3) {
         let hide = if rng.below(6) == 0 { " hidden" } else { "" };
         let id = if rng.below(6) == 0 {
             *word += 1;
@@ -965,7 +978,7 @@ fn table(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
         };
         out.push_str(&format!("<tr{hide}{id}>"));
         for _ in 0..=rng.below(3) {
-            let tag = ["td", "th"][rng.below(2) as usize];
+            let tag = ["td", "td", "td", "th"][rng.below(4) as usize];
             let mut attrs = String::new();
             match rng.below(10) {
                 0 => attrs.push_str(" hidden"),
@@ -979,12 +992,24 @@ fn table(rng: &mut Rng, depth: u32, word: &mut u32) -> String {
                 5 => attrs.push_str(" data-sort-value=k"),
                 _ => {}
             }
-            let inner = if depth == 0 {
+            let mut inner = if depth == 0 {
                 *word += 1;
                 format!("w{word}")
             } else {
-                fragment(rng, depth, word, false)
+                fragment(rng, depth, word, Tables::No)
             };
+            *word += 1;
+            match rng.below(10) {
+                0 if tables == Tables::Blocks => {
+                    inner.insert_str(0, &format!("<h3>h{word}</h3>"));
+                }
+                1 if tables == Tables::Blocks => {
+                    inner.push_str(&format!("<ul><li>l{word}</li></ul>"));
+                }
+                2 => inner.push_str(&format!("<form>f{word}</form>")),
+                3 if depth > 0 => inner.push_str(&table(rng, depth - 1, word, tables)),
+                _ => {}
+            }
             out.push_str(&format!("<{tag}{attrs}>{inner}</{tag}>"));
         }
         out.push_str("</tr>");
@@ -1018,14 +1043,14 @@ fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
     let mut rng = Rng(0x5eed_b3a2);
     for _ in 0..400 {
         let mut word = 0;
-        cases.push(fragment(&mut rng, 2, &mut word, false));
+        cases.push(fragment(&mut rng, 2, &mut word, Tables::No));
     }
     // Tables: the cap cuts them at the table, its row group, a row or a cell, wherever it
     // falls in the 300 levels and in `pre`.
     let mut rng = Rng(0x7ab1_e5b4);
     for _ in 0..200 {
         let mut word = 0;
-        cases.push(fragment(&mut rng, 2, &mut word, true));
+        cases.push(fragment(&mut rng, 2, &mut word, Tables::Flat));
     }
     for case in &cases {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
@@ -1039,5 +1064,89 @@ fn below_the_depth_cap_shown_and_hidden_runs_read_as_above_it() {
         // In `pre`: 252 divs put it one above the cap, so its content is flattened into it.
         let pre = |levels: usize| format!("<body>{}<pre>{case}</pre>", "<div>".repeat(levels));
         assert_eq!(blocks(&pre(252)), blocks(&pre(10)), "pre: {case}");
+    }
+}
+
+/// Metamorphic: content wrapped in a markless 1x1 table (page layout, no role) reads as the
+/// content alone: the table is unwrapped and its content read as flow again, values of `data`
+/// and `time` included.
+#[test]
+fn a_markless_one_cell_table_reads_as_its_content() {
+    let mut cases: Vec<String> = [
+        "<data value=5>five</data> and <data value=6>6</data>",
+        "<span id=a></span><data value=V></data><p>x</p>",
+        "<em>x <data value=V>y</data> </em>z",
+        "<a href=u><data value=W>w</data></a> tail",
+        "<p>a</p><p id=b>b</p>",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let mut rng = Rng(0x1a70_07b4);
+    for _ in 0..300 {
+        let mut word = 0;
+        cases.push(fragment(&mut rng, 2, &mut word, Tables::No));
+    }
+    let mut rng = Rng(0x0e57_ed7a);
+    for _ in 0..100 {
+        let mut word = 0;
+        cases.push(fragment(&mut rng, 2, &mut word, Tables::Blocks));
+    }
+    for case in &cases {
+        // Nothing follows: an id at the end of a cell stays in the cell, it never goes into
+        // a block after the table.
+        let alone = blocks(&format!("<body>{case}"));
+        let wrapped = blocks(&format!("<body><table><tr><td>{case}</td></tr></table>"));
+        assert_eq!(wrapped, alone, "{case}");
+    }
+}
+
+/// Metamorphic: in a data table a `data` value is the cell's sort key and is never written,
+/// so a cell reads as the same cell with each `data` element turned into a `span`.
+#[test]
+fn a_data_value_in_a_data_cell_is_not_written() {
+    let mut cases: Vec<String> = [
+        "<a href=u><data value=W></data></a>x",
+        "<sup><data value=3>2</data></sup>",
+        "<abbr title=T>A<data value=V>v</data></abbr> <abbr title=T>A</abbr>",
+        "<em>x <data value=V>y</data> </em>z",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    let mut rng = Rng(0xda7a_5e11);
+    for _ in 0..800 {
+        let mut word = 0;
+        cases.push(fragment(&mut rng, 2, &mut word, Tables::No));
+    }
+    let rows = |b: Vec<HBlock>| -> Vec<Vec<Vec<Vec<HInline>>>> {
+        b.into_iter()
+            .filter_map(|b| match b {
+                HBlock::Table(t) => Some(
+                    t.rows
+                        .into_iter()
+                        .map(|r| r.into_iter().map(|c| c.inlines).collect())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    };
+    for case in &cases {
+        if !case.contains("<data") {
+            continue;
+        }
+        let page =
+            |c: &str| format!("<body><table><tr><th>K</th></tr><tr><td>{c}</td></tr></table>");
+        let spans = case
+            .replace("<data value=V", "<span")
+            .replace("<data value=W", "<span")
+            .replace("<data value=3", "<span")
+            .replace("</data>", "</span>");
+        assert_eq!(
+            rows(blocks(&page(case))),
+            rows(blocks(&page(&spans))),
+            "{case}"
+        );
     }
 }

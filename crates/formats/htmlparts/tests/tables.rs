@@ -345,20 +345,20 @@ fn hidden_cells_keep_their_slot_and_hidden_rows_are_left_out() {
     );
     assert_eq!(grid(&t), rows(&[&["a", "b"], &[" 2x1", ""], &["c"]]));
     // A row with no cells is left out; a row of shown empty cells stays.
-    let t = table("<table><tr><td>a</td></tr><tr></tr><tr><td></td></tr></table>");
+    let t = table("<table role=table><tr><td>a</td></tr><tr></tr><tr><td></td></tr></table>");
     assert_eq!(grid(&t), rows(&[&["a"], &[""]]));
 }
 
 #[test]
 fn ids_on_table_rows_and_cells_stay_in_the_table() {
     let b = blocks(
-        "<table id=t><tr id=r><td id=c>a</td><td>b</td></tr><tr id=e></tr></table><p>after</p>",
+        "<table id=t role=table><tr id=r><td id=c>a</td><td>b</td></tr><tr id=e></tr></table><p>after</p>",
     );
     let t = &tables_in(&b)[0];
     assert_eq!(t.id.as_deref(), Some("t"));
     assert_eq!(grid(t), rows(&[&["#r#ca", "b#e"]]));
     // An id before the table with no content after it goes into the table's empty id slot.
-    let b = blocks("<span id=x></span><table><tr><td>a</td></tr></table>");
+    let b = blocks("<span id=x></span><table role=table><tr><td>a</td></tr></table>");
     assert_eq!(tables_in(&b)[0].id.as_deref(), Some("x"));
     // A table with only empty rows gives no table; its ids stay where it was.
     let b = blocks("<p>x</p><table id=t><tr id=r></tr></table><p>y</p>");
@@ -387,7 +387,7 @@ fn empty_and_caption_only_tables() {
         }]
     );
     // A table of empty cells is a table: a browser shows the grid.
-    let t = table("<table><tr><td id=a></td><td></td></tr></table>");
+    let t = table("<table role=table><tr><td id=a></td><td></td></tr></table>");
     assert_eq!(grid(&t), rows(&[&["#a", ""]]));
 }
 
@@ -414,7 +414,7 @@ fn caption_and_description() {
         t.description.as_deref(),
         Some("Old summary Prices in EUR. Rounded.")
     );
-    let t = table("<table><tr><td>1</td></tr></table>");
+    let t = table("<table role=table><tr><td>1</td></tr></table>");
     assert_eq!(t.caption, None);
     assert_eq!(t.description, None);
 }
@@ -422,7 +422,7 @@ fn caption_and_description() {
 #[test]
 fn many_tables_naming_one_large_description_stay_bounded() {
     let note = "word ".repeat(2000);
-    let tables = "<table aria-describedby=n><tr><td>1</td></tr></table>".repeat(200);
+    let tables = "<table role=table aria-describedby=n><tr><td>1</td></tr></table>".repeat(200);
     let w = walked_with(
         &tree(&format!("<p id=n>{note}</p>{tables}")),
         &Caps::default(),
@@ -443,13 +443,13 @@ fn many_tables_naming_one_large_description_stay_bounded() {
 #[test]
 fn cell_blocks_flatten_to_inlines_with_breaks() {
     let t = table(
-        "<table><tr><td><p>one</p><p id=p2>two</p><ol><li>a</li><li>b</li></ol>\
+        "<table role=table><tr><td><p>one</p><p id=p2>two</p><ol><li>a</li><li>b</li></ol>\
          <pre>x\ny</pre></td></tr></table>",
     );
     assert_eq!(text(&t.rows[0][0].inlines), "one|#p2two|1. a|2. b|x|y");
-    // A table inside a cell: cells joined with " / ", rows with "; " (B4b refines this).
+    // A data table inside a data cell: cells joined with " / ", rows with "; " (R18).
     let t = &tables_in(&blocks(
-        "<table><tr><td>out<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>\
+        "<table role=table><tr><td>out<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>\
          </td></tr></table>",
     ))[0];
     assert_eq!(text(&t.rows[0][0].inlines), "out|a / b; c");
@@ -500,13 +500,27 @@ fn tables_below_the_depth_cap_read_as_above_it() {
         "<table id=t><caption>Cap <b>x</b></caption><thead><tr><th>A</th><th>B</th></tr></thead>\
          <tbody><tr id=r><td rowspan=2>1 <em>e</em></td><td>2</td></tr><tr><td><p>3</p><p>4</p></td></tr>\
          <tr hidden><td>h</td></tr><tr><td hidden>s</td><td data-sort-value=k>5</td></tr></tbody></table>after",
+        "<table><tr><th>a<div>b</div>c</th><td><table role=table><tr><td>n</td></tr></table></td></tr></table>",
+        "<em>x<table role=grid><tr><td>a</td></tr></table>y</em>",
+        // Layout tables (B4b): no table is left, at either depth.
         "<table><tr><td>a<div>b</div>c</td><td><table><tr><td>n</td></tr></table></td></tr></table>",
         "<em>x<table><tr><td>a</td></tr></table>y</em>",
+        "<table id=o><tr><td><table><tr><td><table><tr><td><p>One</p><p>Two</p></td></tr></table>\
+         <p>Three</p></td></tr></table></td></tr></table><p>Four</p>",
+        "<table><tr id=r><td><form>N</form>t <data value=5>five</data></td><td hidden>h</td></tr>\
+         <tr><td>c<span id=s></span></td><td>d</td></tr></table>after",
+        "<table><tr><td>Total</td><td><b>42</b></td><td id=e>EUR</td></tr></table>",
+        "<table role=presentation><caption>C</caption><tr><th>A</th><th>B</th></tr></table>",
     ];
     for case in cases {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
         let above = blocks(&page(10));
-        assert!(!tables_in(&above).is_empty(), "{case}");
+        assert_eq!(
+            tables_in(&above).is_empty(),
+            !case.contains("<th") && !case.contains("role=table") && !case.contains("role=grid")
+                || case.contains("role=presentation"),
+            "{case}"
+        );
         for levels in [247, 248, 249, 250, 251, 252, 253, 300] {
             assert_eq!(blocks(&page(levels)), above, "{levels}: {case}");
         }

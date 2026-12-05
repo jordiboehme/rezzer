@@ -159,7 +159,8 @@ pub(super) enum OpenKind {
         title: String,
     },
     /// `time datetime` and `data value`. `in_cell`: a `data` inside a table cell, whose
-    /// value is the cell's sort key and is not written (the `table` module).
+    /// value is the cell's sort key in a data table and text in a layout table: it is
+    /// written marked, and its table decides (the `layout` module).
     Value {
         value: String,
         in_cell: bool,
@@ -367,6 +368,15 @@ impl Inl {
         self.push_text(s, m);
     }
 
+    /// Adds an item that is not from the page, after the pending white space (`m`: the marks
+    /// of its text).
+    pub(super) fn literal_item(&mut self, item: HInline, m: Marks) {
+        if self.space {
+            self.resolve_space(m);
+        }
+        self.push(item);
+    }
+
     /// Writes the pending space before content with marks `m`: into the last text when the
     /// marks fit, else as its own text before every range that has no content yet.
     fn resolve_space(&mut self, m: Marks) {
@@ -387,6 +397,24 @@ impl Inl {
                 text.push(' ');
                 return;
             }
+        }
+        // After a marked `data` value (the `layout` module): the space goes right after it,
+        // where the value's text ends in flow, and stays when a data table drops the value.
+        if let Some(l) = last
+            && super::layout::is_mark(&self.items[l])
+            && let HInline::Link { inlines, .. } = &self.items[l]
+            && let Some(lm) = inlines.last().and_then(Marks::of)
+            && lm == want.and(lm)
+        {
+            let lm = want.and(lm);
+            crate::work::add(self.starts.len() as u64);
+            for s in &mut self.starts {
+                if s.1 > l {
+                    s.1 += 1;
+                }
+            }
+            self.items.insert(l + 1, lm.text(" ".to_owned()));
+            return;
         }
         let n = self.items.len();
         for s in &mut self.starts {
@@ -496,6 +524,9 @@ fn shifted(content: &[HInline], map: fn(char) -> Option<char>) -> Option<Vec<HIn
                 out.push(m.text(t?));
             }
             HInline::Id(_) => out.push(i.clone()),
+            // A marked `data` value in a table cell is not raised: a data table drops it,
+            // and the visible text decides the form as without it.
+            HInline::Link { .. } if super::layout::is_mark(i) => out.push(i.clone()),
             HInline::Break | HInline::Link { .. } => return None,
         }
     }
@@ -982,16 +1013,31 @@ impl Walker<'_> {
     fn add_value(&mut self, open: &Open, last_text: bool, marks: Marks) {
         let last = self.frames.len() - 1;
         match &open.kind {
-            OpenKind::Value { in_cell: true, .. } => {}
-            OpenKind::Value { value, .. } => {
+            OpenKind::Value { value, in_cell } => {
+                // Inside a table cell the text goes into a marked link its table resolves.
+                let wrap = |item: HInline| {
+                    if *in_cell {
+                        super::layout::value_mark(item)
+                    } else {
+                        item
+                    }
+                };
                 if open.parts.is_empty() {
-                    self.frames[last].inl.literal(value, marks);
+                    if *in_cell {
+                        self.values_made = self.values_made.saturating_add(1);
+                    }
+                    self.frames[last]
+                        .inl
+                        .literal_item(wrap(marks.text(value.clone())), marks);
                     return;
                 }
                 if open.parts == *value {
                     return;
                 }
-                let more = format!(" ({value})");
+                if *in_cell {
+                    self.values_made = self.values_made.saturating_add(1);
+                }
+                let more = wrap(marks.text(format!(" ({value})")));
                 // After the last part with text: the paragraph it ended, when that is still
                 // the last block of its container.
                 if !last_text
@@ -1000,10 +1046,10 @@ impl Walker<'_> {
                     && self.frames[f].emitted == n
                     && let Some(inlines) = self.frames[f].last_paragraph()
                 {
-                    append(inlines, marks.text(more));
+                    append(inlines, more);
                     return;
                 }
-                self.frames[last].inl.push_text(&more, marks);
+                self.frames[last].inl.push(more);
             }
             OpenKind::Meter { fallback: Some(f) } if open.parts.is_empty() => {
                 self.frames[last].inl.literal(f, marks);

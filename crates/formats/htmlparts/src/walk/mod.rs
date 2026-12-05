@@ -37,10 +37,12 @@ use std::collections::BTreeMap;
 use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
 
 mod inline;
+mod layout;
 mod table;
 
 pub use inline::HInline;
 use inline::{Inl, Inlines, append, plain, trimmed};
+use layout::{Chunks, TableMarks};
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
 
@@ -142,9 +144,23 @@ pub struct WalkFacts {
     /// Tables whose cell spans overlap (a table model error of the HTML standard): their
     /// header column and sort keys are not read.
     pub table_model_errors: u32,
-    /// Runs of content a table held outside its cells (XHTML only; HTML parsing moves them
-    /// itself), shown before the table instead.
+    /// Blocks of content a table held outside its cells (XHTML only; HTML parsing moves them
+    /// itself), shown before the table instead. A paragraph that holds only ids is not
+    /// counted: its ids go into the next cell.
     pub table_stray_text: u32,
+    /// Tables read as page layout by the evidence of their cells: no data mark, and a cell
+    /// holding a heading, a nested table, a form, or a list next to other blocks; or no data
+    /// mark and only one row or one column. Their content is read as flow. Tables with
+    /// `role="presentation"` or `"none"` are unwrapped too but not counted: the page says so.
+    pub layout_tables: u32,
+    /// Data tables inside a cell of a data table, flattened into that cell (cells joined
+    /// with " / ", rows with "; ").
+    pub nested_tables: u32,
+    /// Tables whose own facts were left out because the table was unwrapped as layout or
+    /// flattened into a cell: its description (`summary`, `aria-describedby`), header rows,
+    /// header column, or sort keys (`data-sort-value`) that differ from the text. Each table
+    /// counts once.
+    pub table_facts_left_out: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -406,6 +422,10 @@ impl Frame {
                     defs: vec![vec![b]],
                 }),
             },
+            Kind::Cell(c) => {
+                c.shape.note(&b);
+                self.blocks.push(b);
+            }
             _ => self.blocks.push(b),
         }
     }
@@ -471,6 +491,16 @@ struct Walker<'a> {
     table_model_errors: u32,
     /// Content outside cells moved before its table ([`WalkFacts::table_stray_text`]).
     table_stray: u32,
+    /// The blocks of table cells, linked (the `layout` module).
+    chunks: Chunks,
+    /// [`WalkFacts::layout_tables`], [`WalkFacts::nested_tables`] and
+    /// [`WalkFacts::table_facts_left_out`].
+    layout_tables: u32,
+    nested_tables: u32,
+    table_facts_left_out: u32,
+    /// Marked `data` values written into cells, and those their tables took.
+    values_made: u32,
+    values_taken: u32,
 }
 
 /// Elements whose own block keeps their id in flow: every other element gives its id as an
@@ -545,6 +575,12 @@ pub fn walk(
         desc: None,
         table_model_errors: 0,
         table_stray: 0,
+        chunks: Chunks::default(),
+        layout_tables: 0,
+        nested_tables: 0,
+        table_facts_left_out: 0,
+        values_made: 0,
+        values_taken: 0,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -671,7 +707,11 @@ pub fn walk(
         w.close_frame();
     }
     w.flush_end();
-    let root = w.frames.pop().map(|f| f.blocks).unwrap_or_default();
+    let mut root = w.frames.pop().map(|f| f.blocks).unwrap_or_default();
+    if w.values_made > w.values_taken {
+        // A marked value no table took (its cell ended without its table): written as flow.
+        layout::resolve(&mut root);
+    }
     Walked {
         blocks: root,
         facts: WalkFacts {
@@ -683,6 +723,9 @@ pub fn walk(
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,
             table_stray_text: w.table_stray,
+            layout_tables: w.layout_tables,
+            nested_tables: w.nested_tables,
+            table_facts_left_out: w.table_facts_left_out,
         },
     }
 }
@@ -1000,6 +1043,7 @@ impl Walker<'_> {
                         None
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        self.mark_cell(true);
                         let level = local.as_bytes()[1] - b'0';
                         self.push_frame(
                             id,
@@ -1098,9 +1142,13 @@ impl Walker<'_> {
                     }
                     "table" => {
                         let description = self.table_description(id);
+                        let marks = TableMarks::of(
+                            tree.attr(id, "role"),
+                            tree.attr(id, "summary").is_some(),
+                        );
                         self.push_frame(
                             id,
-                            Kind::Table(Box::new(TableBuild::new(own.clone(), description))),
+                            Kind::Table(Box::new(TableBuild::new(own.clone(), description, marks))),
                         )
                     }
                     "thead" | "tbody" | "tfoot" if matches!(top, Some((Kind::Table(_), _))) => {
@@ -1124,6 +1172,12 @@ impl Walker<'_> {
                         self.flush();
                         self.address.push((self.frames.len(), false));
                         Some(Close::Address)
+                    }
+                    "form" => {
+                        // A form in a table cell is block structure a data cell does not hold.
+                        self.mark_cell(false);
+                        self.flush();
+                        Some(Close::Flush)
                     }
                     l if is_block(l) => {
                         self.flush();
@@ -1185,15 +1239,17 @@ impl Walker<'_> {
         let blocks = f.blocks;
         let kind = match f.kind {
             Kind::Table(t) => {
-                let (out, facts) = table::finish(*t, blocks);
+                let (out, facts) = table::finish(*t, blocks, &mut self.chunks);
                 self.table_model_errors = self
                     .table_model_errors
                     .saturating_add(u32::from(facts.model_error));
                 self.table_stray = self.table_stray.saturating_add(facts.stray);
-                let parent = self.top();
-                for b in out {
-                    parent.emit(b);
-                }
+                self.layout_tables = self.layout_tables.saturating_add(u32::from(facts.layout));
+                self.nested_tables = self.nested_tables.saturating_add(facts.nested);
+                self.table_facts_left_out =
+                    self.table_facts_left_out.saturating_add(facts.left_out);
+                self.values_taken = self.values_taken.saturating_add(facts.values);
+                self.table_out(out);
                 return;
             }
             k => k,
@@ -1339,14 +1395,17 @@ impl Walker<'_> {
                 }
             }
             Kind::Cell(mut c) => {
-                c.blocks = blocks;
-                match &mut parent.kind {
-                    Kind::Row(r) => r.cells.push(c),
-                    Kind::Group(g) => g.loose_cell(c),
-                    Kind::Table(t) => t.direct().loose_cell(c),
+                if let Some(n) = self.chunks.push(&mut c.seq, blocks) {
+                    c.own.push(n);
+                }
+                let parent = self.frames.last_mut().map(|f| &mut f.kind);
+                match parent {
+                    Some(Kind::Row(r)) => r.cells.push(c),
+                    Some(Kind::Group(g)) => g.loose_cell(c),
+                    Some(Kind::Table(t)) => t.direct().loose_cell(c),
                     _ => {
-                        for b in c.blocks {
-                            parent.emit(b);
+                        for b in self.chunks.take(c.seq) {
+                            self.top().emit(b);
                         }
                     }
                 }
@@ -1386,6 +1445,38 @@ impl Walker<'_> {
                         role: None,
                         id: None,
                     });
+                }
+            }
+        }
+    }
+
+    /// Gives what a table ended with to its container. The content of a layout table goes
+    /// into a containing cell as linked chunks, so an outer table never copies it again.
+    fn table_out(&mut self, out: table::Out) {
+        match out {
+            table::Out::Blocks(blocks) => {
+                let parent = self.top();
+                for b in blocks {
+                    parent.emit(b);
+                }
+            }
+            table::Out::Layout(seq) => {
+                let chunks = &mut self.chunks;
+                let last = self.frames.len() - 1;
+                let f = &mut self.frames[last];
+                if let Kind::Cell(c) = &mut f.kind {
+                    if let Some(n) = chunks.push(&mut c.seq, std::mem::take(&mut f.blocks)) {
+                        c.own.push(n);
+                    }
+                    c.shape.table = true;
+                    c.shape.blocks = c.shape.blocks.saturating_add(seq.len);
+                    chunks.join(&mut c.seq, seq);
+                    // The last block is no longer the one a value may still add to.
+                    f.emitted = f.emitted.saturating_add(1);
+                } else {
+                    for b in chunks.take(seq) {
+                        f.emit(b);
+                    }
                 }
             }
         }
