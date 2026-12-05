@@ -1073,6 +1073,24 @@ async fn one_part_read_does_not_mark_its_page_read() {
     assert_eq!(s["vision_read"], json!(["page-3"]), "{answer}");
 }
 
+/// A picture that needs no vision, named by its own ID, is read and shows as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_picture_that_needs_no_vision_shows_as_read() {
+    let vision = Vision::installed(vec![read_ok()], None, None);
+    let (_dir, path) = file();
+    let mut raw = Raw::initialize_with(two_pictures(), &vision, "2025-11-25", false).await;
+    let answer = raw
+        .rez(json!({ "path": path, "vision": ["page-3-pic-1"] }))
+        .await;
+    let s = &answer["result"]["structuredContent"];
+    assert_eq!(s["status"], "complete", "{answer}");
+    assert_eq!(s["vision_read"], json!(["page-3-pic-1"]), "{answer}");
+    let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains(":status[Read by model]{blue}"), "{text}");
+    assert!(!text.contains("No vision needed"), "{text}");
+    assert!(text.contains("vision_read: 1\n"), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_without_vision_stays_a_plain_quick_call() {
     let vision = Vision::installed(vec![], None, None);

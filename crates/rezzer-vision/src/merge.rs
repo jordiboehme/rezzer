@@ -39,8 +39,9 @@ const NO_TABLE: &str = "the model gave no table in its answer, so the cells are 
 ///
 /// Only targets that need vision decide whether their asset is read: a table or figure that
 /// Rezzer read from the text layer carries its page's ID, but its reading is an extra. Its
-/// failure is an info loss, and its success does not mark the page read. `read` lists only
-/// IDs of the document's assets.
+/// failure is an info loss, and its success does not mark the page read. A target that needs
+/// no vision but is a whole asset (a logo named by its ID) counts as read on success; its
+/// failure is an info loss too. `read` lists only IDs of the document's assets.
 pub fn apply(doc: &mut Document, report: StepReport) -> bool {
     let mut facts = VisionFacts {
         model: report.model,
@@ -76,7 +77,11 @@ pub fn apply(doc: &mut Document, report: StepReport) -> bool {
                 }
                 read(doc, &mut facts, &mut taken, &target, result, notes);
                 done.insert(target.part.clone());
-                if target.needs_vision {
+                // A target that is a whole asset counts for it even when it needs no vision:
+                // the caller named that picture (a logo), and the model read it.
+                let whole =
+                    target.part == target.id && doc.assets.iter().any(|a| a.id == target.id);
+                if target.needs_vision || whole {
                     seen(&target.id, true);
                 }
                 if target.kind == TargetKind::ScanPage {
