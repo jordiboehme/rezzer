@@ -19,8 +19,12 @@ use mail_parser::HeaderForm;
 /// - `name` is the display name with RFC 2047 encoded words decoded (also inside a quoted
 ///   name, as mail clients write them), comments dropped, white space runs as one space;
 ///   `None` when there is none. A comment after a bare address is not taken as a name.
-/// - `group` is the name of the group the mailbox is in. An empty group
-///   (`Undisclosed recipients:;`) is one entry with only `group` set.
+/// - `group` is the name of the group the mailbox is in (decoded as a name); `None` outside
+///   a group and in a group without a name. An empty group (`Undisclosed recipients:;`) is
+///   one entry with only `group` set; an empty group without a name gives no entry.
+/// - Text after an angle-addr (`<a@b.example> "x"`), a second `<` inside a bracket and two
+///   words without a `.` between them in an address make the item unread: `address: None`,
+///   the item's text in `name`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailbox {
     pub name: Option<String>,
@@ -65,19 +69,44 @@ fn skip_quoted(bytes: &[u8], at: usize, close: u8) -> Option<usize> {
     None
 }
 
-/// Skips an angle-addr that starts at `at` (`<`), quoted strings and comments inside
-/// included. Returns the index after `>`, or `None` when it is not closed.
-fn skip_angle(bytes: &[u8], at: usize) -> Option<usize> {
+/// How a bracket that opens at `<` ends.
+enum Angle {
+    /// Closed by `>`; the index after it.
+    Closed(usize),
+    /// A second `<` opened inside it, at this index, before any `>`: never one merged
+    /// address or id.
+    Nested(usize),
+    /// Not closed, or a quote or comment inside is not closed.
+    Open,
+}
+
+/// Finds the end of a bracket that starts at `at` (`<`), quoted strings and comments inside
+/// included.
+fn angle_end(bytes: &[u8], at: usize) -> Angle {
     let mut i = at + 1;
     while let Some(&byte) = bytes.get(i) {
-        i = match byte {
-            b'"' => skip_quoted(bytes, i, b'"')?,
-            b'(' => skip_comment(bytes, i)?,
-            b'>' => return Some(i + 1),
-            _ => i + 1,
+        let next = match byte {
+            b'"' => skip_quoted(bytes, i, b'"'),
+            b'(' => skip_comment(bytes, i),
+            b'>' => return Angle::Closed(i + 1),
+            b'<' => return Angle::Nested(i),
+            _ => Some(i + 1),
         };
+        match next {
+            Some(next) => i = next,
+            None => return Angle::Open,
+        }
     }
-    None
+    Angle::Open
+}
+
+/// Skips an angle-addr that starts at `at` (`<`). Returns the index after `>`, or `None`
+/// when it is not closed or a second `<` opens inside it.
+fn skip_angle(bytes: &[u8], at: usize) -> Option<usize> {
+    match angle_end(bytes, at) {
+        Angle::Closed(end) => Some(end),
+        Angle::Nested(_) | Angle::Open => None,
+    }
 }
 
 /// Parses an address field into its mailboxes, at most `max` of them; the second value
@@ -89,6 +118,7 @@ pub fn parse_mailboxes(raw: &str, max: usize) -> (Vec<Mailbox>, u64) {
         cut: 0,
         max,
         group: None,
+        in_group: false,
         members: 0,
     };
     let bytes = raw.as_bytes();
@@ -105,13 +135,15 @@ pub fn parse_mailboxes(raw: &str, max: usize) -> (Vec<Mailbox>, u64) {
                 start = at + 1;
                 Some(at + 1)
             }
-            b':' if list.group.is_none() => {
-                list.group = Some(phrase(raw.get(start..at).unwrap_or_default()));
+            b':' if !list.in_group => {
+                let name = phrase(raw.get(start..at).unwrap_or_default());
+                list.group = (!name.is_empty()).then(|| decode(&name));
+                list.in_group = true;
                 list.members = 0;
                 start = at + 1;
                 Some(at + 1)
             }
-            b';' if list.group.is_some() => {
+            b';' if list.in_group => {
                 list.item(raw.get(start..at).unwrap_or_default(), false);
                 list.end_group();
                 start = at + 1;
@@ -136,8 +168,11 @@ struct List {
     out: Vec<Mailbox>,
     cut: u64,
     max: usize,
-    /// The open group's name; `Some("")` for a group without a name.
+    /// The open group's name, decoded; `None` outside a group and for a group without a
+    /// name.
     group: Option<String>,
+    /// Whether a group is open.
+    in_group: bool,
     /// The items met in the open group, cut ones included.
     members: usize,
 }
@@ -176,7 +211,8 @@ impl List {
     }
 
     fn end_group(&mut self) {
-        if self.members == 0 {
+        // An empty group without a name holds nothing to keep.
+        if self.members == 0 && self.group.is_some() {
             self.push(|group| Mailbox {
                 name: None,
                 address: None,
@@ -184,6 +220,7 @@ impl List {
             });
         }
         self.group = None;
+        self.in_group = false;
         self.members = 0;
     }
 }
@@ -210,6 +247,9 @@ impl Item {
         while let Some(&byte) = bytes.get(at) {
             at = match byte {
                 b'(' => skip_comment(bytes, at)?,
+                // Text after the angle-addr, quoted or not, makes the item unread, so it is
+                // kept with the item's text instead of being dropped.
+                b'"' | b'[' if angle.is_some() => return None,
                 b'"' => {
                     content = true;
                     skip_quoted(bytes, at, b'"')?
@@ -281,8 +321,10 @@ fn is_atext(byte: u8) -> bool {
 }
 
 /// Reads an addr-spec: words and dots, one `@`, then atoms and dots or a domain literal.
-/// Comments and white space between the tokens are dropped; quoted strings and literals are
-/// kept as written. `None` when the text is not exactly that.
+/// Comments and white space between the tokens are dropped (the obsolete `a . b@x` is
+/// `a.b@x`); quoted strings and literals are kept as written. `None` when the text is not
+/// exactly that: two words in a row without a `.` between them (`John a@b.example`,
+/// `user@example.com Smith`) are never joined into one address.
 fn addr_spec(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
@@ -290,7 +332,16 @@ fn addr_spec(text: &str) -> Option<String> {
     // Tokens of the local part, of the domain; whether the domain is a literal.
     let (mut local, mut domain, mut literal) = (0usize, 0usize, false);
     let mut seen_at = false;
+    // Whether the last token was a word or atom, so the next one needs a `.` first.
+    let mut after_word = false;
     while let Some(&byte) = bytes.get(at) {
+        if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'(') {
+            let word = matches!(byte, b'"' | b'[') || (is_atext(byte) && !literal);
+            if word && after_word {
+                return None;
+            }
+            after_word = word;
+        }
         let end = match byte {
             b' ' | b'\t' | b'\r' | b'\n' => {
                 at += 1;
@@ -411,7 +462,8 @@ fn decode(name: &str) -> String {
 /// the ids past `max`, which are not built. Each id is given without its brackets, with
 /// comments and white space inside dropped. Text outside brackets (the obsolete phrases of
 /// In-Reply-To, comments, quoted strings) is skipped; an id without brackets is not
-/// guessed; an unclosed bracket, quote or comment ends the list.
+/// guessed; a bracket with a second `<` inside it is dropped and reading goes on at that
+/// `<` (never one merged id); an unclosed bracket, quote or comment ends the list.
 pub fn parse_ids(raw: &str, max: usize) -> (Vec<String>, u64) {
     crate::work::add(raw.len() as u64);
     let bytes = raw.as_bytes();
@@ -422,17 +474,22 @@ pub fn parse_ids(raw: &str, max: usize) -> (Vec<String>, u64) {
         let next = match byte {
             b'"' => skip_quoted(bytes, at, b'"'),
             b'(' => skip_comment(bytes, at),
-            b'<' => skip_angle(bytes, at).inspect(|&end| {
-                let inner = raw.get(at + 1..end - 1).unwrap_or_default();
-                if out.len() < max {
-                    let id = id_text(inner);
-                    if !id.is_empty() {
-                        out.push(id);
+            b'<' => match angle_end(bytes, at) {
+                Angle::Closed(end) => {
+                    let inner = raw.get(at + 1..end - 1).unwrap_or_default();
+                    if out.len() < max {
+                        let id = id_text(inner);
+                        if !id.is_empty() {
+                            out.push(id);
+                        }
+                    } else if !id_text(inner).is_empty() {
+                        cut += 1;
                     }
-                } else if !id_text(inner).is_empty() {
-                    cut += 1;
+                    Some(end)
                 }
-            }),
+                Angle::Nested(inner) => Some(inner),
+                Angle::Open => None,
+            },
             _ => Some(at + 1),
         };
         match next {
@@ -441,6 +498,82 @@ pub fn parse_ids(raw: &str, max: usize) -> (Vec<String>, u64) {
         }
     }
     (out, cut)
+}
+
+/// The id of a `Message-ID` field by plan decision 2: the text of the first bracket outside
+/// comments and quoted strings (`None` when it is empty, as `<>`, or a second `<` opens in
+/// it); with no closed bracket, the value with its comments dropped and trimmed (`None`
+/// when that is empty).
+pub(crate) fn message_id(raw: &str) -> Option<String> {
+    crate::work::add(raw.len() as u64);
+    let bytes = raw.as_bytes();
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let next = match byte {
+            b'"' => skip_quoted(bytes, at, b'"'),
+            b'(' => skip_comment(bytes, at),
+            b'<' => match angle_end(bytes, at) {
+                Angle::Closed(end) => {
+                    let id = id_text(raw.get(at + 1..end - 1).unwrap_or_default());
+                    return (!id.is_empty()).then_some(id);
+                }
+                Angle::Nested(_) => return None,
+                Angle::Open => None,
+            },
+            _ => Some(at + 1),
+        };
+        match next {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    let bare = without_comments(raw);
+    let bare = bare.trim();
+    (!bare.is_empty()).then(|| bare.to_string())
+}
+
+/// The text with its comments dropped (an unclosed comment runs to the end); quoted strings
+/// are kept as written.
+fn without_comments(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let end = match byte {
+            b'(' => {
+                at = skip_comment(bytes, at).unwrap_or(bytes.len());
+                continue;
+            }
+            b'"' => skip_quoted(bytes, at, b'"').unwrap_or(bytes.len()),
+            _ => at + 1,
+        };
+        let end = (end..=bytes.len())
+            .find(|&e| raw.is_char_boundary(e))
+            .unwrap_or(bytes.len());
+        out.push_str(raw.get(at..end).unwrap_or_default());
+        at = end;
+    }
+    out
+}
+
+/// The index of the last `;` outside comments and quoted strings (a Received field's date
+/// follows it); an unclosed comment or quote runs to the end.
+pub(crate) fn last_semicolon(raw: &str) -> Option<usize> {
+    let bytes = raw.as_bytes();
+    let mut last = None;
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        at = match byte {
+            b'(' => skip_comment(bytes, at).unwrap_or(bytes.len()),
+            b'"' => skip_quoted(bytes, at, b'"').unwrap_or(bytes.len()),
+            b';' => {
+                last = Some(at);
+                at + 1
+            }
+            _ => at + 1,
+        };
+    }
+    last
 }
 
 /// The text of an id: comments and white space dropped, quoted strings kept as written.

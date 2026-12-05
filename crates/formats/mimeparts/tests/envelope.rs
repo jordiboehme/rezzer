@@ -558,3 +558,121 @@ fn hostile_fields_are_read_in_one_pass() {
     assert_eq!((list.len(), cut), (5, (size / 3 - 5) as u64));
     assert_eq!(parse_date(&"(".repeat(size)).rfc3339, None);
 }
+
+// Fix round 1.
+
+#[test]
+fn bare_message_id_is_kept() {
+    // Plan decision 2: without brackets the trimmed value is the id (comments dropped).
+    let env = envelope("From: a@example.org\nMessage-ID: abc@example.net (a comment)\n");
+    assert_eq!(env.message_id.as_deref(), Some("abc@example.net"));
+    // `<>` first is no Message-ID, even with an id after it.
+    let env = envelope("From: a@example.org\nMessage-ID: <> <x@example.net>\n");
+    assert_eq!(env.message_id, None);
+    let env = envelope("From: a@example.org\nMessage-ID: (only a comment)\n");
+    assert_eq!(env.message_id, None);
+    // A bracket opened inside a bracket is never one merged id.
+    let env = envelope("From: a@example.org\nMessage-ID: <a@example.com <b@example.net>\n");
+    assert_eq!(env.message_id, None);
+    // In-Reply-To and References still skip unbracketed text.
+    let env = envelope("From: a@example.org\nIn-Reply-To: abc@example.net\n");
+    assert!(env.in_reply_to.is_empty());
+}
+
+#[test]
+fn nested_bracket_is_not_a_merged_id() {
+    assert_eq!(
+        parse_ids("<a@example.com <b@example.net>", usize::MAX),
+        (ids(&["b@example.net"]), 0)
+    );
+}
+
+#[test]
+fn words_without_dots_are_not_joined_into_an_address() {
+    for raw in [
+        "John a@b.example",
+        "John Doe john@example.com",
+        "user@example.com Smith",
+        "foo bar@x.example",
+        "pete(comment)x@example.com",
+    ] {
+        assert_eq!(
+            parse_mailboxes(raw, usize::MAX).0,
+            vec![mailbox(Some(raw), None, None)],
+            "{raw}"
+        );
+    }
+    // CFWS around dots is the obsolete local part and domain: kept, joined.
+    assert_eq!(
+        parse_mailboxes("a . b@x . example", usize::MAX).0,
+        vec![mailbox(None, Some("a.b@x.example"), None)]
+    );
+}
+
+#[test]
+fn text_after_an_angle_addr_is_kept_as_unread() {
+    for raw in [
+        "<a@example.com> \"x\"",
+        "<a@example.com> [x]",
+        "<a@example.com> x",
+    ] {
+        assert_eq!(
+            parse_mailboxes(raw, usize::MAX).0,
+            vec![mailbox(Some(raw), None, None)],
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn group_without_a_name_has_no_group() {
+    assert_eq!(
+        parse_mailboxes(": a@example.com;", usize::MAX).0,
+        vec![mailbox(None, Some("a@example.com"), None)]
+    );
+    // An empty group without a name holds nothing to keep.
+    assert_eq!(parse_mailboxes(" (c) :;", usize::MAX), (vec![], 0));
+}
+
+#[test]
+fn received_is_split_outside_comments() {
+    let env = envelope(
+        "Received: from a.example (b; c) by d.example; Wed, 2 Dec 2026 08:30:00 +0000 (UTC; x)\n\
+         From: a@example.org\n",
+    );
+    assert_eq!(
+        env.delivered,
+        Some(date(
+            "2026-12-02T08:30:00+00:00",
+            1_796_200_200,
+            "Wed, 2 Dec 2026 08:30:00 +0000 (UTC; x)"
+        ))
+    );
+    let env = envelope("Received: from a (b; c) by d\nFrom: a@example.org\n");
+    assert_eq!(env.delivered, None);
+}
+
+#[test]
+fn leap_second_only_at_the_end_of_a_day_and_utc_zone() {
+    assert_eq!(
+        parse_date("Mon, 1 Jan 2024 10:00:60 +0200").utc_seconds,
+        None
+    );
+    // 2016-12-31T23:59:60Z, the last leap second; the instant counts it as the next second.
+    assert_eq!(
+        parse_date("Sat, 31 Dec 2016 23:59:60 +0000"),
+        date(
+            "2016-12-31T23:59:60+00:00",
+            1_483_228_800,
+            "Sat, 31 Dec 2016 23:59:60 +0000"
+        )
+    );
+    assert_eq!(
+        parse_date("Mon, 1 Jan 2024 10:00:00 UTC"),
+        date(
+            "2024-01-01T10:00:00+00:00",
+            1_704_103_200,
+            "Mon, 1 Jan 2024 10:00:00 UTC"
+        )
+    );
+}

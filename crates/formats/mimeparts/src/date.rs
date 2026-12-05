@@ -25,11 +25,11 @@ pub struct MailDate {
 /// name, a year of two, three or four or more digits (two digits under 50 are 20xx, other
 /// two- and three-digit years are 1900 plus them), `hh:mm` with optional `:ss`, and a zone:
 /// `+hhmm` or `-hhmm` (minutes under 60, hours under 24, so the RFC 3339 offset is valid),
-/// `UT`, `GMT`, the US zones `EST` to `PDT`, or `Z`. Comments and folding white space may
+/// `UT`, `UTC`, `GMT`, the US zones `EST` to `PDT`, or `Z`. Comments and folding white space may
 /// stand between the tokens. Not accepted, so not guessed: other zone names (`CET` means
 /// different offsets to different writers), military letters other than `Z` (RFC 822 gave
 /// them the wrong sign, so the offset is not known), a missing zone, a day past the month's
-/// end, a time past `23:59:60`, any text left over, and a year before 1900 or past 9999.
+/// end, a time past `23:59:59` other than the leap second `23:59:60`, any text left over, and a year before 1900 or past 9999.
 /// The day name is checked to be a day name, not checked against the date.
 pub fn parse_date(raw: &str) -> MailDate {
     let parsed = parse_parts(raw);
@@ -186,7 +186,9 @@ fn parse_parts(raw: &str) -> Option<Parts> {
         && (1..=days_in_month(year, month)).contains(&day)
         && hour <= 23
         && minute <= 59
-        && second <= 60;
+        // A leap second (`:60`) is inserted only after 23:59:59; at any other minute it is
+        // not a time.
+        && (second <= 59 || (second == 60 && hour == 23 && minute == 59));
     valid.then_some(Parts {
         year,
         month,
@@ -217,7 +219,9 @@ fn zone_offset(zone: &[&str]) -> Option<Option<i64>> {
         }
         [name] => {
             let hours = match name.to_ascii_uppercase().as_str() {
-                "UT" | "GMT" => 0,
+                // `UTC` is not in RFC 5322, but it has one meaning and generated mail
+                // writes it.
+                "UT" | "UTC" | "GMT" => 0,
                 "Z" => return Some(None),
                 "EDT" => -4,
                 "EST" | "CDT" => -5,

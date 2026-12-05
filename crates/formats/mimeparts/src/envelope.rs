@@ -14,7 +14,10 @@ use crate::{MailDate, Mailbox, parse_date, parse_ids, parse_mailboxes};
 /// [`crate::Message::headers`]. Each field is read from its first occurrence.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Envelope {
-    /// The first id of `Message-ID`, as written, unfolded, brackets removed.
+    /// The id of `Message-ID`, unfolded, brackets removed: the first bracket's text, or
+    /// without brackets the value with comments dropped and trimmed (plan decision 2, so
+    /// `normalize_id` can apply it); `None` when missing, empty, `<>` first, or a bracket
+    /// with a second `<` in it.
     pub message_id: Option<String>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
@@ -27,8 +30,8 @@ pub struct Envelope {
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
     pub bcc: Vec<Mailbox>,
-    /// The date after the last `;` of the first (topmost, so the latest) `Received` field
-    /// in header order; `None` when there is no `Received` field or the first has no `;`.
+    /// The date after the last `;` outside comments of the first (topmost, so the latest)
+    /// `Received` field in header order; `None` when there is no `Received` field or the first has no `;`.
     pub delivered: Option<MailDate>,
     /// `X-Gmail-Labels` as written; `None` when missing or empty.
     pub gmail_labels: Option<String>,
@@ -54,7 +57,7 @@ impl Envelope {
         };
         let ids = |name: &str| first(name).map(|v| parse_ids(v, max).0).unwrap_or_default();
         Envelope {
-            message_id: first("Message-ID").and_then(|v| parse_ids(v, 1).0.into_iter().next()),
+            message_id: first("Message-ID").and_then(crate::addr::message_id),
             in_reply_to: ids("In-Reply-To"),
             references: ids("References"),
             subject: text("Subject"),
@@ -66,8 +69,11 @@ impl Envelope {
             cc: mailboxes("Cc"),
             bcc: mailboxes("Bcc"),
             delivered: first("Received")
-                .and_then(|v| v.rsplit_once(';'))
-                .map(|(_, date)| parse_date(date.trim())),
+                .and_then(|v| {
+                    let semicolon = crate::addr::last_semicolon(v)?;
+                    v.get(semicolon + 1..)
+                })
+                .map(|date| parse_date(date.trim())),
             gmail_labels: text("X-Gmail-Labels"),
         }
     }
