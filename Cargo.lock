@@ -2047,6 +2047,7 @@ dependencies = [
 name = "mailstore"
 version = "0.1.1"
 dependencies = [
+ "mail-parser",
  "sha2",
  "unicode-normalization",
 ]
