@@ -22,30 +22,41 @@ pub fn heading_slug(text: &str) -> String {
     slug
 }
 
-/// Hands out heading slugs that stay unique inside one document. The first use of a slug keeps
-/// it, the next ones get `-1`, `-2` and so on. A slug counts by its own text only: a later
-/// heading whose own slug already looks like `a-1` is not checked against the numbered ones.
+/// Hands out heading slugs that are never the same twice in one document.
+///
+/// The rule: take `heading_slug(text)` (`section` when empty). If nobody has been given it
+/// yet, that is the result. Otherwise append `-n` with `n` counting from 1 per plain slug and
+/// skip every `-n` that was already given out, whether as a repeat or as a heading's own
+/// slug. So "A", "A", "A-1", "A-1" give `a`, `a-1`, `a-1-1`, `a-1-2`.
 #[derive(Debug, Clone, Default)]
 pub struct SlugState {
-    seen: std::collections::HashMap<String, u32>,
+    /// The next repeat number per plain slug.
+    next: std::collections::HashMap<String, u32>,
+    /// Every slug given out so far.
+    given: std::collections::HashSet<String>,
 }
 
 impl SlugState {
-    /// `heading_slug(text)`, `section` when that is empty, then `-1`, `-2` on repeats (the
-    /// Markdown reader's rule).
+    /// The unique slug for a heading with this text (the Markdown reader's rule, with the
+    /// clash case closed).
     pub fn unique(&mut self, text: &str) -> String {
         let mut slug = heading_slug(text);
         if slug.is_empty() {
             slug = "section".into();
         }
-        let seen = self.seen.entry(slug.clone()).or_insert(0);
-        let unique = if *seen == 0 {
-            slug
-        } else {
-            format!("{slug}-{seen}")
-        };
-        *seen += 1;
-        unique
+        let mut result = slug.clone();
+        if self.given.contains(&result) {
+            let n = self.next.entry(slug.clone()).or_insert(1);
+            loop {
+                result = format!("{slug}-{n}");
+                *n += 1;
+                if !self.given.contains(&result) {
+                    break;
+                }
+            }
+        }
+        self.given.insert(result.clone());
+        result
     }
 }
 
@@ -151,13 +162,17 @@ mod tests {
     }
 
     #[test]
-    fn slug_state_keeps_the_readers_rule_for_a_slug_that_ends_in_a_number() {
-        // The old builder counted by the plain slug only, so "A-1" after "A", "A" repeats "a-1".
+    fn slug_state_never_gives_a_slug_twice() {
         let mut s = SlugState::default();
         assert_eq!(s.unique("A"), "a");
         assert_eq!(s.unique("A"), "a-1");
-        assert_eq!(s.unique("A-1"), "a-1");
         assert_eq!(s.unique("A-1"), "a-1-1");
+        assert_eq!(s.unique("A-1"), "a-1-2");
+        assert_eq!(s.unique("A"), "a-2");
+        let mut t = SlugState::default();
+        assert_eq!(t.unique("A-1"), "a-1");
+        assert_eq!(t.unique("A"), "a");
+        assert_eq!(t.unique("A"), "a-2");
     }
 
     #[test]
