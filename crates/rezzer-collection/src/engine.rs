@@ -138,6 +138,9 @@ pub struct TestHooks {
     /// Makes the end of a run see a file system that gives no file identity (inode 0), as
     /// some Windows file systems do.
     pub no_file_identity: bool,
+    /// Called with the key of each journal line the run is about to append for a unit, level
+    /// or walk loss: `Some(error)` makes that append fail with it, as a full disk would.
+    pub journal_error: Option<ErrorHook>,
 }
 
 /// The options of one run.
@@ -527,6 +530,13 @@ fn open_zip(path: &Path) -> io::Result<Option<std::fs::File>> {
     Ok(is_zip_file(&file, &name)?.then_some(file))
 }
 
+/// The answer to an append after an append of the same run failed.
+const JOURNAL_BROKEN: &str = "cannot write the journal: an earlier write of this run failed";
+
+/// The note of a run whose journal append failed (see [`Run::journal_broken`]).
+const JOURNAL_BROKEN_PAGES: &str = "no overview or not-read page was written, as a journal write \
+     failed; they stay as the last run left them, and the next run writes them";
+
 /// The SHA-256 (lower case hex) of everything in `file`, read once from its start. `cancel` is
 /// looked at before each block: a stop ends the hash with [`io::ErrorKind::Interrupted`].
 fn hash_file(file: &std::fs::File, cancel: &rezzer_limits::CancelToken) -> io::Result<String> {
@@ -681,6 +691,10 @@ struct Run<'a> {
     /// The most lines the journal may hold now, as the run file says: the lines loaded, then
     /// the bound stored after the walk, then the lines of the compacted journal.
     journal_lines: u64,
+    /// A journal append of this run failed. The line may be torn and the pages would name
+    /// lines that are not there, so the run appends nothing more: no further unit, and no
+    /// write-ahead of the overviews, which are then not written (see [`Run::end`]).
+    journal_broken: bool,
     leaf: String,
     journal: Option<Journal>,
     entries: BTreeMap<String, Entry>,
@@ -1101,6 +1115,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         state: &state,
         run_file: run_file.clone(),
         journal_lines,
+        journal_broken: false,
         leaf: plan.leaf.clone(),
         journal: Some(journal),
         entries: loaded.entries,
@@ -1756,13 +1771,23 @@ impl Run<'_> {
         if self.entries.get(&e.address) == Some(&e) {
             return Ok(());
         }
+        if self.journal_broken {
+            return Err(JOURNAL_BROKEN.to_string());
+        }
+        if let Some(error) =
+            (self.ctx.opts.hooks.journal_error.as_ref()).and_then(|h| h(&e.address))
+        {
+            self.journal_broken = true;
+            return Err(format!("cannot write the journal: {error}"));
+        }
         let journal = self
             .journal
             .as_mut()
             .expect("the journal is open while working");
-        journal
-            .append(&e)
-            .map_err(|err| format!("cannot write the journal: {err}"))?;
+        if let Err(err) = journal.append(&e) {
+            self.journal_broken = true;
+            return Err(format!("cannot write the journal: {err}"));
+        }
         if e.kind == JournalKind::Unit {
             self.ctx.event(|| format!("append {}", e.address));
         }
@@ -2542,7 +2567,13 @@ impl Run<'_> {
             .filter(|(_, e)| is_removed_marker(e))
             .map(|(k, e)| (k.clone(), e.clone()))
             .collect();
-        if walked {
+        // After a failed append no page is written: its write-ahead would need more appends,
+        // and it would count from lines the journal may not hold. The pages stay as the last
+        // run left them; the next run writes them.
+        if self.journal_broken {
+            notes.push(JOURNAL_BROKEN_PAGES.to_string());
+        }
+        if walked && !self.journal_broken {
             self.ctx
                 .opts
                 .progress
@@ -2661,9 +2692,10 @@ impl Run<'_> {
             let mut e = previous.clone();
             e.pending.extend(new);
             e.pending.sort_by(|a, b| a.path.cmp(&b.path));
-            journal
-                .append(&e)
-                .map_err(|err| format!("cannot write the journal: {err}"))?;
+            if let Err(err) = journal.append(&e) {
+                self.journal_broken = true;
+                return Err(format!("cannot write the journal: {err}"));
+            }
             self.entries.insert(address.to_string(), e);
             appended = true;
         }

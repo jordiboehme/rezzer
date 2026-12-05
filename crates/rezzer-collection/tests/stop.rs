@@ -132,3 +132,33 @@ fn a_cancel_stops_the_hash_of_the_source_archive() {
         !r.run_dir.join(".rezzer/journal.jsonl").exists() || journal_keys(&r.run_dir).is_empty()
     );
 }
+
+/// Once a journal write failed, the run appends no more lines and writes no pages that would
+/// need them: it ends stopped and says why.
+#[test]
+fn no_pages_after_a_failed_journal_write() {
+    let (_dir, src, out) = dirs();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(src.join(name), format!("{name}\n")).unwrap();
+    }
+    let (p, _) = counting_pipeline("1");
+    let cancel = CancelToken::default();
+    let o = ConvertOptions {
+        hooks: TestHooks {
+            journal_error: Some(Arc::new(|address: &str| {
+                (address == "src/b.txt").then(|| "the disk is full".to_string())
+            })),
+            ..TestHooks::default()
+        },
+        ..opts_for(ConvertSource::Path(src.clone()), &out, &cancel)
+    };
+    let r = convert(&p, &o).unwrap();
+    assert_eq!(r.status, RunStatus::Stopped);
+    let message = r.message.unwrap_or_default();
+    assert!(message.contains("cannot write the journal"), "{message}");
+    assert!(!r.run_dir.join("_overview.md").exists());
+    // The journal reads back whole, without the line that failed.
+    let keys = journal_keys(&r.run_dir);
+    assert!(keys.contains(&"src/a.txt".to_string()), "{keys:?}");
+    assert!(!keys.contains(&"src/b.txt".to_string()), "{keys:?}");
+}
