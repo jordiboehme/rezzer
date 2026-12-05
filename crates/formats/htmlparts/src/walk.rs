@@ -15,16 +15,19 @@
 //! a paragraph splits it in place. Unknown and custom elements give their content, inline as
 //! a browser shows them.
 //!
-//! Not read here yet, and never shown as text: `svg` and `math` (pictures and formulas),
-//! `iframe` (its content is raw markup), `select` and `textarea` (form values), and shadow
+//! Not read here yet, and never shown as text: `svg` and `math` (pictures and formulas,
+//! B7c), `select` and `textarea` (form values, C2a), each counted in
+//! [`WalkFacts::not_read`]; `iframe` content (raw markup a browser never shows); and shadow
 //! trees. `noframes` content in a frameset page is raw text: text without markup is shown,
 //! text with markup is left out and counted in [`WalkFacts::raw_markup`] until it is read
 //! again as HTML.
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat: runs of text that sat in
 //! different elements become neighbours, and a run after a line-breaking element starts with
-//! a line break the cap kept ([`Tree::cap_break`]). The walk reads that break as a block boundary (in `pre`, as one
-//! line break, never doubled and never leading the block).
+//! a line break the cap kept ([`Tree::cap_break`]). When one of the elements behind that
+//! break is shown, the walk reads it as a block boundary (in `pre`, as one line break, never
+//! doubled and never leading the block); when all of them are hidden, the break is dropped,
+//! so the page reads as it does above the cap.
 
 use std::collections::BTreeMap;
 
@@ -52,16 +55,21 @@ pub enum HBlock {
         inlines: Vec<HInline>,
         id: Option<String>,
     },
-    /// `role` is `Some("address")` for the paragraphs of an `address` element.
+    /// `role` is `Some("address")` for the first paragraph of an `address` element (one in
+    /// the address itself, not in a list or quote inside it).
     Paragraph {
         inlines: Vec<HInline>,
         role: Option<&'static str>,
         id: Option<String>,
     },
-    /// Lists, `menu`, and `dl` as "term: definition" items.
+    /// Lists, `menu`, and `dl` as "term: definition" items. Every `li` is an item, an empty
+    /// one too, so the numbers hold. `numbers` is `None` when an ordered list counts up from
+    /// `start` (1 when `None`); else it holds each item's number, from `reversed`, a `value` on
+    /// an item, or a `start` below 0. Always `None` for unordered lists.
     List {
         ordered: bool,
         start: Option<u32>,
+        numbers: Option<Vec<i64>>,
         items: Vec<Vec<HBlock>>,
         id: Option<String>,
     },
@@ -125,6 +133,9 @@ pub struct WalkFacts {
     /// Runs of `noframes` text in a frameset page that hold markup (a `<` or a `&`): left out,
     /// never shown with their tags, until they are read again as HTML.
     pub raw_markup: u32,
+    /// Shown `svg`, `math`, `select` and `textarea` elements left out because later parts of
+    /// the walk read them (pictures and formulas, form controls).
+    pub not_read: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
 }
@@ -193,9 +204,49 @@ fn is_block(local: &str) -> bool {
     BLOCKS.contains(&local)
 }
 
-/// HTML elements whose content later tasks read; never shown as text here.
-fn skipped(local: &str) -> bool {
-    matches!(local, "iframe" | "select" | "textarea")
+/// HTML elements whose content later tasks read (form controls, C2a); left out and counted.
+fn not_read(local: &str) -> bool {
+    matches!(local, "select" | "textarea")
+}
+
+/// An integer by the HTML rules for parsing integers: leading white space, an optional sign,
+/// then digits; anything after the digits is ignored. `None` without a digit or past `i64`.
+fn parse_int(v: &str) -> Option<i64> {
+    let v = v.trim_start_matches([' ', '\t', '\n', '\r', '\x0c']);
+    let (neg, rest) = match v.as_bytes().first() {
+        Some(b'-') => (true, &v[1..]),
+        Some(b'+') => (false, &v[1..]),
+        _ => (false, v),
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let n: i64 = rest[..digits].parse().ok()?;
+    Some(if neg { -n } else { n })
+}
+
+/// The number of each item of an ordered list, by the HTML rules: from `start` (else 1, or
+/// the item count when reversed), each `li value` setting its item's number, counting down
+/// when reversed. `None` when that is plain counting up from `start`.
+fn item_numbers(start: Option<i64>, reversed: bool, values: &[Option<i64>]) -> Option<Vec<i64>> {
+    let plain_start = start.is_none_or(|s| u32::try_from(s).is_ok());
+    if !reversed && plain_start && values.iter().all(Option::is_none) {
+        return None;
+    }
+    let count = i64::try_from(values.len()).unwrap_or(i64::MAX);
+    let mut next = start.unwrap_or(if reversed { count } else { 1 });
+    Some(
+        values
+            .iter()
+            .map(|v| {
+                let n = v.unwrap_or(next);
+                next = if reversed {
+                    n.saturating_sub(1)
+                } else {
+                    n.saturating_add(1)
+                };
+                n
+            })
+            .collect(),
+    )
 }
 
 /// One dt-group of a `dl`: its terms and its definitions.
@@ -225,11 +276,19 @@ enum Kind {
     },
     List {
         ordered: bool,
-        start: Option<u32>,
+        /// The `start` attribute as an integer.
+        start: Option<i64>,
+        reversed: bool,
         id: Option<String>,
         items: Vec<Vec<HBlock>>,
+        /// The `value` of each item's `li`.
+        values: Vec<Option<i64>>,
+        /// Content before the first item: it goes before the list.
+        before: Vec<HBlock>,
     },
-    Item,
+    Item {
+        value: Option<i64>,
+    },
     Dl {
         id: Option<String>,
         groups: Vec<Group>,
@@ -287,13 +346,14 @@ impl Frame {
         }
     }
 
-    /// Adds a finished block: a list puts it into its last item, a `dl` into its last
-    /// definition (content outside `li`, `dt` and `dd` stays with what came before it).
+    /// Adds a finished block: a list puts it into its last item (before the first item, it
+    /// goes before the list), a `dl` into its last definition (content outside `li`, `dt` and
+    /// `dd` stays with what came before it).
     fn emit(&mut self, b: HBlock) {
         match &mut self.kind {
-            Kind::List { items, .. } => match items.last_mut() {
+            Kind::List { items, before, .. } => match items.last_mut() {
                 Some(item) => item.push(b),
-                None => items.push(vec![b]),
+                None => before.push(b),
             },
             Kind::Dl { groups, .. } => match groups.last_mut() {
                 Some(g) => match g.defs.last_mut() {
@@ -332,9 +392,12 @@ enum Step {
 struct Walker<'a> {
     tree: &'a Tree,
     frames: Vec<Frame>,
-    /// Open `address` elements.
-    address: u32,
+    hidden: &'a Hidden,
+    /// Open `address` elements: the number of open containers where each started, and
+    /// whether its first paragraph was given its role.
+    address: Vec<(usize, bool)>,
     raw_markup: u32,
+    not_read: u32,
 }
 
 /// Walks the shown content of `tree` into blocks. `controls`, `opts` and `caps` are read by
@@ -358,8 +421,10 @@ pub fn walk(
             blocks: Vec::new(),
             inl: Inl::default(),
         }],
-        address: 0,
+        hidden,
+        address: Vec::new(),
         raw_markup: 0,
+        not_read: 0,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -394,8 +459,17 @@ pub fn walk(
                     stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
                     continue;
                 }
-                if e.ns == Ns::Svg || e.ns == Ns::MathMl || (e.ns == Ns::Html && skipped(&e.local))
+                if e.ns == Ns::Svg || e.ns == Ns::MathMl || (e.ns == Ns::Html && not_read(&e.local))
                 {
+                    // Pictures and formulas (B7c) and form controls (C2a) are read by later
+                    // parts of the walk; until then they are counted, never silent. Each of
+                    // these tasks removes its part of this skip and of the count.
+                    w.not_read = w.not_read.saturating_add(1);
+                    continue;
+                }
+                if e.ns == Ns::Html && e.local == "iframe" {
+                    // Its content is raw markup a browser never shows (the frame is listed by
+                    // B8a).
                     continue;
                 }
                 let local = if e.ns == Ns::Html {
@@ -422,6 +496,7 @@ pub fn walk(
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
             raw_markup: w.raw_markup,
+            not_read: w.not_read,
             stopped,
         },
     }
@@ -503,7 +578,8 @@ impl Walker<'_> {
 
     /// Ends the open paragraph of the top container (flow containers only).
     fn flush(&mut self) {
-        let role = (self.address > 0).then_some("address");
+        let depth = self.frames.len();
+        let first = matches!(self.address.last(), Some(&(d, false)) if d == depth);
         let f = self.top();
         if f.mode() != Mode::Flow {
             return;
@@ -514,7 +590,11 @@ impl Walker<'_> {
             return;
         }
         let id = f.inl.id.take();
+        let role = first.then_some("address");
         f.emit(HBlock::Paragraph { inlines, role, id });
+        if first && let Some(a) = self.address.last_mut() {
+            a.1 = true;
+        }
     }
 
     /// A line-breaking element inside an inline-only container: a space where it stood.
@@ -628,24 +708,24 @@ impl Walker<'_> {
                     }
                     "ul" | "ol" | "menu" | "dir" => {
                         let ordered = local == "ol";
-                        let start = if ordered {
-                            tree.attr(id, "start")
-                                .and_then(|s| s.trim().parse::<u32>().ok())
-                        } else {
-                            None
-                        };
                         self.push_frame(
                             id,
                             Kind::List {
                                 ordered,
-                                start,
+                                start: ordered
+                                    .then(|| tree.attr(id, "start").and_then(parse_int))
+                                    .flatten(),
+                                reversed: ordered && tree.attr(id, "reversed").is_some(),
                                 id: id_attr(tree, id),
                                 items: Vec::new(),
+                                values: Vec::new(),
+                                before: Vec::new(),
                             },
                         )
                     }
                     "li" if matches!(top, Some((Kind::List { .. }, _))) => {
-                        self.push_frame(id, Kind::Item)
+                        let value = tree.attr(id, "value").and_then(parse_int);
+                        self.push_frame(id, Kind::Item { value })
                     }
                     "dl" => self.push_frame(
                         id,
@@ -696,7 +776,7 @@ impl Walker<'_> {
                     }
                     "address" => {
                         self.flush();
-                        self.address += 1;
+                        self.address.push((self.frames.len(), false));
                         Some(Close::Address)
                     }
                     l if is_block(l) => {
@@ -719,7 +799,7 @@ impl Walker<'_> {
             }
             Close::Address => {
                 self.flush();
-                self.address = self.address.saturating_sub(1);
+                self.address.pop();
             }
             Close::Separate => self.separate(),
             Close::CodeBreak => self.code_break(),
@@ -778,23 +858,35 @@ impl Walker<'_> {
                     }
                 }
             }
-            Kind::Item => {
-                if let Kind::List { items, .. } = &mut parent.kind
-                    && !blocks.is_empty()
-                {
+            Kind::Item { value } => {
+                // An empty item is kept: it still takes its number.
+                if let Kind::List { items, values, .. } = &mut parent.kind {
                     items.push(blocks);
+                    values.push(value);
                 }
             }
             Kind::List {
                 ordered,
                 start,
+                reversed,
                 id,
                 items,
+                values,
+                before,
             } => {
+                for b in before {
+                    parent.emit(b);
+                }
                 if !items.is_empty() {
+                    let numbers = if ordered {
+                        item_numbers(start, reversed, &values)
+                    } else {
+                        None
+                    };
                     parent.emit(HBlock::List {
                         ordered,
-                        start,
+                        start: start.and_then(|s| u32::try_from(s).ok()),
+                        numbers,
                         items,
                         id,
                     });
@@ -806,6 +898,7 @@ impl Walker<'_> {
                     parent.emit(HBlock::List {
                         ordered: false,
                         start: None,
+                        numbers: None,
                         items,
                         id,
                     });
@@ -864,9 +957,20 @@ impl Walker<'_> {
             self.raw_markup = self.raw_markup.saturating_add(1);
             return;
         }
-        // The line break the depth cap kept for a line-breaking element that stood between
-        // this run and the one before it (never one of the page's own).
-        let marker = self.tree.cap_break(id) && t.starts_with('\n');
+        // The line break the depth cap kept for the line-breaking elements that ended between
+        // this run and the one before it (never one of the page's own). When all of them are
+        // hidden, a browser shows no break there: it is dropped.
+        let mut t = t;
+        let mut marker = false;
+        if let Some(by) = tree.cap_break(id)
+            && let Some(rest) = t.strip_prefix('\n')
+        {
+            if by.iter().any(|&e| !self.hidden.is_hidden(e)) {
+                marker = true;
+            } else {
+                t = rest;
+            }
+        }
         match self.mode() {
             Mode::Code => {
                 if let Kind::Code { text, brk, .. } = &mut self.top().kind {

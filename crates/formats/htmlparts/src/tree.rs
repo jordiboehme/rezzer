@@ -105,8 +105,9 @@ pub struct Tree {
     /// matched for them any more.
     pub(crate) slot_lost: BTreeSet<NodeId>,
     /// Text runs that start with a line break the depth cap put there (see [`Tree::cap_depth`]),
-    /// not one of the page's own.
-    pub(crate) cap_breaks: BTreeSet<NodeId>,
+    /// not one of the page's own, with the line-breaking elements that ended between the run
+    /// and the one before it.
+    pub(crate) cap_breaks: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 impl Tree {
@@ -121,7 +122,7 @@ impl Tree {
             lifted_parents: BTreeSet::new(),
             shadow_lifted: BTreeSet::new(),
             slot_lost: BTreeSet::new(),
-            cap_breaks: BTreeSet::new(),
+            cap_breaks: BTreeMap::new(),
         }
     }
 
@@ -170,10 +171,12 @@ impl Tree {
         self.shadow_lifted.contains(&id)
     }
 
-    /// True when the text node starts with a line break the depth cap added: a line-breaking
-    /// element stood between it and the run before it, which the cap flattened.
-    pub fn cap_break(&self, id: NodeId) -> bool {
-        self.cap_breaks.contains(&id)
+    /// For a text node that starts with a line break the depth cap added: the line-breaking
+    /// elements that ended between it and the run before it, which the cap flattened. The
+    /// break stands for them, so it is shown only when one of them is. `None` for any other
+    /// node (its line breaks are the page's own).
+    pub fn cap_break(&self, id: NodeId) -> Option<&[NodeId]> {
+        self.cap_breaks.get(&id).map(Vec::as_slice)
     }
 
     /// The number of nodes in the arena, the document included.
@@ -295,6 +298,9 @@ impl Tree {
         // element that breaks a line (not inline) was left since the last node emitted.
         let mut path: Vec<NodeId> = Vec::new();
         let mut line_break = false;
+        // The line-breaking elements left since the last node emitted. Each element is left
+        // once, so all lists together hold at most one entry per node.
+        let mut breakers: Vec<NodeId> = Vec::new();
         while let Some(Lift {
             id,
             depth: d,
@@ -309,8 +315,11 @@ impl Tree {
             }
             let keep = (d - leaf) as usize;
             while path.len() > keep {
-                if let Some(left) = path.pop() {
-                    line_break |= !self.element(left).is_some_and(inline);
+                if let Some(left) = path.pop()
+                    && !self.element(left).is_some_and(inline)
+                {
+                    line_break = true;
+                    breakers.push(left);
                 }
             }
             let kids = std::mem::take(&mut self.node_mut(id).children);
@@ -357,7 +366,7 @@ impl Tree {
                 // the later run: that run sits in an ancestor of the earlier one's parent, so
                 // when it is hidden the earlier one is too, and a shown break is never lost.
                 cur.insert(0, '\n');
-                self.cap_breaks.insert(id);
+                self.cap_breaks.insert(id, std::mem::take(&mut breakers));
             }
             if let (true, Some(&last)) = (joins, out.last()) {
                 // Two runs of text that an element used to separate: a line-breaking element
@@ -390,6 +399,7 @@ impl Tree {
                 }
             }
             line_break = false;
+            breakers.clear();
             if self.element(id).is_some() {
                 path.push(id);
             }

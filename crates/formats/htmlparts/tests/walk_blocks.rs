@@ -127,6 +127,7 @@ fn dl_is_a_list_of_term_definition_items() {
             HBlock::List {
                 ordered: false,
                 start: None,
+                numbers: None,
                 items: vec![
                     vec![p("Color: red"), p("blue")],
                     vec![p("Size, Width: large")],
@@ -135,6 +136,7 @@ fn dl_is_a_list_of_term_definition_items() {
                         HBlock::List {
                             ordered: false,
                             start: None,
+                            numbers: None,
                             items: vec![vec![p("x")]],
                             id: None
                         }
@@ -145,6 +147,7 @@ fn dl_is_a_list_of_term_definition_items() {
             HBlock::List {
                 ordered: false,
                 start: None,
+                numbers: None,
                 items: vec![vec![p("Only a definition")]],
                 id: None
             },
@@ -159,6 +162,7 @@ fn a_term_without_definition_is_an_item() {
         vec![HBlock::List {
             ordered: false,
             start: None,
+            numbers: None,
             items: vec![vec![p("Term")]],
             id: None
         }]
@@ -172,6 +176,7 @@ fn lists_keep_order_start_and_stray_content() {
         vec![HBlock::List {
             ordered: true,
             start: Some(3),
+            numbers: None,
             items: vec![
                 vec![p("a")],
                 vec![
@@ -179,10 +184,12 @@ fn lists_keep_order_start_and_stray_content() {
                     HBlock::List {
                         ordered: false,
                         start: None,
+                        numbers: None,
                         items: vec![vec![p("c")]],
                         id: None
                     }
-                ]
+                ],
+                vec![],
             ],
             id: Some("o".into())
         }]
@@ -193,11 +200,13 @@ fn lists_keep_order_start_and_stray_content() {
         vec![HBlock::List {
             ordered: false,
             start: None,
+            numbers: None,
             items: vec![vec![
                 p("a"),
                 HBlock::List {
                     ordered: false,
                     start: None,
+                    numbers: None,
                     items: vec![vec![p("b")]],
                     id: None
                 }
@@ -206,13 +215,82 @@ fn lists_keep_order_start_and_stray_content() {
         }]
     );
     assert_eq!(
-        blocks("<ol start=-2><li>a</li></ol>"),
+        blocks("<ol start=-2><li>a</li><li>b</li></ol>"),
         vec![HBlock::List {
             ordered: true,
             start: None,
+            numbers: Some(vec![-2, -1]),
+            items: vec![vec![p("a")], vec![p("b")]],
+            id: None
+        }]
+    );
+}
+
+#[test]
+fn item_numbers_follow_empty_items_values_and_reversed() {
+    let ol = |numbers: Option<Vec<i64>>, items: Vec<Vec<HBlock>>| HBlock::List {
+        ordered: true,
+        start: None,
+        numbers,
+        items,
+        id: None,
+    };
+    // An empty item still takes its number: B stays item 2.
+    assert_eq!(
+        blocks("<ol><li></li><li>B</li></ol>"),
+        vec![ol(None, vec![vec![], vec![p("B")]])]
+    );
+    assert_eq!(
+        blocks("<ol><li>a</li><li value=10>b</li><li>c</li></ol>"),
+        vec![ol(
+            Some(vec![1, 10, 11]),
+            vec![vec![p("a")], vec![p("b")], vec![p("c")]]
+        )]
+    );
+    assert_eq!(
+        blocks("<ol reversed><li>a</li><li>b</li><li>c</li></ol>"),
+        vec![ol(
+            Some(vec![3, 2, 1]),
+            vec![vec![p("a")], vec![p("b")], vec![p("c")]]
+        )]
+    );
+    assert_eq!(
+        blocks("<ol reversed start=10><li>a</li><li value=4>b</li><li>c</li></ol>"),
+        vec![HBlock::List {
+            ordered: true,
+            start: Some(10),
+            numbers: Some(vec![10, 4, 3]),
+            items: vec![vec![p("a")], vec![p("b")], vec![p("c")]],
+            id: None
+        }]
+    );
+    // A value on an item of an unordered list numbers nothing.
+    assert_eq!(
+        blocks("<ul><li value=5>a</li></ul>"),
+        vec![HBlock::List {
+            ordered: false,
+            start: None,
+            numbers: None,
             items: vec![vec![p("a")]],
             id: None
         }]
+    );
+}
+
+#[test]
+fn text_in_a_list_before_the_first_item_is_a_paragraph_before_the_list() {
+    assert_eq!(
+        blocks("<ul>Intro<li>A</li>after</ul>"),
+        vec![
+            p("Intro"),
+            HBlock::List {
+                ordered: false,
+                start: None,
+                numbers: None,
+                items: vec![vec![p("A"), p("after")]],
+                id: None
+            }
+        ]
     );
 }
 
@@ -223,6 +301,7 @@ fn menu_is_a_list() {
         vec![HBlock::List {
             ordered: false,
             start: None,
+            numbers: None,
             items: vec![vec![p("Copy")], vec![p("Paste")]],
             id: None
         }]
@@ -312,6 +391,40 @@ fn details_keep_summary_and_open() {
 }
 
 #[test]
+fn details_without_summary_keep_their_content() {
+    assert_eq!(
+        blocks("<details><p>Body</p></details>"),
+        vec![HBlock::Details {
+            summary: vec![],
+            open: false,
+            blocks: vec![p("Body")],
+            id: None
+        }]
+    );
+}
+
+#[test]
+fn a_block_inside_summary_heading_or_caption_is_a_space() {
+    assert_eq!(
+        blocks("<details><summary><h2>Title</h2>more</summary>x</details>"),
+        vec![HBlock::Details {
+            summary: t("Title more"),
+            open: false,
+            blocks: vec![p("x")],
+            id: None
+        }]
+    );
+    assert_eq!(
+        blocks("<h2>One<div>Two</div></h2>"),
+        vec![HBlock::Heading {
+            level: 2,
+            inlines: t("One Two"),
+            id: None
+        }]
+    );
+}
+
+#[test]
 fn figure_keeps_its_caption() {
     assert_eq!(
         blocks("<figure id=f><p>Body</p><figcaption>The <b>caption</b></figcaption></figure>"),
@@ -369,7 +482,22 @@ fn address_paragraphs_have_role_address() {
     };
     assert_eq!(
         blocks("<address>Ann Example<p>Street 1</p></address><p>After</p>"),
-        vec![a("Ann Example"), a("Street 1"), p("After")]
+        vec![a("Ann Example"), p("Street 1"), p("After")]
+    );
+    // The first paragraph of the address itself; a list item inside it gets no role.
+    assert_eq!(
+        blocks("<address><ul><li>x</li></ul><p>Ann</p><p>Street 1</p></address>"),
+        vec![
+            HBlock::List {
+                ordered: false,
+                start: None,
+                numbers: None,
+                items: vec![vec![p("x")]],
+                id: None
+            },
+            a("Ann"),
+            p("Street 1"),
+        ]
     );
 }
 
@@ -449,6 +577,7 @@ fn hidden_content_is_left_out_and_counted() {
             HBlock::List {
                 ordered: false,
                 start: None,
+                numbers: None,
                 items: vec![vec![p("a")]],
                 id: None
             },
@@ -505,6 +634,16 @@ fn content_later_tasks_read_is_not_shown_as_text() {
 }
 
 #[test]
+fn content_later_tasks_read_is_counted() {
+    // Each svg, math, select and textarea left out here is counted, so nothing is silent.
+    let w = walked(
+        "<svg><text>a</text></svg><p>x<math><mi>y</mi></math></p><select><option>o</option>\
+         </select><textarea>t</textarea><div hidden><svg></svg></div>",
+    );
+    assert_eq!(w.facts.not_read, 4);
+}
+
+#[test]
 fn frameset_noframes_markup_is_counted_never_shown_as_tags() {
     // noframes holds raw text; reading it again as HTML is B8a's (frameset_reads_noframes).
     // Until then, text with markup is left out and counted in `raw_markup`.
@@ -523,6 +662,15 @@ fn frameset_noframes_markup_is_counted_never_shown_as_tags() {
     );
     assert_eq!(w.blocks, vec![p("Your browser has no frames.")]);
     assert_eq!(w.facts.raw_markup, 0);
+}
+
+#[test]
+fn frameset_noframes_inside_head_is_read() {
+    let w = walked(
+        "<html><head><title>T</title><noframes>Plain words.</noframes></head>\
+         <frameset><frame src=a.html></frameset></html>",
+    );
+    assert_eq!(w.blocks, vec![p("Plain words.")]);
 }
 
 #[test]
@@ -546,6 +694,32 @@ fn below_the_depth_cap_a_hidden_run_does_not_glue_or_lead_with_a_break() {
         blocks(&format!("<body>{deep}<div hidden>H</div>B")),
         vec![p("B")]
     );
+}
+
+#[test]
+fn below_the_depth_cap_a_hidden_element_breaks_no_line() {
+    // The same page above and below the cap reads the same: a hidden element between two
+    // runs adds no line break and does not split the paragraph.
+    for levels in [10, 300] {
+        let deep = "<div>".repeat(levels);
+        assert_eq!(
+            blocks(&format!("<body>{deep}<div>A<div hidden>H</div>B</div>")),
+            vec![p("AB")],
+            "{levels}"
+        );
+    }
+    for levels in [10, 252] {
+        let deep = "<div>".repeat(levels);
+        assert_eq!(
+            blocks(&format!("<body>{deep}<pre>A<div hidden>H</div>B</pre>")),
+            vec![HBlock::Code {
+                lang: None,
+                text: "AB".into(),
+                id: None
+            }],
+            "{levels}"
+        );
+    }
 }
 
 #[test]
