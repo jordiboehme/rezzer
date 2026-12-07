@@ -124,8 +124,11 @@ pub(crate) fn pixel_size(b: &[u8], mime: &str) -> Option<(u64, u64)> {
     match mime {
         // The first chunk is the header: width and height after its length and name.
         "image/png" if b.get(12..16) == Some(b"IHDR") => Some((u32be(16)?, u32be(20)?)),
-        // The logical screen: the size every frame is drawn in.
-        "image/gif" => Some((u16le(6)?, u16le(8)?)),
+        // The logical screen, made larger by a larger first frame (as browsers draw it).
+        "image/gif" => {
+            let (fw, fh) = gif_frame(b)?;
+            Some((u16le(6)?.max(fw), u16le(8)?.max(fh)))
+        }
         "image/webp" => match b.get(12..16)? {
             // Lossy: a frame tag, the start code, then 14 bits each.
             b"VP8 " if b.get(23..26) == Some(&[0x9d, 0x01, 0x2a]) => {
@@ -155,9 +158,49 @@ pub(crate) fn pixel_size(b: &[u8], mime: &str) -> Option<(u64, u64)> {
     }
 }
 
+/// The size of a GIF's first frame: the global colour table and the extension blocks before
+/// the first image descriptor are skipped by their own lengths, so the scan is one pass over
+/// the bytes already held. `None` when no descriptor is found (no evidence of a size).
+fn gif_frame(b: &[u8]) -> Option<(u64, u64)> {
+    let u16le = |i: usize| {
+        b.get(i..i + 2)
+            .map(|x| u64::from(u16::from_le_bytes([x[0], x[1]])))
+    };
+    let flags = *b.get(10)?;
+    let mut at = 13usize;
+    if flags & 0x80 != 0 {
+        at = at.checked_add(3 << ((flags & 7) + 1))?;
+    }
+    loop {
+        crate::work::add(1);
+        match *b.get(at)? {
+            0x2c => return Some((u16le(at + 5)?, u16le(at + 7)?)),
+            0x21 => {
+                // An extension: its label, then data blocks each led by its length, to a 0.
+                at = at.checked_add(2)?;
+                loop {
+                    crate::work::add(1);
+                    let n = usize::from(*b.get(at)?);
+                    at = at.checked_add(1 + n)?;
+                    if n == 0 {
+                        break;
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// True when the picture's own header says it is a spacer (see [`SPACER_MAX_PIXELS`]).
+/// A width or height of 0 is no spacer: such a picture cannot be drawn, it is broken.
 fn is_spacer(b: &[u8], mime: &str) -> bool {
-    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) <= SPACER_MAX_PIXELS)
+    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) > 0 && w.min(h) <= SPACER_MAX_PIXELS)
+}
+
+/// True when the picture's own header gives a width or height of 0.
+fn zero_size(b: &[u8], mime: &str) -> bool {
+    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) == 0)
 }
 
 /// True when a `width` or `height` attribute is 1 pixel, by the HTML rules for parsing
@@ -275,15 +318,18 @@ fn elsewhere(src: &str, resolved: &str) -> (Outcome, &'static str, String) {
     // A local address is kept as written: resolved against a `file:` base it would hold a
     // path on the machine that saved the page.
     let local = || (Outcome::Local, "local", htmlparts::stored_href(src));
+    // A Windows drive path (`C:\pics\x.png`, `c:/x.png`): a file on the machine that wrote
+    // the page, which an address parser reads as a scheme of one letter.
+    let s = src.trim_start_matches(|c: char| c <= ' ').as_bytes();
+    if s.len() > 2 && s[0].is_ascii_alphabetic() && s[1] == b':' && matches!(s[2], b'/' | b'\\') {
+        return local();
+    }
+    // Remote are only `http`, `https` and a scheme-relative `//host` (spec 12.2); any other
+    // scheme names no picture a reader fetches (`about:blank`, `blob:`, `mailto:`).
     match htmlparts::scheme(resolved).as_deref() {
         Some("file") => local(),
-        // Schemes that name no file a reader could fetch: a placeholder (`about:blank`), a
-        // browser's memory (`blob:`), a script.
-        Some(
-            "about" | "blob" | "javascript" | "vbscript" | "livescript" | "chrome" | "filesystem",
-        ) => (Outcome::Unusable, "", String::new()),
-        Some(_) => remote(),
-        // No base: a scheme-relative address names a host, any other is a path.
+        Some("http" | "https") => remote(),
+        Some(_) => (Outcome::Unusable, "", String::new()),
         None if resolved.trim_start().starts_with("//") => remote(),
         None => local(),
     }
@@ -325,7 +371,8 @@ pub(crate) enum Outcome {
     Tracking,
     /// A relative address under a base that was not used.
     NoBase,
-    /// An address that names no file or cannot be used.
+    /// An address that names no picture to fetch or cannot be used, or bytes whose header
+    /// gives a size of 0.
     Unusable,
 }
 
@@ -361,6 +408,28 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         | Outcome::NoBase
         | Outcome::Unusable => return None,
     })
+}
+
+/// The remote and local addresses the caller listed, for the losses.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Listed {
+    pub(crate) remote: u32,
+    pub(crate) local: u32,
+    /// The page's address total was reached: later addresses were left out of the list.
+    pub(crate) full: bool,
+}
+
+impl Listed {
+    fn says(&self, n: u32) -> String {
+        if self.full {
+            format!(
+                "{n} addresses are listed, the rest were left out of the list (the limit of \
+                 stored addresses)"
+            )
+        } else {
+            format!("{n} addresses are listed")
+        }
+    }
 }
 
 /// What is known of an address as written (see [`Pictures::by_written`]).
@@ -794,9 +863,13 @@ impl<'a> Pictures<'a> {
         let Some(mime) = picture_type(bytes) else {
             return Err(Outcome::NotPicture);
         };
-        // Before hashing and before any unpacked charge: a spacer is never an asset.
+        // Before hashing and before any unpacked charge: a spacer is never an asset, and a
+        // picture of no size is broken.
         if is_spacer(bytes, mime) {
             return Err(Outcome::Spacer);
+        }
+        if zero_size(bytes, mime) {
+            return Err(Outcome::Unusable);
         }
         Ok((mime, sha256(bytes)))
     }
@@ -877,7 +950,7 @@ impl<'a> Pictures<'a> {
     }
 
     /// The losses of the pictures that gave no asset.
-    pub(crate) fn losses(&self, l: &mut Losses) {
+    pub(crate) fn losses(&self, l: &mut Losses, listed: Listed) {
         if let Some(limit) = self.stopped
             && self.unread > 0
         {
@@ -979,8 +1052,8 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} were left out: they show nothing; they are counted, not extracted or \
-                     listed",
+                    "{} were left out: they are counted, not extracted or listed; a \
+                     non-empty alt text is kept",
                     what.join(" and ")
                 ),
                 LossReason::Unsupported,
@@ -990,9 +1063,9 @@ impl<'a> Pictures<'a> {
             l.info(
                 &self.place(6),
                 format!(
-                    "{} pictures at remote addresses were not fetched; their addresses are \
-                     listed",
-                    self.remote
+                    "{} pictures at remote addresses were not fetched; {}",
+                    self.remote,
+                    listed.says(listed.remote)
                 ),
                 LossReason::NotImplemented,
             );
@@ -1002,8 +1075,9 @@ impl<'a> Pictures<'a> {
                 &self.place(7),
                 format!(
                     "{} pictures in files next to the page or on the machine that saved it \
-                     are not read; their paths are listed as written",
-                    self.local
+                     are not read; {} (as written)",
+                    self.local,
+                    listed.says(listed.local)
                 ),
                 LossReason::NotImplemented,
             );
@@ -1034,9 +1108,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} pictures have an address that names no file (about:, blob:, \
-                     javascript: and the like), holds login details in its path or names an \
-                     invalid host; it is not stored, their alt text is kept",
+                    "{} pictures cannot be used: the address names no picture to fetch (a \
+                     scheme other than http, https or file, such as about:, blob: or \
+                     mailto:), holds login details in its path or names an invalid host, or \
+                     the picture's header gives a size of 0; their alt text is kept",
                     self.unusable
                 ),
                 LossReason::Unsupported,

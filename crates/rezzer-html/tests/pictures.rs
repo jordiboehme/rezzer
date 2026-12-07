@@ -31,10 +31,23 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 
 /// A GIF of `w` by `h` (logical screen), no colour table, trailer.
 fn gif(w: u16, h: u16) -> Vec<u8> {
-    let mut v = b"GIF89a".to_vec();
-    v.extend(w.to_le_bytes());
-    v.extend(h.to_le_bytes());
-    v.extend([0, 0, 0, 0x3b]);
+    gif_frame(b"GIF89a", (w, h), (w, h))
+}
+
+/// A GIF with a logical screen, a global colour table of two entries, a graphic control
+/// extension and a first frame of its own size.
+fn gif_frame(version: &[u8; 6], screen: (u16, u16), frame: (u16, u16)) -> Vec<u8> {
+    let mut v = version.to_vec();
+    v.extend(screen.0.to_le_bytes());
+    v.extend(screen.1.to_le_bytes());
+    v.extend([0x80, 0, 0]);
+    v.extend([0, 0, 0, 255, 255, 255]);
+    v.extend([0x21, 0xf9, 4, 0, 0, 0, 0, 0]);
+    v.push(0x2c);
+    v.extend([0, 0, 0, 0]);
+    v.extend(frame.0.to_le_bytes());
+    v.extend(frame.1.to_le_bytes());
+    v.extend([0, 2, 2, 0x4c, 0x01, 0, 0x3b]);
     v
 }
 
@@ -749,4 +762,331 @@ fn a_listed_address_costs_its_entry_both_ways() {
             "{total}"
         );
     }
+}
+
+/// The inlines of the first paragraph.
+fn first_line(body: &Body) -> &[Inline] {
+    match body.blocks.first() {
+        Some(Block::Paragraph { inlines, .. }) => inlines,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_spacer_or_tracking_pixel_keeps_a_non_empty_alt() {
+    let spacer = data_url(&png(1, 1));
+    for html in [
+        format!("<p>Price <img src=\"{spacer}\" alt=\"5 stars\"> here</p>"),
+        "<p>Price <img src=\"https://t.example/p.gif\" width=1 height=1 alt=\"5 stars\"> here</p>"
+            .to_owned(),
+    ] {
+        let body = read(&html);
+        assert_eq!(first_text(&body), "Price 5 stars here", "{html}");
+        assert!(body.page.pictures.is_empty(), "{html}");
+        let l = one_loss(&body, "alt text is kept", LossReason::Unsupported);
+        assert!(!l.what.contains("show nothing"), "{}", l.what);
+    }
+    // An empty alt drops, with one space.
+    let body = read(&format!(
+        "<p>Price <img src=\"{spacer}\" alt=\"\"> here</p>"
+    ));
+    assert_eq!(first_text(&body), "Price here");
+    // A 1 by 1 picture button keeps its label.
+    let body = read(
+        "<form><p><input type=image src=\"https://x.example/go.png\" alt=\"Go\" width=1 height=1></p></form>",
+    );
+    assert_eq!(first_text(&body), "Go");
+    assert_eq!(body.page.counts.tracking_pixels, 1);
+}
+
+#[test]
+fn only_http_https_and_host_addresses_are_remote() {
+    for (src, kind) in [
+        ("http://e.example/a.png", "remote"),
+        ("https://e.example/a.png", "remote"),
+        ("//e.example/a.png", "remote"),
+        ("a.png", "local"),
+        ("file:///C:/a.png", "local"),
+        ("C:\\pics\\x.png", "local"),
+        ("c:/pics/x.png", "local"),
+    ] {
+        let body = read(&format!("<p><img src=\"{src}\" alt=\"W\"></p>"));
+        assert_eq!(body.page.pictures.len(), 1, "{src}");
+        assert_eq!(body.page.pictures[0].kind, kind, "{src}");
+        assert_eq!(
+            body.page.pictures[0].target,
+            src.replace("\\\\", "\\"),
+            "{src}"
+        );
+    }
+    // Any other scheme names no picture to fetch: the alt stays, no note, no entry.
+    for src in [
+        "mailto:a@b.example",
+        "tel:123",
+        "ftp://e.example/a.png",
+        "data2:x",
+    ] {
+        let body = read(&format!("<p>x <img src=\"{src}\" alt=\"W\"> y</p>"));
+        assert_eq!(first_text(&body), "x W y", "{src}");
+        assert!(body.page.pictures.is_empty(), "{src}");
+        assert!(body.embedded.is_empty(), "{src}");
+        one_loss(&body, "cannot be used", LossReason::Unsupported);
+    }
+}
+
+#[test]
+fn unusable_addresses_keep_their_alt_text() {
+    let body = read(
+        "<p>a <img src=\"javascript:x()\" alt=\"J\"> b <img src=\"about:blank\" alt=\"Ab\"> c \
+         <img src=\"https://u:p@[bad/x.png\" alt=\"L\"> d</p>",
+    );
+    assert_eq!(first_text(&body), "a J b Ab c L d");
+    assert!(body.page.pictures.is_empty());
+    assert!(body.embedded.is_empty());
+    let l = one_loss(&body, "cannot be used", LossReason::Unsupported);
+    assert!(l.what.starts_with("3 pictures"), "{}", l.what);
+}
+
+#[test]
+fn a_zero_size_is_a_broken_picture_not_a_spacer() {
+    for bytes in [png(0, 0), png(0, 50), gif(50, 0)] {
+        let body = read(&format!(
+            "<p>a <img src=\"{}\" alt=\"Z\"> b</p>",
+            data_url(&bytes)
+        ));
+        assert_eq!(body.page.counts.spacers, 0, "{bytes:?}");
+        assert!(body.assets.is_empty(), "{bytes:?}");
+        assert_eq!(first_text(&body), "a Z b", "{bytes:?}");
+        one_loss(&body, "cannot be used", LossReason::Unsupported);
+    }
+}
+
+#[test]
+fn a_gif_is_sized_by_its_screen_and_its_first_frame() {
+    // A screen of 1 by 1 with a frame of 200 by 100: a browser shows 200 by 100.
+    for version in [b"GIF89a", b"GIF87a"] {
+        let body = read(&format!(
+            "<img src=\"{}\">",
+            data_url(&gif_frame(version, (1, 1), (200, 100)))
+        ));
+        assert_eq!(body.assets.len(), 1);
+        assert_eq!(body.page.counts.spacers, 0);
+    }
+    // Both 1 by 1: a spacer. A large screen with a small frame: not.
+    let body = read(&format!(
+        "<img src=\"{}\">",
+        data_url(&gif_frame(b"GIF89a", (1, 1), (1, 1)))
+    ));
+    assert_eq!(body.page.counts.spacers, 1);
+    let body = read(&format!(
+        "<img src=\"{}\">",
+        data_url(&gif_frame(b"GIF89a", (200, 100), (1, 1)))
+    ));
+    assert_eq!(body.page.counts.spacers, 0);
+    // No frame found: no evidence of a spacer.
+    let mut no_frame = b"GIF89a".to_vec();
+    no_frame.extend([1, 0, 1, 0, 0, 0, 0, 0x3b]);
+    let body = read(&format!("<img src=\"{}\">", data_url(&no_frame)));
+    assert_eq!(body.page.counts.spacers, 0);
+    assert_eq!(body.assets.len(), 1);
+}
+
+#[test]
+fn a_local_detail_is_decoded_only_when_it_says_the_same() {
+    for (src, detail) in [
+        ("a%20b.png", "a b.png"),
+        ("caf%C3%A9.png", "caf\u{e9}.png"),
+        ("a%2Fb.png", "a%2Fb.png"),
+        ("a%5cb.png", "a%5cb.png"),
+        ("x%FF.png", "x%FF.png"),
+        ("x%0Ay.png", "x%0Ay.png"),
+        ("x%00y.png", "x%00y.png"),
+        ("%2e%2e/x.png", "../x.png"),
+    ] {
+        let body = read(&format!("<img src=\"{src}\">"));
+        let e = embedded_of(&body, "local-resource");
+        assert_eq!(e.len(), 1, "{src}");
+        assert_eq!(e[0].target.as_deref(), Some(src), "{src}");
+        assert_eq!(e[0].detail.as_deref(), Some(detail), "{src}");
+    }
+}
+
+#[test]
+fn the_remote_loss_says_how_many_are_listed() {
+    let html: String = (0..100)
+        .map(|k| format!("<p><img src=\"https://e.example/p{k:03}.png\" alt=\"p\"></p>"))
+        .collect();
+    let caps = Caps {
+        max_address_bytes: 2000,
+        ..Caps::default()
+    };
+    let body = run(&input(html.as_bytes(), &caps));
+    let listed = embedded_of(&body, "remote-resource").len();
+    let l = one_loss(&body, "not fetched", LossReason::NotImplemented);
+    assert!(
+        l.what.contains("100 pictures")
+            && l.what.contains(&format!("{listed} addresses are listed"))
+            && l.what.contains("left out of the list"),
+        "{}",
+        l.what
+    );
+    // All listed: no word of leaving out. Same for local.
+    let body = read("<p><img src=\"a.png\"></p><p><img src=\"a.png\"></p>");
+    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    assert!(
+        l.what.contains("2 pictures") && l.what.contains("1 addresses are listed"),
+        "{}",
+        l.what
+    );
+    assert!(!l.what.contains("left out"), "{}", l.what);
+}
+
+#[test]
+fn a_summary_picture_follows_the_summary_line() {
+    let icon = data_url(&png(16, 16));
+    let body = read(&format!(
+        "<details><summary>Open <img src=\"{icon}\"></summary><p>one</p><p>two</p></details>"
+    ));
+    let Some(Block::Callout { title, blocks, .. }) = body.blocks.first() else {
+        panic!("{:?}", body.blocks)
+    };
+    assert_eq!(title.as_deref(), Some("Open"));
+    assert!(
+        matches!(&blocks[..], [Block::Media { asset, .. }, Block::Paragraph { .. }, Block::Paragraph { .. }] if asset == "pic1"),
+        "{blocks:?}"
+    );
+}
+
+#[test]
+fn a_link_around_only_a_picture_keeps_text() {
+    // A spacer or tracking pixel with no alt: the link shows its address.
+    for img in [
+        format!("<img src=\"{}\">", data_url(&png(1, 1))),
+        "<img src=\"https://t.example/p\" width=1 height=1>".to_owned(),
+    ] {
+        let body = read(&format!(
+            "<p>x <a href=\"https://e.example/\">{img}</a> y</p>"
+        ));
+        let line = first_line(&body);
+        assert!(
+            line.iter().any(|i| matches!(i, Inline::Link { inlines, .. }
+                if plain_text(inlines) == "https://e.example/")),
+            "{line:?}"
+        );
+        assert_eq!(first_text(&body), "x https://e.example/ y");
+    }
+    // A linked picture alone: the link keeps the mark and the alt text, the media follows
+    // the paragraph and is the mark's target.
+    let icon = data_url(&png(16, 16));
+    let body = read(&format!(
+        "<p><a href=\"https://e.example/\"><img src=\"{icon}\" alt=\"Home\"></a></p>"
+    ));
+    assert_eq!(
+        body.blocks,
+        vec![
+            Block::paragraph(vec![Inline::Link {
+                target: "https://e.example/".into(),
+                title: None,
+                internal: false,
+                wiki: false,
+                inlines: vec![
+                    Inline::AnchorMark {
+                        anchor: Anchor("pic1".into())
+                    },
+                    Inline::plain("Home"),
+                ],
+            }]),
+            Block::Media {
+                asset: "pic1".into(),
+                alt: None,
+                anchor: Some(Anchor("pic1".into())),
+            },
+        ]
+    );
+    // With no alt: the link's address.
+    let body = read(&format!(
+        "<p><a href=\"https://e.example/\"><img src=\"{icon}\"></a></p>"
+    ));
+    assert_eq!(first_text(&body), "https://e.example/");
+}
+
+#[test]
+fn at_the_element_cap_no_mark_is_left_without_its_media() {
+    let icon = data_url(&png(16, 16));
+    let html = format!("<p>a <img src=\"{icon}\"> b</p>{}", "<p>c</p>".repeat(20));
+    let caps = Caps::default();
+    for max in 1..40 {
+        let body = read_body(
+            &input(html.as_bytes(), &caps),
+            &mut BodyState::default(),
+            &Budget::new(Limits {
+                max_elements: max,
+                ..Limits::default()
+            }),
+        );
+        let mut marks = Vec::new();
+        let mut media = Vec::new();
+        for b in &body.blocks {
+            match b {
+                Block::Paragraph { inlines, .. } => {
+                    marks.extend(inlines.iter().filter_map(|i| match i {
+                        Inline::AnchorMark { anchor } => Some(anchor.0.clone()),
+                        _ => None,
+                    }))
+                }
+                Block::Media {
+                    anchor: Some(a), ..
+                } => media.push(a.0.clone()),
+                _ => {}
+            }
+        }
+        assert!(
+            marks.iter().all(|m| media.contains(m)),
+            "{max}: {:?}",
+            body.blocks
+        );
+    }
+}
+
+#[test]
+fn the_unpinned_decisions_hold() {
+    // Three written forms of one address under a base: listed once.
+    let body = read(
+        "<head><base href=\"https://x.example/d/\"></head><p><img src=\"a.png\"></p>\
+         <p><img src=\"./a.png\"></p><p><img src=\"https://x.example/d/a.png\"></p>",
+    );
+    assert_eq!(body.page.pictures.len(), 3);
+    assert_eq!(embedded_of(&body, "remote-resource").len(), 1);
+    // `01` is 1.
+    let body = read("<img src=\"https://t.example/p\" width=\"01\" height=\"01\">");
+    assert_eq!(body.page.counts.tracking_pixels, 1);
+    // An empty src takes the first srcset candidate.
+    let body = read("<img src=\"\" srcset=\"s.png 2x\">");
+    assert_eq!(body.page.pictures[0].target, "s.png");
+    assert_eq!(body.page.pictures[0].kind, "local");
+    // Code text is never trimmed after a picture.
+    let spacer = data_url(&png(1, 1));
+    let body = read(&format!("<p>a <img src=\"{spacer}\"><code> c</code></p>"));
+    assert!(
+        first_line(&body)
+            .iter()
+            .any(|i| matches!(i, Inline::Code { text } if text.starts_with(' '))),
+        "{:?}",
+        body.blocks
+    );
+    // A title equal to the alt is not repeated.
+    let body = read("<p><img src=\"https://e.example/a.png\" alt=\"A\" title=\"A\"></p>");
+    assert!(
+        matches!(first_line(&body), [Inline::Image { title: None, .. }]),
+        "{:?}",
+        body.blocks
+    );
+    // A line break after a removed picture: the line reads "a", a break, "b". The walk
+    // already drops white space at the start of a line, so the Gap reset at a break shows
+    // no difference here (an equivalent mutation); this pins the read.
+    let body = read(&format!("<p>a <img src=\"{spacer}\"><br> b</p>"));
+    assert_eq!(
+        first_line(&body),
+        &[Inline::plain("a "), Inline::LineBreak, Inline::plain("b")]
+    );
 }

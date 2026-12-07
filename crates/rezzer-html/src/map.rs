@@ -150,9 +150,16 @@ pub(crate) struct Mapper<'a> {
     /// Picture addresses not stored because the page's total was reached.
     pub(crate) pictures_over_total: u32,
     /// The pictures of the block being mapped, by asset id with the words of their place
-    /// when those differ from the asset's alt text, and whether a mark in the text points
-    /// at it: written after the block (or into its cell).
-    media_after: Vec<(String, Option<String>, bool)>,
+    /// when those differ from the asset's alt text, whether a mark in the text points at it,
+    /// and whether its element was charged with the mark (so the media block is written
+    /// whatever the element limit: no mark without its target): written after the block (or
+    /// into its cell).
+    media_after: Vec<(String, Option<String>, bool, bool)>,
+    /// The alt text of the last picture that left the line (an asset, a spacer, a tracking
+    /// pixel), while a link's text is mapped: a link left with nothing to show gets it.
+    removed_alt: Option<Option<String>>,
+    /// A remote or local address was not listed (or not kept) for the address total.
+    pub(crate) listing_cut: bool,
     /// Asset ids given to a media block as its anchor: the first media block of an asset
     /// marked in text gets it, so each anchor names one block.
     anchored: std::collections::HashSet<String>,
@@ -161,8 +168,8 @@ pub(crate) struct Mapper<'a> {
     /// The white space before the place of a picture that left the line (see [`Gap`]).
     gap: Gap,
     /// Remote and local addresses listed so far (`remote picture <n>`, `local picture <n>`).
-    remote_listed: u32,
-    local_listed: u32,
+    pub(crate) remote_listed: u32,
+    pub(crate) local_listed: u32,
     /// The `part-missing` entries of the pictures, one per address.
     pub(crate) picture_embedded: Vec<Embedded>,
     /// For each `picture` element's source list met (keyed by its pointer; the entry keeps
@@ -221,6 +228,8 @@ impl<'a> Mapper<'a> {
             pictures_over_total: 0,
             media_after: Vec::new(),
             anchored: std::collections::HashSet::new(),
+            removed_alt: None,
+            listing_cut: false,
             in_cell: false,
             gap: Gap::None,
             remote_listed: 0,
@@ -560,13 +569,25 @@ impl<'a> Mapper<'a> {
                     return;
                 }
                 let title = self.title(summary, marks);
-                if depth + 1 >= MAX_NEST
-                    && let Some(t) = &title
-                {
-                    // Written in place, the summary stays as a paragraph before its content.
-                    out.push(Block::paragraph(vec![Inline::plain(t.clone())]));
+                // The summary's pictures follow the summary line: first in the body.
+                let summary_media = std::mem::take(&mut self.media_after);
+                if depth + 1 >= MAX_NEST {
+                    if let Some(t) = &title {
+                        // Written in place, the summary stays as a paragraph before its
+                        // content.
+                        out.push(Block::paragraph(vec![Inline::plain(t.clone())]));
+                    }
+                    self.media_after = summary_media;
+                    self.media_out(out);
+                    self.into(blocks, depth, out);
+                    self.flattened = self.flattened.saturating_add(1);
+                    return;
                 }
-                if let Some(blocks) = self.inner(blocks, depth, out) {
+                let mut head = Vec::new();
+                self.media_after = summary_media;
+                self.media_out(&mut head);
+                if let Some(mut blocks) = self.inner(blocks, depth, out) {
+                    blocks.splice(0..0, head);
                     out.push(Block::Callout {
                         kind: CalloutKind::Details,
                         title,
@@ -738,7 +759,7 @@ impl<'a> Mapper<'a> {
                 cell.col_span = col_span.max(1);
                 cell.media = std::mem::take(&mut self.media_after)
                     .into_iter()
-                    .map(|(asset, alt, _)| CellMedia { asset, alt })
+                    .map(|(asset, alt, _, _)| CellMedia { asset, alt })
                     .collect();
                 cells.push(cell);
             }
@@ -934,7 +955,22 @@ impl<'a> Mapper<'a> {
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
-                    let inlines = self.inlines(inlines, depth + 1);
+                    let outer = self.removed_alt.replace(None);
+                    let mut inlines = self.inlines(inlines, depth + 1);
+                    let removed = std::mem::replace(&mut self.removed_alt, outer);
+                    // A link whose only content was a picture that left the line shows the
+                    // picture's alt text, else its own address: never an empty link.
+                    if let Some(alt) = removed
+                        && !shows(&inlines)
+                    {
+                        let text = alt
+                            .filter(|a| !a.is_empty())
+                            .unwrap_or_else(|| target.clone());
+                        if self.charge_text(text.len()) && self.charge() {
+                            inlines.push(Inline::plain(text));
+                            self.gap = Gap::None;
+                        }
+                    }
                     let (kind, fragment) = if internal {
                         (Kind::InPage, target.strip_prefix('#'))
                     } else {
@@ -978,9 +1014,9 @@ impl<'a> Mapper<'a> {
 
     /// Writes the pictures waiting after a block as media blocks.
     fn media_out(&mut self, out: &mut Vec<Block>) {
-        for (asset, alt, marked) in std::mem::take(&mut self.media_after) {
-            if !self.charge() {
-                return;
+        for (asset, alt, marked, paid) in std::mem::take(&mut self.media_after) {
+            if !paid && !self.charge() {
+                continue;
             }
             // The mark in the text names the media block: the first of the asset.
             let anchor =
@@ -1031,8 +1067,14 @@ impl<'a> Mapper<'a> {
                 self.alt_text(p.alt, out);
                 return;
             }
-            // Counted, not shown.
-            Outcome::Spacer | Outcome::Tracking => return,
+            // Counted, not extracted: a non-empty alt text stays.
+            Outcome::Spacer | Outcome::Tracking => {
+                if p.alt.as_deref().is_none_or(str::is_empty) {
+                    self.removed_alt = Some(None);
+                }
+                self.alt_text(p.alt, out);
+                return;
+            }
             _ => {}
         }
         if let Some(missing) = &found.missing {
@@ -1048,6 +1090,9 @@ impl<'a> Mapper<'a> {
                 target,
                 text: None,
             });
+        }
+        if matches!(found.outcome, Outcome::Remote | Outcome::Local) && found.target.is_empty() {
+            self.listing_cut = true;
         }
         if let Some(address) = found.list {
             self.list_address(found.outcome == Outcome::Remote, address);
@@ -1080,13 +1125,15 @@ impl<'a> Mapper<'a> {
         if let Some((id, alt)) = asset {
             // Inside text the place keeps a mark; a line of pictures only drops it again
             // (see [`Mapper::line`]). Cells and titles hold no marks.
-            let marked = !self.in_title && !self.in_cell && self.charge();
+            // The mark and its media block are charged together.
+            let marked = !self.in_title && !self.in_cell && self.charge() && self.charge();
             if marked {
                 out.push(Inline::AnchorMark {
                     anchor: Anchor(id.clone()),
                 });
+                self.removed_alt = Some(p.alt.clone());
             }
-            self.media_after.push((id, alt, marked));
+            self.media_after.push((id, alt, marked, marked));
             return;
         }
         let alt = p.alt.unwrap_or_default();
@@ -1120,12 +1167,13 @@ impl<'a> Mapper<'a> {
     /// total of addresses with what the entry holds besides it ([`LISTED_ENTRY_COST`]); a
     /// local address with its percent-decoded form as the detail.
     fn list_address(&mut self, remote: bool, address: String) {
-        let detail = (!remote).then(|| rezzer_model::text::percent_decode(&address));
+        let detail = (!remote).then(|| local_detail(&address));
         let cost = address.len()
             + LISTED_ENTRY_COST
             + detail.as_ref().map_or(0, |d| d.len() + STORED_ADDRESS_COST);
         if !self.store_address(cost) {
             self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            self.listing_cut = true;
             return;
         }
         if !self.charge() {
@@ -1237,6 +1285,42 @@ enum Gap {
     Space,
     /// That, and a picture left the line since: the next text drops its leading white space.
     Join,
+}
+
+/// The detail of a local address: percent-decoded when that says the same thing, else the
+/// address as written. Not decoded: a result that is not UTF-8 (a byte the page did not mean
+/// as text), one with control characters (a line feed or NUL in a file name), and a decoded
+/// `/` or `\` (`a%2Fb.png` names one file, `a/b.png` a folder and a file).
+fn local_detail(address: &str) -> String {
+    if !address.contains('%') {
+        return address.to_owned();
+    }
+    let b = address.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let (Some(h), Some(l)) = (
+                b.get(i + 1).copied().and_then(hex),
+                b.get(i + 2).copied().and_then(hex),
+            )
+        {
+            let c = (h * 16 + l) as u8;
+            if matches!(c, b'/' | b'\\') {
+                return address.to_owned();
+            }
+            out.push(c);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    match String::from_utf8(out) {
+        Ok(s) if !s.chars().any(char::is_control) => s,
+        _ => address.to_owned(),
+    }
 }
 
 /// True when a line shows something besides marks and line breaks (a link counts: its
