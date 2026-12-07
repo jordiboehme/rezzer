@@ -212,6 +212,13 @@ pub fn resolve(base: Option<&str>, reference: &str) -> String {
     } else {
         r
     };
+    // A special scheme equal to the base's and not followed by two slashes is a relative
+    // reference (WHATWG "special relative or authority"): `https:/p` on an `https` base is a
+    // path, not a host.
+    let r = match same_scheme_relative(base.as_deref(), &r) {
+        Some(rest) => rest,
+        None => r,
+    };
     let rp = parse(&r);
     let Some(base) = base else {
         if rp.scheme.is_none() {
@@ -249,6 +256,49 @@ pub fn resolve(base: Option<&str>, reference: &str) -> String {
         (tidy(&merged, bp.authority.is_some()), rp.query)
     };
     assemble(bp.scheme, bp.authority, &path, query, rp.fragment)
+}
+
+/// The reference without its scheme when it names the base's own special scheme and no
+/// authority (fewer than two slashes after the colon, backslashes read as slashes); `None`
+/// otherwise. A rest that could be read as a scheme gets `./` in front.
+fn same_scheme_relative(base: Option<&str>, r: &str) -> Option<String> {
+    let (bs, _) = split_scheme(base?)?;
+    let (rs, rest) = split_scheme(r)?;
+    if !is_special(bs) || bs.eq_ignore_ascii_case("file") || !rs.eq_ignore_ascii_case(bs) {
+        return None;
+    }
+    let slashes = rest
+        .chars()
+        .take(2)
+        .take_while(|c| matches!(c, '/' | '\\'))
+        .count();
+    if slashes >= 2 {
+        return None;
+    }
+    Some(if rest.is_empty() || rest.starts_with(['/', '?', '#']) {
+        rest.to_owned()
+    } else {
+        format!("./{rest}")
+    })
+}
+
+/// True when `reference` is a relative path on the base (see [`resolve`]) whose first
+/// segments hold `@`, as `https:/user:pw@host/x` does on an `https` base. A browser reads that
+/// as a path, not a login; the text is not an address worth storing, and a path with login
+/// details in it must not be stored as it is.
+pub fn login_in_relative_path(base: Option<&str>, reference: &str) -> bool {
+    let r = clean(reference);
+    let base = base.map(clean);
+    let r = if split_scheme(&r).is_some_and(|(s, _)| is_special(s)) {
+        fix_backslashes(r)
+    } else {
+        r
+    };
+    let Some(rest) = same_scheme_relative(base.as_deref(), &r) else {
+        return false;
+    };
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    path.contains('@')
 }
 
 /// The scheme of an address, lowercased.
@@ -336,18 +386,19 @@ pub fn stored_href(href: &str) -> String {
         Some((s, _)) if matches!(s.as_str(), "javascript" | "vbscript" | "livescript") => {
             format!("{s}:")
         }
-        _ => strip_login(&h).unwrap_or_else(|| without_userinfo(&h)),
+        _ => normalize_authority(&h).unwrap_or_else(|| without_userinfo(&h)),
     }
 }
 
-/// The address with its login details removed when it has an authority in a form a browser
-/// reads as one but `scheme://` does not show: a special scheme (not `file`) followed by no, one
-/// or more slashes or backslashes (`http:u:pw@h/x`, `https:/u@h`, `http:\\u@h`), or no scheme
-/// and two or more slashes or backslashes in any mix (`//u@h`, `\\u@h`, `/\u@h`), as the
-/// WHATWG parser's "special authority ignore slashes" state does. The result is written as
-/// `scheme://host...` or `//host...`. `None` when there is no login to remove (the caller
-/// keeps the address as it is).
-fn strip_login(h: &str) -> Option<String> {
+/// The address with every authority a browser reads written as `scheme://host...` or
+/// `//host...`, and its login details removed. The forms: a special scheme (not `file`) followed
+/// by no, one or more slashes or backslashes (`http:c.example/x`, `https:/u@h`, `http:\\\\h`),
+/// or no scheme and two or more slashes or backslashes in any mix (`//h`, `\\\\h`, `/\\h`), as
+/// the WHATWG parser's "special authority ignore slashes" state reads them. This holds for an
+/// address with no base or a base of another scheme: [`resolve`] has already turned a special
+/// scheme equal to the base's, without `//`, into a relative reference. `None` when the address
+/// has no such authority (the caller only strips the login of a `scheme://` authority).
+fn normalize_authority(h: &str) -> Option<String> {
     work::add(h.len() as u64);
     let slash = |c: char| c == '/' || c == '\\';
     let (scheme, after) = match split_scheme(h) {
@@ -366,8 +417,9 @@ fn strip_login(h: &str) -> Option<String> {
     };
     let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
     let (authority, tail) = after.split_at(end);
-    let at = authority.rfind('@')?;
-    let host = &authority[at + 1..];
+    let host = authority
+        .rfind('@')
+        .map_or(authority, |at| &authority[at + 1..]);
     Some(match scheme {
         Some(s) => format!("{s}://{host}{tail}"),
         None => format!("//{host}{tail}"),

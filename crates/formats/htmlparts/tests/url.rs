@@ -58,7 +58,9 @@ fn rfc_3986_section_5_4_examples() {
         ("g?y/../x", "http://a/b/c/g?y/../x"),
         ("g#s/./x", "http://a/b/c/g#s/./x"),
         ("g#s/../x", "http://a/b/c/g#s/../x"),
-        ("http:g", "http:g"),
+        // RFC 3986 strict keeps `http:g`; a browser (WHATWG) reads a special scheme equal to
+        // the base's, without `//`, as relative.
+        ("http:g", "http://a/b/c/g"),
     ];
     for (r, want) in table {
         assert_eq!(resolve(Some(BASE), r), want, "reference {r:?}");

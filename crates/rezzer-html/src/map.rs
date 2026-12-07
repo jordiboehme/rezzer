@@ -596,6 +596,12 @@ impl<'a> Mapper<'a> {
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
+                    if htmlparts::login_in_relative_path(self.base, &href) {
+                        // A path on this site that holds `name:pw@`: not stored, text kept.
+                        self.book.no_target();
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
                     let resolved = resolve(self.base, &href);
                     // The scheme of the cleaned address: a tab or a leading space cannot
                     // hide it.

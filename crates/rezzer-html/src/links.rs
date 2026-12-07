@@ -62,15 +62,15 @@ pub(crate) const MAX_LINK_TEXT_BYTES: usize = 200;
 /// page points, short enough for one line in the Overview.
 pub(crate) const TOP_HOSTS: usize = 10;
 
-/// The most different schemes the statistics keep (the first ones met, in page order); links
-/// of later schemes are summed under [`OTHER_SCHEMES`]. Reason: real pages use a handful
+/// The most different schemes the statistics keep: the first ones met, in page order (not the
+/// most used: the map stays bounded as the page is read); links of later schemes are summed under [`OTHER_SCHEMES`]. Reason: real pages use a handful
 /// (`https`, `http`, `mailto`, `tel`, `javascript`, `data`, `ftp`); 32 is far above that and
 /// bounds what a page of 200,000 invented schemes puts into the facet.
 pub(crate) const MAX_SCHEMES: usize = 32;
 
 /// The longest scheme kept by name. Reason: registered schemes are under 40 bytes (the longest
-/// of the IANA list is `iris.lwz`-like names of about 20); a longer one is not a scheme worth
-/// a name and is summed under [`OTHER_SCHEMES`].
+/// reach about 36, `microsoft.windows.camera.multipicker`); 40 keeps them, and a longer one is
+/// not a scheme worth a name and is summed under [`OTHER_SCHEMES`].
 pub(crate) const MAX_SCHEME_BYTES: usize = 40;
 
 /// The name under which links of schemes past the caps are counted. It holds a space, which no
@@ -130,6 +130,9 @@ pub(crate) struct LinkBook {
     internal: u64,
     external: u64,
     schemes: BTreeMap<String, u64>,
+    /// Links read as a path on the page's site that holds login-like text: counted internal,
+    /// never listed, their target not stored.
+    pub(crate) no_target: u64,
     /// Links whose scheme is over the caps.
     pub(crate) other_schemes: u64,
     hosts: BTreeMap<String, u64>,
@@ -149,6 +152,7 @@ impl LinkBook {
             internal: 0,
             external: 0,
             schemes: BTreeMap::new(),
+            no_target: 0,
             other_schemes: 0,
             hosts: BTreeMap::new(),
         }
@@ -225,6 +229,12 @@ impl LinkBook {
             rel: l.rel.to_vec(),
             anchor: None,
         });
+    }
+
+    /// Counts a link whose target is not stored (see [`LinkBook::no_target`]) as internal.
+    pub(crate) fn no_target(&mut self) {
+        self.no_target = self.no_target.saturating_add(1);
+        self.internal = self.internal.saturating_add(1);
     }
 
     /// The counts by scheme sorted by name, then the links of schemes over the caps.

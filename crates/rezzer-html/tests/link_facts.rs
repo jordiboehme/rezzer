@@ -275,7 +275,7 @@ fn no_secret(body: &Body) {
     }
 }
 
-fn login_case(body: &Body, base_scheme_other: bool) {
+fn login_case(body: &Body) {
     no_secret(body);
     let l = &body.page.link_list;
     assert_eq!(l.len(), LOGIN_FORMS.len(), "{l:?}");
@@ -295,10 +295,7 @@ fn login_case(body: &Body, base_scheme_other: bool) {
         .map(|(h, _)| h.as_str())
         .collect();
     let want: Vec<&str> = LOGIN_FORMS.iter().map(|(_, h)| *h).collect();
-    // The two forms that a same-scheme base reads as a path are on the base's host.
-    if base_scheme_other {
-        assert_eq!(hosts, want);
-    }
+    assert_eq!(hosts, want);
     let s = &body.page.link_stats;
     assert_eq!(s.internal + s.external, LOGIN_FORMS.len() as u64, "{s:?}");
 }
@@ -306,7 +303,7 @@ fn login_case(body: &Body, base_scheme_other: bool) {
 #[test]
 fn userinfo_is_never_stored_without_a_base() {
     let body = read(&login_page());
-    login_case(&body, true);
+    login_case(&body);
     // They name hosts: external, never the same site.
     assert_eq!(body.page.link_stats.external, 6);
 }
@@ -320,6 +317,7 @@ fn userinfo_is_never_stored_with_a_base_of_another_scheme() {
     );
     assert!(!format!("{body:?}").contains("BASEPW"));
     no_secret(&body);
+    login_case(&body);
 }
 
 #[test]
@@ -492,4 +490,107 @@ fn a_scheme_over_the_byte_cap_counts_as_other_both_ways() {
     assert_eq!(at, [("a".repeat(40), 1)]);
     let over = read(&page(41)).page.link_stats.by_scheme;
     assert_eq!(over, [("other schemes".to_string(), 1)]);
+}
+
+const FREE_FORMS: [(&str, &str); 5] = [
+    ("//c1.example/x", "c1.example"),
+    ("\\\\c2.example/x", "c2.example"),
+    ("/\\c3.example/x", "c3.example"),
+    ("http:c4.example/x", "c4.example"),
+    ("https:/c5.example/x", "c5.example"),
+];
+
+#[test]
+fn login_free_authority_forms_are_external_with_their_host() {
+    let page: String = FREE_FORMS
+        .iter()
+        .map(|(h, _)| format!("<p><a href=\"{h}\">t</a></p>"))
+        .collect();
+    for base in [None, Some("ftp://e.org/d/p")] {
+        let body = read_with(&page, &Caps::default(), base);
+        let s = &body.page.link_stats;
+        assert_eq!((s.internal, s.external), (0, 5), "{base:?} {s:?}");
+        let hosts: Vec<&str> = s.top_hosts.iter().map(|(h, _)| h.as_str()).collect();
+        let want: Vec<&str> = FREE_FORMS.iter().map(|(_, h)| *h).collect();
+        assert_eq!(hosts, want, "{base:?}");
+        for (l, (_, host)) in body.page.link_list.iter().zip(FREE_FORMS) {
+            assert!(l.target.contains(host), "{base:?} {l:?}");
+        }
+    }
+}
+
+#[test]
+fn a_special_scheme_of_the_base_without_slashes_is_a_path() {
+    for (base, forms) in [
+        (
+            "https://e.org/d/p",
+            [
+                "https:/u:SECRET0@h.example/x",
+                "HtTpS:u:SECRET1@h5.example/x",
+            ],
+        ),
+        (
+            "http://e.org/d/p",
+            [
+                "HTTP:/u:SECRET0@h4.example/x",
+                "http:u:SECRET1@h6.example/x",
+            ],
+        ),
+    ] {
+        let page: String = forms
+            .iter()
+            .map(|h| format!("<p><a href=\"{h}\">t</a></p>"))
+            .collect();
+        let body = read_with(&page, &Caps::default(), Some(base));
+        let all = format!("{body:?}\n{}", markdown(body.blocks.clone()));
+        assert!(!all.contains("SECRET"), "{all}");
+        // No target is stored: no list entry, no host, text kept, one Info loss.
+        assert!(body.page.link_list.is_empty(), "{:?}", body.page.link_list);
+        let s = &body.page.link_stats;
+        assert_eq!((s.internal, s.external), (2, 0), "{s:?}");
+        assert!(s.top_hosts.is_empty());
+        let loss: Vec<_> = body
+            .losses
+            .iter()
+            .filter(|l| l.what.contains("login details in their path"))
+            .collect();
+        assert_eq!(loss.len(), 1, "{:?}", body.losses);
+        assert_eq!(
+            loss[0].what,
+            "2 links held login details in their path; their targets were not stored"
+        );
+        assert_eq!(loss[0].severity, Severity::Info);
+    }
+}
+
+#[test]
+fn a_login_free_same_scheme_form_is_a_path_on_the_base_host() {
+    let body = read_with(
+        "<p><a href=\"https:/h2.example/x\">t</a></p>",
+        &Caps::default(),
+        Some("https://e.org/d/p"),
+    );
+    let s = &body.page.link_stats;
+    assert_eq!((s.internal, s.external), (1, 0));
+    assert_eq!(body.page.link_list[0].target, "https://e.org/h2.example/x");
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}
+
+#[test]
+fn a_caption_link_does_not_use_up_the_check_cap() {
+    let caps = Caps {
+        max_internal_links: 2,
+        ..Caps::default()
+    };
+    let body = read_with(
+        "<h1>T</h1><table><caption><a href=\"#s\">c</a></caption><tr><th>a</th></tr></table>\
+         <p><a href=\"#s\">x</a> <a href=\"#s\">y</a></p><h2 id=s>S</h2>",
+        &caps,
+        None,
+    );
+    let l = &body.page.link_list;
+    assert_eq!(l.len(), 3);
+    assert!(l[0].anchor.is_none());
+    assert!(l[1].anchor.is_some() && l[2].anchor.is_some());
+    assert_eq!(limit_losses(&body, "checked"), 0, "{:?}", body.losses);
 }

@@ -651,7 +651,9 @@ pub struct LinkStats {
     /// The first few broken links, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_first: Vec<String>,
-    /// Link counts by scheme, as (scheme, count), sorted by scheme name.
+    /// Link counts by scheme, as (scheme, count), sorted by scheme name. Only the first 32
+    /// schemes met are named, and only schemes of at most 40 bytes; the links of all others are
+    /// summed in a last entry named `other schemes` (after the sorted ones).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_scheme: Vec<(String, u64)>,
     /// The external hosts linked most, as (host, count), most used first, equal counts by host
@@ -671,7 +673,8 @@ impl LinkStats {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct TableNote {
-    /// The anchor of the table block.
+    /// The anchor of the table block: the one a link gave it (`id:<id>`), else `table:<n>`
+    /// (the HTML reader numbers the data tables of the body from 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
     /// True when the first column holds row headers.

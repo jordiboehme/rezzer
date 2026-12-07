@@ -371,6 +371,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Limit,
         );
     }
+    if book.no_target > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links held login details in their path; their targets were not stored",
+                book.no_target
+            ),
+            LossReason::Unsupported,
+        );
+    }
     if title_links > 0 {
         l.info(
             losses::LINKS,
