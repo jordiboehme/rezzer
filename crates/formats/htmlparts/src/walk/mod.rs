@@ -34,7 +34,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::{Caps, Hidden, NodeId, NodeKind, Ns, Tree, work};
+use crate::{Caps, Hidden, LandmarkKind, Landmarks, NodeId, NodeKind, Ns, Tree, work};
 
 mod inline;
 mod layout;
@@ -103,6 +103,14 @@ pub enum HBlock {
         blocks: Vec<HBlock>,
         id: Option<String>,
     },
+    /// A page landmark (spec 7.1), only when [`WalkOptions::regions`] is set. `label` is its
+    /// `aria-label`, else the text of its `aria-labelledby` targets.
+    Region {
+        kind: LandmarkKind,
+        label: Option<String>,
+        blocks: Vec<HBlock>,
+        id: Option<String>,
+    },
     Table(HTable),
 }
 
@@ -116,7 +124,10 @@ pub struct ControlMap(pub BTreeMap<NodeId, ControlRef>);
 
 /// How the walk reads a page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WalkOptions {}
+pub struct WalkOptions {
+    /// Wrap each landmark element (see [`crate::Landmarks`]) in an [`HBlock::Region`].
+    pub regions: bool,
+}
 
 /// The answer of [`walk`].
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -290,6 +301,11 @@ enum Kind {
     Aside {
         id: Option<String>,
     },
+    Region {
+        kind: LandmarkKind,
+        label: Option<String>,
+        id: Option<String>,
+    },
     Figure {
         id: Option<String>,
         caption: Option<Vec<HInline>>,
@@ -459,6 +475,8 @@ enum Step {
 
 struct Walker<'a> {
     tree: &'a Tree,
+    /// The landmark classifier, when regions are asked for.
+    landmarks: Option<Landmarks<'a>>,
     frames: Vec<Frame>,
     hidden: &'a Hidden,
     /// Open `address` elements: the number of open containers where each started, and
@@ -591,9 +609,10 @@ pub fn walk(
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
 ) -> Walked {
-    let _ = (controls, opts);
+    let _ = controls;
     let mut w = Walker {
         tree,
+        landmarks: opts.regions.then(|| Landmarks::new(tree, hidden)),
         frames: vec![Frame {
             node: None,
             kind: Kind::Root,
@@ -1163,6 +1182,25 @@ impl Walker<'_> {
                 // Its own id, else the id placed in its empty slot ([`Walker::place_ids`]).
                 let own = id_attr(tree, id).or_else(|| self.slot_id.take());
                 let parent = tree.parent(id);
+                // A landmark opens a region of its own. Below the depth cap (a node whose
+                // parent is the flat parent) the walk does not open containers, so none is
+                // opened there.
+                let flat_here = self.flat.is_some() && parent == self.flat;
+                if is_block(local)
+                    && !flat_here
+                    && let Some(l) = self.landmarks.as_mut()
+                    && let Some((kind, label)) = l.classify(id)
+                {
+                    let own = keeps_id(local).then(|| own.clone()).flatten();
+                    return self.push_frame(
+                        id,
+                        Kind::Region {
+                            kind,
+                            label,
+                            id: own,
+                        },
+                    );
+                }
                 let top = self.frames.last().map(|f| (&f.kind, f.node));
                 match local {
                     "br" => {
@@ -1512,6 +1550,18 @@ impl Walker<'_> {
             Kind::Aside { id } => {
                 if !blocks.is_empty() {
                     parent.emit(HBlock::Aside { blocks, id });
+                } else if let Some(id) = id {
+                    parent.emit(id_paragraph(id));
+                }
+            }
+            Kind::Region { kind, label, id } => {
+                if !blocks.is_empty() {
+                    parent.emit(HBlock::Region {
+                        kind,
+                        label,
+                        blocks,
+                        id,
+                    });
                 } else if let Some(id) = id {
                     parent.emit(id_paragraph(id));
                 }

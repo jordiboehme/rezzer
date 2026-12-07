@@ -33,6 +33,7 @@
 mod css;
 mod encoding;
 mod hidden;
+mod landmarks;
 mod parse;
 mod probe;
 mod prolog;
@@ -54,6 +55,7 @@ pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
 pub use hidden::{Hidden, ScopedSheet, hidden, hidden_with};
+pub use landmarks::{LandmarkKind, Landmarks, landmark};
 pub use parse::{
     ParseFacts, Parsed, ParserUsed, WORK_ALLOWANCE, parse_html, parse_page, token_work_bound,
 };

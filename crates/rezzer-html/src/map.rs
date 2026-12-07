@@ -354,7 +354,8 @@ impl<'a> Mapper<'a> {
             | HBlock::Code { id, .. }
             | HBlock::Details { id, .. }
             | HBlock::Figure { id, .. }
-            | HBlock::Aside { id, .. } => id.take(),
+            | HBlock::Aside { id, .. }
+            | HBlock::Region { id, .. } => id.take(),
             HBlock::Table(t) => t.id.take(),
             HBlock::Rule => None,
         };
@@ -514,6 +515,9 @@ impl<'a> Mapper<'a> {
                     });
                 }
             }
+            // Regions are moved or wrapped by a later step; until then the content stays where
+            // it is.
+            HBlock::Region { blocks, .. } => self.into(blocks, depth, out),
             HBlock::Table(t) => self.table(t, out, marks),
         }
     }

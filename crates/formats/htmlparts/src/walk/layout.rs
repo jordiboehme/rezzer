@@ -215,7 +215,9 @@ pub(super) fn resolve(blocks: &mut [HBlock]) -> u32 {
             HBlock::List { items, .. } => {
                 stack.extend(items.iter_mut().flat_map(|i| i.iter_mut()));
             }
-            HBlock::Quote { blocks, .. } | HBlock::Aside { blocks, .. } => {
+            HBlock::Quote { blocks, .. }
+            | HBlock::Aside { blocks, .. }
+            | HBlock::Region { blocks, .. } => {
                 stack.extend(blocks.iter_mut());
             }
             HBlock::Details {
@@ -364,7 +366,9 @@ impl Chunks {
                     HBlock::List { items, .. } => {
                         stack.extend(items.iter().rev().flat_map(|i| i.iter().rev()));
                     }
-                    HBlock::Quote { blocks, .. } | HBlock::Aside { blocks, .. } => {
+                    HBlock::Quote { blocks, .. }
+                    | HBlock::Aside { blocks, .. }
+                    | HBlock::Region { blocks, .. } => {
                         stack.extend(blocks.iter().rev());
                     }
                     HBlock::Details {
