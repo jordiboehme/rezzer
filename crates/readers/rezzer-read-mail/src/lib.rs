@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+mod body;
 mod envelope;
 mod parts;
 

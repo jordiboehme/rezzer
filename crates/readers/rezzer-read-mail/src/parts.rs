@@ -73,22 +73,33 @@ fn is_forward(part: &Part) -> bool {
     )
 }
 
-/// Whether `part` is shown as body text: a text or HTML part in the body lists of its
-/// message (RFC 8621 section 4.1.4, as `mimeparts` gives them) that has its bytes. Such a part
-/// is never in the parts table and never derived; every other part of the scope is listed. A
-/// body part without bytes (cut by a cap, or a header block cut so that its type is not known)
-/// shows nothing, so it is listed with its loss. A part of a `multipart/encrypted` is
-/// ciphertext, never body text, whatever its type: it is listed as encrypted. The body choice
-/// (Task 10b-1) picks among these parts only, so no part is both or neither.
-pub(crate) fn is_body_text(part: &Part) -> bool {
+/// Whether `part` is a body part: a text or HTML part in the body lists of its message
+/// (RFC 8621 section 4.1.4, as `mimeparts` gives them) of the mail itself, with or without
+/// bytes. A part of a `multipart/encrypted` is ciphertext, never a body part, whatever its
+/// type: it is listed as encrypted, and the encrypted loss stands for it.
+pub(crate) fn is_body_part(part: &Part) -> bool {
     in_scope(part)
         && !is_forward(part)
-        && part.bytes().is_some()
         && part.multipart.as_deref() != Some("multipart/encrypted")
         && matches!(
             part.role,
             PartRole::TextBody | PartRole::HtmlBody | PartRole::Copied
         )
+}
+
+/// Whether `part` is HTML.
+pub(crate) fn is_html(part: &Part) -> bool {
+    part.media_type == "text/html"
+}
+
+/// Whether `part` is shown as body text: a body part ([`is_body_part`]) that is not HTML and
+/// has its bytes. This is the one rule of the body choice: the body (`crate::body`) shows
+/// exactly these parts, and the parts table lists every other part of the scope, so no part
+/// is both or neither. A body part without bytes (cut by a cap, or a header block cut so that
+/// its type is not known) shows nothing, so it is listed with its loss. An HTML body part is
+/// not shown until the HTML reader is in this build: it is listed as `html body`.
+pub(crate) fn is_body_text(part: &Part) -> bool {
+    is_body_part(part) && !is_html(part) && part.bytes().is_some()
 }
 
 /// The ids of the forwards of the mail itself.
@@ -309,6 +320,7 @@ enum Kind {
     Forward,
     Encrypted,
     MaybeEncrypted,
+    HtmlBody,
     Signature,
     Inline,
     Attachment,
@@ -322,6 +334,7 @@ impl Kind {
             Kind::Forward => "forward",
             Kind::Encrypted => "encrypted",
             Kind::MaybeEncrypted => "may be encrypted",
+            Kind::HtmlBody => "html body",
             Kind::Signature => "signature",
             Kind::Inline => "inline",
             Kind::Attachment => "attachment",
@@ -375,7 +388,7 @@ fn smime(part: &Part) -> Option<Kind> {
 
 /// The id of the multipart that holds part `id` (`2.1` gives `2`); `None` for the mail's own
 /// multipart.
-fn holder(id: &str) -> Option<&str> {
+pub(crate) fn holder(id: &str) -> Option<&str> {
     id.rsplit_once('.').map(|(prefix, _)| prefix)
 }
 
@@ -497,7 +510,9 @@ pub(crate) fn read_parts(
                 Severity::Warning,
             )),
             Kind::Forward => forward(part, bytes, &mut out, losses),
-            Kind::Encrypted | Kind::MaybeEncrypted | Kind::Signature => {}
+            // An HTML body is the body's (Task 25 reads it in place), never a document of its
+            // own.
+            Kind::Encrypted | Kind::MaybeEncrypted | Kind::Signature | Kind::HtmlBody => {}
             Kind::Attachment => attachment(part, bytes, &mut out),
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {
@@ -545,6 +560,8 @@ fn kind(part: &Part, encrypted: &[(String, Kind)]) -> Kind {
         *kind
     } else if SIGNATURE_TYPES.contains(&part.media_type.as_str()) {
         Kind::Signature
+    } else if is_body_part(part) && is_html(part) {
+        Kind::HtmlBody
     } else if part.role == PartRole::MediaBody {
         Kind::Inline
     } else if part.filename.is_some() || part.disposition.as_deref() == Some("attachment") {

@@ -3213,11 +3213,13 @@ dependencies = [
 name = "rezzer-read-mail"
 version = "0.1.1"
 dependencies = [
+ "encoding_rs",
  "mailstore",
  "mimeparts",
  "percent-encoding",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-render",
  "sha2",
 ]
 

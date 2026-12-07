@@ -18,7 +18,7 @@ use rezzer_model::{
     ReadOptions, ReadOutcome, ReaderInfo, Severity, Source, source_info,
 };
 
-use crate::{MailRead, MessageContext, READER_ID, parts};
+use crate::{MailRead, MessageContext, READER_ID, body, parts};
 
 /// The loss of a mail without a Message-ID field.
 const NO_MESSAGE_ID: &str = "no Message-ID: replies cannot point to this mail";
@@ -104,7 +104,10 @@ pub(crate) fn read(
     };
     let mut losses = parts::problem_losses(&message, &caps);
     let mut mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
+    body::header_losses(&message, &mut losses);
+    doc.body = body::head(&mail, ctx, budget);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
+    doc.body.extend(body::read(&message, budget, &mut losses));
     mail.attachments = parts.attachments;
     mail.forwards = parts.forwards;
     doc.facets.links = links(&mail);
