@@ -166,6 +166,60 @@ fn settings_fingerprint_is_the_hash_of_the_documented_input() {
         serde_json::to_string(&limits).unwrap()
     );
     assert_eq!(fp(&p, &Request::default()), sha256_hex(input.as_bytes()));
+
+    // With addresses the input gains one line at its end: the normalized addresses.
+    let req = Request {
+        account_addresses: Some(vec![
+            " B@Example.org".to_string(),
+            "a@example.com".to_string(),
+        ]),
+        ..Request::default()
+    };
+    let with_addresses = format!("{input}account_addresses=a@example.com,b@example.org\n");
+    assert_eq!(fp(&p, &req), sha256_hex(with_addresses.as_bytes()));
+    // An empty list adds no line.
+    let empty = Request {
+        account_addresses: Some(Vec::new()),
+        ..Request::default()
+    };
+    assert_eq!(fp(&p, &empty), sha256_hex(input.as_bytes()));
+}
+
+#[test]
+fn fingerprint_changes_with_account_addresses() {
+    let p = pipeline(Config::default());
+    let with = |list: &[&str]| {
+        fp(
+            &p,
+            &Request {
+                account_addresses: Some(list.iter().map(|a| a.to_string()).collect()),
+                ..Request::default()
+            },
+        )
+    };
+    let base = fp(&p, &Request::default());
+    assert_ne!(with(&["me@example.org"]), base);
+    assert_ne!(with(&["me@example.org"]), with(&["me@example.net"]));
+    // Case, order, spaces and doubles do not change the output, so not the fingerprint.
+    assert_eq!(
+        with(&["B@example.org", "a@example.org"]),
+        with(&[" a@Example.org", "b@example.org", "A@example.org"])
+    );
+    // The config's addresses count when the request says nothing.
+    let mut config = Config::default();
+    config.mail.account_addresses = vec!["me@example.org".to_string()];
+    let configured = pipeline(config);
+    assert_ne!(fp(&configured, &Request::default()), base);
+    assert_eq!(
+        fp(&configured, &Request::default()),
+        fp(
+            &configured,
+            &Request {
+                account_addresses: Some(vec!["ME@example.org".to_string()]),
+                ..Request::default()
+            }
+        )
+    );
 }
 
 #[test]

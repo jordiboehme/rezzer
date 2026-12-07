@@ -30,6 +30,9 @@
 //! [read]
 //! table_style = "records"
 //! notes = "full"
+//!
+//! [mail]
+//! account_addresses = ["me@example.org"]
 //! ```
 
 use std::ffi::OsStr;
@@ -56,6 +59,17 @@ pub struct Config {
     pub cache_max_bytes: u64,
     pub enrich: EnrichOptions,
     pub read: ReadDefaults,
+    pub mail: MailConfig,
+}
+
+/// Settings for reading mail, from the `[mail]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailConfig {
+    /// The user's own addresses, so the mail reader can tell which mails the user sent. They
+    /// are personal data: never put them in a log, an error or the output. Use
+    /// `Pipeline::account_addresses` to get them normalized (and a request's override).
+    pub account_addresses: Vec<String>,
 }
 
 /// Defaults for how a read is written, from the `[read]` table.
@@ -90,6 +104,7 @@ impl Default for Config {
             cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
             enrich: EnrichOptions::default(),
             read: ReadDefaults::default(),
+            mail: MailConfig::default(),
         }
     }
 }
@@ -112,6 +127,7 @@ struct ConfigFile {
     cache_max_bytes: Option<u64>,
     enrich: EnrichFile,
     read: ReadFile,
+    mail: MailConfig,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -219,6 +235,7 @@ impl Config {
                 disabled: file.enrich.disabled,
             },
             read: ReadDefaults { table_style, notes },
+            mail: file.mail,
         })
     }
 }

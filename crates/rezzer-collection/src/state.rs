@@ -288,7 +288,10 @@ pub const FINGERPRINT_SKIPPED_LIMITS: [&str; 2] = ["max_inline_bytes", "page_tok
 /// size, table style, notes, sections, math, sheets, output kind, the disabled enrich passes
 /// (`enrich`, known names sorted), whether a password is given (`password=yes|no`, never
 /// the password), `geometry`, and `limits`: the JSON of the [`FINGERPRINT_LIMITS`] fields
-/// (keys sorted). `BUILD_ID` is not an input, so a dev build does not convert everything
+/// (keys sorted). When the normalized account addresses ([`Pipeline::account_addresses`]) are
+/// not empty, a last line `account_addresses=` follows, the addresses joined with a comma (a
+/// comma or backslash in one gets a backslash); with none the input has no such line, so
+/// every fingerprint from before keeps its bytes. `BUILD_ID` is not an input, so a dev build does not convert everything
 /// again. Sections are listed in output order (`all` when none are asked for); sheet names
 /// are joined with a comma, and a comma or backslash in a name gets a backslash. A
 /// serialisation failure is an error, never an empty value.
@@ -337,7 +340,13 @@ pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String
     // feature (a Value object is a BTreeMap); a test pins the order, so turning it on is noticed.
     let limits = serde_json::to_string(&limits)
         .map_err(|e| ConvertError::State(format!("the limits cannot be serialised: {e}")))?;
-    let input = format!(
+    let addresses = pipeline
+        .account_addresses(req)
+        .iter()
+        .map(|a| a.replace('\\', "\\\\").replace(',', "\\,"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut input = format!(
         "rezzer/{VERSION}\npart_size={part_size}\ntable_style={}\nnotes={}\nsections={sections}\n\
          math={}\nsheets={sheets}\noutput={output}\nenrich={}\npassword={password}\n\
          geometry={}\nlimits={limits}\n",
@@ -347,6 +356,9 @@ pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String
         enrich.join(","),
         req.geometry,
     );
+    if !addresses.is_empty() {
+        input.push_str(&format!("account_addresses={addresses}\n"));
+    }
     let digest = Sha256::digest(input.as_bytes());
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }

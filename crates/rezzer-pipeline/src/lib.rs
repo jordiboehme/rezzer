@@ -33,8 +33,8 @@ use rezzer_model::{
 use rezzer_render::{RenderOptions, UnitMeta};
 
 pub use config::{
-    CacheOs, Config, ConfigError, DEFAULT_CACHE_MAX_BYTES, ReadDefaults, cache_dir_from,
-    config_path_from,
+    CacheOs, Config, ConfigError, DEFAULT_CACHE_MAX_BYTES, MailConfig, ReadDefaults,
+    cache_dir_from, config_path_from,
 };
 pub use files::{
     bundle_name, folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash,
@@ -115,6 +115,10 @@ pub struct Request {
     /// Ask the reader for page geometry. Such a run neither looks up nor stores the cache,
     /// because the cache keeps the serialized model, which has no geometry.
     pub geometry: bool,
+    /// The user's own addresses for the mail reader; `None` takes the config's
+    /// `[mail] account_addresses`, `Some` replaces them (an empty list means none). See
+    /// [`Pipeline::account_addresses`]. Personal data: never shown in Debug, logs or errors.
+    pub account_addresses: Option<Vec<String>>,
 }
 
 impl Default for Request {
@@ -132,6 +136,7 @@ impl Default for Request {
             notes: None,
             sheets: Vec::new(),
             geometry: false,
+            account_addresses: None,
         }
     }
 }
@@ -151,6 +156,10 @@ impl fmt::Debug for Request {
             .field("notes", &self.notes)
             .field("sheets", &self.sheets)
             .field("geometry", &self.geometry)
+            .field(
+                "account_addresses",
+                &self.account_addresses.as_ref().map(|a| a.len()),
+            )
             .finish()
     }
 }
@@ -305,6 +314,23 @@ impl Pipeline {
 
     pub fn registry(&self) -> &Registry {
         &self.registry
+    }
+
+    /// The user's own addresses for this run: the request's list when it has one, else the
+    /// config's. Trimmed, lowercased, sorted and without doubles or empty entries.
+    pub fn account_addresses(&self, req: &Request) -> Vec<String> {
+        let list = req
+            .account_addresses
+            .as_ref()
+            .unwrap_or(&self.config.mail.account_addresses);
+        let mut out: Vec<String> = list
+            .iter()
+            .map(|a| a.trim().to_lowercase())
+            .filter(|a| !a.is_empty())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Reads the file at `path`. A file that cannot be opened gives a failed result without
