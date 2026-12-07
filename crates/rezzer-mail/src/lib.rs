@@ -835,8 +835,10 @@ fn part_shown(part: &DerivedPart) -> String {
 /// [[attachment/<k>]]` becomes `[[mail/<key>]]`, the mail facts list it under `forwards`, not
 /// `attachments`. Past `max` (the depth limit, as the reader applies it to forwards) it stays
 /// an attachment, read as a plain attachment document without its own parts, and a Warning
-/// says so. A forward or attached mail with the holder's own key is not derived (it would
-/// replace the holder's document): its link goes and a Warning names it.
+/// says so. An attached mail with the key of a mail in `above` (the holder's own or one it
+/// lies in) stays a plain attachment, as past the depth limit, with a Warning: as a mail its
+/// document would replace that mail's. A forward (`message/rfc822`) with such a key is not
+/// derived: its link goes and a Warning names it.
 fn route_parts(
     p: &Pipeline,
     depth: u32,
@@ -858,6 +860,33 @@ fn route_parts(
             .map_or(part.key.as_str(), |r| r.mail_ref.key.as_str());
         let document = &mut outcome.document;
         if !plain && above.iter().any(|k| k == key) {
+            let whose = if above.last().map(String::as_str) == Some(key) {
+                "this mail's own key"
+            } else {
+                "the key of a mail this mail lies in,"
+            };
+            let replaced = if above.last().map(String::as_str) == Some(key) {
+                "this mail's"
+            } else {
+                "that mail's"
+            };
+            if part.kind == DerivedKind::Attachment {
+                // An attached mail stays what it is in the holder: a plain attachment, under
+                // its link and its entry in the facts.
+                document.losses.push(Loss {
+                    location: format!("part/{}", part.part),
+                    what: format!(
+                        "{} holds a mail with {whose} {key}: kept as a plain attachment, not \
+                         read as a mail, its document would replace {replaced}",
+                        part_shown(&part)
+                    ),
+                    why: LossReason::Damaged,
+                    severity: Severity::Warning,
+                });
+                partial(&mut outcome.completeness);
+                push_part(&mut kept, derived_of(part, None, None, child, above));
+                continue;
+            }
             let old = match part.kind {
                 DerivedKind::Attachment => format!("attachment/{}", part.key),
                 DerivedKind::Forward => format!("mail/{}", part.key),
@@ -872,20 +901,11 @@ fn route_parts(
                     DerivedKind::Forward => mail.forwards.retain(|f| f.key != part.key),
                 }
             }
-            let whose = if above.last().map(String::as_str) == Some(key) {
-                "this mail's own key"
-            } else {
-                "the key of a mail this mail lies in,"
-            };
-            let replaced = if above.last().map(String::as_str) == Some(key) {
-                "this mail's document"
-            } else {
-                "that mail's document"
-            };
             document.losses.push(Loss {
                 location: format!("part/{}", part.part),
                 what: format!(
-                    "{} holds a mail with {whose} {key}: not read, it would replace {replaced}",
+                    "{} holds a mail with {whose} {key}: not read, it would replace {replaced} \
+                     document",
                     part_shown(&part)
                 ),
                 why: LossReason::Damaged,

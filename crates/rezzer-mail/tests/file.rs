@@ -1021,9 +1021,27 @@ fn a_mail_with_the_key_of_an_outer_mail_is_not_derived() {
         .unwrap();
     let middle_md = text(&out.join(format!("{middle_target}.md")));
     assert!(
-        middle_md.contains("the key of a mail this mail lies in"),
+        middle_md.contains("the key of a mail this mail lies in")
+            && middle_md.contains("kept as a plain attachment"),
         "{middle_md}"
     );
+    // Ruled concern 4: the attached copy is kept as a plain attachment, without mail identity.
+    let copy_md = links(&middle_md)
+        .into_iter()
+        .filter(|l| l.starts_with("attachment/"))
+        .map(|l| text(&out.join(format!("{l}.md"))))
+        .find(|md| md.contains("Hello Bert"))
+        .unwrap_or_else(|| panic!("the attached copy is not kept: {middle_md}"));
+    assert!(
+        line(&copy_md, "resource:").contains("attachment:"),
+        "{copy_md}"
+    );
+    for key in ["mail_key:", "mail_id:", "mail_thread:"] {
+        assert!(
+            !frontmatter(&copy_md).iter().any(|l| l.starts_with(key)),
+            "{copy_md}"
+        );
+    }
     every_part_link_has_a_target(&out);
 }
 
@@ -1718,4 +1736,94 @@ fn an_emlx_is_framed_before_the_read() {
     let report = converted(&p, &path, &out);
     let md = mail_md(&out, &report.mail);
     assert!(md.contains("no property list"), "{md}");
+}
+
+/// A mail with an inline picture and a text attachment `notes.txt`.
+fn pictured_mail(id: &str) -> Vec<u8> {
+    let mut text = head(id, "A chart", "");
+    text.push_str(
+        "Content-Type: multipart/mixed; boundary=\"MIX\"\r\n\
+         \r\n\
+         --MIX\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         \r\n\
+         Before the picture.\r\n\
+         --MIX\r\n\
+         Content-Type: image/png; name=\"chart.png\"\r\n\
+         Content-Disposition: inline; filename=\"chart.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         iVBORw0KGgo=\r\n\
+         --MIX\r\n\
+         Content-Type: text/plain; name=\"notes.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+         \r\n\
+         Notes of the chart.\r\n\
+         --MIX--\r\n",
+    );
+    text.into_bytes()
+}
+
+/// Re-review N1: a mail document that is written while its picture is not is in the report,
+/// the error is said, and its parts are written (a single file and an mbox).
+#[cfg(unix)]
+#[test]
+fn a_picture_write_error_keeps_the_mail_and_its_parts() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = pipeline();
+    let pictured = pictured_mail("pictured-error@example.org");
+    let other = mail("other-error@example.org", &[]);
+    let key = {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("probe");
+        converted(&p, &write(&dir.path().join("p.eml"), &pictured), &probe).mail
+    };
+    for mbox in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = if mbox {
+            write(&dir.path().join("two.mbox"), &mbox_of(&[&pictured, &other]))
+        } else {
+            write(&dir.path().join("pictured.eml"), &pictured)
+        };
+        let out = dir.path().join("out");
+        let assets = out.join(MAIL_DIR).join(format!("{key}.assets"));
+        std::fs::create_dir_all(&assets).unwrap();
+        std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let got = convert_file(&p, &path, &request(), &out);
+        std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let report = got.unwrap_or_else(|e| panic!("mbox {mbox}: {e}"));
+        let doc = format!("{MAIL_DIR}/{key}.md");
+        assert!(
+            report.written.iter().any(|w| w.path == doc),
+            "mbox {mbox}: {report:?}"
+        );
+        assert!(report.mails.contains(&key), "mbox {mbox}: {report:?}");
+        assert!(
+            report.message.as_deref().is_some_and(|m| m.contains(&key)),
+            "mbox {mbox}: {:?}",
+            report.message
+        );
+        assert_eq!(report.completeness, Completeness::Partial);
+        let all: String = snapshot(&out)
+            .into_iter()
+            .map(|(_, b)| String::from_utf8_lossy(&b).to_string())
+            .collect();
+        assert!(all.contains("Notes of the chart."), "mbox {mbox}: {all}");
+        every_part_link_has_a_target(&out);
+    }
+}
+
+/// Re-review N3: a forward of a mail the same mbox holds byte for byte is no differing copy.
+#[test]
+fn a_forward_of_an_identical_mail_of_the_mbox_is_no_difference() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let top = mail("same-bytes@example.org", &[]);
+    let fwd = forwarding("carries-same@example.org", &top);
+    let path = write(&dir.path().join("same.mbox"), &mbox_of(&[&top, &fwd]));
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.message, None);
+    assert_eq!(report.completeness, Completeness::Complete);
+    every_part_link_has_a_target(&out);
 }

@@ -1214,22 +1214,28 @@ fn a_mail_with_its_holders_key_is_not_derived() {
     let dir = tempfile::tempdir().unwrap();
     let root = Folder::create(dir.path()).unwrap();
     let p = pipeline();
-    // An attached copy with the holder's Message-ID.
+    // An attached copy with the holder's Message-ID: kept as a plain attachment (ruled
+    // concern 4 of Task 14), never as the holder's mail.
     let copy = String::from_utf8(mail("self@example.org", &[])).unwrap();
     let outer = with_attached_mail("self@example.org", "copy.bin", &copy);
     let done = read(&p, outer.into_bytes(), &root);
-    assert!(done.derived.is_empty(), "{:?}", done.derived);
+    assert_eq!(done.derived.len(), 1, "{:?}", done.derived);
+    assert_eq!(done.derived[0].kind, DerivedKind::Attachment);
+    assert_eq!(done.derived[0].mail_format, None);
+    assert!(matches!(&done.derived[0].bytes, DerivedBytes::Memory(b) if b == copy.as_bytes()));
     let key = done.facts.as_ref().unwrap().key.clone();
     let doc = done.result.document.as_ref().unwrap();
     let loss = doc
         .losses
         .iter()
-        .find(|l| l.what.contains("own key"))
+        .find(|l| l.what.contains("own key") && l.what.contains("kept as a plain attachment"))
         .unwrap_or_else(|| panic!("no own-key loss: {:#?}", doc.losses));
     assert_eq!(loss.severity, rezzer_model::Severity::Warning);
     let md = text(&dir.path().join(MAIL_DIR).join(format!("{key}.md")));
     assert!(md.contains("See attached."), "{md}");
     assert!(!md.contains(&format!("[[mail/{key}]]")), "{md}");
+    let target = format!("[[attachment/{}]]", done.derived[0].key);
+    assert!(md.contains(&target), "{md}");
 
     // A message/rfc822 forward with the holder's Message-ID.
     let dir = tempfile::tempdir().unwrap();

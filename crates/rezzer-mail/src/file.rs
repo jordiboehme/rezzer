@@ -770,6 +770,27 @@ struct Report {
 impl Report {
     /// Adds the result of the document `dir/key` (`key` empty for a mail without a key).
     fn add(&mut self, dir: &str, key: &str, result: &RunResult) {
+        self.add_written(dir, result);
+        let losses = result
+            .document
+            .as_ref()
+            .map_or(0, |d| d.losses.len() as u64);
+        let id = format!("{dir}/{key}");
+        match self.documents.iter_mut().find(|(d, _, _)| *d == id) {
+            Some(old) => *old = (id, losses, result.completeness),
+            None => self.documents.push((id, losses, result.completeness)),
+        }
+        match &result.message {
+            Some(message) => self.messages.push(message.clone()),
+            None if result.held => self.messages.push(format!(
+                "{dir}/{key}.md is not written: a path it writes is held"
+            )),
+            None => {}
+        }
+    }
+
+    /// Adds the files `result` wrote under `dir`, also when its document is not written.
+    fn add_written(&mut self, dir: &str, result: &RunResult) {
         for w in &result.written {
             let path = format!("{dir}/{}", w.path);
             let file = WrittenFile {
@@ -788,22 +809,6 @@ impl Report {
                 Some(old) => *old = file,
                 None => self.written.push(file),
             }
-        }
-        let losses = result
-            .document
-            .as_ref()
-            .map_or(0, |d| d.losses.len() as u64);
-        let id = format!("{dir}/{key}");
-        match self.documents.iter_mut().find(|(d, _, _)| *d == id) {
-            Some(old) => *old = (id, losses, result.completeness),
-            None => self.documents.push((id, losses, result.completeness)),
-        }
-        match &result.message {
-            Some(message) => self.messages.push(message.clone()),
-            None if result.held => self.messages.push(format!(
-                "{dir}/{key}.md is not written: a path it writes is held"
-            )),
-            None => {}
         }
     }
 
@@ -852,6 +857,30 @@ struct Run {
     /// The mail keys of the call, each with the hash of the copy its document is written from:
     /// the file's own mails from the start (an mbox's chosen copies), forwards as written.
     mails: HashMap<String, String>,
+    /// A test seam: the read of message `index` of an mbox in walk 1 or 2 fails when this
+    /// says so, as an I/O error or a change between the walks would make it fail.
+    #[cfg(test)]
+    fail_read: Option<Box<dyn Fn(u8, u64) -> bool>>,
+}
+
+impl Run {
+    /// The message of `span` in walk `walk` (1 for the keys, 2 for the writes).
+    fn read_span(&self, span: &Span, file: &mut MailFile, walk: u8) -> Result<Vec<u8>, String> {
+        #[cfg(test)]
+        if self
+            .fail_read
+            .as_ref()
+            .is_some_and(|fail| fail(walk, span.index))
+        {
+            return Err(format!(
+                "cannot read message {} of {}: a test makes it fail",
+                span.index + 1,
+                file.shown()
+            ));
+        }
+        let _ = walk;
+        span.message(file)
+    }
 }
 
 /// Writes the mail `bytes` (named `name`, read with `ctx`) and every part it holds into `out`:
@@ -874,28 +903,38 @@ fn convert_mail(
     report: &mut Report,
 ) -> Converted {
     report.mail_seen = true;
+    let same = same_mail_hash(&bytes);
     let mail = read_mail(p, name, bytes, ctx, req, Some(out));
     let key = mail
         .facts
         .as_ref()
         .map(|f| f.key.clone())
         .unwrap_or_default();
-    if let Some(error) = &mail.result.write_error {
-        return Converted::Stopped(format!(
-            "{MAIL_DIR}/{key}.md cannot be written: {error}; none of its parts are written"
-        ));
-    }
-    if mail.result.held {
-        let why = mail
-            .result
-            .message
-            .clone()
-            .unwrap_or_else(|| "a path it writes is held".to_string());
-        return Converted::Stopped(format!(
-            "{MAIL_DIR}/{key}.md is not written: {why}; none of its parts are written"
-        ));
+    if mail.result.main_file.is_none() {
+        let why = match (&mail.result.write_error, mail.result.held) {
+            (Some(error), _) => Some(format!("it cannot be written: {error}")),
+            (None, true) => Some(
+                mail.result
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "a path it writes is held".to_string()),
+            ),
+            (None, false) => None,
+        };
+        if let Some(why) = why {
+            report.add_written(MAIL_DIR, &mail.result);
+            return Converted::Stopped(format!(
+                "{MAIL_DIR}/{key}.md is not written: {why}; none of its parts are written"
+            ));
+        }
     }
     report.add(MAIL_DIR, &key, &mail.result);
+    if let Some(error) = &mail.result.write_error {
+        // The document is written; a picture of it or the clean-up of its folder is not.
+        report
+            .messages
+            .push(format!("{MAIL_DIR}/{key}.md is written, but {error}"));
+    }
     if mail.result.completeness != Completeness::Failed {
         report.mail_read = true;
     }
@@ -903,13 +942,7 @@ fn convert_mail(
         if !report.mails.contains(&key) {
             report.mails.push(key.clone());
         }
-        let sha256 = mail
-            .result
-            .document
-            .as_ref()
-            .map(|d| d.source.sha256.clone())
-            .unwrap_or_default();
-        run.mails.entry(key).or_insert(sha256);
+        run.mails.entry(key).or_insert(same);
     }
     collect_names(&mut run.names, mail.facts.as_ref());
     let holder = ctx.partial.map(|_| String::new());
@@ -936,16 +969,26 @@ fn convert_mail(
         };
         let all: Vec<String> = match d.kind {
             DerivedKind::Forward => {
-                if let Some(sha256) = run.mails.get(&key) {
-                    if *sha256 != d.sha256 {
-                        report.messages.push(format!(
+                let same = match &d.bytes {
+                    DerivedBytes::Memory(bytes) => Some(same_mail_hash(bytes)),
+                    DerivedBytes::Spilled { .. } => None,
+                };
+                if let Some(written) = run.mails.get(&key) {
+                    match same {
+                        Some(same) if same == *written => {}
+                        Some(_) => report.messages.push(format!(
                             "{MAIL_DIR}/{key}.md is written once in this call: a forwarded \
                              copy that differs from the one written is not written"
-                        ));
+                        )),
+                        None => report.messages.push(format!(
+                            "{MAIL_DIR}/{key}.md is written once in this call: a forwarded \
+                             copy too large to compare in memory is not written"
+                        )),
                     }
                     continue;
                 }
-                run.mails.insert(key.clone(), d.sha256.clone());
+                run.mails
+                    .insert(key.clone(), same.unwrap_or_else(|| d.sha256.clone()));
                 Vec::new()
             }
             DerivedKind::Attachment => {
@@ -973,6 +1016,17 @@ fn convert_mail(
         queue.extend(done.derived.into_iter().map(|d| (d, prefix.clone())));
     }
     Converted::Done
+}
+
+/// The hash two copies of one mail are compared by in [`Run::mails`]: the bytes without the
+/// line ends they end in. An mbox message keeps the blank line before the next separator, a
+/// forwarded part does not; only the comparison uses this hash, never a document.
+fn same_mail_hash(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .rposition(|b| !matches!(b, b'\r' | b'\n'))
+        .map_or(0, |i| i + 1);
+    sha256_hex(&bytes[..end])
 }
 
 /// What [`convert_mail`] did with a mail.
@@ -1124,6 +1178,11 @@ fn mbox_count(file: &mut MailFile, max: u64) -> u64 {
 /// smallest hash (the first of identical ones), with the number of copies and whether they
 /// differ; the report names each copy left out. A message whose document cannot be written
 /// is said in the report, and the next message is written.
+///
+/// The file is walked twice: once for the keys, once for the writes. No failed read is
+/// silent. When the chosen copy cannot be read in the second walk, the next copy in (hash,
+/// index) order is written. A message that could not be read in the first walk is said; when
+/// it reads in the second, it is written only when no other message has its key.
 fn convert_mbox(
     p: &Pipeline,
     file: &mut MailFile,
@@ -1136,74 +1195,163 @@ fn convert_mbox(
     let (spans, file_losses) = mbox_spans(file, max).map_err(MailError::Source)?;
     let addresses = p.account_addresses(req);
     let reads = reads_for(p);
-    // First walk: the key of each message, so the chosen copy does not depend on the order.
-    let mut keys: Vec<Option<String>> = Vec::with_capacity(spans.len());
+    // Walk 1: the key of each message, so the chosen copy does not depend on the order, and
+    // the hash a forward is compared by ([`same_mail_hash`]).
+    let mut keys: Vec<Result<Option<String>, String>> = Vec::with_capacity(spans.len());
+    let mut same: Vec<String> = Vec::with_capacity(spans.len());
     for span in &spans {
-        keys.push(match span.message(file) {
-            Ok(bytes) => message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox).map(|k| k.key),
-            Err(_) => None,
-        });
+        let read = run.read_span(span, file, 1);
+        same.push(read.as_deref().map(same_mail_hash).unwrap_or_default());
+        keys.push(read.map(|bytes| {
+            message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox).map(|k| k.key)
+        }));
     }
-    // The copies of each key: (hash, message index).
-    let mut copies: HashMap<&str, Vec<(&str, u64)>> = HashMap::new();
-    for (span, key) in spans.iter().zip(&keys) {
-        if let Some(key) = key {
-            copies
-                .entry(key.as_str())
-                .or_default()
-                .push((span.sha256.as_str(), span.index));
+    // The copies of each key in (hash, index) order, as positions in `spans`.
+    let mut copies: HashMap<String, Vec<usize>> = HashMap::new();
+    for (at, key) in keys.iter().enumerate() {
+        if let Ok(Some(key)) = key {
+            copies.entry(key.clone()).or_default().push(at);
         }
     }
-    let chosen: HashMap<String, (String, u64, MailCopies)> = copies
-        .into_iter()
-        .map(|(key, all)| {
-            let (sha256, index) = *all.iter().min().unwrap_or(&("", 0));
-            let differ = all.iter().any(|(other, _)| *other != sha256);
-            let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
-            (
-                key.to_string(),
-                (sha256.to_string(), index, MailCopies { count, differ }),
-            )
-        })
-        .collect();
-    for (key, (sha256, _, _)) in &chosen {
-        run.mails.insert(key.clone(), sha256.clone());
+    for all in copies.values_mut() {
+        all.sort_by(|a, b| {
+            (spans[*a].sha256.as_str(), spans[*a].index)
+                .cmp(&(spans[*b].sha256.as_str(), spans[*b].index))
+        });
     }
-    for (span, key) in spans.into_iter().zip(keys) {
-        let bytes = match span.message(file) {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                report.messages.push(message);
+    for (key, all) in &copies {
+        run.mails.insert(key.clone(), same[all[0]].clone());
+    }
+    let ctx_of = |notes: Vec<Loss>, mail_copies: Option<MailCopies>| {
+        let mut ctx = MessageContext::alone(SourceFormat::Mbox);
+        ctx.reads = &reads;
+        ctx.account_addresses = &addresses;
+        ctx.notes = notes;
+        ctx.copies = mail_copies;
+        ctx
+    };
+    // Walk 2. A key is written at the place of its chosen copy.
+    for (at, key) in keys.iter().enumerate() {
+        let span = &spans[at];
+        let key = match key {
+            Ok(key) => key.clone(),
+            Err(why) => {
+                // Not read in walk 1: its key is not known to the copy rule.
+                let bytes = match run.read_span(span, file, 2) {
+                    Ok(bytes) => bytes,
+                    Err(again) => {
+                        report.messages.push(again);
+                        continue;
+                    }
+                };
+                let key = message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox).map(|k| k.key);
+                if let Some(key) = key.as_ref().filter(|k| run.mails.contains_key(*k)) {
+                    report.messages.push(format!(
+                        "message {} could not be read when the copies were compared ({why}): \
+                         it has the key {key} of another message of the file and is not written",
+                        span.index + 1
+                    ));
+                    continue;
+                }
+                report.messages.push(format!(
+                    "message {} could not be read when the copies were compared ({why}): it is \
+                     written, read the second time",
+                    span.index + 1
+                ));
+                if let Some(key) = key {
+                    run.mails.insert(key, same_mail_hash(&bytes));
+                }
+                write_message(
+                    p,
+                    bytes,
+                    &ctx_of(span.notes.clone(), None),
+                    req,
+                    out,
+                    run,
+                    report,
+                );
                 continue;
             }
         };
-        let mut ctx = MessageContext::alone(SourceFormat::Mbox);
-        if let Some((_, index, mail_copies)) = key.as_ref().and_then(|k| chosen.get(k)) {
-            if *index != span.index {
-                report.messages.push(format!(
-                    "message {} is a copy of the mail {} of message {} of the file: one \
-                     document is written, from the copy with the smallest hash",
-                    span.index + 1,
-                    key.as_deref().unwrap_or_default(),
-                    index + 1
-                ));
-                continue;
+        let Some(all) = key.as_ref().and_then(|k| copies.get(k)) else {
+            match run.read_span(span, file, 2) {
+                Ok(bytes) => write_message(
+                    p,
+                    bytes,
+                    &ctx_of(span.notes.clone(), None),
+                    req,
+                    out,
+                    run,
+                    report,
+                ),
+                Err(message) => report.messages.push(message),
             }
-            if mail_copies.count > 1 {
-                ctx.copies = Some(mail_copies.clone());
+            continue;
+        };
+        let key = key.unwrap_or_default();
+        // Only at the place of the first copy in the file: the key is written once.
+        if all.iter().min() != Some(&at) {
+            continue;
+        }
+        let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+        let differ = all.iter().any(|i| spans[*i].sha256 != spans[all[0]].sha256);
+        let mail_copies = (count > 1).then_some(MailCopies { count, differ });
+        let mut written: Option<usize> = None;
+        for &i in all {
+            match run.read_span(&spans[i], file, 2) {
+                Ok(bytes) => {
+                    run.mails.insert(key.clone(), same_mail_hash(&bytes));
+                    let ctx = ctx_of(spans[i].notes.clone(), mail_copies.clone());
+                    write_message(p, bytes, &ctx, req, out, run, report);
+                    written = Some(i);
+                    break;
+                }
+                Err(message) => report.messages.push(message),
             }
         }
-        ctx.reads = &reads;
-        ctx.account_addresses = &addresses;
-        ctx.notes = span.notes;
-        if let Converted::Stopped(why) =
-            convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, run, report)
-        {
-            report.messages.push(why);
+        match written {
+            Some(w) => {
+                let rule = if w == all[0] {
+                    "the copy with the smallest hash"
+                } else {
+                    "the copy with the smallest hash that could be read"
+                };
+                for &i in all.iter().filter(|i| **i != w) {
+                    report.messages.push(format!(
+                        "message {} is a copy of the mail {key} of message {} of the file: one \
+                         document is written, from {rule}",
+                        spans[i].index + 1,
+                        spans[w].index + 1
+                    ));
+                }
+            }
+            None => {
+                run.mails.remove(&key);
+                report.messages.push(format!(
+                    "no copy of the mail {key} in the file can be read: it is not written"
+                ));
+            }
         }
     }
     report.messages.extend(file_losses);
     Ok(())
+}
+
+/// Writes one message of an mbox with [`convert_mail`]; a stopped mail is said in the report.
+fn write_message(
+    p: &Pipeline,
+    bytes: Vec<u8>,
+    ctx: &MessageContext<'_>,
+    req: &Request,
+    out: &MailOut<'_>,
+    run: &mut Run,
+    report: &mut Report,
+) {
+    if let Converted::Stopped(why) =
+        convert_mail(p, MBOX_MESSAGE_NAME, bytes, ctx, req, out, run, report)
+    {
+        report.messages.push(why);
+    }
 }
 
 /// Reads the mail `bytes` inline as one document: the mail, then each part it holds as a
@@ -1592,6 +1740,112 @@ mod tests {
             .map(|s| s.split('"').next().unwrap().to_string())
             .collect();
         assert_eq!(ids, vec!["att1-a", "att1-b"]);
+    }
+
+    fn mail_pipeline() -> Pipeline {
+        let mut registry = rezzer_model::Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let config = rezzer_pipeline::Config {
+            cache: false,
+            ..rezzer_pipeline::Config::default()
+        };
+        Pipeline::new(config, registry)
+    }
+
+    fn copy(body: &str) -> String {
+        format!(
+            "From: Anne <anne@example.org>\r\nTo: Bert <bert@example.org>\r\n\
+             Subject: Copy\r\nDate: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+             Message-ID: <walks@example.org>\r\nContent-Type: text/plain\r\n\r\n{body}\r\n"
+        )
+    }
+
+    /// Converts the mbox [copy one, copy two, another mail] with the read seam `fail`: the
+    /// report and the text of every document written.
+    fn walks(fail: Option<Box<dyn Fn(u8, u64) -> bool>>) -> (FileReport, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let other = copy("Another mail.").replace("walks@", "other-walks@");
+        let mut mbox = String::new();
+        for m in [copy("Copy one."), copy("Copy two."), other] {
+            mbox.push_str("From anne@example.org Mon Dec  7 09:30:00 2026\n");
+            mbox.push_str(&m);
+            mbox.push('\n');
+        }
+        let path = dir.path().join("walks.mbox");
+        std::fs::write(&path, mbox).unwrap();
+        let p = mail_pipeline();
+        let mut file = MailFile::open(&p, &path).unwrap();
+        let root = Folder::create(&dir.path().join("out")).unwrap();
+        let out = MailOut {
+            root: &root,
+            tmp: None,
+            include_hidden: false,
+        };
+        let mut run = Run {
+            fail_read: fail,
+            ..Run::default()
+        };
+        let mut report = Report::default();
+        let req = Request::default();
+        convert_mbox(&p, &mut file, &req, &out, &mut run, &mut report).unwrap();
+        let mut all = String::new();
+        for w in &report.written {
+            all.push_str(&std::fs::read_to_string(dir.path().join("out").join(&w.path)).unwrap());
+        }
+        (report.finish(), all)
+    }
+
+    /// Which copy (0 or 1) the smallest-hash rule picks, from a run without a seam.
+    fn chosen_copy() -> u64 {
+        let (_, all) = walks(None);
+        if all.contains("Copy one.") { 0 } else { 1 }
+    }
+
+    /// Re-review N2, W1: a copy that walk 1 cannot read never replaces the chosen copy, and
+    /// the failure is said.
+    #[test]
+    fn a_copy_unread_in_walk_one_is_said_and_replaces_nothing() {
+        let other = 1 - chosen_copy();
+        let (report, all) = walks(Some(Box::new(move |walk, index| {
+            walk == 1 && index == other
+        })));
+        let (kept, left) = if other == 0 {
+            ("Copy two.", "Copy one.")
+        } else {
+            ("Copy one.", "Copy two.")
+        };
+        assert!(all.contains(kept), "{all}");
+        assert!(!all.contains(left), "{all}");
+        assert_eq!(report.completeness, Completeness::Partial);
+        let message = report.message.unwrap_or_default();
+        assert!(
+            message.contains(&format!("message {}", other + 1)),
+            "{message}"
+        );
+    }
+
+    /// Re-review N2, W2: when walk 2 cannot read the chosen copy, the next copy is written.
+    #[test]
+    fn a_chosen_copy_unread_in_walk_two_hands_over() {
+        let chosen = chosen_copy();
+        let (report, all) = walks(Some(Box::new(move |walk, index| {
+            walk == 2 && index == chosen
+        })));
+        let next = if chosen == 0 {
+            "Copy two."
+        } else {
+            "Copy one."
+        };
+        assert!(all.contains(next), "{all}");
+        assert!(all.contains("Another mail."), "{all}");
+        assert_eq!(report.completeness, Completeness::Partial);
+        let message = report.message.unwrap_or_default();
+        assert!(message.contains("a test makes it fail"), "{message}");
+        assert!(
+            !message.contains("from the copy with the smallest hash\""),
+            "{message}"
+        );
     }
 
     /// Review finding 5, M8: a picture in a table cell of a merged part gets the prefix too.
