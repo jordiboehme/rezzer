@@ -51,7 +51,7 @@ pub(crate) fn page_fragment<'a>(
     let same = doc.is_empty()
         || base.is_some_and(|b| {
             doc == b.as_str()
-                || ((b.bare() != b.as_str() || doc.contains('@'))
+                || ((b.has_login() || doc.contains('@'))
                     && htmlparts::without_userinfo(doc) == b.bare())
         });
     same.then(|| htmlparts::fragment(resolved).unwrap_or(""))

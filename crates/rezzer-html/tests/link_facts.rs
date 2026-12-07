@@ -835,8 +835,12 @@ fn a_base_longer_than_the_link_cap_is_not_used_both_ways() {
 }
 
 fn steps_of(html: &str) -> u64 {
+    steps_with(html, &Caps::default())
+}
+
+fn steps_with(html: &str, caps: &Caps) -> u64 {
     let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
-    let _ = read(html);
+    let _ = read_with(html, caps, None);
     htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0) - before
 }
 
@@ -854,6 +858,39 @@ fn links_on_a_long_base_cost_their_own_length() {
     let (with_long, with_short) = (steps_of(&long), steps_of(&short));
     // Reading the long base once costs a few dozen passes over it at most (resolving, guarding
     // and reading it as a base); one pass per link would cost 1,200 times its length.
+    let extra = with_long.saturating_sub(with_short);
+    assert!(
+        extra < 32 * path.len() as u64,
+        "{extra} ({with_long} - {with_short})"
+    );
+}
+
+#[test]
+fn links_on_a_long_base_in_use_do_not_read_it_again() {
+    // The cap is raised so the base is used; these links and cites do not copy it.
+    let caps = Caps {
+        max_link_bytes: 1 << 20,
+        ..Caps::default()
+    };
+    let links: String = (0..400)
+        .map(|i| {
+            format!(
+                "<p><a href=\"https://o/{i}\">t</a> <a href=\"//o/{i}\">u</a></p>\
+                 <blockquote cite=\"//o/x\"><p>q</p></blockquote>"
+            )
+        })
+        .collect();
+    let path = "a".repeat(64_000);
+    let long = format!("<head><base href=\"https://h/{path}\"></head><body>{links}</body>");
+    let short = format!("<head><base href=\"https://h/\"><!--{path}--></head><body>{links}</body>");
+    let (with_long, with_short) = (steps_with(&long, &caps), steps_with(&short, &caps));
+    let body = read_with(&long, &caps, None);
+    assert_eq!(
+        body.page.base.as_deref(),
+        Some(format!("https://h/{path}").as_str())
+    );
+    assert_eq!(body.page.link_list.len(), 800);
+    // One reading of the base for the page; one per link or cite would be 1,200 of them.
     let extra = with_long.saturating_sub(with_short);
     assert!(
         extra < 32 * path.len() as u64,

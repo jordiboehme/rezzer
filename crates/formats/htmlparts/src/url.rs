@@ -248,6 +248,12 @@ impl Base {
     pub fn bare(&self) -> &str {
         self.bare.as_deref().unwrap_or(&self.text)
     }
+
+    /// True when the document address has user information (only a non-special scheme keeps
+    /// it), so [`Base::bare`] differs from [`Base::as_str`].
+    pub fn has_login(&self) -> bool {
+        self.bare.is_some()
+    }
 }
 
 /// Resolves `reference` against `base` as a browser does (the WHATWG URL standard for special

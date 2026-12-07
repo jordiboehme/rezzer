@@ -19,7 +19,10 @@ fn page(k: u64) -> String {
 
 /// The body and the clock readings of a read with a time limit of `max_steps` readings.
 fn timed(html: &str, max_steps: u64) -> (Body, u64) {
-    let caps = Caps::default();
+    timed_with(html, max_steps, &Caps::default())
+}
+
+fn timed_with(html: &str, max_steps: u64, caps: &Caps) -> (Body, u64) {
     let input = BodyInput {
         bytes: html.as_bytes(),
         name: "page.html",
@@ -32,7 +35,7 @@ fn timed(html: &str, max_steps: u64) -> (Body, u64) {
         loss_prefix: "",
         chrome: Chrome::Off,
         extract_assets: false,
-        caps: &caps,
+        caps,
     };
     let clock = Clock::steps(Duration::from_millis(1));
     let limits = Limits {
@@ -100,4 +103,42 @@ fn a_tiny_time_budget_stops_the_link_pass() {
         })
         .collect();
     assert_eq!(text.len() as u64, k, "{text}");
+}
+
+fn link_text(body: &Body) -> String {
+    body.blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph { inlines, .. } => plain_text(inlines),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_read_that_is_already_late_still_stops_the_link_pass() {
+    // Pieces of 1 KiB: the parse stops after a few pieces, which hold some hundred links.
+    let caps = Caps {
+        chunk_bytes: 1024,
+        ..Caps::default()
+    };
+    let (body, _) = timed_with(&page(2000), 6, &caps);
+    assert!(body.cut);
+    assert!(
+        body.losses.iter().any(|l| l.what.contains("while parsing")),
+        "{:?}",
+        body.losses
+    );
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.what.contains("while mapping the links")),
+        "{:?}",
+        body.losses
+    );
+    let listed = body.page.link_list.len() as u64;
+    assert!(listed < LINK_TIME_EVERY, "{listed}");
+    // The links built keep their text past the stop.
+    let text = link_text(&body).len() as u64;
+    assert!(text > LINK_TIME_EVERY && text < 2000, "{text}");
 }

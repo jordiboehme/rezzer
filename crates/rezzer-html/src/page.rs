@@ -141,11 +141,18 @@ pub(crate) struct Scan {
     pub(crate) doctype: Option<String>,
     /// Why the first `base href` was not used, if it was not.
     pub(crate) base_dropped: Option<BaseDrop>,
+    /// The time ran out while the in-page link targets were gathered: `keep` misses some.
+    pub(crate) links_stopped: bool,
 }
 
 /// Scans the document tree once, in document order (template contents and shadow trees are
 /// not children, so they are not visited; B8b reads the shadow trees' sheets).
-pub(crate) fn scan(tree: &Tree, input_base: Option<&htmlparts::Base>, caps: &Caps) -> Scan {
+pub(crate) fn scan(
+    tree: &Tree,
+    input_base: Option<&htmlparts::Base>,
+    caps: &Caps,
+    tick: &mut dyn FnMut() -> bool,
+) -> Scan {
     let mut out = Scan::default();
     let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
@@ -224,13 +231,32 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&htmlparts::Base>, caps: &Cap
         }
         _ => input_base.cloned(),
     };
+    let mut resolved = 0u64;
     for href in hrefs {
         // Only an address with a fragment can name an id; the others cost nothing here.
         if !href.contains('#') {
             continue;
         }
-        let Ok(r) = htmlparts::resolve_checked_with(out.base.as_ref(), href) else {
-            continue;
+        work::add(1);
+        // A bare fragment resolves to the page itself and that fragment, cleaned as the
+        // resolver cleans it: no copy of the base is needed.
+        let t = href.trim_matches(|c: char| c <= ' ');
+        let r = if t.starts_with('#') {
+            work::add(t.len() as u64);
+            t.chars()
+                .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+                .collect::<String>()
+        } else {
+            // The rest copies the base: the clock is read as in the link pass.
+            resolved += 1;
+            if resolved.is_multiple_of(crate::map::LINK_TIME_EVERY) && !tick() {
+                out.links_stopped = true;
+                break;
+            }
+            match htmlparts::resolve_checked_with(out.base.as_ref(), href) {
+                Ok(r) => r,
+                Err(_) => continue,
+            }
         };
         if let Some(f) = crate::links::page_fragment(&r, out.base.as_ref()) {
             let f = crate::links::element_part(f);

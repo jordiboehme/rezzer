@@ -91,9 +91,6 @@ pub(crate) struct Mapper<'a> {
     noted_no: u32,
     /// The anchor prefix of the page, as for ids.
     pub(crate) anchor_prefix: String,
-    /// The time was already out before the mapping (spec 21: what was built is mapped): the
-    /// link pass then stops only on a cancel.
-    pub(crate) late: bool,
     /// Links met so far, for [`LINK_TIME_EVERY`].
     links_met: u64,
     /// The limit (`time` or `cancelled`) that stopped the link pass.
@@ -128,26 +125,24 @@ impl<'a> Mapper<'a> {
             table_no: 0,
             noted_no: 0,
             anchor_prefix: String::new(),
-            late: false,
             links_met: 0,
             link_stop: None,
             links_unread: 0,
         }
     }
 
-    /// Counts one link and reads the clock every [`LINK_TIME_EVERY`] links (only a cancel once
-    /// the read is late); false once the link pass is stopped.
+    /// Charges one link as a work step and reads the clock every [`LINK_TIME_EVERY`] links,
+    /// also when the read is already late: each link can copy the base, up to
+    /// `Caps::max_link_bytes`, so the pass is not bounded by the tree alone. False once the
+    /// link pass is stopped.
     fn link_time(&mut self) -> bool {
+        crate::work::add(1);
         if self.link_stop.is_none() {
             self.links_met = self.links_met.saturating_add(1);
-            if self.links_met.is_multiple_of(LINK_TIME_EVERY) {
-                if self.late {
-                    if self.budget.is_cancelled() {
-                        self.link_stop = Some("cancelled");
-                    }
-                } else if let Err(hit) = self.budget.check_time() {
-                    self.link_stop = Some(hit.limit);
-                }
+            if self.links_met.is_multiple_of(LINK_TIME_EVERY)
+                && let Err(hit) = self.budget.check_time()
+            {
+                self.link_stop = Some(hit.limit);
             }
         }
         if self.link_stop.is_some() {

@@ -221,7 +221,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.stopped("parsing the page");
     }
 
-    let mut scan = page::scan(tree, input_base.as_ref(), caps);
+    let mut scan = page::scan(tree, input_base.as_ref(), caps, &mut tick);
     out.page.doctype = scan.doctype.clone();
     out.page.base = scan
         .base
@@ -276,8 +276,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let book = links::LinkBook::new(caps, scan.base.as_ref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
     mapper.anchor_prefix = input.anchor_prefix.to_string();
-    // A stop in the walk makes the mapping late too: what the walk built is mapped whole.
-    mapper.late = late || stop.get().is_some();
+    // A scan stopped by the time has not looked at every in-page link: no link target is read.
+    if scan.links_stopped {
+        mapper.link_stop = Some(stop.get().unwrap_or("time"));
+    }
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
         l.cut(
