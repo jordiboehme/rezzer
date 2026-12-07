@@ -31,7 +31,7 @@ use rezzer_limits::{Budget, DepthGuard};
 use rezzer_model::{
     Asset, Blob, Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity,
 };
-use unicode_normalization::char::is_combining_mark;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::MessageContext;
 use crate::envelope::loss;
@@ -643,42 +643,15 @@ fn is_forward_marker(line: &str) -> bool {
     core.len() <= longest && FORWARD_MARKERS.contains(&core.to_lowercase().as_str())
 }
 
-/// `c` joins the character before it into one grapheme cluster: a combining mark, a zero
-/// width joiner or a variation selector.
-fn joins_previous(c: char) -> bool {
-    is_combining_mark(c) || c == '\u{200D}' || ('\u{FE00}'..='\u{FE0F}').contains(&c)
-}
-
-fn is_regional_indicator(c: char) -> bool {
-    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
-}
-
-/// `end` moved back so that `text[..end]` does not end inside a grapheme cluster: not before a
-/// character that joins the one before it, not after a zero width joiner, and not between the
-/// two regional indicators of a flag.
-fn cluster_end(text: &str, mut end: usize) -> usize {
-    while let Some(last) = text[..end].chars().next_back() {
-        let next = text[end..].chars().next();
-        if next.is_some_and(joins_previous) || last == '\u{200D}' {
-            end -= last.len_utf8();
-        } else {
-            break;
-        }
-    }
-    let run = text[..end]
-        .chars()
-        .rev()
-        .take_while(|&c| is_regional_indicator(c))
-        .count();
-    if run % 2 == 1
-        && text[end..]
-            .chars()
-            .next()
-            .is_some_and(is_regional_indicator)
-    {
-        end -= text[..end].chars().next_back().map_or(0, char::len_utf8);
-    }
-    end
+/// `end` moved back to the start of the extended grapheme cluster (UAX #29) it falls in, so
+/// `text[..end]` never ends inside one (an emoji sequence, a flag, a tag sequence, Hangul jamo,
+/// an Indic conjunct). `text` holds the character at `end`, which decides the boundary there.
+fn cluster_end(text: &str, end: usize) -> usize {
+    text.grapheme_indices(true)
+        .map(|(at, _)| at)
+        .take_while(|&at| at <= end)
+        .last()
+        .unwrap_or(0)
 }
 
 /// The title a paragraph gives: its lines joined, runs of white space as one space, cut to

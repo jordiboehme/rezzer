@@ -1483,3 +1483,46 @@ fn quotes_past_a_used_depth_say_their_markers_are_gone() {
     assert_eq!(loss.len(), 1, "{:?}", r.outcome.document.losses);
     assert!(loss[0].what.contains("markers removed"), "{}", loss[0].what);
 }
+
+// Fix round 2.
+
+/// A hard title cut never splits an extended grapheme cluster (UAX #29): for each cluster and
+/// each place inside it the cut at character 80 could fall, the title is the `x` before it.
+#[test]
+fn title_cut_never_splits_a_grapheme_cluster() {
+    let mut split = Vec::new();
+    for (what, cluster) in [
+        (
+            "emoji ZWJ sequence",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+        ),
+        ("skin tone modifier", "\u{1F44D}\u{1F3FD}"),
+        ("flag", "\u{1F1E9}\u{1F1EA}"),
+        (
+            "tag sequence",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+        ),
+        ("decomposed Hangul jamo", "\u{1112}\u{1161}\u{11AB}"),
+        ("Devanagari conjunct", "\u{0915}\u{094D}\u{0937}"),
+    ] {
+        let n = cluster.chars().count();
+        for kept in 1..n {
+            let x = "x".repeat(TITLE_CUT - kept);
+            let body = format!("{x}{cluster}yz");
+            if title(&read(&subjectless(&body))) != Some(x.as_str()) {
+                split.push(format!("{what}, {kept} of {n} characters before the cut"));
+            }
+        }
+        // The whole cluster fits when it ends at character 80.
+        let x = "x".repeat(TITLE_CUT - n);
+        let body = format!("{x}{cluster}yz");
+        let whole = format!("{x}{cluster}");
+        if title(&read(&subjectless(&body))) != Some(whole.as_str()) {
+            split.push(format!("{what} whole"));
+        }
+    }
+    assert!(split.is_empty(), "{split:#?}");
+}
+
+/// The title length the reader cuts at, in characters.
+const TITLE_CUT: usize = 80;

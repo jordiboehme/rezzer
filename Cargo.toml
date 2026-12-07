@@ -80,6 +80,9 @@ base64 = "=0.23.1"
 percent-encoding = "=2.3.2"
 # NFC file names and links (ruling P5-W); already in the tree through stringprep.
 unicode-normalization = "=0.1.26"
+# Grapheme clusters (UAX #29) for the cut of a mail title; already in the tree through
+# convert_case, rxing and others.
+unicode-segmentation = "=1.13.3"
 formualizer-parse = { version = "=4.4.0", default-features = false }
 quick-xml = "=0.42.0"
 calamine = { version = "=0.39.0", default-features = false }
