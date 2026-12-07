@@ -63,13 +63,26 @@ impl SourceFormat {
     }
 }
 
+/// Why the bytes of a part of a partial `.emlx` are not at hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartialError {
+    /// There is no file for the part (or no path can be built for it).
+    Missing(String),
+    /// The file is larger than the `max_bytes` asked for: nothing of it was read.
+    TooLarge,
+    /// There is a file that could not be read.
+    Unreadable(String),
+}
+
 /// The bytes of the parts a partial `.emlx` keeps outside the file.
 pub trait PartialFiles {
     /// The decoded bytes of part `part_id` (an IMAP-style id, `2`, `1.3`), or why there are
     /// none. An implementation reads at most `max_bytes` bytes (the part limit and what is left
-    /// of the unpacked budget): it checks the size of the file first and answers `Err` for a
-    /// larger one, before any of it is in memory. A longer answer is dropped with a Limit loss.
-    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, String>;
+    /// of the unpacked budget): it checks the size of the file first and answers
+    /// [`PartialError::TooLarge`] for a larger one, before any of it is in memory, and reads
+    /// through a bounded reader so a file that grows meanwhile is still cut. The mail reader
+    /// enforces the limit too: a longer answer is dropped with a Limit loss.
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, PartialError>;
 }
 
 /// What the caller knows about one message beyond its bytes.

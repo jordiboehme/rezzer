@@ -12,7 +12,9 @@ use rezzer_model::{
     Block, Bytes, Completeness, Confidence, Detection, FormatId, Loss, LossReason, ReadOptions,
     Reader, Severity, Source, plain_text,
 };
-use rezzer_read_mail::{MailReader, MessageContext, PartialFiles, SourceFormat, read_message};
+use rezzer_read_mail::{
+    MailReader, MessageContext, PartialError, PartialFiles, SourceFormat, read_message,
+};
 
 fn source(bytes: &[u8], name: &str) -> Source {
     Source {
@@ -162,7 +164,7 @@ See the picture.
 Content-Type: image/gif; name=\"big.gif\"
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename=\"big.gif\"
-X-Apple-Content-Length: 40
+X-Apple-Content-Length: 57
 
 
 --BOUNDARY--
@@ -185,7 +187,7 @@ fn partial_part_without_its_file_is_a_loss() {
     assert_ne!(r.outcome.completeness, Completeness::Complete);
 }
 
-type Answer = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+type Answer = Box<dyn Fn(&str) -> Result<Vec<u8>, PartialError> + Send + Sync>;
 
 /// The files of a partial message: the answer per part id, and what each call was asked.
 struct Stub {
@@ -194,7 +196,7 @@ struct Stub {
 }
 
 impl Stub {
-    fn new(answer: impl Fn(&str) -> Result<Vec<u8>, String> + Send + Sync + 'static) -> Stub {
+    fn new(answer: impl Fn(&str) -> Result<Vec<u8>, PartialError> + Send + Sync + 'static) -> Stub {
         Stub {
             answer: Box::new(answer),
             asked: Default::default(),
@@ -212,7 +214,7 @@ impl Stub {
 }
 
 impl PartialFiles for Stub {
-    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, PartialError> {
         self.asked
             .lock()
             .unwrap()
@@ -265,7 +267,7 @@ fn partial_part_reads_from_the_given_files() {
     assert_eq!(cells[3], "40");
 
     // The files fail: the Warning names the part and the reason.
-    let stub = Stub::new(|_| Err("no such file".into()));
+    let stub = Stub::new(|_| Err(PartialError::Missing("no such file".into())));
     let mut ctx = MessageContext::alone(SourceFormat::Emlx);
     ctx.partial = Some(&stub);
     let r = read_message(
@@ -371,27 +373,86 @@ fn an_empty_partial_file_is_missing_not_a_zero_byte_attachment() {
     assert!(r.derived.is_empty());
 }
 
+/// A partial message with one external part of the given transfer encoding and field value.
+fn partial_with(cte: &str, declared: u64) -> Vec<u8> {
+    let text = String::from_utf8(partial_message()).unwrap();
+    text.replace(
+        "Content-Transfer-Encoding: base64",
+        &format!("Content-Transfer-Encoding: {cte}"),
+    )
+    .replace(
+        "X-Apple-Content-Length: 57",
+        &format!("X-Apple-Content-Length: {declared}"),
+    )
+    .into_bytes()
+}
+
+/// Bytes that are not all alike.
+fn noise(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 31 % 251) as u8).collect()
+}
+
+/// The lines of an Apple Mail store: base64 at 76 characters, each line end `eol` long.
+fn stored_base64(n: usize, eol: u64) -> u64 {
+    let chars = 4 * (n as u64).div_ceil(3);
+    chars + chars.div_ceil(76) * eol
+}
+
+fn warned(file: &[u8], bytes: Vec<u8>) -> bool {
+    let stub = Stub::new(move |_| Ok(bytes.clone()));
+    let r = read_with_files(file, &stub, Limits::default());
+    assert_eq!(r.derived.len(), 1, "the bytes are kept");
+    let l = losses_at(&r, "part/2");
+    assert!(l.len() <= 1, "{l:?}");
+    l.first().is_some_and(|l| {
+        assert_eq!(l.why, LossReason::Uncertain);
+        assert_eq!(l.severity, Severity::Warning);
+        true
+    })
+}
+
 #[test]
-fn partial_bytes_are_compared_with_the_declared_length() {
-    let file = emlx(&partial_message());
-    // 40 declared. 40 supplied, and 30 (the decoded size of 40 base64 characters): fine.
-    for n in [40usize, 30] {
-        let stub = Stub::new(move |_| Ok(vec![7u8; n]));
-        let r = read_with_files(&file, &stub, Limits::default());
-        assert!(r.outcome.document.losses.is_empty(), "{n}");
-        assert_eq!(r.derived.len(), 1);
+fn partial_bytes_are_compared_in_their_stored_encoding() {
+    // The shapes of public Apple Mail samples: the field is the part as stored.
+    for n in [26_624usize, 75_066, 153_094, 40, 1] {
+        for eol in [1, 2] {
+            let file = emlx(&partial_with("base64", stored_base64(n, eol)));
+            assert!(
+                !warned(&file, noise(n)),
+                "base64 {n} with line ends of {eol}"
+            );
+        }
     }
-    // Anything else: kept, with a Warning that names both sizes.
-    for n in [5000usize, 1, 27] {
-        let stub = Stub::new(move |_| Ok(vec![7u8; n]));
-        let r = read_with_files(&file, &stub, Limits::default());
-        let l = losses_at(&r, "part/2");
-        assert_eq!(l.len(), 1, "{n}: {:?}", r.outcome.document.losses);
-        assert_eq!(l[0].why, LossReason::Uncertain);
-        assert_eq!(l[0].severity, Severity::Warning);
-        assert!(l[0].what.contains(&n.to_string()) && l[0].what.contains("40"));
-        assert_eq!(r.derived.len(), 1);
-    }
+    // Quoted-printable text is larger than its decoded form.
+    let file = emlx(&partial_with("quoted-printable", 2146));
+    assert!(!warned(&file, noise(2004)));
+    // 7bit: equal, and with one line end per line less in the file.
+    let file = emlx(&partial_with("7bit", 12));
+    assert!(!warned(&file, b"short, text.".to_vec()));
+    let file = emlx(&partial_with("7bit", 11));
+    assert!(!warned(&file, b"two\nlines".to_vec()[..9].to_vec()));
+    // Clear misses: a replaced file far smaller than declared, a file larger than the field.
+    let file = emlx(&partial_with("base64", 1_170_460));
+    assert!(warned(&file, noise(7040)));
+    let file = emlx(&partial_with("base64", 138_412));
+    assert!(warned(&file, noise(7790)));
+    let file = emlx(&partial_with("base64", stored_base64(40, 1)));
+    assert!(warned(&file, noise(5000)));
+    let file = emlx(&partial_with("7bit", 12));
+    assert!(warned(&file, noise(30)));
+    assert!(warned(&file, noise(3)));
+    let file = emlx(&partial_with("quoted-printable", 100));
+    assert!(warned(&file, noise(2004)));
+    // The text names both sizes.
+    let file = emlx(&partial_with("7bit", 100));
+    let stub = Stub::new(|_| Ok(noise(30)));
+    let r = read_with_files(&file, &stub, Limits::default());
+    let l = losses_at(&r, "part/2");
+    assert!(
+        l[0].what.contains("30") && l[0].what.contains("100"),
+        "{}",
+        l[0].what
+    );
 }
 
 fn two_partial_parts() -> Vec<u8> {
@@ -399,7 +460,7 @@ fn two_partial_parts() -> Vec<u8> {
     let extra = "--BOUNDARY\r\nContent-Type: image/gif; name=\"two.gif\"\r\n\
         Content-Transfer-Encoding: base64\r\n\
         Content-Disposition: attachment; filename=\"two.gif\"\r\n\
-        X-Apple-Content-Length: 40\r\n\r\n\r\n--BOUNDARY--";
+        X-Apple-Content-Length: 57\r\n\r\n\r\n--BOUNDARY--";
     let at = text.rfind("--BOUNDARY--").unwrap();
     format!(
         "{}{extra}{}",
@@ -445,7 +506,7 @@ fn parts_of_a_forwarded_mail_are_not_asked_for() {
         --IN\r\nContent-Type: image/gif; name=\"in.gif\"\r\n\
         Content-Transfer-Encoding: base64\r\n\
         Content-Disposition: attachment; filename=\"in.gif\"\r\n\
-        X-Apple-Content-Length: 40\r\n\r\n\r\n--IN--\r\n";
+        X-Apple-Content-Length: 57\r\n\r\n\r\n--IN--\r\n";
     let outer = format!(
         "From: Barry <barry@example.com>\r\nSubject: Fwd\r\n\
          Message-ID: <outer@example.com>\r\nMIME-Version: 1.0\r\n\
@@ -517,4 +578,68 @@ fn the_plist_and_the_frame_do_not_change_a_content_key() {
             .replace("Hello", "Howdy"),
     );
     assert_ne!(key, facts(&read_file(&emlx(&changed), "a.emlx")));
+}
+
+#[test]
+fn a_refusal_by_size_is_a_limit_loss() {
+    let file = emlx(&partial_message());
+    let stub = Stub::new(|_| Err(PartialError::TooLarge));
+    let r = read_with_files(&file, &stub, Limits::default());
+    let l = losses_at(&r, "part/2");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(l[0].why, LossReason::Limit);
+    assert!(!l[0].what.contains("missing"), "{}", l[0].what);
+    assert!(l[0].what.contains("part limit"), "{}", l[0].what);
+    assert!(r.derived.is_empty());
+    // An unreadable file is Damaged and says so.
+    let stub = Stub::new(|_| Err(PartialError::Unreadable("denied".into())));
+    let r = read_with_files(&file, &stub, Limits::default());
+    let l = losses_at(&r, "part/2");
+    assert_eq!(l[0].why, LossReason::Damaged);
+    assert!(l[0].what.contains("denied"), "{}", l[0].what);
+}
+
+#[test]
+fn bytes_over_the_asked_limit_are_dropped() {
+    // A stub that ignores the cap: 40 bytes where 30 are left.
+    let file = emlx(&partial_message());
+    let limits = Limits {
+        max_unpacked_bytes: 30,
+        ..Limits::default()
+    };
+    let stub = Stub::new(|_| Ok(noise(40)));
+    let r = read_with_files(&file, &stub, limits);
+    let l = losses_at(&r, "part/2");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(l[0].why, LossReason::Limit);
+    assert!(l[0].what.contains("unpacked budget"), "{}", l[0].what);
+    assert!(l[0].what.contains("40") && l[0].what.contains("30"));
+    assert!(r.derived.is_empty());
+}
+
+#[test]
+fn an_used_up_budget_stops_asking_the_files() {
+    let mut text = String::from_utf8(two_partial_parts()).unwrap();
+    let extra = "--BOUNDARY\r\nContent-Type: image/gif; name=\"three.gif\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\
+        Content-Disposition: attachment; filename=\"three.gif\"\r\n\
+        X-Apple-Content-Length: 57\r\n\r\n\r\n";
+    let at = text.rfind("--BOUNDARY--").unwrap();
+    text.insert_str(at, extra);
+    let file = emlx(text.as_bytes());
+    let limits = Limits {
+        max_unpacked_bytes: 40,
+        ..Limits::default()
+    };
+    let stub = Stub::new(|id| Ok(vec![id.as_bytes()[0]; 40]));
+    let r = read_with_files(&file, &stub, limits);
+    assert_eq!(
+        stub.ids(),
+        ["2"],
+        "the files are not asked once the budget is gone"
+    );
+    let l = losses_at(&r, "parts");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(l[0].why, LossReason::Limit);
+    assert!(l[0].what.contains("3, 4"), "{}", l[0].what);
 }
