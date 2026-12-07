@@ -13,6 +13,9 @@ rezzer-model = { path = "../rezzer-model" }
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-enrich = { path = "../rezzer-enrich" }
 rezzer-limits = { path = "../rezzer-limits" }
+rezzer-mail = { path = "../rezzer-mail" }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail" }
+mimeparts = { path = "../formats/mimeparts" }
 zipguard = { path = "../formats/zipguard" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -21,6 +24,7 @@ thiserror.workspace = true
 unicode-normalization.workspace = true
 
 [dev-dependencies]
+rezzer-read-text = { path = "../readers/rezzer-read-text" }
 zip = { workspace = true, features = ["deflate-flate2-zlib-rs"] }
 tempfile.workspace = true
 serde_json.workspace = true

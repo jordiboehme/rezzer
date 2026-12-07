@@ -138,7 +138,12 @@ fn a_swapped_folder_loses_no_file_elsewhere() {
         ..files("")
     };
     let source = super::SourceId::of(&f);
-    super::remove_stale(&assets, &HashSet::new(), super::Stale::Parts(&source)).unwrap();
+    let which = super::Stale::Parts {
+        source: &source,
+        folder: "x.assets",
+        owned: &[],
+    };
+    super::remove_stale(&assets, &HashSet::new(), which).unwrap();
     assert!(!moved.join("chapter-2.md").exists());
     assert!(victim.join("chapter-1.md").exists());
 }

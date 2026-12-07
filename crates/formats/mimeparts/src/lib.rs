@@ -39,7 +39,7 @@ mod work;
 
 pub use addr::{Mailbox, parse_ids, parse_mailboxes};
 pub use cid::cid_matches;
-pub use date::{MailDate, parse_date};
+pub use date::{MailDate, parse_date, rfc3339_utc_seconds};
 pub use envelope::Envelope;
 pub use work::work_steps;
 

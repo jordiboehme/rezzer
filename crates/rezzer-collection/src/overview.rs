@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 
+use rezzer_mail::MAIL_DIR;
 use rezzer_pipeline::{Folder, WriteMode, Written};
 use rezzer_render::{
     ChildRef, LevelFacts, NotReadLine, format_name, not_read_file, not_read_row,
@@ -268,8 +269,16 @@ impl<'a> Index<'a> {
             .and_then(|r| r.strip_prefix('/'))
             .unwrap_or(&e.address);
         let main = format!("{}.md", e.address);
+        // A mail's document lies in `mail/` under the output root, above the level folders.
+        let mail = e
+            .mail
+            .as_ref()
+            .map(|m| format!("{MAIL_DIR}/{}.md", m.key))
+            .filter(|path| e.outputs.iter().any(|o| o.path == *path));
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
+        } else if let Some(path) = mail {
+            format!("{}{path}", "../".repeat(level.split('/').count()))
         } else {
             // No file of its own: it is checked on the not-read page that holds its line.
             let page = self.line_page.get(e.address.as_str()).copied();

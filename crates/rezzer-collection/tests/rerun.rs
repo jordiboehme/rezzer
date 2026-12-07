@@ -297,6 +297,7 @@ fn hand_made(run: &Path, address: &str, outputs: &[&str]) {
         encrypted: false,
         settled: false,
         pending: Vec::new(),
+        mail: None,
     };
     let mut line = serde_json::to_string(&e).unwrap();
     line.push('\n');

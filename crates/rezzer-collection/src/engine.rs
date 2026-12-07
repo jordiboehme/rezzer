@@ -35,6 +35,7 @@ use std::time::Instant;
 
 use rezzer_detect::{IN_MEMORY_MAX, OpenError};
 use rezzer_limits::Clock;
+use rezzer_mail::{REFUSED_OUTPUT_NAMES, refused_output_message};
 use rezzer_model::{Completeness, Detection, FormatId, LossReason, Registry};
 use rezzer_pipeline::{
     EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
@@ -44,7 +45,9 @@ use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
 
 use crate::error::ConvertError;
-use crate::journal::{Entry, Journal, JournalKind, Output, compact, load_bounded, rewrite};
+use crate::journal::{
+    Entry, Journal, JournalKind, Output, compact, load_bounded, rewrite, unit_outputs,
+};
 use crate::names::{
     RESERVED_AT_OUTPUT_ROOT, Sibling, SiblingKind, keys, plan_names, settle_run_leaf,
 };
@@ -62,15 +65,12 @@ use crate::walk::{
 use archive::{Archive, Member, OpenFail, Origin, Payload, Top, Unpacked};
 
 mod archive;
+mod mail;
 mod removal;
 
 /// The run's message when the walk was cut by the entry limit.
 const CUT_WALK_NOTE: &str = "the walk stopped at the entry limit (max_container_entries), so \
                              nothing was removed: a file the walk did not reach may still be there";
-
-/// Output folder names that are refused (Q14): the import of an output folder strips a leading
-/// permalink segment equal to one of these, and the mail design keeps them for its own runs.
-const REFUSED_OUTPUT_NAMES: [&str; 2] = ["mail", "attachment"];
 
 /// What a run converts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -564,7 +564,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Refuses an output folder named `mail` or `attachment` in any case or form (Q14).
+/// Refuses an output folder named `mail` or `attachment` in any case or form (Q14): the import
+/// of an output folder strips a leading permalink segment equal to its name, and the mail
+/// design keeps these for its own folders ([`REFUSED_OUTPUT_NAMES`]).
 fn check_output_name(output: &Path) -> Result<(), ConvertError> {
     let name = std::fs::canonicalize(output)
         .ok()
@@ -582,10 +584,8 @@ fn check_output_name(output: &Path) -> Result<(), ConvertError> {
         .iter()
         .any(|k| REFUSED_OUTPUT_NAMES.contains(&k.as_str()))
     {
-        return Err(ConvertError::OutputName(format!(
-            "the output folder {} cannot be named {text}: mail and attachment are kept for mail \
-             and its attachments; give another output folder",
-            output.display()
+        return Err(ConvertError::OutputName(refused_output_message(
+            &output.display().to_string(),
         )));
     }
     Ok(())
@@ -783,6 +783,8 @@ struct ReadUnit {
     /// The level folder and the files the read made new in it, removed again when the line
     /// cannot be journalled.
     out: Option<Folder>,
+    /// The files were made in the output root (a mail unit), not in `out`.
+    at_root: bool,
     created: Vec<WrittenFile>,
 }
 
@@ -1280,6 +1282,7 @@ impl Ctx<'_> {
             encrypted: false,
             settled: false,
             pending: Vec::new(),
+            mail: None,
         }
     }
 
@@ -1358,6 +1361,9 @@ impl Ctx<'_> {
                 Err(why) => return Done::NotRead(item, why),
             },
         };
+        if mail::is_mail_unit(self.pipeline.registry(), opened.source().format) {
+            return self.mail_unit(item, e, &opened);
+        }
         // Made only now that the unit writes into it: a level whose units are all not read
         // gets no empty output folder.
         let out = match self.level_folder(&item.parent) {
@@ -1445,26 +1451,22 @@ impl Ctx<'_> {
         if result.is_none() {
             e.why = Some("the read stopped with an internal error".to_string());
         }
-        let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
-        for (path, sha256) in &written {
-            let parts: Vec<&str> = path.split('/').collect();
-            // Every output stays inside the unit's level folder.
-            if !parts.iter().all(|p| is_plain_component(OsStr::new(p))) {
-                completeness = Completeness::Failed;
-                e.why = Some(format!(
-                    "an output path is not inside the folder of {}",
-                    item.address
-                ));
-                continue;
-            }
-            for depth in 1..parts.len() {
-                folders.insert(parts[..depth].to_vec());
-            }
-            e.outputs.push(Output {
-                path: format!("{}/{path}", item.parent),
-                sha256: sha256.clone(),
-            });
+        // Every output stays inside the unit's level folder.
+        let (outputs, refused) = unit_outputs(&item.parent, false, &written);
+        if !refused.is_empty() {
+            completeness = Completeness::Failed;
+            e.why = Some(format!(
+                "an output path is not inside the folder of {}",
+                item.address
+            ));
         }
+        e.outputs = outputs;
+        let folders = folders_of(
+            written
+                .iter()
+                .map(|(path, _)| path.as_str())
+                .filter(|path| !refused.iter().any(|r| r == path)),
+        );
         // Make every written file durable before a journal line claims it: the folders it
         // and its assets and parts went into, then the level folder, then tmp (the renames
         // came out of it).
@@ -1503,6 +1505,7 @@ impl Ctx<'_> {
             entry: e,
             completeness,
             out: Some(out),
+            at_root: false,
             created,
         }))
     }
@@ -1720,8 +1723,22 @@ fn failed<'w>(mut e: Entry, why: String) -> Done<'w> {
         entry: e,
         completeness: Completeness::Failed,
         out: None,
+        at_root: false,
         created: Vec::new(),
     }))
+}
+
+/// The folders (as path parts, relative to where the read wrote) that hold the files `paths`:
+/// each folder above a file, the deepest last.
+fn folders_of<'p>(paths: impl Iterator<Item = &'p str>) -> BTreeSet<Vec<&'p str>> {
+    let mut folders = BTreeSet::new();
+    for path in paths {
+        let parts: Vec<&str> = path.split('/').collect();
+        for depth in 1..parts.len() {
+            folders.insert(parts[..depth].to_vec());
+        }
+    }
+    folders
 }
 
 /// Removes the files a read made new in `out` (never one it replaced or kept: those are
@@ -2961,12 +2978,16 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     entry,
                     completeness,
                     out,
+                    at_root,
                     created,
                 } = *read;
+                let ctx = self.run.ctx;
                 // A line that cannot be journalled leaves no file that no line names.
                 let unclaimed = |out: Option<Folder>| {
                     if let Some(out) = &out {
                         remove_created(out, &created);
+                    } else if at_root {
+                        remove_created(&ctx.out_root, &created);
                     }
                 };
                 if self.journal_broken {

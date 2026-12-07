@@ -558,8 +558,9 @@ pub(crate) struct Files<'a> {
     pub json: Option<&'a str>,
     /// Paths relative to the output folder that the caller knows Rezzer wrote at this place
     /// (a folder run's journal names them): one that holds Rezzer's output for another source
-    /// is replaced, not refused. It is the same unit, whose source moved (a member of an archive
-    /// that became a file of a folder of the same name).
+    /// is replaced, not refused, and an owned part the read no longer writes is removed. It is
+    /// the same unit, whose source moved (a member of an archive that became a file of a folder
+    /// of the same name), or the same mail read from another file.
     pub owned: &'a [String],
 }
 
@@ -662,7 +663,12 @@ pub(crate) fn write_files(
         )?;
     }
     if let Some(parts) = &parts {
-        remove_stale(parts, &keep, Stale::Parts(&source)).map_err(|e| WriteFail {
+        let which = Stale::Parts {
+            source: &source,
+            folder: files.folder,
+            owned: files.owned,
+        };
+        remove_stale(parts, &keep, which).map_err(|e| WriteFail {
             message: format!(
                 "cannot remove the parts of an earlier run in {}: {}",
                 folder.display(),
@@ -790,9 +796,15 @@ enum Stale<'a> {
     /// An assets folder: only files named as Rezzer names pictures, never Markdown (a parts
     /// folder of another source may have the same name) or a file a user put there.
     Assets,
-    /// A parts folder: only Markdown parts Rezzer wrote for this source, so a folder of the
-    /// user's own notes, or the parts of another source, lose nothing.
-    Parts(&'a SourceId),
+    /// A parts folder `folder`: only Markdown parts Rezzer wrote for this source, or for another
+    /// source at a path the caller owns (`owned`, as in [`Files::owned`]: the same mail or unit
+    /// read from another file), so a folder of the user's own notes, or the parts of a source
+    /// the caller does not own, lose nothing.
+    Parts {
+        source: &'a SourceId,
+        folder: &'a str,
+        owned: &'a [String],
+    },
 }
 
 /// The most bytes read to find the frontmatter keys of a Markdown file, or the source of a
@@ -992,11 +1004,24 @@ fn remove_stale(folder: &Folder, keep: &HashSet<OsString>, which: Stale) -> std:
         }
         let remove = match which {
             Stale::Assets => name.to_str().is_some_and(is_asset_name),
-            Stale::Parts(source) => {
+            Stale::Parts {
+                source,
+                folder: shown,
+                owned,
+            } => {
                 let markdown = Path::new(&name)
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("md"));
-                markdown && holder(folder, &name, source, Kind::Part) == Holder::Same
+                let is_owned = || {
+                    name.to_str()
+                        .is_some_and(|n| owned.iter().any(|o| *o == format!("{shown}/{n}")))
+                };
+                markdown
+                    && match holder(folder, &name, source, Kind::Part) {
+                        Holder::Same => true,
+                        Holder::Other(_) => is_owned(),
+                        Holder::Free | Holder::Foreign => false,
+                    }
             }
         };
         if remove {

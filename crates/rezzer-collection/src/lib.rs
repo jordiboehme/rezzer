@@ -37,8 +37,9 @@ pub use engine::{ConvertOptions, ConvertSource, RunReport, TestHooks, convert, p
 
 pub use error::ConvertError;
 pub use journal::{
-    BoundedLoad, Entry, JOURNAL_SYNC_EVERY, JOURNAL_SYNC_LINES, Journal, JournalKind, Loaded,
-    Output, compact, load, load_bounded, removals, rewrite,
+    BoundedLoad, Entry, JOURNAL_SYNC_EVERY, JOURNAL_SYNC_LINES, Journal, JournalKind,
+    LineAttachment, Loaded, MailLine, Output, compact, load, load_bounded, removals, rewrite,
+    unit_outputs,
 };
 pub use names::{
     NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,

@@ -30,8 +30,8 @@ use mailstore::{
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Block, Completeness, FormatId, Loss, LossReason, MailCopies, ReadOptions, ReadOutcome,
-    Severity, Source,
+    Block, Completeness, Document, FormatId, Loss, LossReason, MailCopies, ReadOptions,
+    ReadOutcome, Severity, Source,
 };
 use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, Written, WrittenFile};
 use rezzer_read_mail::{
@@ -164,6 +164,60 @@ pub fn convert_file(
         }
     }
     Ok(report.finish())
+}
+
+/// What [`write_mail`] did with one mail and every part it holds.
+#[derive(Debug)]
+pub struct MailWritten {
+    /// The files written or kept, relative to the output root (`mail/<key>.md`,
+    /// `attachment/<key>.md`, their parts and assets, and the failed documents of parts that
+    /// were not read), each once; the counts and the first reason, as for one mail file.
+    pub report: FileReport,
+    /// The mail's own document (its facts are `document.facets.mail`), when the read made one.
+    pub document: Option<Document>,
+    /// A read of the mail or of one of its parts was cut by a stop that depends on time.
+    pub time_cut: bool,
+    /// The first file that could not be written (a document, a picture, the clean-up of a
+    /// folder): not every file of the mail is on disk.
+    pub write_error: Option<String>,
+    /// Why nothing of the mail was written because a path of its document is held by a file
+    /// Rezzer did not write. `None` when the document was written.
+    pub held: Option<String>,
+}
+
+/// Writes the mail `bytes` (named `name`, read with `ctx`) and every part it holds into
+/// `out`, as [`convert_file`] writes the mail of one `.eml`: the mail into `mail/<key>.md`,
+/// its attachments, forwards and the files in those into `mail/` and `attachment/`, each key
+/// once, a part that is not read as a failed document at its key. A folder run reads each mail
+/// unit so, and journals every file of [`MailWritten::report`] as an output of the mail's line.
+pub fn write_mail(
+    p: &Pipeline,
+    name: &str,
+    bytes: Vec<u8>,
+    ctx: &MessageContext<'_>,
+    req: &Request,
+    out: &MailOut<'_>,
+) -> MailWritten {
+    let mut run = Run::default();
+    let mut report = Report {
+        keep_own: true,
+        ..Report::default()
+    };
+    let converted = convert_mail(p, name, bytes, ctx, req, out, &mut run, &mut report);
+    let document = report.own.take();
+    let time_cut = report.time_cut;
+    let write_error = report.write_error.take();
+    let held = match converted {
+        Converted::Stopped(why) if write_error.is_none() => Some(why),
+        _ => None,
+    };
+    MailWritten {
+        report: report.finish(),
+        document,
+        time_cut,
+        write_error,
+        held,
+    }
 }
 
 /// The name of the folder `path` names: its last part after `.` and `..` are resolved by the
@@ -784,6 +838,13 @@ struct Report {
     /// Whether the file held any mail at all.
     mail_seen: bool,
     messages: Vec<String>,
+    /// Whether the document of the first mail read is kept in `own` ([`write_mail`] gives it).
+    keep_own: bool,
+    own: Option<Document>,
+    /// A read was cut by a stop that depends on time.
+    time_cut: bool,
+    /// The first file that could not be written.
+    write_error: Option<String>,
 }
 
 impl Report {
@@ -810,6 +871,10 @@ impl Report {
 
     /// Adds the files `result` wrote under `dir`, also when its document is not written.
     fn add_written(&mut self, dir: &str, result: &RunResult) {
+        self.time_cut |= result.time_cut;
+        if self.write_error.is_none() {
+            self.write_error.clone_from(&result.write_error);
+        }
         for w in &result.written {
             let path = format!("{dir}/{}", w.path);
             let file = WrittenFile {
@@ -921,9 +986,10 @@ fn convert_mail(
     run: &mut Run,
     report: &mut Report,
 ) -> Converted {
+    let first = !report.mail_seen;
     report.mail_seen = true;
     let same = same_mail_hash(&bytes);
-    let mail = read_mail(p, name, bytes, ctx, req, Some(out));
+    let mut mail = read_mail(p, name, bytes, ctx, req, Some(out));
     let key = mail
         .facts
         .as_ref()
@@ -948,6 +1014,9 @@ fn convert_mail(
         }
     }
     report.add(MAIL_DIR, &key, &mail.result);
+    if first && report.keep_own {
+        report.own = mail.result.document.take();
+    }
     if let Some(error) = &mail.result.write_error {
         // The document is written; a picture of it or the clean-up of its folder is not.
         report

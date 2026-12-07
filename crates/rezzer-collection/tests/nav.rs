@@ -38,6 +38,7 @@ fn entry(kind: JournalKind, address: &str, parent: &str) -> Entry {
         encrypted: false,
         settled: false,
         pending: Vec::new(),
+        mail: None,
     }
 }
 

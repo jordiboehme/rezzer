@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 
+use rezzer_mail::{ATTACHMENT_DIR, MAIL_DIR};
 use rezzer_pipeline::{
     folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash, with_name_hash_bytes,
 };
@@ -27,7 +28,7 @@ pub const RESERVED_IN_LEVEL: &[&str] = &["overview", "not-read"];
 /// `<output>/attachment/`). `assets` is Crystalline's attachment folder (every file under a
 /// root folder `assets` is an attachment, never an engram) and `reflections` is its reflection
 /// folder (skipped on import when the domain has reflections on).
-pub const RESERVED_AT_OUTPUT_ROOT: &[&str] = &["mail", "attachment", "assets", "reflections"];
+pub const RESERVED_AT_OUTPUT_ROOT: &[&str] = &[MAIL_DIR, ATTACHMENT_DIR, "assets", "reflections"];
 
 /// How many extra rounds of re-hashing a leaf collision gets before the planner gives up.
 /// Each round is an 8-hex hash over the bytes plus one more `\0`; a second round is already a

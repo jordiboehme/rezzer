@@ -384,12 +384,10 @@ fn parts_of_the_same_mail_from_another_source_are_replaced() {
     assert!(written.contains(&format!("{key}.md")));
 }
 
-/// Known limit, kept as evidence: the pipeline removes stale parts only when they were written
-/// for the same source (`files::remove_stale` with `Stale::Parts`), not when the caller owns
-/// them, so the parts of another source of the same mail that the new read does not write
-/// stay behind. Task 16-1 (or a pipeline change) must remove them.
+/// The parts of another source of the same mail that the new read does not write are removed:
+/// the place owns them (S3: every file a mail produces belongs to that mail), so they never
+/// stay behind as stale parts.
 #[test]
-#[ignore = "pipeline limit: stale parts of another source of the same key are not removed"]
 fn fewer_parts_from_another_source_leave_no_stale_part() {
     let dir = tempfile::tempdir().unwrap();
     let root = Folder::create(dir.path()).unwrap();
@@ -422,6 +420,48 @@ fn fewer_parts_from_another_source_leave_no_stale_part() {
         .map(|(p, _)| p)
         .collect();
     assert_eq!(on_disk, written);
+}
+
+/// A file in the parts folder that Rezzer did not write is never removed as a stale part, owned
+/// or not: only Rezzer's own parts of the mail's key go.
+#[test]
+fn a_foreign_file_in_the_parts_folder_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let req = Request {
+        part_size: Some(2500),
+        ..request()
+    };
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+        include_hidden: false,
+    };
+    let first = read_mail(&p, "a.eml", long_mail(4000), &ctx, &req, Some(&out));
+    let key = first.facts.as_ref().unwrap().key.clone();
+    let parts = first.result.parts.first().unwrap().path.clone();
+    let folder = dir
+        .path()
+        .join(MAIL_DIR)
+        .join(parts.rsplit_once('/').unwrap().0);
+    std::fs::write(folder.join("zz-my-notes.md"), "my own notes\n").unwrap();
+    let second = read_mail(&p, "b.eml", long_mail(2000), &ctx, &req, Some(&out));
+    assert_eq!(second.result.message, None);
+    assert_eq!(second.facts.as_ref().unwrap().key, key);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("zz-my-notes.md")).unwrap(),
+        "my own notes\n"
+    );
+    // The parts the second read does not write are gone all the same.
+    let last = first.result.parts.last().unwrap().path.clone();
+    assert!(
+        !dir.path().join(MAIL_DIR).join(&last).exists(),
+        "{last} stayed"
+    );
 }
 
 /// Reads `bytes` named `name` in `format` into `root`.

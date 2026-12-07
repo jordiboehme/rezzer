@@ -40,6 +40,54 @@ pub fn parse_date(raw: &str) -> MailDate {
     }
 }
 
+/// The instant of a date in the RFC 3339 form [`MailDate::rfc3339`] writes
+/// (`1997-11-21T09:55:06-06:00`, `-00:00` for an unknown local offset, counted as UTC as
+/// [`MailDate::utc_seconds`] counts it), in seconds since 1970-01-01T00:00:00Z. `None` for any
+/// other form or a value [`parse_date`] would not give (the same ranges), so a stored date
+/// orders as the mail's own date did.
+pub fn rfc3339_utc_seconds(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() != 25
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || !matches!(b[19], b'+' | b'-')
+        || b[22] != b':'
+    {
+        return None;
+    }
+    let field = |from: usize, len: usize| number(text.get(from..from + len)?, len, len);
+    let (year, month, day) = (field(0, 4)?, field(5, 2)?, field(8, 2)?);
+    let (hour, minute, second) = (field(11, 2)?, field(14, 2)?, field(17, 2)?);
+    let (zone_hours, zone_minutes) = (field(20, 2)?, field(23, 2)?);
+    if zone_hours > 23 || zone_minutes > 59 || !(1..=12).contains(&month) {
+        return None;
+    }
+    let minutes = zone_hours * 60 + zone_minutes;
+    let offset = match b[19] {
+        b'-' if minutes == 0 => None,
+        b'-' => Some(-minutes),
+        _ => Some(minutes),
+    };
+    let valid = (1900..=9999).contains(&year)
+        && (1..=days_in_month(year, month)).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && (second <= 59 || (second == 60 && hour == 23 && minute == 59));
+    let parts = Parts {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        offset,
+    };
+    valid.then(|| parts.utc_seconds())
+}
+
 const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
@@ -238,7 +286,53 @@ fn zone_offset(zone: &[&str]) -> Option<Option<i64>> {
 
 #[cfg(test)]
 mod tests {
-    use super::days_from_civil;
+    use super::{days_from_civil, parse_date, rfc3339_utc_seconds};
+
+    #[test]
+    fn rfc3339_gives_back_the_instant_of_the_date() {
+        for raw in [
+            "Fri, 21 Nov 1997 09:55:06 -0600",
+            "Mon, 1 Jan 2024 10:00:00 +0200",
+            "1 Jan 2024 09:30 +0000",
+            "Thu, 13 Feb 1969 23:32:54 -0330",
+            "Sat, 31 Dec 2016 23:59:60 +0000",
+            "Tue, 1 Jul 2003 10:52:37 -0000",
+            "29 Feb 2000 00:00 Z",
+        ] {
+            let d = parse_date(raw);
+            let rfc = d.rfc3339.as_deref().unwrap();
+            assert_eq!(rfc3339_utc_seconds(rfc), d.utc_seconds, "{raw} {rfc}");
+        }
+        // Offsets move the instant: 10:00 at +02:00 is before 09:30 at +00:00.
+        let a = rfc3339_utc_seconds("2024-01-01T10:00:00+02:00").unwrap();
+        let b = rfc3339_utc_seconds("2024-01-01T09:30:00+00:00").unwrap();
+        assert!(a < b);
+        assert_eq!(a, 1_704_096_000);
+    }
+
+    #[test]
+    fn rfc3339_refuses_other_forms_and_ranges() {
+        for bad in [
+            "",
+            "2024-01-01",
+            "2024-01-01T10:00:00Z",
+            "2024-01-01T10:00:00+0200",
+            "2024-01-01 10:00:00+02:00",
+            "2024-13-01T10:00:00+02:00",
+            "2023-02-29T10:00:00+02:00",
+            "2024-01-01T24:00:00+02:00",
+            "2024-01-01T10:60:00+02:00",
+            "2024-01-01T10:00:60+02:00",
+            "2024-01-01T10:00:00+24:00",
+            "2024-01-01T10:00:00+02:60",
+            "1899-12-31T10:00:00+02:00",
+            "2024-01-01T10:00:00+02:00 ",
+            "+024-01-01T10:00:00+02:00",
+            "2024-01-01T10:00:0\u{e9}02:00",
+        ] {
+            assert_eq!(rfc3339_utc_seconds(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn civil_days_match_known_dates() {

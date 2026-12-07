@@ -14,13 +14,15 @@
 //! file and lose the lines). [`rewrite`] is for the time when no handle is open.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use rezzer_limits::Clock;
+use rezzer_mail::{ATTACHMENT_DIR, MAIL_DIR};
 use rezzer_model::FormatId;
-use rezzer_pipeline::{Folder, WriteMode};
+use rezzer_pipeline::{Folder, WriteMode, is_plain_component};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConvertError;
@@ -119,6 +121,106 @@ pub struct Entry {
     /// the other lines keep their bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Output>,
+    /// The mail of a mail unit: what the mail's overviews, order and copies need without
+    /// opening its document. A mail unit's outputs lie under the output root (`mail/<key>.md`,
+    /// `attachment/<key>.md` and their parts and assets, see [`unit_outputs`]), and they are
+    /// every file the mail's read made: its attachments, forwards and the files in those have
+    /// no lines of their own. Written only for a mail, so the other lines keep their bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail: Option<MailLine>,
+}
+
+/// The mail of a journal line (see [`Entry::mail`]). Only the mail's own header facts are
+/// kept, never the account's addresses: `direction` is the only trace of them. Empty fields are
+/// left out of the line, and a field a later Rezzer adds reads as empty from an older line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MailLine {
+    /// The mail's key: its document is `mail/<key>.md`.
+    pub key: String,
+    /// The address of the line of the copy that was read, on the line of a copy that was not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<String>,
+    /// On the line of the copy that was read: the SHA-256 of the sorted addresses of the
+    /// copies and the read copy's address, so a copy that comes or goes is seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The thread key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    /// The `From` addresses, lowercased, without display names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+    /// The `To` and then the `Cc` addresses, lowercased, without display names, at most
+    /// `mimeparts::Caps::max_list_items` (overviews cap their own lists).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<String>,
+    /// The `Date` as RFC 3339 with the mail's own offset, as in the document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// The instant of `date` in seconds since 1970, for date order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub utc_seconds: Option<i64>,
+    /// `sent` or `received`, as the document says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    /// The key of the mail named by `In-Reply-To` (the first one).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replies_to: Option<String>,
+    /// The attachments, one per key, in mail order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<LineAttachment>,
+    /// The keys of the forwarded mails, in mail order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwards: Vec<String>,
+}
+
+/// An attachment of a mail line: its key (`attachment/<key>.md`), the first name the mail gives
+/// its bytes (every name is in the attachment's document) and its media type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LineAttachment {
+    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub mime: String,
+}
+
+/// The output paths a unit's read wrote (`written`: path and SHA-256, relative to where the
+/// read wrote) as its journal line names them, and the paths that are refused, in order.
+///
+/// Any other unit writes into its level folder `parent`: a plain relative path, journalled as
+/// `<parent>/<path>`. A mail unit (`mail`) writes under the output root: exactly the folders
+/// `mail/` and `attachment/` (`rezzer_mail::MAIL_DIR`, `ATTACHMENT_DIR`, as written, in this
+/// case) and a plain path inside one, journalled as it is. A refused path is not journalled;
+/// the read that wrote it fails.
+pub fn unit_outputs(
+    parent: &str,
+    mail: bool,
+    written: &[(String, String)],
+) -> (Vec<Output>, Vec<String>) {
+    let mut outputs = Vec::new();
+    let mut refused = Vec::new();
+    for (path, sha256) in written {
+        let parts: Vec<&str> = path.split('/').collect();
+        let plain = parts.iter().all(|p| is_plain_component(OsStr::new(p)));
+        let at_root = |first: &str| first == MAIL_DIR || first == ATTACHMENT_DIR;
+        let ok = plain && (!mail || (parts.len() >= 2 && at_root(parts[0])));
+        if !ok {
+            refused.push(path.clone());
+            continue;
+        }
+        let path = if mail {
+            path.clone()
+        } else {
+            format!("{parent}/{path}")
+        };
+        outputs.push(Output {
+            path,
+            sha256: sha256.clone(),
+        });
+    }
+    (outputs, refused)
 }
 
 impl Entry {
