@@ -584,11 +584,14 @@ fn missing(location: &str, what: String) -> Loss {
     loss(location, what, LossReason::Damaged, Severity::Warning)
 }
 
-/// The shortest base64 line length accepted when the line ends of a stored part are counted:
-/// 64 (RFC 1421), below the 76 of RFC 2045 that mail programs write. A shorter bound allows
-/// more line ends, so it lets a file that is cut by up to about 3 % (2 bytes per 64) pass; a
-/// longer one would give a false Warning on a part written with 64.
-const BASE64_LINE: u64 = 64;
+/// The longest encoded line of a base64 part, in characters: 76, the limit of RFC 2045 that
+/// mail programs write (the Apple Mail samples use it). The part as stored then has at least
+/// `L = ceil(encoded / 76)` line ends: one LF per line (the last one counted or not, one more
+/// or less) or one CRLF per line (2 L, give or take a final end). A wider window would let a
+/// cut file pass, since a cut of one base64 group changes the line ends by one at most; a
+/// part written with shorter lines gets a Warning, which is the honest answer when the size
+/// does not fit.
+const BASE64_LINE: u64 = 76;
 
 /// True when the file `got` fits the `declared` length of an `X-Apple-Content-Length` field.
 ///
@@ -596,7 +599,9 @@ const BASE64_LINE: u64 = 64;
 /// (seen in public Apple Mail samples: base64 at 76-character lines plus one LF each, so 100088
 /// characters and 1316 line ends are declared as 101404; quoted-printable text larger than its
 /// decoded size; 7bit equal), so the file (decoded) is compared in encoded size:
-/// - base64: `4 * ceil(got / 3)` up to the field, the rest at most 2 bytes per line plus 2
+/// - base64: the field is `4 * ceil(got / 3)` plus `L` (LF, give or take 1) or `2 * L` (CRLF, give
+///   or take 2) bytes of line ends,
+///   where `L = ceil(encoded / 76)` ([`BASE64_LINE`])
 /// - quoted-printable: `got` at most the field (a tighter bound is guessing)
 /// - 7bit, 8bit, binary and none: `got` at most the field, the rest at most one line end per
 ///   line of the file plus one
@@ -607,7 +612,9 @@ fn length_fits(declared: u64, got: &[u8], transfer_encoding: Option<&str>) -> bo
     match transfer_encoding {
         Some("base64") => {
             let encoded = 4 * len.div_ceil(3);
-            encoded <= declared && declared - encoded <= 2 * encoded.div_ceil(BASE64_LINE) + 2
+            let lines = encoded.div_ceil(BASE64_LINE);
+            let extra = declared.saturating_sub(encoded);
+            declared >= encoded && (extra.abs_diff(lines) <= 1 || extra.abs_diff(2 * lines) <= 2)
         }
         Some("quoted-printable") => len <= declared,
         _ => {

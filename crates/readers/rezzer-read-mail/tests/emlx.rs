@@ -423,6 +423,17 @@ fn partial_bytes_are_compared_in_their_stored_encoding() {
             );
         }
     }
+    // A base64 part cut by one byte, or by one full line of 57 bytes, is a miss.
+    // (Sizes of 3k+1 bytes: one byte less is one base64 group less, so it can be seen.)
+    for n in [26_623usize, 75_064, 40] {
+        for eol in [1, 2] {
+            let file = emlx(&partial_with("base64", stored_base64(n, eol)));
+            assert!(warned(&file, noise(n - 1)), "{n} cut by a byte, eol {eol}");
+            if n > 57 {
+                assert!(warned(&file, noise(n - 57)), "{n} cut by a line, eol {eol}");
+            }
+        }
+    }
     // Quoted-printable text is larger than its decoded form.
     let file = emlx(&partial_with("quoted-printable", 2146));
     assert!(!warned(&file, noise(2004)));
