@@ -2036,6 +2036,8 @@ pub struct MboxReader<'f> {
     account: Option<String>,
     caps: Caps,
     number: usize,
+    /// The messages the last walk found, over the file limit or not.
+    found: std::cell::Cell<u64>,
 }
 
 impl<'f> MboxReader<'f> {
@@ -2049,7 +2051,14 @@ impl<'f> MboxReader<'f> {
             account: None,
             caps: Caps::default(),
             number: 0,
+            found: std::cell::Cell::new(0),
         }
+    }
+
+    /// The messages the last [`ContainerReader::walk`] found, over the file limit or not: 0
+    /// when the file holds no separator line, only text.
+    pub fn messages_found(&self) -> u64 {
+        self.found.get()
     }
 
     /// The same reader with the `account` folder the store layout shows.
@@ -2227,11 +2236,13 @@ impl ContainerReader for MboxReader<'_> {
             lines += u64::from(line);
             match event {
                 MboxEvent::Message(entry) => {
+                    self.found.set(self.found.get() + 1);
                     split += entry.len;
                     let notes = notes.remove(&entry.index).unwrap_or_default();
                     found.push(MboxFound { entry, notes });
                 }
                 MboxEvent::TooLarge { index, len, .. } => {
+                    self.found.set(self.found.get() + 1);
                     split += len;
                     notes.remove(&index);
                     let n = index + 1;

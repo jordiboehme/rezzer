@@ -2757,3 +2757,88 @@ fn an_mbox_replaced_after_the_split_is_not_read() {
     assert_eq!(counts(&r), (3, 10, 0), "{r:?}");
     assert!(not_read_lines(&r.run_dir).is_empty());
 }
+
+/// The Markdown files under `root` whose text holds `needle`.
+fn md_with(root: &Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x == "md")
+                && std::fs::read_to_string(&p).is_ok_and(|t| t.contains(needle))
+            {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+/// A text file that starts like an mbox (a `From ` line and a header) but whose split gives
+/// no message stays a plain file unit: its text is converted, no loss blames a separator.
+#[test]
+fn a_file_whose_split_gives_no_message_keeps_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+    );
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert!(
+        not_read_lines(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read_lines(&r.run_dir)
+    );
+    let docs = md_with(&out, "Hello world.");
+    let doc = std::fs::read_to_string(out.join("src/notes.md")).unwrap_or_default();
+    assert!(!docs.is_empty(), "the text is converted: {doc}");
+    assert!(doc.contains("format: text"), "{doc}");
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap());
+    assert_eq!(counts(&r), (0, 1, 0), "{r:?}");
+    assert!(not_read_lines(&r.run_dir).is_empty());
+    if let Some(n) = split {
+        assert_eq!(n, 0, "the plain file is not split again while it stays");
+    }
+}
+
+/// An mbox with a UTF-8 byte order mark before its first separator is a mailbox: split once,
+/// and not split or detected again while it stays.
+#[test]
+fn an_mbox_with_a_byte_order_mark_is_split_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..2)
+        .map(|n| {
+            mbox_message(
+                &format!("bom{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    put(
+        &src,
+        "Inbox",
+        format!("\u{FEFF}{}", msgs.concat()).as_bytes(),
+    );
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    for m in &msgs {
+        doc_of(&out, &key_of(contents(m)));
+    }
+    assert!(not_read_lines(&r.run_dir).is_empty());
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (0, 2, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(n, 0, "an unchanged mbox is not split again");
+    }
+}

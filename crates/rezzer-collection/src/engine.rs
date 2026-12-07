@@ -544,14 +544,17 @@ fn mbox_read(item: &UnitItem, span: &MboxSpan) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Whether `file` starts like an mbox (with `From `), so only such a file is opened further to
-/// tell whether it is one.
+/// Whether `file` starts like an mbox (with `From `, after a UTF-8 byte order mark if it has
+/// one), so only such a file is opened further to tell whether it is one.
 fn starts_like_mbox(file: &std::fs::File) -> io::Result<bool> {
     use std::io::{Seek, SeekFrom};
-    let mut head = [0u8; 5];
+    const BOM: &[u8] = b"\xEF\xBB\xBF";
+    let mut head = Vec::with_capacity(8);
     let mut reader = file;
     reader.seek(SeekFrom::Start(0))?;
-    Ok(reader.read_exact(&mut head).is_ok() && head == *b"From ")
+    reader.take(8).read_to_end(&mut head)?;
+    let head = head.strip_prefix(BOM).unwrap_or(&head);
+    Ok(head.starts_with(b"From "))
 }
 
 /// Whether `file` is a plain ZIP archive: [`may_be_zip`], then detected as one.
@@ -2459,10 +2462,10 @@ impl Run<'_> {
             |p| (p.path, p.account),
         );
         ctx.event(|| format!("split {}", item.source_rel));
-        let got = MboxReader::new(&file, item.source_rel.clone(), path)
+        let reader = MboxReader::new(&file, item.source_rel.clone(), path)
             .with_account(account)
-            .with_number(self.mboxes.len())
-            .walk(&item.address, limits, walk_opts);
+            .with_number(self.mboxes.len());
+        let got = reader.walk(&item.address, limits, walk_opts);
         let mut w = match got {
             Ok(w) => w,
             Err(e) => return lose(format!("could not be read: {}", reason(&e)), walked),
@@ -2475,6 +2478,24 @@ impl Run<'_> {
             level.parent.clone_from(&item.parent);
         }
         let whole = w.complete && w.unknown_levels.is_empty();
+        // A file whose split found no message is no mailbox: it stays a plain file unit, read
+        // as the text it is (a memo that starts with `From ` and a header line). Its line then
+        // says text, so the next run does not split it again while it stays.
+        if whole && reader.messages_found() == 0 {
+            self.mbox_levels.remove(&item.address);
+            let found = (
+                FormatId::Text,
+                Detection {
+                    confidence: rezzer_model::Confidence::Likely,
+                    evidence: "starts like an mbox, but no line is a separator: plain text"
+                        .to_string(),
+                },
+            );
+            self.detected
+                .insert(item.source_rel.clone(), (item.stamp.clone(), found));
+            walked.units.push(item);
+            return;
+        }
         walked.levels.extend(w.levels);
         walked.units.extend(w.units);
         walked.losses.extend(w.losses);
