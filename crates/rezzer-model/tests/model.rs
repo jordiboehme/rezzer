@@ -1889,6 +1889,7 @@ fn full_mail() -> MailFacts {
         bcc: vec![addr(None, Some("dee@example.com"), None)],
         reply_to: vec![addr(None, Some("list@example.com"), None)],
         folders: vec!["INBOX".into(), "Archive/2026".into()],
+        account: Some("0A1B2C3D-0000-4000-8000-00000000000A".into()),
         direction: Some("received".into()),
         labels: vec!["important".into(), "work".into()],
         source_format: "emlx".into(),

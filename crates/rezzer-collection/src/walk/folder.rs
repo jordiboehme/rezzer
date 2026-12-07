@@ -7,7 +7,12 @@
 //! With the `mail` feature each folder is classified by its listing
 //! ([`mailstore::classify_dir`]): a Maildir is a mailbox level whose units are its messages
 //! (see [`super::mailbox`]), its `cur`, `new` and `tmp` folders are no levels, and its
-//! Maildir++ children (`.Sent`) are walked although their names start with `.`.
+//! Maildir++ children (`.Sent`) are walked although their names start with `.`. An Apple Mail
+//! mailbox (`<name>.mbox`) is a mailbox level too: its storage folders (`Messages/`,
+//! `Attachments/`, `<uuid>/`) are no levels, its child mailboxes are.
+//!
+//! A mailbox whose message list is as the journal has it is carried (see
+//! [`super::MailboxCheck`]): its messages are not read, and their leaves stay reserved.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -17,7 +22,7 @@ use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 
 #[cfg(feature = "mail")]
 use super::mailbox;
-use super::{At, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp};
+use super::{At, LevelItem, MailboxCheck, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp};
 use crate::names::{NameError, RESERVED_IN_LEVEL, Sibling, SiblingKind, plan_names};
 use crate::state::{STATE_DIR, is_run_state};
 
@@ -86,6 +91,8 @@ pub type Classify<'c> = dyn FnMut(&Folder, &OsStr, &Meta, &str) -> bool + 'c;
 
 struct State<'a, 'c> {
     classify: &'a mut Classify<'c>,
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    check: &'a mut MailboxCheck<'c>,
     root_name: String,
     max_entries: u64,
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
@@ -103,6 +110,12 @@ struct State<'a, 'c> {
     /// The caps of a mailbox walk's header reads.
     #[cfg(feature = "mail")]
     caps: mimeparts::Caps,
+}
+
+/// Whether a folder of this kind is a mailbox: a Maildir or an Apple Mail mailbox.
+#[cfg(feature = "mail")]
+fn is_mailbox(kind: mailstore::DirKind) -> bool {
+    mailbox::is_maildir(kind) || kind == mailstore::DirKind::AppleMailbox
 }
 
 /// The source-relative path of `name` under `dirs`, `/`-joined and lossy.
@@ -193,6 +206,20 @@ pub fn walk_folder_with(
     opts: &WalkOptions,
     classify: &mut Classify<'_>,
 ) -> io::Result<Walked> {
+    walk_folder_mail(root, run_address, limits, opts, classify, &mut |_, _| None)
+}
+
+/// [`walk_folder_with`] with `check`, asked for every mailbox whose message list the walk saw
+/// whole: a mailbox it says is unchanged is carried (no message read, its leaves reserved), and
+/// [`Walked::mailboxes`] names it.
+pub fn walk_folder_mail<'c>(
+    root: &Folder,
+    run_address: &str,
+    limits: &Limits,
+    opts: &WalkOptions,
+    classify: &mut Classify<'c>,
+    check: &mut MailboxCheck<'c>,
+) -> io::Result<Walked> {
     if opts.cancelled() {
         return Ok(Walked {
             cancelled: true,
@@ -205,6 +232,7 @@ pub fn walk_folder_with(
         .map_or_else(|| ".".to_string(), |n| n.to_string_lossy().into_owned());
     let mut st = State {
         classify,
+        check,
         root_name: root_name.clone(),
         max_entries: limits.max_container_entries,
         limits,
@@ -395,6 +423,9 @@ pub fn walk_folder_with(
     walked
         .containers
         .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+    walked
+        .mailboxes
+        .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
     walked.losses.sort_by(|a, b| {
         (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
     });
@@ -439,25 +470,37 @@ impl State<'_, '_> {
         Kind::default()
     }
 
-    /// The mailbox name of a folder of `kind` when it is a Maildir, and whether it is known.
-    /// The run root's name is no segment of a mailbox path (see [`mailstore::mailbox_path`]),
-    /// so a run root that is a bare Maildir is named by its folder here.
+    /// The mailbox name of a folder of `kind` when it is a mailbox (a Maildir or an Apple Mail
+    /// mailbox), and whether it is known. The run root's name is no segment of a mailbox path
+    /// (see [`mailstore::mailbox_path`]), so a run root that is a bare Maildir is named by its
+    /// folder here, and one that is an Apple mailbox by its folder without `.mbox`.
     #[cfg(feature = "mail")]
     fn mailbox_of(&self, kind: &Kind) -> Option<(mailstore::MailboxPath, bool)> {
-        kind.dir.filter(|d| mailbox::is_maildir(*d))?;
+        let dir = kind.dir.filter(|d| is_mailbox(*d))?;
         let unknown = || Some((mailstore::MailboxPath(Vec::new()), false));
         match mailstore::mailbox_path(self.root_kind, &kind.chain) {
             Some(path) if !path.0.is_empty() => Some((path, true)),
             Some(_) => {
-                let name = &self.root_name;
+                let name = if dir == mailstore::DirKind::AppleMailbox {
+                    mailbox::apple_root_name(&self.root_name)
+                } else {
+                    self.root_name.clone()
+                };
                 if name.is_empty() || name == "." || name == ".." {
                     unknown()
                 } else {
-                    Some((mailstore::MailboxPath(vec![name.clone()]), true))
+                    Some((mailstore::MailboxPath(vec![name]), true))
                 }
             }
             None => unknown(),
         }
+    }
+
+    /// The account folder the layout shows for the Apple mailbox of `kind` (see
+    /// [`mailbox::apple_account`]).
+    #[cfg(feature = "mail")]
+    fn account_of(&self, kind: &Kind) -> Option<String> {
+        mailbox::apple_account((&self.root_name, self.root_kind), &kind.chain)
     }
 
     /// The title of the level of the folder `name` of `kind`.
@@ -477,8 +520,9 @@ impl State<'_, '_> {
         name.to_string()
     }
 
-    /// Walks the messages of the mailbox at `address` into the walk; gives their keys, which
-    /// no other leaf of the level may take.
+    /// Walks the messages of the mailbox of `kind` at `address` into the walk, or carries it
+    /// when its message list is unchanged; gives their keys, which no other leaf of the level
+    /// may take.
     #[cfg(feature = "mail")]
     fn messages(
         &mut self,
@@ -486,23 +530,51 @@ impl State<'_, '_> {
         address: &str,
         dirs: &[OsString],
         path: &mailstore::MailboxPath,
+        kind: &Kind,
     ) -> Vec<String> {
-        let got = mailbox::Maildir {
-            folder,
-            address,
-            dirs,
-            path,
-            caps: &self.caps,
-            limits: self.limits,
-            opts: self.opts,
-            room: self.max_entries.saturating_sub(self.counted),
-        }
-        .walk();
+        let room = self.max_entries.saturating_sub(self.counted);
+        let got = if kind.dir == Some(mailstore::DirKind::AppleMailbox) {
+            let account = self.account_of(kind);
+            mailbox::AppleBox {
+                folder,
+                address,
+                dirs,
+                path,
+                account: account.as_deref(),
+                caps: &self.caps,
+                limits: self.limits,
+                opts: self.opts,
+                room,
+            }
+            .walk_with(self.check)
+        } else {
+            mailbox::Maildir {
+                folder,
+                address,
+                dirs,
+                path,
+                caps: &self.caps,
+                limits: self.limits,
+                opts: self.opts,
+                room,
+            }
+            .walk_with(self.check)
+        };
         self.counted += got.counted;
         self.hit |= got.hit;
         self.cancelled |= got.cancelled;
         self.unknown.extend(got.unknown);
         self.walked.losses.extend(got.losses);
+        if let Some(stamp) = got.stamp {
+            self.walked.mailboxes.push(super::MailboxStamp {
+                address: address.to_string(),
+                stamp,
+                carried: got.carried.is_some(),
+            });
+        }
+        if let Some(leaves) = got.carried {
+            return leaves;
+        }
         let keys = got.units.iter().map(|u| u.leaf.clone()).collect();
         self.walked.units.extend(got.units);
         keys
@@ -572,24 +644,31 @@ impl State<'_, '_> {
             }
             // Past the entry limit the line above names what is not walked.
             if !self.hit {
-                keys = self.messages(folder, address, dirs, path);
+                keys = self.messages(folder, address, dirs, path, kind);
             }
         }
 
         // (name, is a folder or a container, meta of a file, the name it is planned under
         // when that is not its own) of what will be named.
+        #[cfg(feature = "mail")]
+        let apple = mailbox.is_some() && kind.dir == Some(mailstore::DirKind::AppleMailbox);
         let mut named: Vec<(OsString, bool, Option<Meta>, Option<OsString>)> = Vec::new();
         for (name, kind) in entries {
             #[cfg(feature = "mail")]
             let in_mailbox = mailbox.is_some();
             // A Maildir's own folders: `cur` and `new` were walked for messages above, `tmp`
-            // holds mail still being written and is never listed.
+            // holds mail still being written and is never listed. An Apple mailbox's storage
+            // folders were walked for its messages above.
             #[cfg(feature = "mail")]
             if in_mailbox
                 && kind == EntryKind::Dir
-                && name
-                    .to_str()
-                    .is_some_and(|n| mailbox::STORAGE_DIRS.contains(&n))
+                && name.to_str().is_some_and(|n| {
+                    if apple {
+                        mailbox::is_apple_storage(n)
+                    } else {
+                        mailbox::STORAGE_DIRS.contains(&n)
+                    }
+                })
             {
                 continue;
             }
@@ -666,9 +745,16 @@ impl State<'_, '_> {
                 // Only the known files of mail programs; any other file is a file of the level.
                 EntryKind::File
                     if in_mailbox
+                        && !apple
                         && mailstore::is_maildir_program_file(&name.to_string_lossy()) =>
                 {
                     lose("file", mailbox::WHY_PROGRAM_FILE);
+                }
+                #[cfg(feature = "mail")]
+                EntryKind::File
+                    if apple && mailbox::is_apple_program_file(&name.to_string_lossy()) =>
+                {
+                    lose("file", mailbox::WHY_APPLE_PROGRAM_FILE);
                 }
                 EntryKind::File => {
                     let rel = rel_of(dirs, Some(&name));

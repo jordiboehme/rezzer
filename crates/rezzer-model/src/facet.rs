@@ -823,6 +823,11 @@ pub struct MailFacts {
     /// The mailboxes the mail was read in, each path joined by `/`, sorted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// The account the mail was read in, as the store layout names it on disk (Apple Mail's
+    /// `V<n>/<account>/` folder); `None` when the layout shows no account (a Maildir, a single
+    /// mailbox or file). Never an address from the settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// `sent` or `received`, when the folders or the account tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,

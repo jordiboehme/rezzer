@@ -371,6 +371,7 @@ fn mail_line() -> MailLine {
         ],
         date: Some("2024-01-01T10:00:00+02:00".to_string()),
         utc_seconds: Some(1_704_096_000),
+        account: Some("0A1B2C3D-0000-4000-8000-00000000000A".to_string()),
         direction: Some("received".to_string()),
         replies_to: Some("k0".to_string()),
         attachments: vec![LineAttachment {

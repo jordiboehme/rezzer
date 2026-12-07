@@ -15,8 +15,11 @@
 //! entry which has no output name (a symbolic link, a hidden entry) uses the entry's name, read
 //! lossily, as its last segment: it is a label, never an output path.
 //!
-//! Mailboxes (built with the `mail` feature): a Maildir in a folder walk is a mailbox level
-//! whose units are its messages, each named by its mail key (see [`MailboxReader`]).
+//! Mailboxes (built with the `mail` feature): a Maildir or an Apple Mail mailbox (`<name>.mbox`)
+//! in a folder walk is a mailbox level whose units are its messages, each named by its mail key
+//! (see [`MailboxReader`]). A mailbox whose message list did not change since the last run is
+//! carried: its message lines stay as the journal has them and no header block is read (see
+//! [`MailboxCheck`]).
 
 mod folder;
 #[cfg(feature = "mail")]
@@ -29,7 +32,7 @@ use std::io;
 use rezzer_limits::{CancelToken, Limits};
 use rezzer_pipeline::Meta;
 
-pub use folder::{Classify, walk_folder, walk_folder_with};
+pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
 pub use mailbox::{MailItem, MailboxReader, header_blocks_read, mailbox_stamp};
 pub(crate) use zip::encrypted_why;
@@ -158,7 +161,32 @@ pub struct Walked {
     /// listed, or an entry in it could not be read (then the level's own address is listed). A
     /// re-run keeps old outputs under these addresses instead of treating them as deleted. Sorted.
     pub unknown_levels: Vec<String>,
+    /// The mailboxes whose message list the walk saw whole, each with its stamp (see
+    /// [`MailboxCheck`]), walked or carried: a run that ends clean stores each stamp in the
+    /// mailbox's level line, so the next run can carry the mailbox. A mailbox cut by the entry
+    /// limit or a cancel, or with a part that could not be read, has none. Sorted by address.
+    pub mailboxes: Vec<MailboxStamp>,
 }
+
+/// The stamp of a mailbox's message list (see [`Walked::mailboxes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailboxStamp {
+    /// The mailbox level's address.
+    pub address: String,
+    /// The stamp: `b:` and a hash of every entry the walk listed in the mailbox's message
+    /// folders (name, size, modification time), `:h` added when hidden entries were walked.
+    pub stamp: String,
+    /// The walk carried the mailbox: it read no header block and gave none of its message
+    /// lines.
+    pub carried: bool,
+}
+
+/// Asked once per mailbox whose message list the walk saw whole, with the mailbox level's
+/// address and the stamp of that list: `Some(leaves)` when the journal holds the mailbox at this
+/// stamp, unchanged (the run takes its message lines over as they are, and `leaves` are the
+/// output leaves of its message units, which no other entry of the level may take); `None` to
+/// walk the mailbox's messages.
+pub type MailboxCheck<'c> = dyn FnMut(&str, &str) -> Option<Vec<String>> + 'c;
 
 /// The reason of a hidden entry's not-read line.
 pub(crate) const HIDDEN_WHY: &str = "hidden, not read; use --include-hidden";
@@ -195,6 +223,26 @@ impl WalkOptions {
 /// its stamp changed.
 pub fn file_stamp(meta: &Meta) -> String {
     format!("f:{}:{}", meta.size, meta.modified_ns)
+}
+
+/// The stamp of a Maildir message at walk time: `m:<size>:<modified_ns>`, as [`file_stamp`]
+/// but marked as a message of a mailbox's walk, so the lines a carried mailbox takes over are
+/// told apart from the lines of plain files next to its messages.
+pub fn message_stamp(meta: &Meta) -> String {
+    format!("m:{}:{}", meta.size, meta.modified_ns)
+}
+
+/// The stamp `meta` gives a file in the form of `stamp` (a file stamp or a Maildir message
+/// stamp), to check that a unit's file is the one the walk saw. `None` for a content stamp
+/// (`e:`, an `.emlx` message's hash), which the metadata cannot tell: the read checks it.
+pub fn stamp_now(stamp: &str, meta: &Meta) -> Option<String> {
+    if stamp.starts_with("e:") {
+        None
+    } else if stamp.starts_with("m:") {
+        Some(message_stamp(meta))
+    } else {
+        Some(file_stamp(meta))
+    }
 }
 
 /// A way to walk one kind of container (a folder, a ZIP, a mailbox).

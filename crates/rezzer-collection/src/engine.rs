@@ -58,7 +58,7 @@ use crate::state::{
 };
 use crate::walk::{
     At, HIDDEN_WHY, LevelItem, ReadMember, TOTAL_WHY, Total, UnitItem, WalkLoss, WalkOptions,
-    Walked, ZipPlace, file_stamp, member_stamp, walk_folder_with,
+    Walked, ZipPlace, file_stamp, member_stamp, stamp_now, walk_folder_mail,
 };
 
 use archive::{Archive, Member, OpenFail, Origin, Payload, Top, Unpacked};
@@ -815,6 +815,63 @@ impl Seen {
 fn at_or_under(key: &str, level: &str) -> bool {
     key.strip_prefix(level)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// The journal's lines by the address of their level, for [`Run::mailbox_unchanged`]: one pass
+/// over the journal, so each mailbox looks only at its own lines.
+fn lines_by_parent(entries: &BTreeMap<String, Entry>) -> HashMap<&str, Vec<(&str, &Entry)>> {
+    let mut by: HashMap<&str, Vec<(&str, &Entry)>> = HashMap::new();
+    for (k, e) in entries {
+        by.entry(e.parent.as_str())
+            .or_default()
+            .push((k.as_str(), e));
+    }
+    by
+}
+
+/// What a journal line of a mailbox level is to the walk of its messages.
+#[derive(Debug, PartialEq, Eq)]
+enum MessageLine {
+    /// Not of the message walk: a child level, a plain file of the level, a not-read line of
+    /// the level's own listing, a removed-file marker.
+    No,
+    /// A message unit: its stamp is a message stamp (`m:` of a Maildir file, `e:` of an
+    /// `.emlx`).
+    Unit,
+    /// A walk loss in the mailbox's message folders: its source lies two or more folders below
+    /// the level (`cur/x`, `Messages/x`, `<uuid>/Data/...`), where the level's own listing
+    /// never names anything.
+    Loss,
+    /// A not-read line of a unit (a message, or a plain file next to them: the line does not
+    /// tell): it is tried again.
+    NotRead,
+}
+
+/// What the line `e` (journal key `k`) of a mailbox level whose source path is `level_source`
+/// is to the walk of its messages.
+fn is_message_line(k: &str, e: &Entry, level_source: &str) -> MessageLine {
+    let message_stamp = e.stamp.starts_with("m:") || e.stamp.starts_with("e:");
+    match e.kind {
+        JournalKind::Level => MessageLine::No,
+        JournalKind::Unit if message_stamp => MessageLine::Unit,
+        JournalKind::Unit => MessageLine::No,
+        JournalKind::NotRead if is_removed_marker(e) => MessageLine::No,
+        JournalKind::NotRead if k.contains("//") => {
+            let rest = if level_source.is_empty() {
+                Some(e.source.as_str())
+            } else {
+                e.source
+                    .strip_prefix(level_source)
+                    .and_then(|r| r.strip_prefix('/'))
+            };
+            if rest.is_some_and(|r| r.contains('/')) {
+                MessageLine::Loss
+            } else {
+                MessageLine::No
+            }
+        }
+        JournalKind::NotRead => MessageLine::NotRead,
+    }
 }
 
 /// The lines of the containers a run skipped as unchanged.
@@ -1778,7 +1835,8 @@ impl Ctx<'_> {
             Err(e) => return Err(changed(&reason(&e))),
         };
         let meta = file_meta(&file).map_err(|e| changed(&reason(&e)))?;
-        if file_stamp(&meta) != stamp {
+        // A content stamp (an `.emlx` message's hash) is checked by the read.
+        if stamp_now(stamp, &meta).is_some_and(|now| now != stamp) {
             return Err(changed("size or time changed"));
         }
         Ok(file)
@@ -1792,7 +1850,9 @@ impl Ctx<'_> {
             Err(e) => Some(changed(&reason(&e))),
             Ok(Some(m)) if m.symlink => Some(changed("now a symbolic link")),
             Ok(Some(m)) if m.kind != EntryKind::File => Some(changed("now not a regular file")),
-            Ok(Some(m)) if file_stamp(&m) != item.stamp => Some(changed("size or time changed")),
+            Ok(Some(m)) if stamp_now(&item.stamp, &m).is_some_and(|now| now != item.stamp) => {
+                Some(changed("size or time changed"))
+            }
             Ok(Some(_)) => None,
         }
     }
@@ -1923,6 +1983,7 @@ impl Run<'_> {
         let ctx = self.ctx;
         let limits = &ctx.pipeline.config().limits;
         let mut walked;
+        let mut mailbox_carried = Carried::default();
         let mut found: Vec<Archive> = Vec::new();
         match (&ctx.src_root, &ctx.top) {
             (Some(root), _) => {
@@ -1975,12 +2036,40 @@ impl Run<'_> {
                             Err(_) => unreadable,
                         }
                     };
-                walked = walk_folder_with(root, &self.leaf, limits, walk_opts, &mut classify)
-                    .map_err(|e| format!("cannot list {}: {e}", ctx.source.display()))?;
+                // A mailbox whose message list is as the journal has it is carried whole: its
+                // message lines are taken over, and none of its header blocks is read.
+                let lines = lines_by_parent(&self.entries);
+                let mut boxes = Carried::default();
+                let mut check = |address: &str, stamp: &str| {
+                    let (keys, leaves, units, not_read) =
+                        self.mailbox_unchanged(&lines, address, stamp)?;
+                    boxes.keys.extend(keys);
+                    boxes.units += units;
+                    boxes.not_read += not_read;
+                    Some(leaves)
+                };
+                walked = walk_folder_mail(
+                    root,
+                    &self.leaf,
+                    limits,
+                    walk_opts,
+                    &mut classify,
+                    &mut check,
+                )
+                .map_err(|e| format!("cannot list {}: {e}", ctx.source.display()))?;
                 drop(classify);
+                drop(check);
+                drop(lines);
                 if walked.cancelled {
                     return Ok((walked, Carried::default()));
                 }
+                // Each mailbox seen whole keeps its stamp after a clean end, walked or carried
+                // (its level line is journalled again in every run, without a stamp).
+                for m in &walked.mailboxes {
+                    self.containers
+                        .push((m.address.clone(), m.stamp.clone(), 0));
+                }
+                mailbox_carried = boxes;
                 self.detected = detected;
                 for item in std::mem::take(&mut walked.containers) {
                     let At::File { dirs, name } = item.at else {
@@ -2048,7 +2137,7 @@ impl Run<'_> {
             (None, None) => return Err("the run has no source".to_string()),
         }
 
-        let mut carried = Carried::default();
+        let mut carried = mailbox_carried;
         // What the journal knows of a member at its stamp: a unit or an archive of its own.
         let known: HashMap<String, (JournalKind, String)> = self
             .entries
@@ -2363,6 +2452,59 @@ impl Run<'_> {
                         || (e.settled && e.settings == ctx.settings)
                 }
             })
+    }
+
+    /// The message lines of the mailbox at `address` when the journal holds it unchanged at
+    /// `stamp`: its level line has this stamp (stored only after a run that walked its message
+    /// list whole and ended clean) and these settings, and no message line would be read
+    /// again (see [`unchanged`]: the reader, a cut, an output that is gone). Gives the journal
+    /// keys to carry, the output leaves of the message units, and the counts of unit and
+    /// not-read lines. `lines` are the journal's lines by parent ([`lines_by_parent`]).
+    ///
+    /// Only the mailbox's own message lines count and are carried ([`is_message_line`]): its
+    /// child levels (a Maildir++ `.Sent`, a child `.mbox`) and the plain files next to its
+    /// messages are walked as always. A message that was not read (a not-read line of a unit)
+    /// is tried again, so its mailbox is walked.
+    fn mailbox_unchanged(
+        &self,
+        lines: &HashMap<&str, Vec<(&str, &Entry)>>,
+        address: &str,
+        stamp: &str,
+    ) -> Option<(Vec<String>, Vec<String>, u64, u64)> {
+        let ctx = self.ctx;
+        let level = self.entries.get(address)?;
+        if level.kind != JournalKind::Level
+            || level.stamp != stamp
+            || level.settings != ctx.settings
+        {
+            return None;
+        }
+        let registry = ctx.pipeline.registry();
+        let password = ctx.request.password.is_some();
+        let (mut keys, mut leaves, mut units, mut not_read) = (Vec::new(), Vec::new(), 0, 0);
+        for (k, e) in lines.get(address).map_or(&[][..], Vec::as_slice) {
+            match is_message_line(k, e, &level.source) {
+                MessageLine::No => {}
+                MessageLine::Unit => {
+                    let same = e.settings == ctx.settings
+                        && !read_again(e, registry, password)
+                        && outputs_there(&ctx.out_root, e);
+                    if !same {
+                        return None;
+                    }
+                    let leaf = k.strip_prefix(address)?.strip_prefix('/')?;
+                    leaves.push(leaf.to_string());
+                    keys.push((*k).to_string());
+                    units += 1;
+                }
+                MessageLine::Loss => {
+                    keys.push((*k).to_string());
+                    not_read += 1;
+                }
+                MessageLine::NotRead => return None,
+            }
+        }
+        Some((keys, leaves, units, not_read))
     }
 
     /// Takes every line at or under the unchanged container `address` over as it is.

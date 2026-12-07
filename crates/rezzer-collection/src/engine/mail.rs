@@ -23,17 +23,62 @@
 use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use rezzer_mail::{MailOut, MailWritten, reads_for, write_mail};
-use rezzer_model::{Completeness, FormatId, MailAddress, MailFacts, Registry};
+use rezzer_mail::{AttachmentFiles, MailOut, MailWritten, reads_for, write_mail};
+use rezzer_model::{
+    Completeness, FormatId, Loss, LossReason, MailAddress, MailFacts, Registry, Severity,
+};
 use rezzer_pipeline::{
     ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Opened, Written, WrittenFile, folder_stem,
     parts_folder,
 };
-use rezzer_read_mail::{MessageContext, SourceFormat, message_key};
+use rezzer_read_mail::{MessageContext, PartialFiles, SourceFormat, message_key};
+use sha2::{Digest, Sha256};
 
-use super::{Ctx, Done, ReadUnit, completeness_name, failed, folders_of, reader_of};
+use super::{Ctx, Done, ReadUnit, changed, completeness_name, failed, folders_of, reader_of};
 use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
-use crate::walk::UnitItem;
+use crate::walk::{At, UnitItem};
+
+/// The suffix of an Apple Mail message whose large parts are kept outside it.
+const PARTIAL_SUFFIX: &str = ".partial.emlx";
+
+/// The bytes after an `.emlx` message the frame check looks at, as `rezzer-mail` does.
+const EMLX_TAIL_SNIFF_BYTES: usize = 4096;
+
+/// The SHA-256 of `bytes`, lowercase hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// An `.emlx` of a mailbox's walk, framed for its read: the count line and the counted message
+/// (the property list after it never reaches the read, so a flag change cannot change the
+/// document), the hash of the counted message, and a note when the bytes after it are no
+/// property list. `None` when the bytes are no `.emlx` frame (the walk checked them; the file
+/// changed since): the read then gets them whole and names what it finds.
+fn frame_emlx(bytes: &[u8], name: &str) -> Option<(Vec<u8>, String, Option<Loss>)> {
+    let frame = mailstore::parse_emlx(bytes, name).ok()?;
+    let end = frame.message.end;
+    let sha = sha256_hex(&bytes[frame.message.clone()]);
+    let tail = &bytes[end..bytes.len().min(end.saturating_add(EMLX_TAIL_SNIFF_BYTES))];
+    let note = (!mailstore::plist_follows(tail)).then(|| Loss {
+        location: "document".to_string(),
+        what: "emlx: the bytes after the counted message are no property list: the count may                be wrong, the message may be cut"
+            .to_string(),
+        why: LossReason::Damaged,
+        severity: Severity::Warning,
+    });
+    Some((bytes[..end].to_vec(), sha, note))
+}
+
+/// The stem of a partial message's file name (`4711` of `4711.partial.emlx`, ASCII case
+/// ignored), the name of its folder in `Attachments/`.
+fn partial_stem(name: &str) -> Option<&str> {
+    let cut = name.len().checked_sub(PARTIAL_SUFFIX.len())?;
+    let (stem, suffix) = (name.get(..cut)?, name.get(cut..)?);
+    (suffix.eq_ignore_ascii_case(PARTIAL_SUFFIX) && !stem.is_empty()).then_some(stem)
+}
 
 /// Whether a unit of `format` is read as a mail unit: an `.eml` the registry has a reader for.
 pub(super) fn is_mail_unit(registry: &Registry, format: FormatId) -> bool {
@@ -94,6 +139,7 @@ pub(super) fn mail_line(f: &MailFacts) -> MailLine {
         to,
         date: f.date.clone(),
         utc_seconds: f.date.as_deref().and_then(mimeparts::rfc3339_utc_seconds),
+        account: f.account.clone(),
         direction: f.direction.clone(),
         replies_to: keys(&f.in_reply_to).into_iter().next(),
         attachments,
@@ -197,17 +243,38 @@ impl Ctx<'_> {
         e.sha256 = Some(source.sha256.clone());
         // A mailbox's message reads with its mailbox: its format, name and role.
         let mailbox = item.mail.as_deref();
+        let format = mailbox.map_or(SourceFormat::Eml, |m| m.source_format);
         // A mailbox's message is one message by its place, whatever its bytes detect as (one
         // that starts with a `From ` line detects as an mbox): its line says what reads it.
-        let detected = if mailbox.is_some() {
-            FormatId::Eml
-        } else {
-            source.format
+        let detected = match (mailbox, format) {
+            (Some(_), SourceFormat::Emlx) => FormatId::Emlx,
+            (Some(_), _) => FormatId::Eml,
+            (None, _) => source.format,
         };
         e.format = Some(detected);
         e.reader = reader_of(p.registry(), detected);
-        let format = mailbox.map_or(SourceFormat::Eml, |m| m.source_format);
-        let key = message_key(source.bytes(), &source.name, format).map(|k| k.key);
+        let mut notes: Vec<Loss> = Vec::new();
+        let mut bytes = source.bytes();
+        let framed;
+        if mailbox.is_some()
+            && format == SourceFormat::Emlx
+            && let Some((frame, sha, note)) = frame_emlx(bytes, &source.name)
+        {
+            // The walk's stamp is the hash of the message it saw: another message now is a file
+            // that changed while Rezzer was reading.
+            let walked = item
+                .stamp
+                .strip_prefix("e:")
+                .and_then(|s| s.split(':').next());
+            if walked.is_some_and(|w| w != sha) {
+                return Done::NotRead(item, changed("the message changed"));
+            }
+            e.sha256 = Some(sha);
+            notes.extend(note);
+            framed = frame;
+            bytes = &framed;
+        }
+        let key = message_key(bytes, &source.name, format).map(|k| k.key);
         let main_existed = key.as_ref().is_some_and(|k| {
             self.out_root
                 .sub(MAIL_DIR, false)
@@ -223,7 +290,11 @@ impl Ctx<'_> {
                 ctx.folders = vec![m.folder.clone()];
             }
             ctx.role = m.role;
+            ctx.account.clone_from(&m.account);
         }
+        let parts = self.partial_files(item, &source.name);
+        ctx.partial = parts.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
+        ctx.notes = notes;
         ctx.reads = &reads;
         ctx.account_addresses = &addresses;
         let out = MailOut {
@@ -237,7 +308,7 @@ impl Ctx<'_> {
             slot = Some(write_mail(
                 p,
                 &source.name,
-                source.bytes().to_vec(),
+                bytes.to_vec(),
                 &ctx,
                 &self.request,
                 &out,
@@ -347,6 +418,29 @@ impl Ctx<'_> {
         } else {
             unclaimed(address, refused_files, Vec::new(), read)
         }
+    }
+}
+
+impl Ctx<'_> {
+    /// The files of the partial `.emlx` `item` of an Apple mailbox (named `name`): the
+    /// `Attachments/<stem>/` folder next to its `Messages/`, opened through the source folder
+    /// handles, never through a link. `None` for any other unit, and when the folder that
+    /// holds `Messages/` cannot be opened (the read then names each part it lacks).
+    fn partial_files(&self, item: &UnitItem, name: &str) -> Option<AttachmentFiles> {
+        let mail = item.mail.as_deref()?;
+        if mail.source_format != SourceFormat::Emlx {
+            return None;
+        }
+        let stem = partial_stem(name)?;
+        let At::MailFile { dirs, .. } = &item.at else {
+            return None;
+        };
+        let parent = &dirs[..dirs.len().checked_sub(1)?];
+        let base = match self.source_dir(parent).ok()? {
+            Some(folder) => folder,
+            None => Folder::open(self.src_root.as_ref()?.path()).ok()??,
+        };
+        Some(AttachmentFiles::new(base, stem))
     }
 }
 

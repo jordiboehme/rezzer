@@ -160,6 +160,9 @@ pub struct MailLine {
     /// The instant of `date` in seconds since 1970, for date order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utc_seconds: Option<i64>,
+    /// The account folder the store layout shows, as the document's `mail_account`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     /// `sent` or `received`, as the document says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,

@@ -444,6 +444,7 @@ fn facts(
         bcc,
         reply_to,
         folders,
+        account: ctx.account.clone(),
         direction: None,
         labels: Vec::new(),
         source_format: ctx.source_format.name().to_string(),

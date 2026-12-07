@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Mailbox walks: the messages of a Maildir as units, each named by its mail key.
+//! Mailbox walks: the messages of a Maildir or an Apple Mail mailbox as units, each named by
+//! its mail key.
 //!
 //! A Maildir message is a file in `cur/` or `new/` (`tmp/` holds mail still being written and
 //! is never listed). Its identity is its unique name (the file name before `:2,` or `!2,`), so a
@@ -17,14 +18,27 @@
 //!
 //! The mailbox's name ([`MailboxPath`]) comes from [`mailstore::mailbox_path`] over the
 //! folders of the walk; the unit's address comes from the walk on disk, never from the name.
+//!
+//! An Apple Mail mailbox (`<name>.mbox/`) keeps its messages as `<n>.emlx` and
+//! `<n>.partial.emlx` files in `Messages/` folders: right in the mailbox (older stores) or at
+//! any depth under its `<uuid>/Data/` folder (V3 and later). A partial message's large parts
+//! are files in the `Attachments/<n>/<part>/` folder next to its `Messages/`. The walk reads
+//! each `.emlx` up to the end of its counted message (never the property list after it) and
+//! hashes that range: the unit's stamp is the hash (`e:`), and for a partial message also the
+//! listing of its attachment folder, so a flag change, which rewrites only the property list,
+//! keeps the unit, while a change of the message or of a part file reads it again.
+//!
+//! Every walk of a mailbox's messages first lists its message folders and makes the mailbox's
+//! stamp ([`mailbox_stamp`]) from every entry listed there. A mailbox the journal holds at that
+//! stamp, unchanged, is carried ([`super::MailboxCheck`]): no header block is read.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Seek, SeekFrom};
 
 use mailstore::{
-    DirEntry, DirKind, MailboxPath, MailboxRole, id_key, mailbox_role, normalize_id,
-    parse_gmail_labels,
+    DirEntry, DirKind, MailboxPath, MailboxRole, emlx_count_line, id_key, mailbox_role,
+    normalize_id, parse_gmail_labels,
 };
 use mimeparts::Caps;
 use rezzer_limits::Limits;
@@ -33,7 +47,8 @@ use rezzer_read_mail::SourceFormat;
 use sha2::{Digest, Sha256};
 
 use super::{
-    At, ContainerReader, HIDDEN_WHY, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp,
+    At, ContainerReader, HIDDEN_WHY, LevelItem, MailboxCheck, MailboxStamp, UnitItem, WalkLoss,
+    WalkOptions, Walked, message_stamp,
 };
 
 /// The mail facts of a message, read from its header block by the walk of its mailbox.
@@ -50,13 +65,17 @@ pub struct MailItem {
     /// The date of the topmost `Received` field, in seconds since 1970 (UTC); `None` without
     /// one or when it does not parse.
     pub delivered_utc: Option<i64>,
-    /// The SHA-256 of the message bytes, when the walk read them all; `None` when it read the
-    /// header block only (a Maildir message with a Message-ID).
+    /// The SHA-256 of the message bytes (of an `.emlx`, the counted message), when the walk
+    /// read them all; `None` when it read the header block only (a Maildir message with a
+    /// Message-ID).
     pub sha256: Option<String>,
     /// The From addresses, lowercased, without display names, at most `max_list_items`.
     pub head_from: Vec<String>,
     /// The labels of `X-Gmail-Labels`, as written, in order.
     pub labels: Vec<String>,
+    /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`); `None`
+    /// for a Maildir and wherever the layout shows no account.
+    pub account: Option<String>,
 }
 
 #[cfg(debug_assertions)]
@@ -157,6 +176,63 @@ pub(super) struct Messages {
     pub hit: bool,
     /// A cancel ended the walk.
     pub cancelled: bool,
+    /// The entries of the message folders, for the mailbox's stamp ([`mailbox_stamp`]).
+    stamp_entries: Vec<(String, u64, i128)>,
+    /// The mailbox's stamp, when the walk saw its message list whole and read every part of it
+    /// it could (no folder or message that could not be read, no cut, no cancel).
+    pub stamp: Option<String>,
+    /// The mailbox was carried: the output leaves of its message units, from the journal. The
+    /// walk gave no message units and no losses of its message folders.
+    pub carried: Option<Vec<String>>,
+}
+
+impl Messages {
+    /// The stamp of the entries listed so far, when the listing was complete and clean; `:h`
+    /// added when hidden entries are walked (whether they are is no setting of the
+    /// fingerprint, so it is part of what an unchanged mailbox means).
+    fn listed_stamp(&self, opts: &WalkOptions) -> Option<String> {
+        if self.hit || self.cancelled || !self.unknown.is_empty() {
+            return None;
+        }
+        let stamp = mailbox_stamp(&self.stamp_entries);
+        Some(if opts.include_hidden {
+            format!("{stamp}:h")
+        } else {
+            stamp
+        })
+    }
+
+    /// Asks `check` whether the mailbox at `address` is unchanged at the stamp of its listing;
+    /// gives `true` when it is carried (its message losses are then the journal's).
+    fn carry(&mut self, address: &str, opts: &WalkOptions, check: &mut MailboxCheck<'_>) -> bool {
+        let Some(stamp) = self.listed_stamp(opts) else {
+            return false;
+        };
+        match check(address, &stamp) {
+            Some(leaves) => {
+                self.losses.clear();
+                self.carried = Some(leaves);
+                self.stamp = Some(stamp);
+                true
+            }
+            None => {
+                self.stamp = Some(stamp);
+                false
+            }
+        }
+    }
+
+    /// Drops the stamp when reading the messages lost part of the mailbox.
+    fn settle(&mut self) {
+        if self.hit || self.cancelled || !self.unknown.is_empty() {
+            self.stamp = None;
+        }
+    }
+}
+
+/// The never-carry check: every mailbox is walked.
+fn walk_all(_: &str, _: &str) -> Option<Vec<String>> {
+    None
 }
 
 /// Why a message is not read.
@@ -280,7 +356,7 @@ enum Head {
 
 /// Reads the header block of `file`: at most `cap` bytes count, and one more is read to tell
 /// a file of exactly `cap` bytes from a longer one.
-fn read_head(file: &mut std::fs::File, cap: usize) -> io::Result<Head> {
+fn read_head<R: Read>(file: &mut R, cap: usize) -> io::Result<Head> {
     let mut buf = Vec::with_capacity(cap.min(64 << 10).saturating_add(1));
     file.by_ref()
         .take(u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1))
@@ -379,8 +455,11 @@ impl Maildir<'_> {
                     out.cancelled = true;
                     return found;
                 }
-                if let Some(f) = self.entry(&sub, dir, name, out) {
-                    found.push(f);
+                let shown = format!("{dir}/{}", label(&name));
+                match self.entry(&sub, dir, name, out) {
+                    Some(f) => found.push(f),
+                    // Not a message: a new folder, link or hidden file changes the stamp too.
+                    None => out.stamp_entries.push((shown, 0, 0)),
                 }
             }
         }
@@ -458,6 +537,11 @@ impl Maildir<'_> {
     /// Walks the messages: one unit per mail key, the first by unique name bytes; every other
     /// copy is a not-read line.
     pub(super) fn walk(&self) -> Messages {
+        self.walk_with(&mut walk_all)
+    }
+
+    /// [`Maildir::walk`], carrying the mailbox when `check` says it is unchanged.
+    pub(super) fn walk_with(&self, check: &mut MailboxCheck<'_>) -> Messages {
         let mut out = Messages::default();
         let listed = self.list(&mut out);
         // One unique name in `cur/` and `new/` at once: one message, taken from `cur/`.
@@ -468,11 +552,20 @@ impl Maildir<'_> {
                 let why = format!("the same Maildir message as {first}, read once");
                 let at = rel(self.dirs, &[OsStr::new(f.dir), &f.name]);
                 out.losses.push(self.loss(&f.unique, at, "file", why));
+                let shown = format!("{}/{}", f.dir, label(&f.name));
+                out.stamp_entries
+                    .push((shown, f.meta.size, f.meta.modified_ns));
                 continue;
             }
             let shown = format!("{}/{}", f.dir, f.name.to_string_lossy());
             seen.insert(f.unique_raw.clone(), shown);
+            // By its unique name: a flag change or a move from `new/` to `cur/` keeps it.
+            out.stamp_entries
+                .push((f.unique.clone(), f.meta.size, f.meta.modified_ns));
             found.push(f);
+        }
+        if out.carry(self.address, self.opts, check) {
+            return out;
         }
         found.sort_by(|a, b| {
             a.unique_raw
@@ -514,11 +607,12 @@ impl Maildir<'_> {
                 leaf: item.key.clone(),
                 source_rel: rel(self.dirs, &[OsStr::new(&f.unique)]),
                 size: f.meta.size,
-                stamp: file_stamp(&f.meta),
+                stamp: message_stamp(&f.meta),
                 at: At::MailFile { dirs, name: f.name },
                 mail: Some(Box::new(item)),
             });
         }
+        out.settle();
         out
     }
 
@@ -583,6 +677,683 @@ impl Maildir<'_> {
                 .as_deref()
                 .map(parse_gmail_labels)
                 .unwrap_or_default(),
+            account: None,
+        })
+    }
+}
+
+/// The folder of an Apple Mail mailbox that holds its message files.
+const MESSAGES_DIR: &str = "Messages";
+
+/// The folder next to `Messages/` that holds the parts Apple Mail keeps outside partial
+/// messages (`Attachments/<n>/<part>/`).
+const ATTACHMENTS_DIR: &str = "Attachments";
+
+/// The suffix of an Apple Mail message file.
+const EMLX_SUFFIX: &str = ".emlx";
+
+/// The suffix of an Apple Mail message whose large parts are kept outside it.
+const PARTIAL_SUFFIX: &str = ".partial.emlx";
+
+/// The bytes the count line of an `.emlx` may take. Apple Mail pads the count to about ten
+/// characters; a count line longer than this is no count line (the bound `rezzer-mail` frames
+/// a single `.emlx` with, so both read the same files as framed).
+const EMLX_COUNT_LINE_BYTES: u64 = 64;
+
+/// The file Apple Mail keeps in every mailbox folder (its settings), never a message.
+const APPLE_PROGRAM_FILES: [&str; 1] = ["Info.plist"];
+
+/// The reason of a file of Apple Mail in a mailbox folder.
+pub(super) const WHY_APPLE_PROGRAM_FILE: &str =
+    "a file of the mail program in an Apple Mail mailbox, not read";
+
+/// The reason of a file in `Messages/` that is no `.emlx`.
+const WHY_NOT_EMLX: &str =
+    "a file in Apple Mail's Messages folder that is no .emlx message, not read";
+
+/// The reason of a folder in `Messages/`.
+const WHY_FOLDER_IN_MESSAGES: &str = "a folder inside Apple Mail's Messages folder, not read";
+
+/// The reason of a file in the storage folders of an Apple mailbox outside `Messages/`.
+const WHY_STORAGE_FILE: &str =
+    "a file in the storage folders of an Apple Mail mailbox that is no message, not read";
+
+/// The reason of an `Attachments/<n>/` folder without the partial message `<n>`.
+const WHY_ORPHAN_PARTS: &str = "attachment files of no partial message in this mailbox, not read";
+
+/// The reason of an `.emlx` that does not start with its byte count.
+const WHY_NO_COUNT: &str = "no byte count line at its start: not an .emlx frame, not read";
+
+/// Whether `name` ends with `suffix`, ASCII case ignored (APFS ignores it too), with a stem
+/// left before it.
+fn has_suffix_ci(name: &[u8], suffix: &str) -> bool {
+    let suffix = suffix.as_bytes();
+    name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// The stem of a partial message's file name (`4711` of `4711.partial.emlx`), the name of its
+/// folder in `Attachments/`; `None` for any other name.
+fn partial_stem(name: &OsStr) -> Option<OsString> {
+    let bytes = name.as_encoded_bytes();
+    if !has_suffix_ci(bytes, PARTIAL_SUFFIX) {
+        return None;
+    }
+    let stem = &bytes[..bytes.len() - PARTIAL_SUFFIX.len()];
+    // Off Unix a listed name is Unicode, so the lossy form is the name.
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(stem).to_os_string())
+    }
+    #[cfg(not(unix))]
+    {
+        Some(OsString::from(String::from_utf8_lossy(stem).into_owned()))
+    }
+}
+
+/// Whether `name` is a UUID as Apple Mail names its account and data folders.
+fn is_uuid(name: &str) -> bool {
+    name.len() == 36
+        && name.bytes().enumerate().all(|(i, b)| {
+            matches!(i, 8 | 13 | 18 | 23) == (b == b'-') && (b == b'-' || b.is_ascii_hexdigit())
+        })
+}
+
+/// `V` and a number: the folder of an Apple Mail store (`V2` up to `V10` so far).
+fn is_version_dir(name: &str) -> bool {
+    name.strip_prefix('V')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether the folder `name` in an Apple Mail mailbox is its storage (its `Messages/`, its
+/// `Attachments/` or its `<uuid>/` data folder), walked for the mailbox's messages and never a
+/// level.
+pub(super) fn is_apple_storage(name: &str) -> bool {
+    name == MESSAGES_DIR || name == ATTACHMENTS_DIR || is_uuid(name)
+}
+
+/// Whether the file `name` in an Apple Mail mailbox folder is Apple Mail's own.
+pub(super) fn is_apple_program_file(name: &str) -> bool {
+    APPLE_PROGRAM_FILES.contains(&name)
+}
+
+/// The name of an Apple mailbox that is the run root: its folder name without `.mbox` (ASCII
+/// case ignored), the whole name when no name would be left.
+pub(super) fn apple_root_name(name: &str) -> String {
+    level_title(name, DirKind::AppleMailbox, None)
+}
+
+/// The account of a mailbox, as the store layout shows it: the folder right below an Apple
+/// Mail store folder (`V<n>/<account>/`), else the nearest folder above the mailbox that Apple
+/// Mail names by a UUID and that holds mailboxes. `root` is the run root (its name and kind),
+/// `chain` the folders below it down to the mailbox itself, each with its kind. `None` when the
+/// layout shows no account (a single mailbox, a plain folder of mailboxes).
+pub(super) fn apple_account(root: (&str, DirKind), chain: &[(String, DirKind)]) -> Option<String> {
+    let all: Vec<(&str, DirKind)> = std::iter::once(root)
+        .chain(chain.iter().map(|(n, k)| (n.as_str(), *k)))
+        .collect();
+    // The folders above the mailbox.
+    let above = &all[..all.len().saturating_sub(1)];
+    if let Some(at) = above
+        .iter()
+        .position(|(name, kind)| *kind == DirKind::AppleStore && is_version_dir(name))
+    {
+        return above.get(at + 1).map(|(name, _)| (*name).to_string());
+    }
+    above
+        .iter()
+        .rev()
+        .find(|(name, kind)| *kind == DirKind::AppleStore && is_uuid(name))
+        .map(|(name, _)| (*name).to_string())
+}
+
+/// What a storage folder of an Apple mailbox holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Store {
+    /// Message files (`Messages/`).
+    Messages,
+    /// The parts of partial messages (`Attachments/`).
+    Attachments,
+    /// Folders on the way to `Messages/` (`<uuid>/Data/<d>/...`).
+    Other,
+}
+
+impl Store {
+    fn of(name: &OsStr) -> Store {
+        match name.to_str() {
+            Some(MESSAGES_DIR) => Store::Messages,
+            Some(ATTACHMENTS_DIR) => Store::Attachments,
+            _ => Store::Other,
+        }
+    }
+}
+
+/// An `.emlx` file found in a `Messages/` folder.
+struct EmlxFile {
+    /// The folder names from the walked root to its `Messages/` folder.
+    dirs: Vec<OsString>,
+    name: OsString,
+    meta: Meta,
+    /// Its source-relative path.
+    rel: String,
+    /// The hash of the listing of its `Attachments/<stem>/` folder (a partial message whose
+    /// folder is there).
+    parts: Option<String>,
+}
+
+/// An `Attachments/<stem>/` folder.
+struct PartsDir {
+    /// The folder names from the walked root to the folder that holds `Attachments/`.
+    parent: Vec<OsString>,
+    stem: OsString,
+    rel: String,
+    /// Every entry below it (path, size, modification time).
+    entries: Vec<(String, u64, i128)>,
+    used: bool,
+}
+
+/// An Apple Mail mailbox to walk for its messages.
+pub(super) struct AppleBox<'a> {
+    /// The mailbox folder (`<name>.mbox`).
+    pub folder: &'a Folder,
+    /// The mailbox level's address.
+    pub address: &'a str,
+    /// The folder names from the walked root to the mailbox, outermost first.
+    pub dirs: &'a [OsString],
+    /// The mailbox's name.
+    pub path: &'a MailboxPath,
+    /// The account the layout shows ([`apple_account`]).
+    pub account: Option<&'a str>,
+    pub caps: &'a Caps,
+    pub limits: &'a Limits,
+    pub opts: &'a WalkOptions,
+    /// Entries the walk may still list before the entry limit.
+    pub room: u64,
+}
+
+impl AppleBox<'_> {
+    /// A not-read line for `name` (its label in the mailbox level) at `source_rel`.
+    fn loss(&self, name: &str, source_rel: String, what: &str, why: &str) -> WalkLoss {
+        WalkLoss {
+            address: format!("{}/{name}", self.address),
+            parent: self.address.to_string(),
+            source_rel,
+            what: what.to_string(),
+            why: why.to_string(),
+        }
+    }
+
+    /// Lists `entries` of a storage folder against the entry limit: what is past it is cut, with
+    /// one line.
+    fn count(&self, entries: &mut Vec<(OsString, EntryKind)>, here: &str, out: &mut Messages) {
+        entries.sort_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
+        let room = self.room.saturating_sub(out.counted);
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        if entries.len() > room {
+            let more = entries.len() - room;
+            entries.truncate(room);
+            out.hit = true;
+            out.losses.push(WalkLoss {
+                address: self.address.to_string(),
+                parent: self.address.to_string(),
+                source_rel: rel(self.dirs, &[]),
+                what: "entries".to_string(),
+                why: format!(
+                    "{more} more {} in {here} not walked; {}",
+                    if more == 1 { "entry" } else { "entries" },
+                    super::folder::limit_hint(self.limits.max_container_entries)
+                ),
+            });
+        }
+        out.counted += entries.len() as u64;
+    }
+
+    /// Lists the storage folders of the mailbox: its message files and the folders of its
+    /// partial messages' parts. Everything else in them is a not-read line, and every entry
+    /// listed is in the stamp.
+    fn scan(&self, out: &mut Messages) -> (Vec<EmlxFile>, Vec<PartsDir>) {
+        let mut found = Vec::new();
+        let mut parts = Vec::new();
+        let entries = match self.folder.entries() {
+            Ok(entries) => entries,
+            Err(e) => {
+                out.losses
+                    .push(self.loss("", rel(self.dirs, &[]), "folder", &reason(&e)));
+                out.unknown.push(self.address.to_string());
+                return (found, parts);
+            }
+        };
+        // Only the storage folders: the folder walk names the mailbox's other entries.
+        let mut storage: Vec<OsString> = entries
+            .into_iter()
+            .filter(|(n, k)| *k == EntryKind::Dir && n.to_str().is_some_and(is_apple_storage))
+            .map(|(n, _)| n)
+            .collect();
+        storage.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
+        for name in storage {
+            if out.cancelled {
+                break;
+            }
+            let mut dirs = self.dirs.to_vec();
+            dirs.push(name.clone());
+            match self.folder.sub_os(&name) {
+                Ok(sub) => {
+                    let store = Store::of(&name);
+                    self.scan_dir(&sub, dirs, store, out, &mut found, &mut parts);
+                }
+                Err(e) => {
+                    let at = rel(self.dirs, &[&name]);
+                    out.losses
+                        .push(self.loss(&label(&name), at, "folder", &reason(&e)));
+                    out.unknown.push(self.address.to_string());
+                }
+            }
+        }
+        (found, parts)
+    }
+
+    /// Lists the storage folder `folder` (reached through `dirs`) holding `store`.
+    fn scan_dir(
+        &self,
+        folder: &Folder,
+        dirs: Vec<OsString>,
+        store: Store,
+        out: &mut Messages,
+        found: &mut Vec<EmlxFile>,
+        parts: &mut Vec<PartsDir>,
+    ) {
+        if self.opts.cancelled() {
+            out.cancelled = true;
+            return;
+        }
+        let here = rel(&dirs, &[]);
+        let label_here = label(dirs.last().map_or(OsStr::new(""), OsString::as_os_str));
+        if dirs.len() as u64 > u64::from(self.limits.max_walk_depth) {
+            let why = format!("folder deeper than {} levels", self.limits.max_walk_depth);
+            out.losses
+                .push(self.loss(&label_here, here.clone(), "folder", &why));
+            out.stamp_entries.push((here, 0, 0));
+            return;
+        }
+        let mut entries = match folder.entries() {
+            Ok(entries) => entries,
+            Err(e) => {
+                out.losses
+                    .push(self.loss(&label_here, here, "folder", &reason(&e)));
+                out.unknown.push(self.address.to_string());
+                return;
+            }
+        };
+        self.count(&mut entries, &here, out);
+        for (name, _) in entries {
+            // Per entry: a stop ends the walk before the next one is looked at.
+            if self.opts.cancelled() {
+                out.cancelled = true;
+                return;
+            }
+            let lossy = label(&name);
+            let at = rel(&dirs, &[&name]);
+            let mut lose = |what: &str, why: &str, size: u64, modified: i128| {
+                out.losses.push(self.loss(&lossy, at.clone(), what, why));
+                out.stamp_entries.push((at.clone(), size, modified));
+            };
+            if !is_plain_component(&name) {
+                lose("file", "name is not a plain file name, not read", 0, 0);
+                continue;
+            }
+            if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
+                lose("file", HIDDEN_WHY, 0, 0);
+                continue;
+            }
+            let meta = match folder.meta(&name) {
+                Ok(Some(meta)) => meta,
+                Ok(None) => {
+                    lose("file", "gone while the folder was listed", 0, 0);
+                    continue;
+                }
+                Err(e) => {
+                    lose("file", &reason(&e), 0, 0);
+                    out.unknown.push(self.address.to_string());
+                    continue;
+                }
+            };
+            let (size, modified) = (meta.size, meta.modified_ns);
+            if meta.symlink {
+                lose("symbolic link", "symbolic link, not followed", 0, 0);
+                continue;
+            }
+            match (store, meta.kind) {
+                (_, EntryKind::Other) => lose("special file", "not a regular file", 0, 0),
+                (Store::Messages, EntryKind::File)
+                    if has_suffix_ci(name.as_encoded_bytes(), EMLX_SUFFIX) =>
+                {
+                    out.stamp_entries.push((at.clone(), size, modified));
+                    found.push(EmlxFile {
+                        dirs: dirs.clone(),
+                        name,
+                        meta,
+                        rel: at,
+                        parts: None,
+                    });
+                }
+                (Store::Messages, EntryKind::File) => lose("file", WHY_NOT_EMLX, size, modified),
+                (Store::Messages, EntryKind::Dir) => {
+                    lose("folder", WHY_FOLDER_IN_MESSAGES, 0, 0);
+                }
+                (Store::Attachments, EntryKind::Dir) => {
+                    let mut entries = Vec::new();
+                    let mut sub_dirs = dirs.clone();
+                    sub_dirs.push(name.clone());
+                    match folder.sub_os(&name) {
+                        Ok(sub) => self.tree(&sub, &sub_dirs, out, &mut entries),
+                        Err(e) => {
+                            lose("folder", &reason(&e), 0, 0);
+                            out.unknown.push(self.address.to_string());
+                            continue;
+                        }
+                    }
+                    out.stamp_entries.push((at.clone(), 0, 0));
+                    out.stamp_entries.extend(entries.iter().cloned());
+                    parts.push(PartsDir {
+                        parent: dirs[..dirs.len() - 1].to_vec(),
+                        stem: name,
+                        rel: at,
+                        entries,
+                        used: false,
+                    });
+                }
+                (Store::Attachments | Store::Other, EntryKind::File) => {
+                    lose("file", WHY_STORAGE_FILE, size, modified);
+                }
+                (Store::Other, EntryKind::Dir) => {
+                    let mut sub_dirs = dirs.clone();
+                    sub_dirs.push(name.clone());
+                    match folder.sub_os(&name) {
+                        Ok(sub) => {
+                            out.stamp_entries.push((at, 0, 0));
+                            let store = Store::of(&name);
+                            self.scan_dir(&sub, sub_dirs, store, out, found, parts);
+                        }
+                        Err(e) => {
+                            lose("folder", &reason(&e), 0, 0);
+                            out.unknown.push(self.address.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every entry below the parts folder `folder` (reached through `dirs`), each with its size
+    /// and time, for the stamp of its partial message: a part file that comes, goes or changes
+    /// reads the message again. Folders deeper than the walk depth are not listed (the read
+    /// does not look there either), a folder that cannot be listed leaves the mailbox unknown.
+    fn tree(
+        &self,
+        folder: &Folder,
+        dirs: &[OsString],
+        out: &mut Messages,
+        entries: &mut Vec<(String, u64, i128)>,
+    ) {
+        if dirs.len() as u64 > u64::from(self.limits.max_walk_depth) {
+            return;
+        }
+        let here = rel(dirs, &[]);
+        let mut listed = match folder.entries() {
+            Ok(listed) => listed,
+            Err(e) => {
+                let name = label(dirs.last().map_or(OsStr::new(""), OsString::as_os_str));
+                out.losses
+                    .push(self.loss(&name, here, "folder", &reason(&e)));
+                out.unknown.push(self.address.to_string());
+                return;
+            }
+        };
+        self.count(&mut listed, &here, out);
+        for (name, _) in listed {
+            let at = rel(dirs, &[&name]);
+            match folder.meta(&name) {
+                Ok(Some(meta)) if meta.kind == EntryKind::Dir && !meta.symlink => {
+                    entries.push((at, 0, 0));
+                    let mut sub_dirs = dirs.to_vec();
+                    sub_dirs.push(name.clone());
+                    if let Ok(sub) = folder.sub_os(&name) {
+                        self.tree(&sub, &sub_dirs, out, entries);
+                    }
+                }
+                Ok(Some(meta)) => entries.push((at, meta.size, meta.modified_ns)),
+                Ok(None) => {}
+                Err(_) => out.unknown.push(self.address.to_string()),
+            }
+        }
+    }
+
+    /// Walks the messages: one unit per mail key, the first by source path bytes; every other
+    /// copy is a not-read line. Carries the mailbox when `check` says it is unchanged.
+    pub(super) fn walk_with(&self, check: &mut MailboxCheck<'_>) -> Messages {
+        let mut out = Messages::default();
+        if self.opts.cancelled() {
+            out.cancelled = true;
+            return out;
+        }
+        let (mut found, mut parts) = self.scan(&mut out);
+        // A partial message takes the parts folder of its stem next to its `Messages/`.
+        for f in &mut found {
+            let Some(stem) = partial_stem(&f.name) else {
+                continue;
+            };
+            let parent = &f.dirs[..f.dirs.len() - 1];
+            if let Some(p) = parts
+                .iter_mut()
+                .find(|p| p.parent == parent && p.stem == stem)
+            {
+                p.used = true;
+                let hash = mailbox_stamp(&p.entries);
+                f.parts = Some(hash.trim_start_matches("b:").to_string());
+            }
+        }
+        for p in parts.iter().filter(|p| !p.used) {
+            let name = label(&p.stem);
+            out.losses
+                .push(self.loss(&name, p.rel.clone(), "folder", WHY_ORPHAN_PARTS));
+        }
+        if out.carry(self.address, self.opts, check) {
+            return out;
+        }
+        found.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
+        let mut keys: HashSet<String> = HashSet::new();
+        // The `Messages/` folder of the last message: the messages of one folder share it.
+        let mut open: Option<(Vec<OsString>, Folder)> = None;
+        for f in found {
+            if out.cancelled || self.opts.cancelled() {
+                out.cancelled = true;
+                break;
+            }
+            let lossy = label(&f.name);
+            let item = match self.read_item(&f, &mut open) {
+                Ok(item) => item,
+                Err(not_read) => {
+                    if not_read.io {
+                        out.unknown.push(self.address.to_string());
+                    }
+                    out.losses
+                        .push(self.loss(&lossy, f.rel.clone(), "file", &not_read.why));
+                    continue;
+                }
+            };
+            if !keys.insert(item.key.clone()) {
+                let why = format!(
+                    "another copy of the mail {} in this mailbox, read once",
+                    item.key
+                );
+                out.losses
+                    .push(self.loss(&lossy, f.rel.clone(), "file", &why));
+                continue;
+            }
+            let sha = item.sha256.clone().unwrap_or_default();
+            let stamp = match &f.parts {
+                Some(parts) => format!("e:{sha}:{parts}"),
+                None => format!("e:{sha}"),
+            };
+            out.units.push(UnitItem {
+                address: format!("{}/{}", self.address, item.key),
+                parent: self.address.to_string(),
+                leaf: item.key.clone(),
+                source_rel: f.rel,
+                size: f.meta.size,
+                stamp,
+                at: At::MailFile {
+                    dirs: f.dirs,
+                    name: f.name,
+                },
+                mail: Some(Box::new(item)),
+            });
+        }
+        out.settle();
+        out
+    }
+
+    /// The `Messages/` folder of `f`, opened from the mailbox folder (never through a link) or
+    /// taken from `open` when the last message was in the same folder.
+    fn messages_folder<'o>(
+        &self,
+        f: &EmlxFile,
+        open: &'o mut Option<(Vec<OsString>, Folder)>,
+    ) -> io::Result<&'o Folder> {
+        if open.as_ref().is_none_or(|(dirs, _)| *dirs != f.dirs) {
+            let mut folder: Option<Folder> = None;
+            for d in &f.dirs[self.dirs.len()..] {
+                let next = folder.as_ref().unwrap_or(self.folder).sub_os(d)?;
+                folder = Some(next);
+            }
+            let folder = folder.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            *open = Some((f.dirs.clone(), folder));
+        }
+        Ok(&open.as_ref().expect("opened above").1)
+    }
+
+    /// Reads the `.emlx` `f` up to the end of its counted message and makes its mail item: the
+    /// key from its header block (or, without a Message-ID, from the whole message) and the
+    /// hash of the counted message. The property list after it is never read. The error is the
+    /// not-read reason.
+    fn read_item(
+        &self,
+        f: &EmlxFile,
+        open: &mut Option<(Vec<OsString>, Folder)>,
+    ) -> Result<MailItem, NotRead> {
+        let folder = self.messages_folder(f, open).map_err(|e| NotRead::io(&e))?;
+        let file = match folder.open_file(&f.name) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(NotRead::fixed("not a regular file, not read".to_string())),
+            Err(e) => return Err(NotRead::io(&e)),
+        };
+        count_header_read();
+        let size = rezzer_pipeline::file_meta(&file)
+            .map_err(|e| NotRead::io(&e))?
+            .size;
+        let mut head = Vec::new();
+        (&file)
+            .take(EMLX_COUNT_LINE_BYTES)
+            .read_to_end(&mut head)
+            .map_err(|e| NotRead::io(&e))?;
+        let Some((count, start)) = emlx_count_line(&head) else {
+            return Err(NotRead::fixed(WHY_NO_COUNT.to_string()));
+        };
+        let start = start as u64;
+        let left = size.saturating_sub(start);
+        if count > left {
+            return Err(NotRead::fixed(format!(
+                "its byte count asks for more bytes than the file holds ({count} counted, \
+                 {left} there), not read"
+            )));
+        }
+        let max = self.limits.max_file_bytes;
+        if count > max {
+            return Err(NotRead::fixed(format!(
+                "holds a message of {count} bytes, larger than max_file_bytes ({max} bytes), \
+                 not read"
+            )));
+        }
+        let changed = || {
+            NotRead::io(&io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the file changed while it was read",
+            ))
+        };
+        (&file)
+            .seek(SeekFrom::Start(start))
+            .map_err(|e| NotRead::io(&e))?;
+        let cap = self.caps.max_header_bytes;
+        let block = match read_head(&mut (&file).take(count), cap).map_err(|e| NotRead::io(&e))? {
+            Head::Block(block) => block,
+            Head::TooLarge => {
+                return Err(NotRead::fixed(format!(
+                    "its header block is larger than {cap} bytes (max_header_bytes), not read"
+                )));
+            }
+        };
+        let message = mimeparts::parse(&block, self.caps)
+            .map_err(|_| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
+        let env = &message.envelope;
+        let (key, sha256) = match env.message_id.as_deref().and_then(normalize_id) {
+            Some(id) => {
+                // The key the read makes from the same Message-ID; the hash streams the
+                // counted message, which is never held whole here.
+                (&file)
+                    .seek(SeekFrom::Start(start))
+                    .map_err(|e| NotRead::io(&e))?;
+                let mut h = Sha256::new();
+                let mut buf = vec![0u8; 64 << 10];
+                let mut reader = (&file).take(count);
+                let mut got: u64 = 0;
+                loop {
+                    let n = reader.read(&mut buf).map_err(|e| NotRead::io(&e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    h.update(&buf[..n]);
+                    got += n as u64;
+                }
+                if got != count {
+                    return Err(changed());
+                }
+                let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                (id_key(&id).as_str().to_string(), hex)
+            }
+            None => {
+                // A content key needs the first body part: the count line and the message.
+                (&file)
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|e| NotRead::io(&e))?;
+                let end = start + count;
+                let mut bytes = Vec::new();
+                (&file)
+                    .take(end)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| NotRead::io(&e))?;
+                if bytes.len() as u64 != end {
+                    return Err(changed());
+                }
+                let name = f.name.to_string_lossy();
+                let key = rezzer_read_mail::message_key(&bytes, &name, SourceFormat::Emlx)
+                    .ok_or_else(|| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
+                (key.key, key.sha256)
+            }
+        };
+        Ok(MailItem {
+            key,
+            folder: self.path.clone(),
+            role: mailbox_role(self.path, true),
+            source_format: SourceFormat::Emlx,
+            delivered_utc: env.delivered.as_ref().and_then(|d| d.utc_seconds),
+            sha256: Some(sha256),
+            head_from: addresses(&env.from, self.caps.max_list_items),
+            labels: env
+                .gmail_labels
+                .as_deref()
+                .map(parse_gmail_labels)
+                .unwrap_or_default(),
+            account: self.account.map(str::to_string),
         })
     }
 }
@@ -720,7 +1491,10 @@ pub(super) fn level_title(name: &str, kind: DirKind, mailbox: Option<&MailboxPat
     if let Some(path) = mailbox.filter(|p| !p.0.is_empty()) {
         return path.0.join("/");
     }
-    if matches!(kind, DirKind::AppleStore | DirKind::ThunderbirdChildren) {
+    if matches!(
+        kind,
+        DirKind::AppleStore | DirKind::AppleMailbox | DirKind::ThunderbirdChildren
+    ) {
         for suffix in [".mbox", ".sbd"] {
             let n = name.len();
             if n > suffix.len()
@@ -734,12 +1508,15 @@ pub(super) fn level_title(name: &str, kind: DirKind, mailbox: Option<&MailboxPat
     name.to_string()
 }
 
-/// A reader of one mailbox folder: a Maildir's messages under the mailbox's level.
+/// A reader of one mailbox folder: a Maildir's or an Apple Mail mailbox's messages under the
+/// mailbox's level.
 pub struct MailboxReader<'f> {
     folder: &'f Folder,
     dirs: Vec<OsString>,
     path: MailboxPath,
     caps: Caps,
+    /// An Apple Mail mailbox (with the account its layout shows), else a Maildir.
+    apple: Option<Option<String>>,
 }
 
 impl<'f> MailboxReader<'f> {
@@ -751,6 +1528,25 @@ impl<'f> MailboxReader<'f> {
             dirs,
             path,
             caps: Caps::default(),
+            apple: None,
+        }
+    }
+
+    /// The Apple Mail mailbox `folder` (`<name>.mbox`, reached from the walked root through
+    /// `dirs`), the mailbox `path` (empty when not known) and the `account` folder its layout
+    /// shows, with the default caps.
+    pub fn apple(
+        folder: &'f Folder,
+        dirs: Vec<OsString>,
+        path: MailboxPath,
+        account: Option<String>,
+    ) -> Self {
+        MailboxReader {
+            folder,
+            dirs,
+            path,
+            caps: Caps::default(),
+            apple: Some(account),
         }
     }
 
@@ -765,12 +1561,17 @@ impl<'f> MailboxReader<'f> {
 
 impl ContainerReader for MailboxReader<'_> {
     fn id(&self) -> &'static str {
-        "maildir"
+        if self.apple.is_some() {
+            "apple-mailbox"
+        } else {
+            "maildir"
+        }
     }
 
     /// Lists the mailbox under `address` (its own level): its level and one unit per message
-    /// of `cur/` and `new/`. The other entries of the Maildir folder (its child mailboxes, the
-    /// mail program's files) are the folder walk's.
+    /// (of `cur/` and `new/` of a Maildir, of the `Messages/` folders of an Apple mailbox). The
+    /// other entries of the mailbox folder (its child mailboxes, the mail program's files) are
+    /// the folder walk's.
     fn walk(&self, address: &str, limits: &Limits, opts: &WalkOptions) -> io::Result<Walked> {
         if opts.cancelled() {
             return Ok(Walked {
@@ -778,17 +1579,38 @@ impl ContainerReader for MailboxReader<'_> {
                 ..Walked::default()
             });
         }
-        let got = Maildir {
-            folder: self.folder,
-            address,
-            dirs: &self.dirs,
-            path: &self.path,
-            caps: &self.caps,
-            limits,
-            opts,
-            room: limits.max_container_entries,
-        }
-        .walk();
+        let room = limits.max_container_entries;
+        let (got, kind) = match &self.apple {
+            Some(account) => (
+                AppleBox {
+                    folder: self.folder,
+                    address,
+                    dirs: &self.dirs,
+                    path: &self.path,
+                    account: account.as_deref(),
+                    caps: &self.caps,
+                    limits,
+                    opts,
+                    room,
+                }
+                .walk_with(&mut walk_all),
+                DirKind::AppleMailbox,
+            ),
+            None => (
+                Maildir {
+                    folder: self.folder,
+                    address,
+                    dirs: &self.dirs,
+                    path: &self.path,
+                    caps: &self.caps,
+                    limits,
+                    opts,
+                    room,
+                }
+                .walk(),
+                DirKind::Maildir,
+            ),
+        };
         let name = self
             .folder
             .path()
@@ -799,7 +1621,7 @@ impl ContainerReader for MailboxReader<'_> {
             levels: vec![LevelItem {
                 address: address.to_string(),
                 parent: String::new(),
-                title: level_title(&name, DirKind::Maildir, Some(&self.path)),
+                title: level_title(&name, kind, Some(&self.path)),
                 source_rel: rel(&self.dirs, &[]),
             }],
             losses: got.losses,
@@ -807,6 +1629,15 @@ impl ContainerReader for MailboxReader<'_> {
             complete: !got.hit && !got.cancelled,
             cancelled: got.cancelled,
             unknown_levels: got.unknown,
+            mailboxes: got
+                .stamp
+                .map(|stamp| MailboxStamp {
+                    address: address.to_string(),
+                    stamp,
+                    carried: false,
+                })
+                .into_iter()
+                .collect(),
         };
         walked.unknown_levels.sort();
         walked.unknown_levels.dedup();

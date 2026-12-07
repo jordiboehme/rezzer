@@ -1024,3 +1024,576 @@ fn dated_file_names_do_not_make_a_maildir() {
     assert_eq!(w.units.len(), 3);
     assert!(w.units.iter().all(|u| u.mail.is_none()), "{:#?}", w.units);
 }
+
+// Apple Mail mailboxes and unchanged mailboxes (Task 17a-2).
+
+/// An account folder name of the Apple Mail form (a UUID).
+const ACCOUNT_A: &str = "0A1B2C3D-0000-4000-8000-00000000000A";
+const ACCOUNT_B: &str = "0A1B2C3D-0000-4000-8000-00000000000B";
+/// The data folder of a mailbox (a UUID).
+const BOX_DATA: &str = "5F6E7D8C-1111-4111-8111-111111111111";
+
+/// Apple Mail's flags after the counted message: a property list.
+fn plist(flags: u64) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+         <key>flags</key><integer>{flags}</integer></dict></plist>\n"
+    )
+}
+
+/// An `.emlx` file: the byte count line, the message and a property list.
+fn emlx(message: &str, flags: u64) -> Vec<u8> {
+    let mut file = format!("{}\n", message.len()).into_bytes();
+    file.extend_from_slice(message.as_bytes());
+    file.extend_from_slice(plist(flags).as_bytes());
+    file
+}
+
+/// The key of the counted message of an `.emlx`.
+fn emlx_key(message: &str) -> String {
+    rezzer_read_mail::message_key(&emlx(message, 0), "1.emlx", SourceFormat::Emlx)
+        .unwrap()
+        .key
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Makes `root/rel` an Apple Mail mailbox folder with its `Info.plist`.
+fn apple_mailbox(root: &Path, rel: &str) {
+    put(root, &format!("{rel}/Info.plist"), plist(1).as_bytes());
+}
+
+/// Sets the modification time of `root/rel` to `secs` after 2024-01-01, so two writes in quick
+/// succession never share one.
+fn touch(root: &Path, rel: &str, secs: u64) {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(root.join(rel))
+        .unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_704_067_200 + secs);
+    file.set_modified(at).unwrap();
+}
+
+/// The journal of the run in `out`, every line in order.
+fn journal(run_dir: &Path) -> Vec<rezzer_collection::Entry> {
+    let text = std::fs::read_to_string(run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    text.lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// The last line of `address` in `lines`.
+fn last<'e>(lines: &'e [rezzer_collection::Entry], address: &str) -> &'e rezzer_collection::Entry {
+    lines
+        .iter()
+        .rev()
+        .find(|e| e.address == address)
+        .unwrap_or_else(|| panic!("no line {address}"))
+}
+
+/// Every file under `root/sub` with its bytes, by relative path.
+fn files_under(root: &Path, sub: &str) -> Vec<(String, Vec<u8>)> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in read {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, base, out);
+            } else {
+                let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join(sub), root, &mut out);
+    out.sort();
+    out
+}
+
+/// The header blocks `f` reads on this thread; `None` in a release build.
+fn headers_read_by<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
+    let before = header_blocks_read();
+    let got = f();
+    let after = header_blocks_read();
+    (got, before.zip(after).map(|(b, a)| a - b))
+}
+
+/// A run's (read, unchanged, removed) counts.
+fn counts(report: &rezzer_collection::RunReport) -> (u64, u64, u64) {
+    (
+        report.summary.read,
+        report.summary.unchanged,
+        report.summary.removed,
+    )
+}
+
+#[test]
+fn apple_mailbox_finds_emlx_under_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = format!("V10/{ACCOUNT_A}");
+    let inbox = format!("{store}/INBOX.mbox");
+    let sent = format!("{store}/Sent Messages.mbox");
+    let (a, b, c) = (
+        mail(Some("apple-a@example.org"), "New layout"),
+        mail(Some("apple-b@example.org"), "Deep and partial"),
+        mail(Some("apple-c@example.org"), "Old layout"),
+    );
+    apple_mailbox(root, &inbox);
+    apple_mailbox(root, &sent);
+    put(
+        root,
+        &format!("{inbox}/{BOX_DATA}/Data/Messages/11.emlx"),
+        &emlx(&a, 1),
+    );
+    put(
+        root,
+        &format!("{inbox}/{BOX_DATA}/Data/1/2/Messages/12.partial.emlx"),
+        &emlx(&b, 1),
+    );
+    put(root, &format!("{sent}/Messages/13.emlx"), &emlx(&c, 1));
+    // A file in Messages/ that is no message.
+    put(root, &format!("{sent}/Messages/notes.txt"), b"not mail");
+    let (w, headers) = headers_read_by(|| walk(root));
+    assert!(w.complete);
+    if let Some(n) = headers {
+        assert_eq!(n, 3, "one header block per message");
+    }
+    let (ka, kb, kc) = (emlx_key(&a), emlx_key(&b), emlx_key(&c));
+    assert_eq!(w.units.len(), 3, "{:#?}", w.units);
+    let ua = unit(&w, &format!("run/{inbox}/{ka}"));
+    let ub = unit(&w, &format!("run/{inbox}/{kb}"));
+    let uc = unit(&w, &format!("run/{sent}/{kc}"));
+    assert_eq!(ua.parent, format!("run/{inbox}"));
+    assert_eq!(
+        ua.source_rel,
+        format!("{inbox}/{BOX_DATA}/Data/Messages/11.emlx")
+    );
+    assert_eq!(
+        ub.at,
+        At::MailFile {
+            dirs: [
+                "V10",
+                ACCOUNT_A,
+                "INBOX.mbox",
+                BOX_DATA,
+                "Data",
+                "1",
+                "2",
+                "Messages"
+            ]
+            .iter()
+            .map(OsString::from)
+            .collect(),
+            name: OsString::from("12.partial.emlx"),
+        }
+    );
+    let item = |u: &UnitItem| u.mail.clone().expect("a mail item");
+    let (ma, mb, mc) = (item(ua), item(ub), item(uc));
+    assert_eq!(
+        (ma.folder.clone(), mb.folder.clone()),
+        (path(&["INBOX"]), path(&["INBOX"]))
+    );
+    assert_eq!(mc.folder, path(&["Sent Messages"]));
+    assert_eq!((ma.role, mc.role), (MailboxRole::Other, MailboxRole::Sent));
+    assert_eq!(ma.source_format, SourceFormat::Emlx);
+    assert_eq!(ma.head_from, ["anne@example.org"]);
+    assert_eq!(ma.labels, ["Inbox", "Work"]);
+    assert_eq!(ma.delivered_utc, Some(1_704_182_400));
+    // The walk hashes the counted message only, never the property list.
+    assert_eq!(
+        ma.sha256.as_deref(),
+        Some(sha256_hex(a.as_bytes()).as_str())
+    );
+    assert_eq!(ma.account.as_deref(), Some(ACCOUNT_A));
+    // The stamp is the message's content: a flag change in the plist keeps it.
+    assert!(ua.stamp.starts_with("e:"), "{}", ua.stamp);
+    // Storage folders are no levels; the mailboxes are titled by their names.
+    let levels: Vec<(&str, &str)> = w
+        .levels
+        .iter()
+        .filter(|l| l.address.ends_with(".mbox"))
+        .map(|l| (l.address.as_str(), l.title.as_str()))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            (format!("run/{inbox}").as_str(), "INBOX"),
+            (format!("run/{sent}").as_str(), "Sent Messages"),
+        ]
+    );
+    assert!(
+        !w.levels
+            .iter()
+            .any(|l| l.address.contains("Messages/") || l.address.contains(BOX_DATA)),
+        "{:#?}",
+        w.levels
+    );
+    // Info.plist is Apple Mail's own file; the stray file in Messages/ is named.
+    let lost = losses(&w);
+    assert!(
+        lost.iter()
+            .any(|(a, why)| a.ends_with("INBOX.mbox/Info.plist") && why.contains("mail program")),
+        "{lost:?}"
+    );
+    assert!(
+        lost.iter()
+            .any(|(a, why)| a.ends_with("notes.txt") && why.contains("no .emlx message")),
+        "{lost:?}"
+    );
+}
+
+#[test]
+fn a_damaged_emlx_frame_is_a_not_read_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    apple_mailbox(root, "Box.mbox");
+    let m = mail(Some("frame@example.org"), "frame");
+    // No count line, and a count past the end of the file.
+    put(root, "Box.mbox/Messages/1.emlx", m.as_bytes());
+    let mut long = format!("{}\n", m.len() + 100).into_bytes();
+    long.extend_from_slice(m.as_bytes());
+    put(root, "Box.mbox/Messages/2.emlx", &long);
+    let w = walk(root);
+    assert!(w.units.is_empty(), "{:#?}", w.units);
+    let lost = losses(&w);
+    assert!(
+        lost.contains(&(
+            "run/Box.mbox/1.emlx",
+            "no byte count line at its start: not an .emlx frame, not read"
+        )),
+        "{lost:?}"
+    );
+    assert!(
+        lost.iter().any(|(a, why)| *a == "run/Box.mbox/2.emlx"
+            && why.starts_with("its byte count asks for more bytes than the file holds")),
+        "{lost:?}"
+    );
+    assert!(w.unknown_levels.is_empty());
+}
+
+#[test]
+fn unchanged_mailbox_is_not_walked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    // A Maildir++ root with an empty Sent child, and an Apple mailbox.
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    for n in 0..3 {
+        let m = mail(Some(&format!("md{n}@example.org")), "maildir");
+        put(
+            &src,
+            &format!("Mail/cur/170000000{n}.M1.host:2,S"),
+            m.as_bytes(),
+        );
+    }
+    apple_mailbox(&src, "Box.mbox");
+    for n in 0..2 {
+        let m = mail(Some(&format!("ap{n}@example.org")), "apple");
+        put(
+            &src,
+            &format!("Box.mbox/{BOX_DATA}/Data/Messages/{n}.emlx"),
+            &emlx(&m, 1),
+        );
+    }
+    let opts = convert_opts(&src, &out);
+    let (first, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&first), (5, 0, 0), "{first:?}");
+    if let Some(n) = headers {
+        assert_eq!(n, 5, "the first run reads every header block");
+    }
+    for run in 2..=3 {
+        let (again, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+        assert_eq!(counts(&again), (0, 5, 0), "run {run}: {again:?}");
+        if let Some(n) = headers {
+            assert_eq!(n, 0, "run {run} carries both mailboxes");
+        }
+    }
+    // A new mail in Sent: Sent is walked, INBOX and the Apple mailbox are carried.
+    let s = mail(Some("sent-new@example.org"), "sent");
+    put(&src, "Mail/.Sent/cur/1700000100.M1.host:2,S", s.as_bytes());
+    let (fourth, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&fourth), (1, 5, 0), "{fourth:?}");
+    if let Some(n) = headers {
+        assert_eq!(n, 1, "only the changed mailbox is walked");
+    }
+    assert!(out.join(format!("mail/{}.md", key_of(&s))).exists());
+    // A flag change renames the Maildir file: its mailbox stays carried.
+    std::fs::rename(
+        src.join("Mail/cur/1700000000.M1.host:2,S"),
+        src.join("Mail/cur/1700000000.M1.host:2,RS"),
+    )
+    .unwrap();
+    let (fifth, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&fifth), (0, 6, 0), "{fifth:?}");
+    if let Some(n) = headers {
+        assert_eq!(n, 0);
+    }
+    // A deleted message: the mailbox is walked again and the mail is removed.
+    std::fs::remove_file(src.join("Mail/cur/1700000001.M1.host:2,S")).unwrap();
+    let sixth = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&sixth), (0, 5, 1), "{sixth:?}");
+}
+
+#[test]
+fn a_new_entry_in_a_carried_mailbox_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("named@example.org"), "named");
+    put(&src, "Box.mbox/Messages/1.emlx", &emlx(&m, 1));
+    let opts = convert_opts(&src, &out);
+    convert(&mail_pipeline(), &opts).unwrap();
+    let again = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(again.summary.not_read, 1, "Info.plist: {again:?}");
+    // A folder in Messages/ is no message: the mailbox is walked and the folder named.
+    std::fs::create_dir_all(src.join("Box.mbox/Messages/odd")).unwrap();
+    let third = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(third.summary.not_read, 2, "{third:?}");
+    let lines = journal(&third.run_dir);
+    let odd = last(&lines, "src/Box.mbox//odd");
+    assert_eq!(odd.kind, rezzer_collection::JournalKind::NotRead);
+    // Carried again with its loss line kept.
+    let fourth = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(
+        (fourth.summary.not_read, fourth.summary.unchanged),
+        (2, 1),
+        "{fourth:?}"
+    );
+}
+
+#[test]
+fn emlx_plist_change_keeps_the_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("flags@example.org"), "flags");
+    let rel = format!("Box.mbox/{BOX_DATA}/Data/Messages/7.emlx");
+    put(&src, &rel, &emlx(&m, 1));
+    touch(&src, &rel, 0);
+    let opts = convert_opts(&src, &out);
+    let first = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&first), (1, 0, 0), "{first:?}");
+    let address = format!("src/Box.mbox/{}", emlx_key(&m));
+    let line = last(&journal(&first.run_dir), &address).clone();
+    // The line's hash is the counted message's, not the file's.
+    assert_eq!(
+        line.sha256.as_deref(),
+        Some(sha256_hex(m.as_bytes()).as_str())
+    );
+    assert_eq!(line.format, Some(rezzer_model::FormatId::Emlx));
+    let mail_files = files_under(&out, "mail");
+    let attachment_files = files_under(&out, "attachment");
+    assert!(!mail_files.is_empty());
+    // Apple Mail rewrites only the property list (a flag change): longer, and later.
+    put(&src, &rel, &emlx(&m, 8_590_195_713));
+    touch(&src, &rel, 60);
+    let second = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&second), (0, 1, 0), "{second:?}");
+    assert_eq!(files_under(&out, "mail"), mail_files);
+    assert_eq!(files_under(&out, "attachment"), attachment_files);
+    let kept = last(&journal(&second.run_dir), &address).clone();
+    assert_eq!(kept.sha256, line.sha256);
+    assert_eq!(kept.stamp, line.stamp);
+    // A change of the message itself is read again.
+    let changed = m.replace("A short note.", "A longer note.");
+    assert_eq!(emlx_key(&changed), emlx_key(&m), "same Message-ID");
+    put(&src, &rel, &emlx(&changed, 8_590_195_713));
+    touch(&src, &rel, 120);
+    let third = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&third), (1, 0, 0), "{third:?}");
+    let doc = std::fs::read_to_string(out.join(format!("mail/{}.md", emlx_key(&m)))).unwrap();
+    assert!(doc.contains("A longer note."), "{doc}");
+    let read = last(&journal(&third.run_dir), &address).clone();
+    assert_eq!(
+        read.sha256.as_deref(),
+        Some(sha256_hex(changed.as_bytes()).as_str())
+    );
+}
+
+/// A partial message: its attachment part has headers and no body (Apple Mail keeps the body
+/// in `Attachments/<stem>/<part>/`).
+fn partial_message() -> String {
+    "MIME-Version: 1.0\r\n\
+     From: Barry <barry@example.com>\r\n\
+     To: Anne <anne@example.com>\r\n\
+     Subject: Big picture\r\n\
+     Date: Fri, 20 Apr 2001 19:35:02 -0400\r\n\
+     Message-ID: <partial-walk@example.com>\r\n\
+     Content-Type: multipart/mixed; boundary=\"BOUNDARY\"\r\n\
+     \r\n\
+     --BOUNDARY\r\n\
+     Content-Type: text/plain; charset=\"us-ascii\"\r\n\
+     Content-Transfer-Encoding: 7bit\r\n\
+     \r\n\
+     See the picture.\r\n\
+     \r\n\
+     --BOUNDARY\r\n\
+     Content-Type: text/plain; charset=\"us-ascii\"; name=\"big.txt\"\r\n\
+     Content-Transfer-Encoding: base64\r\n\
+     Content-Disposition: attachment; filename=\"big.txt\"\r\n\
+     X-Apple-Content-Length: 57\r\n\
+     \r\n\
+     \r\n\
+     --BOUNDARY--\r\n"
+        .to_string()
+}
+
+#[test]
+fn a_partial_emlx_reads_its_attachment_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = partial_message();
+    let data = format!("Box.mbox/{BOX_DATA}/Data/3");
+    put(
+        &src,
+        &format!("{data}/Messages/77.partial.emlx"),
+        &emlx(&m, 1),
+    );
+    // An attachment folder of no partial message is named.
+    put(
+        &src,
+        &format!("{data}/Attachments/78/2/other.bin"),
+        b"orphan",
+    );
+    let opts = convert_opts(&src, &out);
+    let first = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(first.summary.read, 1, "{first:?}");
+    let address = format!("src/Box.mbox/{}", emlx_key(&m));
+    let lines = journal(&first.run_dir);
+    let line = last(&lines, &address);
+    // Without its part file the read names the missing part.
+    assert!(line.losses > 0, "{line:?}");
+    assert_eq!(line.completeness.as_deref(), Some("partial"));
+    let orphan = last(&lines, "src/Box.mbox//78");
+    assert!(
+        orphan
+            .why
+            .as_deref()
+            .is_some_and(|w| w.contains("no partial message")),
+        "{orphan:?}"
+    );
+    // The part's file arrives: the message is read again, and its bytes are the attachment.
+    // Forty bytes: the size Apple Mail gave in `X-Apple-Content-Length` (base64, one line).
+    let part = b"The picture is a forty byte long text.\r\n".to_vec();
+    assert_eq!(part.len(), 40);
+    put(&src, &format!("{data}/Attachments/77/2/big.txt"), &part);
+    let second = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(second.summary.read, 1, "{second:?}");
+    let line = last(&journal(&second.run_dir), &address).clone();
+    let doc = std::fs::read_to_string(out.join(format!("mail/{}.md", emlx_key(&m)))).unwrap();
+    assert_eq!(line.completeness.as_deref(), Some("complete"), "{doc}");
+    let attachment = mailstore::attachment_key(&sha256_hex(&part));
+    assert!(
+        line.outputs
+            .iter()
+            .any(|o| o.path.starts_with(&format!("attachment/{attachment}"))),
+        "{:?}",
+        line.outputs
+    );
+}
+
+#[test]
+fn apple_store_accounts_give_mail_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let (a, b) = (
+        mail(Some("acct-a@example.org"), "first account"),
+        mail(Some("acct-b@example.org"), "second account"),
+    );
+    for (account, m, n) in [(ACCOUNT_A, &a, 1), (ACCOUNT_B, &b, 2)] {
+        apple_mailbox(&src, &format!("V10/{account}/INBOX.mbox"));
+        put(
+            &src,
+            &format!("V10/{account}/INBOX.mbox/Messages/{n}.emlx"),
+            &emlx(m, 1),
+        );
+    }
+    let w = walk(&src);
+    let accounts: Vec<Option<String>> = w
+        .units
+        .iter()
+        .map(|u| u.mail.as_ref().unwrap().account.clone())
+        .collect();
+    assert_eq!(accounts.len(), 2);
+    assert!(
+        accounts.contains(&Some(ACCOUNT_A.to_string())),
+        "{accounts:?}"
+    );
+    assert!(
+        accounts.contains(&Some(ACCOUNT_B.to_string())),
+        "{accounts:?}"
+    );
+    let report = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(report.summary.read, 2, "{report:?}");
+    let lines = journal(&report.run_dir);
+    for (account, m) in [(ACCOUNT_A, &a), (ACCOUNT_B, &b)] {
+        let key = emlx_key(m);
+        let doc = std::fs::read_to_string(out.join(format!("mail/{key}.md"))).unwrap();
+        let want = format!("mail_account: \"{account}\"");
+        assert!(doc.lines().any(|l| l == want), "{doc}");
+        // The folder stays the mailbox alone.
+        assert!(
+            doc.lines().any(|l| l == "mail_folders: [\"INBOX\"]"),
+            "{doc}"
+        );
+        let line = last(&lines, &format!("src/V10/{account}/INBOX.mbox/{key}"));
+        assert_eq!(
+            line.mail.as_ref().and_then(|m| m.account.as_deref()),
+            Some(account)
+        );
+    }
+}
+
+#[test]
+fn a_single_apple_mailbox_has_no_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Work.mbox");
+    let out = dir.path().join("out");
+    put(&src, "Info.plist", plist(1).as_bytes());
+    let m = mail(Some("single@example.org"), "single");
+    put(
+        &src,
+        &format!("{BOX_DATA}/Data/Messages/1.emlx"),
+        &emlx(&m, 1),
+    );
+    let w = walk(&src);
+    assert_eq!(w.units.len(), 1, "{:#?}", w.units);
+    let item = w.units[0].mail.clone().unwrap();
+    // Named by the run root's folder, without `.mbox`.
+    assert_eq!(item.folder, path(&["Work"]));
+    assert_eq!(item.account, None);
+    let report = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(report.summary.read, 1, "{report:?}");
+    let doc = std::fs::read_to_string(out.join(format!("mail/{}.md", emlx_key(&m)))).unwrap();
+    assert!(!doc.contains("mail_account"), "{doc}");
+    assert!(
+        doc.lines().any(|l| l == "mail_folders: [\"Work\"]"),
+        "{doc}"
+    );
+    // A Maildir has no account either.
+    let md = dir.path().join("md");
+    maildir(&md, "Mail");
+    put(
+        &md,
+        "Mail/cur/1700000000.M1.host",
+        mail(Some("md@example.org"), "md").as_bytes(),
+    );
+    let w = walk(&md);
+    assert_eq!(w.units[0].mail.as_ref().unwrap().account, None);
+}

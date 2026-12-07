@@ -92,6 +92,9 @@ pub struct MessageContext<'a> {
     pub folders: Vec<MailboxPath>,
     /// The role of the mailbox of the primary copy.
     pub role: MailboxRole,
+    /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`), for
+    /// [`rezzer_model::MailFacts::account`]; `None` when the layout shows none.
+    pub account: Option<String>,
     /// The account's own addresses, lowercased.
     pub account_addresses: &'a [String],
     /// How many copies of the message the run met; `None` for one copy.
@@ -125,6 +128,7 @@ impl MessageContext<'static> {
             source_format,
             folders: Vec::new(),
             role: MailboxRole::Unknown,
+            account: None,
             account_addresses: &[],
             copies: None,
             partial: None,

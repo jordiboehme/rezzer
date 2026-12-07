@@ -58,9 +58,10 @@ pub use state::{
 };
 pub use walk::MailItem;
 pub use walk::{
-    At, Classify, ClassifyMember, ContainerReader, LevelItem, ReadMember, TOTAL_WHY, Total,
-    UnitItem, WalkLoss, WalkOptions, Walked, ZipContainer, ZipPlace, file_stamp, member_stamp,
-    walk_folder, walk_folder_with,
+    At, Classify, ClassifyMember, ContainerReader, LevelItem, MailboxCheck, MailboxStamp,
+    ReadMember, TOTAL_WHY, Total, UnitItem, WalkLoss, WalkOptions, Walked, ZipContainer, ZipPlace,
+    file_stamp, member_stamp, message_stamp, stamp_now, walk_folder, walk_folder_mail,
+    walk_folder_with,
 };
 #[cfg(feature = "mail")]
 pub use walk::{MailboxReader, header_blocks_read, mailbox_stamp};

@@ -8500,6 +8500,7 @@ fn full_mail() -> rezzer_model::MailFacts {
         bcc: vec![addr(None, Some("carl@example.net"), None)],
         reply_to: vec![addr(None, Some("list@example.net"), None)],
         folders: vec!["INBOX".into(), "Work/2020".into()],
+        account: Some("0A1B2C3D-0000-4000-8000-00000000000A".into()),
         direction: Some("received".into()),
         labels: vec!["work".into()],
         source_format: "mbox".into(),
@@ -8591,6 +8592,7 @@ fn mail_keys_follow_the_unit_keys_in_order() {
             "mail_bcc",
             "mail_reply_to",
             "mail_folders",
+            "mail_account",
             "mail_in_reply_to",
             "mail_references",
             "mail_attachments",
@@ -8613,6 +8615,7 @@ fn mail_keys_follow_the_unit_keys_in_order() {
          mail_bcc: [\"carl@example.net\"]\n\
          mail_reply_to: [\"list@example.net\"]\n\
          mail_folders: [\"INBOX\", \"Work/2020\"]\n\
+         mail_account: \"0A1B2C3D-0000-4000-8000-00000000000A\"\n\
          mail_in_reply_to: [\"orig@example.com\"]\n\
          mail_references: [\"root@example.com\", \"orig@example.com\"]\n\
          mail_attachments:\n  \
@@ -8632,8 +8635,13 @@ fn mail_keys_follow_the_unit_keys_in_order() {
     let scalars = yaml_scalars(&md);
     let at = scalars.iter().position(|s| s == "mail_folders").unwrap();
     assert_eq!(
-        scalars[at + 1..at + 4],
-        ["INBOX", "Work/2020", "mail_in_reply_to"]
+        scalars[at + 1..at + 5],
+        [
+            "INBOX",
+            "Work/2020",
+            "mail_account",
+            "0A1B2C3D-0000-4000-8000-00000000000A"
+        ]
     );
 
     // A date that did not parse: the date as written, under its own key, at the same place.
@@ -8702,6 +8710,7 @@ fn mail_values_are_quoted_and_escaped() {
     m.to = vec![addr(Some(hostile), None, None)];
     m.cc = vec![addr(None, None, Some(hostile))];
     m.folders = vec![hostile.into()];
+    m.account = Some(hostile.into());
     m.in_reply_to = vec![mail_ref(hostile, MAIL_K1)];
     m.resource = Some(hostile.into());
     m.attachments[0].name = Some(hostile.into());
@@ -8729,6 +8738,7 @@ fn mail_values_are_quoted_and_escaped() {
         "mail_date_written",
         "mail_to",
         "mail_folders",
+        "mail_account",
         "mail_in_reply_to",
         "resource",
         "attachment_names",
