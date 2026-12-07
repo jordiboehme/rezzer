@@ -76,6 +76,9 @@ pub(crate) const AFTER: &str = "After the main content";
 pub(crate) struct Found {
     pub(crate) kind: LandmarkKind,
     pub(crate) label: Option<String>,
+    /// The region shows content ([`htmlparts::shows_nothing`] is false): only such a main
+    /// region is the main content.
+    pub(crate) shows: bool,
 }
 
 /// The marker anchor of the region numbered `n`.
@@ -114,18 +117,6 @@ impl Plan {
     }
 }
 
-/// True when walk blocks show nothing: only paragraphs of ids and rules (as [`shows`] for model
-/// blocks).
-fn shows_nothing(blocks: &[HBlock]) -> bool {
-    blocks.iter().all(|b| match b {
-        HBlock::Paragraph { inlines, .. } => inlines
-            .iter()
-            .all(|i| matches!(i, htmlparts::HInline::Id(_))),
-        HBlock::Rule => true,
-        _ => false,
-    })
-}
-
 /// The loss when the page's only main region shows nothing.
 pub(crate) const EMPTY: &str = "the page's main region is empty; none is taken as the main content";
 
@@ -140,7 +131,7 @@ pub(crate) fn plan(blocks: &[HBlock], facts: &WalkFacts) -> Plan {
         match b {
             HBlock::Region { kind, blocks, .. } => {
                 if *kind == LandmarkKind::Main {
-                    if shows_nothing(blocks) {
+                    if htmlparts::shows_nothing(blocks) {
                         empty = empty.saturating_add(1);
                     } else {
                         shown = shown.saturating_add(1);
@@ -212,19 +203,17 @@ pub(crate) fn apply(
     plan: &Plan,
     l: &mut Losses,
 ) -> Vec<Landmark> {
-    let kind_at = |n: usize| found.get(n).map(|f| f.kind);
+    let shown_main = |f: &Found| f.kind == LandmarkKind::Main && f.shows;
     let main_at = blocks.iter().position(|b| {
-        region_of(b).and_then(kind_at) == Some(LandmarkKind::Main)
-            && matches!(b, Block::Section { blocks, .. } if shows(blocks))
+        region_of(b)
+            .and_then(|n| found.get(n))
+            .is_some_and(shown_main)
     });
     let loss = match (plan, main_at) {
         (Plan::Move, Some(at)) => return move_chrome(blocks, at, found),
         // The mapping met the main region inside other content, or not at all (a limit
         // stopped it: that loss is said already).
-        (Plan::Move, None) => found
-            .iter()
-            .any(|f| f.kind == LandmarkKind::Main)
-            .then(|| INSIDE.to_string()),
+        (Plan::Move, None) => found.iter().any(shown_main).then(|| INSIDE.to_string()),
         (Plan::Wrap { loss }, _) => loss.clone(),
     };
     if let Some(what) = loss {
@@ -367,15 +356,27 @@ fn section(title: String, before: bool, inner: Vec<Block>, n: usize) -> Block {
     }
 }
 
-/// True when the blocks show something: anything but paragraphs of id marks and rules.
+/// True when the blocks show something: anything but paragraphs of id marks and rules, also
+/// inside regions (the model form of [`htmlparts::shows_nothing`]). Looked into with a stack.
 fn shows(blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| match b {
-        Block::Paragraph { inlines, .. } => inlines
-            .iter()
-            .any(|i| !matches!(i, Inline::AnchorMark { .. })),
-        Block::Rule { .. } => false,
-        _ => true,
-    })
+    let mut stack: Vec<&Block> = blocks.iter().collect();
+    while let Some(b) = stack.pop() {
+        work::add(1);
+        match b {
+            Block::Paragraph { inlines, .. } => {
+                if inlines
+                    .iter()
+                    .any(|i| !matches!(i, Inline::AnchorMark { .. }))
+                {
+                    return true;
+                }
+            }
+            Block::Rule { .. } => {}
+            Block::Section { blocks, .. } if region_of(b).is_some() => stack.extend(blocks),
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// Ends a run of content outside the main region that is in no region: moved as its own

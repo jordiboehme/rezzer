@@ -94,6 +94,19 @@ fn lines(blocks: &[Block], depth: usize, out: &mut Vec<String>) {
                 out.push(format!("{pad}quote"));
                 lines(blocks, depth + 1, out);
             }
+            // Cell texts only: an id mark in a cell shows nothing.
+            Block::Table { rows, .. } => {
+                let cells: Vec<String> = rows
+                    .iter()
+                    .map(|r| {
+                        r.iter()
+                            .map(|c| plain_text(&c.inlines))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .collect();
+                out.push(format!("{pad}table {}", cells.join(" / ")));
+            }
             other => out.push(format!("{pad}{other:?}")),
         }
     }
@@ -909,5 +922,158 @@ fn moved_content_stays_within_the_nesting_limit() {
             "{name}: {} > {off}",
             depth(&moved.blocks)
         );
+    }
+}
+
+#[test]
+fn ids_before_a_container_holding_a_region_land_as_without_regions() {
+    // W1 to W9: an anchor or wrapper id before a quote, figure, cell, details or list item
+    // that holds a nav lands on the heading before it, with the chrome moved, wrapped or off.
+    let pages = [
+        (
+            "W1",
+            "<a name=x></a><blockquote><nav><p>n</p></nav></blockquote>",
+        ),
+        ("W2", "<a name=x></a><figure><nav><p>n</p></nav></figure>"),
+        (
+            "W3",
+            "<a name=x></a><table><tr><td><nav><p>n</p></nav></td></tr></table>",
+        ),
+        (
+            "W4",
+            "<a name=x></a><details open><nav><p>n</p></nav></details>",
+        ),
+        ("W5", "<blockquote id=x><nav><p>n</p></nav></blockquote>"),
+        ("W6", "<a name=x></a><ul><li><nav><p>n</p></nav></li></ul>"),
+        (
+            "W7",
+            "<section aria-label=S><a name=x></a><blockquote><nav><p>n</p></nav></blockquote>\
+             </section>",
+        ),
+        (
+            "W9",
+            "<div id=x><blockquote><nav><p>n</p></nav></blockquote></div>",
+        ),
+    ];
+    for (name, part) in pages {
+        let page = format!("<h1>T</h1><p>t</p>{part}<h2>After</h2><p><a href=\"#x\">l</a> z</p>");
+        for chrome in [Chrome::Move, Chrome::Off] {
+            // W2 and W3 with the chrome on: the figure and the one-cell layout table leave no
+            // container in the body, so the nav is wrapped in place right after the anchor,
+            // which names its section (as an anchor right before a wrapped nav does,
+            // `an_id_before_a_wrapped_region_lands_on_it`).
+            let want = if matches!(name, "W2" | "W3") && chrome == Chrome::Move {
+                "#navigation"
+            } else {
+                "#t"
+            };
+            assert_eq!(
+                targets(&read_as(&page, chrome).blocks),
+                [want],
+                "{name} {chrome:?}"
+            );
+        }
+    }
+    // W8: the same in the main content, with the chrome moved.
+    let page = "<nav><p>n0</p></nav><main><h1>A</h1><p>t</p><a name=x></a><blockquote><nav>\
+        <p>n</p></nav></blockquote><h2>After</h2><p><a href=\"#x\">l</a> z</p></main>";
+    assert_eq!(targets(&read(page).blocks), ["#a"], "W8");
+}
+
+/// The read of a page as the agent sees it: the outline without paragraphs of id marks, the
+/// landmarks, and the losses.
+fn seen(body: &Body) -> (Vec<String>, Vec<Landmark>, Vec<String>) {
+    (
+        shown(&body.blocks),
+        plain(body),
+        body.losses.iter().map(|l| l.what.clone()).collect(),
+    )
+}
+
+#[test]
+fn an_id_alone_never_changes_the_read() {
+    // Each pair: with an id a link points at, and without both.
+    let pairs = [
+        (
+            "N6 an empty nav in the main",
+            "<header><p>Site</p></header><main><nav id=n></nav></main><footer><p>f</p></footer>\
+             <p><a href=\"#n\">x</a> y</p>",
+            "<header><p>Site</p></header><main><nav></nav></main><footer><p>f</p></footer>\
+             <p>x y</p>",
+        ),
+        (
+            "N2 an empty main in a data cell beside the main",
+            "<main><h1>A</h1><p>m</p></main><table><tr><th>A</th><th>B</th></tr><tr><td>\
+             <main id=x></main></td><td>y</td></tr></table><p><a href=\"#x\">l</a> z</p>",
+            "<main><h1>A</h1><p>m</p></main><table><tr><th>A</th><th>B</th></tr><tr><td>\
+             <main></main></td><td>y</td></tr></table><p>l z</p>",
+        ),
+        (
+            "an empty main holding an empty aside",
+            "<nav><p>n</p></nav><main><aside id=a></aside></main><p><a href=\"#a\">l</a> z</p>",
+            "<nav><p>n</p></nav><main><aside></aside></main><p>l z</p>",
+        ),
+    ];
+    for (name, with, without) in pairs {
+        let (w, o) = (read(with), read(without));
+        assert_eq!(seen(&w), seen(&o), "{name}");
+        assert!(
+            w.losses.iter().all(|l| l.what != "the page has 2 main regions; none is taken as the main content"),
+            "{name}: {:?}",
+            w.losses
+        );
+    }
+    // N6 is an empty main: one loss.
+    let body = read(pairs[0].1);
+    let losses: Vec<&str> = body.losses.iter().map(|l| l.what.as_str()).collect();
+    assert_eq!(losses, [EMPTY]);
+}
+
+#[test]
+fn a_limit_stop_with_an_empty_main_gives_no_inside_loss() {
+    // An empty main with an id, then filler, then the real main: the element limit stops the
+    // read before the real main. The losses are those of the page without the id.
+    let page = |id: bool| {
+        let mut p = format!(
+            "<nav><p>n</p></nav><main{}></main>",
+            if id { " id=e" } else { "" }
+        );
+        for _ in 0..20 {
+            p.push_str("<p>filler</p>");
+        }
+        p.push_str("<main><h1>A</h1><p>m</p>");
+        if id {
+            p.push_str("<p><a href=\"#e\">e</a></p>");
+        }
+        p.push_str("</main>");
+        p
+    };
+    for max in [5, 10, 20, 39] {
+        let read_limited = |id: bool| {
+            let caps = Caps::default();
+            let html = page(id);
+            read_body(
+                &input(html.as_bytes(), &caps, Chrome::Move),
+                &mut BodyState::default(),
+                &Budget::new(Limits {
+                    max_elements: max,
+                    ..Limits::default()
+                }),
+            )
+        };
+        let (w, o) = (read_limited(true), read_limited(false));
+        let what = |b: &Body| -> Vec<String> {
+            b.losses
+                .iter()
+                .map(|l| l.what.clone())
+                .filter(|w| !w.contains("in-page links"))
+                .collect()
+        };
+        assert!(
+            w.losses.iter().all(|l| !l.what.contains("stands inside")),
+            "{max}: {:?}",
+            w.losses
+        );
+        assert_eq!(what(&w), what(&o), "{max}");
     }
 }

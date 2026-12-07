@@ -557,7 +557,11 @@ impl<'a> Mapper<'a> {
                     return;
                 }
                 let n = self.regions.len();
-                self.regions.push(Found { kind, label });
+                self.regions.push(Found {
+                    kind,
+                    label,
+                    shows: !htmlparts::shows_nothing(&blocks),
+                });
                 let nest = if main { 0 } else { self.region_nest };
                 let mut inner = Vec::new();
                 self.into(blocks, depth + nest, &mut inner);
