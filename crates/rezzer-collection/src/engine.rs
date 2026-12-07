@@ -793,8 +793,9 @@ struct Run<'a> {
     /// The mbox files split in this run, open, by their number ([`At::MboxRange::mbox`]): the
     /// feeder reads each message by position from the handle the walk split, never through
     /// the path again. Empty without the `mail` feature.
+    /// `None` for one that gave no message to read, so its file is not held open.
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
-    mboxes: Vec<std::fs::File>,
+    mboxes: Vec<Option<std::fs::File>>,
     /// The addresses of the mbox levels of this run, split or carried: their level lines say
     /// `format: mbox`, so the next run knows an unchanged one without opening it.
     mbox_levels: HashSet<String>,
@@ -2414,6 +2415,7 @@ impl Run<'_> {
             level.parent.clone_from(&item.parent);
         }
         let whole = w.complete && w.unknown_levels.is_empty();
+        let feeds = !w.units.is_empty();
         walked.levels.extend(w.levels);
         walked.units.extend(w.units);
         walked.losses.extend(w.losses);
@@ -2422,7 +2424,8 @@ impl Run<'_> {
             self.containers
                 .push((item.address.clone(), container_stamp(&before, hidden), 0));
         }
-        self.mboxes.push(file);
+        // Held for the feeder only when it has a message to read from it.
+        self.mboxes.push(feeds.then_some(file));
     }
 
     /// Walks one archive: skipped as unchanged (its lines carried), or opened (from the source,
@@ -3403,7 +3406,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         offset: u64,
         len: u64,
     ) -> Result<Vec<u8>, String> {
-        let Some(file) = self.run.mboxes.get(mbox) else {
+        let Some(Some(file)) = self.run.mboxes.get(mbox) else {
             return Err("not a message of this run".to_string());
         };
         let bytes = crate::walk::mbox_message(file, offset, len).map_err(|e| {

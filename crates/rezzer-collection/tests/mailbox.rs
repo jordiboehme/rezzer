@@ -2076,9 +2076,12 @@ fn two_copies_in_one_mailbox_fold_into_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");
     let out = dir.path().join("out");
+    // The earlier delivery is the primary in both mailboxes. Only the other copy comes and goes
+    // below, so the primary's own bytes and place never change and only the copies part of its
+    // stamp can read it again.
     let one = mbox_message(
         "fold@example.org",
-        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "Mon, 1 Jan 2024 07:00:00 +0000",
         "first",
     );
     let two = mbox_message(
@@ -2089,8 +2092,18 @@ fn two_copies_in_one_mailbox_fold_into_one_line() {
     let key = key_of(contents(&one));
     put(&src, "Inbox", format!("{one}{two}").as_bytes());
     // A Maildir with two copies of one Message-ID under two unique names.
-    let m1 = mail(Some("md-fold@example.org"), "one");
-    let m2 = mail(Some("md-fold@example.org"), "two");
+    let m1 = contents(&mbox_message(
+        "md-fold@example.org",
+        "Mon, 1 Jan 2024 07:00:00 +0000",
+        "one",
+    ))
+    .to_string();
+    let m2 = contents(&mbox_message(
+        "md-fold@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "two",
+    ))
+    .to_string();
     maildir(&src, "Mail");
     put(&src, "Mail/cur/1700000001.M1.host:2,S", m1.as_bytes());
     put(&src, "Mail/cur/1700000002.M1.host:2,S", m2.as_bytes());
@@ -2107,12 +2120,14 @@ fn two_copies_in_one_mailbox_fold_into_one_line() {
     if let Some(n) = hashed {
         assert_eq!(n, 2, "both Maildir copies are hashed to order them");
     }
-    for k in [key.clone(), key_of(&m1)] {
-        let doc = doc_of(&out, &k);
+    let (doc_box, doc_dir) = (doc_of(&out, &key), doc_of(&out, &key_of(&m1)));
+    assert!(doc_box.contains("first"), "{doc_box}");
+    assert!(doc_dir.contains("one"), "{doc_dir}");
+    for doc in [doc_box, doc_dir] {
         assert!(doc.contains("mail_copies: 2\n"), "{doc}");
         assert!(doc.contains("mail_copies_differ: true\n"), "{doc}");
     }
-    // One copy goes: the document no longer says two copies.
+    // The other copy goes: the document no longer says two copies.
     put(&src, "Inbox", one.as_bytes());
     std::fs::remove_file(src.join("Mail/cur/1700000002.M1.host:2,S")).unwrap();
     let r = convert(&mail_pipeline(), &opts).unwrap();
@@ -2121,11 +2136,14 @@ fn two_copies_in_one_mailbox_fold_into_one_line() {
         let doc = doc_of(&out, &k);
         assert!(!doc.contains("mail_copies"), "{doc}");
     }
-    // A copy comes again: read again, two copies.
+    // It comes again: read again, two copies.
     put(&src, "Inbox", format!("{one}{two}").as_bytes());
+    put(&src, "Mail/cur/1700000002.M1.host:2,S", m2.as_bytes());
     let r = convert(&mail_pipeline(), &opts).unwrap();
-    assert_eq!(counts(&r), (1, 1, 0), "{r:?}");
-    assert!(doc_of(&out, &key).contains("mail_copies: 2\n"));
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    for k in [key.clone(), key_of(&m1)] {
+        assert!(doc_of(&out, &k).contains("mail_copies: 2\n"));
+    }
 }
 
 #[test]
@@ -2230,8 +2248,10 @@ fn oversized_is_a_not_read_line_and_undated_is_an_info_loss() {
         "first line\nFrom anne@example.org Mon Jan  1 10:00 2024\nmore",
     );
     // Bytes before the first separator; the file still starts like an mbox (detection asks a
-    // `From ` line and a header block), but this line has no date.
-    let preamble = "From the archive, no date\nX-Note: kept\n\n";
+    // `From ` line and a header block), but this line has no date. Line 5 is a relaxed
+    // separator after a text line: it may start a message, said in the preamble's one line.
+    let preamble = "From the archive, no date\nX-Note: kept\n\nsome words\n\
+                    From anne@example.org Mon Jan  1 10:00 2024\nmore\n\n";
     let file = format!("{preamble}{undated}{big}{merged}");
     put(&src, "Inbox", file.as_bytes());
     let limits = Limits {
@@ -2260,7 +2280,9 @@ fn oversized_is_a_not_read_line_and_undated_is_an_info_loss() {
         );
         let before = format!("{} bytes before the first separator", preamble.len());
         assert!(
-            lines.iter().any(|(_, why)| why.contains(&before)),
+            lines.iter().any(|(_, why)| why.contains(&before)
+                && why.contains("1 line in them may start a message (the first is line 5)")
+                && why.contains("possible separator kept as text, messages may be merged")),
             "run {run}: {lines:?}"
         );
         if run == 1 {
@@ -2402,4 +2424,34 @@ fn the_entry_limit_counts_mbox_messages() {
             .iter()
             .any(|(_, why)| why.contains("more messages")),
     );
+}
+
+#[test]
+fn a_deleted_document_of_an_unchanged_mbox_is_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..3)
+        .map(|n| {
+            mbox_message(
+                &format!("back{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    put(&src, "Inbox", msgs.concat().as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    // The mbox is unchanged, one of its documents is gone: the mbox is split again (its level
+    // known as an mbox from its line, never opened as an archive) and the mail written back.
+    let gone = out.join(format!("mail/{}.md", key_of(contents(&msgs[1]))));
+    std::fs::remove_file(&gone).unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 2, 0), "{r:?}");
+    assert_eq!(r.summary.not_read, 0, "{r:?}");
+    assert!(gone.exists());
+    assert!(not_read_lines(&r.run_dir).is_empty());
+    assert_eq!(units_under(&r.run_dir, "src/Inbox").len(), 3);
 }

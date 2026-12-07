@@ -1969,8 +1969,9 @@ struct MboxFound {
 /// is read whole once more for its content key, within `max_file_bytes`.
 ///
 /// Not read, each a line of the level: a message larger than `max_file_bytes` (its number and
-/// size), the bytes before the first separator, a line there that may start a message, a
-/// message whose header block passes the cap or holds no mail header, and the rest of a file
+/// size), the bytes before the first separator (one line, which also names the lines there
+/// that may start a message), a message whose header block passes the cap or holds no mail
+/// header, and the rest of a file
 /// that cannot be read (the level is then unknown). A body line that starts with `From ` is an
 /// Info note of its message ([`MailItem::notes`]).
 ///
@@ -2127,6 +2128,8 @@ impl ContainerReader for MboxReader<'_> {
         let room = limits.max_container_entries;
         let mut lines: u64 = 0;
         let mut split: u64 = 0;
+        // The lines before the first separator that may start a message.
+        let mut preamble_separators: Vec<u64> = Vec::new();
         let mut cut = false;
         for event in Splitter::new(io::BufReader::new(self.file), caps) {
             // Per event: a stop ends the split before the next message is looked at.
@@ -2152,10 +2155,7 @@ impl ContainerReader for MboxReader<'_> {
             };
             let line = matches!(
                 event,
-                MboxEvent::Message(_)
-                    | MboxEvent::TooLarge { .. }
-                    | MboxEvent::Preamble { .. }
-                    | MboxEvent::PossibleSeparator { index: None, .. }
+                MboxEvent::Message(_) | MboxEvent::TooLarge { .. } | MboxEvent::Preamble { .. }
             );
             if line && lines >= room {
                 losses.push(self.loss(
@@ -2195,14 +2195,19 @@ impl ContainerReader for MboxReader<'_> {
                 }
                 MboxEvent::Preamble { len } => {
                     split += len;
-                    losses.push(self.loss(
-                        address,
-                        "preamble",
-                        "text",
-                        format!(
-                            "{len} bytes before the first separator line are no message, not read"
-                        ),
-                    ));
+                    let mut why =
+                        format!("{len} bytes before the first separator line are no message");
+                    // Its possible separators were reported before it: said in its one line.
+                    if let Some(first) = preamble_separators.first() {
+                        let n = preamble_separators.len();
+                        why.push_str(&format!(
+                            "; {n} {} in them may start a message (the first is line {first}): \
+                             {POSSIBLE_SEPARATOR_NOTE}",
+                            if n == 1 { "line" } else { "lines" }
+                        ));
+                    }
+                    why.push_str(", not read");
+                    losses.push(self.loss(address, "preamble", "text", why));
                 }
                 MboxEvent::UndatedFrom {
                     index: Some(index), ..
@@ -2212,16 +2217,9 @@ impl ContainerReader for MboxReader<'_> {
                 MboxEvent::PossibleSeparator {
                     index: Some(index), ..
                 } => note(&mut notes, index, POSSIBLE_SEPARATOR_NOTE),
+                // In the bytes before the first separator: said with them.
                 MboxEvent::PossibleSeparator { index: None, line } => {
-                    losses.push(self.loss(
-                        address,
-                        &format!("line-{line}"),
-                        "line",
-                        format!(
-                            "line {line} is before the first separator line and may start a \
-                             message: {POSSIBLE_SEPARATOR_NOTE}; not read"
-                        ),
-                    ));
+                    preamble_separators.push(line);
                 }
             }
         }
