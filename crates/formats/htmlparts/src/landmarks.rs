@@ -540,7 +540,10 @@ impl<'a> Landmarks<'a> {
 /// The landmark kind of an element and its label, by spec 7.1; `None` when it is none.
 /// A hidden `main` is no landmark; here that means its own cues and those of its ancestors
 /// (the `hidden` attribute, an inline style, a closed `dialog` ...), not the page's style
-/// sheets: use [`Landmarks`] with the page's hidden check for those. The work is the depth of
+/// sheets: use [`Landmarks`] with the page's hidden check for those. Not applied here
+/// either: shadow slots (a light child no slot takes), the math path (a block shown for a
+/// formula inside it) and the targets a caller keeps; the walk's [`Landmarks`] with the
+/// page's [`Hidden`] applies them. The work is the depth of
 /// the element, plus one read of the page's ids when it has `aria-labelledby`; for many
 /// elements of one page use [`Landmarks`], which remembers what it reads.
 pub fn landmark(tree: &Tree, id: NodeId) -> Option<(LandmarkKind, Option<String>)> {

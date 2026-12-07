@@ -109,11 +109,13 @@ pub enum HBlock {
     /// text of its `aria-labelledby` targets, else its `aria-label`. The region wraps the
     /// block its element gives (a list, a table, a heading ...), which keeps its own id; an
     /// `aside` that is a landmark is the region itself and its id is the region's. An empty
-    /// landmark gives no block (an id it holds stays as a paragraph of ids), so there is not
-    /// one region per landmark element. A table part, list item, `dt`, `dd`, `figcaption`
+    /// landmark gives no block, unless it holds an id: then it gives a region holding only a
+    /// paragraph with the id (an empty landmark `aside` gives that paragraph without a region,
+    /// as an empty `Aside` does). So there is not one region per landmark element, and a
+    /// region may hold no content. A table part, list item, `dt`, `dd`, `figcaption`
     /// or `summary` inside its own structure is never a region, nor is a landmark below the
-    /// depth cap or inside an inline-only container or `pre`: those are read in place and
-    /// counted in [`WalkFacts::landmarks_in_place`].
+    /// depth cap, inside an inline-only container or `pre`, or on an element that is not a
+    /// block: those are read in place and counted in [`WalkFacts::landmarks_in_place`].
     Region {
         kind: LandmarkKind,
         label: Option<String>,
@@ -186,8 +188,9 @@ pub struct WalkFacts {
     /// Landmarks read in place with no [`HBlock::Region`] (only when
     /// [`WalkOptions::regions`] is set): a table part, list item, `dt`, `dd`, `figcaption`
     /// or `summary` inside its own structure (a region there would break the table or
-    /// list), a landmark below the depth cap, or one inside an inline-only container or
-    /// `pre`. Their content stays where it is.
+    /// list), a landmark below the depth cap, one inside an inline-only container or `pre`,
+    /// or a landmark role on an element that is not a block (`span`, a custom element),
+    /// whose content is in line. Their content stays where it is.
     pub landmarks_in_place: u32,
     /// The `main` landmarks among [`WalkFacts::landmarks_in_place`]: a page whose main
     /// content is not all in regions.
@@ -1268,15 +1271,21 @@ impl Walker<'_> {
     /// table or list, below the depth cap, in an inline-only container or `pre`) the landmark
     /// is read in place and counted.
     fn enter(&mut self, id: NodeId, local: &str) -> (Option<Close>, bool) {
+        // Every HTML element is asked: a landmark role on an inline or custom element opens
+        // no region (its content is in line), but it is counted.
         let kind = match self.landmarks.as_mut() {
-            Some(l) if is_block(local) => l.kind(id),
+            Some(l) if !local.is_empty() => l.kind(id),
             _ => None,
         };
         let Some(kind) = kind else {
             return (self.enter_own(id, local), false);
         };
         let flat_here = self.flat.is_some() && self.tree.parent(id) == self.flat;
-        if self.mode() != Mode::Flow || flat_here || self.part_in_place(id, local) {
+        if !is_block(local)
+            || self.mode() != Mode::Flow
+            || flat_here
+            || self.part_in_place(id, local)
+        {
             self.landmarks_in_place = self.landmarks_in_place.saturating_add(1);
             if kind == LandmarkKind::Main {
                 self.mains_in_place = self.mains_in_place.saturating_add(1);
@@ -1290,19 +1299,21 @@ impl Walker<'_> {
             }
         }
         let label = self.landmarks.as_mut().and_then(|l| l.label(id));
-        let shape = matches!(self.below_regions().map(|f| &f.kind), Some(Kind::Cell(_)))
-            .then(CellShape::default);
         if local == "aside" {
-            // The aside's own container is the region; it keeps the aside's id.
+            // The aside's own container is the region; it keeps the aside's id. It reads as
+            // the `Aside` it replaces: in a cell it is one block of the cell, which the cell
+            // rules do not look through, so it has no shape of its own.
             let own = id_attr(self.tree, id).or_else(|| self.slot_id.take());
             let region = Kind::Region {
                 kind,
                 label,
                 id: own,
-                shape,
+                shape: None,
             };
             return (self.push_frame(id, region), false);
         }
+        let shape = matches!(self.below_regions().map(|f| &f.kind), Some(Kind::Cell(_)))
+            .then(CellShape::default);
         let region = Kind::Region {
             kind,
             label,

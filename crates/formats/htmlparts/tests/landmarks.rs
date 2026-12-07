@@ -831,3 +831,74 @@ fn landmarks_read_in_place_are_counted() {
     let w = walked("<table><tr><td role=main>1</td></tr></table>", false);
     assert_eq!((w.facts.landmarks_in_place, w.facts.mains_in_place), (0, 0));
 }
+
+/// The kinds of the top-level blocks. A region of an `aside` reads as the `Aside` it
+/// replaces; other regions give the kinds of their blocks.
+fn kinds(blocks: &[HBlock], out: &mut Vec<&'static str>) {
+    for b in blocks {
+        match b {
+            HBlock::Region {
+                kind: LandmarkKind::Complementary,
+                ..
+            } => out.push("Aside"),
+            HBlock::Region { blocks, .. } => kinds(blocks, out),
+            HBlock::Aside { .. } => out.push("Aside"),
+            HBlock::Paragraph { .. } => out.push("P"),
+            HBlock::List { .. } => out.push("List"),
+            HBlock::Table(_) => out.push("Table"),
+            _ => out.push("Other"),
+        }
+    }
+}
+
+#[test]
+fn an_aside_region_in_a_cell_reads_as_its_aside() {
+    let rest = "<td>y</td></tr><tr><td>c</td><td>d</td></tr></table>";
+    let pages = [
+        format!("<table><tr><td><aside><ul><li>a</li></ul></aside><p>x</p></td>{rest}"),
+        format!(
+            "<table><tr><td><aside><table><tr><td>a</td></tr><tr><td>b</td></tr></table>\
+             </aside></td>{rest}"
+        ),
+        format!("<table><tr><td><ul><li>a</li></ul><aside><ul><li>b</li></ul></aside></td>{rest}"),
+        format!(
+            "<table><tr><td><aside><p>a</p></aside><aside><ul><li>b</li></ul></aside></td>{rest}"
+        ),
+    ];
+    for page in &pages {
+        let (mut on, mut off) = (Vec::new(), Vec::new());
+        kinds(&walked(page, true).blocks, &mut on);
+        kinds(&walked(page, false).blocks, &mut off);
+        assert_eq!(on, off, "{page}");
+    }
+}
+
+#[test]
+fn a_landmark_on_an_inline_element_is_counted() {
+    let count = |page: &str| {
+        let w = walked(page, true);
+        (w.facts.landmarks_in_place, w.facts.mains_in_place)
+    };
+    assert_eq!(count("<span role=main>x</span>"), (1, 1));
+    assert_eq!(count("<my-app role=main><p>x</p></my-app>"), (1, 1));
+    assert_eq!(count("<div><span role=navigation>n</span></div>"), (1, 0));
+    assert_eq!(count("<main>m</main><span role=main>z</span>"), (1, 1));
+    assert_eq!(count("<span>x</span><my-app><p>y</p></my-app>"), (0, 0));
+}
+
+#[test]
+fn an_empty_landmark_gives_a_region_only_for_its_id() {
+    let w = walked("<nav aria-label=Menu></nav><p>after</p>", true);
+    assert_eq!(regions(&w.blocks), 0);
+    let w = walked("<div role=main id=d></div><p>after</p>", true);
+    assert!(
+        matches!(w.blocks.first(), Some(HBlock::Region { blocks, .. })
+            if format!("{blocks:?}").contains("Id(\"d\")") && blocks.len() == 1),
+        "{:?}",
+        w.blocks
+    );
+    // An empty aside gives its id as a paragraph, as an empty Aside does.
+    let w = walked("<aside id=a></aside><p>after</p>", true);
+    assert_eq!(regions(&w.blocks), 0);
+    assert!(format!("{:?}", w.blocks).contains("Id(\"a\")"));
+}
