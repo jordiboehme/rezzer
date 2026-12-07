@@ -1028,3 +1028,24 @@ fn a_cancelled_read_says_cancelled() {
         assert!(!l.what.contains("time limit"), "{l:?}");
     }
 }
+
+#[test]
+fn a_rule_left_open_at_a_style_end_does_not_reach_the_next() {
+    for (styles, shown) in [
+        (
+            "<style>.s,</style><style>.t{display:none}</style>",
+            vec!["S"],
+        ),
+        (
+            "<style>@media screen,</style><style media=print>.s{display:none}</style>",
+            vec!["S", "T"],
+        ),
+        (
+            "<style>.s /* the list */</style><style>.t{display:none}</style>",
+            vec!["S"],
+        ),
+    ] {
+        let body = read(&format!("{styles}<p class=s>S</p><p class=t>T</p>"));
+        assert_eq!(texts(&body.blocks), shown, "{styles}");
+    }
+}

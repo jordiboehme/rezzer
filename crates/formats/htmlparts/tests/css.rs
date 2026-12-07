@@ -1225,3 +1225,26 @@ fn a_sheet_end_is_linear() {
     let steps = work_steps().unwrap_or(0) - before;
     assert!(steps < 4 * css.len() as u64, "{steps}");
 }
+
+/// Text after the last finished rule is a rule start: the end closes it so that a browser
+/// and the scanner both drop it, and it cannot take the next sheet's first rule.
+#[test]
+fn a_sheet_end_closes_an_unfinished_rule() {
+    assert_eq!(end(".s,").as_deref(), Some("{}"));
+    assert_eq!(end("@media screen,").as_deref(), Some(";"));
+    assert_eq!(end(".a{} .s /* note */").as_deref(), Some("{}"));
+    assert_eq!(end(".s /* note").as_deref(), Some("*/{}"));
+    assert_eq!(end(".a{} .b[x").as_deref(), Some("]{}"));
+    assert_eq!(end("@import url(a").as_deref(), Some(");"));
+    assert_eq!(end("@import 'a'; .a{} /* c */ <!-- ").as_deref(), Some(""));
+    assert_eq!(end("@media x { .s,").as_deref(), Some("}"));
+    // Closed this way, the joined text hides nothing from the start.
+    let (sheet, _) = scan(&format!(
+        ".s,{}\n.t{{display:none}}\n@media screen,{}\n@media print {{.u{{display:none}}}}",
+        end(".s,").unwrap(),
+        end("@media screen,").unwrap()
+    ));
+    assert!(!hides(&sheet, "p", &[("class", "s")]));
+    assert!(hides(&sheet, "p", &[("class", "t")]));
+    assert!(!hides(&sheet, "p", &[("class", "u")]));
+}

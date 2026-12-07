@@ -1556,13 +1556,39 @@ impl Sheet<'_> {
 /// each `style` element is a sheet of its own. `None` when the sheet has a `}` with nothing
 /// open (a stray one, which would close a block the sheet is put in, such as an `@media`
 /// wrapper) or ends with brackets nested past `caps.max_css_depth` (which no closer can
-/// name). The tokens are those of [`style_sheet`]'s scanner, so the two agree on every `}`.
+/// name). A rule the end cuts before its block is closed too, with `;` after an at-rule's
+/// prelude and `{}` after a selector: a rule a browser drops, as it drops a rule without a
+/// block at the end of a sheet, so it cannot take the next sheet's first rule. The tokens are those of [`style_sheet`]'s scanner, so the two agree on every `}`.
 /// Linear in the text.
 pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
     let b = css.as_bytes();
     let mut s = Scan::new(b, caps.max_css_depth as usize);
-    let mut open = Open::default();
-    if s.skip_to_open(b"}", &mut open).is_some() || open.over > 0 {
+    // The top-level rules, read as the sheet scanner reads them: an at-rule's prelude ends at
+    // `;` or its block, a qualified rule's at its block, and a block at its `}`. What the end
+    // of the text cuts is closed: the open brackets, then the rule start itself.
+    let (open, rule_end) = loop {
+        s.skip_trivia();
+        let Some(first) = s.peek(0) else {
+            break (Open::default(), "");
+        };
+        let at = first == b'@';
+        let mut open = Open::default();
+        let stops: &[u8] = if at { b";{}" } else { b"{}" };
+        match s.skip_to_open(stops, &mut open) {
+            None => break (open, if at { ";" } else { "{}" }),
+            Some(b'}') => return None,
+            Some(b';') => s.pos += 1,
+            Some(_) => {
+                s.pos += 1;
+                let mut block = Open::default();
+                if s.skip_to_open(b"}", &mut block).is_none() {
+                    break (block, "}");
+                }
+                s.pos += 1;
+            }
+        }
+    };
+    if open.over > 0 {
         return None;
     }
     let mut end = String::new();
@@ -1575,6 +1601,7 @@ pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
         end.push_str(t);
     }
     end.extend(open.stack.iter().rev().map(|&c| char::from(c)));
+    end.push_str(rule_end);
     Some(end)
 }
 
