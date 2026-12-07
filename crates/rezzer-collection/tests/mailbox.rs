@@ -2394,6 +2394,47 @@ fn a_thunderbird_mbox_gives_its_account() {
     assert!(!doc.contains("mail_account"), "{doc}");
 }
 
+/// The account of a Thunderbird mbox is the folder right under the profile's `Mail` or
+/// `ImapMail` folder; any other folder that holds `.msf` indexes is no account (a user's own
+/// folder may be named by an address), and a `.sbd` folder is a mail folder, never one.
+#[test]
+fn a_thunderbird_account_is_only_under_mail_or_imapmail() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let cases = [
+        ("Mail/Local Folders/Inbox.sbd/Sub", Some("Local Folders")),
+        ("ImapMail/imap.example.org/INBOX", Some("imap.example.org")),
+        ("Backup/jordi@example.org/Inbox", None),
+        ("Mail/Archive.sbd/Inbox", None),
+        ("Mail/jordi@example.org/Inbox", None),
+    ];
+    let mut mails = Vec::new();
+    for (n, (rel, _)) in cases.iter().enumerate() {
+        let m = mbox_message(
+            &format!("acct{n}@example.org"),
+            "Mon, 1 Jan 2024 08:00:00 +0000",
+            &format!("body {n}"),
+        );
+        put(&src, rel, m.as_bytes());
+        put(&src, &format!("{rel}.msf"), b"placeholder\n");
+        mails.push(m);
+    }
+    put(&src, "Mail/Local Folders/Inbox", b"");
+    put(&src, "Mail/Local Folders/Inbox.msf", b"placeholder\n");
+    convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    for ((rel, account), m) in cases.iter().zip(&mails) {
+        let doc = doc_of(&out, &key_of(contents(m)));
+        match account {
+            Some(name) => assert!(
+                doc.contains(&format!("mail_account: \"{name}\"")),
+                "{rel}: {doc}"
+            ),
+            None => assert!(!doc.contains("mail_account"), "{rel}: {doc}"),
+        }
+    }
+}
+
 #[test]
 fn an_mbox_message_without_message_id_gets_the_key_of_its_read() {
     let dir = tempfile::tempdir().unwrap();

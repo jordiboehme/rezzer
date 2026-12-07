@@ -1920,23 +1920,32 @@ pub(crate) const UNDATED_FROM_NOTE: &str =
 pub(crate) const POSSIBLE_SEPARATOR_NOTE: &str =
     "possible separator kept as text, messages may be merged";
 
-/// The account folder of a Thunderbird profile above an mbox file: the nearest folder above it
-/// that is a Thunderbird account folder (a `ThunderbirdChildren` folder not named `.sbd`, which
-/// holds the account's mbox files with their `.msf` indexes), the run root too. `root` is the
-/// run root (its name and kind), `chain` the folders below it down to the folder that holds
-/// the file. `None` when the layout shows none (a plain folder of mbox files, a Takeout
-/// folder).
+/// The account folder of a Thunderbird profile above an mbox file: the folder right under the
+/// profile's `Mail` or `ImapMail` folder (ASCII case ignored), as Thunderbird lays out its
+/// local and IMAP accounts, when it is a Thunderbird folder (`ThunderbirdChildren`: it holds
+/// `.msf` indexes or `.sbd` folders), is no `.sbd` folder and its name holds no `@`. `root` is
+/// the run root (its name and kind), `chain` the folders below it down to the folder that
+/// holds the file. The run root itself is never the account (its parent is not seen). `None`
+/// in any other layout: a folder of a user's own (a backup named by an address), a plain
+/// folder of mbox files, a Takeout folder.
 pub(super) fn thunderbird_account(
     root: (&str, DirKind),
     chain: &[(String, DirKind)],
 ) -> Option<String> {
-    std::iter::once(root)
+    let levels: Vec<(&str, DirKind)> = std::iter::once(root)
         .chain(chain.iter().map(|(n, k)| (n.as_str(), *k)))
+        .collect();
+    levels
+        .windows(2)
         .rev()
-        .find(|(name, kind)| {
-            *kind == DirKind::ThunderbirdChildren && !has_suffix_ci(name.as_bytes(), ".sbd")
+        .find(|pair| {
+            let ((parent, _), (name, kind)) = (pair[0], pair[1]);
+            (parent.eq_ignore_ascii_case("Mail") || parent.eq_ignore_ascii_case("ImapMail"))
+                && kind == DirKind::ThunderbirdChildren
+                && !has_suffix_ci(name.as_bytes(), ".sbd")
+                && !name.contains('@')
         })
-        .map(|(name, _)| name.to_string())
+        .map(|pair| pair[1].0.to_string())
 }
 
 /// The mailbox segment of an mbox file named `name`: the name without `.mbox` (ASCII case
