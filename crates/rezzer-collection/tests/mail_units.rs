@@ -793,3 +793,101 @@ fn base64_of(bytes: &[u8]) -> String {
         .collect::<Vec<_>>()
         .join("\r\n")
 }
+
+/// Reads `a.eml` and `b.eml` with two workers: `a.eml` waits until `b.eml` has written its
+/// files, `b.eml` waits until `a.eml`'s line is appended and then cancels, so `b.eml`'s read is
+/// cut after `a.eml` was journalled with what it found.
+fn cut_b_after_a_is_journalled(
+    a: &str,
+    b: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    rezzer_collection::RunReport,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    std::fs::write(src.join("a.eml"), a).unwrap();
+    std::fs::write(src.join("b.eml"), b).unwrap();
+    let mut opts = mail_opts(&src, &output, None);
+    opts.workers = 2;
+    let cancel = opts.request.cancel.clone();
+    let b_written = Arc::new(AtomicBool::new(false));
+    let a_appended = Arc::new(AtomicBool::new(false));
+    {
+        let b_written = b_written.clone();
+        opts.hooks.before_read = Some(Arc::new(move |address: &str| {
+            if address == "src/a.eml" {
+                wait_for(&b_written);
+            }
+        }));
+    }
+    {
+        let b_written = b_written.clone();
+        let a_appended = a_appended.clone();
+        opts.hooks.after_run_into = Some(Arc::new(move |address: &str| {
+            if address == "src/b.eml" {
+                b_written.store(true, Ordering::SeqCst);
+                wait_for(&a_appended);
+                cancel.cancel();
+            }
+        }));
+    }
+    {
+        let a_appended = a_appended.clone();
+        opts.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "append src/a.eml" {
+                a_appended.store(true, Ordering::SeqCst);
+            }
+        }));
+    }
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert!(a_appended.load(Ordering::SeqCst));
+    assert_ne!(r.status, RunStatus::Done, "{:?}", r.message);
+    (dir, output, r)
+}
+
+/// Re-review finding N1: `b.eml` is also forwarded inside `a.eml`, so `a.eml`'s line names
+/// `b.eml`'s document. When `b.eml`'s read is cut after that line was journalled, the document
+/// stays: the feeder removes a created file only when no line names it.
+#[test]
+fn a_cut_mail_keeps_its_document_when_another_line_forwards_it() {
+    let inner = plain_mail("inner@example.org", "");
+    let wrapper = mail_with("wrap@example.org", "", &[], &[&inner]);
+    let (_dir, output, r) = cut_b_after_a_is_journalled(&wrapper, &inner);
+    let lines = run_lines(&r.run_dir);
+    let a = &lines["src/a.eml"];
+    assert!(!lines.contains_key("src/b.eml"), "{lines:#?}");
+    let forward = &a.mail.as_ref().unwrap().forwards[0];
+    assert!(
+        a.outputs
+            .iter()
+            .any(|o| o.path == format!("mail/{forward}.md")),
+        "{a:?}"
+    );
+    for e in lines.values() {
+        for o in &e.outputs {
+            assert!(output.join(&o.path).is_file(), "{} is gone", o.path);
+        }
+    }
+}
+
+/// Re-review finding N2: a mail unit's clean-up never removes the shared mail/ folder, even
+/// when it is empty after it.
+#[test]
+fn a_cut_mail_leaves_the_mail_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    std::fs::write(src.join("a.eml"), plain_mail("alone@example.org", "")).unwrap();
+    let mut opts = mail_opts(&src, &output, None);
+    let cancel = opts.request.cancel.clone();
+    opts.hooks.after_run_into = Some(Arc::new(move |_: &str| cancel.cancel()));
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_ne!(r.status, RunStatus::Done);
+    assert!(files_under(&output, "mail").is_empty());
+    assert!(output.join("mail").is_dir());
+}

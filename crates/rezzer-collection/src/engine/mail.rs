@@ -12,8 +12,10 @@
 //! own facts in a [`MailLine`].
 //!
 //! A read that is not journalled (cut, held, a write error, a panic, a failed append) removes
-//! only the mail's own new files: an attachment or forward may already be named by the line of
-//! another mail read at the same time.
+//! only the mail's own new files, and only those no line names (the calling thread knows the
+//! lines): an attachment or forward, or the mail's own document as a forward, may already be
+//! named by the line of another mail read at the same time. The folders `mail/` and
+//! `attachment/` themselves always stay.
 //!
 //! A mail line never sets `Entry::encrypted`: an S/MIME or PGP body is never opened with a
 //! password, so a run with `--password` has no reason to read the mail again.
@@ -29,9 +31,7 @@ use rezzer_pipeline::{
 };
 use rezzer_read_mail::{MessageContext, SourceFormat, message_key};
 
-use super::{
-    Ctx, Done, ReadUnit, completeness_name, failed, folders_of, reader_of, remove_created,
-};
+use super::{Ctx, Done, ReadUnit, completeness_name, failed, folders_of, reader_of};
 use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
 use crate::walk::UnitItem;
 
@@ -110,9 +110,11 @@ fn addresses<'a>(list: impl Iterator<Item = &'a MailAddress>) -> impl Iterator<I
 
 /// The files of `written` that this mail's read made new and that are its own: the mail's
 /// document `mail/<key>.md`, its JSON and the files of its bundle (`<stem>.parts/`,
-/// `<stem>.assets/`). Only these are removed again when the read is not journalled: an
-/// attachment or a forward is shared, and another line may name it already (a file no line
-/// names is left for the removal of files without a line).
+/// `<stem>.assets/`). Only these can be removed again when the read is not journalled, and
+/// only when no line names them (the calling thread checks, see `Done::Unclaimed`): an
+/// attachment or a forward is shared, and even the mail's own document may be a forward
+/// another mail's line names. A file no line names is left for the removal of files without
+/// a line.
 fn own_created(key: Option<&str>, written: &[WrittenFile]) -> Vec<WrittenFile> {
     let Some(key) = key else {
         return Vec::new();
@@ -230,8 +232,9 @@ impl Ctx<'_> {
                     }
                     None => Vec::new(),
                 };
-                remove_created(&self.out_root, &made);
-                return failed(e, "the read stopped with an internal error".to_string());
+                let address = item.address.clone();
+                let then = failed(e, "the read stopped with an internal error".to_string());
+                return unclaimed(address, made, then);
             }
         };
         let mut report = done.report;
@@ -241,17 +244,15 @@ impl Ctx<'_> {
         // Read right when the read ended: a unit that finished before a cancel is kept.
         let cut = self.request.cancel.is_cancelled();
         let own = own_created(key, &report.written);
+        let address = item.address.clone();
         if let Some(error) = done.write_error {
-            remove_created(&self.out_root, &own);
-            return self.stop(error);
+            return unclaimed(address, own, self.stop(error));
         }
         if let Some(why) = done.held {
-            remove_created(&self.out_root, &own);
-            return Done::NotRead(item, why);
+            return unclaimed(address, own, Done::NotRead(item, why));
         }
         if cut {
-            remove_created(&self.out_root, &own);
-            return Done::Cut;
+            return unclaimed(address, own, Done::Cut);
         }
         let written: Vec<(String, String)> = report
             .written
@@ -266,15 +267,14 @@ impl Ctx<'_> {
                 "an output path of the mail {} is not inside {MAIL_DIR}/ or {ATTACHMENT_DIR}/",
                 item.address
             ));
-            // A refused file is in no line: it goes again (never a path outside the root).
-            let refused_files: Vec<WrittenFile> = report
-                .written
-                .iter()
-                .filter(|w| w.written == Written::Created && refused.contains(&w.path))
-                .cloned()
-                .collect();
-            remove_created(&self.out_root, &refused_files);
         }
+        // A refused file is in no line: it goes again (never a path outside the root).
+        let refused_files: Vec<WrittenFile> = report
+            .written
+            .iter()
+            .filter(|w| w.written == Written::Created && refused.contains(&w.path))
+            .cloned()
+            .collect();
         let facts = done.document.as_ref().and_then(|d| d.facets.mail.as_ref());
         // The mail's own document first, so it is the line's main output.
         if let Some(f) = facts {
@@ -286,8 +286,9 @@ impl Ctx<'_> {
         }
         let folders = folders_of(outputs.iter().map(|o| o.path.as_str()));
         if let Err(error) = self.sync_unit(&self.out_root, &folders) {
-            remove_created(&self.out_root, &own);
-            return self.stop(error);
+            let mut made = own;
+            made.extend(refused_files);
+            return unclaimed(address, made, self.stop(error));
         }
         self.event(|| format!("synced {}", item.address));
         if let Some(document) = &done.document {
@@ -302,13 +303,31 @@ impl Ctx<'_> {
         e.time_cut = done.time_cut;
         e.outputs = outputs;
         e.completeness = Some(completeness_name(completeness).to_string());
-        Done::Read(Box::new(ReadUnit {
+        let read = Done::Read(Box::new(ReadUnit {
             entry: e,
             completeness,
             out: None,
             at_root: true,
             created: own,
-        }))
+        }));
+        if refused_files.is_empty() {
+            read
+        } else {
+            unclaimed(address, refused_files, read)
+        }
+    }
+}
+
+/// `then`, with the files `created` the calling thread removes unless a line names them (see
+/// `Done::Unclaimed`).
+fn unclaimed(address: String, created: Vec<WrittenFile>, then: Done<'_>) -> Done<'_> {
+    if created.is_empty() {
+        return then;
+    }
+    Done::Unclaimed {
+        address,
+        created,
+        then: Box::new(then),
     }
 }
 

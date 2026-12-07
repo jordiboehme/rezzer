@@ -37,8 +37,8 @@ use rezzer_detect::{IN_MEMORY_MAX, OpenError};
 use rezzer_limits::Clock;
 use rezzer_model::{Completeness, Detection, FormatId, LossReason, Registry};
 use rezzer_pipeline::{
-    EntryKind, Folder, Pipeline, REFUSED_OUTPUT_NAMES, Request, Written, WrittenFile, file_meta,
-    folder_stem, is_plain_component, parts_folder, refused_output_message,
+    ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Pipeline, REFUSED_OUTPUT_NAMES, Request, Written,
+    WrittenFile, file_meta, folder_stem, is_plain_component, parts_folder, refused_output_message,
 };
 use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
@@ -826,6 +826,16 @@ enum Done<'w> {
     Cut,
     /// Not started, because the run stops.
     Skipped,
+    /// A mail unit's outcome `then`, with the files its read made new under the output root
+    /// that are not to stay (a cut, held, failed or panicked read, a refused path). The calling
+    /// thread removes each one that no line names: none appended in this run, and no old line
+    /// of another unit (a forward or attachment of another mail may be the same file).
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    Unclaimed {
+        address: String,
+        created: Vec<WrittenFile>,
+        then: Box<Done<'w>>,
+    },
     /// Writing or syncing the output failed: the run stops with this message. Not journalled;
     /// the files its read made are removed and the unit is read again on resume. A source
     /// file that cannot be read is a not-read line instead: one bad file never stops a run.
@@ -1768,6 +1778,17 @@ fn folders_of<'p>(paths: impl Iterator<Item = &'p str>) -> BTreeSet<Vec<&'p str>
 /// written again on resume), then the folders they were in when that leaves them empty.
 /// Best effort: a file left behind is written again by the next read of the unit.
 fn remove_created(out: &Folder, written: &[WrittenFile]) {
+    remove_files(out, written, false);
+}
+
+/// As [`remove_created`], for files a mail unit made under the output root: the shared
+/// folders `mail/` and `attachment/` stay, also when they are empty, so a worker writing into
+/// one never finds it gone.
+fn remove_created_at_root(root: &Folder, written: &[WrittenFile]) {
+    remove_files(root, written, true);
+}
+
+fn remove_files(out: &Folder, written: &[WrittenFile], keep_top: bool) {
     let mut folders: BTreeSet<Vec<&str>> = BTreeSet::new();
     for file in written.iter().filter(|w| w.written == Written::Created) {
         let parts: Vec<&str> = file.path.split('/').collect();
@@ -1780,7 +1801,11 @@ fn remove_created(out: &Folder, written: &[WrittenFile]) {
         in_folder(out, dirs, |folder| {
             let _ = folder.remove_file(OsStr::new(name));
         });
+        let shared = |top: &str| keep_top && (top == MAIL_DIR || top == ATTACHMENT_DIR);
         for depth in 1..=dirs.len() {
+            if depth == 1 && shared(dirs[0]) {
+                continue;
+            }
             folders.insert(dirs[..depth].to_vec());
         }
     }
@@ -2794,6 +2819,23 @@ struct Feeder<'r, 'a, 'w> {
 }
 
 impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
+    /// Removes the files of `created` (made under the output root by the read of the unit
+    /// `address`) that no line names: no line appended in this run and no old line of another
+    /// unit. The line of `address` itself does not count: it is being replaced.
+    fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) {
+        let named = |path: &str| {
+            self.run.entries.values().any(|e| {
+                e.address != address && e.outputs.iter().chain(&e.pending).any(|o| o.path == path)
+            })
+        };
+        let free: Vec<WrittenFile> = created
+            .iter()
+            .filter(|w| !named(&w.path))
+            .cloned()
+            .collect();
+        remove_created_at_root(&self.run.ctx.out_root, &free);
+    }
+
     /// Unpacks the member `index` of archive `number` for the unit `item`.
     fn unpack(
         &mut self,
@@ -3004,17 +3046,17 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     at_root,
                     created,
                 } = *read;
-                let ctx = self.run.ctx;
+                let address = entry.address.clone();
                 // A line that cannot be journalled leaves no file that no line names.
-                let unclaimed = |out: Option<Folder>| {
+                let unclaimed = |feeder: &Self, out: Option<Folder>| {
                     if let Some(out) = &out {
                         remove_created(out, &created);
                     } else if at_root {
-                        remove_created(&ctx.out_root, &created);
+                        feeder.remove_unclaimed(&address, &created);
                     }
                 };
                 if self.journal_broken {
-                    unclaimed(out);
+                    unclaimed(self, out);
                     return;
                 }
                 let mut entry = entry;
@@ -3031,7 +3073,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 self.run.carry_pending(&mut entry);
                 let recorded = self.run.record(entry);
                 if !self.journal(recorded) {
-                    unclaimed(out);
+                    unclaimed(self, out);
                     return;
                 }
                 let summary = &mut self.run.summary;
@@ -3063,6 +3105,14 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 if self.journal(recorded) {
                     self.run.ctx.opts.progress.advance(1, &self.run.summary);
                 }
+            }
+            Done::Unclaimed {
+                address,
+                created,
+                then,
+            } => {
+                self.remove_unclaimed(&address, &created);
+                self.take(*then);
             }
             Done::Cut | Done::Skipped => self.stopped = true,
             Done::Stop(error) => self.fail(error),
