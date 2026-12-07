@@ -72,7 +72,7 @@ pub use url::{
 };
 pub use walk::{
     ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORD_BYTES, MAX_REL_WORDS,
-    WalkFacts, WalkOptions, Walked, walk,
+    WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked, shows_nothing, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;

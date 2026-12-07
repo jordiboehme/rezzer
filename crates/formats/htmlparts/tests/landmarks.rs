@@ -7,8 +7,8 @@
 
 use htmlparts::{
     Caps, ControlMap, HBlock, HInline, LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind,
-    Landmarks, NodeId, ScopedSheet, Tree, WalkFacts, WalkOptions, Walked, hidden, landmark,
-    parse_html, style_sheet, walk, work_steps,
+    Landmarks, NodeId, ScopedSheet, Tree, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions,
+    Walked, hidden, landmark, parse_html, style_sheet, walk, work_steps,
 };
 
 fn tree(html: &str) -> Tree {
@@ -1157,5 +1157,126 @@ fn the_id_of_a_wrapper_holding_only_a_region_goes_inside_it() {
             if inlines == &[HInline::Id("menu".into())]),
         "{:?}",
         w.blocks
+    );
+}
+
+/// `n` wrappers `div id=w<k>` around a nav.
+fn wrapped(n: usize) -> String {
+    let open: String = (0..n).map(|k| format!("<div id=w{k}>")).collect();
+    format!("{open}<nav><p>n</p></nav>{}<p>x</p>", "</div>".repeat(n))
+}
+
+#[test]
+fn wrapper_ids_are_read_through_at_most_wrapper_depth_levels() {
+    let ids = |n: usize| ids_in_and_before(&walked(&wrapped(n), true).blocks);
+    let names = |r: std::ops::Range<usize>| r.map(|k| format!("w{k}")).collect::<Vec<_>>();
+    // At the limit every wrapper id goes into the region.
+    assert_eq!(ids(WRAPPER_DEPTH), (names(0..WRAPPER_DEPTH), vec![]));
+    // One level more: the outermost id stays before it, as without the look-ahead.
+    assert_eq!(
+        ids(WRAPPER_DEPTH + 1),
+        (names(1..WRAPPER_DEPTH + 1), names(0..1))
+    );
+}
+
+#[test]
+fn a_wrapper_holds_at_most_wrapper_siblings_other_children() {
+    let page = |hidden: usize| {
+        format!(
+            "<div id=w>{}<nav><p>n</p></nav></div><p>x</p>",
+            "<span hidden>h</span>".repeat(hidden)
+        )
+    };
+    let ids = |n: usize| ids_in_and_before(&walked(&page(n), true).blocks);
+    let w = || vec!["w".to_string()];
+    assert_eq!(ids(WRAPPER_SIBLINGS), (w(), vec![]), "at the limit");
+    assert_eq!(ids(WRAPPER_SIBLINGS + 1), (vec![], w()), "one more");
+    // After the region too.
+    let after = |hidden: usize| {
+        format!(
+            "<div id=w><nav><p>n</p></nav>{}</div><p>x</p>",
+            "<span hidden>h</span>".repeat(hidden)
+        )
+    };
+    let ids = |n: usize| ids_in_and_before(&walked(&after(n), true).blocks);
+    assert_eq!(ids(WRAPPER_SIBLINGS), (w(), vec![]), "after, at the limit");
+    assert_eq!(ids(WRAPPER_SIBLINGS + 1), (vec![], w()), "after, one more");
+}
+
+#[test]
+fn ids_before_a_container_are_not_carried_through_it() {
+    // A quote, a figure, details or a list item opens a container of its own: ids before it
+    // and around it stay before it, as without regions. (A one-cell layout table is unwrapped
+    // and places its ids at the region as before this look-ahead; its landing is pinned in the
+    // rezzer-html chrome tests.)
+    for page in [
+        "<a name=x></a><blockquote><nav><p>n</p></nav></blockquote>",
+        "<a name=x></a><figure><nav><p>n</p></nav></figure>",
+        "<a name=x></a><details open><nav><p>n</p></nav></details>",
+        "<a name=x></a><ul><li><nav><p>n</p></nav></li></ul>",
+        "<div id=x><blockquote><nav><p>n</p></nav></blockquote></div>",
+    ] {
+        let on = walked(page, true);
+        let off = walked(page, false);
+        assert_eq!(unwrap(on.blocks), off.blocks, "{page}");
+    }
+}
+
+/// Steps a regions walk adds over the same walk without regions.
+fn region_steps(html: &str) -> Option<u64> {
+    let t = tree(html);
+    let h = hidden(&t, &[], &|_| false);
+    let run = |regions: bool| {
+        let before = work_steps()?;
+        walk(
+            &t,
+            &h,
+            &ControlMap::default(),
+            &WalkOptions { regions },
+            &Caps::default(),
+            &mut || true,
+        );
+        Some(work_steps()? - before)
+    };
+    Some(run(true)?.saturating_sub(run(false)?))
+}
+
+#[test]
+fn nested_landmarks_with_ids_take_linear_work() {
+    // Each nav is the only content of the one around it: the climb of each id is capped at
+    // `WRAPPER_DEPTH` levels and counted. Measured as the steps the ids add over the same
+    // nesting without ids (nested regions cost more than linear steps of their own, bounded by
+    // the depth cap; that is not the ids' work).
+    let page = |n: usize, ids: bool| {
+        let open: String = (0..n)
+            .map(|k| {
+                if ids {
+                    format!("<nav id=n{k}>")
+                } else {
+                    "<nav>".to_string()
+                }
+            })
+            .collect();
+        format!("{open}<p>x</p>{}", "</nav>".repeat(n))
+    };
+    let added = |n: usize| Some(region_steps(&page(n, true))? - region_steps(&page(n, false))?);
+    if let (Some(s), Some(l)) = (added(100), added(200)) {
+        assert!(s > 0);
+        assert!(l <= s * 3, "{s} {l}");
+    }
+}
+
+#[test]
+fn an_empty_main_in_a_data_cell_reads_as_without_its_id() {
+    let facts = |cell: &str| {
+        let f = walked(&data_table(cell), true).facts;
+        (f.landmarks_in_place, f.mains_in_place, f.empty_mains)
+    };
+    assert_eq!(facts("x<main id=m></main>"), (0, 0, 1), "with an id");
+    assert_eq!(facts("x<main></main>"), (0, 0, 1), "without");
+    assert_eq!(
+        facts("x<main><nav id=n></nav></main>"),
+        (0, 0, 1),
+        "an empty nav with an id"
     );
 }

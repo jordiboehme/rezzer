@@ -202,7 +202,8 @@ pub struct WalkFacts {
     /// page whose main content is not all in regions.
     pub mains_in_place: u32,
     /// `main` landmarks that hold nothing (only when [`WalkOptions::regions`] is set): no
-    /// block of content, so no [`HBlock::Region`] or only a paragraph of ids. A page shell
+    /// block of content, so no [`HBlock::Region`], and those flattened into a data cell that
+    /// show nothing ([`shows_nothing`]). A main region holding only ids stays a region. A page shell
     /// whose script fills the main content shows one.
     pub empty_mains: u32,
 }
@@ -271,16 +272,60 @@ fn is_block(local: &str) -> bool {
     BLOCKS.contains(&local)
 }
 
+/// True when blocks show nothing a reader sees: only paragraphs of ids and rules, also inside
+/// regions (an empty landmark with an id gives a region holding only its id). An id alone never
+/// makes a region show content. Regions are looked into with a stack.
+pub fn shows_nothing(blocks: &[HBlock]) -> bool {
+    let mut stack: Vec<&HBlock> = blocks.iter().collect();
+    while let Some(b) = stack.pop() {
+        work::add(1);
+        match b {
+            HBlock::Paragraph { inlines, .. } => {
+                if !inlines.iter().all(|i| matches!(i, HInline::Id(_))) {
+                    return false;
+                }
+            }
+            HBlock::Rule => {}
+            HBlock::Region { blocks, .. } => stack.extend(blocks),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Block elements that keep the open container: their content goes where they stand, so an id
+/// waiting before them may wait for a region inside them. Every other element that opens a
+/// container of its own (a quote, a figure, a list, a table, details, a non-landmark `aside`)
+/// places waiting ids before it, as without regions, and stops the climb of the wrapper ids.
+fn is_wrapper(local: &str) -> bool {
+    matches!(
+        local,
+        "div"
+            | "section"
+            | "header"
+            | "footer"
+            | "article"
+            | "center"
+            | "form"
+            | "search"
+            | "dialog"
+            | "nav"
+            | "main"
+    )
+}
+
 /// Other children of an element looked at to tell whether a region's element is its only
 /// shown content (white space and hidden elements between). Reason: a wrapper holds its region
 /// and at most a few blank text nodes or hidden helpers; past this many the element is taken
 /// to hold more, so its id stays where it is, and the work per region stays bounded.
-const WRAPPER_SIBLINGS: usize = 16;
+#[doc(hidden)]
+pub const WRAPPER_SIBLINGS: usize = 16;
 
 /// Levels of wrappers looked through from an element to a region inside it. Reason: pages
 /// wrap a navigation or a footer in a few `div` levels for styling; past this many an id is
 /// placed where it stands, as without regions, and the look-ahead of each element is bounded.
-const WRAPPER_DEPTH: usize = 16;
+#[doc(hidden)]
+pub const WRAPPER_DEPTH: usize = 16;
 
 /// HTML void elements, the replaced form controls `select` and `textarea`, and the embedded
 /// elements `video`, `audio`, `canvas`, `object` and `iframe` (whose children are fallback a
@@ -1358,9 +1403,11 @@ impl Walker<'_> {
         let tree = self.tree;
         let mut wrappers: Vec<String> = Vec::new();
         let mut child = id;
-        while let Some(p) = tree.parent(child) {
+        for _ in 0..WRAPPER_DEPTH {
+            let Some(p) = tree.parent(child) else { break };
+            work::add(1);
             match tree.element(p) {
-                Some(e) if e.ns == Ns::Html && !matches!(e.local.as_str(), "html" | "body") => {}
+                Some(e) if e.ns == Ns::Html && is_wrapper(&e.local) => {}
                 _ => break,
             }
             if !self.only_child_shown(p, child) {
@@ -1444,20 +1491,30 @@ impl Walker<'_> {
         found
     }
 
-    /// True when regions are read and the element holds, through elements whose only shown
-    /// content is one element (at most [`WRAPPER_DEPTH`] of them), a landmark block element.
+    /// True when regions are read, the element is a wrapper ([`is_wrapper`]) and it holds,
+    /// through wrappers whose only shown content is one element, a landmark block element at
+    /// most [`WRAPPER_DEPTH`] levels below it.
     fn leads_to_region(&mut self, id: NodeId) -> bool {
-        if self.landmarks.is_none() {
+        let wrapper = |tree: &Tree, n: NodeId| {
+            tree.element(n)
+                .is_some_and(|e| e.ns == Ns::Html && is_wrapper(&e.local))
+        };
+        if self.landmarks.is_none() || !wrapper(self.tree, id) {
             return false;
         }
         let mut at = id;
-        for _ in 0..WRAPPER_DEPTH {
+        for level in 0..WRAPPER_DEPTH {
             let Some(c) = self.single_child(at) else {
                 return false;
             };
             let local = self.tree.element(c).map_or("", |e| e.local.as_str());
             if is_block(local) && self.landmark_kind(c, local).is_some() {
                 return true;
+            }
+            // The region is at most `WRAPPER_DEPTH` levels below the element: the climb from
+            // it ([`Walker::carry_wrapper_ids`]) reaches that far.
+            if level + 1 == WRAPPER_DEPTH || !wrapper(self.tree, c) {
+                return false;
             }
             at = c;
         }
@@ -1785,6 +1842,7 @@ impl Walker<'_> {
                     self.table_facts_left_out.saturating_add(facts.left_out);
                 self.landmarks_in_place = self.landmarks_in_place.saturating_add(facts.regions);
                 self.mains_in_place = self.mains_in_place.saturating_add(facts.mains);
+                self.empty_mains = self.empty_mains.saturating_add(facts.empty_mains);
                 self.values_taken = self.values_taken.saturating_add(facts.values);
                 self.table_out(out);
                 return;

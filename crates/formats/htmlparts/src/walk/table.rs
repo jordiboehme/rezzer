@@ -50,7 +50,7 @@ use std::rc::Rc;
 use super::inline::{collapse, plain};
 use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
-use super::{Close, HBlock, HInline, Kind, Mode, Walker};
+use super::{Close, HBlock, HInline, Kind, Mode, Walker, shows_nothing};
 use crate::page_ids::PageIds;
 use crate::{LandmarkKind, NodeId, NodeKind, Ns, Tree, work};
 
@@ -772,6 +772,8 @@ pub(super) struct TableFacts {
     pub(super) regions: u32,
     /// The `main` regions among them.
     pub(super) mains: u32,
+    /// `main` regions flattened into its cells that show nothing: not counted above.
+    pub(super) empty_mains: u32,
 }
 
 /// Where a table ends: inside a table cell (a data table is then kept lazy, it may be
@@ -1006,6 +1008,7 @@ pub(super) fn finish(
     facts.left_out = flat.left_out;
     facts.regions = flat.regions;
     facts.mains = flat.mains;
+    facts.empty_mains = flat.empty_mains;
     facts.values = flat.values;
     let table = Lazy {
         caption,
@@ -1035,6 +1038,8 @@ struct Flat {
     /// Regions flattened with their cell, and the `main` ones among them.
     regions: u32,
     mains: u32,
+    /// `main` regions that show nothing ([`shows_nothing`]): an id alone does not make a main.
+    empty_mains: u32,
 }
 
 /// Adds the inlines of one block to a cell's text. Marked `data` values are left out: in a
@@ -1093,10 +1098,17 @@ fn push_block(cell: &mut CellText, inls: &mut Inls, b: HBlock, flat: &mut Flat) 
         HBlock::Region {
             kind, blocks, id, ..
         } => {
-            // The cell's text holds the region's: it is a landmark read in place.
-            flat.regions = flat.regions.saturating_add(1);
-            if kind == LandmarkKind::Main {
-                flat.mains = flat.mains.saturating_add(1);
+            // The cell's text holds the region's: it is a landmark read in place. A region that
+            // shows nothing (only ids) reads as without them: no landmark, an empty main.
+            if shows_nothing(&blocks) {
+                if kind == LandmarkKind::Main {
+                    flat.empty_mains = flat.empty_mains.saturating_add(1);
+                }
+            } else {
+                flat.regions = flat.regions.saturating_add(1);
+                if kind == LandmarkKind::Main {
+                    flat.mains = flat.mains.saturating_add(1);
+                }
             }
             push_part(cell, inls, ids_of(id), flat);
             for b in blocks {
