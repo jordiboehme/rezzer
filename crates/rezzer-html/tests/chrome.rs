@@ -629,3 +629,23 @@ fn link_into_moved_chrome_points_at_its_section_title() {
         units[0].markdown
     );
 }
+
+#[test]
+fn the_top_of_the_page_never_lands_in_the_moved_chrome() {
+    // The site's heading is in the header and the main content has none: the top of the page
+    // is not in the chrome after the move, so `#top` and an id before any heading of the main
+    // content stay text.
+    let page = "<header><h1>Site</h1></header><main><p><a href=\"#top\">top</a> \
+        <a href=\"#x\">x</a> t</p><p id=x>later</p></main><footer><p>f</p></footer>";
+    let body = read(page);
+    assert!(targets(&body.blocks).is_empty(), "{:#?}", body.blocks);
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+    // A heading in the main content is the top.
+    let page = "<header><h1>Site</h1></header><main><p><a href=\"#top\">top</a> t</p>\
+        <h2>Part</h2></main>";
+    assert_eq!(targets(&read(page).blocks), ["#part"]);
+    // Without a move the chrome stands at the top of the page: landing on its section is
+    // right.
+    let page = "<header><h1>Site</h1></header><p><a href=\"#top\">top</a> t</p>";
+    assert_eq!(targets(&read(page).blocks), ["#banner"]);
+}

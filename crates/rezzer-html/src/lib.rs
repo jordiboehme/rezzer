@@ -422,12 +422,15 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
 
     // The chrome move, before the final pass: the anchors and the in-page links follow the
     // order the reader sees.
+    let mut chrome_moved = false;
     if let Some(p) = &chrome_plan {
         out.page.landmarks = chrome::apply(&mut blocks, &found, p, &mut l);
+        chrome_moved = out.page.landmarks.iter().any(|m| m.moved);
     }
     let plan = finish::Plan {
         max_internal: caps.max_internal_links,
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
+        chrome_moved,
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
     for (at, fragment) in std::mem::take(&mut book.fragments) {

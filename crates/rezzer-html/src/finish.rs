@@ -17,7 +17,9 @@
 //!   way (it stands where the chrome was put, not where the id stands in the page)
 //! - an id before any heading, `#`, `#top` (no element with that id), an empty `href` and a
 //!   text fragment (`#:~:text=`): the first heading; with no heading at all the link text
-//!   stays as text, with no loss
+//!   stays as text, with no loss. When the chrome was moved after the main content, no
+//!   heading or section of the moved chrome is the first heading: the top of the page is the
+//!   main content
 //! - a fragment that names no element: the link text stays as text, counted as broken
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +59,9 @@ pub(crate) struct Plan {
     pub(crate) max_internal: usize,
     /// The fragments of the in-page links in the link list, whose landing the pass reports.
     pub(crate) want: BTreeSet<String>,
+    /// The chrome was moved after the main content: no heading or section from the first
+    /// chrome section on is the top of the page.
+    pub(crate) chrome_moved: bool,
 }
 
 /// The next thing a frame gives.
@@ -162,8 +167,10 @@ struct Places {
 /// stands directly before a heading (no content between them) lands on that heading. This is
 /// how an `a name` before a heading (`<a name="x"></a><h2>`) and an ancestor id of a heading
 /// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read.
-fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
+fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: bool) -> Places {
     let mut places = Places::default();
+    // Once a moved chrome section is met, everything after it is chrome (the trailing section).
+    let mut in_chrome = false;
     let mut current: Option<String> = None;
     // Anchors of paragraphs that hold only marks: they name the next heading when no content
     // comes before it.
@@ -211,8 +218,11 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
             Block::Paragraph { .. } => !only_marks,
             _ => true,
         };
+        in_chrome |= chrome && chrome_moved;
         if let Some(s) = &slug {
-            places.first.get_or_insert_with(|| s.clone());
+            if !in_chrome {
+                places.first.get_or_insert_with(|| s.clone());
+            }
             let named = if chrome {
                 current.clone()
             } else {
@@ -359,7 +369,7 @@ pub(crate) fn finish(
     plan: &Plan,
 ) -> LinkFacts {
     let ids = format!("id:{anchor_prefix}");
-    let places = slugs(blocks, state, &ids);
+    let places = slugs(blocks, state, &ids, plan.chrome_moved);
     let resolver = Resolver {
         targets,
         places: &places,
