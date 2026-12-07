@@ -21,15 +21,17 @@
 //!
 //! A picture shown in the body (`MediaBody`, an image part of the mail itself) is an asset
 //! that needs vision, with a [`Block::Media`] at its place in the part order; the parts table
-//! lists it too, as `inline`.
+//! lists it too, as `inline`. A picture of an HTML version that is not shown (an alternative
+//! whose text version is read) is placed by part order, after the text; when the HTML reader
+//! reads that version in place (Task 25), the picture goes there.
 
 use mailstore::Segment;
 use mimeparts::{Mailbox, Message, Part, PartRole, Problem};
 use rezzer_limits::{Budget, DepthGuard};
 use rezzer_model::{
     Asset, Blob, Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity,
-    plain_text,
 };
+use unicode_normalization::char::is_combining_mark;
 
 use crate::MessageContext;
 use crate::envelope::loss;
@@ -91,22 +93,31 @@ const PICTURE_ELEMENTS: u64 = 2;
 /// Model elements a quote level costs: its [`Block::Quote`].
 const QUOTE_ELEMENTS: u64 = 1;
 
-/// Words of a forward marker line, lowercase: the line the clients write above a mail
-/// forwarded inline (Gmail `---------- Forwarded message ---------`, Thunderbird `--------
-/// Forwarded Message --------`, Apple Mail `Begin forwarded message:`, and their German,
-/// French, Spanish, Italian and Dutch forms, the languages of the reply headers). Matched
-/// anywhere in a line of the writer's text, case folded: a false match only takes the cite
-/// from the quotes after it (a gap), while a missed marker would name the wrong mail.
-/// `-----Original Message-----` is no marker: Outlook writes it above a reply.
-const FORWARD_MARKERS: [&str; 8] = [
+/// Forward marker lines, lowercase, without their fence: the line the clients write above a
+/// mail forwarded inline. Gmail and Thunderbird fence the words with dashes
+/// (`---------- Forwarded message ---------`), Apple Mail ends them with a colon (`Begin
+/// forwarded message:`); the German, French, Spanish, Italian and Dutch forms are listed, the
+/// languages of the reply headers. Only a whole line matches ([`is_forward_marker`]): the same
+/// words inside a sentence ("Thanks for the forwarded messages") are prose, and a match there
+/// would take the cite from every later quote with no loss to say so.
+///
+/// `-----Original Message-----` is no marker: Outlook writes it above a reply. An Outlook
+/// forward has no marker line either (only its From/Sent block), so its quote keeps the
+/// cite: when a client writes In-Reply-To on a forward, it usually names the forwarded mail,
+/// which is the quoted text.
+const FORWARD_MARKERS: [&str; 12] = [
     "forwarded message",
+    "begin forwarded message",
     "weitergeleitete nachricht",
-    "weitergeleiteten nachricht",
+    "anfang der weitergeleiteten nachricht",
     "message transféré",
-    "message réexpédié",
+    "début du message réexpédié",
     "mensaje reenviado",
+    "inicio del mensaje reenviado",
     "messaggio inoltrato",
+    "inizio messaggio inoltrato",
     "doorgestuurd bericht",
+    "begin doorgestuurd bericht",
 ];
 
 /// The header table (role `headers`) and the copies note: the blocks that open the body. A
@@ -445,7 +456,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                     let first = self.out.blocks.len();
                     let read_on = self.paragraphs(&t, &part.id, None);
                     if self.out.title.is_none() {
-                        self.out.title = self.out.blocks.get(first).and_then(title);
+                        self.out.title = self.out.blocks[first..].iter().find_map(title);
                     }
                     if !self.forwarded {
                         self.forwarded = t.lines().any(is_forward_marker);
@@ -505,7 +516,7 @@ impl<'a, 'b> Writer<'a, 'b> {
                     if !self.flattened {
                         self.flattened = true;
                         let kept = match quote.levels.len() {
-                            0 => "as text".to_string(),
+                            0 => "as plain text with their quote markers removed".to_string(),
                             n => format!("at quote level {n}"),
                         };
                         self.losses.push(loss(
@@ -544,7 +555,8 @@ impl<'a, 'b> Writer<'a, 'b> {
         while quote.levels.len() > 1 {
             close_level(&mut quote);
         }
-        if let Some((blocks, _guard)) = quote.levels.pop() {
+        // A quote whose lines a limit refused is not written empty.
+        if let Some((blocks, _guard)) = quote.levels.pop().filter(|(b, _)| !b.is_empty()) {
             self.out.blocks.push(Block::Quote {
                 blocks,
                 cite: self.cite.filter(|_| !self.forwarded).map(str::to_string),
@@ -557,10 +569,21 @@ impl<'a, 'b> Writer<'a, 'b> {
     /// false when the element limit stopped the read.
     fn picture(&mut self, part: &Part, bytes: &[u8]) -> bool {
         if self.budget.add_elements(PICTURE_ELEMENTS).is_err() {
-            self.losses.push(cut_loss("element", &part.id));
+            let id = &part.id;
+            self.losses.push(loss(
+                &format!("body/{id}"),
+                format!(
+                    "the body is cut by the element limit at the picture in part {id}: the \
+                     picture and the rest of the body are not read"
+                ),
+                LossReason::Limit,
+                Severity::Warning,
+            ));
             return false;
         }
-        let id = format!("mail-{}", part.id);
+        // A part id holds digits and dots only; with the dots as dashes the id is a safe file
+        // name stem (`[a-z0-9-]`), one to one: part 2.2 is `mail-2-2`.
+        let id = format!("mail-{}", part.id.replace('.', "-"));
         self.out.assets.push(Asset {
             id: id.clone(),
             path: None,
@@ -588,9 +611,16 @@ impl<'a, 'b> Writer<'a, 'b> {
     }
 }
 
-/// Closes the innermost level of `quote` into a quote block of the level around it.
+/// Closes the innermost level of `quote` into a quote block of the level around it. The
+/// callers keep the outermost level ([`Writer::close`] closes it). A level whose lines a limit
+/// refused is not written empty.
 fn close_level(quote: &mut OpenQuote<'_>) {
+    debug_assert!(
+        quote.levels.len() >= 2,
+        "the outermost level is closed by `close`"
+    );
     if let Some((blocks, _guard)) = quote.levels.pop()
+        && !blocks.is_empty()
         && let Some((outer, _)) = quote.levels.last_mut()
     {
         outer.push(Block::Quote {
@@ -601,34 +631,102 @@ fn close_level(quote: &mut OpenQuote<'_>) {
     }
 }
 
-/// `line` is a forward marker line ([`FORWARD_MARKERS`]).
+/// `line` is a forward marker line: one of [`FORWARD_MARKERS`] as the whole line, case
+/// folded, with white space around it, the client's dashes on either side and a trailing colon
+/// (Apple Mail in French writes a no-break space before it) allowed.
 fn is_forward_marker(line: &str) -> bool {
-    let line = line.to_lowercase();
-    FORWARD_MARKERS.iter().any(|m| line.contains(m))
+    let line = line.trim();
+    let line = line.strip_suffix(':').map_or(line, str::trim_end);
+    let core = line.trim_matches('-').trim();
+    // No marker is longer: a long line is prose, and is not lowercased.
+    let longest = FORWARD_MARKERS.iter().map(|m| m.len()).max().unwrap_or(0);
+    core.len() <= longest && FORWARD_MARKERS.contains(&core.to_lowercase().as_str())
+}
+
+/// `c` joins the character before it into one grapheme cluster: a combining mark, a zero
+/// width joiner or a variation selector.
+fn joins_previous(c: char) -> bool {
+    is_combining_mark(c) || c == '\u{200D}' || ('\u{FE00}'..='\u{FE0F}').contains(&c)
+}
+
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+/// `end` moved back so that `text[..end]` does not end inside a grapheme cluster: not before a
+/// character that joins the one before it, not after a zero width joiner, and not between the
+/// two regional indicators of a flag.
+fn cluster_end(text: &str, mut end: usize) -> usize {
+    while let Some(last) = text[..end].chars().next_back() {
+        let next = text[end..].chars().next();
+        if next.is_some_and(joins_previous) || last == '\u{200D}' {
+            end -= last.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let run = text[..end]
+        .chars()
+        .rev()
+        .take_while(|&c| is_regional_indicator(c))
+        .count();
+    if run % 2 == 1
+        && text[end..]
+            .chars()
+            .next()
+            .is_some_and(is_regional_indicator)
+    {
+        end -= text[..end].chars().next_back().map_or(0, char::len_utf8);
+    }
+    end
 }
 
 /// The title a paragraph gives: its lines joined, runs of white space as one space, cut to
 /// [`TITLE_CHARS`] characters at the last word boundary (a first word longer than that is cut
-/// inside it). `None` for a block that is not a paragraph.
+/// inside it, never inside a grapheme cluster). Forward marker lines and lines without a
+/// letter (rules, `----------`) are left out. `None` for a block that is not a paragraph or
+/// gives no text. At most `TITLE_CHARS + 1` characters are collected, so a long paragraph is
+/// not copied.
 fn title(block: &Block) -> Option<String> {
     let Block::Paragraph { inlines, .. } = block else {
         return None;
     };
     let mut text = String::new();
-    for inline in inlines {
-        match inline {
-            Inline::LineBreak => text.push(' '),
-            other => text.push_str(&plain_text(std::slice::from_ref(other))),
+    let mut chars = 0usize;
+    'lines: for inline in inlines {
+        let Inline::Text { text: line, .. } = inline else {
+            continue;
+        };
+        if is_forward_marker(line) || !line.chars().any(char::is_alphabetic) {
+            continue;
+        }
+        for word in line.split_whitespace() {
+            if chars > 0 {
+                text.push(' ');
+                chars += 1;
+            }
+            for c in word.chars() {
+                if chars > TITLE_CHARS {
+                    break 'lines;
+                }
+                text.push(c);
+                chars += 1;
+            }
+            if chars > TITLE_CHARS {
+                break 'lines;
+            }
         }
     }
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let cut = match text.char_indices().nth(TITLE_CHARS) {
         None => text.as_str(),
         // The next character starts a new word: the first TITLE_CHARS end at a boundary.
         Some((end, ' ')) => &text[..end],
         Some((end, _)) => {
             let head = &text[..end];
-            head.rfind(' ').map_or(head, |at| &head[..at])
+            match head.rfind(' ') {
+                Some(at) => &head[..at],
+                None => &text[..cluster_end(&text, end)],
+            }
         }
     };
     (!cut.is_empty()).then(|| cut.to_string())
@@ -927,6 +1025,44 @@ mod tests {
             "\"A, B\" <a@example.com>, Team: b@example.com, C <c@example.com>; just words, \
              Empty: ;"
         );
+    }
+
+    /// Marker lines as the clients write them, and prose that holds the same words. Only the
+    /// Apple Mail lines in German, French, Spanish and Dutch were checked against real mails
+    /// (task 10b-2 review); the others are the client forms as known, with no sample yet.
+    #[test]
+    fn forward_markers_are_whole_lines() {
+        for line in [
+            "---------- Forwarded message ---------",
+            "-------- Forwarded Message --------",
+            "Begin forwarded message:",
+            "  Begin forwarded message:  ",
+            "---------- Weitergeleitete Nachricht ---------",
+            "Anfang der weitergeleiteten Nachricht:",
+            "-------- Message transféré --------",
+            "Début du message réexpédié :",
+            "Début du message réexpédié\u{a0}:",
+            "---------- Mensaje reenviado ---------",
+            "Inicio del mensaje reenviado:",
+            "---------- Messaggio inoltrato ---------",
+            "Inizio messaggio inoltrato:",
+            "---------- Doorgestuurd bericht ---------",
+            "Begin doorgestuurd bericht:",
+        ] {
+            assert!(is_forward_marker(line), "{line:?}");
+        }
+        for line in [
+            "Thanks for the forwarded messages yesterday.",
+            "Danke für die weitergeleitete Nachricht.",
+            "I read the forwarded message: fine.",
+            "Here is the forwarded message:",
+            "-----Original Message-----",
+            "-------- Original Message --------",
+            "----------",
+            "",
+        ] {
+            assert!(!is_forward_marker(line), "{line:?}");
+        }
     }
 
     #[test]

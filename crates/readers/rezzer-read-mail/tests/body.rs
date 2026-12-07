@@ -1259,3 +1259,227 @@ fn quote_nesting_is_cut_at_the_depth_limit() {
     let loss = losses_at(&twice, "body/1");
     assert_eq!(loss.len(), 1, "{:?}", twice.outcome.document.losses);
 }
+
+// Fix round 1.
+
+/// Whether `id` is a safe asset file name stem for the pipeline: `^[a-z0-9-]{1,64}$` (the rule
+/// of `safe_asset_id` in rezzer-pipeline, which is private there).
+fn safe_asset_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Apple Mail's rich text shape: an alternative of a text version and a mixed part that
+/// holds HTML, an inline PNG and HTML. The picture is part 2.2.
+fn nested_picture() -> Vec<u8> {
+    crlf(
+        "From: a@example.com
+Subject: Nested picture
+Content-Type: multipart/alternative; boundary=\"ALT\"
+
+--ALT
+Content-Type: text/plain; charset=utf-8
+
+Text version.
+--ALT
+Content-Type: multipart/mixed; boundary=\"MIX\"
+
+--MIX
+Content-Type: text/html; charset=utf-8
+
+<p>Before</p>
+--MIX
+Content-Type: image/png; name=\"a.png\"
+Content-Disposition: inline; filename=\"a.png\"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgo=
+--MIX
+Content-Type: text/html; charset=utf-8
+
+<p>After</p>
+--MIX--
+--ALT--
+",
+    )
+}
+
+#[test]
+fn nested_picture_gets_a_safe_asset_id() {
+    let r = read_message(
+        &source(&nested_picture()),
+        &MessageContext::alone(SourceFormat::Eml),
+        &ReadOptions {
+            extract_assets: true,
+            ..ReadOptions::default()
+        },
+        &Budget::new(Limits::default()),
+    );
+    let assets = &r.outcome.document.assets;
+    assert_eq!(assets.len(), 1, "{assets:?}");
+    assert_eq!(assets[0].id, "mail-2-2");
+    assert!(safe_asset_id(&assets[0].id));
+    let blobs = &r.outcome.blobs;
+    assert_eq!(blobs.len(), 1);
+    assert_eq!(blobs[0].asset, "mail-2-2");
+    assert_eq!(blobs[0].bytes, b"\x89PNG\r\n\x1a\n");
+}
+
+/// The review's prose probes: forward words inside a sentence are no marker line, so the
+/// later quotes keep the cite.
+#[test]
+fn forward_words_in_prose_keep_the_cite() {
+    let cite = cite_of("<p1@example.com>");
+    for (prose, header) in [
+        (
+            "Thanks for the forwarded messages yesterday.",
+            "On Mon, 7 Dec 2026, Ann wrote:",
+        ),
+        (
+            "Danke für die weitergeleitete Nachricht.",
+            "Am 7.12.2026 schrieb Ann:",
+        ),
+    ] {
+        let r = read(&reply(
+            true,
+            &format!("{prose}\n\n{header}\n> Did you get them?\n"),
+        ));
+        assert_eq!(
+            outline(&r),
+            vec![
+                "T headers".to_string(),
+                format!("P {prose}"),
+                format!("P {header}"),
+                format!("Q {cite}"),
+                "  P Did you get them?".to_string(),
+            ]
+        );
+    }
+}
+
+#[test]
+fn title_cut_keeps_grapheme_clusters() {
+    let x79 = "x".repeat(79);
+    // An e with a combining acute accent (NFD) at characters 80 and 81: the e goes too.
+    let accent = format!("{x79}e\u{301}tc");
+    assert_eq!(title(&read(&subjectless(&accent))), Some(x79.as_str()));
+    // A flag (two regional indicators) at characters 80 and 81: never half a flag.
+    let flag = format!("{x79}\u{1F1E9}\u{1F1EA}");
+    assert_eq!(title(&read(&subjectless(&flag))), Some(x79.as_str()));
+    // The whole flag fits when it ends at character 80.
+    let x78 = "x".repeat(78);
+    let fits = format!("{x78}\u{1F1E9}\u{1F1EA}y");
+    assert_eq!(
+        title(&read(&subjectless(&fits))),
+        Some(format!("{x78}\u{1F1E9}\u{1F1EA}").as_str())
+    );
+}
+
+#[test]
+fn forward_marker_and_rule_lines_give_no_title() {
+    let forward = read(&subjectless(
+        "---------- Forwarded message ---------
+From: Cy Example <cy@example.org>
+Date: Mon, 7 Dec 2026 at 10:00
+Subject: Offer
+To: Bo Example <bo@example.net>
+
+The offer is attached.",
+    ));
+    assert_eq!(title(&forward), None);
+    let ruled = read(&subjectless("----------\n\nHello there."));
+    assert_eq!(title(&ruled), Some("Hello there."));
+}
+
+/// The elements a read of `mail` takes under `max_elements`, and the read.
+fn read_counted(mail: &[u8], max_elements: u64) -> (u64, MailRead) {
+    let budget = Budget::new(Limits {
+        max_elements,
+        ..Limits::default()
+    });
+    let r = read_message(
+        &source(mail),
+        &MessageContext::alone(SourceFormat::Eml),
+        &ReadOptions::default(),
+        &budget,
+    );
+    (budget.elements(), r)
+}
+
+/// A picture costs two elements: the read fits in exactly its count, and one less cuts the
+/// picture, which is the last thing the read charges, with a loss that names the picture.
+#[test]
+fn picture_costs_two_elements() {
+    let (n, whole) = read_counted(&pictured_last(), u64::MAX);
+    assert!(outline(&whole).contains(&"M mail-2".to_string()));
+    let (_, exact) = read_counted(&pictured_last(), n);
+    assert!(outline(&exact).contains(&"M mail-2".to_string()));
+    assert!(losses_at(&exact, "body/2").is_empty());
+    let (_, short) = read_counted(&pictured_last(), n - 1);
+    assert!(!outline(&short).contains(&"M mail-2".to_string()));
+    let cut = losses_at(&short, "body/2");
+    assert_eq!(cut.len(), 1, "{:?}", short.outcome.document.losses);
+    assert!(cut[0].what.contains("picture"), "{}", cut[0].what);
+    assert!(!cut[0].what.contains("body text"), "{}", cut[0].what);
+    // Two elements less than needed by the picture and its one-line text before.
+    let (_, shorter) = read_counted(&pictured_last(), n - 2);
+    assert!(!outline(&shorter).contains(&"M mail-2".to_string()));
+}
+
+/// Text and then an inline PNG, the picture last.
+fn pictured_last() -> Vec<u8> {
+    crlf(
+        "From: a@example.com
+Subject: Picture last
+Content-Type: multipart/mixed; boundary=\"MIX\"
+
+--MIX
+Content-Type: text/plain; charset=utf-8
+
+Before the picture.
+--MIX
+Content-Type: image/png; name=\"chart.png\"
+Content-Disposition: inline; filename=\"chart.png\"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgo=
+--MIX--
+",
+    )
+}
+
+/// A quote level costs one element: a quote and its one line (two elements) fit in three
+/// elements past the text before it; in two the quote is not written.
+#[test]
+fn quote_level_costs_one_element() {
+    let mail = reply(false, "Answer.\n\n> q\n\nAfter.\n");
+    let (_, plain) = read_counted(&reply(false, "Answer.\n"), u64::MAX);
+    let before = {
+        let (n, _) = read_counted(&reply(false, "Answer.\n"), u64::MAX);
+        n
+    };
+    assert_eq!(outline(&plain), vec!["T headers", "P Answer."]);
+    let (_, fits) = read_counted(&mail, before + 3);
+    assert_eq!(outline(&fits), vec!["T headers", "P Answer.", "Q", "  P q"]);
+    let (_, short) = read_counted(&mail, before + 2);
+    assert_eq!(outline(&short), vec!["T headers", "P Answer."]);
+    assert_eq!(losses_at(&short, "body/1").len(), 1);
+}
+
+#[test]
+fn quotes_past_a_used_depth_say_their_markers_are_gone() {
+    let r = read_under(
+        &reply(false, "> deep\n"),
+        &MessageContext::alone(SourceFormat::Eml),
+        Limits {
+            max_depth: 0,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(outline(&r), vec!["T headers", "P deep"]);
+    let loss = losses_at(&r, "body/1");
+    assert_eq!(loss.len(), 1, "{:?}", r.outcome.document.losses);
+    assert!(loss[0].what.contains("markers removed"), "{}", loss[0].what);
+}

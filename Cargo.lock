@@ -3221,6 +3221,7 @@ dependencies = [
  "rezzer-model",
  "rezzer-render",
  "sha2",
+ "unicode-normalization",
 ]
 
 [[package]]

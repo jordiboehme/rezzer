@@ -455,10 +455,11 @@ fn encrypted_loss(location: &str) -> Loss {
 /// calendar, a vCard, a delivery report). `ctx.reads` decides only for those other parts.
 /// One exception: a picture shown in the body (`MediaBody`) is `inline`, not an attachment,
 /// even with a file name: it is derived only when `ctx.reads` says so (`crate::body` places
-/// such pictures in the body as assets that need vision, and this table lists them). Never derived: body text, encrypted parts and parts that may be,
-/// detached signatures (listed, as spec section 5 lists them), and parts without bytes (cut
-/// or in an unknown transfer encoding; their problem is the loss). A part without bytes has no size,
-/// hash or key: nothing is written in place of a value that is not known.
+/// such pictures in the body as assets that need vision, and this table lists them). Never
+/// derived: body text, encrypted parts and parts that may be, detached signatures (listed, as
+/// spec section 5 lists them), and parts without bytes (cut or in an unknown transfer
+/// encoding; their problem is the loss). A part without bytes has no size, hash or key:
+/// nothing is written in place of a value that is not known.
 pub(crate) fn read_parts(
     message: &Message,
     ctx: &MessageContext<'_>,
