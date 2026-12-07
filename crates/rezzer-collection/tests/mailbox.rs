@@ -2842,3 +2842,37 @@ fn an_mbox_with_a_byte_order_mark_is_split_once() {
         assert_eq!(n, 0, "an unchanged mbox is not split again");
     }
 }
+
+/// Two byte-equal copies of one mail in one mbox: two copies that do not differ. When the copy
+/// that is not the primary changes and the count stays, the stamp's copies hash changes: the
+/// primary is read again and its document says the copies differ now.
+#[test]
+fn equal_copies_do_not_differ_and_a_changed_copy_is_seen() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let received = "Mon, 1 Jan 2024 08:00:00 +0000";
+    let copy = mbox_message("twin@example.org", received, "same body");
+    put(&src, "Inbox", format!("{copy}{copy}").as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    let key = key_of(contents(&copy));
+    let doc = doc_of(&out, &key);
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(doc.contains("mail_copies_differ: false\n"), "{doc}");
+    // A changed second copy whose hash sorts after the first: the first stays the primary,
+    // its own stamp part stays, only the copies part tells the change.
+    let own = sha256_hex(contents(&copy).as_bytes());
+    let changed = (0..)
+        .map(|n| mbox_message("twin@example.org", received, &format!("other body {n}")))
+        .find(|m| sha256_hex(contents(m).as_bytes()) > own)
+        .unwrap();
+    put(&src, "Inbox", format!("{copy}{changed}").as_bytes());
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(doc.contains("mail_copies_differ: true\n"), "{doc}");
+    assert!(doc.contains("same body"), "{doc}");
+}
