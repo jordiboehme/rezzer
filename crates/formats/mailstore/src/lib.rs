@@ -30,7 +30,7 @@ mod maildir;
 mod mbox;
 mod quotes;
 mod roles;
-pub use emlx::{Emlx, EmlxError, parse_emlx, partial_part_path};
+pub use emlx::{Emlx, EmlxError, emlx_count_line, parse_emlx, partial_part_path, plist_follows};
 pub use ids::{
     ContentKeyInput, KEY_HEX, MailKey, attachment_key, content_key, id_key, is_key_safe,
     normalize_id, raw_content_key, thread_key,

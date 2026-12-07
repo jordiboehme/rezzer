@@ -8,12 +8,12 @@
 use std::path::{Path, PathBuf};
 
 use rezzer_mail::{
-    ATTACHMENT_DIR, DerivedBytes, FileReport, MAIL_DIR, MailError, MailOut, convert_file,
-    read_derived, read_inline, read_mail, reads_for, refused_output_message,
+    ATTACHMENT_DIR, AttachmentFiles, DerivedBytes, FileReport, MAIL_DIR, MailError, MailOut,
+    convert_file, read_derived, read_inline, read_mail, reads_for, refused_output_message,
 };
 use rezzer_model::{Block, Completeness, Registry, SectionKind, Severity};
 use rezzer_pipeline::{Config, Folder, Pipeline, Request, Written};
-use rezzer_read_mail::{DerivedKind, MessageContext, SourceFormat};
+use rezzer_read_mail::{DerivedKind, MessageContext, PartialError, PartialFiles, SourceFormat};
 
 fn pipeline_with(set: impl FnOnce(&mut rezzer_limits::Limits)) -> Pipeline {
     let mut registry = Registry::new();
@@ -976,6 +976,27 @@ fn a_zip_member_with_the_outer_key_is_not_derived() {
         zip_md.contains("is a mail with the key") && zip_md.contains("copy.eml"),
         "{zip_md}"
     );
+    // Review finding 4: the member is kept, as a plain attachment without mail identity.
+    let copy_md = links(&zip_md)
+        .into_iter()
+        .filter(|l| l.starts_with("attachment/"))
+        .map(|l| text(&out.join(format!("{l}.md"))))
+        .find(|md| md.contains("Hello Bert"))
+        .unwrap_or_else(|| panic!("the member is not kept: {zip_md}"));
+    assert!(
+        line(&copy_md, "resource:").contains("attachment:"),
+        "{copy_md}"
+    );
+    for key in ["mail_key:", "mail_id:", "mail_thread:"] {
+        assert!(
+            !frontmatter(&copy_md).iter().any(|l| l.starts_with(key)),
+            "{copy_md}"
+        );
+    }
+    assert_eq!(
+        line(&copy_md, "attachment_names:"),
+        "attachment_names: [\"copy.eml\"]"
+    );
     assert_ne!(report.completeness, Completeness::Complete);
     every_part_link_has_a_target(&out);
 }
@@ -1307,4 +1328,394 @@ fn an_mbox_message_over_the_limit_is_named() {
         m.contains("without a mail that can be read") && m.contains("larger than the file limit"),
         "{m}"
     );
+}
+
+/// Review finding 1: one call on an mbox is one run: an attachment met in two mails of the file
+/// lists both names, and the report shows it created once.
+#[test]
+fn an_mbox_attachment_lists_the_names_of_every_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let a = mail("names-a@example.org", &[("a.txt", "Same notes.")]);
+    let b = mail("names-b@example.org", &[("b.txt", "Same notes.")]);
+    let path = write(&dir.path().join("names.mbox"), &mbox_of(&[&a, &b]));
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let docs: Vec<(String, String)> = snapshot(&out)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(ATTACHMENT_DIR))
+        .map(|(n, b)| (n, String::from_utf8(b).unwrap()))
+        .collect();
+    assert_eq!(docs.len(), 1, "{docs:#?}");
+    assert_eq!(
+        line(&docs[0].1, "attachment_names:"),
+        "attachment_names: [\"a.txt\", \"b.txt\"]"
+    );
+    let entry = report
+        .written
+        .iter()
+        .find(|w| w.path == docs[0].0)
+        .unwrap_or_else(|| panic!("{:?}", report.written));
+    assert_eq!(entry.written, Written::Created);
+}
+
+/// Review finding 2: a forwarded copy of a mail the file holds itself never replaces it, in
+/// either order of the messages.
+#[test]
+fn a_forwarded_copy_never_replaces_a_mail_of_the_file() {
+    let p = pipeline();
+    let top = mail("dup@example.org", &[]);
+    let mut other = head("dup@example.org", "Other copy", "");
+    other.push_str("Content-Type: text/plain\r\n\r\nThe forwarded copy.\r\n");
+    let fwd = forwarding("carrier@example.org", other.as_bytes());
+    let mut outputs = Vec::new();
+    for order in [[&top, &fwd], [&fwd, &top]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            &dir.path().join("dup.mbox"),
+            &mbox_of(&[order[0], order[1]]),
+        );
+        let out = dir.path().join("out");
+        let report = converted(&p, &path, &out);
+        let key = report
+            .mails
+            .iter()
+            .find(|k| mail_md(&out, k).contains("Hello Bert"))
+            .cloned()
+            .unwrap_or_else(|| panic!("{report:?}"));
+        let md = mail_md(&out, &key);
+        assert!(!md.contains("The forwarded copy."), "{md}");
+        let message = report.message.clone().unwrap_or_default();
+        assert!(
+            message.contains(&key) && message.contains("forward"),
+            "{message}"
+        );
+        every_part_link_has_a_target(&out);
+        outputs.push(md);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+/// Review finding 3: a write error in a later mail of an mbox keeps what was written before.
+#[cfg(unix)]
+#[test]
+fn a_write_error_in_an_mbox_keeps_the_report() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let first = mail("first@example.org", &[("a.txt", "First notes.")]);
+    let second = long_mail("second@example.org", 400);
+    let path = write(&dir.path().join("two.mbox"), &mbox_of(&[&first, &second]));
+    let key = {
+        let probe = dir.path().join("probe");
+        converted(&p, &write(&dir.path().join("second.eml"), &second), &probe).mail
+    };
+    let out = dir.path().join("out");
+    // The parts folder of the second mail cannot be written to.
+    let parts = out.join(MAIL_DIR).join(format!("{key}.parts"));
+    std::fs::create_dir_all(&parts).unwrap();
+    std::fs::set_permissions(&parts, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let req = Request {
+        part_size: Some(2500),
+        ..request()
+    };
+    let got = convert_file(&p, &path, &req, &out);
+    std::fs::set_permissions(&parts, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = got.unwrap_or_else(|e| panic!("the report is lost: {e}"));
+    assert!(
+        report.written.iter().any(|w| w.path.starts_with(MAIL_DIR)),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .written
+            .iter()
+            .any(|w| w.path.starts_with(ATTACHMENT_DIR)),
+        "{report:?}"
+    );
+    assert_ne!(report.completeness, Completeness::Complete);
+    assert!(
+        report.message.as_deref().is_some_and(|m| m.contains(&key)),
+        "{:?}",
+        report.message
+    );
+}
+
+/// A mail of `lines` body lines, long enough to be split.
+fn long_mail(id: &str, lines: usize) -> Vec<u8> {
+    let mut text = head(id, "Long", "");
+    text.push_str("Content-Type: text/plain\r\n\r\n");
+    for i in 0..lines {
+        text.push_str(&format!(
+            "Line {i} of a long mail with enough words to fill.\r\n\r\n"
+        ));
+    }
+    text.into_bytes()
+}
+
+/// Review finding 5, M1: the part file's size is checked before it is read.
+#[test]
+fn partial_files_refuse_a_file_over_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("Attachments/7/2/big.txt"), &[b'x'; 100]);
+    let base = Folder::open(dir.path()).unwrap().unwrap();
+    let files = AttachmentFiles::new(base, "7");
+    assert!(matches!(
+        files.part_bytes("2", 10),
+        Err(PartialError::TooLarge)
+    ));
+    assert_eq!(files.part_bytes("2", 100).unwrap().len(), 100);
+    assert!(matches!(
+        files.part_bytes("3", 100),
+        Err(PartialError::Missing(_))
+    ));
+}
+
+/// Review finding 5, M2: a forward that holds the same bytes under two names (the second only
+/// in its facts) gives one attachment with both names.
+#[test]
+fn a_forwards_second_name_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let inner = mail(
+        "twice@example.org",
+        &[("x.txt", "Twice the same."), ("y.txt", "Twice the same.")],
+    );
+    let path = write(
+        &dir.path().join("twice.eml"),
+        &forwarding("carries-twice@example.org", &inner),
+    );
+    let out = dir.path().join("out");
+    converted(&p, &path, &out);
+    let docs: Vec<String> = snapshot(&out)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(ATTACHMENT_DIR))
+        .map(|(_, b)| String::from_utf8(b).unwrap())
+        .collect();
+    assert_eq!(docs.len(), 1, "{docs:#?}");
+    assert_eq!(
+        line(&docs[0], "attachment_names:"),
+        "attachment_names: [\"x.txt\", \"y.txt\"]"
+    );
+}
+
+/// A mail `id` that forwards each of `inner` as `message/rfc822`.
+fn forwarding_all(id: &str, inner: &[&[u8]]) -> Vec<u8> {
+    let mut bytes = head(id, "Fwd: several", "").into_bytes();
+    bytes.extend_from_slice(
+        b"Content-Type: multipart/mixed; boundary=\"g\"\r\n\r\n--g\r\n\
+          Content-Type: text/plain\r\n\r\nSeveral mails.\r\n",
+    );
+    for m in inner {
+        bytes.extend_from_slice(b"--g\r\nContent-Type: message/rfc822\r\n\r\n");
+        bytes.extend_from_slice(m);
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes.extend_from_slice(b"--g--\r\n");
+    bytes
+}
+
+/// Review finding 5, M4: a mail key is written once in a call: a deeper forward with the key of
+/// one already written does not replace it.
+#[test]
+fn a_mail_key_is_written_once_per_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let mut first = head("same@example.org", "Same", "");
+    first.push_str("Content-Type: text/plain\r\n\r\nFirst copy.\r\n");
+    let mut second = head("same@example.org", "Same", "");
+    second.push_str("Content-Type: text/plain\r\n\r\nSecond copy.\r\n");
+    let middle = forwarding("middle-same@example.org", second.as_bytes());
+    let top = forwarding_all("top-same@example.org", &[first.as_bytes(), &middle]);
+    let path = write(&dir.path().join("same.eml"), &top);
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let all: Vec<String> = snapshot(&out)
+        .into_iter()
+        .map(|(_, b)| String::from_utf8_lossy(&b).to_string())
+        .collect();
+    assert!(all.iter().any(|md| md.contains("First copy.")), "{all:#?}");
+    assert!(
+        !all.iter().any(|md| md.contains("Second copy.")),
+        "{all:#?}"
+    );
+    assert!(
+        report
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("written once")),
+        "{:?}",
+        report.message
+    );
+}
+
+/// Review finding 5, M6: inline, hidden ZIP members follow the request too.
+#[test]
+fn inline_hidden_members_follow_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let zip = zip_of(&[(".secret/a.txt", b"Hidden notes."), ("b.txt", b"Beta.")]);
+    let path = write(
+        &dir.path().join("hidden.eml"),
+        &mail_with_file(
+            "hidden-inline@example.org",
+            "pack.zip",
+            "application/zip",
+            &zip,
+        ),
+    );
+    for include_hidden in [false, true] {
+        let req = Request {
+            include_hidden,
+            ..request()
+        };
+        let result = read_inline(&p, &path, &req, true);
+        let doc = result.document.as_ref().unwrap();
+        let hidden = doc.losses.iter().any(|l| l.what.contains("is hidden"));
+        assert_eq!(hidden, !include_hidden, "{:#?}", doc.losses);
+    }
+}
+
+/// Review finding 5, M7: a forward of a forward in a partial emlx: `Attachments/<n>/2.2.2/`.
+#[test]
+fn a_forward_of_a_forward_in_a_partial_emlx_reads_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let inner = partial_message("deep-partial@example.org", PARTIAL_TEXT.len() + 2);
+    let middle = forwarding("middle-partial@example.org", &inner);
+    let outer = forwarding("outer2-partial@example.org", &middle);
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/12.partial.emlx"),
+        &emlx(&outer, 1),
+    );
+    write(
+        &dir.path().join("Box.mbox/Attachments/12/2.2.2/big.txt"),
+        PARTIAL_TEXT.as_bytes(),
+    );
+    let out = dir.path().join("out");
+    converted(&p, &path, &out);
+    let all: Vec<String> = snapshot(&out)
+        .into_iter()
+        .map(|(_, b)| String::from_utf8_lossy(&b).to_string())
+        .collect();
+    assert!(all.iter().any(|md| md.contains(PARTIAL_TEXT)), "{all:#?}");
+    assert!(!all.iter().any(|md| md.contains("are missing")), "{all:#?}");
+    let inline = read_inline(&p, &path, &request(), true);
+    assert!(inline.markdown_pages.concat().contains(PARTIAL_TEXT));
+}
+
+/// Review finding 6: the loss prefix shows the name as the section title does.
+#[test]
+fn the_loss_prefix_is_the_name_of_the_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let zip = zip_of(&[(".hidden/a.txt", b"hidden"), ("b.txt", b"Beta.")]);
+    let path = write(
+        &dir.path().join("quote.eml"),
+        &mail_with_file(
+            "quote@example.org",
+            "Anne's notes.zip",
+            "application/zip",
+            &zip,
+        ),
+    );
+    let result = read_inline(&p, &path, &request(), true);
+    let doc = result.document.as_ref().unwrap();
+    assert_eq!(
+        section_titles(&doc.body),
+        vec!["Attachment: Anne's notes.zip".to_string()]
+    );
+    let hidden = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains(".hidden/a.txt"))
+        .unwrap();
+    assert!(
+        hidden.location.starts_with("attachment Anne's notes.zip: "),
+        "{}",
+        hidden.location
+    );
+}
+
+/// Review finding 7: copies of one key in an mbox: one document whatever the order (the
+/// smallest hash), and the document says how many copies there were.
+#[test]
+fn mbox_copies_give_one_document_whatever_the_order() {
+    let p = pipeline();
+    let mut one = head("copy@example.org", "Copy", "");
+    one.push_str("Content-Type: text/plain\r\n\r\nCopy one.\r\n");
+    let mut two = head("copy@example.org", "Copy", "");
+    two.push_str("Content-Type: text/plain\r\n\r\nCopy two, with a list footer.\r\n");
+    let mut outputs = Vec::new();
+    for order in [[&one, &two], [&two, &one]] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            &dir.path().join("copies.mbox"),
+            &mbox_of(&[order[0].as_bytes(), order[1].as_bytes()]),
+        );
+        let out = dir.path().join("out");
+        let report = converted(&p, &path, &out);
+        assert_eq!(report.mails.len(), 1, "{report:?}");
+        let md = mail_md(&out, &report.mail);
+        assert_eq!(line(&md, "mail_copies:"), "mail_copies: 2");
+        assert_eq!(line(&md, "mail_copies_differ:"), "mail_copies_differ: true");
+        outputs.push(md);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+/// Review finding 8: the folder of a Maildir's own mails follows the store run's rule (a
+/// Maildir++ root, one with `.Name` children, is `INBOX`; any other Maildir keeps its name).
+#[test]
+fn a_maildir_root_is_named_as_the_store_run_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("root@example.org", &[]);
+    std::fs::create_dir_all(dir.path().join("Maildir/new")).unwrap();
+    let path = write(&dir.path().join("Maildir/cur/1.host:2,S"), &message);
+    let out = dir.path().join("out");
+    let key = converted(&p, &path, &out).mail;
+    let alone = line(&mail_md(&out, &key), "mail_folders:").to_string();
+    assert_eq!(alone, "mail_folders: [\"Maildir\"]");
+    for sub in [".Archive/cur", ".Archive/new"] {
+        std::fs::create_dir_all(dir.path().join("Maildir").join(sub)).unwrap();
+    }
+    let out = dir.path().join("out2");
+    converted(&p, &path, &out);
+    assert_eq!(
+        line(&mail_md(&out, &key), "mail_folders:"),
+        "mail_folders: [\"INBOX\"]"
+    );
+}
+
+/// Review finding 10: an `.emlx` is framed before the read: only the message counts against
+/// the file limit, and a count that leaves no property list after it is still a Warning.
+#[test]
+fn an_emlx_is_framed_before_the_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let message = mail("framed@example.org", &[]);
+    let p = pipeline_with(|l| l.max_file_bytes = message.len() as u64 + 100);
+    let mut file = emlx(&message, 1);
+    // A long property list: the file is over the limit, the message is not.
+    let pad = " ".repeat(2 * message.len());
+    file.extend_from_slice(format!("<!-- {pad} -->\n").as_bytes());
+    let path = write(&dir.path().join("Box.mbox/Messages/3.emlx"), &file);
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.message, None);
+    let md = mail_md(&out, &report.mail);
+    assert_eq!(
+        line(&md, "source_size:"),
+        format!("source_size: {}", message.len())
+    );
+    let inline = read_inline(&p, &path, &request(), false);
+    assert_eq!(inline.message, None);
+    // A count 10 bytes short: the message is read as counted, with the Warning.
+    let mut short = format!("{}\n", message.len() - 10).into_bytes();
+    short.extend_from_slice(&message);
+    let path = write(&dir.path().join("Box.mbox/Messages/4.emlx"), &short);
+    let out = dir.path().join("out-short");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(md.contains("no property list"), "{md}");
 }

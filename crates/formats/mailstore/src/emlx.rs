@@ -73,6 +73,29 @@ pub fn parse_emlx(bytes: &[u8], file_name: &str) -> Result<Emlx, EmlxError> {
     })
 }
 
+/// The byte count of the count line `bytes` start with, and the offset of the first byte
+/// after its LF: `None` when `bytes` do not start with a count line (digits, after optional
+/// spaces, before optional spaces or CR and an LF). What [`parse_emlx`] frames by; a caller
+/// that reads the file in pieces finds the count with it first.
+pub fn emlx_count_line(bytes: &[u8]) -> Option<(u64, usize)> {
+    count_line(bytes)
+}
+
+/// True when `after` (what follows a counted message) starts like Apple Mail's property list:
+/// XML (`<?xml`, `<!DOCTYPE plist`, `<plist`) or `bplist00`, after any white space. Only
+/// white space is no cut either: a line end after the message.
+pub fn plist_follows(after: &[u8]) -> bool {
+    let start = after
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(after.len());
+    let rest = &after[start..];
+    rest.is_empty()
+        || [&b"<?xml"[..], b"<!DOCTYPE plist", b"<plist", b"bplist00"]
+            .iter()
+            .any(|p| rest.starts_with(p))
+}
+
 /// The count and the offset of the first byte after the count line's LF.
 fn count_line(bytes: &[u8]) -> Option<(u64, usize)> {
     let mut i = 0;

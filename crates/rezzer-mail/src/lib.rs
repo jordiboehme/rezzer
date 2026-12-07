@@ -1047,7 +1047,10 @@ fn partial(completeness: &mut Completeness) {
 /// A part found inside the part being read, `depth` deep: a forward keyed by its mail key when
 /// its bytes are a mail ([`as_mail`]), else an attachment keyed by its hash, as the mail
 /// reader keys the parts of a mail (so the same bytes are one document at any depth). Gives
-/// the part and the target its holder links. `chain` is [`Derived::chain`] of the part.
+/// the part and the target its holder links. `chain` is [`Derived::chain`] of the part. A mail
+/// with the key of a mail in `chain` stays a plain attachment (as a mail past the depth limit
+/// does): its document as a mail would replace that mail's. Its key is the third value then,
+/// for the holder's Warning ([`in_chain_loss`]).
 fn found_part(
     p: &Pipeline,
     name: Option<String>,
@@ -1055,8 +1058,15 @@ fn found_part(
     bytes: Vec<u8>,
     depth: u32,
     chain: &[String],
-) -> (Derived, String) {
-    let routed = as_mail(p, name.as_deref().unwrap_or(""), &bytes);
+) -> (Derived, String, Option<String>) {
+    let mut routed = as_mail(p, name.as_deref().unwrap_or(""), &bytes);
+    let refused = routed
+        .as_ref()
+        .map(|r| r.mail_ref.key.clone())
+        .filter(|key| chain.contains(key));
+    if refused.is_some() {
+        routed = None;
+    }
     let sha256 = sha256_hex(&bytes);
     let part = DerivedPart {
         kind: DerivedKind::Attachment,
@@ -1072,22 +1082,16 @@ fn found_part(
         DerivedKind::Forward => format!("mail/{}", part.key),
         DerivedKind::Attachment => format!("attachment/{}", part.key),
     };
-    (part, target)
+    (part, target, refused)
 }
 
-/// Whether `part` is a mail with the key of a mail it lies in ([`Derived::chain`]): it is not
-/// derived, its document would replace that mail's.
-fn in_chain(part: &Derived) -> bool {
-    part.kind == DerivedKind::Forward && part.chain.contains(&part.key)
-}
-
-/// The Warning for the part `shown` that [`in_chain`] refuses.
+/// The Warning for the part `shown` that [`found_part`] keeps as a plain attachment.
 fn in_chain_loss(location: String, shown: &str, key: &str) -> Loss {
     Loss {
         location,
         what: format!(
-            "{shown} is a mail with the key {key} of a mail this file lies in: not read, it \
-             would replace that mail's document"
+            "{shown} is a mail with the key {key} of a mail this file lies in: kept as a plain \
+             attachment, not read as a mail, its document would replace that mail's"
         ),
         why: LossReason::Damaged,
         severity: Severity::Warning,
@@ -1105,8 +1109,8 @@ fn is_file_id(id: &str) -> bool {
 /// bytes, no `shows`) out of its assets into `parts`, each linked with `has_attachment` and
 /// named in the target of its `Embedded` entry. Past the depth limit they stay files of the
 /// document and a Warning says they are not read as documents of their own. An embedded
-/// mail with the key of a mail in `chain` (the mails the document lies in) is not derived and
-/// not kept: a Warning names it.
+/// mail with the key of a mail in `chain` (the mails the document lies in) is kept as a plain
+/// attachment, not as a mail: a Warning names it.
 fn embedded_files(
     p: &Pipeline,
     outcome: &mut ReadOutcome,
@@ -1157,16 +1161,16 @@ fn embedded_files(
         };
         let asset = document.assets.remove(at);
         let bytes = outcome.blobs.remove(blob_at).bytes;
-        let (part, target) = found_part(p, asset.caption.clone(), asset.mime, bytes, child, chain);
-        if in_chain(&part) {
+        let (part, target, refused) =
+            found_part(p, asset.caption.clone(), asset.mime, bytes, child, chain);
+        if let Some(key) = refused {
             let shown = match &asset.caption {
-                Some(name) => format!("embedded file {}", name.escape_debug()),
+                Some(name) => format!("embedded file {name}"),
                 None => format!("embedded file {id}"),
             };
-            let loss = in_chain_loss("embedded".to_string(), &shown, &part.key);
+            let loss = in_chain_loss("embedded".to_string(), &shown, &key);
             document.losses.push(loss);
             partial(&mut outcome.completeness);
-            continue;
         }
         link(document, &target);
         // The k-th attachment entry is asset `attachment-<k>` (as the renderer pairs them),
@@ -1207,9 +1211,9 @@ struct ZipAt {
 /// caller reads them). Each member is unpacked within the file limit, its declared size and
 /// `max_ratio`, and counts against the unpacked budget. A refused member, one that fails to
 /// unpack, every member after a time stop or a cancel, and a member that is a mail with the
-/// key of a mail in `chain` (the mails the archive lies in) are Warnings; a hidden member (a
-/// path part that starts with a dot) is an Info loss unless `at.include_hidden`. Past the
-/// depth limit the members are listed, not read, and a Warning says so. An archive that
+/// key of a mail in `chain` (the mails the archive lies in; it is kept as a plain attachment)
+/// are Warnings; a hidden member (a path part that starts with a dot) is an Info loss unless
+/// `at.include_hidden`. Past the depth limit the members are listed, not read, and a Warning says so. An archive that
 /// cannot be listed is a failed read.
 fn zip_members(
     p: &Pipeline,
@@ -1374,11 +1378,10 @@ fn zip_members(
             Ok(_) => {
                 let name = entry.parts.as_ref().ok().and_then(|p| p.last().cloned());
                 let mime = "application/octet-stream".to_string();
-                let (part, target) = found_part(p, name, mime, bytes, child, chain);
-                if in_chain(&part) {
+                let (part, target, refused) = found_part(p, name, mime, bytes, child, chain);
+                if let Some(key) = refused {
                     let shown = format!("member {}", shown.escape_debug());
-                    losses.push(in_chain_loss(location, &shown, &part.key));
-                    continue;
+                    losses.push(in_chain_loss(location, &shown, &key));
                 }
                 link(&mut document, &target);
                 push_part(parts, part);
@@ -1749,6 +1752,77 @@ mod tests {
             .collect();
         assert_eq!(links.len(), 2);
         assert!(links.contains(&first.as_str()));
+    }
+
+    /// Review finding 4 (and M5): an embedded mail with the key of a mail the document lies in
+    /// is kept as a plain attachment, with a Warning, never derived as that mail.
+    #[test]
+    fn a_chain_refused_embedded_mail_stays_an_attachment() {
+        let p = bare_pipeline();
+        let copy: &[u8] = b"From: anne@example.org\r\nTo: bert@example.org\r\n\
+            Subject: Copy\r\nMessage-ID: <outer@example.org>\r\n\r\nAn older copy.\r\n";
+        let key = forward_ref(copy).unwrap().key;
+        let opened = p.open_bytes("doc.txt", b"text".to_vec(), None).unwrap();
+        let mut document = Document::new(source_info(opened.source()));
+        document
+            .assets
+            .push(file_asset("attachment-1", "copy.eml", copy));
+        document.facets.embedded.push(entry("copy.eml"));
+        let mut outcome = ReadOutcome {
+            document,
+            completeness: Completeness::Complete,
+            blobs: vec![rezzer_model::Blob {
+                asset: "attachment-1".to_string(),
+                bytes: copy.to_vec(),
+            }],
+        };
+        let budget = Budget::new(p.config().limits.clone());
+        let mut parts = Vec::new();
+        embedded_files(
+            &p,
+            &mut outcome,
+            1,
+            std::slice::from_ref(&key),
+            &budget,
+            &mut parts,
+        );
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].kind, DerivedKind::Attachment);
+        assert_eq!(parts[0].mail_format, None);
+        assert!(matches!(&parts[0].bytes, DerivedBytes::Memory(b) if b == copy));
+        let target = format!("attachment/{}", parts[0].key);
+        assert!(
+            outcome
+                .document
+                .facets
+                .links
+                .iter()
+                .any(|l| l.target == target)
+        );
+        let loss = outcome
+            .document
+            .losses
+            .iter()
+            .find(|l| l.what.contains(&key))
+            .unwrap_or_else(|| panic!("{:#?}", outcome.document.losses));
+        assert_eq!(loss.severity, Severity::Warning);
+        assert_eq!(outcome.completeness, Completeness::Partial);
+        // Without the key in the chain it is a mail of its own.
+        let mut again = ReadOutcome {
+            document: Document::new(source_info(opened.source())),
+            completeness: Completeness::Complete,
+            blobs: vec![rezzer_model::Blob {
+                asset: "attachment-1".to_string(),
+                bytes: copy.to_vec(),
+            }],
+        };
+        again
+            .document
+            .assets
+            .push(file_asset("attachment-1", "copy.eml", copy));
+        let mut parts = Vec::new();
+        embedded_files(&p, &mut again, 1, &[], &budget, &mut parts);
+        assert_eq!(parts[0].kind, DerivedKind::Forward);
     }
 
     fn stored_zip(members: &[(&str, &[u8])]) -> Vec<u8> {

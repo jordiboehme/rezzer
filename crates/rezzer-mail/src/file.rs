@@ -25,13 +25,15 @@ use std::path::{Component, Path, PathBuf};
 
 use mailstore::{
     DirEntry, DirKind, MailboxPath, MailboxRole, MboxCaps, MboxEvent, Splitter, classify_dir,
-    mailbox_path, mailbox_role, partial_part_path, unquote,
+    emlx_count_line, mailbox_path, mailbox_role, partial_part_path,
+    plist_follows as emlx_plist_follows, unquote,
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Block, Completeness, FormatId, Loss, LossReason, ReadOptions, ReadOutcome, Severity, Source,
+    Block, Completeness, FormatId, Loss, LossReason, MailCopies, ReadOptions, ReadOutcome,
+    Severity, Source,
 };
-use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, WrittenFile};
+use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, Written, WrittenFile};
 use rezzer_read_mail::{
     DerivedKind, MessageContext, PartialError, PartialFiles, SourceFormat, message_key,
     read_message,
@@ -66,7 +68,9 @@ pub struct FileReport {
     pub message: Option<String>,
 }
 
-/// Why [`convert_file`] wrote nothing.
+/// Why [`convert_file`] wrote nothing of the mail. An mbox file reports a mail whose document
+/// cannot be written in its [`FileReport`] instead and goes on with its next mail: what the
+/// call wrote is always in the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MailError {
     /// The output folder is named `mail` or `attachment` ([`refused_output_message`]).
@@ -74,7 +78,8 @@ pub enum MailError {
     /// The file cannot be read as a mail: missing, a symlink, no regular file, over the file
     /// limit, not a mail.
     Source(String),
-    /// The output folder or the mail's document cannot be written.
+    /// The output folder or the document of the file's one mail cannot be written, or its
+    /// path is held (by a file Rezzer did not write): none of its parts are written.
     Write(String),
 }
 
@@ -96,8 +101,16 @@ impl std::error::Error for MailError {}
 ///
 /// The file is opened read-only, never through a symlink. The folder and role come from the
 /// layout above the file ([`mailbox_role`] of the folder, `Unknown` without one); the account
-/// addresses from the request or the config only. An `.emlx` is read as framed by its count
-/// line: the property list after the message never reaches the document or its hash.
+/// addresses from the request or the config only. An `.emlx` is framed by its count line
+/// before the read: only the count line and the counted message reach [`read_mail`] (the file
+/// limit applies to the message), the property list after it never does.
+///
+/// One call is one run: an attachment lists the names it has in every mail of the call, and
+/// a mail key is written once. An mbox file's own mails own their keys (a forwarded copy never
+/// replaces one); copies of one key in the file give one document, from the copy with the
+/// smallest hash (order-free), with `mail_copies` and `mail_copies_differ`. Every message is
+/// in one folder, so the spec's other rules (outside Sent, earliest delivery) cannot tell them
+/// apart; the delivery date is not compared.
 pub fn convert_file(
     p: &Pipeline,
     path: &Path,
@@ -126,11 +139,13 @@ pub fn convert_file(
         include_hidden: req.include_hidden,
     };
     let mut report = Report::default();
+    let mut run = Run::default();
     match file.format {
-        FormatId::Mbox => convert_mbox(p, &mut file, req, &out, &mut report)?,
+        FormatId::Mbox => convert_mbox(p, &mut file, req, &out, &mut run, &mut report)?,
         _ => {
-            let bytes = file.bytes(p).map_err(MailError::Source)?;
             let place = Layout::of(&file);
+            let mut notes = Vec::new();
+            let bytes = file.mail_bytes(p, &mut notes).map_err(MailError::Source)?;
             let addresses = p.account_addresses(req);
             let reads = reads_for(p);
             let files = place.partial_files(&file);
@@ -140,8 +155,9 @@ pub fn convert_file(
             ctx.folders = place.folders.clone();
             ctx.role = place.role();
             ctx.partial = files.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
-            if let Converted::Held(why) =
-                convert_mail(p, &file.name, bytes, &ctx, req, &out, &mut report)?
+            ctx.notes = notes;
+            if let Converted::Stopped(why) =
+                convert_mail(p, &file.name, bytes, &ctx, req, &out, &mut run, &mut report)
             {
                 return Err(MailError::Write(why));
             }
@@ -187,13 +203,10 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
     let reads = reads_for(p);
     let (name, bytes, format, notes) = if file.format == FormatId::Mbox {
         let max = p.config().limits.max_file_bytes;
-        let (spans, mut file_losses) = match mbox_spans(&mut file, max) {
-            Ok(found) => found,
-            Err(message) => return failed(message, None),
-        };
         let shown = file.shown();
         // Every message counts, also one over the file limit: a mailbox of two mails is to be
-        // converted even when only one of them can be read.
+        // converted even when only one of them can be read. Counted first, without spans: a
+        // large mailbox is walked once.
         let n = mbox_count(&mut file, max);
         if n > 1 {
             return failed(
@@ -204,6 +217,10 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
                 None,
             );
         }
+        let (spans, mut file_losses) = match mbox_spans(&mut file, max) {
+            Ok(found) => found,
+            Err(message) => return failed(message, None),
+        };
         let mut spans = spans.into_iter();
         let (Some(span), None) = (spans.next(), spans.next()) else {
             let why = if file_losses.is_empty() {
@@ -234,10 +251,11 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
             notes,
         )
     } else {
-        match file.bytes(p) {
+        let mut notes = Vec::new();
+        match file.mail_bytes(p, &mut notes) {
             Ok(bytes) => {
                 let format = file.source_format(&place);
-                (file.name.clone(), bytes, format, Vec::new())
+                (file.name.clone(), bytes, format, notes)
             }
             Err(message) => return failed(message, None),
         }
@@ -255,6 +273,15 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
         read_mail(p, &name, bytes, &ctx, req, None).result
     }
 }
+
+/// How much of an `.emlx` is looked at for its count line. Apple Mail writes the count right
+/// aligned in a short field; a count line longer than this is no count line Apple Mail
+/// writes, and the file is read whole so the reader says why.
+const EMLX_COUNT_LINE_BYTES: u64 = 64;
+
+/// How much after the counted message is looked at for the property list: white space and
+/// its first tag fit; a file whose tail is only white space this long is said to have none.
+const EMLX_TAIL_SNIFF_BYTES: u64 = 4096;
 
 /// The name a message of an mbox file is read under: only a detection hint, a mail document
 /// never shows it.
@@ -343,6 +370,80 @@ impl MailFile {
             ));
         }
         Ok(bytes)
+    }
+
+    /// The bytes [`read_mail`] reads: for an `.emlx` the count line and exactly the counted
+    /// message, the message within the file limit (a Warning in `notes` when what follows it
+    /// is no property list: the count may be wrong); every other file whole
+    /// ([`MailFile::bytes`]). An `.emlx` whose count line cannot be framed is read whole, so
+    /// the reader says why.
+    fn mail_bytes(&mut self, p: &Pipeline, notes: &mut Vec<Loss>) -> Result<Vec<u8>, String> {
+        if self.format != FormatId::Emlx {
+            return self.bytes(p);
+        }
+        match self.emlx_frame(p, notes)? {
+            Some(bytes) => Ok(bytes),
+            None => self.bytes(p),
+        }
+    }
+
+    /// The framed range of an `.emlx` ([`MailFile::mail_bytes`]): `None` when the file has no
+    /// count line in its first [`EMLX_COUNT_LINE_BYTES`] bytes, a count of 0 or a count past
+    /// its end.
+    fn emlx_frame(
+        &mut self,
+        p: &Pipeline,
+        notes: &mut Vec<Loss>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let max = p.config().limits.max_file_bytes;
+        let shown = self.shown();
+        let cannot = |e: std::io::Error| format!("cannot read {shown}: {e}");
+        let size = self.file.metadata().map_err(cannot)?.len();
+        let mut head = Vec::new();
+        self.file.seek(SeekFrom::Start(0)).map_err(cannot)?;
+        (&self.file)
+            .take(EMLX_COUNT_LINE_BYTES)
+            .read_to_end(&mut head)
+            .map_err(cannot)?;
+        let Some((count, start)) = emlx_count_line(&head) else {
+            return Ok(None);
+        };
+        let start = start as u64;
+        if count == 0 || count > size.saturating_sub(start) {
+            return Ok(None);
+        }
+        if count > max {
+            return Err(format!(
+                "{shown} holds a message of {count} bytes, larger than the file limit of {max} \
+                 bytes: not read"
+            ));
+        }
+        let end = start + count;
+        let mut bytes = Vec::new();
+        self.file.seek(SeekFrom::Start(0)).map_err(cannot)?;
+        (&self.file)
+            .take(end)
+            .read_to_end(&mut bytes)
+            .map_err(cannot)?;
+        if (bytes.len() as u64) < end {
+            return Err(format!("{shown} changed while it was read: not read"));
+        }
+        let mut after = Vec::new();
+        (&self.file)
+            .take(EMLX_TAIL_SNIFF_BYTES)
+            .read_to_end(&mut after)
+            .map_err(cannot)?;
+        if !after.is_empty() && !emlx_plist_follows(&after) {
+            notes.push(Loss {
+                location: "document".to_string(),
+                what: "emlx: the bytes after the counted message are no property list: the \
+                       count may be wrong, the message may be cut"
+                    .to_string(),
+                why: LossReason::Damaged,
+                severity: Severity::Warning,
+            });
+        }
+        Ok(Some(bytes))
     }
 
     /// The source format of the file's mail: `Emlx`, `Maildir` for a file in a Maildir,
@@ -534,6 +635,17 @@ pub struct AttachmentFiles {
     stem: String,
 }
 
+impl AttachmentFiles {
+    /// The files of the partial `.emlx` with the stem `stem` (`4711` of `4711.partial.emlx`),
+    /// below `messages_parent`, the folder that holds its `Messages/`.
+    pub fn new(messages_parent: Folder, stem: &str) -> AttachmentFiles {
+        AttachmentFiles {
+            base: messages_parent,
+            stem: stem.to_string(),
+        }
+    }
+}
+
 impl PartialFiles for AttachmentFiles {
     /// The part's file must be the only regular file in its folder (names that start with a
     /// dot are not counted): with none or more than one, which bytes are the part is not known,
@@ -665,6 +777,14 @@ impl Report {
                 ..w.clone()
             };
             match self.written.iter_mut().find(|f| f.path == path) {
+                // A document this call created and wrote again (with more names) is still
+                // created by the call.
+                Some(old) if old.written == Written::Created => {
+                    *old = WrittenFile {
+                        written: Written::Created,
+                        ..file
+                    }
+                }
                 Some(old) => *old = file,
                 None => self.written.push(file),
             }
@@ -722,13 +842,27 @@ impl Report {
     }
 }
 
+/// What one call of [`convert_file`] keeps across its mails: one mbox file is one run.
+#[derive(Default)]
+struct Run {
+    /// The names each attachment key has in the mails read so far.
+    names: HashMap<String, BTreeSet<String>>,
+    /// The names each attachment document was written with.
+    written: HashMap<String, BTreeSet<String>>,
+    /// The mail keys of the call, each with the hash of the copy its document is written from:
+    /// the file's own mails from the start (an mbox's chosen copies), forwards as written.
+    mails: HashMap<String, String>,
+}
+
 /// Writes the mail `bytes` (named `name`, read with `ctx`) and every part it holds into `out`:
 /// forwards before attachments, so the names a later mail gives an attachment are known before
 /// it is written; a part met again under a name not written yet is written again with every
-/// name. A write error of the mail's own document stops with `MailError::Write`. A mail
-/// document whose path is held (by a file Rezzer did not write) writes none of its parts:
-/// `Held` says why, and the caller decides (a mail file stops, an mbox goes on with its next
-/// mail).
+/// name (`run` holds the names of every mail of the call). A forward whose key the call
+/// already writes is not written again; a copy that differs is said in the report. A mail
+/// document that cannot be written, or whose path is held (by a file Rezzer did not write),
+/// writes none of its parts: `Stopped` says why, and the caller decides (a mail file stops,
+/// an mbox goes on with its next mail).
+#[allow(clippy::too_many_arguments)]
 fn convert_mail(
     p: &Pipeline,
     name: &str,
@@ -736,41 +870,48 @@ fn convert_mail(
     ctx: &MessageContext<'_>,
     req: &Request,
     out: &MailOut<'_>,
+    run: &mut Run,
     report: &mut Report,
-) -> Result<Converted, MailError> {
+) -> Converted {
     report.mail_seen = true;
     let mail = read_mail(p, name, bytes, ctx, req, Some(out));
-    if let Some(error) = &mail.result.write_error {
-        return Err(MailError::Write(error.clone()));
-    }
     let key = mail
         .facts
         .as_ref()
         .map(|f| f.key.clone())
         .unwrap_or_default();
+    if let Some(error) = &mail.result.write_error {
+        return Converted::Stopped(format!(
+            "{MAIL_DIR}/{key}.md cannot be written: {error}; none of its parts are written"
+        ));
+    }
     if mail.result.held {
         let why = mail
             .result
             .message
             .clone()
             .unwrap_or_else(|| "a path it writes is held".to_string());
-        return Ok(Converted::Held(format!(
+        return Converted::Stopped(format!(
             "{MAIL_DIR}/{key}.md is not written: {why}; none of its parts are written"
-        )));
+        ));
     }
     report.add(MAIL_DIR, &key, &mail.result);
     if mail.result.completeness != Completeness::Failed {
         report.mail_read = true;
     }
-    if !key.is_empty() && mail.result.main_file.is_some() && !report.mails.contains(&key) {
-        report.mails.push(key);
+    if !key.is_empty() && mail.result.main_file.is_some() {
+        if !report.mails.contains(&key) {
+            report.mails.push(key.clone());
+        }
+        let sha256 = mail
+            .result
+            .document
+            .as_ref()
+            .map(|d| d.source.sha256.clone())
+            .unwrap_or_default();
+        run.mails.entry(key).or_insert(sha256);
     }
-    // The names each attachment key has in the mails read so far, and the names its document
-    // was written with.
-    let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut written: HashMap<String, BTreeSet<String>> = HashMap::new();
-    let mut mails_done: BTreeSet<String> = BTreeSet::new();
-    collect_names(&mut names, mail.facts.as_ref());
+    collect_names(&mut run.names, mail.facts.as_ref());
     let holder = ctx.partial.map(|_| String::new());
     let mut queue: Vec<(Derived, Option<String>)> = mail
         .derived
@@ -795,20 +936,27 @@ fn convert_mail(
         };
         let all: Vec<String> = match d.kind {
             DerivedKind::Forward => {
-                if !mails_done.insert(key.clone()) {
+                if let Some(sha256) = run.mails.get(&key) {
+                    if *sha256 != d.sha256 {
+                        report.messages.push(format!(
+                            "{MAIL_DIR}/{key}.md is written once in this call: a forwarded \
+                             copy that differs from the one written is not written"
+                        ));
+                    }
                     continue;
                 }
+                run.mails.insert(key.clone(), d.sha256.clone());
                 Vec::new()
             }
             DerivedKind::Attachment => {
-                let mut all = names.get(&key).cloned().unwrap_or_default();
+                let mut all = run.names.get(&key).cloned().unwrap_or_default();
                 all.extend(d.name.iter().cloned());
                 all.extend(d.more_names.iter().cloned());
-                match written.get(&key) {
+                match run.written.get(&key) {
                     Some(done) if all.is_subset(done) => continue,
                     _ => {}
                 }
-                written.insert(key.clone(), all.clone());
+                run.written.insert(key.clone(), all.clone());
                 all.into_iter().collect()
             }
         };
@@ -820,19 +968,19 @@ fn convert_mail(
                 .document
                 .as_ref()
                 .and_then(|d| d.facets.mail.as_ref());
-            collect_names(&mut names, facts);
+            collect_names(&mut run.names, facts);
         }
         queue.extend(done.derived.into_iter().map(|d| (d, prefix.clone())));
     }
-    Ok(Converted::Done)
+    Converted::Done
 }
 
 /// What [`convert_mail`] did with a mail.
 enum Converted {
     /// The mail and its parts were read and written (or their failed documents).
     Done,
-    /// The mail's document is held: nothing of the mail was written. Why.
-    Held(String),
+    /// The mail's document is held or cannot be written: nothing of the mail was written. Why.
+    Stopped(String),
 }
 
 /// Adds the name of each attachment of `facts` to the names of its key: a second name for the
@@ -971,21 +1119,57 @@ fn mbox_count(file: &mut MailFile, max: u64) -> u64 {
         .count() as u64
 }
 
-/// Writes every message of the mbox `file` as [`convert_mail`] writes a mail, each key once:
-/// a later message with the key of an earlier one is not written again, and the report says so.
+/// Writes every message of the mbox `file` as [`convert_mail`] writes a mail, each key once.
+/// Copies of one key give one document, whatever their order in the file: the copy with the
+/// smallest hash (the first of identical ones), with the number of copies and whether they
+/// differ; the report names each copy left out. A message whose document cannot be written
+/// is said in the report, and the next message is written.
 fn convert_mbox(
     p: &Pipeline,
     file: &mut MailFile,
     req: &Request,
     out: &MailOut<'_>,
+    run: &mut Run,
     report: &mut Report,
 ) -> Result<(), MailError> {
     let max = p.config().limits.max_file_bytes;
     let (spans, file_losses) = mbox_spans(file, max).map_err(MailError::Source)?;
     let addresses = p.account_addresses(req);
     let reads = reads_for(p);
-    let mut keys: BTreeSet<String> = BTreeSet::new();
-    for span in spans {
+    // First walk: the key of each message, so the chosen copy does not depend on the order.
+    let mut keys: Vec<Option<String>> = Vec::with_capacity(spans.len());
+    for span in &spans {
+        keys.push(match span.message(file) {
+            Ok(bytes) => message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox).map(|k| k.key),
+            Err(_) => None,
+        });
+    }
+    // The copies of each key: (hash, message index).
+    let mut copies: HashMap<&str, Vec<(&str, u64)>> = HashMap::new();
+    for (span, key) in spans.iter().zip(&keys) {
+        if let Some(key) = key {
+            copies
+                .entry(key.as_str())
+                .or_default()
+                .push((span.sha256.as_str(), span.index));
+        }
+    }
+    let chosen: HashMap<String, (String, u64, MailCopies)> = copies
+        .into_iter()
+        .map(|(key, all)| {
+            let (sha256, index) = *all.iter().min().unwrap_or(&("", 0));
+            let differ = all.iter().any(|(other, _)| *other != sha256);
+            let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+            (
+                key.to_string(),
+                (sha256.to_string(), index, MailCopies { count, differ }),
+            )
+        })
+        .collect();
+    for (key, (sha256, _, _)) in &chosen {
+        run.mails.insert(key.clone(), sha256.clone());
+    }
+    for (span, key) in spans.into_iter().zip(keys) {
         let bytes = match span.message(file) {
             Ok(bytes) => bytes,
             Err(message) => {
@@ -993,23 +1177,27 @@ fn convert_mbox(
                 continue;
             }
         };
-        if let Some(key) = message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox)
-            && !keys.insert(key.key.clone())
-        {
-            report.messages.push(format!(
-                "message {} has the key {} of an earlier message of the file: the first is \
-                 written",
-                span.index + 1,
-                key.key
-            ));
-            continue;
-        }
         let mut ctx = MessageContext::alone(SourceFormat::Mbox);
+        if let Some((_, index, mail_copies)) = key.as_ref().and_then(|k| chosen.get(k)) {
+            if *index != span.index {
+                report.messages.push(format!(
+                    "message {} is a copy of the mail {} of message {} of the file: one \
+                     document is written, from the copy with the smallest hash",
+                    span.index + 1,
+                    key.as_deref().unwrap_or_default(),
+                    index + 1
+                ));
+                continue;
+            }
+            if mail_copies.count > 1 {
+                ctx.copies = Some(mail_copies.clone());
+            }
+        }
         ctx.reads = &reads;
         ctx.account_addresses = &addresses;
         ctx.notes = span.notes;
-        if let Converted::Held(why) =
-            convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, report)?
+        if let Converted::Stopped(why) =
+            convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, run, report)
         {
             report.messages.push(why);
         }
@@ -1109,7 +1297,7 @@ impl Merge<'_> {
                 DerivedBytes::Memory(ref bytes) => bytes.clone(),
                 DerivedBytes::Spilled { .. } => {
                     outcome.document.losses.push(warning(
-                        format!("attachment {}", name.escape_debug()),
+                        format!("attachment {name}"),
                         "its bytes are not in memory: not read inline".to_string(),
                         LossReason::Limit,
                     ));
@@ -1154,7 +1342,7 @@ impl Merge<'_> {
         bytes: Vec<u8>,
         tag: &str,
     ) {
-        let shown = format!("attachment {}", name.escape_debug());
+        let shown = format!("attachment {name}");
         let opened = match self.p.open_bytes(&name, bytes, Some(&d.mime)) {
             Ok(opened) => opened,
             Err(e) => {
@@ -1404,5 +1592,29 @@ mod tests {
             .map(|s| s.split('"').next().unwrap().to_string())
             .collect();
         assert_eq!(ids, vec!["att1-a", "att1-b"]);
+    }
+
+    /// Review finding 5, M8: a picture in a table cell of a merged part gets the prefix too.
+    #[test]
+    fn table_cell_media_get_the_tag() {
+        let mut cell = rezzer_model::Cell::new(Vec::new());
+        cell.media.push(rezzer_model::CellMedia {
+            asset: "pic".to_string(),
+            alt: None,
+        });
+        let mut blocks = vec![Block::Table {
+            caption: None,
+            header_rows: 0,
+            role: None,
+            rows: vec![vec![cell]],
+            alignments: Vec::new(),
+            anchor: None,
+            layout: None,
+        }];
+        rename_media(&mut blocks, "att2-");
+        let Block::Table { rows, .. } = &blocks[0] else {
+            unreachable!()
+        };
+        assert_eq!(rows[0][0].media[0].asset, "att2-pic");
     }
 }

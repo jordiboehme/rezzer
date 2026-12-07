@@ -248,15 +248,7 @@ fn frame<'a>(
 /// XML (`<?xml`, `<!DOCTYPE plist`, `<plist`) or `bplist00`, after any white space. Only
 /// white space is no cut either: a line end after the message.
 fn is_plist_start(after: &[u8]) -> bool {
-    let start = after
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(after.len());
-    let rest = &after[start..];
-    rest.is_empty()
-        || [&b"<?xml"[..], b"<!DOCTYPE plist", b"<plist", b"bplist00"]
-            .iter()
-            .any(|p| rest.starts_with(p))
+    mailstore::plist_follows(after)
 }
 
 /// True when the file starts with a header block as the detection of `.eml` asks for: field
