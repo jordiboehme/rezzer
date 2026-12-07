@@ -7,16 +7,21 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["mail"]
+# A mail file given by path is read into the mail layout.
+mail = ["dep:rezzer-mail", "rezzer-mcp/mail"]
+
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
-rezzer-mail = { path = "../rezzer-mail" }
+rezzer-mail = { path = "../rezzer-mail", optional = true }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-collection = { path = "../rezzer-collection" }
 rezzer-render = { path = "../rezzer-render" }
 rezzer-derez = { path = "../rezzer-derez" }
 clap = { workspace = true, features = ["derive"] }
-rezzer-mcp = { path = "../rezzer-mcp" }
+rezzer-mcp = { path = "../rezzer-mcp", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 
 [dev-dependencies]

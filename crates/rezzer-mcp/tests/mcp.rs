@@ -1656,6 +1656,12 @@ async fn rez_eml_with_output_dir() {
         "{main} {mails:?}"
     );
     assert!(!out.path().join("notes.eml.md").exists());
+    // The layout root is named.
+    assert_eq!(
+        s["output_dir"],
+        out.path().to_string_lossy().as_ref(),
+        "{s}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

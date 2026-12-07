@@ -223,3 +223,18 @@ fn account_address_never_appears_in_an_error() {
     assert!(!stderr.contains("secret.person"), "{stderr}");
     assert!(!env.path("mail").join("mail").exists());
 }
+
+#[test]
+fn json_with_output_dir_says_it_does_not_apply_to_a_mail() {
+    let env = Env::new();
+    let out = env.path("out");
+    env.cmd()
+        .args(["read", "--json"])
+        .arg(env.eml())
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("--json"));
+    assert_eq!(md_files(&out.join("mail")).len(), 1);
+}

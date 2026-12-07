@@ -75,6 +75,7 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
         account_addresses: crate::account_addresses(&args.account_addresses),
         ..Request::default()
     };
+    #[cfg(feature = "mail")]
     if args.path.as_os_str() != "-" && rezzer_mail::is_mail_file(&pipeline, &args.path) {
         return read_mail(&pipeline, args, &req);
     }
@@ -97,8 +98,14 @@ pub(crate) fn run(config: Config, registry: Registry, args: &ReadArgs) -> Result
 /// A mail file (.eml, .emlx, mbox) given by path. With -o it is written into the mail layout
 /// (`mail/<key>.md`, `attachment/<key>.md`) and the answer names each mail file; without -o
 /// it is printed with its attachments as sections, or as the mail's own model with --json.
+#[cfg(feature = "mail")]
 fn read_mail(pipeline: &Pipeline, args: &ReadArgs, req: &Request) -> Result<ExitCode, String> {
     if let Some(output) = &args.output_dir {
+        if args.json {
+            eprintln!(
+                "rezzer: --json does not apply to a mail written with -o: the mail layout is Markdown"
+            );
+        }
         let report = rezzer_mail::convert_file(pipeline, &args.path, req, output)
             .map_err(|e| e.to_string())?;
         let mut lines = String::new();

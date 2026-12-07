@@ -91,6 +91,10 @@ pub struct RezParams {
     /// stops the read. This includes the output of another file with the same name and
     /// other content. It also includes a name that differs only in case, on a file system
     /// that ignores case. Without it nothing is written.
+    /// A mail file (.eml, .emlx, mbox) given as path is not written like this: its mails go to
+    /// output_dir/mail/<key>.md and their attachments to output_dir/attachment/<key>.md, the
+    /// answer lists the mail files, and an output_dir named mail or attachment is refused. A
+    /// mail given as file is read as any file.
     /// For a folder or a ZIP archive output_dir is required: the run folder is made in it,
     /// named after the source, and the answer names it as address. A plain ZIP archive sent
     /// as file with output_dir is converted as a job too.
@@ -557,17 +561,21 @@ pub fn rez(
         };
     }
     // A mail given by path gets the mail layout; a mail sent as file is read as any file.
+    #[cfg(feature = "mail")]
     if let Some(path) = &params.path
         && rezzer_mail::is_mail_file(pipeline, Path::new(path))
     {
         return rez_mail(pipeline, Path::new(path), request, output, page);
     }
+    #[cfg(feature = "mail")]
     let inline_mail = inline.as_ref().is_some_and(|d| {
         matches!(
             rezzer_detect::detect(&d.name, &d.bytes).0,
             FormatId::Eml | FormatId::Emlx | FormatId::Mbox
         )
     });
+    #[cfg(not(feature = "mail"))]
+    let inline_mail = false;
     let result = if let Some(path) = &params.path {
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(data) = inline {
@@ -603,6 +611,7 @@ const MAIL_AS_FILE: &str =
 /// A mail file given by path. With output_dir it is written into the mail layout and the
 /// answer names each `mail/<key>.md`; without it the mail is read with its attachments as
 /// sections (or as the mail's own model for format json).
+#[cfg(feature = "mail")]
 fn rez_mail(
     pipeline: &Pipeline,
     path: &Path,
@@ -644,7 +653,7 @@ fn rez_mail(
         parts: Vec::new(),
         main_file,
         job_id: None,
-        output_dir: None,
+        output_dir: Some(dir.to_string_lossy().into_owned()),
         address: None,
     };
     Answer {
@@ -767,7 +776,8 @@ pub struct RezOutput {
     /// job tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
-    /// The output folder the job writes into (status started).
+    /// The output folder the job writes into (status started), or the folder a mail file was
+    /// written into (the mail layout: mail/<key>.md and attachment/<key>.md lie in it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_dir: Option<String>,
     /// The job's run address: the name of its run folder in output_dir (status started).

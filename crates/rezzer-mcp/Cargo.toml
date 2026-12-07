@@ -6,6 +6,11 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["mail"]
+# A mail file given by path is read into the mail layout.
+mail = ["dep:rezzer-mail"]
+
 [dependencies]
 rezzer-collection = { path = "../rezzer-collection" }
 rezzer-detect = { path = "../rezzer-detect" }
@@ -21,7 +26,7 @@ anyhow.workspace = true
 base64.workspace = true
 percent-encoding.workspace = true
 rezzer-limits = { path = "../rezzer-limits" }
-rezzer-mail = { path = "../rezzer-mail" }
+rezzer-mail = { path = "../rezzer-mail", optional = true }
 
 [dev-dependencies]
 rezzer-read-text = { path = "../readers/rezzer-read-text" }

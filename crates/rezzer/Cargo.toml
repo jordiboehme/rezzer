@@ -20,11 +20,11 @@ fmt-xlsx = ["dep:rezzer-read-sheet", "rezzer-read-sheet/xlsx"]
 fmt-ods = ["dep:rezzer-read-sheet", "rezzer-read-sheet/ods"]
 fmt-pdf = ["dep:rezzer-read-pdf"]
 # EML and Apple Mail EMLX files.
-fmt-mail = ["dep:rezzer-read-mail", "dep:rezzer-mail"]
+fmt-mail = ["dep:rezzer-read-mail", "rezzer-cli/mail"]
 
 [dependencies]
 rezzer-limits = { path = "../rezzer-limits" }
-rezzer-cli = { path = "../rezzer-cli" }
+rezzer-cli = { path = "../rezzer-cli", default-features = false }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-read-text = { path = "../readers/rezzer-read-text", optional = true }
 rezzer-read-markdown = { path = "../readers/rezzer-read-markdown", optional = true }
@@ -32,7 +32,6 @@ rezzer-read-csv = { path = "../readers/rezzer-read-csv", optional = true }
 rezzer-read-sheet = { path = "../readers/rezzer-read-sheet", optional = true, default-features = false }
 rezzer-read-pdf = { path = "../readers/rezzer-read-pdf", optional = true }
 rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
-rezzer-mail = { path = "../rezzer-mail", optional = true }
 
 [dev-dependencies]
 rezzer-derez = { path = "../rezzer-derez" }

@@ -123,6 +123,8 @@ struct ReadArgs {
     address: Option<String>,
     // The angle brackets are help text for clap, not HTML.
     #[allow(rustdoc::invalid_html_tags)]
+    /// A mail file (.eml, .emlx, mbox) is written as mail/<key>.md and attachment/<key>.md in
+    /// <DIR>, and the answer lists the mail files. --json does not apply to it.
     /// Write <DIR>/<file name>.md (and <file name>.json with --json) instead of printing,
     /// for example budget.xlsx.md. Some names get a short hash added. A document over the
     /// part size is written as <file name>.md plus parts in a folder next to it,
@@ -146,7 +148,8 @@ struct ReadArgs {
     /// Read the password of an encrypted file from the first line of stdin. Needs a file path.
     #[arg(long)]
     password_stdin: bool,
-    /// Print the document model as JSON instead of Markdown.
+    /// Print the document model as JSON instead of Markdown. For a mail file it is the mail
+    /// alone, without its attachments.
     #[arg(long)]
     json: bool,
     /// Print only this page (1-based); the page count goes to stderr.
@@ -183,7 +186,7 @@ struct ReadArgs {
     /// once for more addresses. Used for a mail file (.eml, .emlx, mbox); with it the config
     /// key mail.account_addresses is not used.
     #[arg(long = "account-address", value_name = "ADDR")]
-    account_addresses: Vec<String>,
+    account_addresses: Vec<Address>,
 }
 
 #[derive(Debug, Args)]
@@ -229,13 +232,32 @@ struct ConvertArgs {
     /// An address of your own mailbox, to tell sent mail from received mail. Give it more than
     /// once for more addresses. With it the config key mail.account_addresses is not used.
     #[arg(long = "account-address", value_name = "ADDR")]
-    account_addresses: Vec<String>,
+    account_addresses: Vec<Address>,
+}
+
+/// One `--account-address` value. Its Debug never shows the address, so no log line or panic
+/// message that prints the arguments can leak it.
+#[derive(Clone)]
+struct Address(String);
+
+impl std::str::FromStr for Address {
+    type Err = std::convert::Infallible;
+
+    fn from_str(text: &str) -> Result<Address, Self::Err> {
+        Ok(Address(text.to_string()))
+    }
+}
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<address>")
+    }
 }
 
 /// The `--account-address` values as a request field: `None` without a flag (the config
 /// decides), else the list given.
-fn account_addresses(given: &[String]) -> Option<Vec<String>> {
-    (!given.is_empty()).then(|| given.to_vec())
+fn account_addresses(given: &[Address]) -> Option<Vec<String>> {
+    (!given.is_empty()).then(|| given.iter().map(|a| a.0.clone()).collect())
 }
 
 /// The most workers `--jobs` takes. Each worker is a thread and may hold an archive member
@@ -457,6 +479,33 @@ mod tests {
             e.render().to_string().replace("deres", "zzzzz"),
             none.render().to_string()
         );
+    }
+
+    #[test]
+    fn debug_of_the_args_shows_no_account_address() {
+        for args in [
+            vec![
+                "rezzer",
+                "read",
+                "m.eml",
+                "--account-address",
+                "secret.person@example.org",
+            ],
+            vec![
+                "rezzer",
+                "convert",
+                "dir",
+                "-o",
+                "out",
+                "--account-address",
+                "secret.person@example.org",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let shown = format!("{cli:?}");
+            assert!(!shown.contains("secret"), "{shown}");
+            assert!(shown.contains("account_addresses"), "{shown}");
+        }
     }
 
     #[test]
