@@ -377,6 +377,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
 
     if let Some(pics) = mapper.pics.take() {
         pics.losses(&mut l);
+        out.page.counts.spacers = u64::from(pics.spacers);
+        out.page.counts.tracking_pixels = u64::from(pics.tracking);
         state.pictures = pics.next;
         out.assets = pics.assets;
         out.blobs = pics.blobs;

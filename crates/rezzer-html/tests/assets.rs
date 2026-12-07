@@ -341,7 +341,7 @@ fn type_comes_from_the_bytes() {
     ));
     // Each listed type.
     let cases: [(&[u8], &str); 8] = [
-        (b"GIF89a\x01\0\x01\0\0\0\0", "image/gif"),
+        (b"GIF89a\x10\0\x10\0\0\0\0", "image/gif"),
         (b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
         (b"\0\0\0\x1cftypavif\0\0\0\0", "image/avif"),
         (b"\xff\x0a\x00\x00", "image/jxl"),
@@ -627,7 +627,7 @@ fn every_asset_id_is_safe() {
             "cid:b",
             "part-b",
             "image/gif",
-            b"GIF89a\x01\0\x01\0\0\0\0".to_vec(),
+            b"GIF89a\x10\0\x10\0\0\0\0".to_vec(),
         );
     let html = format!(
         "<img src=\"cid:A.B@Example.COM\"><img src=\"cid:b\"><img src=\"{}\">",
@@ -1130,22 +1130,42 @@ fn shared_sources_are_stored_once_per_picture_element() {
 }
 
 #[test]
-fn pictures_that_cannot_give_bytes_are_not_resolved() {
-    // No resolver: a relative address on a long base gives no bytes; it is not resolved.
+fn relative_pictures_resolve_against_a_base_within_a_bound() {
+    // Under a base a relative picture is remote: its address is resolved (the 8 KB base is
+    // copied) on the clock, and what is kept is charged to the address total, so the work
+    // per picture stays bounded.
     let base = format!("https://e.example/{}/", "b".repeat(8000));
-    let work = |n: usize| {
+    let work = |n: usize, base: Option<&str>| {
         let html: String = (0..n).map(|k| format!("<img src=\"x{k}.png\">")).collect();
         let caps = Caps::default();
         let mut i = input(html.as_bytes(), &caps);
-        i.base = Some(&base);
+        i.base = base;
         let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
-        run(&i);
-        htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0) - before
+        let body = run(&i);
+        let steps =
+            htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0) - before;
+        (body, steps)
     };
-    let (few, many) = (work(500), work(2000));
+    let (body, few) = work(500, Some(&base));
+    assert_eq!(body.page.pictures[0].kind, "remote");
+    let (_, many) = work(2000, Some(&base));
     if htmlparts::work_steps().is_some() {
-        // Resolving copies the 8 KB base: 1,500 more would add 12 M steps.
-        assert!(many <= few + 1500 * 2000, "{few} vs {many}");
+        // Resolving and storing go over the resolved address a few times at a step a byte
+        // (as for a link on that base): linear in the pictures, about 5 passes of the base.
+        assert!(
+            many <= few + 1500 * 8 * base.len() as u64,
+            "{few} vs {many}"
+        );
+        assert!(many >= few, "{few} vs {many}");
+    }
+    // Without a base a relative picture is local and kept as written: no base is copied,
+    // so the work per picture is that of a short address.
+    let (body, few) = work(500, None);
+    assert_eq!(body.page.pictures[0].kind, "local");
+    assert_eq!(body.page.pictures[0].target, "x0.png");
+    let (_, many) = work(2000, None);
+    if htmlparts::work_steps().is_some() {
+        assert!(many <= few + 1500 * 200, "{few} vs {many}");
     }
 }
 
@@ -1198,9 +1218,10 @@ impl PartResolver for CutAll {
 }
 
 #[test]
-fn pictures_with_no_bytes_leave_the_address_total_to_links() {
-    // With parts, remote pictures are `Elsewhere`: nothing is stored for them, so a link
-    // after many of them keeps its address under a small total.
+fn remote_pictures_share_the_address_total_with_links() {
+    // Remote pictures are listed, noted and marked: their addresses are stored and charged
+    // to the page's total like links. Under a small total the pictures fill it; the link
+    // after them keeps its text, its target is counted as not stored.
     let parts = Parts::default();
     let html = format!(
         "<p>{}<a href=\"https://e.example/after\">after</a></p>",
@@ -1215,9 +1236,17 @@ fn pictures_with_no_bytes_leave_the_address_total_to_links() {
     let mut i = input(html.as_bytes(), &caps);
     i.resolver = Some(&parts);
     let body = run(&i);
-    assert!(body.page.pictures.is_empty());
-    assert_eq!(body.page.link_list.len(), 1);
-    assert_eq!(body.page.link_list[0].target, "https://e.example/after");
+    assert_eq!(body.page.pictures.len(), 200);
+    assert!(!body.page.pictures[0].target.is_empty());
+    assert!(body.page.pictures[199].target.is_empty());
+    assert!(body.page.link_list.is_empty());
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.what.contains("1 link targets") && l.why == LossReason::Limit),
+        "{:?}",
+        body.losses
+    );
     // And with a part resolver that cuts every part, the notes past the total store nothing.
     let base = format!("https://e.example/{}/", "b".repeat(2000));
     let html: String = (0..50).map(|k| format!("<img src=\"x{k}.png\">")).collect();

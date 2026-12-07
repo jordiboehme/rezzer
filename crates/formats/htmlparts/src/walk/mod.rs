@@ -364,6 +364,14 @@ fn holds_no_content(local: &str) -> bool {
     )
 }
 
+/// True when an `input` is of type `image` (a picture that is a submit button). `type` is an
+/// enumerated attribute: matched ASCII case-insensitively and not trimmed, so `" image"` is an
+/// unknown value, which a browser reads as a text field.
+fn image_input(tree: &Tree, id: NodeId) -> bool {
+    tree.attr(id, "type")
+        .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+}
+
 /// HTML elements whose content later tasks read (form controls, C2a); left out and counted.
 fn not_read(local: &str) -> bool {
     matches!(local, "select" | "textarea")
@@ -914,7 +922,7 @@ pub fn walk(
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
                 }
-                if local == "img" {
+                if local == "img" || (local == "input" && image_input(tree, id)) {
                     w.picture(id);
                 }
                 if region {

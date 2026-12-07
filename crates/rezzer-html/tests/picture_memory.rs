@@ -130,3 +130,52 @@ fn cut_parts_on_a_long_base_do_not_hold_the_base_per_address() {
         "{small_peak} vs {large_peak}"
     );
 }
+
+#[test]
+fn remote_pictures_on_a_long_base_are_held_within_the_address_total() {
+    // Each distinct relative address is remote under the base and stored in its resolved
+    // form (8 KB). The stored copies (note, mark, listing, memo) are charged to the page's
+    // address total: past it nothing more is kept, so the held memory grows with the input.
+    let base = format!("https://e.example/{}/", "b".repeat(8000));
+    let page = |n: usize| -> String {
+        (0..n)
+            .map(|k| format!("<p><img src=\"x{k}.png\" alt=\"p\"></p>"))
+            .collect()
+    };
+    let small = page(3000);
+    let large = page(12_000);
+    let (b, small_peak) = peak_heap(|| run(&small, Some(&base), None));
+    assert_eq!(b.page.pictures.len(), 3000);
+    assert!(b.page.pictures.iter().all(|n| n.kind == "remote"));
+    let (b, large_peak) = peak_heap(|| run(&large, Some(&base), None));
+    assert_eq!(b.page.pictures.len(), 12_000);
+    // Keeping four 8 KB copies for each of the 9,000 more pictures would add 288 MB.
+    assert!(
+        large_peak <= small_peak + 9000 * 2048,
+        "{small_peak} vs {large_peak}"
+    );
+}
+
+#[test]
+fn many_places_of_remote_pictures_grow_with_the_input() {
+    // Distinct short remote addresses: each is noted, marked and listed once; the memory per
+    // picture is a small constant.
+    let distinct = |n: usize| -> String {
+        (0..n)
+            .map(|k| format!("<p><img src=\"https://e.example/{k}.png\"></p>"))
+            .collect()
+    };
+    let (b, few) = peak_heap(|| run(&distinct(2000), None, None));
+    assert_eq!(b.embedded.len(), 2000);
+    let (b, many) = peak_heap(|| run(&distinct(20_000), None, None));
+    assert_eq!(b.embedded.len(), 20_000);
+    assert!(many <= few + 18_000 * 4096, "{few} vs {many}");
+    // One address at many places: listed once, the places cost their notes and marks only.
+    let same = |n: usize| -> String { "<p><img src=\"https://e.example/one.png\"></p>".repeat(n) };
+    let (b, few) = peak_heap(|| run(&same(2000), None, None));
+    assert_eq!(b.embedded.len(), 1);
+    let (b, many) = peak_heap(|| run(&same(20_000), None, None));
+    assert_eq!(b.embedded.len(), 1);
+    assert_eq!(b.page.pictures.len(), 20_000);
+    assert!(many <= few + 18_000 * 4096, "{few} vs {many}");
+}

@@ -19,9 +19,24 @@
 //!
 //! What gives no asset is said: a part over the part cap (Limit), a `cid:` part that is not
 //! there (`part-missing`), bytes that are no picture, a `data:` URL that does not decode, and
-//! the unpacked limit. Remote and local addresses are not read here.
+//! the unpacked limit.
+//!
+//! Spacers and addresses the page does not carry (spec 12.2):
+//!
+//! - A PNG, GIF, WebP or BMP whose own header gives a width or height of
+//!   [`SPACER_MAX_PIXELS`] or less is a spacer: counted, not an asset
+//! - An address that names no part is remote (`http:`, `https:` and other schemes of a host,
+//!   `//host`) or local (relative with no base, `file:`). A relative address under a known
+//!   base is resolved, as a browser does, and is remote or local by the base. A local address
+//!   is kept as written: the model holds no path resolved against the page's folder. Neither
+//!   is fetched or read; each distinct address is listed once
+//! - A remote picture whose `width` and `height` are both 1 is a tracking pixel: counted, not
+//!   listed
+//! - A picture with no address, an address that names no file (`about:`, `blob:`,
+//!   `javascript:`) or one that cannot be used, and a relative one under a base that was not
+//!   used keep their alt text and are counted
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use htmlparts::{Caps, HInline, HPicture};
@@ -43,6 +58,13 @@ const MAX_NAMED: usize = 8;
 /// a few comments come before `<svg` in real files, well within this; a file that hides its
 /// root further is not taken for SVG (no asset, said), which is the safe side.
 const SVG_PROBE: usize = 4096;
+
+/// The largest width or height of a spacer, in pixels (Rezzer's call 32). Reason: the size is
+/// positive evidence from the picture's own header; a spacer GIF or a layout pixel is 1 or 2
+/// pixels in one direction at least, while the smallest real icons are 8 pixels and more. A
+/// share of the page's picture sizes would call a small icon a spacer on a page of
+/// thumbnails, so the cutoff is not taken from the page.
+pub(crate) const SPACER_MAX_PIXELS: u64 = 2;
 
 /// How many bytes count as one step of work for hashing, decoding and copying: these run at
 /// some bytes per nanosecond, while a step is a few nanoseconds of tree work.
@@ -78,6 +100,87 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
         return Some("image/x-icon");
     }
     is_svg(b).then_some("image/svg+xml")
+}
+
+/// The width and height a PNG, GIF, WebP or BMP gives in its own header; `None` for any
+/// other type and for a header too short to give them (no evidence).
+pub(crate) fn pixel_size(b: &[u8], mime: &str) -> Option<(u64, u64)> {
+    let u16le = |i: usize| {
+        b.get(i..i + 2)
+            .map(|x| u64::from(u16::from_le_bytes([x[0], x[1]])))
+    };
+    let u24le = |i: usize| {
+        b.get(i..i + 3)
+            .map(|x| u64::from(u32::from_le_bytes([x[0], x[1], x[2], 0])))
+    };
+    let u32le = |i: usize| {
+        b.get(i..i + 4)
+            .map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+    };
+    let u32be = |i: usize| {
+        b.get(i..i + 4)
+            .map(|x| u64::from(u32::from_be_bytes([x[0], x[1], x[2], x[3]])))
+    };
+    match mime {
+        // The first chunk is the header: width and height after its length and name.
+        "image/png" if b.get(12..16) == Some(b"IHDR") => Some((u32be(16)?, u32be(20)?)),
+        // The logical screen: the size every frame is drawn in.
+        "image/gif" => Some((u16le(6)?, u16le(8)?)),
+        "image/webp" => match b.get(12..16)? {
+            // Lossy: a frame tag, the start code, then 14 bits each.
+            b"VP8 " if b.get(23..26) == Some(&[0x9d, 0x01, 0x2a]) => {
+                Some((u16le(26)? & 0x3fff, u16le(28)? & 0x3fff))
+            }
+            // Lossless: a signature byte, then width - 1 and height - 1 in 14 bits each.
+            b"VP8L" if b.get(20) == Some(&0x2f) => {
+                let v = u64::from(u32le(21)?);
+                Some(((v & 0x3fff) + 1, ((v >> 14) & 0x3fff) + 1))
+            }
+            // Extended: the canvas, width - 1 and height - 1 in 24 bits each.
+            b"VP8X" => Some((u24le(24)? + 1, u24le(27)? + 1)),
+            _ => None,
+        },
+        "image/bmp" => match u32le(14)? {
+            // The old core header: 16-bit width and height.
+            12 => Some((u16le(18)?, u16le(20)?)),
+            // The info headers: a signed width and height (a negative height is top-down).
+            n if n >= 40 => {
+                let w = i32::from_le_bytes(b.get(18..22)?.try_into().ok()?);
+                let h = i32::from_le_bytes(b.get(22..26)?.try_into().ok()?);
+                Some((u64::from(w.unsigned_abs()), u64::from(h.unsigned_abs())))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// True when the picture's own header says it is a spacer (see [`SPACER_MAX_PIXELS`]).
+fn is_spacer(b: &[u8], mime: &str) -> bool {
+    pixel_size(b, mime).is_some_and(|(w, h)| w.min(h) <= SPACER_MAX_PIXELS)
+}
+
+/// True when a `width` or `height` attribute is 1 pixel, by the HTML rules for parsing
+/// dimension values: white space first, digits, an optional fraction; a `%` makes it a
+/// percentage; anything after is ignored (`1px` is 1).
+fn one_pixel(v: Option<&str>) -> bool {
+    let Some(v) = v else {
+        return false;
+    };
+    let v = v.trim_start_matches([' ', '\t', '\n', '\x0c', '\r']);
+    let int = v.bytes().take_while(u8::is_ascii_digit).count();
+    if int == 0 || v[..int].trim_start_matches('0') != "1" {
+        return false;
+    }
+    let mut rest = &v[int..];
+    if let Some(f) = rest.strip_prefix('.') {
+        let n = f.bytes().take_while(u8::is_ascii_digit).count();
+        if f[..n].bytes().any(|c| c != b'0') {
+            return false;
+        }
+        rest = &f[n..];
+    }
+    !rest.starts_with('%')
 }
 
 /// True when the bytes start (after a byte order mark, white space, an XML declaration,
@@ -165,6 +268,27 @@ fn caption_text(list: &[HInline]) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// An address no part has: remote or local, with its stored form. `resolved` is the address
+/// resolved against the page's base (the address itself, cleaned, when there is none).
+fn elsewhere(src: &str, resolved: &str) -> (Outcome, &'static str, String) {
+    let remote = || (Outcome::Remote, "remote", htmlparts::stored_href(resolved));
+    // A local address is kept as written: resolved against a `file:` base it would hold a
+    // path on the machine that saved the page.
+    let local = || (Outcome::Local, "local", htmlparts::stored_href(src));
+    match htmlparts::scheme(resolved).as_deref() {
+        Some("file") => local(),
+        // Schemes that name no file a reader could fetch: a placeholder (`about:blank`), a
+        // browser's memory (`blob:`), a script.
+        Some(
+            "about" | "blob" | "javascript" | "vbscript" | "livescript" | "chrome" | "filesystem",
+        ) => (Outcome::Unusable, "", String::new()),
+        Some(_) => remote(),
+        // No base: a scheme-relative address names a host, any other is a path.
+        None if resolved.trim_start().starts_with("//") => remote(),
+        None => local(),
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
     rezzer_model::text::hex(&Sha256::digest(bytes))
@@ -187,11 +311,35 @@ pub(crate) enum Outcome {
     TooLarge,
     /// The unpacked limit was reached before it.
     Unpacked,
-    /// Not a picture Rezzer has the bytes of (remote, local): not read here.
+    /// No part has the address (only while parts are looked up): remote or local.
     Elsewhere,
     /// The time limit stopped the reading of picture addresses before it.
     Unread,
+    /// A picture whose own header makes it a spacer.
+    Spacer,
+    /// An address of a host, never fetched.
+    Remote,
+    /// A path next to the page or on the reader's machine, never read.
+    Local,
+    /// A remote picture of 1 by 1 (a place, not an address).
+    Tracking,
+    /// A relative address under a base that was not used.
+    NoBase,
+    /// An address that names no file or cannot be used.
+    Unusable,
 }
+
+/// Why an address was not resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unresolved {
+    /// It needs the page's base, which was not used.
+    NoBase,
+    /// Login details in its path or an invalid host.
+    Unusable,
+}
+
+/// The kinds of losses located at their first picture.
+const LOSS_KINDS: usize = 8;
 
 /// The index of an outcome's loss in [`Pictures::first_place`]; `None` for an outcome that
 /// gives no loss of its own.
@@ -203,16 +351,33 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         Outcome::TooLarge => 3,
         Outcome::Unpacked => 4,
         Outcome::Unread => 5,
-        Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return None,
+        Outcome::Remote => 6,
+        Outcome::Local => 7,
+        Outcome::Asset(_)
+        | Outcome::Missing
+        | Outcome::Elsewhere
+        | Outcome::Spacer
+        | Outcome::Tracking
+        | Outcome::NoBase
+        | Outcome::Unusable => return None,
     })
+}
+
+/// What is known of an address as written (see [`Pictures::by_written`]).
+struct Memo {
+    outcome: Outcome,
+    kind: &'static str,
+    target: Rc<str>,
+    /// A remote or local address was given to the caller to list.
+    listed: bool,
 }
 
 /// One picture as found: what became of it, the kind of its note, and its address in the
 /// stored form (a `data:` URL reduced to its type and size).
 pub(crate) struct Found {
     pub(crate) outcome: Outcome,
-    /// The `PictureNote.kind`: `data`, `part` or `part-missing`; empty for
-    /// [`Outcome::Elsewhere`].
+    /// The `PictureNote.kind`: `data`, `part`, `part-missing`, `remote` or `local`; empty
+    /// for a picture with no note.
     pub(crate) kind: &'static str,
     /// The address in its stored form, for the note and the mark in the text.
     pub(crate) target: String,
@@ -223,6 +388,9 @@ pub(crate) struct Found {
     pub(crate) dropped: Option<String>,
     /// The stored address of a `cid:` part that is not there, the first time it is met.
     pub(crate) missing: Option<String>,
+    /// A remote or local address the first time a place that is no tracking pixel names
+    /// it: the caller lists it.
+    pub(crate) list: Option<String>,
 }
 
 /// The pictures of one body.
@@ -243,13 +411,16 @@ pub(crate) struct Pictures<'a> {
     missing: Option<String>,
     /// The note number of the first place of each kind of picture that gave no asset (see
     /// [`Pictures::noted`]), for the location of its loss.
-    first_place: [Option<usize>; 6],
+    first_place: [Option<usize>; LOSS_KINDS],
     /// What became of each address as written, with its note kind and stored form: an
     /// address named many times is resolved, decoded and hashed once. The key is the walk's
     /// own `src`, moved here, not a copy. The stored form of a part address (it copies the
     /// base) is kept only when it makes a note, charged to the page's address total; past
     /// the total it is not kept, and the note stores no address either.
-    by_written: HashMap<String, (Outcome, &'static str, Rc<str>)>,
+    by_written: HashMap<String, Memo>,
+    /// The SHA-256 of each remote or local address listed: two written forms of one
+    /// address are listed once.
+    listed: HashSet<[u8; 32]>,
     /// The outcome of each resolved part address (two written forms may name one part),
     /// keyed by the SHA-256 of the address: a resolved address copies the base, and keeping
     /// it for each distinct address would hold the base once per picture.
@@ -284,6 +455,17 @@ pub(crate) struct Pictures<'a> {
     /// places left unread.
     stopped: Option<&'static str>,
     unread: u32,
+    /// Places of spacers and of tracking pixels.
+    pub(crate) spacers: u32,
+    pub(crate) tracking: u32,
+    /// Places of remote and of local pictures (tracking pixels not among them).
+    remote: u32,
+    local: u32,
+    /// Pictures with no address, under a base that was not used, and with an address that
+    /// cannot be used.
+    no_address: u32,
+    no_base: u32,
+    unusable: u32,
 }
 
 impl<'a> Pictures<'a> {
@@ -307,8 +489,9 @@ impl<'a> Pictures<'a> {
             used: BTreeSet::new(),
             captioned: Vec::new(),
             missing: None,
-            first_place: [None; 6],
+            first_place: [None; LOSS_KINDS],
             by_written: HashMap::new(),
+            listed: HashSet::new(),
             by_address: HashMap::new(),
             caption_texts: HashMap::new(),
             caption_bytes: 0,
@@ -326,24 +509,40 @@ impl<'a> Pictures<'a> {
             resolved: 0,
             stopped: None,
             unread: 0,
+            spacers: 0,
+            tracking: 0,
+            remote: 0,
+            local: 0,
+            no_address: 0,
+            no_base: 0,
+            unusable: 0,
         }
     }
 
     /// Reads one picture's address. `resolve` gives an address resolved against the page's
-    /// base with no fragment (`None` when it cannot be resolved); it is called only when the
-    /// body has parts, as no other address can give bytes. `None` for a picture with
-    /// no address and no `data:` URL the parser dropped.
+    /// base with no fragment; it is called on the clock, once per address as written.
+    /// `keep` charges a stored form to the page's address total. `None` for a picture with
+    /// no address and no `data:` URL the parser dropped (counted).
     pub(crate) fn read(
         &mut self,
         p: &mut HPicture,
-        resolve: impl FnOnce(&str) -> Option<String>,
+        resolve: impl FnOnce(&str) -> Result<String, Unresolved>,
         keep: impl FnOnce(usize) -> bool,
     ) -> Option<Found> {
         let dropped = p.data_cut.as_ref().map(|c| format!("data:{}", c.mime));
-        let Some(src) = p.src.take() else {
+        // An empty `src` names nothing: a browser then takes the `srcset`.
+        let src = p
+            .src
+            .take()
+            .filter(|s| !s.trim_ascii().is_empty())
+            .or_else(|| p.srcset.first().cloned());
+        let Some(src) = src else {
             // Dropped by the parser for its size (said with the parse caps) and no other
             // candidate: the picture stays marked with its type.
-            let target = dropped?;
+            let Some(target) = dropped else {
+                self.no_address = self.no_address.saturating_add(1);
+                return None;
+            };
             return Some(Found {
                 outcome: Outcome::TooLarge,
                 kind: "data",
@@ -351,21 +550,42 @@ impl<'a> Pictures<'a> {
                 data: true,
                 dropped: None,
                 missing: None,
+                list: None,
             });
         };
         crate::work::add(1);
-        let (outcome, kind, target) = match self.by_written.get(&src) {
-            Some((o, k, t)) => (*o, *k, t.to_string()),
-            None => {
-                let (o, k, t) = self.first(&src, p, resolve);
-                let t: Rc<str> = if k == "data" || t.is_empty() || keep(t.len()) {
-                    t.into()
-                } else {
-                    Rc::from("")
-                };
-                self.by_written.insert(src, (o, k, Rc::clone(&t)));
-                (o, k, t.to_string())
-            }
+        let memo = if self.by_written.contains_key(&src) {
+            self.by_written.get_mut(&src)?
+        } else {
+            let (o, k, t) = self.first(&src, p, resolve);
+            let t: Rc<str> = if k == "data" || t.is_empty() || keep(t.len()) {
+                t.into()
+            } else {
+                Rc::from("")
+            };
+            self.by_written.entry(src).or_insert(Memo {
+                outcome: o,
+                kind: k,
+                target: t,
+                listed: false,
+            })
+        };
+        let (mut outcome, kind, target) = (memo.outcome, memo.kind, memo.target.to_string());
+        if outcome == Outcome::Remote
+            && one_pixel(p.width.as_deref())
+            && one_pixel(p.height.as_deref())
+        {
+            outcome = Outcome::Tracking;
+        }
+        let list = if matches!(outcome, Outcome::Remote | Outcome::Local)
+            && !memo.listed
+            && !target.is_empty()
+        {
+            memo.listed = true;
+            let key: [u8; 32] = Sha256::digest(target.as_bytes()).into();
+            self.listed.insert(key).then(|| target.clone())
+        } else {
+            None
         };
         self.count(outcome);
         self.joined(outcome, p);
@@ -376,6 +596,7 @@ impl<'a> Pictures<'a> {
             target,
             dropped,
             missing: self.missing.take(),
+            list,
         })
     }
 
@@ -401,16 +622,11 @@ impl<'a> Pictures<'a> {
         &mut self,
         src: &str,
         p: &HPicture,
-        resolve: impl FnOnce(&str) -> Option<String>,
+        resolve: impl FnOnce(&str) -> Result<String, Unresolved>,
     ) -> (Outcome, &'static str, String) {
         if is_data(src) {
             let target = htmlparts::stored_href(src);
             return (self.data(src, p), "data", target);
-        }
-        // With no parts only a `cid:` address says something (its part is missing); any
-        // other address has its bytes elsewhere: not resolved (resolving copies the base).
-        if self.resolver.is_none() && !is_cid(src) {
-            return (Outcome::Elsewhere, "", String::new());
         }
         if self.stopped.is_some() {
             return (Outcome::Unread, "", String::new());
@@ -424,24 +640,37 @@ impl<'a> Pictures<'a> {
             self.stopped = Some(hit.limit);
             return (Outcome::Unread, "", String::new());
         }
-        let resolved = resolve(src).unwrap_or_else(|| src.to_owned());
-        crate::work::add(resolved.len() as u64 / BYTES_PER_STEP);
-        let key: [u8; 32] = Sha256::digest(resolved.as_bytes()).into();
-        let (outcome, kind) = match self.by_address.get(&key) {
-            Some(&found) => found,
-            None => {
-                let found = self.part(src, &resolved, p);
-                self.by_address.insert(key, found);
-                found
+        let resolved = resolve(src);
+        if let Ok(r) = &resolved {
+            crate::work::add(r.len() as u64 / BYTES_PER_STEP);
+        }
+        // Only parts give bytes: with no parts only a `cid:` address says something (its
+        // part is missing).
+        if self.resolver.is_some() || is_cid(src) {
+            // A part is named without the fragment.
+            let r = match &resolved {
+                Ok(r) => r.split('#').next().unwrap_or(r),
+                Err(_) => src,
+            };
+            let key: [u8; 32] = Sha256::digest(r.as_bytes()).into();
+            let (outcome, kind) = match self.by_address.get(&key) {
+                Some(&found) => found,
+                None => {
+                    let found = self.part(src, r, p);
+                    self.by_address.insert(key, found);
+                    found
+                }
+            };
+            if outcome != Outcome::Elsewhere {
+                // The stored form is made only for a note; the caller charges it.
+                return (outcome, kind, htmlparts::stored_href(r));
             }
-        };
-        // The stored form is made only for a note; the caller charges it to the page total.
-        let target = if outcome == Outcome::Elsewhere {
-            String::new()
-        } else {
-            htmlparts::stored_href(&resolved)
-        };
-        (outcome, kind, target)
+        }
+        match resolved {
+            Ok(r) => elsewhere(src, &r),
+            Err(Unresolved::NoBase) => (Outcome::NoBase, "", String::new()),
+            Err(Unresolved::Unusable) => (Outcome::Unusable, "", String::new()),
+        }
     }
 
     /// Counts a place of a picture that gave no asset, by why.
@@ -453,6 +682,12 @@ impl<'a> Pictures<'a> {
             Outcome::TooLarge => &mut self.too_large,
             Outcome::Unpacked => &mut self.unpacked_left,
             Outcome::Unread => &mut self.unread,
+            Outcome::Spacer => &mut self.spacers,
+            Outcome::Tracking => &mut self.tracking,
+            Outcome::Remote => &mut self.remote,
+            Outcome::Local => &mut self.local,
+            Outcome::NoBase => &mut self.no_base,
+            Outcome::Unusable => &mut self.unusable,
             Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return,
         };
         *n = n.saturating_add(1);
@@ -530,7 +765,9 @@ impl<'a> Pictures<'a> {
                 }
             }
         };
-        if let Outcome::Asset(_) = outcome {
+        // A spacer part is read and understood: used, so a mail reader does not list it as
+        // an attachment.
+        if matches!(outcome, Outcome::Asset(_) | Outcome::Spacer) {
             self.used.insert(part.id.clone());
         }
         self.by_part.insert(part.id, outcome);
@@ -551,11 +788,16 @@ impl<'a> Pictures<'a> {
         }
     }
 
-    /// The type of picture bytes and their hash; the outcome when they are no picture.
+    /// The type of picture bytes and their hash; the outcome when they are no picture or a
+    /// spacer.
     fn check(&mut self, bytes: &[u8]) -> Result<(&'static str, String), Outcome> {
         let Some(mime) = picture_type(bytes) else {
             return Err(Outcome::NotPicture);
         };
+        // Before hashing and before any unpacked charge: a spacer is never an asset.
+        if is_spacer(bytes, mime) {
+            return Err(Outcome::Spacer);
+        }
         Ok((mime, sha256(bytes)))
     }
 
@@ -717,6 +959,87 @@ impl<'a> Pictures<'a> {
                     self.caps.max_caption_bytes, self.captions_over
                 ),
                 LossReason::Limit,
+            );
+        }
+        if self.spacers > 0 || self.tracking > 0 {
+            let mut what = Vec::new();
+            if self.spacers > 0 {
+                what.push(format!(
+                    "{} spacer pictures ({SPACER_MAX_PIXELS} pixels wide or high or less by their \
+                     own header)",
+                    self.spacers
+                ));
+            }
+            if self.tracking > 0 {
+                what.push(format!(
+                    "{} tracking pictures (remote, 1 by 1 pixel)",
+                    self.tracking
+                ));
+            }
+            l.info(
+                PICTURES,
+                format!(
+                    "{} were left out: they show nothing; they are counted, not extracted or \
+                     listed",
+                    what.join(" and ")
+                ),
+                LossReason::Unsupported,
+            );
+        }
+        if self.remote > 0 {
+            l.info(
+                &self.place(6),
+                format!(
+                    "{} pictures at remote addresses were not fetched; their addresses are \
+                     listed",
+                    self.remote
+                ),
+                LossReason::NotImplemented,
+            );
+        }
+        if self.local > 0 {
+            l.info(
+                &self.place(7),
+                format!(
+                    "{} pictures in files next to the page or on the machine that saved it \
+                     are not read; their paths are listed as written",
+                    self.local
+                ),
+                LossReason::NotImplemented,
+            );
+        }
+        if self.no_address > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures have no address (no src or srcset; lazy loading attributes \
+                     such as data-src are not read); their alt text is kept",
+                    self.no_address
+                ),
+                LossReason::NotImplemented,
+            );
+        }
+        if self.no_base > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures are relative to a base address that was not used; where they \
+                     are is not known, their alt text is kept",
+                    self.no_base
+                ),
+                LossReason::Limit,
+            );
+        }
+        if self.unusable > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures have an address that names no file (about:, blob:, \
+                     javascript: and the like), holds login details in its path or names an \
+                     invalid host; it is not stored, their alt text is kept",
+                    self.unusable
+                ),
+                LossReason::Unsupported,
             );
         }
         if let Some(max) = self.unpacked {

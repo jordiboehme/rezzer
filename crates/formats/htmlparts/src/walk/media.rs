@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Pictures (spec 12.1): the facts of an `img` where it stands in the text.
+//! Pictures (spec 12.1): the facts of an `img` where it stands in the text. An `input` of
+//! type `image` is a picture too (its `src` and `alt`).
 //!
 //! - The address: `src`; else the first `srcset` candidate. In a `picture` the `img` inside
 //!   it is the picture; the `srcset` candidates of its `source` elements are listed as
@@ -47,6 +48,8 @@ pub struct HPicture {
     /// `picture`, in order. Held once per `picture` and shared by every `img` in it.
     pub sources: Rc<[String]>,
     pub alt: Option<String>,
+    /// The `title` attribute, white space folded; an empty one is none.
+    pub title: Option<String>,
     /// A figure's caption is held once and shared by every picture of the figure.
     pub caption: Option<Rc<[HInline]>>,
     pub decorative: bool,
@@ -252,7 +255,8 @@ fn picture_sources(tree: &Tree, picture: NodeId) -> Rc<[String]> {
 }
 
 impl Walker<'_> {
-    /// An `img` where it stands: a picture in the text, or counted in preformatted text,
+    /// An `img` (or an `input type=image`, a picture that is a button) where it stands: a
+    /// picture in the text, or counted in preformatted text,
     /// which holds text only.
     pub(super) fn picture(&mut self, id: NodeId) {
         if self.mode() == super::Mode::Code {
@@ -313,6 +317,10 @@ impl Walker<'_> {
             srcset,
             sources,
             alt,
+            title: tree
+                .attr(id, "title")
+                .map(collapse)
+                .filter(|t| !t.is_empty()),
             caption,
             decorative: !decorative_by.is_empty(),
             decorative_by,

@@ -454,3 +454,33 @@ fn data_url_over_the_cap_keeps_the_picture_marked() {
         })
     );
 }
+
+#[test]
+fn input_of_type_image_is_a_picture() {
+    let p = one("<form><input type=\"image\" src=\"go.png\" alt=\"Go\" width=\"20\"></form>");
+    assert_eq!(p.src, s("go.png"));
+    assert_eq!(p.alt, s("Go"));
+    assert_eq!(p.width, s("20"));
+    // The type is matched without case.
+    assert_eq!(
+        one("<input type=\"IMAGE\" src=\"go.png\">").src,
+        s("go.png")
+    );
+    // Other inputs, a type with white space (an unknown value: a text field) and a hidden
+    // input are no picture.
+    for html in [
+        "<input type=\"text\" src=\"go.png\">",
+        "<input src=\"go.png\">",
+        "<input type=\" image\" src=\"go.png\">",
+        "<input type=\"hidden\" src=\"go.png\">",
+    ] {
+        assert!(pics(html).is_empty(), "{html}");
+    }
+}
+
+#[test]
+fn the_title_is_kept_apart_from_the_alt_text() {
+    let p = one("<img src=\"a.png\" alt=\"A\" title=\"  Big \n A \">");
+    assert_eq!((p.alt, p.title), (s("A"), s("Big A")));
+    assert_eq!(one("<img src=\"a.png\" title=\" \">").title, None);
+}
