@@ -18,6 +18,7 @@ mod links;
 mod losses;
 mod map;
 mod page;
+mod sniff;
 mod work;
 
 #[doc(hidden)]

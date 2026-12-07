@@ -133,3 +133,45 @@ fn inline_svgs_without_a_caption_grow_with_the_page() {
     );
     assert!(large_peak <= 40 * large_in, "{large_peak} for {large_in}");
 }
+
+#[test]
+fn a_huge_text_past_the_svg_room_is_not_escaped_whole() {
+    // One text node of 4 MB past a room of 64 KiB: `>` escapes to four times its size, `a`
+    // to its own size. The writer stops at the room, so both hold about the same memory.
+    let caps = Caps {
+        max_svg_bytes: 64 << 10,
+        ..Caps::default()
+    };
+    let page = |c: &str| {
+        format!(
+            "<p><svg><rect width=\"1\"/><text>{}</text></svg></p>",
+            c.repeat(4 << 20)
+        )
+    };
+    let run_with = |html: &str| {
+        let i = BodyInput {
+            bytes: html.as_bytes(),
+            name: "page.html",
+            transport_charset: None,
+            declared_mime: None,
+            base: None,
+            resolver: None,
+            anchor_prefix: "",
+            asset_prefix: "",
+            loss_prefix: "",
+            chrome: Chrome::Off,
+            extract_assets: true,
+            caps: &caps,
+        };
+        read_body(
+            &i,
+            &mut BodyState::default(),
+            &Budget::new(Limits::default()),
+        )
+    };
+    let (gt, gt_peak) = peak_heap(|| run_with(&page(">")));
+    let (a, a_peak) = peak_heap(|| run_with(&page("a")));
+    assert!(gt.assets.is_empty() && a.assets.is_empty());
+    eprintln!("peak with > {gt_peak}, with a {a_peak}");
+    assert!(gt_peak <= a_peak + a_peak / 5, "{gt_peak} against {a_peak}");
+}

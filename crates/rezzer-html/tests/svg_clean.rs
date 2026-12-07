@@ -900,3 +900,173 @@ fn a_link_with_no_text_adds_no_drawn_text() {
     assert!(!all.contains("Text in the picture"), "{all}");
     assert!(!all.contains("#r"), "{all}");
 }
+
+// Fix round 3 (re-review 2).
+
+/// The SVG with a handler and a script, as UTF-16LE or UTF-32LE with a byte order mark.
+fn wide_svg(width: usize) -> Vec<u8> {
+    let text = "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"TOKW()\"><script>TOKWb()\
+                </script><rect width=\"5\" height=\"5\"/></svg>";
+    let mut v = if width == 2 {
+        vec![0xff, 0xfe]
+    } else {
+        vec![0xff, 0xfe, 0, 0]
+    };
+    for c in text.chars() {
+        let u = c as u32;
+        v.extend(&u.to_le_bytes()[..width]);
+    }
+    v
+}
+
+fn media_asset(kind: &str, declared: &str, bytes: &[u8]) -> Body {
+    read(&format!(
+        "<{kind} src=\"data:{declared};base64,{}\"></{kind}>",
+        b64(bytes)
+    ))
+}
+
+/// A UTF-16LE SVG that is also two MPEG frames: the mark `FF FE` and a space read as a Layer I
+/// header of 68 bytes, and U+FEFF and a space in a comment at byte 68 as the second.
+fn wide_mpeg_polyglot() -> Vec<u8> {
+    let mut text = String::from(" <!--");
+    while text.chars().count() < 33 {
+        text.push('x');
+    }
+    text.push('\u{feff}');
+    text.push_str(
+        " --><svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"TOKP()\">\
+                   <rect width=\"5\" height=\"5\"/></svg>",
+    );
+    let mut v = vec![0xff, 0xfe];
+    for u in text.encode_utf16() {
+        v.extend(u.to_le_bytes());
+    }
+    assert_eq!(&v[68..72], &[0xff, 0xfe, 0x20, 0x00]);
+    v
+}
+
+#[test]
+fn a_wide_svg_that_also_reads_as_mpeg_frames_is_no_media_asset() {
+    let b = media_asset("audio", "audio/mpeg", &wide_mpeg_polyglot());
+    assert!(b.assets.is_empty(), "{:?}", b.assets);
+}
+
+#[test]
+fn wide_svg_with_a_byte_order_mark_is_never_a_media_asset() {
+    for width in [2, 4] {
+        for (kind, declared) in [("audio", "audio/mpeg"), ("video", "video/mp4")] {
+            let b = media_asset(kind, declared, &wide_svg(width));
+            assert!(b.assets.is_empty(), "{width} {kind}: {:?}", b.assets);
+        }
+        let b = read(&format!(
+            "<p><img alt=\"w\" src=\"data:image/svg+xml;base64,{}\"></p>",
+            b64(&wide_svg(width))
+        ));
+        assert!(b.assets.is_empty(), "{:?}", b.assets);
+    }
+}
+
+/// One MPEG-1 Layer III frame: header `FF FB 90 64` (128 kbit/s, 44.1 kHz), 417 bytes.
+fn mp3_frame() -> Vec<u8> {
+    let mut v = vec![0xff, 0xfb, 0x90, 0x64];
+    v.resize(417, 0);
+    v
+}
+
+/// An ADTS AAC frame of 16 bytes (44.1 kHz).
+fn adts_frame() -> Vec<u8> {
+    let mut v = vec![0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc];
+    v.resize(16, 0);
+    v
+}
+
+fn audio_mime(bytes: &[u8]) -> Option<String> {
+    let b = media_asset("audio", "audio/mpeg", bytes);
+    b.assets.first().map(|a| a.mime.clone())
+}
+
+#[test]
+fn mpeg_audio_needs_two_frames_or_a_tag_and_a_frame() {
+    let pair = [mp3_frame(), mp3_frame()].concat();
+    assert_eq!(audio_mime(&pair).as_deref(), Some("audio/mpeg"));
+    // One frame alone, a reserved bitrate, a reserved sample rate: no asset.
+    assert_eq!(audio_mime(&mp3_frame()), None);
+    let mut bad = pair.clone();
+    bad[2] = 0xf0;
+    bad[419] = 0xf0;
+    assert_eq!(audio_mime(&bad), None);
+    let mut bad = pair.clone();
+    bad[2] = 0x9c;
+    bad[419] = 0x9c;
+    assert_eq!(audio_mime(&bad), None);
+    // An ID3 tag, then a frame.
+    let mut tagged = b"ID3\x03\x00\x00\x00\x00\x00\x0a".to_vec();
+    tagged.extend([0u8; 10]);
+    tagged.extend(mp3_frame());
+    assert_eq!(audio_mime(&tagged).as_deref(), Some("audio/mpeg"));
+    let mut tag_only = b"ID3\x03\x00\x00\x00\x00\x00\x0a".to_vec();
+    tag_only.extend([0u8; 10]);
+    tag_only.extend(b"<svg>");
+    assert_eq!(audio_mime(&tag_only), None);
+    // ADTS: two frames, both ways.
+    let pair = [adts_frame(), adts_frame()].concat();
+    assert_eq!(audio_mime(&pair).as_deref(), Some("audio/aac"));
+    assert_eq!(audio_mime(&adts_frame()), None);
+}
+
+#[test]
+fn other_media_containers_are_checked_both_ways() {
+    // Ogg: version 0 and a whole page header.
+    let mut ogg = b"OggS\x00\x02".to_vec();
+    ogg.extend([0u8; 20]);
+    ogg.push(1);
+    ogg.push(3);
+    ogg.extend([0u8; 3]);
+    assert_eq!(audio_mime(&ogg).as_deref(), Some("audio/ogg"));
+    let mut bad = ogg.clone();
+    bad[4] = 1;
+    assert_eq!(audio_mime(&bad), None);
+    // FLAC: a STREAMINFO block of 34 bytes first.
+    let mut flac = b"fLaC\x80\x00\x00\x22".to_vec();
+    flac.extend([0u8; 34]);
+    assert_eq!(audio_mime(&flac).as_deref(), Some("audio/flac"));
+    let mut bad = flac.clone();
+    bad[7] = 0x10;
+    assert_eq!(audio_mime(&bad), None);
+    // WAV: a fmt chunk first.
+    let mut wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00".to_vec();
+    wav.extend([0u8; 16]);
+    assert_eq!(audio_mime(&wav).as_deref(), Some("audio/wav"));
+    let mut bad = wav.clone();
+    bad[12..16].copy_from_slice(b"data");
+    assert_eq!(audio_mime(&bad), None);
+    // WebM: an EBML header that names its document type.
+    let webm = b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm".to_vec();
+    assert_eq!(audio_mime(&webm).as_deref(), Some("audio/webm"));
+    let bad = b"\x1a\x45\xdf\xa3\x88\x42\x86\x81\x01\x42\xf7\x81\x01".to_vec();
+    assert_eq!(audio_mime(&bad), None);
+}
+
+#[test]
+fn the_ftyp_lower_bound_is_sixteen_bytes() {
+    let pic = |bytes: &[u8]| {
+        read(&format!(
+            "<p><img alt=\"a\" src=\"data:image/avif;base64,{}\"></p>",
+            b64(bytes)
+        ))
+    };
+    assert_eq!(pic(&ftyp(16, b"avif")).assets[0].mime, "image/avif");
+    assert!(pic(&ftyp(12, b"avif")).assets.is_empty());
+}
+
+#[test]
+fn links_in_title_and_desc_are_counted() {
+    let b = read_xhtml(
+        "<p><svg:svg><svg:title>T<svg:a xlink:href=\"javascript:TOKT()\">x</svg:a></svg:title>\
+         <svg:desc>D<svg:a xlink:href=\"vbscript:TOKD\">y</svg:a></svg:desc>\
+         <svg:rect width=\"1\"/></svg:svg></p>",
+    );
+    clean_of(&b, &["TOKT", "TOKD"]);
+    counted(&b, "event handlers", 2);
+}

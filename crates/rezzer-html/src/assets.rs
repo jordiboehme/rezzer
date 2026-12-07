@@ -80,7 +80,7 @@ const MAX_FTYP_BYTES: u32 = 4096;
 
 /// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
 /// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
-fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
+pub(crate) fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
     let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
     (b.get(4..8) == Some(b"ftyp") && (16..=MAX_FTYP_BYTES).contains(&size) && size % 4 == 0)
         .then(|| b.get(8..12))
@@ -93,6 +93,10 @@ fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
 pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
     if is_svg(b) {
         return Some("image/svg+xml");
+    }
+    // Text in UTF-16 or UTF-32 is never a picture: an SVG reader may read it as SVG.
+    if crate::sniff::wide_text(b) {
+        return None;
     }
     let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
     if at(0, b"\x89PNG\r\n\x1a\n") {
@@ -124,53 +128,7 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// The type of an audio, video or caption file by its own signature (spec 12.5); `None` for
-/// anything else, so bytes of no such type give no asset. `kind` is the element (`audio` or
-/// `video`): it tells the audio and video forms of one container apart (WebM, Ogg, MP4),
-/// which the signature alone does not. A caption track (`track`) is WebVTT only.
-pub(crate) fn media_type(b: &[u8], kind: &str, track: bool) -> Option<&'static str> {
-    let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
-    if track {
-        return (at(0, b"WEBVTT") || at(0, b"\xef\xbb\xbfWEBVTT")).then_some("text/vtt");
-    }
-    // SVG bytes are never a media file (they would be written uncleaned).
-    if is_svg(b) {
-        return None;
-    }
-    let audio = kind == "audio";
-    if at(4, b"ftyp") {
-        return match ftyp_brand(b) {
-            // AVIF is a picture in the same box format.
-            Some(b"avif" | b"avis") => None,
-            Some(b"M4A " | b"M4B ") => Some("audio/mp4"),
-            Some(b"qt  ") => Some("video/quicktime"),
-            Some(_) if audio => Some("audio/mp4"),
-            Some(_) => Some("video/mp4"),
-            None => None,
-        };
-    }
-    if at(0, &[0x1a, 0x45, 0xdf, 0xa3]) {
-        return Some(if audio { "audio/webm" } else { "video/webm" });
-    }
-    if at(0, b"OggS") {
-        return Some(if audio { "audio/ogg" } else { "video/ogg" });
-    }
-    if at(0, b"fLaC") {
-        return Some("audio/flac");
-    }
-    if at(0, b"RIFF") && at(8, b"WAVE") {
-        return Some("audio/wav");
-    }
-    if at(0, b"ID3") {
-        return Some("audio/mpeg");
-    }
-    // An MPEG audio frame: 11 sync bits; layer bits 00 are AAC in ADTS.
-    match (b.first(), b.get(1)) {
-        (Some(0xff), Some(&x)) if x & 0xe0 == 0xe0 && x & 0x06 == 0 => Some("audio/aac"),
-        (Some(0xff), Some(&x)) if x & 0xe0 == 0xe0 => Some("audio/mpeg"),
-        _ => None,
-    }
-}
+pub(crate) use crate::sniff::media_type;
 
 /// What became of one media address (see [`Pictures::media`]).
 pub(crate) enum MediaFound {
@@ -311,7 +269,7 @@ fn one_pixel(v: Option<&str>) -> bool {
 
 /// True when the bytes start (after a byte order mark, white space, an XML declaration,
 /// comments and a doctype) with an `svg` element, within [`SVG_PROBE`] bytes.
-fn is_svg(b: &[u8]) -> bool {
+pub(crate) fn is_svg(b: &[u8]) -> bool {
     let b = &b[..b.len().min(SVG_PROBE)];
     let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
     loop {

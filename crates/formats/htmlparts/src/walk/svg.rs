@@ -53,6 +53,14 @@ fn not_drawn(local: &str) -> bool {
     )
 }
 
+/// True when an element and its content are not drawn where they stand: a container of
+/// [`not_drawn`], a `title` or `desc` (text for the alt and caption), or an element hidden by
+/// an attribute ([`invisible`]). Both passes use it, so a link the first pass does not read
+/// is counted by the serialiser.
+fn undrawn(tree: &Tree, n: NodeId, local: &str) -> bool {
+    not_drawn(local) || matches!(local, "title" | "desc") || invisible(tree, n)
+}
+
 /// True for an element that hides itself and its content by an attribute
 /// (`display="none"`, `visibility="hidden"` or `"collapse"`). Style sheets are not read.
 fn invisible(tree: &Tree, n: NodeId) -> bool {
@@ -225,35 +233,43 @@ const FUNCTIONS: &[&str] = &[
 /// backslash (an escape can spell any name), and every function it calls is in
 /// [`FUNCTIONS`], a `url(...)` only naming a place in the same file (`url(#id)`).
 fn value_ok(value: &str) -> bool {
-    if value.contains(['\\', '\'', '"']) {
-        return false;
-    }
-    let ident = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let mut from = 0;
-    while let Some(p) = value[from..].find('(') {
-        let at = from + p;
-        work::add(1);
-        let start = value[..at]
-            .char_indices()
-            .rev()
-            .find(|&(_, c)| !ident(c))
-            .map_or(0, |(k, c)| k + c.len_utf8());
-        let name = value[start..at].to_ascii_lowercase();
-        if !FUNCTIONS.contains(&name.as_str()) {
-            return false;
-        }
-        if name == "url" {
-            let end = value[at..].find(')').map_or(value.len(), |k| at + k);
-            if !value[at + 1..end]
-                .trim_matches(|c: char| c.is_ascii_whitespace())
-                .starts_with('#')
-            {
-                return false;
+    // One pass over the bytes: a byte is looked at once (a `url(...)` is skipped to its `)`),
+    // and each byte looked at is one step of work.
+    let b = value.as_bytes();
+    let mut i = 0;
+    // Where the run of name characters before `i` starts.
+    let mut name_from = 0;
+    let ok = loop {
+        let Some(&c) = b.get(i) else {
+            break true;
+        };
+        match c {
+            b'\\' | b'\'' | b'"' => break false,
+            b'(' => {
+                let name = value[name_from..i].to_ascii_lowercase();
+                if !FUNCTIONS.contains(&name.as_str()) {
+                    break false;
+                }
+                if name == "url" {
+                    let end = b[i..]
+                        .iter()
+                        .position(|&x| x == b')')
+                        .map_or(b.len(), |k| i + k);
+                    let inner = value[i + 1..end].trim_matches(|c: char| c.is_ascii_whitespace());
+                    if !inner.starts_with('#') || inner.contains(['\\', '\'', '"']) {
+                        break false;
+                    }
+                    i = end;
+                }
+                name_from = i + 1;
             }
+            c if c.is_ascii_alphanumeric() || c == b'-' || c == b'_' => {}
+            _ => name_from = i + 1,
         }
-        from = at + 1;
-    }
-    true
+        i += 1;
+    };
+    work::add(i.min(b.len()) as u64 + 1);
+    ok
 }
 
 /// True for a `data:` URL of a raster picture type, which a picture file may hold.
@@ -353,8 +369,13 @@ fn noncharacter(c: char) -> bool {
     (0xfdd0..=0xfdef).contains(&u) || u & 0xfffe == 0xfffe
 }
 
-fn escape(out: &mut String, s: &str, attr: bool) {
+/// Escapes `s` onto `out`; false, with `out` past `room`, as soon as it passes `room` (so a
+/// huge text is never escaped whole first).
+fn escape(out: &mut String, s: &str, attr: bool, room: usize) -> bool {
     for c in s.chars() {
+        if out.len() > room {
+            return false;
+        }
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -367,6 +388,7 @@ fn escape(out: &mut String, s: &str, attr: bool) {
             c => out.push(c),
         }
     }
+    out.len() <= room
 }
 
 /// What the serialiser left out, for the losses.
@@ -477,7 +499,9 @@ pub(crate) fn serialise(
         let e = match tree.kind(n) {
             NodeKind::Text(t) => {
                 work::add(t.len() as u64 / 64);
-                escape(&mut out, t, false);
+                if !escape(&mut out, t, false, room) {
+                    return Some(None);
+                }
                 continue;
             }
             NodeKind::Element(e) => e,
@@ -544,7 +568,7 @@ pub(crate) fn serialise(
             out.push_str(XLINK_NS);
             out.push('"');
         }
-        let defs = in_defs || not_drawn(local) || invisible(tree, n);
+        let defs = in_defs || undrawn(tree, n, local);
         // A page's link is read by the first pass, which counts its one script address; the
         // first pass reads no link in a container that is not drawn.
         let link_href = (!file && local == "a" && !defs)
@@ -596,7 +620,8 @@ pub(crate) fn serialise(
                 if !keep {
                     match (local, place) {
                         // Links of a page's svg are read as links; its images are pictures.
-                        ("a", _) if !file => {}
+                        // A page's link the first pass read is a link in the drawn text.
+                        ("a", _) if !file && !defs => {}
                         ("a", _) => clean.left_out = clean.left_out.saturating_add(1),
                         (_, Some(_)) => clean.refs_out = clean.refs_out.saturating_add(1),
                         (_, None) if clean_scheme(v).as_deref() == Some("data") || file => {
@@ -615,7 +640,9 @@ pub(crate) fn serialise(
             out.push(' ');
             out.push_str(name);
             out.push_str("=\"");
-            escape(&mut out, if href { v } else { value }, true);
+            if !escape(&mut out, if href { v } else { value }, true, room) {
+                return Some(None);
+            }
             out.push('"');
         }
         out.push('>');
@@ -877,7 +904,7 @@ impl Walker<'_> {
                         }
                         continue;
                     }
-                    let defs = in_defs || (svg && (not_drawn(local) || invisible(tree, n)));
+                    let defs = in_defs || (svg && undrawn(tree, n, local));
                     if svg && local == "image" {
                         f.images.push(n);
                         f.loose_images += usize::from(!defs);
@@ -1073,4 +1100,33 @@ pub fn clean_svg(bytes: &[u8], caps: &crate::Caps, tick: &mut dyn FnMut() -> boo
         Some(m) => out.markup = Some(m),
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The work steps of one value check.
+    fn steps(value: &str) -> u64 {
+        let before = crate::work_steps().expect("counted in test builds");
+        value_ok(value);
+        crate::work_steps().expect("counted in test builds") - before
+    }
+
+    #[test]
+    fn a_value_is_checked_in_linear_work_counted_per_byte() {
+        // `url(#` with no closing parenthesis, the shape that made the check quadratic.
+        for k in [20_000usize, 40_000] {
+            let v = "url(#".repeat(k);
+            let s = steps(&v);
+            // Every byte scanned is counted, and a byte is scanned a bounded number of times.
+            assert!(s >= v.len() as u64, "{s} steps for {} bytes", v.len());
+            assert!(s <= 4 * v.len() as u64, "{s} steps for {} bytes", v.len());
+        }
+        let (a, b) = (
+            steps(&"url(#".repeat(20_000)),
+            steps(&"url(#".repeat(40_000)),
+        );
+        assert!(b <= a * 2 + a / 10, "{a} -> {b}");
+    }
 }
