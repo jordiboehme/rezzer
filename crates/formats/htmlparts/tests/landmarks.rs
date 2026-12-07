@@ -6,8 +6,9 @@
 //! footer and aside, roles, labels and hidden main elements.
 
 use htmlparts::{
-    Caps, HBlock, LandmarkKind, Landmarks, NodeId, Tree, WalkOptions, hidden, landmark, parse_html,
-    walk,
+    Caps, ControlMap, HBlock, LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks,
+    NodeId, ScopedSheet, Tree, WalkFacts, WalkOptions, Walked, hidden, landmark, parse_html,
+    style_sheet, walk, work_steps,
 };
 
 fn tree(html: &str) -> Tree {
@@ -152,7 +153,8 @@ fn labels_from_aria() {
     assert_eq!(label("b").as_deref(), Some("Site menu Docs"));
     assert_eq!(label("c"), None);
     assert_eq!(label("d").as_deref(), Some("Docs"));
-    assert_eq!(label("e").as_deref(), Some("Own"));
+    // aria-labelledby comes first (accname 1.2), as browsers and screen readers show it.
+    assert_eq!(label("e").as_deref(), Some("Docs"));
     assert_eq!(label("f"), None);
     // The page-wide classifier gives the same answers.
     let h = hidden(&t, &[], &|_| false);
@@ -172,4 +174,585 @@ fn a_hidden_main_is_no_landmark() {
     assert_eq!(kind(page, "v"), Some(LandmarkKind::Main));
     let page = "<div id=r role=main hidden></div>";
     assert_eq!(kind(page, "r"), None);
+}
+
+fn walked(html: &str, regions: bool) -> Walked {
+    let t = tree(html);
+    let h = hidden(&t, &[], &|_| false);
+    walk(
+        &t,
+        &h,
+        &ControlMap::default(),
+        &WalkOptions { regions },
+        &Caps::default(),
+        &mut || true,
+    )
+}
+
+/// The blocks with each region replaced by its blocks, at every level.
+fn unwrap(blocks: Vec<HBlock>) -> Vec<HBlock> {
+    let mut out = Vec::new();
+    for b in blocks {
+        match b {
+            HBlock::Region { blocks, id, .. } => {
+                assert_eq!(id, None, "a wrapping region keeps no id");
+                out.extend(unwrap(blocks));
+            }
+            HBlock::List {
+                ordered,
+                start,
+                numbers,
+                items,
+                id,
+            } => out.push(HBlock::List {
+                ordered,
+                start,
+                numbers,
+                items: items.into_iter().map(unwrap).collect(),
+                id,
+            }),
+            HBlock::Quote { blocks, cite, id } => out.push(HBlock::Quote {
+                blocks: unwrap(blocks),
+                cite,
+                id,
+            }),
+            HBlock::Aside { blocks, id } => out.push(HBlock::Aside {
+                blocks: unwrap(blocks),
+                id,
+            }),
+            HBlock::Details {
+                summary,
+                open,
+                blocks,
+                id,
+            } => out.push(HBlock::Details {
+                summary,
+                open,
+                blocks: unwrap(blocks),
+                id,
+            }),
+            HBlock::Figure {
+                blocks,
+                caption,
+                id,
+            } => out.push(HBlock::Figure {
+                blocks: unwrap(blocks),
+                caption,
+                id,
+            }),
+            b => out.push(b),
+        }
+    }
+    out
+}
+
+/// The regions at every level.
+fn regions(blocks: &[HBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            HBlock::Region { blocks, .. } => 1 + regions(blocks),
+            HBlock::List { items, .. } => items.iter().map(|i| regions(i)).sum(),
+            HBlock::Quote { blocks, .. }
+            | HBlock::Aside { blocks, .. }
+            | HBlock::Details { blocks, .. }
+            | HBlock::Figure { blocks, .. } => regions(blocks),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The facts both reads must share: every fact that is not about regions.
+fn shared(f: &WalkFacts) -> WalkFacts {
+    WalkFacts {
+        landmarks_in_place: 0,
+        mains_in_place: 0,
+        ..f.clone()
+    }
+}
+
+#[test]
+fn a_region_keeps_the_structure_of_its_element() {
+    // (page, regions the read with regions opens). A table part or list item with a
+    // landmark role inside its table or list stays a cell or item: no region.
+    let cases = [
+        ("<ul role=navigation><li>A</li><li>B</li></ul>", 1),
+        (
+            "<table role=main><tr><th>H</th><th>I</th></tr><tr><td>1</td><td>2</td></tr></table>",
+            1,
+        ),
+        (
+            "<table><tr><th>H</th><th>I</th></tr><tr><td role=main>1</td><td>2</td></tr></table>",
+            0,
+        ),
+        (
+            "<ol><li>one</li><li role=navigation>two</li><li>three</li></ol>",
+            0,
+        ),
+        ("<ul><div><li role=main>a</li></div><li>b</li></ul>", 0),
+        ("<h1 role=banner>Title</h1><p>Text</p>", 1),
+        ("<p role=navigation>Text <b>bold</b></p><p>after</p>", 1),
+        ("<pre role=main>code\n  line</pre>", 1),
+        ("<dl role=navigation><dt>T</dt><dd>D</dd></dl>", 1),
+        (
+            "<dl><dt role=banner>T</dt><dd role=navigation>D</dd></dl>",
+            0,
+        ),
+        (
+            "<blockquote role=complementary cite=x><p>Q</p></blockquote>",
+            1,
+        ),
+        (
+            "<details role=navigation open><summary>S</summary>B</details>",
+            1,
+        ),
+        (
+            "<details><summary role=navigation>S</summary>B</details>",
+            0,
+        ),
+        (
+            "<figure role=main><p>F</p><figcaption>C</figcaption></figure>",
+            1,
+        ),
+        (
+            "<figure><p>F</p><figcaption role=main>C</figcaption></figure>",
+            0,
+        ),
+        (
+            "<table><caption role=navigation>Cap</caption><tr><td>1</td><td>2</td></tr>\
+             <tr><td>3</td><td>4</td></tr></table>",
+            0,
+        ),
+        (
+            "<table><thead role=banner><tr><th>H</th><th>I</th></tr></thead>\
+             <tbody role=main><tr role=navigation><td>1</td><td>2</td></tr></tbody></table>",
+            0,
+        ),
+        (
+            "<address role=contentinfo>Street<br>Town</address><p>x</p>",
+            1,
+        ),
+        ("<p>a</p><hr role=navigation><p>b</p>", 1),
+        ("<form role=search>Find <b>it</b></form>", 1),
+        ("<div role=main><h2>H</h2><ul><li>a</li></ul></div>", 1),
+        // In cells: the layout read of the table does not change.
+        (
+            "<table><tr><td><ul role=navigation><li>a</li></ul><p>x</p></td><td>y</td></tr>\
+             </table>",
+            1,
+        ),
+        (
+            "<table><tr><td><nav><h2>N</h2><p>p</p></nav></td><td>y</td></tr></table>",
+            1,
+        ),
+        // Two rows, two columns, no marks: only block structure in a cell (read through the
+        // region) makes the table layout.
+        (
+            "<table><tr><td><nav><ul><li>a</li></ul></nav><p>x</p></td><td>y</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table>",
+            1,
+        ),
+        (
+            "<table><tr><td><nav><div role=search><ul><li>a</li></ul></div></nav><p>x</p></td>\
+             <td>y</td></tr><tr><td>c</td><td>d</td></tr></table>",
+            2,
+        ),
+        (
+            "<table><tr><td><nav><table><tr><td>a</td></tr><tr><td>b</td></tr></table></nav>\
+             </td><td>y</td></tr><tr><td>c</td><td>d</td></tr></table>",
+            1,
+        ),
+        // A list alone in a cell keeps a data table: the region is flattened with the cell.
+        (
+            "<table><tr><td><nav><ul><li>a</li><li>b</li></ul></nav></td><td>y</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table>",
+            0,
+        ),
+        (
+            "<table><tr><td><form role=search>q</form></td><td>z</td></tr>\
+             <tr><td>c</td><td>d</td></tr></table>",
+            1,
+        ),
+        (
+            "<table><tr><td>w<table role=main><tr><td>a</td><td>b</td></tr></table></td>\
+             <td>c</td></tr></table>",
+            1,
+        ),
+        (
+            "<table><tr><th>H</th><th>I</th></tr><tr><td><nav>n</nav></td><td>2</td></tr>\
+             </table>",
+            0,
+        ),
+        // Inline elements open across the region.
+        ("<a href=x>t<ul role=navigation><li>A</li></ul>u</a>", 1),
+        ("<b>x<div role=main>y</div>z</b>", 1),
+    ];
+    for (page, want) in cases {
+        let off = walked(page, false);
+        let on = walked(page, true);
+        assert_eq!(regions(&on.blocks), want, "regions in {page}");
+        assert_eq!(unwrap(on.blocks), off.blocks, "{page}");
+        assert_eq!(shared(&on.facts), shared(&off.facts), "{page}");
+    }
+}
+
+#[test]
+fn a_region_in_a_one_row_layout_table_stays_a_block() {
+    // Without regions the cells of a one-row layout table join into one line. A region is a
+    // block of its own, so its text is not joined with the next cell's.
+    let w = walked(
+        "<table><tr><td><form role=search>q</form></td><td>z</td></tr></table>",
+        true,
+    );
+    let text = format!("{:?}", w.blocks);
+    assert!(
+        matches!(
+            w.blocks.as_slice(),
+            [
+                HBlock::Region {
+                    kind: LandmarkKind::Search,
+                    ..
+                },
+                HBlock::Paragraph { .. }
+            ]
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_region_names_each_id_once() {
+    let page = "<ul role=navigation id=navx><li>A</li></ul>\
+        <aside id=asidey><p>S</p></aside><nav id=navz>N</nav>\
+        <table role=main id=tablew><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr></table>";
+    let w = walked(page, true);
+    let text = format!("{:?}", w.blocks);
+    for id in ["navx", "asidey", "navz", "tablew"] {
+        assert_eq!(
+            text.matches(&format!("\"{id}\"")).count(),
+            1,
+            "{id} in {text}"
+        );
+    }
+    // The aside is the region itself and keeps its id there.
+    assert!(
+        w.blocks
+            .iter()
+            .any(|b| matches!(b, HBlock::Region { id: Some(i), .. } if i == "asidey"))
+    );
+}
+
+#[test]
+fn header_and_footer_scoping_follows_every_sectioning_ancestor() {
+    let page = "<body><aside><header id=a>A</header></aside>\
+        <main><footer id=m>M</footer></main><nav><header id=n>N</header></nav>\
+        <article><div role=banner id=rb>B</div></article>\
+        <div role=region><header id=rr>R</header></div>\
+        <div role=Article><header id=ra>R</header></div>\
+        <div role='x article'><header id=rx>R</header></div>\
+        <div role=navigation><footer id=rn>F</footer></div></body>";
+    assert_eq!(kind(page, "a"), None);
+    assert_eq!(kind(page, "m"), None);
+    assert_eq!(kind(page, "n"), None);
+    // An explicit role is taken as written.
+    assert_eq!(kind(page, "rb"), Some(LandmarkKind::Banner));
+    // Roles scope as their elements do, read like any role (case and fallback tokens).
+    assert_eq!(kind(page, "rr"), None);
+    assert_eq!(kind(page, "ra"), None);
+    assert_eq!(kind(page, "rx"), None);
+    assert_eq!(kind(page, "rn"), None);
+}
+
+#[test]
+fn aside_scoping_follows_main_article_and_section() {
+    let page = "<body><section><aside id=s>S</aside></section>\
+        <main><div role=complementary id=cm>C</div></main>\
+        <div role=complementary id=cb>C</div>\
+        <div role=main><aside id=rm>A</aside></div></body>";
+    assert_eq!(kind(page, "s"), None);
+    assert_eq!(kind(page, "cm"), None);
+    assert_eq!(kind(page, "cb"), Some(LandmarkKind::Complementary));
+    assert_eq!(kind(page, "rm"), None);
+}
+
+#[test]
+fn the_first_valid_role_decides() {
+    let page = "<nav id=a role=presentation>Links</nav><aside id=b role=note>N</aside>\
+        <header id=c role=none>H</header><div id=d role='list navigation'>L</div>\
+        <nav id=e role=region>R</nav><nav id=f role=doc-toc>T</nav>\
+        <nav id=g role=presentation aria-label=Menu>M</nav>\
+        <div id=h role='bogus navigation'>B</div><main id=i role=MAIN>M</main>\
+        <dialog id=j open role=navigation>D</dialog><dialog id=k role=navigation>D</dialog>\
+        <div id=l role=form>F</div>";
+    assert_eq!(kind(page, "a"), None);
+    assert_eq!(kind(page, "b"), None);
+    assert_eq!(kind(page, "c"), None);
+    assert_eq!(kind(page, "d"), None);
+    assert_eq!(kind(page, "e"), None);
+    // DPUB and graphics roles are valid roles that are no landmark here: read in place.
+    assert_eq!(kind(page, "f"), None);
+    // `presentation` with a global ARIA attribute is ignored (ARIA's conflict rule): the
+    // element decides.
+    assert_eq!(kind(page, "g"), Some(LandmarkKind::Navigation));
+    assert_eq!(kind(page, "h"), Some(LandmarkKind::Navigation));
+    assert_eq!(kind(page, "i"), Some(LandmarkKind::Main));
+    assert_eq!(kind(page, "j"), Some(LandmarkKind::Navigation));
+    // A closed dialog is not shown.
+    assert_eq!(kind(page, "k"), None);
+    assert_eq!(kind(page, "l"), None);
+}
+
+#[test]
+fn labels_fold_and_pick_the_first_element_of_an_id() {
+    let page = format!(
+        "<h2 id=h>{}Menu</h2><span id=d>First</span><span id=d>Second</span>\
+         <nav id=a aria-labelledby=h></nav><nav id=b aria-labelledby=d></nav>\
+         <nav id=c aria-labelledby=missing aria-label=Fallback></nav>",
+        " ".repeat(250)
+    );
+    let t = tree(&page);
+    let label = |id: &str| landmark(&t, by_id(&t, id)).unwrap().1;
+    // White space is folded before the cap is counted: nothing was cut.
+    assert_eq!(label("a").as_deref(), Some("Menu"));
+    assert_eq!(label("b").as_deref(), Some("First"));
+    // No target text: the aria-label is the name.
+    assert_eq!(label("c").as_deref(), Some("Fallback"));
+}
+
+#[test]
+fn a_main_hidden_by_a_style_sheet_is_no_landmark_for_the_page() {
+    let page = "<main id=m class=gone>Old</main><main id=v>Shown</main>";
+    let t = tree(page);
+    let sheet = ScopedSheet {
+        sheet: style_sheet(".gone { display: none }", &Caps::default()).0,
+        scope: None,
+    };
+    let h = hidden(&t, &[sheet], &|_| false);
+    let mut l = Landmarks::new(&t, &h);
+    assert_eq!(l.classify(by_id(&t, "m")), None);
+    assert_eq!(
+        l.classify(by_id(&t, "v")).map(|(k, _)| k),
+        Some(LandmarkKind::Main)
+    );
+    // The free function knows no style sheets: it reads the element's own cues only.
+    assert_eq!(kind(page, "m"), Some(LandmarkKind::Main));
+}
+
+#[test]
+fn the_free_function_reads_hiding_as_the_hidden_check_does() {
+    let page = "<body><div hidden><main id=a>A</main></div>\
+        <div hidden=until-found><main id=b>B</main></div>\
+        <div style='display:none'><main id=c>C</main></div>\
+        <dialog><main id=d>D</main></dialog><dialog open><main id=e>E</main></dialog>\
+        <noscript><main id=f>F</main></noscript>\
+        <section style='visibility:hidden'><main id=g>G</main></section>\
+        <main id=h>H</main></body>";
+    let t = tree(page);
+    let h = hidden(&t, &[], &|_| false);
+    for id in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+        let n = by_id(&t, id);
+        assert_eq!(
+            landmark(&t, n).is_none(),
+            h.is_hidden(n),
+            "main {id}: free function and hidden check differ"
+        );
+    }
+    // Cues on `html` and `body` are not read (a script's anti-flicker pattern).
+    let page = "<html style='display:none'><body hidden><main id=m>M</main></body></html>";
+    assert_eq!(kind(page, "m"), Some(LandmarkKind::Main));
+}
+
+/// Steps of a regions walk of `html`, when the build counts them.
+fn walk_steps(html: &str) -> Option<u64> {
+    let t = tree(html);
+    let h = hidden(&t, &[], &|_| false);
+    let before = work_steps()?;
+    walk(
+        &t,
+        &h,
+        &ControlMap::default(),
+        &WalkOptions { regions: true },
+        &Caps::default(),
+        &mut || true,
+    );
+    Some(work_steps()? - before)
+}
+
+/// Twice the input takes about twice the steps (a square would take four times).
+fn linear(page: impl Fn(usize) -> String, steps: impl Fn(&str) -> Option<u64>) {
+    let (small, large) = (page(1000), page(2000));
+    if let (Some(s), Some(l)) = (steps(&small), steps(&large)) {
+        assert!(s > 0);
+        assert!(l <= s * 3, "{s} {l}");
+    }
+}
+
+#[test]
+fn labels_of_many_regions_naming_one_large_element_take_linear_work() {
+    // Each shape grows the target with the number of regions that name it.
+    let empty = |n: usize| {
+        format!(
+            "<div id=big>{}</div>{}",
+            "<i></i>".repeat(n),
+            "<nav aria-labelledby=big>x</nav>".repeat(n)
+        )
+    };
+    let text = |n: usize| {
+        format!(
+            "<div id=big>{}</div>{}",
+            "a".repeat(200 * n),
+            "<nav aria-labelledby=big>x</nav>".repeat(n)
+        )
+    };
+    let space = |n: usize| {
+        format!(
+            "<div id=big>{}a</div>{}",
+            " ".repeat(200 * n),
+            "<nav aria-labelledby=big>x</nav>".repeat(n)
+        )
+    };
+    linear(empty, walk_steps);
+    linear(text, walk_steps);
+    linear(space, walk_steps);
+}
+
+#[test]
+fn a_long_role_on_an_ancestor_is_read_once() {
+    let page = |n: usize| {
+        format!(
+            "<div role='{}'>{}</div>",
+            "x ".repeat(10 * n),
+            "<aside>a</aside>".repeat(n)
+        )
+    };
+    linear(page, walk_steps);
+}
+
+#[test]
+fn the_free_function_takes_work_by_the_depth_of_the_element() {
+    let page = |n: usize| "<main>m</main>".repeat(n);
+    let steps = |html: &str| {
+        let t = tree(html);
+        let mains: Vec<NodeId> = (0..t.len() as u32)
+            .map(NodeId)
+            .filter(|&n| t.element(n).is_some_and(|e| e.local == "main"))
+            .collect();
+        let before = work_steps()?;
+        for m in mains {
+            assert!(landmark(&t, m).is_some());
+        }
+        Some(work_steps()? - before)
+    };
+    linear(page, steps);
+}
+
+#[test]
+fn nested_layout_tables_with_landmark_roles_are_read_in_linear_work() {
+    let page = |n: usize| {
+        format!(
+            "<body>{}{}",
+            "<table><tr><td>x<table role=navigation><tr><td>".repeat(n),
+            "</td></tr></table>y</td></tr></table>".repeat(n)
+        )
+    };
+    for n in [5, 20] {
+        let p = page(n);
+        assert_eq!(unwrap(walked(&p, true).blocks), walked(&p, false).blocks);
+    }
+    let (small, large) = (page(20), page(100));
+    if let (Some(s), Some(l)) = (walk_steps(&small), walk_steps(&large)) {
+        assert!(l <= s * 6, "{s} {l}");
+    }
+}
+
+fn label_of(html: &str) -> Option<String> {
+    let t = tree(html);
+    landmark(&t, by_id(&t, "n")).unwrap().1
+}
+
+#[test]
+fn a_label_holds_label_chars_characters() {
+    let full = "a".repeat(LABEL_CHARS);
+    let over = "a".repeat(LABEL_CHARS + 1);
+    let cut = format!("{full}...");
+    assert_eq!(
+        label_of(&format!("<nav id=n aria-label='{full}'></nav>")),
+        Some(full.clone())
+    );
+    assert_eq!(
+        label_of(&format!("<nav id=n aria-label='{over}'></nav>")),
+        Some(cut.clone())
+    );
+    assert_eq!(
+        label_of(&format!(
+            "<p id=t>{full}</p><nav id=n aria-labelledby=t></nav>"
+        )),
+        Some(full.clone())
+    );
+    assert_eq!(
+        label_of(&format!(
+            "<p id=t>{over}</p><nav id=n aria-labelledby=t></nav>"
+        )),
+        Some(cut)
+    );
+}
+
+#[test]
+fn a_label_reads_label_targets_targets() {
+    let page = |n: usize| {
+        let targets: String = (0..n).map(|i| format!("<i id=t{i}>w{i}</i>")).collect();
+        let refs: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
+        format!(
+            "{targets}<nav id=n aria-labelledby='{}'></nav>",
+            refs.join(" ")
+        )
+    };
+    let last = format!("w{}", LABEL_TARGETS - 1);
+    let l = label_of(&page(LABEL_TARGETS)).unwrap();
+    assert!(l.ends_with(&last), "{l}");
+    let l = label_of(&page(LABEL_TARGETS + 1)).unwrap();
+    assert!(l.ends_with(&last), "{l}");
+    assert!(!l.contains(&format!("w{LABEL_TARGETS}")), "{l}");
+}
+
+#[test]
+fn a_label_target_is_read_within_label_read() {
+    // The target element and its text node take one unit each; each byte of text one more.
+    let target = |spaces: usize| {
+        format!(
+            "<div id=t>{}ab</div><nav id=n aria-labelledby=t></nav>",
+            " ".repeat(spaces)
+        )
+    };
+    assert_eq!(label_of(&target(LABEL_READ - 4)).as_deref(), Some("ab"));
+    assert_eq!(label_of(&target(LABEL_READ - 3)).as_deref(), Some("a..."));
+    // An aria-label: each byte one unit.
+    let own = |spaces: usize| format!("<nav id=n aria-label='{}a'></nav>", " ".repeat(spaces));
+    assert_eq!(label_of(&own(LABEL_READ - 1)).as_deref(), Some("a"));
+    assert_eq!(label_of(&own(LABEL_READ)), None);
+}
+
+#[test]
+fn landmarks_read_in_place_are_counted() {
+    let count = |page: &str| {
+        let w = walked(page, true);
+        (w.facts.landmarks_in_place, w.facts.mains_in_place)
+    };
+    assert_eq!(
+        count("<table><tr><td role=main>1</td><td>2</td></tr></table>"),
+        (1, 1)
+    );
+    assert_eq!(count("<ol><li role=navigation>x</li></ol>"), (1, 0));
+    assert_eq!(count("<h2>T <div role=navigation>x</div></h2>"), (1, 0));
+    assert_eq!(count("<pre>a<div role=main>b</div></pre>"), (1, 1));
+    assert_eq!(count("<main>m</main><nav>n</nav>"), (0, 0));
+    // A main below the depth cap: no region opens there.
+    let deep = format!("{}<main>m</main>", "<div>".repeat(300));
+    assert_eq!(count(&deep), (1, 1));
+    let w = walked(&deep, true);
+    assert_eq!(regions(&w.blocks), 0);
+    assert!(format!("{:?}", w.blocks).contains("\"m\""));
+    // Without regions nothing is counted.
+    let w = walked("<table><tr><td role=main>1</td></tr></table>", false);
+    assert_eq!((w.facts.landmarks_in_place, w.facts.mains_in_place), (0, 0));
 }

@@ -33,7 +33,9 @@
 //! the `inline` module), and an end of a line-breaking element inside one comes before it.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
+use crate::page_ids::PageIds;
 use crate::{Caps, Hidden, LandmarkKind, Landmarks, NodeId, NodeKind, Ns, Tree, work};
 
 mod inline;
@@ -43,7 +45,7 @@ mod table;
 
 pub use inline::{HInline, MAX_REL_WORD_BYTES, MAX_REL_WORDS};
 use inline::{Inl, Inlines, append, plain, trimmed};
-use layout::{Chunks, TableMarks};
+use layout::{CellShape, Chunks, TableMarks};
 use rope::Inls;
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
@@ -103,8 +105,15 @@ pub enum HBlock {
         blocks: Vec<HBlock>,
         id: Option<String>,
     },
-    /// A page landmark (spec 7.1), only when [`WalkOptions::regions`] is set. `label` is its
-    /// `aria-label`, else the text of its `aria-labelledby` targets.
+    /// A page landmark (spec 7.1), only when [`WalkOptions::regions`] is set. `label` is the
+    /// text of its `aria-labelledby` targets, else its `aria-label`. The region wraps the
+    /// block its element gives (a list, a table, a heading ...), which keeps its own id; an
+    /// `aside` that is a landmark is the region itself and its id is the region's. An empty
+    /// landmark gives no block (an id it holds stays as a paragraph of ids), so there is not
+    /// one region per landmark element. A table part, list item, `dt`, `dd`, `figcaption`
+    /// or `summary` inside its own structure is never a region, nor is a landmark below the
+    /// depth cap or inside an inline-only container or `pre`: those are read in place and
+    /// counted in [`WalkFacts::landmarks_in_place`].
     Region {
         kind: LandmarkKind,
         label: Option<String>,
@@ -174,6 +183,15 @@ pub struct WalkFacts {
     /// header column, or sort keys (`data-sort-value`) that differ from the text. Each table
     /// counts once.
     pub table_facts_left_out: u32,
+    /// Landmarks read in place with no [`HBlock::Region`] (only when
+    /// [`WalkOptions::regions`] is set): a table part, list item, `dt`, `dd`, `figcaption`
+    /// or `summary` inside its own structure (a region there would break the table or
+    /// list), a landmark below the depth cap, or one inside an inline-only container or
+    /// `pre`. Their content stays where it is.
+    pub landmarks_in_place: u32,
+    /// The `main` landmarks among [`WalkFacts::landmarks_in_place`]: a page whose main
+    /// content is not all in regions.
+    pub mains_in_place: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -305,6 +323,10 @@ enum Kind {
         kind: LandmarkKind,
         label: Option<String>,
         id: Option<String>,
+        /// Inside a table cell: what the blocks emitted into the region tell about the cell,
+        /// given to the cell when the region ends (a region is not block structure of its
+        /// own, so the cell reads as it does without regions).
+        shape: Option<CellShape>,
     },
     Figure {
         id: Option<String>,
@@ -444,7 +466,22 @@ impl Frame {
                 c.shape.note(&b);
                 self.blocks.push(b);
             }
+            Kind::Region { shape: Some(s), .. } => {
+                s.note(&b);
+                self.blocks.push(b);
+            }
             _ => self.blocks.push(b),
+        }
+    }
+
+    /// Adds a block a cell rule has already accounted for: not noted again.
+    fn emit_unnoted(&mut self, b: HBlock) {
+        match self.kind {
+            Kind::Cell(_) | Kind::Region { .. } => {
+                self.emitted = self.emitted.saturating_add(1);
+                self.blocks.push(b);
+            }
+            _ => self.emit(b),
         }
     }
 }
@@ -530,6 +567,11 @@ struct Walker<'a> {
     inls: Inls,
     /// Table cells open now.
     open_cells: u32,
+    /// The page's ids, read at the first lookup and shared.
+    page_ids: Option<Rc<PageIds>>,
+    /// [`WalkFacts::landmarks_in_place`] and [`WalkFacts::mains_in_place`].
+    landmarks_in_place: u32,
+    mains_in_place: u32,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -651,6 +693,9 @@ pub fn walk(
         values_taken: 0,
         inls: Inls::default(),
         open_cells: 0,
+        page_ids: None,
+        landmarks_in_place: 0,
+        mains_in_place: 0,
         stopped: false,
     };
     let mut stopped = false;
@@ -732,7 +777,7 @@ pub fn walk(
                 if flow && (is_block(local) || local == "hr") {
                     w.place_ids(id, local);
                 }
-                let close = w.enter(id, local);
+                let (close, region) = w.enter(id, local);
                 // Below the depth cap a table part with content ends where its content in
                 // the page ends.
                 let flat_frame = vdepth.is_some()
@@ -745,6 +790,10 @@ pub fn walk(
                 }
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
+                }
+                if region {
+                    // The region around the element ends after the element's own end.
+                    stack.push(Step::Exit(Close::Frame));
                 }
                 if let Some(close) = close {
                     // Below the depth cap a `p` with content has its content after it, not
@@ -809,6 +858,8 @@ pub fn walk(
             layout_tables: w.layout_tables,
             nested_tables: w.nested_tables,
             table_facts_left_out: w.table_facts_left_out,
+            landmarks_in_place: w.landmarks_in_place,
+            mains_in_place: w.mains_in_place,
         },
     }
 }
@@ -1005,10 +1056,7 @@ impl Walker<'_> {
             .flatten()
             .filter(|n| own.as_deref() != Some(*n));
         let name = match name {
-            Some(n) => {
-                let ids = self.desc.get_or_insert_with(|| Descriptions::new(tree));
-                (!ids.has_id(n)).then(|| n.to_owned())
-            }
+            Some(n) => (!self.descriptions().has_id(n)).then(|| n.to_owned()),
             None => None,
         };
         for v in own.into_iter().chain(name) {
@@ -1090,7 +1138,25 @@ impl Walker<'_> {
     /// that opens one came between.
     fn list_in_cell(&self) -> bool {
         let framers = self.flat_framers.last().copied().unwrap_or(0);
-        matches!(self.frames.last().map(|f| &f.kind), Some(Kind::Cell(c)) if c.framers == framers)
+        matches!(self.below_regions().map(|f| &f.kind), Some(Kind::Cell(c)) if c.framers == framers)
+    }
+
+    /// The top frame that is no region: regions wrap their element and the cell rules look
+    /// through them.
+    fn below_regions(&self) -> Option<&Frame> {
+        self.frames.iter().rev().find(|f| {
+            work::add(1);
+            !matches!(f.kind, Kind::Region { .. })
+        })
+    }
+
+    /// The cell shape the frame at `i` keeps: a cell's own, or that of a region in a cell.
+    fn shape_at(&mut self, i: usize) -> Option<&mut CellShape> {
+        match &mut self.frames.get_mut(i)?.kind {
+            Kind::Cell(c) => Some(&mut c.shape),
+            Kind::Region { shape, .. } => shape.as_mut(),
+            _ => None,
+        }
     }
 
     /// A list element straight in a cell has opened its frame: the cell holds a list, and
@@ -1099,11 +1165,11 @@ impl Walker<'_> {
         let n = self.frames.len();
         if in_cell
             && n >= 2
-            && let Kind::Cell(c) = &mut self.frames[n - 2].kind
+            && let Some(s) = self.shape_at(n - 2)
         {
-            c.shape.list = true;
-            if c.shape.in_list.is_none() {
-                c.shape.in_list = Some(id);
+            s.list = true;
+            if s.in_list.is_none() {
+                s.in_list = Some(id);
             }
         }
     }
@@ -1118,25 +1184,27 @@ impl Walker<'_> {
         if self.flat_blocks.last().is_some_and(|b| b.0 == node) {
             return;
         }
-        if let Some(Kind::Cell(c)) = self.frames.last_mut().map(|f| &mut f.kind)
-            && c.shape.in_list == Some(node)
+        let top = self.frames.len().saturating_sub(1);
+        if let Some(s) = self.shape_at(top)
+            && s.in_list == Some(node)
         {
-            c.shape.in_list = None;
+            s.in_list = None;
         }
     }
 
     /// Below the depth cap: a list element straight in a cell ended. The paragraph being read
     /// is its last item.
     fn list_flat_end(&mut self, b: NodeId) {
-        let Some(f) = self.frames.last_mut() else {
+        let Some(f) = self.frames.last() else {
             return;
         };
         let pending = f.inl.items.iter().any(|i| !matches!(i, HInline::Id(_)));
-        if let Kind::Cell(c) = &mut f.kind
-            && c.shape.in_list == Some(b)
+        let top = self.frames.len() - 1;
+        if let Some(s) = self.shape_at(top)
+            && s.in_list == Some(b)
         {
-            c.shape.in_list = None;
-            c.shape.list_tail = pending;
+            s.in_list = None;
+            s.list_tail = pending;
         }
     }
 
@@ -1152,8 +1220,101 @@ impl Walker<'_> {
         }
     }
 
-    /// Opens what the element starts; returns what its end does.
-    fn enter(&mut self, id: NodeId, local: &str) -> Option<Close> {
+    /// The page's ids, read once and shared.
+    fn page_ids(&mut self) -> Rc<PageIds> {
+        let tree = self.tree;
+        Rc::clone(
+            self.page_ids
+                .get_or_insert_with(|| Rc::new(PageIds::new(tree))),
+        )
+    }
+
+    /// The table descriptions of the page, set up at the first one.
+    pub(super) fn descriptions(&mut self) -> &mut Descriptions {
+        let tree = self.tree;
+        let page = self
+            .page_ids
+            .get_or_insert_with(|| Rc::new(PageIds::new(tree)));
+        self.desc
+            .get_or_insert_with(|| Descriptions::new(Rc::clone(page)))
+    }
+
+    /// The element is a part of the structure open now (an item of the open list, a cell of
+    /// the open table ...): the guards of its own handling in [`Walker::enter_own`].
+    fn part_in_place(&self, id: NodeId, local: &str) -> bool {
+        let Some(f) = self.frames.last() else {
+            return false;
+        };
+        let parent = self.tree.parent(id);
+        match (local, &f.kind) {
+            ("li", Kind::List { .. })
+            | ("dt" | "dd", Kind::Dl { .. })
+            | ("thead" | "tbody" | "tfoot", Kind::Table(_))
+            | ("tr", Kind::Table(_) | Kind::Group(_))
+            | ("td" | "th", Kind::Table(_) | Kind::Group(_) | Kind::Row(_)) => true,
+            ("caption", Kind::Table(t)) => t.caption.is_none(),
+            ("figcaption", Kind::Figure { caption: None, .. })
+            | ("summary", Kind::Details { summary: None, .. }) => f.node == parent,
+            _ => false,
+        }
+    }
+
+    /// Opens what the element starts. Returns what its end does, and whether a region opened
+    /// around it (it ends after the element's own end).
+    ///
+    /// A landmark (when regions are asked for) opens a region that wraps the element's own
+    /// handling, so a list stays a list and a table a table. A landmark aside is the region
+    /// itself. Where a region would break a structure or cannot open (a part of the open
+    /// table or list, below the depth cap, in an inline-only container or `pre`) the landmark
+    /// is read in place and counted.
+    fn enter(&mut self, id: NodeId, local: &str) -> (Option<Close>, bool) {
+        let kind = match self.landmarks.as_mut() {
+            Some(l) if is_block(local) => l.kind(id),
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            return (self.enter_own(id, local), false);
+        };
+        let flat_here = self.flat.is_some() && self.tree.parent(id) == self.flat;
+        if self.mode() != Mode::Flow || flat_here || self.part_in_place(id, local) {
+            self.landmarks_in_place = self.landmarks_in_place.saturating_add(1);
+            if kind == LandmarkKind::Main {
+                self.mains_in_place = self.mains_in_place.saturating_add(1);
+            }
+            return (self.enter_own(id, local), false);
+        }
+        if self.tree.attr(id, "aria-labelledby").is_some() {
+            let ids = self.page_ids();
+            if let Some(l) = self.landmarks.as_mut() {
+                l.share_ids(&ids);
+            }
+        }
+        let label = self.landmarks.as_mut().and_then(|l| l.label(id));
+        let shape = matches!(self.below_regions().map(|f| &f.kind), Some(Kind::Cell(_)))
+            .then(CellShape::default);
+        if local == "aside" {
+            // The aside's own container is the region; it keeps the aside's id.
+            let own = id_attr(self.tree, id).or_else(|| self.slot_id.take());
+            let region = Kind::Region {
+                kind,
+                label,
+                id: own,
+                shape,
+            };
+            return (self.push_frame(id, region), false);
+        }
+        let region = Kind::Region {
+            kind,
+            label,
+            id: None,
+            shape,
+        };
+        self.push_frame(id, region);
+        (self.enter_own(id, local), true)
+    }
+
+    /// Opens what the element's own handling starts; returns what its end does.
+    fn enter_own(&mut self, id: NodeId, local: &str) -> Option<Close> {
         let tree = self.tree;
         match self.mode() {
             Mode::Code => match local {
@@ -1181,27 +1342,7 @@ impl Walker<'_> {
             Mode::Flow => {
                 // Its own id, else the id placed in its empty slot ([`Walker::place_ids`]).
                 let own = id_attr(tree, id).or_else(|| self.slot_id.take());
-                let parent = tree.parent(id);
-                // A landmark opens a region of its own. Below the depth cap (a node whose
-                // parent is the flat parent) the walk does not open containers, so none is
-                // opened there.
-                let flat_here = self.flat.is_some() && parent == self.flat;
-                if is_block(local)
-                    && !flat_here
-                    && let Some(l) = self.landmarks.as_mut()
-                    && let Some((kind, label)) = l.classify(id)
-                {
-                    let own = keeps_id(local).then(|| own.clone()).flatten();
-                    return self.push_frame(
-                        id,
-                        Kind::Region {
-                            kind,
-                            label,
-                            id: own,
-                        },
-                    );
-                }
-                let top = self.frames.last().map(|f| (&f.kind, f.node));
+                let part = self.part_in_place(id, local);
                 match local {
                     "br" => {
                         self.line_break();
@@ -1267,7 +1408,7 @@ impl Walker<'_> {
                         self.list_opened(in_cell, id);
                         close
                     }
-                    "li" if matches!(top, Some((Kind::List { .. }, _))) => {
+                    "li" if part => {
                         let value = tree.attr(id, "value").and_then(parse_int);
                         self.push_frame(id, Kind::Item { value })
                     }
@@ -1283,12 +1424,8 @@ impl Walker<'_> {
                         self.list_opened(in_cell, id);
                         close
                     }
-                    "dt" if matches!(top, Some((Kind::Dl { .. }, _))) => {
-                        self.push_frame(id, Kind::Dt)
-                    }
-                    "dd" if matches!(top, Some((Kind::Dl { .. }, _))) => {
-                        self.push_frame(id, Kind::Dd)
-                    }
+                    "dt" if part => self.push_frame(id, Kind::Dt),
+                    "dd" if part => self.push_frame(id, Kind::Dd),
                     "blockquote" => self.push_frame(
                         id,
                         Kind::Quote {
@@ -1304,9 +1441,7 @@ impl Walker<'_> {
                             caption: None,
                         },
                     ),
-                    "figcaption" if matches!(top, Some((Kind::Figure { caption: None, .. }, n)) if n == parent) => {
-                        self.push_frame(id, Kind::Caption)
-                    }
+                    "figcaption" if part => self.push_frame(id, Kind::Caption),
                     "details" => self.push_frame(
                         id,
                         Kind::Details {
@@ -1315,9 +1450,7 @@ impl Walker<'_> {
                             summary: None,
                         },
                     ),
-                    "summary" if matches!(top, Some((Kind::Details { summary: None, .. }, n)) if n == parent) => {
-                        self.push_frame(id, Kind::Summary)
-                    }
+                    "summary" if part => self.push_frame(id, Kind::Summary),
                     "table" => {
                         let description = self.table_description(id);
                         let marks = TableMarks::of(
@@ -1332,23 +1465,12 @@ impl Walker<'_> {
                             Kind::Table(Box::new(TableBuild::new(own.clone(), description, marks))),
                         )
                     }
-                    "thead" | "tbody" | "tfoot" if matches!(top, Some((Kind::Table(_), _))) => {
+                    "thead" | "tbody" | "tfoot" if part => {
                         self.push_frame(id, Kind::Group(GroupBuild::new(local)))
                     }
-                    "tr" if matches!(top, Some((Kind::Table(_) | Kind::Group(_), _))) => {
-                        self.push_frame(id, Kind::Row(RowBuild::new(id)))
-                    }
-                    "td" | "th"
-                        if matches!(
-                            top,
-                            Some((Kind::Table(_) | Kind::Group(_) | Kind::Row(_), _))
-                        ) =>
-                    {
-                        self.open_cell(id, local)
-                    }
-                    "caption" if matches!(top, Some((Kind::Table(t), _)) if t.caption.is_none()) => {
-                        self.push_frame(id, Kind::TableCaption)
-                    }
+                    "tr" if part => self.push_frame(id, Kind::Row(RowBuild::new(id))),
+                    "td" | "th" if part => self.open_cell(id, local),
+                    "caption" if part => self.push_frame(id, Kind::TableCaption),
                     "address" => {
                         self.flush();
                         self.address.push((self.frames.len(), false));
@@ -1554,14 +1676,33 @@ impl Walker<'_> {
                     parent.emit(id_paragraph(id));
                 }
             }
-            Kind::Region { kind, label, id } => {
+            Kind::Region {
+                kind,
+                label,
+                id,
+                shape,
+            } => {
+                // In a cell, the region's blocks were noted as the cell's own: the region
+                // block itself is not one more.
+                if let Some(s) = shape {
+                    match &mut parent.kind {
+                        Kind::Cell(c) => c.shape.merge(s),
+                        Kind::Region { shape: Some(p), .. } => p.merge(s),
+                        _ => {}
+                    }
+                }
                 if !blocks.is_empty() {
-                    parent.emit(HBlock::Region {
+                    let b = HBlock::Region {
                         kind,
                         label,
                         blocks,
                         id,
-                    });
+                    };
+                    if shape.is_some() {
+                        parent.emit_unnoted(b);
+                    } else {
+                        parent.emit(b);
+                    }
                 } else if let Some(id) = id {
                     parent.emit(id_paragraph(id));
                 }
@@ -1683,6 +1824,15 @@ impl Walker<'_> {
                     chunks.join(&mut c.seq, seq);
                     // The last block is no longer the one a value may still add to.
                     f.emitted = f.emitted.saturating_add(1);
+                } else if let Kind::Region { shape: Some(s), .. } = &mut f.kind {
+                    // A region in a cell: the cell reads the table as it does without the
+                    // region. The blocks move into the region once; deeper content is inside
+                    // its own region blocks, so no level copies it again.
+                    s.table = true;
+                    s.others = s.others.saturating_add(seq.len);
+                    for b in chunks.take(seq) {
+                        f.emit_unnoted(b);
+                    }
                 } else {
                     let mut blocks = chunks.take(seq);
                     if self.open_cells == 0 {

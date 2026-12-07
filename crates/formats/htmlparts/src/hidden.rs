@@ -513,6 +513,33 @@ fn unslotted(slotted: Slotted, out: &Hidden) -> bool {
     }
 }
 
+/// Whether the element is hidden by its own cues or those of an ancestor, without style
+/// sheets: the per-element rules of [`hidden`] ([`hides`], elements that are not content),
+/// read up the ancestors, so the work is the depth of the element (and the bytes of the
+/// `style` attributes on the way). As in [`hidden`], cues on `html` and `body` are not read
+/// and `noscript` is shown. Not read here: style sheets, shadow slots, the math path and kept
+/// targets.
+pub(crate) fn hidden_by_own_cues(tree: &Tree, id: NodeId) -> bool {
+    let frameset = frameset_page(tree);
+    let none = Hidden::default();
+    let mut at = Some(id);
+    while let Some(n) = at {
+        work::add(1);
+        if let Some(e) = tree.element(n) {
+            let html = e.ns == Ns::Html;
+            let read = !(html && matches!(e.local.as_str(), "html" | "body" | "noscript"));
+            if read
+                && ((html && not_content(&e.local, tree, n))
+                    || hides(tree, n, frameset, Slotted::No, &none) == Some(true))
+            {
+                return true;
+            }
+        }
+        at = tree.parent(n);
+    }
+    false
+}
+
 /// The element's own hiding cues apart from style sheets: `Some(true)` when one hides it,
 /// `None` when only the sheets can tell.
 fn hides(tree: &Tree, id: NodeId, frameset: bool, slotted: Slotted, out: &Hidden) -> Option<bool> {

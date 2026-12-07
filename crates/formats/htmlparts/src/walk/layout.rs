@@ -446,6 +446,19 @@ impl CellShape {
         }
     }
 
+    /// Adds what a region inside the cell noted (the cell's own marks stay).
+    pub(super) fn merge(&mut self, o: CellShape) {
+        self.heading |= o.heading;
+        self.list |= o.list;
+        self.form |= o.form;
+        self.table |= o.table;
+        self.others = self.others.saturating_add(o.others);
+        if self.in_list.is_none() {
+            self.in_list = o.in_list;
+        }
+        self.list_tail |= o.list_tail;
+    }
+
     /// Block structure: a heading, a nested table, a form, or a list next to other blocks.
     pub(super) fn structure(&self) -> bool {
         self.heading || self.table || self.form || (self.list && self.others > 0)

@@ -45,11 +45,13 @@
 //! column) are left out for that table instead of guessed.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::inline::{collapse, plain};
 use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker};
+use crate::page_ids::PageIds;
 use crate::{NodeId, NodeKind, Ns, Tree, work};
 
 /// A data table.
@@ -301,9 +303,9 @@ fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) -
     moved
 }
 
-/// The page's ids and the text of the elements `aria-describedby` names, read once per walk.
+/// The text of the elements `aria-describedby` names, read once per walk, and the page's ids.
 pub(super) struct Descriptions {
-    ids: BTreeMap<String, NodeId>,
+    page: Rc<PageIds>,
     texts: BTreeMap<NodeId, String>,
     /// Bytes descriptions may still copy: the page's own text, so many tables naming one
     /// large element cannot copy it again and again.
@@ -314,28 +316,13 @@ pub(super) struct Descriptions {
 impl Descriptions {
     /// Some element of the page has this id.
     pub(super) fn has_id(&self, id: &str) -> bool {
-        self.ids.contains_key(id)
+        self.page.get(id).is_some()
     }
 
-    pub(super) fn new(tree: &Tree) -> Descriptions {
-        let mut ids = BTreeMap::new();
-        let mut budget = 0usize;
-        let mut stack = vec![tree.document()];
-        while let Some(n) = stack.pop() {
-            work::add(1);
-            match tree.kind(n) {
-                NodeKind::Text(t) => budget = budget.saturating_add(t.len()),
-                NodeKind::Element(_) => {
-                    if let Some(v) = tree.attr(n, "id").filter(|v| !v.is_empty()) {
-                        ids.entry(v.to_owned()).or_insert(n);
-                    }
-                }
-                _ => {}
-            }
-            stack.extend(tree.children(n).iter().rev().copied());
-        }
+    pub(super) fn new(page: Rc<PageIds>) -> Descriptions {
+        let budget = page.text_bytes();
         Descriptions {
-            ids,
+            page,
             texts: BTreeMap::new(),
             budget,
             left_out: 0,
@@ -373,7 +360,7 @@ impl Walker<'_> {
             parts.push(s);
         }
         if let Some(refs) = tree.attr(table, "aria-describedby") {
-            let d = self.desc.get_or_insert_with(|| Descriptions::new(tree));
+            let d = self.descriptions();
             let mut seen = BTreeSet::new();
             let mut cut = false;
             for r in refs.split_ascii_whitespace() {
@@ -381,7 +368,7 @@ impl Walker<'_> {
                 if !seen.insert(r) {
                     continue;
                 }
-                let Some(&n) = d.ids.get(r) else {
+                let Some(n) = d.page.get(r) else {
                     continue;
                 };
                 let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n));

@@ -6,21 +6,38 @@
 //! navigation, footer, sidebar, search, dialog), found from elements and `role` attributes
 //! with the scoping rules of HTML-AAM. A `section` or `form` with a name, and `role="region"`
 //! or `role="form"`, are not chrome: they are read in place and are no landmark here.
+//!
+//! A `role` attribute is read as ARIA reads it: the first token that is a valid role decides,
+//! landmark or not (`<nav role="presentation">` is no landmark); unknown tokens are
+//! fallbacks. `none` and `presentation` are ignored on an element with a global naming or
+//! describing attribute (ARIA's conflict rule), so the element decides.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
-use crate::hidden::{Hidden, hidden};
+use crate::hidden::{Hidden, hidden_by_own_cues};
+use crate::page_ids::PageIds;
 use crate::tree::{NodeId, NodeKind, Ns, Tree};
 use crate::work;
 
-/// Characters of a label read from `aria-labelledby`. Reason: a label names a region in one
+/// Characters of a label after white space is folded. Reason: a label names a region in one
 /// line of a title; a longer text is cut and ends with "..." (the page's own text stays in
 /// the region).
-const LABEL_CHARS: usize = 200;
+#[doc(hidden)]
+pub const LABEL_CHARS: usize = 200;
 
 /// Targets of one `aria-labelledby` that are read. Reason: real labels name one to three
 /// elements; the cap bounds the work of one attribute with a very long list of ids.
-const LABEL_TARGETS: usize = 16;
+#[doc(hidden)]
+pub const LABEL_TARGETS: usize = 16;
+
+/// Work for the text of one label target (or one `aria-label`): one unit per node visited
+/// and per byte of text scanned. Reason: a label of [`LABEL_CHARS`] characters, with the
+/// markup and indentation around its words, fits well inside it; past it the target holds
+/// white space or empty elements, which give no label text. It bounds the work of each target
+/// whatever the target holds; the label then ends with "...".
+#[doc(hidden)]
+pub const LABEL_READ: usize = 4096;
 
 /// The kind of a landmark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -50,34 +67,157 @@ impl LandmarkKind {
 }
 
 /// What a role attribute decides.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
-    /// No known role: the element decides.
+    /// No valid role: the element decides.
     None,
     /// A landmark role.
     Landmark(LandmarkKind),
-    /// `region` or `form`: read in place.
-    InPlace,
+    /// `article`: scopes header and footer.
+    Article,
+    /// `region`: read in place; scopes header, footer and aside as a `section` does.
+    Region,
+    /// Any other valid role (`form`, `none`, `list`, `note`, `doc-toc` ...): no landmark.
+    Other,
 }
 
-/// The first role token that Rezzer knows (the others are fallbacks, as in ARIA).
+/// The valid ARIA roles (ARIA 1.2 and 1.3) that are no landmark and get no own handling
+/// here. Abstract roles are not in it: authors may not use them, so they are fallbacks like
+/// unknown tokens.
+const OTHER_ROLES: [&str; 77] = [
+    "alert",
+    "application",
+    "blockquote",
+    "button",
+    "caption",
+    "cell",
+    "checkbox",
+    "code",
+    "columnheader",
+    "combobox",
+    "comment",
+    "definition",
+    "deletion",
+    "directory",
+    "document",
+    "emphasis",
+    "feed",
+    "figure",
+    "form",
+    "generic",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "image",
+    "img",
+    "insertion",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "mark",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "searchbox",
+    "sectionfooter",
+    "sectionheader",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "strong",
+    "subscript",
+    "suggestion",
+    "superscript",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "textbox",
+    "time",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+];
+
+/// The landmark a role token names.
+fn landmark_role(t: &str) -> Option<LandmarkKind> {
+    let is = |n: &str| t.eq_ignore_ascii_case(n);
+    Some(if is("main") {
+        LandmarkKind::Main
+    } else if is("banner") {
+        LandmarkKind::Banner
+    } else if is("navigation") {
+        LandmarkKind::Navigation
+    } else if is("contentinfo") {
+        LandmarkKind::ContentInfo
+    } else if is("complementary") {
+        LandmarkKind::Complementary
+    } else if is("search") {
+        LandmarkKind::Search
+    } else if is("dialog") || is("alertdialog") {
+        LandmarkKind::Dialog
+    } else {
+        return None;
+    })
+}
+
+/// The role the `role` attribute gives: the first valid token.
 fn role(tree: &Tree, id: NodeId) -> Role {
     let Some(v) = tree.attr(id, "role") else {
         return Role::None;
     };
     for t in v.split_ascii_whitespace() {
         work::add(1);
-        let k = match t.to_ascii_lowercase().as_str() {
-            "main" => LandmarkKind::Main,
-            "banner" => LandmarkKind::Banner,
-            "navigation" => LandmarkKind::Navigation,
-            "contentinfo" => LandmarkKind::ContentInfo,
-            "complementary" => LandmarkKind::Complementary,
-            "search" => LandmarkKind::Search,
-            "dialog" | "alertdialog" => LandmarkKind::Dialog,
-            "region" | "form" => return Role::InPlace,
-            _ => continue,
-        };
-        return Role::Landmark(k);
+        if let Some(k) = landmark_role(t) {
+            return Role::Landmark(k);
+        }
+        if t.eq_ignore_ascii_case("article") {
+            return Role::Article;
+        }
+        if t.eq_ignore_ascii_case("region") {
+            return Role::Region;
+        }
+        if t.eq_ignore_ascii_case("none") || t.eq_ignore_ascii_case("presentation") {
+            // ARIA's conflict rule, as for tables: a global naming or describing attribute
+            // makes a browser ignore the role, and the element decides.
+            let named = ["aria-label", "aria-labelledby", "aria-describedby"]
+                .iter()
+                .any(|a| tree.attr(id, a).is_some());
+            return if named { Role::None } else { Role::Other };
+        }
+        let b = t.as_bytes();
+        let prefixed = |p: &[u8]| b.len() > p.len() && b[..p.len()].eq_ignore_ascii_case(p);
+        if prefixed(b"doc-")
+            || prefixed(b"graphics-")
+            || OTHER_ROLES.iter().any(|r| t.eq_ignore_ascii_case(r))
+        {
+            return Role::Other;
+        }
     }
     Role::None
 }
@@ -88,7 +228,7 @@ const SECTION: u8 = 4;
 const ASIDE: u8 = 8;
 const NAV: u8 = 16;
 
-/// The flags an element sets for what is inside it.
+/// The flags an element sets for what is inside it, by its name and by its role.
 fn flags_of(tree: &Tree, id: NodeId) -> u8 {
     let Some(e) = tree.element(id) else { return 0 };
     if e.ns != Ns::Html {
@@ -106,75 +246,220 @@ fn flags_of(tree: &Tree, id: NodeId) -> u8 {
         Role::Landmark(LandmarkKind::Main) => MAIN,
         Role::Landmark(LandmarkKind::Navigation) => NAV,
         Role::Landmark(LandmarkKind::Complementary) => ASIDE,
+        Role::Article => ARTICLE,
+        Role::Region => SECTION,
         _ => 0,
     };
-    let article = tree
-        .attr(id, "role")
-        .is_some_and(|r| r.split_ascii_whitespace().next() == Some("article"));
-    by_element | by_role | if article { ARTICLE } else { 0 }
+    by_element | by_role
+}
+
+/// How a `main` is checked for being hidden.
+#[derive(Clone, Copy)]
+enum HiddenBy<'a> {
+    /// The page's hidden check.
+    Page(&'a Hidden),
+    /// The element's own cues and those of its ancestors, without style sheets.
+    OwnCues,
+}
+
+/// A label being read, white space folded.
+struct Fold {
+    out: String,
+    /// Characters in `out`.
+    chars: usize,
+    /// White space came after the last character.
+    space: bool,
+    /// The text went on past what was read.
+    cut: bool,
+}
+
+impl Fold {
+    fn new() -> Fold {
+        Fold {
+            out: String::new(),
+            chars: 0,
+            space: false,
+            cut: false,
+        }
+    }
+
+    /// Adds text, white space folded, until the label holds [`LABEL_CHARS`] characters or
+    /// `max` bytes were scanned; returns the bytes scanned (one work step each).
+    fn add(&mut self, s: &str, max: usize) -> usize {
+        let mut used = 0usize;
+        for c in s.chars() {
+            if self.cut {
+                break;
+            }
+            if used >= max {
+                self.cut = true;
+                break;
+            }
+            used += c.len_utf8();
+            if c.is_whitespace() {
+                self.space = !self.out.is_empty();
+                continue;
+            }
+            let need = 1 + usize::from(self.space);
+            if self.chars + need > LABEL_CHARS {
+                self.cut = true;
+                break;
+            }
+            if self.space {
+                self.out.push(' ');
+                self.space = false;
+            }
+            self.out.push(c);
+            self.chars += need;
+        }
+        work::add(used as u64);
+        used
+    }
+
+    /// The label, `None` when it holds no text.
+    fn finish(self) -> Option<String> {
+        if self.out.is_empty() {
+            None
+        } else if self.cut {
+            Some(format!("{}...", self.out))
+        } else {
+            Some(self.out)
+        }
+    }
+}
+
+/// The text of a label target (scripts and styles left out) and whether it was cut, within
+/// [`LABEL_READ`] units of work: children are taken one at a time, so a node with many
+/// children costs only what is read of it.
+fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
+    let mut f = Fold::new();
+    let mut budget = LABEL_READ;
+    // Each entry: a node whose children are being read, and the next child to read.
+    let mut stack: Vec<(NodeId, usize)> = Vec::new();
+    let mut at = Some(id);
+    loop {
+        let Some(n) = at.take() else {
+            let Some((p, next)) = stack.last_mut() else {
+                break;
+            };
+            match tree.children(*p).get(*next) {
+                Some(&c) => {
+                    *next += 1;
+                    at = Some(c);
+                }
+                None => {
+                    stack.pop();
+                }
+            }
+            continue;
+        };
+        if budget == 0 {
+            f.cut = true;
+            break;
+        }
+        budget -= 1;
+        work::add(1);
+        match tree.kind(n) {
+            NodeKind::Text(t) => {
+                budget -= f.add(t, budget);
+                if f.cut {
+                    break;
+                }
+            }
+            NodeKind::Element(e)
+                if e.ns == Ns::Html && matches!(e.local.as_str(), "script" | "style") => {}
+            _ => stack.push((n, 0)),
+        }
+    }
+    (f.out, f.cut)
 }
 
 /// Landmark classification for the elements of one page, with its caches. Work is counted
-/// in steps: the flags of the ancestors of each element are remembered, so the whole page
-/// costs a number of steps linear in its nodes.
+/// in steps: the flags of each element and its ancestors are remembered (each element's
+/// `role` is read once), and the text of each label target is read once, so the whole page
+/// costs steps linear in its size.
 pub struct Landmarks<'a> {
     tree: &'a Tree,
-    hidden: Option<&'a Hidden>,
-    /// For a node: the flags of its strict ancestors.
-    above: BTreeMap<NodeId, u8>,
-    /// The first element with each id, read at the first `aria-labelledby`.
-    ids: Option<BTreeMap<String, NodeId>>,
+    hidden: HiddenBy<'a>,
+    /// For a node: the flags of the node and its ancestors.
+    within: BTreeMap<NodeId, u8>,
+    /// The page's ids, read at the first `aria-labelledby` (or given by the walk).
+    ids: Option<Rc<PageIds>>,
+    /// The folded text of each label target read so far, and whether it was cut.
+    texts: BTreeMap<NodeId, (String, bool)>,
 }
 
 impl<'a> Landmarks<'a> {
     /// A classifier for `tree`; `hidden` is the page's hidden check (a hidden `main` is no
     /// landmark).
     pub fn new(tree: &'a Tree, hidden: &'a Hidden) -> Self {
+        Self::with(tree, HiddenBy::Page(hidden))
+    }
+
+    fn with(tree: &'a Tree, hidden: HiddenBy<'a>) -> Self {
         Self {
             tree,
-            hidden: Some(hidden),
-            above: BTreeMap::new(),
+            hidden,
+            within: BTreeMap::new(),
             ids: None,
+            texts: BTreeMap::new(),
         }
     }
 
-    /// The flags of the ancestors of `id`, bounded by the depth of the tree and remembered.
-    fn above(&mut self, id: NodeId) -> u8 {
+    /// Uses the page's ids the caller already read, unless it has its own.
+    pub(crate) fn share_ids(&mut self, ids: &Rc<PageIds>) {
+        if self.ids.is_none() {
+            self.ids = Some(Rc::clone(ids));
+        }
+    }
+
+    /// The flags of `id` and its ancestors, remembered for each of them.
+    fn within(&mut self, id: NodeId) -> u8 {
         let mut chain = Vec::new();
-        let mut at = id;
+        let mut at = Some(id);
         let mut base = 0u8;
-        loop {
-            if let Some(&f) = self.above.get(&at) {
-                base = f | flags_of(self.tree, at);
+        while let Some(n) = at {
+            if let Some(&f) = self.within.get(&n) {
+                base = f;
                 break;
             }
             work::add(1);
-            chain.push(at);
-            match self.tree.parent(at) {
-                Some(p) => at = p,
-                None => break,
-            }
+            chain.push(n);
+            at = self.tree.parent(n);
         }
-        // `chain` runs from `id` up to the first node with a remembered answer (or the root,
-        // whose ancestors have no flags). Fill it from the top.
+        // `chain` runs from `id` up to the first node with a remembered answer (or the root).
+        // Fill it from the top.
         for &n in chain.iter().rev() {
-            self.above.insert(n, base);
             base |= flags_of(self.tree, n);
+            self.within.insert(n, base);
         }
-        self.above.get(&id).copied().unwrap_or(0)
+        base
+    }
+
+    /// The flags of the ancestors of `id`.
+    fn above(&mut self, id: NodeId) -> u8 {
+        self.tree.parent(id).map_or(0, |p| self.within(p))
     }
 
     /// The kind of landmark the element is, with its label; `None` for anything else.
     pub fn classify(&mut self, id: NodeId) -> Option<(LandmarkKind, Option<String>)> {
-        work::add(1);
         let kind = self.kind(id)?;
-        if kind == LandmarkKind::Main && self.hidden.is_some_and(|h| h.is_hidden(id)) {
-            return None;
-        }
         Some((kind, self.label(id)))
     }
 
-    fn kind(&mut self, id: NodeId) -> Option<LandmarkKind> {
+    /// The kind of landmark the element is, without its label.
+    pub fn kind(&mut self, id: NodeId) -> Option<LandmarkKind> {
+        work::add(1);
+        let kind = self.kind_by_rules(id)?;
+        let hidden = kind == LandmarkKind::Main
+            && match self.hidden {
+                HiddenBy::Page(h) => h.is_hidden(id),
+                HiddenBy::OwnCues => hidden_by_own_cues(self.tree, id),
+            };
+        (!hidden).then_some(kind)
+    }
+
+    fn kind_by_rules(&mut self, id: NodeId) -> Option<LandmarkKind> {
         let tree = self.tree;
         let e = tree.element(id)?;
         if e.ns != Ns::Html {
@@ -186,9 +471,9 @@ impl<'a> Landmarks<'a> {
             return None;
         }
         let from_role = match role(tree, id) {
-            Role::InPlace => return None,
             Role::Landmark(k) => Some(k),
             Role::None => None,
+            Role::Article | Role::Region | Role::Other => return None,
         };
         let k = match (from_role, local) {
             (Some(k), _) => k,
@@ -201,8 +486,8 @@ impl<'a> Landmarks<'a> {
             (None, "aside") => LandmarkKind::Complementary,
             (None, _) => return None,
         };
-        // Scoping. A header or footer by its element is the page's only when its nearest
-        // sectioning ancestor is `body`; an `aside` or `role="complementary"` only outside
+        // Scoping. A header or footer by its element is the page's only when no sectioning
+        // element (or role) is around it; an `aside` or `role="complementary"` only outside
         // main, article and section. An explicit banner or contentinfo role is taken as
         // written.
         let by_element = from_role.is_none();
@@ -217,98 +502,47 @@ impl<'a> Landmarks<'a> {
         }
     }
 
-    /// `aria-label`, else the text of the `aria-labelledby` targets; an id with no element
-    /// gives nothing, never a guess.
-    fn label(&mut self, id: NodeId) -> Option<String> {
+    /// The label by the accessible name computation (accname 1.2): the text of the
+    /// `aria-labelledby` targets, else `aria-label`. White space is folded; an id with no
+    /// element gives nothing, never a guess; the first element with an id is its target.
+    pub(crate) fn label(&mut self, id: NodeId) -> Option<String> {
         let tree = self.tree;
-        if let Some(l) = tree.attr(id, "aria-label") {
-            let l = fold(l);
-            if !l.is_empty() {
+        if let Some(refs) = tree.attr(id, "aria-labelledby") {
+            let ids = Rc::clone(self.ids.get_or_insert_with(|| Rc::new(PageIds::new(tree))));
+            let mut l = Fold::new();
+            for r in refs.split_ascii_whitespace().take(LABEL_TARGETS) {
+                work::add(1);
+                let Some(target) = ids.get(r) else { continue };
+                let (text, cut) = self
+                    .texts
+                    .entry(target)
+                    .or_insert_with(|| target_text(tree, target));
+                if text.is_empty() && !*cut {
+                    continue;
+                }
+                l.space = !l.out.is_empty();
+                l.add(text, usize::MAX);
+                l.cut |= *cut;
+                if l.cut {
+                    break;
+                }
+            }
+            if let Some(l) = l.finish() {
                 return Some(l);
             }
         }
-        let refs = tree.attr(id, "aria-labelledby")?;
-        let ids = self.ids.get_or_insert_with(|| ids_of(tree));
-        let mut out = String::new();
-        let mut chars = 0usize;
-        for r in refs.split_ascii_whitespace().take(LABEL_TARGETS) {
-            work::add(1);
-            let Some(&target) = ids.get(r) else { continue };
-            if !read_text(tree, target, &mut out, &mut chars) {
-                break;
-            }
-        }
-        let l = fold(&out);
-        if l.is_empty() {
-            return None;
-        }
-        if chars >= LABEL_CHARS {
-            let cut: String = l.chars().take(LABEL_CHARS).collect();
-            return Some(format!("{}...", cut.trim_end()));
-        }
-        Some(l)
+        let mut l = Fold::new();
+        l.add(tree.attr(id, "aria-label")?, LABEL_READ);
+        l.finish()
     }
 }
 
 /// The landmark kind of an element and its label, by spec 7.1; `None` when it is none.
-/// A hidden `main` is no landmark; here that means the `hidden` attribute or an inline style
-/// (the page's style sheets are not known to this call: use [`Landmarks`] with the page's
-/// hidden check for those). For many elements of one page use [`Landmarks`], which
-/// remembers what it reads.
+/// A hidden `main` is no landmark; here that means its own cues and those of its ancestors
+/// (the `hidden` attribute, an inline style, a closed `dialog` ...), not the page's style
+/// sheets: use [`Landmarks`] with the page's hidden check for those. The work is the depth of
+/// the element, plus one read of the page's ids when it has `aria-labelledby`; for many
+/// elements of one page use [`Landmarks`], which remembers what it reads.
 pub fn landmark(tree: &Tree, id: NodeId) -> Option<(LandmarkKind, Option<String>)> {
-    let mut l = Landmarks {
-        tree,
-        hidden: None,
-        above: BTreeMap::new(),
-        ids: None,
-    };
-    let (k, label) = l.classify(id)?;
-    if k == LandmarkKind::Main && hidden(tree, &[], &|_| false).is_hidden(id) {
-        return None;
-    }
-    Some((k, label))
-}
-
-/// Text with white space folded to single spaces and trimmed.
-fn fold(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// The first element with each non-empty id, in document order.
-fn ids_of(tree: &Tree) -> BTreeMap<String, NodeId> {
-    let mut ids = BTreeMap::new();
-    let mut stack = vec![tree.document()];
-    while let Some(n) = stack.pop() {
-        work::add(1);
-        if tree.element(n).is_some()
-            && let Some(v) = tree.attr(n, "id").filter(|v| !v.is_empty())
-        {
-            ids.entry(v.to_owned()).or_insert(n);
-        }
-        stack.extend(tree.children(n).iter().rev().copied());
-    }
-    ids
-}
-
-/// Appends the text of `id` (scripts and styles left out) and a space; false once `chars`
-/// reached the label cap.
-fn read_text(tree: &Tree, id: NodeId, out: &mut String, chars: &mut usize) -> bool {
-    let mut stack = vec![id];
-    while let Some(n) = stack.pop() {
-        work::add(1);
-        match tree.kind(n) {
-            NodeKind::Text(t) => {
-                out.push_str(t);
-                *chars += t.chars().count();
-                if *chars >= LABEL_CHARS {
-                    return false;
-                }
-            }
-            NodeKind::Element(e)
-                if e.ns == Ns::Html && matches!(e.local.as_str(), "script" | "style") => {}
-            _ => stack.extend(tree.children(n).iter().rev().copied()),
-        }
-    }
-    out.push(' ');
-    true
+    Landmarks::with(tree, HiddenBy::OwnCues).classify(id)
 }

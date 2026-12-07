@@ -344,6 +344,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         layout_tables,
         nested_tables,
         table_facts_left_out,
+        landmarks_in_place,
+        mains_in_place,
     } = facts;
     if *hidden > 0 {
         let what = match hidden_first {
@@ -438,6 +440,23 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
             LossReason::NotImplemented,
         );
     }
+    let in_place = (*landmarks_in_place).max(*mains_in_place);
+    if in_place > 0 {
+        let mains = if *mains_in_place > 0 {
+            format!(", {mains_in_place} of them main content")
+        } else {
+            String::new()
+        };
+        l.info(
+            BODY,
+            format!(
+                "{in_place} page regions (landmarks such as navigation or main content) were \
+                 read in place, not as regions: table cells, list items, regions nested too \
+                 deep, or regions inside headings or code{mains}"
+            ),
+            LossReason::Uncertain,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -459,6 +478,8 @@ mod tests {
             layout_tables: 1,
             nested_tables: 1,
             table_facts_left_out: 1,
+            landmarks_in_place: 1,
+            mains_in_place: 1,
         }
     }
 
@@ -473,8 +494,8 @@ mod tests {
         assert!(losses_of(&WalkFacts::default()).is_empty());
         let full = all_set();
         let all = losses_of(&full);
-        // `hidden` and `hidden_first` share one loss.
-        assert_eq!(all.len(), 10, "{all:#?}");
+        // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
+        assert_eq!(all.len(), 11, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -495,6 +516,8 @@ mod tests {
         assert_eq!(one(|w| w.layout_tables = 1), 1);
         assert_eq!(one(|w| w.nested_tables = 1), 1);
         assert_eq!(one(|w| w.table_facts_left_out = 1), 1);
+        assert_eq!(one(|w| w.landmarks_in_place = 1), 1);
+        assert_eq!(one(|w| w.mains_in_place = 1), 1);
         // The first hidden text is named.
         assert!(all.iter().any(|l| l.what.contains("\"first\"")));
     }
