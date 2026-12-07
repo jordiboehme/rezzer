@@ -41,6 +41,8 @@ pub struct BodyState {
     pub slugs: SlugState,
     /// Pictures numbered so far.
     pub pictures: u32,
+    /// `data:` links listed so far (`data link <n>`).
+    pub data_links: u32,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -251,7 +253,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     losses::walk(&walked.facts, &mut l);
 
     // The ids the page's in-page links point at: only these get anchors.
-    let mut targets = IdTargets::new(std::mem::take(&mut scan.keep), input.anchor_prefix);
+    let mut targets = IdTargets::new(
+        std::mem::take(&mut scan.keep),
+        std::mem::take(&mut scan.present),
+        input.anchor_prefix,
+    );
     let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets);
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
@@ -307,24 +313,22 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{script_links} links run a script (javascript: addresses); their text is kept, \
-                 the script is not"
+                "{script_links} links point at script addresses (javascript:, vbscript:); their \
+                 text is kept, the script is not run"
             ),
             LossReason::NotImplemented,
         );
     }
-    out.embedded.extend(
-        data_links
-            .into_iter()
-            .enumerate()
-            .map(|(k, target)| Embedded {
-                kind: "data-link".into(),
-                name: format!("data link {}", k + 1),
-                detail: None,
-                target: Some(target),
-                text: None,
-            }),
-    );
+    for target in data_links {
+        state.data_links = state.data_links.saturating_add(1);
+        out.embedded.push(Embedded {
+            kind: "data-link".into(),
+            name: format!("data link {}", state.data_links),
+            detail: None,
+            target: Some(target),
+            text: None,
+        });
+    }
 
     // The chrome move goes here, before the final pass.
     let _ = input.chrome;
@@ -338,6 +342,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
                 facts.first.join(", ")
             ),
             LossReason::Damaged,
+        );
+    }
+    if facts.left_out > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} in-page links point at content a limit left out; their text is kept",
+                facts.left_out
+            ),
+            LossReason::Limit,
         );
     }
     out.blocks = blocks;

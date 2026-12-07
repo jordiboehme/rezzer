@@ -128,6 +128,9 @@ pub(crate) struct Scan {
     /// The `#fragment` targets of the page's own links (the part before a fragment directive),
     /// as written and percent-decoded.
     pub(crate) keep: BTreeSet<String>,
+    /// The values in `keep` that some element in the tree has as its id, or an `a` as its
+    /// name: a link to one of them that lands nowhere was cut by a limit, not broken.
+    pub(crate) present: BTreeSet<String>,
     /// The text of the document's `style` elements, joined: one sheet for the document scope.
     pub(crate) style: String,
     /// `style` elements whose rules are not applied: a `media` attribute that could not be
@@ -144,6 +147,7 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
     let mut first_base: Option<Option<String>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
+    let mut named: BTreeSet<&str> = BTreeSet::new();
     let mut stack: Vec<htmlparts::NodeId> = tree
         .children(tree.document())
         .iter()
@@ -160,6 +164,20 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
             } if out.doctype.is_none() => {
                 out.doctype = Some(doctype(name, public_id, system_id));
             }
+            NodeKind::Element(e) => {
+                if let Some(v) = tree.attr(id, "id").filter(|v| !v.is_empty()) {
+                    named.insert(v);
+                }
+                if e.ns == Ns::Html
+                    && e.local == "a"
+                    && let Some(v) = tree.attr(id, "name").filter(|v| !v.is_empty())
+                {
+                    named.insert(v);
+                }
+            }
+            _ => {}
+        }
+        match tree.kind(id) {
             NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
                 "base" if first_base.is_none() => {
                     if let Some(href) = tree.attr(id, "href") {
@@ -209,6 +227,12 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
             }
         }
     }
+    out.present = out
+        .keep
+        .iter()
+        .filter(|f| named.contains(f.as_str()))
+        .cloned()
+        .collect();
     out
 }
 

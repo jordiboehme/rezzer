@@ -974,15 +974,24 @@ impl Walker<'_> {
         }
     }
 
-    /// The element's id, and the `name` of an `a`, as ids where it starts.
+    /// The element's id, and the `name` of an `a`, as ids where it starts. A name that is
+    /// also an element's id is left out: a browser finds an element by its id first, and an
+    /// `a` by its name only when no element has that id. The page's ids are read once, at the
+    /// first such name.
     fn id_marks(&mut self, id: NodeId, local: &str) {
         let tree = self.tree;
         let own = id_attr(tree, id);
         let name = (local == "a")
             .then(|| tree.attr(id, "name").filter(|v| !v.is_empty()))
             .flatten()
-            .filter(|n| own.as_deref() != Some(*n))
-            .map(str::to_owned);
+            .filter(|n| own.as_deref() != Some(*n));
+        let name = match name {
+            Some(n) => {
+                let ids = self.desc.get_or_insert_with(|| Descriptions::new(tree));
+                (!ids.has_id(n)).then(|| n.to_owned())
+            }
+            None => None,
+        };
         for v in own.into_iter().chain(name) {
             self.top().inl.push(HInline::Id(v));
         }

@@ -33,6 +33,9 @@ pub(crate) struct LinkFacts {
     pub(crate) broken: u32,
     /// The first [`NAMED_BROKEN`] different broken fragments, as the loss names them.
     pub(crate) first: Vec<String>,
+    /// In-page links whose target is in the page but not in the output, because a limit
+    /// stopped the read before it or dropped it: written as text, never counted as broken.
+    pub(crate) left_out: u32,
 }
 
 /// The next thing a frame gives.
@@ -132,6 +135,12 @@ struct Places {
 
 /// The first pass: heading slugs in output order, and the place of each id anchor that starts
 /// with `ids` (`id:<anchor_prefix>`).
+///
+/// An anchor lands on the nearest heading before it (Q4), with one refinement where a browser
+/// shows the target at the top of the next section: a paragraph that holds only marks and
+/// stands directly before a heading (no content between them) lands on that heading. This is
+/// how an `a name` before a heading (`<a name="x"></a><h2>`) and an ancestor id of a heading
+/// (`<section id="x"><h2>`, whose id the walk puts before the heading) are read.
 fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
     let mut places = Places::default();
     let mut current: Option<String> = None;
@@ -221,9 +230,17 @@ impl Resolver<'_> {
             return match self.places.at.get(&anchor.0) {
                 Some(Some(slug)) => Some(slug.clone()),
                 Some(None) => self.places.first.clone(),
-                // The element was not kept (a limit cut it, with its own loss).
-                None => None,
+                // Claimed, but a limit dropped its mark.
+                None => {
+                    facts.left_out = facts.left_out.saturating_add(1);
+                    None
+                }
             };
+        }
+        if !element.is_empty() && self.targets.exists(element) {
+            // In the page, but the read never reached it.
+            facts.left_out = facts.left_out.saturating_add(1);
+            return None;
         }
         let directive = element.len() != fragment.len();
         if element.is_empty() || directive || element.eq_ignore_ascii_case("top") {
@@ -298,4 +315,35 @@ pub(crate) fn finish(
         each_line(block, &mut |list| resolver.rewrite(list, &mut facts));
     });
     facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_claimed_id_whose_mark_was_dropped_is_left_out_not_broken() {
+        let wanted: std::collections::BTreeSet<String> = ["x".to_string()].into();
+        let mut targets = IdTargets::new(wanted.clone(), wanted, "");
+        // Claimed by the mapping, but the element limit stopped it before the mark was
+        // written: no block holds `id:x`.
+        assert!(targets.claim("x").is_some());
+        let mut blocks = vec![
+            Block::Heading {
+                level: 1,
+                inlines: vec![Inline::plain("T")],
+                anchor: None,
+            },
+            Block::paragraph(vec![Inline::Link {
+                target: "#x".into(),
+                title: None,
+                internal: true,
+                wiki: false,
+                inlines: vec![Inline::plain("l")],
+            }]),
+        ];
+        let facts = finish(&mut blocks, &targets, &mut BodyState::default(), "");
+        assert_eq!((facts.broken, facts.left_out), (0, 1));
+        assert_eq!(blocks[1], Block::paragraph(vec![Inline::plain("l")]));
+    }
 }

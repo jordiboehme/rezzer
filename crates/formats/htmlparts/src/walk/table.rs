@@ -312,7 +312,12 @@ pub(super) struct Descriptions {
 }
 
 impl Descriptions {
-    fn new(tree: &Tree) -> Descriptions {
+    /// Some element of the page has this id.
+    pub(super) fn has_id(&self, id: &str) -> bool {
+        self.ids.contains_key(id)
+    }
+
+    pub(super) fn new(tree: &Tree) -> Descriptions {
         let mut ids = BTreeMap::new();
         let mut budget = 0usize;
         let mut stack = vec![tree.document()];

@@ -212,7 +212,16 @@ impl<'a> Mapper<'a> {
         match h {
             HBlock::Heading { level, inlines, .. } => {
                 let inlines = self.line(inlines);
-                if !inlines.is_empty() && self.charge() {
+                if !inlines
+                    .iter()
+                    .any(|i| !matches!(i, Inline::AnchorMark { .. }))
+                {
+                    // A heading that shows nothing is not built (it would take a slug and
+                    // show as an empty heading); its marks are placed as a paragraph.
+                    take_marks(&inlines, marks);
+                    return;
+                }
+                if self.charge() {
                     out.push(Block::Heading {
                         level,
                         inlines,

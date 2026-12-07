@@ -335,6 +335,7 @@ fn broken_fragments_are_text_with_one_loss_naming_five() {
 fn javascript_and_data_hrefs_are_stored_short() {
     let page = "<h1>T</h1><p>\
                 <a href=\"javascript:steal('TOKEN1')\">js</a> \
+                <a href=\"vbscript:steal('TOKEN7')\">vb</a> \
                 <a href=\" java&#9;script:steal('TOKEN2')\">tabbed</a> \
                 <a href=\"data:text/html,&lt;b&gt;TOKEN3&lt;/b&gt;\">data</a> \
                 <a href=\"https://user:TOKEN4@example.org/x\">userinfo</a> \
@@ -356,7 +357,7 @@ fn javascript_and_data_hrefs_are_stored_short() {
     match &body.blocks[1] {
         Block::Paragraph { inlines, .. } => assert_eq!(
             plain_text(inlines),
-            "js tabbed data userinfo mail tel sms geo"
+            "js vb tabbed data userinfo mail tel sms geo"
         ),
         other => panic!("{other:?}"),
     }
@@ -368,9 +369,9 @@ fn javascript_and_data_hrefs_are_stored_short() {
     let script = body
         .losses
         .iter()
-        .find(|l| l.what.contains("javascript:"))
+        .find(|l| l.what.contains("script addresses"))
         .expect("the script links are counted");
-    assert!(script.what.starts_with("2 links"), "{}", script.what);
+    assert!(script.what.starts_with("3 links"), "{}", script.what);
     assert_eq!(script.why, LossReason::NotImplemented);
     assert_eq!(script.severity, Severity::Info);
     let debug = format!("{body:?}");
@@ -378,7 +379,9 @@ fn javascript_and_data_hrefs_are_stored_short() {
     d.losses = body.losses.clone();
     let json = serde_json::to_string(&d).unwrap();
     let md = markdown(body.blocks.clone());
-    for token in ["TOKEN1", "TOKEN2", "TOKEN3", "TOKEN4", "TOKEN5", "TOKEN6"] {
+    for token in [
+        "TOKEN1", "TOKEN2", "TOKEN3", "TOKEN4", "TOKEN5", "TOKEN6", "TOKEN7",
+    ] {
         assert!(!debug.contains(token), "{token} in {debug}");
         assert!(!json.contains(token), "{token} in {json}");
         assert!(!md.contains(token), "{token} in {md}");
@@ -501,4 +504,132 @@ fn a_split_document_resolves_links_into_two_bodies() {
         "{}",
         units[2].markdown
     );
+}
+
+/// The reviewer's probe: the element limit stops the read before the target `z`.
+fn limited(max_elements: u64) -> Body {
+    let mut page = String::from("<h1>A</h1><p><a href=\"#z\">l</a> <a href=\"#nope\">m</a></p>");
+    for _ in 0..20 {
+        page.push_str("<p>filler</p>");
+    }
+    page.push_str("<h2>Z</h2><p id=\"z\">z</p>");
+    let caps = Caps::default();
+    let budget = Budget::new(Limits {
+        max_elements,
+        ..Limits::default()
+    });
+    read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    )
+}
+
+#[test]
+fn a_target_a_limit_left_out_is_not_a_broken_anchor() {
+    let body = limited(12);
+    assert!(body.cut);
+    assert!(links(&body.blocks).is_empty(), "{:?}", body.blocks);
+    let left: Vec<_> = body
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("a limit left out"))
+        .collect();
+    assert_eq!(left.len(), 1, "{:?}", body.losses);
+    assert_eq!(
+        (left[0].why, left[0].severity),
+        (LossReason::Limit, Severity::Info)
+    );
+    assert!(
+        left[0].what.starts_with("1 in-page links"),
+        "{}",
+        left[0].what
+    );
+    // The id that is nowhere in the page is still broken, under the same limit.
+    let broken: Vec<_> = body
+        .losses
+        .iter()
+        .filter(|l| l.why == LossReason::Damaged)
+        .collect();
+    assert_eq!(broken.len(), 1, "{:?}", body.losses);
+    assert!(
+        broken[0].what.ends_with("first: #nope"),
+        "{}",
+        broken[0].what
+    );
+    // Whole, the link lands on its heading and nothing is lost.
+    let body = limited(u64::MAX);
+    assert_eq!(links(&body.blocks)[0], link("l", "#z", true));
+}
+
+#[test]
+fn a_present_target_is_never_broken_at_any_limit() {
+    for max in 1..60 {
+        let body = limited(max);
+        for l in &body.losses {
+            assert!(
+                !(l.why == LossReason::Damaged && l.what.contains("#z")),
+                "{max}: {l:?}"
+            );
+        }
+        let landed = links(&body.blocks).iter().any(|x| x.0 == "l");
+        let left = body
+            .losses
+            .iter()
+            .any(|l| l.what.contains("a limit left out"));
+        let text = body.blocks.iter().any(|b| match b {
+            Block::Paragraph { inlines, .. } => plain_text(inlines).starts_with('l'),
+            _ => false,
+        });
+        // The link is kept, or its text is kept and counted, or the read stopped before it.
+        assert!(landed || left || !text, "{max}: {:?}", body.losses);
+    }
+}
+
+#[test]
+fn a_heading_that_holds_only_marks_is_not_built() {
+    let page = "<h1>T</h1><h2><a name=\"x\"></a></h2><p>t</p><p><a href=\"#x\">l</a></p>\
+                <h2>Section</h2><p>s</p>";
+    let body = read(page);
+    let headings: Vec<String> = anchors(&body.blocks)
+        .into_iter()
+        .filter(|a| a.starts_with("h:"))
+        .collect();
+    assert_eq!(headings, ["h:t", "h:section"]);
+    assert_eq!(links(&body.blocks), [link("l", "#t", true)]);
+    let md = markdown(body.blocks);
+    // No heading line without text.
+    assert!(
+        md.lines()
+            .all(|l| !l.starts_with('#') || !l.trim_start_matches('#').trim().is_empty()),
+        "{md}"
+    );
+    assert!(md.contains("\n### Section\n"), "{md}");
+}
+
+#[test]
+fn an_id_wins_over_an_a_name_with_the_same_value() {
+    let page = "<a name=\"x\"></a><h1>A</h1><h2>B</h2><p id=\"x\">b</p>\
+                <p><a href=\"#x\">l</a></p>";
+    let body = read(page);
+    assert_eq!(links(&body.blocks), [link("l", "#b", true)]);
+    assert_eq!(
+        anchors(&body.blocks)
+            .iter()
+            .filter(|a| a.starts_with("id:"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn data_links_are_numbered_across_bodies() {
+    let caps = Caps::default();
+    let budget = Budget::new(Limits::default());
+    let mut state = BodyState::default();
+    let page = b"<p><a href=\"data:text/plain,a\">d</a></p>";
+    let first = read_body(&input(page, &caps), &mut state, &budget);
+    let second = read_body(&input(page, &caps), &mut state, &budget);
+    assert_eq!(first.embedded[0].name, "data link 1");
+    assert_eq!(second.embedded[0].name, "data link 2");
 }

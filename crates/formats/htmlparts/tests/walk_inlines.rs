@@ -302,6 +302,21 @@ fn meter_and_progress_give_their_text_else_value_of_max() {
 }
 
 #[test]
+fn a_name_that_is_also_an_id_gives_way_to_the_id() {
+    // A browser finds an element by its id first, and an `a` by its name only after.
+    assert_eq!(
+        inlines("<p><a name=x>a</a> <span id=x>b</span> <a name=y>c</a></p>"),
+        vec![
+            plain("a "),
+            HInline::Id("x".into()),
+            plain("b "),
+            HInline::Id("y".into()),
+            plain("c"),
+        ]
+    );
+}
+
+#[test]
 fn ids_and_names_mark_where_they_start() {
     assert_eq!(
         inlines("<p>a <span id=x>b</span> <a name=n>c</a> <a id=l href=u>d</a></p>"),

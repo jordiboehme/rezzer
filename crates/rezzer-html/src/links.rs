@@ -33,7 +33,11 @@ pub(crate) const NAMED_BROKEN: usize = 5;
 /// page with no fragment, `None` for an address elsewhere. `base` is the page's own address,
 /// the one the address was resolved against. The addresses are compared as they are stored,
 /// without user information, so `https://example.org/a` is the page whose base is
-/// `https://u:pw@example.org/a`. The scan of the tree (which ids stay shown) and the mapping
+/// `https://u:pw@example.org/a`. A link that adds user information to the page's own address
+/// counts as in-page too: every stored address drops user information, so it would be stored
+/// as exactly the page's address plus a fragment, and calling it external would list the
+/// page as a link to elsewhere. `without_userinfo` strips only inside the authority, so an
+/// `@` in a path or query never makes another address match. The scan of the tree (which ids stay shown) and the mapping
 /// (which links are in-page) both ask this, so they always agree.
 pub(crate) fn page_fragment<'a>(resolved: &'a str, base: Option<&str>) -> Option<&'a str> {
     let same = htmlparts::same_document(resolved, base)
@@ -73,6 +77,8 @@ pub(crate) fn clean_id(s: &str) -> (String, bool) {
 pub(crate) struct IdTargets {
     /// The element parts of the in-page link fragments, as written and percent-decoded.
     wanted: BTreeSet<String>,
+    /// The values of `wanted` that name an element in the tree (an id, or the name of an `a`).
+    present: BTreeSet<String>,
     /// `anchor_prefix`, after `id:`.
     prefix: String,
     /// Id as written -> its anchor, for the first element with that id.
@@ -85,9 +91,10 @@ pub(crate) struct IdTargets {
 }
 
 impl IdTargets {
-    pub(crate) fn new(wanted: BTreeSet<String>, prefix: &str) -> Self {
+    pub(crate) fn new(wanted: BTreeSet<String>, present: BTreeSet<String>, prefix: &str) -> Self {
         IdTargets {
             wanted,
+            present,
             prefix: prefix.to_string(),
             ..IdTargets::default()
         }
@@ -120,6 +127,13 @@ impl IdTargets {
         Some(anchor)
     }
 
+    /// True when the element part of a fragment names an element in the tree, as written or
+    /// percent-decoded, whether or not the read reached it.
+    pub(crate) fn exists(&self, element: &str) -> bool {
+        self.present.contains(element)
+            || (element.contains('%') && self.present.contains(&percent_decode(element)))
+    }
+
     /// The anchor an element part of a fragment names: by the id as written, else
     /// percent-decoded (the order a browser looks in).
     pub(crate) fn find(&self, element: &str) -> Option<&Anchor> {
@@ -148,7 +162,8 @@ mod tests {
     use super::*;
 
     fn targets(ids: &[&str]) -> IdTargets {
-        IdTargets::new(ids.iter().map(|s| s.to_string()).collect(), "")
+        let all: BTreeSet<String> = ids.iter().map(|s| s.to_string()).collect();
+        IdTargets::new(all.clone(), all, "")
     }
 
     #[test]
