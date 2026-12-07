@@ -618,7 +618,8 @@ fn unchanged(
 
 /// Whether the unit line `e` is read again although its source and the settings stayed: the
 /// reader of its format changed, a time stop cut its read, or a password stopped its read and
-/// the request has a password (`password`), which may be the right one now. The fingerprint
+/// the request has a password (`password`), which may be the right one now, or it is a mail
+/// that an older Rezzer read into its level folder (see `mail::old_layout`). The fingerprint
 /// says only whether a password is given, so a wrong one would else stay until the run
 /// folder is deleted. A wrong password given again reads the unit again on every run: the
 /// cost of storing nothing made from a password.
@@ -626,6 +627,7 @@ fn read_again(e: &Entry, registry: &Registry, password: bool) -> bool {
     e.time_cut
         || (e.encrypted && password)
         || e.format.and_then(|f| reader_of(registry, f)) != e.reader
+        || mail::old_layout(e, registry)
 }
 
 /// Whether the journal's line for `item` settled it as not read (see `Done::Settled`) at this

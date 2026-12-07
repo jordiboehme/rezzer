@@ -28,6 +28,17 @@ pub(super) fn is_mail_unit(registry: &Registry, format: FormatId) -> bool {
     format == FormatId::Eml && registry.for_format(format).is_some()
 }
 
+/// Whether the unit line `e` is of a mail that was read into its level folder (by a Rezzer
+/// without mail units): it is read again, so the mail moves to `mail/` and the old file is
+/// removed. A failed mail unit without a mail line wrote nothing in the level folder, so it is
+/// not read again for this.
+pub(super) fn old_layout(e: &Entry, registry: &Registry) -> bool {
+    let level = format!("{}/", e.parent);
+    e.mail.is_none()
+        && e.format.is_some_and(|f| is_mail_unit(registry, f))
+        && e.outputs.iter().any(|o| o.path.starts_with(&level))
+}
+
 /// The mail line of the mail `f`: its own header facts, never the account's addresses.
 pub(super) fn mail_line(f: &MailFacts) -> MailLine {
     let max = mimeparts::Caps::default().max_list_items;

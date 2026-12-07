@@ -900,3 +900,102 @@ fn mail_files_are_synced_before_the_line_and_removed_when_it_fails() {
     left.extend(files_under(&output, "attachment"));
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// Carry 5: the account's addresses never reach the journal. The line keeps the mail's own
+/// header addresses; `direction` is the only trace of the setting.
+#[test]
+fn account_addresses_are_not_journalled() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    std::fs::write(src.join("note.eml"), plain_mail("acct@example.org", "")).unwrap();
+    let mut opts = mail_opts(&src, &output, None);
+    opts.request.account_addresses = Some(vec!["Owner@Example.NET".to_string()]);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+    let journal = std::fs::read_to_string(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    assert!(
+        !journal.to_lowercase().contains("owner@example.net"),
+        "{journal}"
+    );
+    let line = run_lines(&r.run_dir)["src/note.eml"].mail.clone().unwrap();
+    assert_eq!(line.direction.as_deref(), Some("received"));
+    assert_eq!(line.from, ["anne@example.org"]);
+}
+
+/// An `.eml` member of a ZIP archive is a mail unit too: its files go under the output root.
+#[test]
+fn a_mail_member_of_an_archive_is_a_mail_unit() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.start_file("note.eml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(plain_mail("member@example.org", "").as_bytes())
+        .unwrap();
+    std::fs::write(src.join("a.zip"), w.finish().unwrap().into_inner()).unwrap();
+    let r = convert(&mail_pipeline(), &mail_opts(&src, &output, None)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+    let lines = run_lines(&r.run_dir);
+    let mails: Vec<&Entry> = lines.values().filter(|e| e.mail.is_some()).collect();
+    assert_eq!(mails.len(), 1, "{lines:#?}");
+    let key = &mails[0].mail.as_ref().unwrap().key;
+    assert_eq!(
+        mails[0]
+            .outputs
+            .iter()
+            .map(|o| o.path.as_str())
+            .collect::<Vec<_>>(),
+        [format!("mail/{key}.md")]
+    );
+    assert!(output.join(format!("mail/{key}.md")).is_file());
+    assert!(
+        files_under(&r.run_dir, "")
+            .iter()
+            .all(|p| !p.contains("note.eml"))
+    );
+}
+
+/// A line written before mail units (the `.eml` read into its level folder) is read again, so
+/// the mail moves to mail/ and its old file is removed; it never stays in the old layout.
+#[test]
+fn an_old_level_line_of_a_mail_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    std::fs::write(src.join("note.eml"), plain_mail("old@example.org", "")).unwrap();
+    let p = mail_pipeline();
+    let r = convert(&p, &mail_opts(&src, &output, None)).unwrap();
+    // Make the line look like one of an older Rezzer.
+    let journal = r.run_dir.join(".rezzer/journal.jsonl");
+    let mut lines = run_lines(&r.run_dir);
+    let line = lines.get_mut("src/note.eml").unwrap();
+    line.mail = None;
+    line.outputs = vec![Output {
+        path: "src/note.eml.md".to_string(),
+        sha256: "0".repeat(64),
+    }];
+    std::fs::write(r.run_dir.join("note.eml.md"), "an old read\n").unwrap();
+    let text: String = lines
+        .values()
+        .map(|e| format!("{}\n", serde_json::to_string(e).unwrap()))
+        .collect();
+    std::fs::write(&journal, text).unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut opts = mail_opts(&src, &output, None);
+    let counter = reads.clone();
+    opts.hooks.before_read = Some(Arc::new(move |_: &str| {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }));
+    let again = convert(&p, &opts).unwrap();
+    assert_eq!(again.status, RunStatus::Done, "{:?}", again.message);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    let line = &run_lines(&again.run_dir)["src/note.eml"];
+    assert!(line.mail.is_some(), "{line:?}");
+    assert!(!again.run_dir.join("note.eml.md").exists());
+}
