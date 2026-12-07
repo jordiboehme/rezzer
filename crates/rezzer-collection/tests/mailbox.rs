@@ -433,7 +433,10 @@ fn other_entries_of_a_maildir_are_named() {
     put(root, "Mail/cur/sub/1.host", b"x");
     put(root, "Mail/new/.hidden", b"x");
     put(root, "Mail/cur/2.host", b"not a mail at all");
-    put(root, "Mail/cur/3.host", b"Title: x\nAuthor: y\n\nbody\n");
+    // Header fields but none only a mail has: in a Maildir it is a message all the same.
+    let titled = "Title: x\nAuthor: y\n\nbody\n";
+    put(root, "Mail/cur/3.host", titled.as_bytes());
+    keys.push(format!("run/Mail/{}", key_of(titled)));
     let w = walk(root);
     let mut addresses: Vec<String> = w.units.iter().map(|u| u.address.clone()).collect();
     addresses.sort();
@@ -451,8 +454,6 @@ fn other_entries_of_a_maildir_are_named() {
         [
             ("run/Mail/.hidden", "hidden, not read; use --include-hidden"),
             ("run/Mail/2.host", "no mail header found, not read"),
-            // Header fields, but no field of a mail.
-            ("run/Mail/3.host", "no mail header found, not read"),
             (
                 "run/Mail/dovecot-uidlist",
                 "a file of the mail program next to the Maildir's messages, not read"
@@ -952,4 +953,74 @@ fn a_dotted_maildir_below_a_maildirpp_child_stays_hidden() {
             "hidden, not read; use --include-hidden"
         )]
     );
+}
+
+/// Once the folder is a Maildir, every message file is a mail, also one without any of
+/// Message-ID, Date, From and Received (the re-review's probe: 10 messages, one bare).
+#[test]
+fn every_message_of_a_maildir_is_a_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    let mut want = Vec::new();
+    for i in 0..9 {
+        let m = mail(Some(&format!("p{i}@example.org")), "s");
+        put(
+            root,
+            &format!("Mail/cur/17000000{i:02}.M1.host:2,S"),
+            m.as_bytes(),
+        );
+        want.push(key_of(&m));
+    }
+    let bare = "Subject: only\r\nX-Foo: bar\r\n\r\nbody\r\n";
+    put(root, "Mail/new/1700000099.M1.host", bare.as_bytes());
+    want.push(key_of(bare));
+    let w = walk(root);
+    assert!(w.losses.is_empty(), "{:?}", losses(&w));
+    let mut got: Vec<String> = w.units.iter().map(|u| u.leaf.clone()).collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(w.units.iter().all(|u| u.mail.is_some()));
+}
+
+/// Half of the files look like mail, half do not: a tie goes to the plain folder.
+#[test]
+fn a_tie_is_a_plain_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Box");
+    for i in 0..2 {
+        let m = mail(Some(&format!("t{i}@example.org")), "t");
+        put(root, &format!("Box/cur/m{i}"), m.as_bytes());
+        put(root, &format!("Box/new/notes{i}.txt"), b"plain text\n");
+    }
+    let w = walk(root);
+    assert_eq!(w.units.len(), 4);
+    assert!(w.units.iter().all(|u| u.mail.is_none()));
+    // One more mail: 3 of 5, a Maildir (the plain text files hold no header: not-read lines).
+    put(
+        root,
+        "Box/cur/m2",
+        mail(Some("t2@example.org"), "t").as_bytes(),
+    );
+    let w = walk(root);
+    assert_eq!(w.units.len(), 3);
+    assert!(w.units.iter().all(|u| u.mail.is_some()));
+    assert_eq!(w.losses.len(), 2, "{:?}", losses(&w));
+}
+
+/// A folder with `cur`, `new` and `tmp` whose files have dated or versioned names is no
+/// Maildir: those names are not of the Maildir form.
+#[test]
+fn dated_file_names_do_not_make_a_maildir() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "logs");
+    for name in ["2024.01.csv", "2024.05.12.log", "1.2.3"] {
+        put(root, &format!("logs/cur/{name}"), b"a,b\n");
+    }
+    let w = walk(root);
+    assert_eq!(w.units.len(), 3);
+    assert!(w.units.iter().all(|u| u.mail.is_none()), "{:#?}", w.units);
 }

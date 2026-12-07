@@ -44,7 +44,8 @@ pub fn is_maildir(entries: &[DirEntry]) -> bool {
 }
 
 /// Whether `file_name` has the form Maildir writers give message files: `<time>.<unique>.<host>`
-/// (the Maildir spec: a decimal time, then at least two more non-empty parts), with or without
+/// (the Maildir spec: a decimal Unix time of 9 or more digits, then at least two more non-empty
+/// parts), with or without
 /// the info part, or any name with an info part (`:2,` or `!2,` after a non-empty stem), as
 /// writers differ in the unique part but all add the info part in `cur/`. A file name of a
 /// project (`notes.txt`, `2024.csv`) has neither.
@@ -52,7 +53,10 @@ pub fn is_maildir_name(file_name: &str) -> bool {
     let stem = unique_name(file_name);
     let has_info = stem.len() < file_name.len();
     let parts: Vec<&str> = stem.split('.').collect();
+    // The time is a Unix time in seconds: 9 digits from 1973 on (10 today). A date or a version
+    // (`2024.01.csv`, `1.2.3`) has fewer.
     let form = parts.len() >= 3
+        && parts[0].len() >= 9
         && parts[0].bytes().all(|b| b.is_ascii_digit())
         && parts.iter().all(|p| !p.is_empty());
     form || has_info

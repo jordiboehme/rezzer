@@ -684,6 +684,8 @@ fn maildir_file_names_have_the_writers_form() {
         "1700000000.M1P2.host,S=1234:2,RS",
         "1.2.h!2,",
         "1700000000.123_4.host.example.org",
+        // The time is a Unix time: 9 digits from 1973 on.
+        "123456789.a.b",
     ] {
         assert!(is_maildir_name(name), "{name}");
     }
@@ -693,6 +695,11 @@ fn maildir_file_names_have_the_writers_form() {
         "notes.txt",
         "data.csv",
         "2024.csv",
+        // Dated or versioned names: the first part is no Unix time.
+        "2024.01.csv",
+        "2024.05.12.log",
+        "1.2.3",
+        "12345678.a.b",
         "1700000000",
         "1700000000.host",
         ".1.2.host",

@@ -24,7 +24,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use mailstore::{
     DirEntry, DirKind, MailboxPath, MailboxRole, id_key, mailbox_role, normalize_id,
-    parse_gmail_labels, unique_name,
+    parse_gmail_labels,
 };
 use mimeparts::Caps;
 use rezzer_limits::Limits;
@@ -211,15 +211,39 @@ fn unique_os(name: &OsStr) -> OsString {
 /// Off Unix a listed name is always Unicode, so the lossy form is the name.
 #[cfg(not(unix))]
 fn unique_os(name: &OsStr) -> OsString {
-    OsString::from(unique_name(&name.to_string_lossy()))
+    OsString::from(mailstore::unique_name(&name.to_string_lossy()))
 }
+
+/// The label of a name in source paths and not-read lines: the name when it is UTF-8; else
+/// the name read lossily, `~` and the first 8 hex digits of the SHA-256 of its bytes, so two
+/// names that differ only in bytes that are not UTF-8 get two labels.
+fn label(raw: &OsStr) -> String {
+    match raw.to_str() {
+        Some(name) => name.to_string(),
+        None => {
+            let digest = Sha256::digest(raw.as_encoded_bytes());
+            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+            format!("{}~{hex}", raw.to_string_lossy())
+        }
+    }
+}
+
+/// The most entries of `cur/` and `new/` (the first by name bytes, `cur` first) the support
+/// check looks at. The check only has to tell a mail folder from a folder of other files, and
+/// the two differ in nearly every file: a Maildir writer names and fills every file the same
+/// way, other folders almost never do. 64 entries show that, and they bound the work of a
+/// classification to one listing and at most 64 header reads, whatever the folder's size (a
+/// plain `new/` of a million files is not opened file by file). If the first 64 are strays of
+/// a real Maildir, the folder is read as files: a missed mailbox, never a wrong read. Moved
+/// both ways by `the_support_sample_moves_the_choice_both_ways`.
+pub(super) const SUPPORT_SAMPLE: usize = 64;
 
 /// `dirs` and `more` joined with `/`, read lossily.
 fn rel(dirs: &[OsString], more: &[&OsStr]) -> String {
     dirs.iter()
         .map(OsString::as_os_str)
-        .chain(more.iter().copied())
         .map(|p| p.to_string_lossy().into_owned())
+        .chain(more.iter().map(|p| label(p)))
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -371,7 +395,7 @@ impl Maildir<'_> {
         name: OsString,
         out: &mut Messages,
     ) -> Option<Found> {
-        let lossy = name.to_string_lossy().into_owned();
+        let lossy = label(&name);
         let at = rel(self.dirs, &[OsStr::new(dir), &name]);
         let mut lose = |what: &str, why: &str| {
             out.losses
@@ -410,8 +434,8 @@ impl Maildir<'_> {
         }
         match meta.kind {
             EntryKind::File => {
-                let unique = unique_name(&lossy).to_string();
                 let unique_raw = unique_os(&name);
+                let unique = label(&unique_raw);
                 Some(Found {
                     dir,
                     name,
@@ -521,9 +545,7 @@ impl Maildir<'_> {
             }
         };
         let message = mimeparts::parse(&block, self.caps)
-            .ok()
-            .filter(has_mail_field)
-            .ok_or_else(|| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
+            .map_err(|_| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
         let env = &message.envelope;
         let (key, sha256) = match env.message_id.as_deref().and_then(normalize_id) {
             // The key the read makes from the same Message-ID.
@@ -584,12 +606,18 @@ fn has_mail_field(message: &mimeparts::Message) -> bool {
 /// a mail is a wrong read, a mail read as a file is not. No files: the three folders decide (an
 /// empty mailbox). A folder that cannot be listed gives no evidence either way.
 ///
+/// Only the first [`SUPPORT_SAMPLE`] entries count. A cancel ends the check with `false`.
+///
 /// Work: one listing of `cur/` and `new/`; a header block (counted in
-/// [`header_blocks_read`]) only for a file without the name form, and the count stops as soon
-/// as the majority is settled.
-pub(super) fn supported(folder: &Folder, caps: &Caps) -> bool {
+/// [`header_blocks_read`]) only for a sampled file without the name form, and the count stops
+/// as soon as the majority is settled.
+pub(super) fn supported(folder: &Folder, caps: &Caps, opts: &WalkOptions) -> bool {
     let mut subs: Vec<(Folder, Vec<(OsString, EntryKind)>)> = Vec::new();
+    let mut room = SUPPORT_SAMPLE;
     for dir in MESSAGE_DIRS {
+        if room == 0 {
+            break;
+        }
         let Ok(sub) = folder.sub_os(OsStr::new(dir)) else {
             continue;
         };
@@ -601,6 +629,8 @@ pub(super) fn supported(folder: &Folder, caps: &Caps) -> bool {
             .filter(|(n, _)| n.as_encoded_bytes().first() != Some(&b'.'))
             .collect();
         entries.sort_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
+        entries.truncate(room);
+        room -= entries.len();
         subs.push((sub, entries));
     }
     let total: usize = subs.iter().map(|(_, e)| e.len()).sum();
@@ -611,6 +641,10 @@ pub(super) fn supported(folder: &Folder, caps: &Caps) -> bool {
     let (mut yes, mut no) = (0, 0);
     for (sub, entries) in &subs {
         for (name, kind) in entries {
+            // A stop ends the check: no evidence, the folder is taken as plain.
+            if opts.cancelled() {
+                return false;
+            }
             let mail = *kind == EntryKind::File
                 && (mailstore::is_maildir_name(&name.to_string_lossy())
                     || looks_like_mail(sub, name, caps));
@@ -656,14 +690,14 @@ pub(super) fn classify(name: &str, entries: &[(OsString, EntryKind)]) -> DirKind
 
 /// Whether the folder `name` in `folder` is a Maildir (opened and listed, never through a
 /// symbolic link, and its files [`supported`]); `false` when it cannot be read.
-pub(super) fn probe(folder: &Folder, name: &OsStr, caps: &Caps) -> bool {
+pub(super) fn probe(folder: &Folder, name: &OsStr, caps: &Caps, opts: &WalkOptions) -> bool {
     let Ok(sub) = folder.sub_os(name) else {
         return false;
     };
     let Ok(entries) = sub.entries() else {
         return false;
     };
-    is_maildir(classify(&name.to_string_lossy(), &entries)) && supported(&sub, caps)
+    is_maildir(classify(&name.to_string_lossy(), &entries)) && supported(&sub, caps, opts)
 }
 
 /// Whether a folder of this kind is a Maildir mailbox.
@@ -789,6 +823,71 @@ impl ContainerReader for MailboxReader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn labels_of_names_that_are_not_utf8_stay_apart() {
+        use std::os::unix::ffi::OsStrExt;
+        let a = label(OsStr::from_bytes(b"\xff1.host"));
+        let b = label(OsStr::from_bytes(b"\xfe1.host"));
+        assert_ne!(a, b);
+        assert!(a.starts_with("\u{FFFD}1.host"), "{a}");
+        assert_eq!(label(OsStr::new("1.host")), "1.host");
+    }
+
+    /// A Maildir of `mail` files of the Maildir form and `other` plain files, the plain ones
+    /// sorting `before` or after the mail ones.
+    fn sampled(mail: usize, other: usize, before: bool) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        for i in 0..mail {
+            let name = format!("cur/1000000000.{i:04}.host");
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        // `0` sorts before `1`, `z` after it.
+        let lead = if before { "0" } else { "z" };
+        for i in 0..other {
+            let name = format!("cur/{lead}note{i:04}.txt");
+            std::fs::write(dir.path().join(name), b"plain\n").unwrap();
+        }
+        let folder = Folder::open(dir.path()).unwrap().unwrap();
+        supported(&folder, &Caps::default(), &WalkOptions::default())
+    }
+
+    #[test]
+    fn the_support_sample_moves_the_choice_both_ways() {
+        let n = SUPPORT_SAMPLE;
+        // All files counted, mail is a minority (n of 2n + 1); the sample sees only mail.
+        assert!(sampled(n, n + 1, false));
+        // All files counted, mail is a majority (n + 1 of 2n + 1); the sample sees none.
+        assert!(!sampled(n + 1, n, true));
+        // Within the sample the majority decides.
+        assert!(sampled(3, 2, true));
+        assert!(!sampled(2, 3, false));
+    }
+
+    #[test]
+    fn a_cancelled_support_check_takes_the_folder_as_plain() {
+        let opts = WalkOptions {
+            cancel: Some(rezzer_limits::CancelToken::default()),
+            ..WalkOptions::default()
+        };
+        opts.cancel.as_ref().unwrap().cancel();
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        std::fs::write(dir.path().join("cur/1000000000.1.host"), b"x").unwrap();
+        let folder = Folder::open(dir.path()).unwrap().unwrap();
+        assert!(supported(
+            &folder,
+            &Caps::default(),
+            &WalkOptions::default()
+        ));
+        assert!(!supported(&folder, &Caps::default(), &opts));
+    }
 
     #[cfg(unix)]
     #[test]

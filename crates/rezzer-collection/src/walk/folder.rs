@@ -417,7 +417,7 @@ impl State<'_, '_> {
             return Kind::default();
         }
         let mut dir = mailbox::classify(name, entries);
-        if mailbox::is_maildir(dir) && !mailbox::supported(folder, &self.caps) {
+        if mailbox::is_maildir(dir) && !mailbox::supported(folder, &self.caps, self.opts) {
             dir = mailstore::DirKind::Plain;
         }
         let chain = match parent {
@@ -636,7 +636,7 @@ impl State<'_, '_> {
             if maildir_root
                 && dotted
                 && kind == EntryKind::Dir
-                && mailbox::probe(folder, &name, &self.caps)
+                && mailbox::probe(folder, &name, &self.caps, self.opts)
             {
                 planned = Some(mailbox::maildirpp_leaf(&name.to_string_lossy()).into());
             }
