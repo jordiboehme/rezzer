@@ -1749,9 +1749,11 @@ fn full_page() -> Page {
             height: Some("10".into()),
             kind: "data".into(),
             sources: vec!["a.png 1x".into()],
+            source_list: Some(0),
             decorative: vec!["alt".into()],
             dropped: Some("data:image/png".into()),
         }],
+        picture_sources: vec![vec!["b.png".into()]],
         mhtml: Some(MhtmlFacts {
             parts: 4,
             unused_parts: 1,

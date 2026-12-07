@@ -216,6 +216,11 @@ fn decorative_reasons_are_kept_as_facts() {
         ("<img src=a.png role=none aria-labelledby=t>", false),
         ("<img src=a.png role=none aria-describedby=t>", false),
         ("<img src=a.png role=none tabindex=0>", false),
+        (
+            "<img src=a.png role=none aria-description=\"Sales\">",
+            false,
+        ),
+        ("<img src=a.png role=none aria-details=d>", false),
         // Present counts, also empty: the safe side.
         ("<img src=a.png role=none aria-label=\"\">", false),
     ] {
@@ -224,6 +229,13 @@ fn decorative_reasons_are_kept_as_facts() {
         assert_eq!(p.decorative_by == vec!["role"], decorative, "{html}");
     }
     assert!(one("<img src=a.png>").decorative_by.is_empty());
+    // An empty alt with a name of its own is named, not decoration.
+    let p = one("<img src=a.png alt=\"\" aria-label=\"Sales chart\">");
+    assert!(!p.decorative);
+    assert_eq!(p.alt.as_deref(), Some("Sales chart"));
+    let p = one("<img src=a.png alt=\"\" aria-labelledby=t>");
+    assert!(!p.decorative);
+    assert!(p.decorative_by.is_empty());
 }
 
 /// The bytes the pictures of a walk hold in captions and source lists, each shared list

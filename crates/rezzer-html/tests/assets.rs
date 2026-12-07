@@ -500,6 +500,12 @@ fn missing_cid_is_part_missing() {
     // Without a resolver a cid: address names no part either.
     let body = read("<img src=\"cid:gone\">");
     assert_eq!(body.page.pictures[0].kind, "part-missing");
+    // URL parsing removes tab and newline, also inside the scheme.
+    for src in ["c\tid:gone", "ci\nd:gone", " \rcid:gone"] {
+        let body = read(&format!("<img src=\"{src}\">"));
+        assert_eq!(body.page.pictures.len(), 1, "{src:?}");
+        assert_eq!(body.page.pictures[0].kind, "part-missing", "{src:?}");
+    }
 }
 
 #[test]
@@ -945,6 +951,7 @@ fn picture_sources_and_marks_count_against_the_total() {
         .pictures
         .iter()
         .flat_map(|n| n.sources.iter())
+        .chain(body.page.picture_sources.iter().flatten())
         .map(String::len)
         .sum();
     assert!(stored <= 3000, "{stored}");
@@ -1140,4 +1147,84 @@ fn pictures_that_cannot_give_bytes_are_not_resolved() {
         // Resolving copies the 8 KB base: 1,500 more would add 12 M steps.
         assert!(many <= few + 1500 * 2000, "{few} vs {many}");
     }
+}
+
+#[test]
+fn a_picture_source_list_is_stored_once_per_page() {
+    let html = "<picture><source srcset=\"a.png 1x, b.png 2x\"><img src=\"cid:x\" alt=1>\
+                <img src=\"cid:y\" srcset=\"c.png 2x\"></picture>\
+                <picture><img src=\"cid:z\"></picture>";
+    let body = read(html);
+    assert_eq!(
+        body.page.picture_sources,
+        vec![vec!["a.png".to_owned(), "b.png".to_owned()]]
+    );
+    let notes = &body.page.pictures;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes[0].source_list, Some(0));
+    assert_eq!(notes[1].source_list, Some(0));
+    assert_eq!(notes[2].source_list, None);
+    // The note keeps the img's own candidates only.
+    assert!(notes[0].sources.is_empty());
+    assert_eq!(notes[1].sources, vec!["c.png".to_owned()]);
+}
+
+#[test]
+fn each_stored_address_costs_its_length_and_a_fixed_cost() {
+    // Two own candidates of 10 bytes: each is charged 10 plus 40 (a `String` and its heap
+    // block); the `data:` src is no stored address. At the total both fit; one byte less,
+    // the second does not.
+    let html = format!(
+        "<img src=\"{}\" srcset=\"0123456789 1x, abcdefghij 2x\">",
+        data_url("image/png", &png(16, 16))
+    );
+    for (total, kept) in [(2 * 50, 2), (2 * 50 - 1, 1)] {
+        let caps = Caps {
+            max_address_bytes: total,
+            ..Caps::default()
+        };
+        let body = run(&input(html.as_bytes(), &caps));
+        assert_eq!(body.page.pictures[0].sources.len(), kept, "{total}");
+    }
+}
+
+/// A part resolver that cuts every part.
+struct CutAll;
+
+impl PartResolver for CutAll {
+    fn resolve(&self, _: &str, _: &str) -> Result<PartRef<'_>, PartMiss> {
+        Err(PartMiss::Cut { size: 99_000_000 })
+    }
+}
+
+#[test]
+fn pictures_with_no_bytes_leave_the_address_total_to_links() {
+    // With parts, remote pictures are `Elsewhere`: nothing is stored for them, so a link
+    // after many of them keeps its address under a small total.
+    let parts = Parts::default();
+    let html = format!(
+        "<p>{}<a href=\"https://e.example/after\">after</a></p>",
+        (0..200)
+            .map(|k| format!("<img src=\"https://e.example/p{k}.png\">"))
+            .collect::<String>()
+    );
+    let caps = Caps {
+        max_address_bytes: 1000,
+        ..Caps::default()
+    };
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(&parts);
+    let body = run(&i);
+    assert!(body.page.pictures.is_empty());
+    assert_eq!(body.page.link_list.len(), 1);
+    assert_eq!(body.page.link_list[0].target, "https://e.example/after");
+    // And with a part resolver that cuts every part, the notes past the total store nothing.
+    let base = format!("https://e.example/{}/", "b".repeat(2000));
+    let html: String = (0..50).map(|k| format!("<img src=\"x{k}.png\">")).collect();
+    let mut i = input(html.as_bytes(), &caps);
+    i.base = Some(&base);
+    i.resolver = Some(&CutAll);
+    let body = run(&i);
+    assert_eq!(body.page.pictures.len(), 50);
+    assert!(body.page.pictures.iter().all(|n| n.target.is_empty()));
 }

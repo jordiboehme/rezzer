@@ -279,12 +279,16 @@ impl Walker<'_> {
         .into_iter()
         .flatten()
         .map(collapse)
-        .find(|a| !a.is_empty())
-        // An empty `alt` says the picture is decoration: the later attributes do not
-        // name it.
-        .filter(|_| alt_attr.is_none_or(|a| !collapse(a).is_empty()));
+        .find(|a| !a.is_empty());
+        // An empty `alt` says the picture is decoration, unless the picture has a name of
+        // its own (`aria-label`, `aria-labelledby`; present counts, the safe side for a
+        // picture that may need vision): then the later attributes name it.
+        let named =
+            tree.attr(id, "aria-label").is_some() || tree.attr(id, "aria-labelledby").is_some();
+        let empty_alt = alt_attr.is_some_and(|a| collapse(a).is_empty());
+        let alt = alt.filter(|_| !empty_alt || named);
         let mut decorative_by = Vec::new();
-        if alt_attr.is_some_and(str::is_empty) {
+        if alt_attr.is_some_and(str::is_empty) && !named {
             decorative_by.push("alt");
         }
         if matches!(

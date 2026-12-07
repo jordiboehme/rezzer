@@ -57,11 +57,13 @@ fn cites(body: &Body) -> Vec<String> {
 }
 
 /// The bytes the body holds in addresses.
+/// The bytes the stored addresses count against the total: each its length plus 40 for the
+/// string that holds it.
 fn held(body: &Body) -> usize {
     targets(body)
         .iter()
         .chain(cites(body).iter())
-        .map(String::len)
+        .map(|a| a.len() + 40)
         .sum()
 }
 
@@ -143,12 +145,13 @@ fn past_the_total_every_later_address_is_dropped() {
         mixed(3)
     );
     let whole = read_with(&html, &Caps::default());
-    // The first paragraph's target is `https://h.example/dir/p0` (24 bytes): a total of 30
-    // keeps it, and the next (`.../l0`, 24 bytes) passes the total. A later short address
-    // (`#s`) does not fill the gap: once the total is reached, every later one goes.
+    // The first paragraph's target is `https://h.example/dir/p0` (24 bytes, 64 with the
+    // string cost): a total of 106 keeps it, and the next (`.../l0`, 64) passes the total. A
+    // later short address (`#s`, 42) would fit the gap but does not fill it: once the total
+    // is reached, every later one goes.
     assert_eq!(targets(&whole)[0], "https://h.example/dir/p0");
     let caps = Caps {
-        max_address_bytes: 30,
+        max_address_bytes: 106,
         ..Caps::default()
     };
     let body = read_with(&html, &caps);
@@ -159,7 +162,7 @@ fn past_the_total_every_later_address_is_dropped() {
         address_loss(&body),
         [
             "12 link targets and 6 quote cites were not stored: the addresses the page stores \
-          reached the limit of 30 bytes; their text is kept, the links are left out of the link \
+          reached the limit of 106 bytes; their text is kept, the links are left out of the link \
           list and the link statistics"
         ]
     );

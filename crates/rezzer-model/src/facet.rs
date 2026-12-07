@@ -449,6 +449,10 @@ pub struct Page {
     /// The pictures of the body, with how each is stored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<PictureNote>,
+    /// The candidate addresses of each `picture` element's `source` elements, stored once
+    /// for all its pictures (see [`PictureNote::source_list`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picture_sources: Vec<Vec<String>>,
     /// Facts about the MHTML archive the page came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mhtml: Option<MhtmlFacts>,
@@ -718,9 +722,13 @@ pub struct PictureNote {
     /// `svg` (inline SVG markup).
     #[serde(default)]
     pub kind: String,
-    /// The candidate addresses of a `srcset` or `picture`, as written.
+    /// The candidate addresses of the picture's own `srcset`, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// The index (0-based) in [`Page::picture_sources`] of the source list of the
+    /// `picture` element the picture stands in, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_list: Option<u32>,
     /// Why the page marks the picture as decoration, in the page's own terms: `alt` (an
     /// empty alt text), `role` (`presentation` or `none`), `aria-hidden`. Empty when it does
     /// not.

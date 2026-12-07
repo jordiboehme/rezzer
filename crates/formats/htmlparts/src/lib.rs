@@ -297,7 +297,9 @@ pub struct Caps {
     /// a wrong address): the link is counted with the unlisted ones.
     pub max_link_bytes: usize,
     /// Bytes of all the addresses one page stores in its body, added up in page order: link
-    /// targets and quote cites. Once an address would pass the total, it and every later one
+    /// targets, quote cites and picture addresses, each counted with its length plus a fixed
+    /// cost for the string that holds it (see the reader). Once an address would pass the
+    /// total, it and every later one
     /// is not stored (the text stays) and a loss counts them. Reason: each relative address
     /// copies the base, up to [`Caps::max_link_bytes`], so a few megabytes of short links on a
     /// long base would make the reader hold gigabytes (330,000 links on an 8 KiB base: 2.7 GB);

@@ -383,6 +383,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         out.used_parts = pics.used.into_iter().collect();
     }
     out.page.pictures = std::mem::take(&mut mapper.notes);
+    out.page.picture_sources = std::mem::take(&mut mapper.picture_lists);
     out.embedded = std::mem::take(&mut mapper.picture_embedded);
     if mapper.pictures_over_total > 0 {
         l.info(

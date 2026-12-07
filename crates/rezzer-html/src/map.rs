@@ -155,8 +155,13 @@ pub(crate) struct Mapper<'a> {
     media_after: Vec<(String, Option<String>)>,
     /// The `part-missing` entries of the pictures, one per address.
     pub(crate) picture_embedded: Vec<Embedded>,
-    /// The last shared `picture` sources met and their stored forms.
-    sources_cache: std::collections::HashMap<usize, (Shared, Shared)>,
+    /// For each `picture` element's source list met (keyed by its pointer; the entry keeps
+    /// the list, so the pointer is not reused): its index in `picture_lists`, `None` when
+    /// none of it was stored.
+    sources_cache: std::collections::HashMap<usize, (Shared, Option<u32>)>,
+    /// The stored source lists of the `picture` elements (`Page::picture_sources`): each
+    /// once, the notes of its imgs refer to it.
+    pub(crate) picture_lists: Vec<Vec<String>>,
 }
 
 impl<'a> Mapper<'a> {
@@ -207,6 +212,7 @@ impl<'a> Mapper<'a> {
             media_after: Vec::new(),
             picture_embedded: Vec::new(),
             sources_cache: std::collections::HashMap::new(),
+            picture_lists: Vec::new(),
         }
     }
 
@@ -227,14 +233,19 @@ impl<'a> Mapper<'a> {
         self.link_stop.is_none()
     }
 
-    /// Adds an address of `len` bytes to the page's total of stored addresses; false (and
+    /// Adds an address of `len` bytes, and [`STORED_ADDRESS_COST`], to the page's total of
+    /// stored addresses; false (and
     /// nothing added) when it would pass `Caps::max_address_bytes`. Once that happens no later
     /// address is stored either, so what is kept is the addresses of the page up to a point.
     /// It takes `&self` (the total is in cells) so the picture reading can charge the
     /// addresses it keeps while it also reads the base.
     fn store_address(&self, len: usize) -> bool {
         if !self.addresses_full.get() {
-            match self.addresses.get().checked_add(len) {
+            match self
+                .addresses
+                .get()
+                .checked_add(len.saturating_add(STORED_ADDRESS_COST))
+            {
                 Some(t) if t <= self.max_addresses => {
                     self.addresses.set(t);
                     return true;
@@ -987,7 +998,7 @@ impl<'a> Mapper<'a> {
         if !self.charge() {
             return;
         }
-        let sources = self.picture_sources(&p);
+        let (sources, source_list) = self.picture_sources(&p);
         self.notes.push(PictureNote {
             target: target.clone(),
             alt: p.alt.clone(),
@@ -995,6 +1006,7 @@ impl<'a> Mapper<'a> {
             height: p.height.take(),
             kind: found.kind.into(),
             sources,
+            source_list,
             decorative: p.decorative_by.iter().map(|r| (*r).to_string()).collect(),
             dropped: found.dropped,
         });
@@ -1028,61 +1040,68 @@ impl<'a> Mapper<'a> {
     /// The candidate addresses of a picture for its note, each stored within the page's total
     /// of addresses (a `data:` candidate as its type and size); past it the rest are counted.
     /// The stored forms of a `picture`'s shared sources are made once.
-    fn picture_sources(&mut self, p: &HPicture) -> Vec<String> {
-        let stored = |c: &String| {
-            if crate::assets::is_data(c) {
-                stored_href(c)
-            } else {
-                c.clone()
-            }
-        };
-        // Past the total nothing is stored: the shared list is not even made.
-        let shared = if p.sources.is_empty() || self.addresses_full.get() {
-            std::rc::Rc::default()
-        } else {
-            // Keyed by the `picture` element's list (its pointer; the map holds the list, so
-            // the pointer is not reused): made once per `picture`, whatever stands between
-            // its imgs.
-            let key = p.sources.as_ptr() as usize;
-            match self.sources_cache.get(&key) {
-                Some((_, done)) => std::rc::Rc::clone(done),
-                None => {
-                    let bytes: usize = p.sources.iter().map(String::len).sum();
-                    crate::work::add(p.sources.len() as u64 + bytes as u64 / 64);
-                    let done: Shared = p.sources.iter().map(stored).collect();
-                    self.sources_cache.insert(
-                        key,
-                        (std::rc::Rc::clone(&p.sources), std::rc::Rc::clone(&done)),
-                    );
-                    done
-                }
-            }
-        };
+    fn picture_sources(&mut self, p: &HPicture) -> (Vec<String>, Option<u32>) {
         let mut out = Vec::new();
-        for c in p.srcset.iter().map(stored) {
+        for c in p.srcset.iter().map(|c| stored_source(c)) {
             if self.store_address(c.len()) {
                 out.push(c);
             } else {
                 self.pictures_over_total = self.pictures_over_total.saturating_add(1);
             }
         }
+        if p.sources.is_empty() {
+            return (out, None);
+        }
+        // Keyed by the `picture` element's list: stored once per `picture`, whatever stands
+        // between its imgs, and every note refers to it.
+        let key = p.sources.as_ptr() as usize;
+        if let Some((_, list)) = self.sources_cache.get(&key) {
+            return (out, *list);
+        }
+        let mut list = Vec::new();
         if self.addresses_full.get() {
+            // Past the total nothing is stored: the list is counted, not made.
             self.pictures_over_total = self
                 .pictures_over_total
                 .saturating_add(u32::try_from(p.sources.len()).unwrap_or(u32::MAX));
-            return out;
-        }
-        for c in shared.iter() {
-            crate::work::add(1);
-            if self.store_address(c.len()) {
-                out.push(c.clone());
-            } else {
-                self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+        } else {
+            for c in p.sources.iter() {
+                crate::work::add(1 + c.len() as u64 / 64);
+                let c = stored_source(c);
+                if self.store_address(c.len()) {
+                    list.push(c);
+                } else {
+                    self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+                }
             }
         }
-        out
+        let at = (!list.is_empty())
+            .then(|| u32::try_from(self.picture_lists.len()).ok())
+            .flatten();
+        if at.is_some() {
+            self.picture_lists.push(list);
+        }
+        self.sources_cache
+            .insert(key, (std::rc::Rc::clone(&p.sources), at));
+        (out, at)
     }
 }
+
+/// A candidate address in its stored form: a `data:` URL reduced to its type and size.
+fn stored_source(c: &str) -> String {
+    if crate::assets::is_data(c) {
+        stored_href(c)
+    } else {
+        c.to_owned()
+    }
+}
+
+/// The bytes a stored address costs beyond its length: a `String` (24 bytes on a 64-bit
+/// target) and the rounding of its heap block by the allocator (at least 16 bytes). Reason:
+/// the total bounds what the page makes the reader hold, and a one-byte address holds about
+/// 40 bytes, so counting the length alone lets a list of short addresses hold 40 times the
+/// total (16.7 million one-byte strings in 16 MiB: 700 MB).
+pub(crate) const STORED_ADDRESS_COST: usize = 40;
 
 /// The heading of grid column `col` (0-based) of a table: the text of the cell of its last
 /// header row that covers the column. `column N` (1-based) when the table has no header row,
