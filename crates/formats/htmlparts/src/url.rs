@@ -187,32 +187,96 @@ fn tidy(path: &str, has_authority: bool) -> String {
     }
 }
 
+/// A base address read once, so that each address resolved against it costs its own length
+/// plus the copy of the base the result holds, not a new reading of the base.
+///
+/// The base is cleaned as [`resolve`] cleans an address; a special scheme's authority in any
+/// form a browser reads (`https:h/`, `https:/u@h`) is written as `scheme://host` without its
+/// login, `\` counts as `/` before the query of a special scheme, the host is lowercased, dot
+/// segments leave a hierarchical path and the fragment is dropped. [`Base::as_str`] is then
+/// exactly the address an in-page link (`#x`) resolves to, less its fragment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Base {
+    /// The document address, as described above.
+    text: String,
+    /// `text` without the user information of its authority (only a non-special scheme still
+    /// has one).
+    bare: Option<String>,
+    /// The scheme as written.
+    scheme: String,
+    special: bool,
+    /// The authority, its host lowercased.
+    authority: Option<String>,
+    path: String,
+    query: Option<String>,
+}
+
+impl Base {
+    /// The base read from `raw`; `None` when it has no scheme (such a base is ignored, as
+    /// [`resolve`] ignores it).
+    pub fn new(raw: &str) -> Option<Base> {
+        let b = clean(raw);
+        let (sc, _) = split_scheme(&b)?;
+        let special = is_special(sc);
+        // A base in an authority-less form (`https:u@h/`) is read as the authority it is.
+        let b = normalize_authority(&b).unwrap_or(b);
+        let b = if special { fix_backslashes(b) } else { b };
+        let p = parse(&b);
+        let scheme = p.scheme?.to_owned();
+        let authority = p.authority.map(lower_authority);
+        let path = tidy(p.path, p.authority.is_some());
+        let query = p.query.map(str::to_owned);
+        let text = assemble(Some(&scheme), authority.as_deref(), &path, p.query, None);
+        let bare = Some(without_userinfo(&text)).filter(|t| *t != text);
+        Some(Base {
+            text,
+            bare,
+            scheme,
+            special,
+            authority,
+            path,
+            query,
+        })
+    }
+
+    /// The document address (see [`Base`]).
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// The document address without user information.
+    pub fn bare(&self) -> &str {
+        self.bare.as_deref().unwrap_or(&self.text)
+    }
+}
+
 /// Resolves `reference` against `base` as a browser does (the WHATWG URL standard for special
 /// schemes, RFC 3986 section 5.2 for the rest): leading and trailing C0 controls and spaces
 /// and every tab and line break are removed, `\` counts as `/` in the authority and path of
 /// `http`, `https`, `ftp`, `file`, `ws` and `wss` addresses, the host is lowercased, a special
 /// scheme (not `file`) equal to the base's and not followed by two slashes is relative
 /// (`https:/p` on an `https` base is a path), and a base written without slashes
-/// (`https:h/`) is read as the authority it is. Nothing else is normalised (scheme case, port, percent escapes, the query stay as written).
+/// (`https:h/`) is read as the authority it is. Nothing else is normalised (scheme case,
+/// port, percent escapes, the query stay as written).
 ///
 /// A base without a scheme is ignored. Without a base, a reference without a scheme comes back
 /// cleaned and relative, as written. Pure string work: nothing is fetched or opened, and a
 /// `file:`, `javascript:` or UNC address is only text. The result can hold quotes, `<`, `>`,
 /// `\`, line separators and bidirectional controls; writers escape.
+///
+/// This reads the base anew; for many addresses against one base, read it once with
+/// [`Base::new`] and use [`resolve_with`].
 pub fn resolve(base: Option<&str>, reference: &str) -> String {
+    resolve_with(base.and_then(Base::new).as_ref(), reference)
+}
+
+/// [`resolve`] against a base read once: the work is the reference's length plus the copy of
+/// the base the result holds.
+pub fn resolve_with(base: Option<&Base>, reference: &str) -> String {
     let r = clean(reference);
-    let base = base
-        .map(clean)
-        .filter(|b| split_scheme(b).is_some())
-        // A base in an authority-less form (`https:u@h/`) is read as the authority it is.
-        .map(|b| normalize_authority(&b).unwrap_or(b));
-    let base_special = base
-        .as_deref()
-        .and_then(split_scheme)
-        .map(|(s, _)| is_special(s));
     let eff_special = match split_scheme(&r) {
         Some((s, _)) => Some(is_special(s)),
-        None => base_special,
+        None => base.map(|b| b.special),
     };
     let r = if eff_special == Some(true) {
         fix_backslashes(r)
@@ -222,54 +286,50 @@ pub fn resolve(base: Option<&str>, reference: &str) -> String {
     // A special scheme equal to the base's and not followed by two slashes is a relative
     // reference (WHATWG "special relative or authority"): `https:/p` on an `https` base is a
     // path, not a host.
-    let r = match same_scheme_relative(base.as_deref(), &r) {
+    let r = match same_scheme_relative(base.map(|b| b.scheme.as_str()), &r) {
         Some(rest) => rest,
         None => r,
     };
     let rp = parse(&r);
-    let Some(base) = base else {
+    let Some(b) = base else {
         if rp.scheme.is_none() {
             return r;
         }
         let path = tidy(rp.path, rp.authority.is_some());
         return assemble(rp.scheme, rp.authority, &path, rp.query, rp.fragment);
     };
-    let base = if base_special == Some(true) {
-        fix_backslashes(base)
-    } else {
-        base
-    };
-    let bp = parse(&base);
 
     if rp.scheme.is_some() {
         let path = tidy(rp.path, rp.authority.is_some());
         return assemble(rp.scheme, rp.authority, &path, rp.query, rp.fragment);
     }
+    let scheme = Some(b.scheme.as_str());
     if rp.authority.is_some() {
         let path = tidy(rp.path, true);
-        return assemble(bp.scheme, rp.authority, &path, rp.query, rp.fragment);
+        return assemble(scheme, rp.authority, &path, rp.query, rp.fragment);
     }
+    let has_authority = b.authority.is_some();
     let (path, query) = if rp.path.is_empty() {
-        (bp.path.to_owned(), rp.query.or(bp.query))
+        (b.path.clone(), rp.query.or(b.query.as_deref()))
     } else if rp.path.starts_with('/') {
-        (tidy(rp.path, bp.authority.is_some()), rp.query)
+        (tidy(rp.path, has_authority), rp.query)
     } else {
-        let merged = if bp.authority.is_some() && bp.path.is_empty() {
+        let merged = if has_authority && b.path.is_empty() {
             format!("/{}", rp.path)
         } else {
-            let dir = bp.path.rfind('/').map_or(0, |i| i + 1);
-            format!("{}{}", &bp.path[..dir], rp.path)
+            let dir = b.path.rfind('/').map_or(0, |i| i + 1);
+            format!("{}{}", &b.path[..dir], rp.path)
         };
-        (tidy(&merged, bp.authority.is_some()), rp.query)
+        (tidy(&merged, has_authority), rp.query)
     };
-    assemble(bp.scheme, bp.authority, &path, query, rp.fragment)
+    assemble(scheme, b.authority.as_deref(), &path, query, rp.fragment)
 }
 
-/// The reference without its scheme when it names the base's own special scheme and no
-/// authority (fewer than two slashes after the colon, backslashes read as slashes); `None`
-/// otherwise. A rest that could be read as a scheme gets `./` in front.
-fn same_scheme_relative(base: Option<&str>, r: &str) -> Option<String> {
-    let (bs, _) = split_scheme(base?)?;
+/// The reference without its scheme when it names the base's own special scheme (`base_scheme`)
+/// and no authority (fewer than two slashes after the colon, backslashes read as slashes);
+/// `None` otherwise. A rest that could be read as a scheme gets `./` in front.
+fn same_scheme_relative(base_scheme: Option<&str>, r: &str) -> Option<String> {
+    let bs = base_scheme?;
     let (rs, rest) = split_scheme(r)?;
     if !is_special(bs) || bs.eq_ignore_ascii_case("file") || !rs.eq_ignore_ascii_case(bs) {
         return None;
@@ -294,6 +354,11 @@ fn same_scheme_relative(base: Option<&str>, r: &str) -> Option<String> {
 /// as a path, not a login; the text is not an address worth storing, and a path with login
 /// details in it must not be stored as it is.
 pub fn login_in_relative_path(base: Option<&str>, reference: &str) -> bool {
+    login_in_relative_path_with(base.and_then(Base::new).as_ref(), reference)
+}
+
+/// [`login_in_relative_path`] against a base read once.
+pub fn login_in_relative_path_with(base: Option<&Base>, reference: &str) -> bool {
     let Some(rest) = relative_rest(base, &clean(reference)) else {
         return false;
     };
@@ -477,6 +542,11 @@ pub fn host_invalid(address: &str) -> bool {
 /// equal to the base's, no `//`) and an address with no authority come back as written, apart
 /// from what [`stored_href`] does for scripts, `data:` and non-special logins.
 pub fn stored_written_href(base: Option<&str>, href: &str) -> String {
+    stored_written_href_with(base.and_then(Base::new).as_ref(), href)
+}
+
+/// [`stored_written_href`] against a base read once.
+pub fn stored_written_href_with(base: Option<&Base>, href: &str) -> String {
     let h = clean(href);
     if relative_rest(base, &h).is_some() {
         return h;
@@ -490,14 +560,13 @@ pub fn stored_written_href(base: Option<&str>, href: &str) -> String {
 
 /// What [`same_scheme_relative`] gives for a cleaned reference, read as [`resolve`] reads it
 /// (backslashes of a special scheme fixed first).
-fn relative_rest(base: Option<&str>, reference: &str) -> Option<String> {
-    let base = base.map(clean);
+fn relative_rest(base: Option<&Base>, reference: &str) -> Option<String> {
     let r = if split_scheme(reference).is_some_and(|(s, _)| is_special(s)) {
         fix_backslashes(reference.to_owned())
     } else {
         reference.to_owned()
     };
-    same_scheme_relative(base.as_deref(), &r)
+    same_scheme_relative(base.map(|b| b.scheme.as_str()), &r)
 }
 
 /// The reason an address could not be resolved to something worth storing.
@@ -513,10 +582,16 @@ pub enum Unusable {
 /// [`resolve`] with the guard every caller needs: the address, or why it is not stored. Use
 /// this and not `resolve` for any address that reaches the output.
 pub fn resolve_checked(base: Option<&str>, reference: &str) -> Result<String, Unusable> {
-    if login_in_relative_path(base, reference) {
+    resolve_checked_with(base.and_then(Base::new).as_ref(), reference)
+}
+
+/// [`resolve_checked`] against a base read once: the work is the reference's length plus the
+/// copy of the base the result holds.
+pub fn resolve_checked_with(base: Option<&Base>, reference: &str) -> Result<String, Unusable> {
+    if login_in_relative_path_with(base, reference) {
         return Err(Unusable::LoginInPath);
     }
-    let r = resolve(base, reference);
+    let r = resolve_with(base, reference);
     if host_invalid(&r) {
         return Err(Unusable::BadHost);
     }

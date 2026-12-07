@@ -712,3 +712,151 @@ fn a_base_without_slashes_is_read_as_an_authority() {
         (1, 0)
     );
 }
+
+fn in_page_page(head: &str) -> String {
+    format!(
+        "<head>{head}</head><body><p><a href=\"#s\">s</a> <a href=\"#nope\">n</a></p>\
+         <h2 id=s>S</h2></body>"
+    )
+}
+
+fn assert_in_page(body: &Body, target: &str) {
+    let all = format!("{body:?}");
+    assert!(!all.contains("SECRET"), "{all}");
+    let l = &body.page.link_list;
+    assert_eq!(l.len(), 2, "{l:?}");
+    assert_eq!(l[0].target, target);
+    assert_eq!(l[0].anchor, Some(Anchor("h:s".into())));
+    let s = &body.page.link_stats;
+    assert_eq!((s.internal, s.external, s.broken), (2, 0, 1), "{s:?}");
+    assert_eq!(
+        loss_with(body, "anchors"),
+        ["1 in-page links point at anchors that do not exist, first: #nope"]
+    );
+}
+
+#[test]
+fn an_authority_less_base_keeps_in_page_links_in_the_page() {
+    for (head, target) in [
+        ("<base href=\"https:h/d/p\">", "https://h/d/p#s"),
+        ("<base href=\"https:u:SECRET@h/d/p\">", "https://h/d/p#s"),
+        // The scheme keeps its case; the host is lowercased and the dot segment goes.
+        ("<base href=\"HTTPS:/H/d/./p\">", "HTTPS://h/d/p#s"),
+    ] {
+        let body = read(&in_page_page(head));
+        assert_in_page(&body, target);
+    }
+    let body = read_with(&in_page_page(""), &Caps::default(), Some("https:e.org/d/p"));
+    assert_in_page(&body, "https://e.org/d/p#s");
+}
+
+fn read_limited(html: &str, base: Option<&str>, limits: Limits) -> Body {
+    let caps = Caps::default();
+    let input = BodyInput {
+        bytes: html.as_bytes(),
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base,
+        resolver: None,
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: false,
+        caps: &caps,
+    };
+    read_body(&input, &mut BodyState::default(), &Budget::new(limits))
+}
+
+#[test]
+fn an_input_base_with_login_text_or_a_bad_host_is_not_used() {
+    let page = "<p><a href=\"x\">a</a> <a href=\"#s\">b</a></p><h2 id=s>S</h2>";
+    for ib in ["https: /u:SECRET@h/", "http://u:SECRET@/x"] {
+        let body = read_with(page, &Caps::default(), Some(ib));
+        let all = format!("{body:?}\n{}", markdown(body.blocks.clone()));
+        assert!(!all.contains("SECRET"), "{all}");
+        assert_eq!(body.page.base, None, "{ib}");
+        assert_eq!(body.page.link_list[0].target, "x", "{ib}");
+        assert_eq!(
+            loss_with(&body, "input base"),
+            [
+                "the input base address held login details in its path or named an invalid host; it was not used"
+            ],
+            "{ib}"
+        );
+        // A page over the markup limit is not read, and its base is still guarded.
+        let big = read_limited(
+            page,
+            Some(ib),
+            Limits {
+                max_markup_bytes: 1,
+                ..Limits::default()
+            },
+        );
+        assert!(!format!("{big:?}").contains("SECRET"), "{big:?}");
+        assert_eq!(big.page.base, None);
+    }
+}
+
+fn base_page(base: &str) -> String {
+    format!("<head><base href=\"{base}\"></head><body><p><a href=\"x\">t</a></p></body>")
+}
+
+#[test]
+fn a_base_longer_than_the_link_cap_is_not_used_both_ways() {
+    let caps = Caps {
+        max_link_bytes: 64,
+        ..Caps::default()
+    };
+    let at = |n: usize| format!("https://h/{}", "a".repeat(n - 10));
+    let ok = read_with(&base_page(&at(64)), &caps, None);
+    assert_eq!(ok.page.base.as_deref(), Some(at(64).as_str()));
+    assert_eq!(ok.page.link_list[0].target, "https://h/x");
+    assert!(loss_with(&ok, "base address").is_empty(), "{:?}", ok.losses);
+    let long = read_with(&base_page(&at(65)), &caps, None);
+    assert_eq!(long.page.base, None);
+    assert_eq!(long.page.link_list[0].target, "x");
+    let what = loss_with(&long, "base address");
+    assert_eq!(
+        what,
+        ["the base address is longer than the limit of 64 bytes; it was not used"]
+    );
+    assert_eq!(limit_losses(&long, "base address"), 1);
+    // The input base has the same cap.
+    let ok = read_with("<p><a href=\"x\">t</a></p>", &caps, Some(&at(64)));
+    assert_eq!(ok.page.base.as_deref(), Some(at(64).as_str()));
+    let long = read_with("<p><a href=\"x\">t</a></p>", &caps, Some(&at(65)));
+    assert_eq!(long.page.base, None);
+    assert_eq!(
+        loss_with(&long, "input base"),
+        ["the input base address is longer than the limit of 64 bytes; it was not used"]
+    );
+}
+
+fn steps_of(html: &str) -> u64 {
+    let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let _ = read(html);
+    htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0) - before
+}
+
+#[test]
+fn links_on_a_long_base_cost_their_own_length() {
+    let links =
+        "<p><a href=\"x\">t</a> <a href=\"#s\">u</a> <a href=\"?q#s\">v</a></p>".repeat(400);
+    let path = "a".repeat(64_000);
+    let long =
+        format!("<head><base href=\"https://h/{path}\"></head><body>{links}<h2 id=s>S</h2></body>");
+    // The same page with a short base and the long text in a comment: the same bytes to parse.
+    let short = format!(
+        "<head><base href=\"https://h/\"><!--{path}--></head><body>{links}<h2 id=s>S</h2></body>"
+    );
+    let (with_long, with_short) = (steps_of(&long), steps_of(&short));
+    // Reading the long base once costs a few dozen passes over it at most (resolving, guarding
+    // and reading it as a base); one pass per link would cost 1,200 times its length.
+    let extra = with_long.saturating_sub(with_short);
+    assert!(
+        extra < 32 * path.len() as u64,
+        "{extra} ({with_long} - {with_short})"
+    );
+}

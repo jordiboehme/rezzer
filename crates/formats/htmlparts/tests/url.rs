@@ -7,7 +7,8 @@
 //! release build); the gate runs in debug.
 
 use htmlparts::{
-    fragment, host, resolve, same_document, scheme, stored_href, without_userinfo, work_steps,
+    Base, fragment, host, resolve, resolve_checked_with, resolve_with, same_document, scheme,
+    stored_href, without_userinfo, work_steps,
 };
 
 const BASE: &str = "http://a/b/c/d;p?q";
@@ -341,4 +342,58 @@ fn script_schemes_are_stored_without_their_text() {
     assert_eq!(stored_href(" VBScript:x"), "vbscript:");
     assert_eq!(stored_href("live\tscript:x"), "livescript:");
     assert_eq!(stored_href("javascript:x"), "javascript:");
+}
+
+#[test]
+fn a_prepared_base_is_the_address_in_page_links_resolve_to() {
+    for raw in [
+        BASE,
+        "https:h/d/p",
+        "https:u:pw@h/d/p",
+        "HTTPS://E.org/a/./b/../p?q#f",
+        "http:\\\\h\\a\\p",
+        "foo://u:pw@h/x/y",
+        "mailto:a@b",
+        "file:///d/p",
+        " https://h/p\t ",
+    ] {
+        let b = Base::new(raw).expect(raw);
+        assert_eq!(
+            resolve_with(Some(&b), "#x"),
+            format!("{}#x", b.as_str()),
+            "{raw}"
+        );
+        for r in ["y", "../z?q", "//o/p", "https:/w", "?k", ""] {
+            assert_eq!(
+                resolve_with(Some(&b), r),
+                resolve(Some(raw), r),
+                "{raw} {r}"
+            );
+        }
+    }
+    assert_eq!(
+        Base::new("https:u:pw@h/d/p").unwrap().as_str(),
+        "https://h/d/p"
+    );
+    assert_eq!(
+        Base::new("HTTPS://E.org/a/./b/../p?q#f").unwrap().as_str(),
+        "HTTPS://e.org/a/p?q"
+    );
+    assert!(Base::new("not a base").is_none());
+    assert!(Base::new("/rel").is_none());
+}
+
+#[test]
+fn resolving_against_a_prepared_base_costs_the_reference() {
+    let b = Base::new(&format!("https://h/{}", "a".repeat(100_000))).unwrap();
+    for r in ["//o/x", "https://o/x", "https:/u:pw@o/x", "mailto:m@o"] {
+        let before = work_steps();
+        for _ in 0..100 {
+            let _ = resolve_checked_with(Some(&b), r);
+        }
+        if let (Some(a), Some(z)) = (before, work_steps()) {
+            // One pass over the base per reference would be 10 million steps.
+            assert!(z - a < 100 * 200, "{r}: {}", z - a);
+        }
+    }
 }

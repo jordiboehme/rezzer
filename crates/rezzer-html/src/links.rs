@@ -32,22 +32,27 @@ pub(crate) const NAMED_BROKEN: usize = 5;
 
 /// The fragment of a resolved address that points into the page itself: `Some("")` for the
 /// page with no fragment, `None` for an address elsewhere. `base` is the page's own address,
-/// the one the address was resolved against. The addresses are compared as they are stored,
-/// without user information, so `https://example.org/a` is the page whose base is
+/// read once, the one the address was resolved against; its text is the form a resolved
+/// address has (see [`htmlparts::Base`]), so an in-page link under a base written as
+/// `https:h/p` still matches. The addresses are compared as they are stored, without user
+/// information, so `https://example.org/a` is the page whose base is
 /// `https://u:pw@example.org/a`. A link that adds user information to the page's own address
 /// counts as in-page too: every stored address drops user information, so it would be stored
 /// as exactly the page's address plus a fragment, and calling it external would list the
 /// page as a link to elsewhere. `without_userinfo` strips only inside the authority, so an
 /// `@` in a path or query never makes another address match. The scan of the tree (which ids
 /// stay shown) and the mapping (which links are in-page) both ask this, so they always agree.
-pub(crate) fn page_fragment<'a>(resolved: &'a str, base: Option<&str>) -> Option<&'a str> {
-    let same = htmlparts::same_document(resolved, base)
+/// The work is the length of `resolved`: the base is not read again.
+pub(crate) fn page_fragment<'a>(
+    resolved: &'a str,
+    base: Option<&htmlparts::Base>,
+) -> Option<&'a str> {
+    let doc = resolved.split('#').next().unwrap_or("");
+    let same = doc.is_empty()
         || base.is_some_and(|b| {
-            (b.contains('@') || resolved.contains('@'))
-                && htmlparts::same_document(
-                    &htmlparts::without_userinfo(resolved),
-                    Some(&htmlparts::without_userinfo(b)),
-                )
+            doc == b.as_str()
+                || ((b.bare() != b.as_str() || doc.contains('@'))
+                    && htmlparts::without_userinfo(doc) == b.bare())
         });
     same.then(|| htmlparts::fragment(resolved).unwrap_or(""))
 }
@@ -65,7 +70,8 @@ pub(crate) const TOP_HOSTS: usize = 10;
 /// The most different schemes the statistics keep: the first ones met, in page order (not the
 /// most used: the map stays bounded as the page is read); links of later schemes are summed
 /// under [`OTHER_SCHEMES`]. Reason: real pages use a handful (`https`, `http`, `mailto`, `tel`,
-/// `javascript`, `data`, `ftp`); 32 is far above that and bounds what a page of 200,000 invented schemes puts into the facet.
+/// `javascript`, `data`, `ftp`); 32 is far above that and bounds what a page of 200,000
+/// invented schemes puts into the facet.
 pub(crate) const MAX_SCHEMES: usize = 32;
 
 /// The longest scheme kept by name. Reason: registered schemes are under 40 bytes (the longest
@@ -119,8 +125,8 @@ pub(crate) struct LinkBook {
     max_links: usize,
     max_bytes: usize,
     max_internal: usize,
-    /// The page's own address, to read the written `href`s against.
-    base: Option<String>,
+    /// The page's own address, read once, to read the written `href`s against.
+    base: Option<htmlparts::Base>,
     /// In-page links met so far.
     in_page: usize,
     base_host: Option<String>,
@@ -143,13 +149,13 @@ pub(crate) struct LinkBook {
 }
 
 impl LinkBook {
-    pub(crate) fn new(caps: &htmlparts::Caps, base: Option<&str>) -> Self {
+    pub(crate) fn new(caps: &htmlparts::Caps, base: Option<&htmlparts::Base>) -> Self {
         LinkBook {
             max_links: caps.max_links,
             max_bytes: caps.max_link_bytes,
             max_internal: caps.max_internal_links,
             in_page: 0,
-            base_host: base.and_then(|b| htmlparts::host(&htmlparts::stored_href(b))),
+            base_host: base.and_then(|b| htmlparts::host(&htmlparts::stored_href(b.as_str()))),
             list: Vec::new(),
             fragments: Vec::new(),
             unlisted: 0,
@@ -158,7 +164,7 @@ impl LinkBook {
             schemes: BTreeMap::new(),
             no_target: 0,
             bad_host: 0,
-            base: base.map(str::to_string),
+            base: base.cloned(),
             other_schemes: 0,
             hosts: BTreeMap::new(),
         }
@@ -213,7 +219,7 @@ impl LinkBook {
                 }
             }
         }
-        let href = htmlparts::stored_written_href(self.base.as_deref(), l.href);
+        let href = htmlparts::stored_written_href_with(self.base.as_ref(), l.href);
         if self.list.len() >= self.max_links
             || href.len() > self.max_bytes
             || target.len() > self.max_bytes

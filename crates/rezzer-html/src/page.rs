@@ -122,9 +122,9 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
 /// What the scan of the tree found.
 #[derive(Debug, Default)]
 pub(crate) struct Scan {
-    /// The page's own address: the first `base href` resolved against the input's base, else
-    /// the input's base. Not yet in its stored form.
-    pub(crate) base: Option<String>,
+    /// The page's own address, read once: the first `base href` resolved against the input's
+    /// base, else the input's base. Not yet in its stored form.
+    pub(crate) base: Option<htmlparts::Base>,
     /// The `#fragment` targets of the page's own links (the part before a fragment directive),
     /// as written and percent-decoded.
     pub(crate) keep: BTreeSet<String>,
@@ -139,16 +139,16 @@ pub(crate) struct Scan {
     pub(crate) style_skipped: u32,
     /// The doctype as written: its name, then the public and system ids when it has them.
     pub(crate) doctype: Option<String>,
-    /// The first `base href` was not used: its path held login text or its host was not one.
-    pub(crate) base_dropped: bool,
+    /// Why the first `base href` was not used, if it was not.
+    pub(crate) base_dropped: Option<BaseDrop>,
 }
 
 /// Scans the document tree once, in document order (template contents and shadow trees are
 /// not children, so they are not visited; B8b reads the shadow trees' sheets).
-pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
+pub(crate) fn scan(tree: &Tree, input_base: Option<&htmlparts::Base>, caps: &Caps) -> Scan {
     let mut out = Scan::default();
     let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
-    let mut first_base: Option<Option<String>> = None;
+    let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
     let mut stack: Vec<htmlparts::NodeId> = tree
@@ -184,7 +184,7 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
             NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
                 "base" if first_base.is_none() => {
                     if let Some(href) = tree.attr(id, "href") {
-                        first_base = Some(base_of(input_base, href, &mut out.base_dropped));
+                        first_base = Some(guarded_base(input_base, href, caps));
                     }
                 }
                 "a" => {
@@ -217,14 +217,22 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
         .style_skipped
         .saturating_add(u32::try_from(lifted_styles.len()).unwrap_or(u32::MAX));
     out.base = match first_base {
-        Some(Some(b)) => Some(b),
-        _ => input_base.map(str::to_string),
+        Some(Ok(Some(b))) => Some(b),
+        Some(Err(why)) => {
+            out.base_dropped = Some(why);
+            input_base.cloned()
+        }
+        _ => input_base.cloned(),
     };
     for href in hrefs {
-        let Ok(r) = htmlparts::resolve_checked(out.base.as_deref(), href) else {
+        // Only an address with a fragment can name an id; the others cost nothing here.
+        if !href.contains('#') {
+            continue;
+        }
+        let Ok(r) = htmlparts::resolve_checked_with(out.base.as_ref(), href) else {
             continue;
         };
-        if let Some(f) = crate::links::page_fragment(&r, out.base.as_deref()) {
+        if let Some(f) = crate::links::page_fragment(&r, out.base.as_ref()) {
             let f = crate::links::element_part(f);
             if !f.is_empty() {
                 out.keep.insert(percent_decode(f));
@@ -240,18 +248,42 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     out
 }
 
-/// The first `base href` resolved against the input's base. A `javascript:` or `data:` base is
-/// ignored, as browsers do (the HTML standard's frozen base URL): `None`.
-fn base_of(input_base: Option<&str>, href: &str, dropped: &mut bool) -> Option<String> {
-    let Ok(r) = htmlparts::resolve_checked(input_base, href) else {
-        // Login text in a path, or a host that is not one: the base is not used.
-        *dropped = true;
-        return None;
-    };
-    match htmlparts::scheme(&r).as_deref() {
-        Some("javascript" | "data") => None,
-        _ => Some(r),
+/// Why a base address was not used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BaseDrop {
+    /// Login text in its path, or a host that is not one.
+    Unusable,
+    /// Longer than `Caps::max_link_bytes` once resolved.
+    TooLong,
+}
+
+/// A base address resolved against `against` (the input's base for a `base href`, nothing for
+/// the input's base itself), through the same guard as every link, and read once. `Ok(None)`
+/// for a base that is ignored as browsers ignore it: a `javascript:` or `data:` base (the HTML
+/// standard's frozen base URL) or one without a scheme. A base longer than
+/// `Caps::max_link_bytes` once resolved is not used: no address resolved against it could be
+/// listed, and every link would copy it. The length measured is that of the base as read
+/// ([`htmlparts::Base::as_str`]), which is what each resolved address copies.
+pub(crate) fn guarded_base(
+    against: Option<&htmlparts::Base>,
+    href: &str,
+    caps: &Caps,
+) -> Result<Option<htmlparts::Base>, BaseDrop> {
+    let r = htmlparts::resolve_checked_with(against, href).map_err(|_| BaseDrop::Unusable)?;
+    if matches!(
+        htmlparts::scheme(&r).as_deref(),
+        Some("javascript" | "data")
+    ) {
+        return Ok(None);
     }
+    let base = htmlparts::Base::new(&r);
+    if base
+        .as_ref()
+        .is_some_and(|b| b.as_str().len() > caps.max_link_bytes)
+    {
+        return Err(BaseDrop::TooLong);
+    }
+    Ok(base)
 }
 
 /// Adds the text of one `style` element to the joined sheet. A `media` attribute other than

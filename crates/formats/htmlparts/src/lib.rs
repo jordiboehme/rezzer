@@ -62,9 +62,10 @@ pub use prolog::{PROLOG_BYTES, Prolog, prolog, wants_xml};
 pub use provenance::{Provenance, SingleFile, provenance};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use url::{
-    DataUrl, DataUrlError, Unusable, data_url, decode_data_url, fragment, host, host_invalid,
-    login_in_relative_path, resolve, resolve_checked, same_document, scheme, stored_href,
-    stored_written_href, without_userinfo,
+    Base, DataUrl, DataUrlError, Unusable, data_url, decode_data_url, fragment, host, host_invalid,
+    login_in_relative_path, login_in_relative_path_with, resolve, resolve_checked,
+    resolve_checked_with, resolve_with, same_document, scheme, stored_href, stored_written_href,
+    stored_written_href_with, without_userinfo,
 };
 pub use walk::{
     ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORD_BYTES, MAX_REL_WORDS,

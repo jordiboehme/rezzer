@@ -18,6 +18,7 @@ mod map;
 mod page;
 mod work;
 
+pub use map::LINK_TIME_EVERY;
 pub use work::work_steps;
 
 use std::cell::Cell;
@@ -145,7 +146,18 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.encoding_from = sniffed.from.name().to_string();
     out.page.declared_encoding = sniffed.declared.clone();
     page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
-    out.page.base = input.base.map(htmlparts::stored_href);
+    // The input's base goes through the same guard as a `base href`.
+    let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
+        Some(Ok(b)) => b,
+        Some(Err(why)) => {
+            losses::base_dropped(why, "the input base address", caps, &mut l);
+            None
+        }
+        None => None,
+    };
+    out.page.base = input_base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
 
     // Checked before decoding, so an oversized page is never copied as text.
     let max = budget.limits().max_markup_bytes;
@@ -209,9 +221,12 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.stopped("parsing the page");
     }
 
-    let mut scan = page::scan(tree, input.base, caps);
+    let mut scan = page::scan(tree, input_base.as_ref(), caps);
     out.page.doctype = scan.doctype.clone();
-    out.page.base = scan.base.as_deref().map(htmlparts::stored_href);
+    out.page.base = scan
+        .base
+        .as_ref()
+        .map(|b| htmlparts::stored_href(b.as_str()));
     let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
     let sheets = [ScopedSheet { sheet, scope: None }];
     let keep = &scan.keep;
@@ -258,9 +273,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
-    let book = links::LinkBook::new(caps, scan.base.as_deref());
-    let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets, book);
+    let book = links::LinkBook::new(caps, scan.base.as_ref());
+    let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
     mapper.anchor_prefix = input.anchor_prefix.to_string();
+    // A stop in the walk makes the mapping late too: what the walk built is mapped whole.
+    mapper.late = late || stop.get().is_some();
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
         l.cut(
@@ -315,7 +332,19 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let title_links = mapper.title_links;
     let cites_dropped = mapper.cites_dropped;
     let scan_base_dropped = scan.base_dropped;
+    let (link_stop, links_unread) = (mapper.link_stop, mapper.links_unread);
     drop(mapper);
+    if let Some(limit) = link_stop {
+        l.note_stop(limit);
+        let why = l.stop_reason();
+        l.cut(
+            losses::LINKS,
+            format!(
+                "{why} while mapping the links; {links_unread} links after that point keep \
+                 their text, their targets were not read"
+            ),
+        );
+    }
     if script_links > 0 {
         l.info(
             losses::LINKS,
@@ -403,14 +432,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Unsupported,
         );
     }
-    if scan_base_dropped {
-        l.info(
-            losses::LINKS,
-            "the base address held login details in its path or named an invalid host; it was \
-             not used"
-                .into(),
-            LossReason::Unsupported,
-        );
+    if let Some(why) = scan_base_dropped {
+        losses::base_dropped(why, "the base address", caps, &mut l);
     }
     if title_links > 0 {
         l.info(

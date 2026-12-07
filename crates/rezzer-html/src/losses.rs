@@ -301,6 +301,34 @@ pub(crate) fn style_cap(hit: &CapHit, l: &mut Losses) {
     );
 }
 
+/// The Info loss for a base address that was not used; `what` names it ("the base address",
+/// "the input base address"). The address itself is not named: it may hold login text.
+pub(crate) fn base_dropped(
+    why: crate::page::BaseDrop,
+    what: &str,
+    caps: &htmlparts::Caps,
+    l: &mut Losses,
+) {
+    match why {
+        crate::page::BaseDrop::Unusable => l.info(
+            LINKS,
+            format!(
+                "{what} held login details in its path or named an invalid host; it was not \
+                 used"
+            ),
+            LossReason::Unsupported,
+        ),
+        crate::page::BaseDrop::TooLong => l.info(
+            LINKS,
+            format!(
+                "{what} is longer than the limit of {} bytes; it was not used",
+                caps.max_link_bytes
+            ),
+            LossReason::Limit,
+        ),
+    }
+}
+
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
 /// [`WalkFacts`] does not compile here until it has its loss.
 pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {

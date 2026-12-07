@@ -33,7 +33,7 @@
 //! search), and the white space at the start and end of each paragraph, heading, cell and
 //! caption.
 
-use htmlparts::{HBlock, HCell, HInline, HTable, resolve_checked, scheme, stored_href};
+use htmlparts::{Base, HBlock, HCell, HInline, HTable, resolve_checked_with, scheme, stored_href};
 use rezzer_limits::Budget;
 use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, TableNote, plain_text};
 
@@ -47,11 +47,18 @@ use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
 /// is the tree's depth cap (256), which is far above any nesting worth keeping.
 pub(crate) const MAX_NEST: usize = 64;
 
+/// The link pass reads the clock once every this many links. Reason: a link costs at most a
+/// few passes over `Caps::max_link_bytes` (8 KiB) plus its own text, so 64 links are at most a
+/// few megabytes of string work, well under a millisecond; the stop comes that late at most,
+/// and a page of short links reads the clock 64 times less often than once a link. With a
+/// counted clock every reading is a step, so the tests see the cadence exactly.
+pub const LINK_TIME_EVERY: u64 = 64;
+
 /// The state of one mapping.
 pub(crate) struct Mapper<'a> {
     budget: &'a Budget,
-    /// The page's own address, for `cite` and link targets.
-    base: Option<&'a str>,
+    /// The page's own address, read once, for `cite` and link targets.
+    base: Option<&'a Base>,
     /// The element budget ran out: nothing more is built.
     pub(crate) stopped: bool,
     /// Text runs left out because each is over the text size limit.
@@ -84,12 +91,21 @@ pub(crate) struct Mapper<'a> {
     noted_no: u32,
     /// The anchor prefix of the page, as for ids.
     pub(crate) anchor_prefix: String,
+    /// The time was already out before the mapping (spec 21: what was built is mapped): the
+    /// link pass then stops only on a cancel.
+    pub(crate) late: bool,
+    /// Links met so far, for [`LINK_TIME_EVERY`].
+    links_met: u64,
+    /// The limit (`time` or `cancelled`) that stopped the link pass.
+    pub(crate) link_stop: Option<&'static str>,
+    /// Links met after the stop: their text is kept, their target was not read.
+    pub(crate) links_unread: u64,
 }
 
 impl<'a> Mapper<'a> {
     pub(crate) fn new(
         budget: &'a Budget,
-        base: Option<&'a str>,
+        base: Option<&'a Base>,
         targets: &'a mut IdTargets,
         book: LinkBook,
     ) -> Self {
@@ -112,7 +128,33 @@ impl<'a> Mapper<'a> {
             table_no: 0,
             noted_no: 0,
             anchor_prefix: String::new(),
+            late: false,
+            links_met: 0,
+            link_stop: None,
+            links_unread: 0,
         }
+    }
+
+    /// Counts one link and reads the clock every [`LINK_TIME_EVERY`] links (only a cancel once
+    /// the read is late); false once the link pass is stopped.
+    fn link_time(&mut self) -> bool {
+        if self.link_stop.is_none() {
+            self.links_met = self.links_met.saturating_add(1);
+            if self.links_met.is_multiple_of(LINK_TIME_EVERY) {
+                if self.late {
+                    if self.budget.is_cancelled() {
+                        self.link_stop = Some("cancelled");
+                    }
+                } else if let Err(hit) = self.budget.check_time() {
+                    self.link_stop = Some(hit.limit);
+                }
+            }
+        }
+        if self.link_stop.is_some() {
+            self.links_unread = self.links_unread.saturating_add(1);
+            return false;
+        }
+        true
     }
 
     /// Puts the anchors of ids at the block that starts at `out[at]`: on a heading as marks at
@@ -322,15 +364,14 @@ impl<'a> Mapper<'a> {
                     return;
                 }
                 let cite =
-                    cite.filter(|c| !c.trim().is_empty()).and_then(|c| {
-                        match resolve_checked(self.base, &c) {
+                    cite.filter(|c| !c.trim().is_empty())
+                        .and_then(|c| match resolve_checked_with(self.base, &c) {
                             Ok(r) => Some(stored_href(&r)),
                             Err(_) => {
                                 self.cites_dropped = self.cites_dropped.saturating_add(1);
                                 None
                             }
-                        }
-                    });
+                        });
                 if let Some(blocks) = self.inner(blocks, depth, out) {
                     out.push(Block::Quote {
                         blocks,
@@ -600,13 +641,18 @@ impl<'a> Mapper<'a> {
                     rel,
                     inlines,
                 } => {
+                    if !self.link_time() {
+                        // Past a stop the link keeps its text; its target is not read.
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
                     if depth + 1 >= MAX_NEST {
                         // A link this deep keeps its text, not its target.
                         self.flattened = self.flattened.saturating_add(1);
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
-                    let resolved = match resolve_checked(self.base, &href) {
+                    let resolved = match resolve_checked_with(self.base, &href) {
                         Ok(r) => r,
                         Err(why) => {
                             // Login text in a path, or a host that is not one: not stored,
