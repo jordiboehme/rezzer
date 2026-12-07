@@ -381,7 +381,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             assets::Listed {
                 remote: mapper.remote_listed,
                 local: mapper.local_listed,
-                full: mapper.listing_cut,
+                remote_cut: mapper.listing_cut.0,
+                local_cut: mapper.listing_cut.1,
             },
         );
         out.page.counts.spacers = u64::from(pics.spacers);

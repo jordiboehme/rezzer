@@ -857,8 +857,28 @@ fn a_zero_size_is_a_broken_picture_not_a_spacer() {
         assert_eq!(body.page.counts.spacers, 0, "{bytes:?}");
         assert!(body.assets.is_empty(), "{bytes:?}");
         assert_eq!(first_text(&body), "a Z b", "{bytes:?}");
-        one_loss(&body, "cannot be used", LossReason::Unsupported);
+        // Its own clause: no address reason is named for it.
+        let l = one_loss(&body, "size of 0", LossReason::Unsupported);
+        assert!(
+            l.what.starts_with("1 pictures cannot be drawn"),
+            "{}",
+            l.what
+        );
+        assert!(!l.what.contains("address"), "{}", l.what);
     }
+    // With an unusable address too: one loss, each reason with its own count.
+    let body = read(&format!(
+        "<p>a <img src=\"{}\" alt=\"Z\"> b <img src=\"about:blank\" alt=\"A\"> \
+         <img src=\"tel:1\" alt=\"T\"></p>",
+        data_url(&png(0, 0))
+    ));
+    let l = one_loss(&body, "size of 0", LossReason::Unsupported);
+    assert!(
+        l.what.starts_with("2 pictures cannot be used")
+            && l.what.contains("; 1 pictures cannot be drawn"),
+        "{}",
+        l.what
+    );
 }
 
 #[test]
@@ -1026,6 +1046,18 @@ fn at_the_element_cap_no_mark_is_left_without_its_media() {
         );
         let mut marks = Vec::new();
         let mut media = Vec::new();
+        // Every element written was charged: blocks, inlines and picture notes.
+        let written = body.blocks.len()
+            + body
+                .blocks
+                .iter()
+                .map(|b| match b {
+                    Block::Paragraph { inlines, .. } => inlines.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+            + body.page.pictures.len();
+        assert!(written as u64 <= max, "{max}: {written} {:?}", body.blocks);
         for b in &body.blocks {
             match b {
                 Block::Paragraph { inlines, .. } => {
@@ -1089,4 +1121,57 @@ fn the_unpinned_decisions_hold() {
         first_line(&body),
         &[Inline::plain("a "), Inline::LineBreak, Inline::plain("b")]
     );
+}
+
+#[test]
+fn a_local_detail_keeps_format_and_separator_characters_as_written() {
+    for src in [
+        "a%E2%80%AEb.png",
+        "a%E2%80%A8b.png",
+        "a%E2%80%A9b.png",
+        "a%E2%80%8Bb.png",
+        "a%EF%BB%BFb.png",
+        "a%E2%81%A6b.png",
+        "a%D8%9Cb.png",
+    ] {
+        let body = read(&format!("<img src=\"{src}\">"));
+        let e = embedded_of(&body, "local-resource");
+        assert_eq!(e[0].detail.as_deref(), Some(src), "{src}");
+    }
+    // A letter outside ASCII is decoded.
+    let body = read("<img src=\"%E2%82%AC.png\">");
+    assert_eq!(
+        embedded_of(&body, "local-resource")[0].detail.as_deref(),
+        Some("\u{20ac}.png")
+    );
+}
+
+#[test]
+fn a_cut_of_one_kind_is_said_only_in_its_own_loss() {
+    // Remote addresses fill the total first: the remote loss says the rest were left out;
+    // the local loss, whose one address was also cut, says it too. Then the other way.
+    let remote: String = (0..60)
+        .map(|k| format!("<p><img src=\"https://e.example/p{k:03}.png\"></p>"))
+        .collect();
+    let caps = Caps {
+        max_address_bytes: 2000,
+        ..Caps::default()
+    };
+    // Only remote pictures cut, a local one listed before them.
+    let html = format!("<p><img src=\"a.png\"></p>{remote}");
+    let body = run(&input(html.as_bytes(), &caps));
+    let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
+    assert!(r.what.contains("left out"), "{}", r.what);
+    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    assert!(!l.what.contains("left out"), "{}", l.what);
+    // Only local pictures cut, a remote one listed before them.
+    let local: String = (0..60)
+        .map(|k| format!("<p><img src=\"p{k:03}.png\"></p>"))
+        .collect();
+    let html = format!("<p><img src=\"https://e.example/a.png\"></p>{local}");
+    let body = run(&input(html.as_bytes(), &caps));
+    let r = one_loss(&body, "not fetched", LossReason::NotImplemented);
+    assert!(!r.what.contains("left out"), "{}", r.what);
+    let l = one_loss(&body, "next to the page", LossReason::NotImplemented);
+    assert!(l.what.contains("left out"), "{}", l.what);
 }

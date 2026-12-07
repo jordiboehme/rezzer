@@ -371,9 +371,10 @@ pub(crate) enum Outcome {
     Tracking,
     /// A relative address under a base that was not used.
     NoBase,
-    /// An address that names no picture to fetch or cannot be used, or bytes whose header
-    /// gives a size of 0.
+    /// An address that names no picture to fetch or cannot be used.
     Unusable,
+    /// Bytes whose own header gives a size of 0: a picture that cannot be drawn.
+    Broken,
 }
 
 /// Why an address was not resolved.
@@ -406,7 +407,8 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         | Outcome::Spacer
         | Outcome::Tracking
         | Outcome::NoBase
-        | Outcome::Unusable => return None,
+        | Outcome::Unusable
+        | Outcome::Broken => return None,
     })
 }
 
@@ -415,20 +417,20 @@ fn loss_kind(o: Outcome) -> Option<usize> {
 pub(crate) struct Listed {
     pub(crate) remote: u32,
     pub(crate) local: u32,
-    /// The page's address total was reached: later addresses were left out of the list.
-    pub(crate) full: bool,
+    /// The page's address total left later remote (local) addresses out of the list.
+    pub(crate) remote_cut: bool,
+    pub(crate) local_cut: bool,
 }
 
-impl Listed {
-    fn says(&self, n: u32) -> String {
-        if self.full {
-            format!(
-                "{n} addresses are listed, the rest were left out of the list (the limit of \
-                 stored addresses)"
-            )
-        } else {
-            format!("{n} addresses are listed")
-        }
+/// How many addresses of one kind are listed, and that the rest were left out when `cut`.
+fn listed_says(n: u32, cut: bool, how: &str) -> String {
+    if cut {
+        format!(
+            "{n} addresses are listed{how}, the rest were left out of the list (the limit of \
+             stored addresses)"
+        )
+    } else {
+        format!("{n} addresses are listed{how}")
     }
 }
 
@@ -535,6 +537,8 @@ pub(crate) struct Pictures<'a> {
     no_address: u32,
     no_base: u32,
     unusable: u32,
+    /// Pictures whose header gives a size of 0.
+    broken: u32,
 }
 
 impl<'a> Pictures<'a> {
@@ -585,6 +589,7 @@ impl<'a> Pictures<'a> {
             no_address: 0,
             no_base: 0,
             unusable: 0,
+            broken: 0,
         }
     }
 
@@ -757,6 +762,7 @@ impl<'a> Pictures<'a> {
             Outcome::Local => &mut self.local,
             Outcome::NoBase => &mut self.no_base,
             Outcome::Unusable => &mut self.unusable,
+            Outcome::Broken => &mut self.broken,
             Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return,
         };
         *n = n.saturating_add(1);
@@ -869,7 +875,7 @@ impl<'a> Pictures<'a> {
             return Err(Outcome::Spacer);
         }
         if zero_size(bytes, mime) {
-            return Err(Outcome::Unusable);
+            return Err(Outcome::Broken);
         }
         Ok((mime, sha256(bytes)))
     }
@@ -1065,7 +1071,7 @@ impl<'a> Pictures<'a> {
                 format!(
                     "{} pictures at remote addresses were not fetched; {}",
                     self.remote,
-                    listed.says(listed.remote)
+                    listed_says(listed.remote, listed.remote_cut, "")
                 ),
                 LossReason::NotImplemented,
             );
@@ -1075,9 +1081,9 @@ impl<'a> Pictures<'a> {
                 &self.place(7),
                 format!(
                     "{} pictures in files next to the page or on the machine that saved it \
-                     are not read; {} (as written)",
+                     are not read; {}",
                     self.local,
-                    listed.says(listed.local)
+                    listed_says(listed.local, listed.local_cut, " as written")
                 ),
                 LossReason::NotImplemented,
             );
@@ -1104,16 +1110,26 @@ impl<'a> Pictures<'a> {
                 LossReason::Limit,
             );
         }
-        if self.unusable > 0 {
+        if self.unusable > 0 || self.broken > 0 {
+            // One loss, each reason in its own clause with its own count.
+            let mut what = Vec::new();
+            if self.unusable > 0 {
+                what.push(format!(
+                    "{} pictures cannot be used: the address names no picture to fetch (a \
+                     scheme other than http, https or file, such as about:, blob: or mailto:), \
+                     holds login details in its path or names an invalid host",
+                    self.unusable
+                ));
+            }
+            if self.broken > 0 {
+                what.push(format!(
+                    "{} pictures cannot be drawn: their own header gives a size of 0",
+                    self.broken
+                ));
+            }
             l.info(
                 PICTURES,
-                format!(
-                    "{} pictures cannot be used: the address names no picture to fetch (a \
-                     scheme other than http, https or file, such as about:, blob: or \
-                     mailto:), holds login details in its path or names an invalid host, or \
-                     the picture's header gives a size of 0; their alt text is kept",
-                    self.unusable
-                ),
+                format!("{}; their alt text is kept", what.join("; ")),
                 LossReason::Unsupported,
             );
         }

@@ -158,8 +158,9 @@ pub(crate) struct Mapper<'a> {
     /// The alt text of the last picture that left the line (an asset, a spacer, a tracking
     /// pixel), while a link's text is mapped: a link left with nothing to show gets it.
     removed_alt: Option<Option<String>>,
-    /// A remote or local address was not listed (or not kept) for the address total.
-    pub(crate) listing_cut: bool,
+    /// A remote (first) or local (second) address was not listed, or not kept, for the
+    /// address total: each kind's loss says so on its own.
+    pub(crate) listing_cut: (bool, bool),
     /// Asset ids given to a media block as its anchor: the first media block of an asset
     /// marked in text gets it, so each anchor names one block.
     anchored: std::collections::HashSet<String>,
@@ -229,7 +230,7 @@ impl<'a> Mapper<'a> {
             media_after: Vec::new(),
             anchored: std::collections::HashSet::new(),
             removed_alt: None,
-            listing_cut: false,
+            listing_cut: (false, false),
             in_cell: false,
             gap: Gap::None,
             remote_listed: 0,
@@ -1063,7 +1064,7 @@ impl<'a> Mapper<'a> {
         };
         match found.outcome {
             // Past a stop, or with no address that can be read: the alt text stays.
-            Outcome::Unread | Outcome::NoBase | Outcome::Unusable => {
+            Outcome::Unread | Outcome::NoBase | Outcome::Unusable | Outcome::Broken => {
                 self.alt_text(p.alt, out);
                 return;
             }
@@ -1091,8 +1092,12 @@ impl<'a> Mapper<'a> {
                 text: None,
             });
         }
-        if matches!(found.outcome, Outcome::Remote | Outcome::Local) && found.target.is_empty() {
-            self.listing_cut = true;
+        if found.target.is_empty() {
+            match found.outcome {
+                Outcome::Remote => self.listing_cut.0 = true,
+                Outcome::Local => self.listing_cut.1 = true,
+                _ => {}
+            }
         }
         if let Some(address) = found.list {
             self.list_address(found.outcome == Outcome::Remote, address);
@@ -1173,7 +1178,11 @@ impl<'a> Mapper<'a> {
             + detail.as_ref().map_or(0, |d| d.len() + STORED_ADDRESS_COST);
         if !self.store_address(cost) {
             self.pictures_over_total = self.pictures_over_total.saturating_add(1);
-            self.listing_cut = true;
+            if remote {
+                self.listing_cut.0 = true;
+            } else {
+                self.listing_cut.1 = true;
+            }
             return;
         }
         if !self.charge() {
@@ -1318,9 +1327,40 @@ fn local_detail(address: &str) -> String {
         }
     }
     match String::from_utf8(out) {
-        Ok(s) if !s.chars().any(char::is_control) => s,
+        Ok(s) if !s.chars().any(|c| c.is_control() || hidden_or_breaking(c)) => s,
         _ => address.to_owned(),
     }
+}
+
+/// True for a character of Unicode category Cf (format: direction overrides and isolates,
+/// zero width characters, the byte order mark, invisible operators, tags), Zl or Zp (line and
+/// paragraph separators): in a file name it hides, reorders or breaks the text, so a decoded
+/// detail with one would read as another name. The Cf ranges are those of Unicode 15.1.
+fn hidden_or_breaking(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00ad
+            | 0x0600..=0x0605
+            | 0x061c
+            | 0x06dd
+            | 0x070f
+            | 0x0890..=0x0891
+            | 0x08e2
+            | 0x180e
+            | 0x200b..=0x200f
+            | 0x2028..=0x202e
+            | 0x2060..=0x2064
+            | 0x2066..=0x206f
+            | 0xfeff
+            | 0xfff9..=0xfffb
+            | 0x110bd
+            | 0x110cd
+            | 0x13430..=0x1343f
+            | 0x1bca0..=0x1bca3
+            | 0x1d173..=0x1d17a
+            | 0xe0001
+            | 0xe0020..=0xe007f
+    )
 }
 
 /// True when a line shows something besides marks and line breaks (a link counts: its
