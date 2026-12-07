@@ -63,13 +63,21 @@ pub struct Config {
 }
 
 /// Settings for reading mail, from the `[mail]` table.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MailConfig {
     /// The user's own addresses, so the mail reader can tell which mails the user sent. They
     /// are personal data: never put them in a log, an error or the output. Use
     /// `Pipeline::account_addresses` to get them normalized (and a request's override).
     pub account_addresses: Vec<String>,
+}
+
+/// Shows only the number of addresses: they are personal data.
+impl std::fmt::Debug for MailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailConfig")
+            .field("account_addresses", &self.account_addresses.len())
+            .finish()
+    }
 }
 
 /// Defaults for how a read is written, from the `[read]` table.
@@ -118,7 +126,8 @@ pub enum ConfigError {
     Invalid { path: String, message: String },
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// Not Debug: `mail` may hold addresses.
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ConfigFile {
     limits: Limits,
@@ -127,7 +136,8 @@ struct ConfigFile {
     cache_max_bytes: Option<u64>,
     enrich: EnrichFile,
     read: ReadFile,
-    mail: MailConfig,
+    /// Any type, so that a wrong one gives a message without the value (it may be an address).
+    mail: Option<toml::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -226,6 +236,7 @@ impl Config {
                 )));
             }
         };
+        let mail = mail_config(file.mail.as_ref()).map_err(invalid)?;
         Ok(Config {
             limits: file.limits,
             cache: file.cache.unwrap_or(true),
@@ -235,9 +246,40 @@ impl Config {
                 disabled: file.enrich.disabled,
             },
             read: ReadDefaults { table_style, notes },
-            mail: file.mail,
+            mail,
         })
     }
+}
+
+/// The `[mail]` table. A message names the key and the expected type, never a value: the
+/// values are addresses.
+fn mail_config(value: Option<&toml::Value>) -> Result<MailConfig, String> {
+    let Some(value) = value else {
+        return Ok(MailConfig::default());
+    };
+    let toml::Value::Table(table) = value else {
+        return Err("mail must be a table".to_string());
+    };
+    let mut mail = MailConfig::default();
+    for (key, value) in table {
+        if key != "account_addresses" {
+            return Err(format!(
+                "mail: unknown key {}, expected account_addresses",
+                one_line(key)
+            ));
+        }
+        let wrong = || "mail.account_addresses must be a list of strings".to_string();
+        let toml::Value::Array(items) = value else {
+            return Err(wrong());
+        };
+        for item in items {
+            match item {
+                toml::Value::String(text) => mail.account_addresses.push(text.clone()),
+                _ => return Err(wrong()),
+            }
+        }
+    }
+    Ok(mail)
 }
 
 /// The config file path from the values of `XDG_CONFIG_HOME`, `HOME` and `USERPROFILE`. An

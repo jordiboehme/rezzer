@@ -205,6 +205,27 @@ fn fingerprint_changes_with_account_addresses() {
         with(&["B@example.org", "a@example.org"]),
         with(&[" a@Example.org", "b@example.org", "A@example.org"])
     );
+    // Escaping: a plain join would make these lists equal.
+    assert_ne!(
+        with(&["a,b@example.org"]),
+        with(&["a@example.org", "b@example.org"])
+    );
+    assert_ne!(with(&["a\\"]), with(&["a"]));
+    assert_ne!(with(&["a\\", "b"]), with(&["a\\,b"]));
+    let escaped = format!(
+        "rezzer/{}\npart_size={}\ntable_style=table\nnotes=brief\nsections=all\nmath=true\nsheets=\noutput=markdown\nenrich=\npassword=no\ngeometry=false\nlimits={}\naccount_addresses=a\\,b@example.org\n",
+        VERSION,
+        Limits::default().part_size,
+        {
+            let mut limits = serde_json::to_value(Limits::default()).unwrap();
+            for skipped in FINGERPRINT_SKIPPED_LIMITS {
+                limits.as_object_mut().unwrap().remove(skipped);
+            }
+            limits.as_object_mut().unwrap().remove("part_size");
+            serde_json::to_string(&limits).unwrap()
+        }
+    );
+    assert_eq!(with(&["a,b@example.org"]), sha256_hex(escaped.as_bytes()));
     // The config's addresses count when the request says nothing.
     let mut config = Config::default();
     config.mail.account_addresses = vec!["me@example.org".to_string()];

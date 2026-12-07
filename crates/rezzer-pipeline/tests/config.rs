@@ -38,6 +38,11 @@ fn mail_table_parses_and_refuses_unknown_keys() {
 #[test]
 fn request_addresses_override_config() {
     let p = pipeline(&["config@example.org"]);
+    let padded = Request {
+        account_addresses: Some(vec!["  Req@Example.NET ".to_string()]),
+        ..Request::default()
+    };
+    assert_eq!(p.account_addresses(&padded), vec!["req@example.net"]);
     assert_eq!(
         p.account_addresses(&Request::default()),
         vec!["config@example.org"]
@@ -69,4 +74,44 @@ fn addresses_are_normalized() {
         p.account_addresses(&Request::default()),
         vec!["a@example.com", "b@example.org"]
     );
+}
+
+#[test]
+fn mail_type_errors_do_not_echo_values() {
+    for text in [
+        "[mail]\naccount_addresses = \"me@example.org\"\n",
+        "[mail]\naccount_addresses = [\"me@example.org\", 7351]\n",
+        "[mail]\naccount_addresses = { x = \"me@example.org\" }\n",
+        "mail = \"me@example.org\"\n",
+    ] {
+        let err = load(text).unwrap_err().to_string();
+        assert!(err.contains("mail"), "{err}");
+        assert!(!err.contains("example.org"), "{err}");
+        assert!(!err.contains("7351"), "{err}");
+    }
+    let err = load("[mail]\naccount_addresses = \"me@example.org\"\n")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("mail.account_addresses must be a list of strings"),
+        "{err}"
+    );
+}
+
+#[test]
+fn debug_output_holds_no_address() {
+    let mut config = Config::default();
+    config.mail.account_addresses = vec!["me@example.org".to_string()];
+    let shown = format!("{config:?}");
+    assert!(!shown.contains("example.org"), "{shown}");
+    let shown = format!("{:?}", config.mail);
+    assert!(!shown.contains("example.org"), "{shown}");
+    assert!(shown.contains('1'), "{shown}");
+    let req = Request {
+        account_addresses: Some(vec!["me@example.org".to_string()]),
+        ..Request::default()
+    };
+    let shown = format!("{req:?}");
+    assert!(!shown.contains("example.org"), "{shown}");
+    assert!(shown.contains("account_addresses"), "{shown}");
 }
