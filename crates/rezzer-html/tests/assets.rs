@@ -419,6 +419,35 @@ fn cut_part_gives_a_limit_loss_at_the_picture() {
 }
 
 #[test]
+fn cut_part_loss_counts_every_place() {
+    let mut parts = Parts::default();
+    parts.cut.insert("cid:big".into(), 99_000_000);
+    parts.cut.insert("cid:huge".into(), 120_000_000);
+    let body = read_parts(
+        "<p><img src=\"cid:big\"><img src=\"cid:big\"><img src=\"cid:huge\"></p>",
+        &parts,
+    );
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("cid:big"))
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(l.what.starts_with("3 pictures name 2 parts"), "{}", l.what);
+    assert!(l.what.contains("cid:huge (120000000 bytes)"), "{}", l.what);
+    assert_eq!(parts.calls.get(), 2, "each address is asked once");
+    // Bytes that are no picture: every place counts too.
+    let url = data_url("image/png", b"hello, not a picture");
+    let body = read(&format!("<p><img src=\"{url}\"><img src=\"{url}\"></p>"));
+    assert!(
+        body.losses.iter().any(|l| l
+            .what
+            .starts_with("2 pictures hold bytes that are not a picture")),
+        "{:?}",
+        body.losses
+    );
+}
+
+#[test]
 fn missing_cid_is_part_missing() {
     let parts = Parts::default();
     let body = read_parts(
@@ -469,6 +498,46 @@ fn refs_work(n: usize, part: &[u8]) -> (Body, u64, u64) {
     let body = read_parts(&html, &parts);
     let after = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
     (body, after - before, parts.calls.get())
+}
+
+/// The work and resolver calls of `n` pictures with one relative address under a base of
+/// about `base_len` bytes.
+fn relative_work(n: usize, base_len: usize) -> (Body, u64, u64) {
+    let dir = "d/".repeat(base_len / 2);
+    let base = format!("https://example.com/{dir}index.html");
+    let parts = Parts::default().with(
+        &format!("https://example.com/{dir}a.png"),
+        "part-a",
+        "image/png",
+        png(16, 16),
+    );
+    let html = "<img src=\"a.png\">".repeat(n);
+    let caps = Caps::default();
+    let mut i = input(html.as_bytes(), &caps);
+    i.base = Some(&base);
+    i.resolver = Some(&parts);
+    let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let body = run(&i);
+    let after = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    (body, after - before, parts.calls.get())
+}
+
+#[test]
+fn one_relative_address_many_times_is_resolved_once() {
+    // A long base: resolving it again at each place would copy it each time.
+    let (body, long, calls) = relative_work(100_000, 4000);
+    assert_eq!(calls, 1);
+    assert_eq!(body.assets.len(), 1);
+    assert_eq!(body.used_parts, vec!["part-a".to_owned()]);
+    assert_eq!(media(&body).len(), 100_000);
+    let (_, short, _) = relative_work(100_000, 2);
+    if htmlparts::work_steps().is_some() {
+        // The base is copied a few times in all (the scan, one resolve), not per place.
+        assert!(
+            long <= short + 100_000,
+            "long base {long}, short base {short}"
+        );
+    }
 }
 
 #[test]

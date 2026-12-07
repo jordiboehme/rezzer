@@ -156,6 +156,8 @@ pub(crate) enum Outcome {
     Unpacked,
     /// Not a picture Rezzer has the bytes of (remote, local): not read here.
     Elsewhere,
+    /// The time limit stopped the reading of picture addresses before it.
+    Unread,
 }
 
 /// One picture as found: what became of it, the kind of its note, and its address in the
@@ -184,21 +186,34 @@ pub(crate) struct Pictures<'a> {
     pub(crate) blobs: Vec<Blob>,
     pub(crate) embedded: Vec<Embedded>,
     pub(crate) used: BTreeSet<String>,
-    /// The outcome of each address met: a `data:` URL as written, else the resolved address.
+    /// What became of each address as written, with its note kind and stored form: an
+    /// address named many times is resolved, decoded and hashed once.
+    by_written: HashMap<String, (Outcome, &'static str, String)>,
+    /// The outcome of each resolved part address (two written forms may name one part).
     by_address: HashMap<String, (Outcome, &'static str)>,
     /// The asset of each part id.
     by_part: HashMap<String, Outcome>,
     /// The asset of each content.
     by_hash: HashMap<String, usize>,
-    /// Parts over the part cap: the first few addresses with their size, and the count.
+    /// Parts over the part cap: the first few addresses with their size.
     cut: Vec<(String, u64)>,
+    /// Places of pictures that gave no asset, by why (each place counts, also of an address
+    /// met before).
     cut_count: u32,
+    /// The distinct parts over the part cap.
+    cut_parts: u32,
     not_pictures: u32,
     malformed: u32,
     too_large: u32,
     /// The unpacked limit that stopped extraction, and the pictures left out after it.
     unpacked: Option<u64>,
     unpacked_left: u32,
+    /// Part addresses resolved so far, for the clock.
+    resolved: u64,
+    /// The limit (`time` or `cancelled`) that stopped the reading of picture addresses; the
+    /// places left unread.
+    stopped: Option<&'static str>,
+    unread: u32,
 }
 
 impl<'a> Pictures<'a> {
@@ -221,23 +236,33 @@ impl<'a> Pictures<'a> {
             blobs: Vec::new(),
             embedded: Vec::new(),
             used: BTreeSet::new(),
+            by_written: HashMap::new(),
             by_address: HashMap::new(),
             by_part: HashMap::new(),
             by_hash: HashMap::new(),
             cut: Vec::new(),
             cut_count: 0,
+            cut_parts: 0,
             not_pictures: 0,
             malformed: 0,
             too_large: 0,
             unpacked: None,
             unpacked_left: 0,
+            resolved: 0,
+            stopped: None,
+            unread: 0,
         }
     }
 
-    /// Reads one picture's address: `resolved` is its address resolved against the page's
-    /// base (`None` when it cannot be resolved), with no fragment. `None` for a picture with no
-    /// address and no `data:` URL the parser dropped.
-    pub(crate) fn read(&mut self, p: &mut HPicture, resolved: Option<String>) -> Option<Found> {
+    /// Reads one picture's address. `resolve` gives an address resolved against the page's
+    /// base with no fragment (`None` when it cannot be resolved); it is called once per
+    /// written address, as the base is the same for the whole body. `None` for a picture with
+    /// no address and no `data:` URL the parser dropped.
+    pub(crate) fn read(
+        &mut self,
+        p: &mut HPicture,
+        resolve: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<Found> {
         if let Some(cut) = &p.data_cut {
             // Dropped by the parser for its size (said with the parse caps): the picture stays
             // marked with its type.
@@ -249,44 +274,74 @@ impl<'a> Pictures<'a> {
             });
         }
         let src = p.src.take()?;
-        let data = htmlparts::scheme(&src).as_deref() == Some("data");
-        if data {
-            let target = htmlparts::stored_href(&src);
-            crate::work::add(1);
-            let outcome = match self.by_address.get(&src) {
-                Some(&(o, _)) => o,
-                None => {
-                    let o = self.data(&src, p);
-                    self.by_address.insert(src, (o, "data"));
-                    o
-                }
-            };
-            self.joined(outcome, p);
-            return Some(Found {
-                outcome,
-                kind: "data",
-                target,
-                data: true,
-            });
-        }
-        let resolved = resolved.unwrap_or_else(|| src.clone());
-        let target = htmlparts::stored_href(&resolved);
         crate::work::add(1);
-        let (outcome, kind) = match self.by_address.get(&resolved) {
-            Some(&found) => found,
+        let (outcome, kind, target) = match self.by_written.get(&src) {
+            Some(known) => known.clone(),
             None => {
-                let found = self.part(&src, &resolved, p);
-                self.by_address.insert(resolved, found);
-                found
+                let known = self.first(&src, p, resolve);
+                self.by_written.insert(src, known.clone());
+                known
             }
         };
+        self.count(outcome);
         self.joined(outcome, p);
         Some(Found {
             outcome,
             kind,
+            data: kind == "data",
             target,
-            data: false,
         })
+    }
+
+    /// An address as written met for the first time: what becomes of it, the kind of its
+    /// note and its stored form.
+    fn first(
+        &mut self,
+        src: &str,
+        p: &HPicture,
+        resolve: impl FnOnce(&str) -> Option<String>,
+    ) -> (Outcome, &'static str, String) {
+        if htmlparts::scheme(src).as_deref() == Some("data") {
+            let target = htmlparts::stored_href(src);
+            return (self.data(src, p), "data", target);
+        }
+        if self.stopped.is_some() {
+            return (Outcome::Unread, "", String::new());
+        }
+        // Resolving copies the base: the clock is read at the first and then every
+        // `LINK_TIME_EVERY` addresses, as for links (see there for the reason).
+        self.resolved = self.resolved.saturating_add(1);
+        if (self.resolved - 1).is_multiple_of(crate::map::LINK_TIME_EVERY)
+            && let Err(hit) = self.budget.check_time()
+        {
+            self.stopped = Some(hit.limit);
+            return (Outcome::Unread, "", String::new());
+        }
+        let resolved = resolve(src).unwrap_or_else(|| src.to_owned());
+        let target = htmlparts::stored_href(&resolved);
+        let (outcome, kind) = match self.by_address.get(&resolved) {
+            Some(&found) => found,
+            None => {
+                let found = self.part(src, &resolved, p);
+                self.by_address.insert(resolved, found);
+                found
+            }
+        };
+        (outcome, kind, target)
+    }
+
+    /// Counts a place of a picture that gave no asset, by why.
+    fn count(&mut self, outcome: Outcome) {
+        let n = match outcome {
+            Outcome::Cut => &mut self.cut_count,
+            Outcome::NotPicture => &mut self.not_pictures,
+            Outcome::Malformed => &mut self.malformed,
+            Outcome::TooLarge => &mut self.too_large,
+            Outcome::Unpacked => &mut self.unpacked_left,
+            Outcome::Unread => &mut self.unread,
+            Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return,
+        };
+        *n = n.saturating_add(1);
     }
 
     fn joined(&mut self, outcome: Outcome, p: &HPicture) {
@@ -300,14 +355,8 @@ impl<'a> Pictures<'a> {
     fn data(&mut self, src: &str, p: &HPicture) -> Outcome {
         let bytes = match htmlparts::decode_data_url(src, self.caps.max_data_url_bytes) {
             Ok(b) => b,
-            Err(htmlparts::DataUrlError::TooLarge { .. }) => {
-                self.too_large = self.too_large.saturating_add(1);
-                return Outcome::TooLarge;
-            }
-            Err(_) => {
-                self.malformed = self.malformed.saturating_add(1);
-                return Outcome::Malformed;
-            }
+            Err(htmlparts::DataUrlError::TooLarge { .. }) => return Outcome::TooLarge,
+            Err(_) => return Outcome::Malformed,
         };
         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
         if !self.unpack(bytes.len()) {
@@ -331,7 +380,7 @@ impl<'a> Pictures<'a> {
         let part = match got {
             Ok(part) => part,
             Err(PartMiss::Cut { size }) => {
-                self.cut_count = self.cut_count.saturating_add(1);
+                self.cut_parts = self.cut_parts.saturating_add(1);
                 if self.cut.len() < MAX_NAMED {
                     self.cut.push((htmlparts::stored_href(resolved), size));
                 }
@@ -378,14 +427,12 @@ impl<'a> Pictures<'a> {
     /// Charges `n` unpacked bytes; false once the limit is reached (said once).
     fn unpack(&mut self, n: usize) -> bool {
         if self.unpacked.is_some() {
-            self.unpacked_left = self.unpacked_left.saturating_add(1);
             return false;
         }
         match self.budget.add_unpacked(n as u64) {
             Ok(()) => true,
             Err(hit) => {
                 self.unpacked = Some(hit.max);
-                self.unpacked_left = 1;
                 false
             }
         }
@@ -394,7 +441,6 @@ impl<'a> Pictures<'a> {
     /// The type of picture bytes and their hash; the outcome when they are no picture.
     fn check(&mut self, bytes: &[u8]) -> Result<(&'static str, String), Outcome> {
         let Some(mime) = picture_type(bytes) else {
-            self.not_pictures = self.not_pictures.saturating_add(1);
             return Err(Outcome::NotPicture);
         };
         Ok((mime, sha256(bytes)))
@@ -457,13 +503,27 @@ impl<'a> Pictures<'a> {
 
     /// The losses of the pictures that gave no asset.
     pub(crate) fn losses(&self, l: &mut Losses) {
+        if let Some(limit) = self.stopped
+            && self.unread > 0
+        {
+            l.note_stop(limit);
+            let why = l.stop_reason();
+            l.cut(
+                PICTURES,
+                format!(
+                    "{why} while reading the picture addresses; {} pictures after that point \
+                     were not read, their alt text is kept",
+                    self.unread
+                ),
+            );
+        }
         if self.cut_count > 0 {
             let named: Vec<String> = self
                 .cut
                 .iter()
                 .map(|(a, size)| format!("{a} ({size} bytes)"))
                 .collect();
-            let more = self.cut_count as usize - self.cut.len();
+            let more = self.cut_parts as usize - self.cut.len();
             let tail = if more > 0 {
                 format!(" and {more} more")
             } else {
@@ -472,9 +532,10 @@ impl<'a> Pictures<'a> {
             l.info(
                 PICTURES,
                 format!(
-                    "{} pictures name parts over the part size limit; they were not \
+                    "{} pictures name {} parts over the part size limit; they were not \
                      extracted, their alt text is kept: {}{tail}",
                     self.cut_count,
+                    self.cut_parts,
                     named.join(", ")
                 ),
                 LossReason::Limit,

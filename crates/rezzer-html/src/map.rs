@@ -915,18 +915,16 @@ impl<'a> Mapper<'a> {
             return;
         };
         crate::work::add(1);
-        let resolved = p
-            .src
-            .as_deref()
-            .filter(|s| scheme(s).as_deref() != Some("data") && !self.base_unknown_for(s))
-            .and_then(|s| resolve_checked_with(self.base, s).ok())
-            .map(|mut r| {
-                if let Some(at) = r.find('#') {
-                    r.truncate(at);
-                }
-                r
-            });
-        let found = pics.read(&mut p, resolved);
+        let found = pics.read(&mut p, |s| {
+            if self.base_unknown_for(s) {
+                return None;
+            }
+            let mut r = resolve_checked_with(self.base, s).ok()?;
+            if let Some(at) = r.find('#') {
+                r.truncate(at);
+            }
+            Some(r)
+        });
         let asset = match &found {
             Some(f) => match f.outcome {
                 Outcome::Asset(i) => pics.asset(i).map(|(id, alt)| {
@@ -941,6 +939,15 @@ impl<'a> Mapper<'a> {
         let Some(found) = found.filter(|f| f.outcome != Outcome::Elsewhere) else {
             return;
         };
+        if found.outcome == Outcome::Unread {
+            // Past a stop: the alt text stays, the address was not read.
+            if let Some(alt) = p.alt.filter(|a| self.charge_text(a.len()))
+                && self.charge()
+            {
+                out.push(Inline::plain(alt));
+            }
+            return;
+        }
         // A `data:` form is no address the page stores (its payload is not kept).
         let target = if found.data || self.store_address(found.target.len()) {
             found.target
