@@ -21,7 +21,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use mailstore::{
     DirEntry, DirKind, MailboxPath, MailboxRole, MboxCaps, MboxEvent, Splitter, classify_dir,
@@ -104,7 +104,7 @@ pub fn convert_file(
     req: &Request,
     output: &Path,
 ) -> Result<FileReport, MailError> {
-    if let Some(name) = output.file_name().and_then(OsStr::to_str)
+    if let Some(name) = folder_name(output)
         && REFUSED_OUTPUT_NAMES
             .iter()
             .any(|refused| name.eq_ignore_ascii_case(refused))
@@ -140,10 +140,32 @@ pub fn convert_file(
             ctx.folders = place.folders.clone();
             ctx.role = place.role();
             ctx.partial = files.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
-            convert_mail(p, &file.name, bytes, &ctx, req, &out, &mut report)?;
+            if let Converted::Held(why) =
+                convert_mail(p, &file.name, bytes, &ctx, req, &out, &mut report)?
+            {
+                return Err(MailError::Write(why));
+            }
         }
     }
     Ok(report.finish())
+}
+
+/// The name of the folder `path` names: its last part after `.` and `..` are resolved by the
+/// path alone (`out/mail/sub/..` names `mail`), from the working folder for a relative path.
+/// `None` when it names no folder with a UTF-8 name (the root).
+fn folder_name(path: &Path) -> Option<String> {
+    let path = std::path::absolute(path).ok()?;
+    let mut parts: Vec<&OsStr> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => parts.push(name),
+            Component::ParentDir => {
+                parts.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    parts.last()?.to_str().map(str::to_string)
 }
 
 /// Reads the mail file `path` without an output folder. With `merge_attachments` the mail's
@@ -170,18 +192,29 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
             Err(message) => return failed(message, None),
         };
         let shown = file.shown();
-        let mut spans = spans.into_iter();
-        let (Some(span), None) = (spans.next(), spans.next()) else {
-            let n = mbox_count(&mut file, max);
-            let message = if n == 0 {
-                format!("{shown} is an mbox mailbox without a mail that can be read")
-            } else {
+        // Every message counts, also one over the file limit: a mailbox of two mails is to be
+        // converted even when only one of them can be read.
+        let n = mbox_count(&mut file, max);
+        if n > 1 {
+            return failed(
                 format!(
                     "{shown} is an mbox mailbox with {n} mails: convert it with rezzer convert \
                      {shown} -o <dir>"
-                )
+                ),
+                None,
+            );
+        }
+        let mut spans = spans.into_iter();
+        let (Some(span), None) = (spans.next(), spans.next()) else {
+            let why = if file_losses.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", file_losses.join("; "))
             };
-            return failed(message, None);
+            return failed(
+                format!("{shown} is an mbox file without a mail that can be read{why}"),
+                None,
+            );
         };
         let bytes = match span.message(&mut file) {
             Ok(bytes) => bytes,
@@ -645,8 +678,12 @@ impl Report {
             Some(old) => *old = (id, losses, result.completeness),
             None => self.documents.push((id, losses, result.completeness)),
         }
-        if let Some(message) = &result.message {
-            self.messages.push(message.clone());
+        match &result.message {
+            Some(message) => self.messages.push(message.clone()),
+            None if result.held => self.messages.push(format!(
+                "{dir}/{key}.md is not written: a path it writes is held"
+            )),
+            None => {}
         }
     }
 
@@ -688,7 +725,10 @@ impl Report {
 /// Writes the mail `bytes` (named `name`, read with `ctx`) and every part it holds into `out`:
 /// forwards before attachments, so the names a later mail gives an attachment are known before
 /// it is written; a part met again under a name not written yet is written again with every
-/// name. A write error of the mail's own document stops with `MailError::Write`.
+/// name. A write error of the mail's own document stops with `MailError::Write`. A mail
+/// document whose path is held (by a file Rezzer did not write) writes none of its parts:
+/// `Held` says why, and the caller decides (a mail file stops, an mbox goes on with its next
+/// mail).
 fn convert_mail(
     p: &Pipeline,
     name: &str,
@@ -697,7 +737,7 @@ fn convert_mail(
     req: &Request,
     out: &MailOut<'_>,
     report: &mut Report,
-) -> Result<(), MailError> {
+) -> Result<Converted, MailError> {
     report.mail_seen = true;
     let mail = read_mail(p, name, bytes, ctx, req, Some(out));
     if let Some(error) = &mail.result.write_error {
@@ -708,11 +748,21 @@ fn convert_mail(
         .as_ref()
         .map(|f| f.key.clone())
         .unwrap_or_default();
+    if mail.result.held {
+        let why = mail
+            .result
+            .message
+            .clone()
+            .unwrap_or_else(|| "a path it writes is held".to_string());
+        return Ok(Converted::Held(format!(
+            "{MAIL_DIR}/{key}.md is not written: {why}; none of its parts are written"
+        )));
+    }
     report.add(MAIL_DIR, &key, &mail.result);
     if mail.result.completeness != Completeness::Failed {
         report.mail_read = true;
     }
-    if !key.is_empty() && !report.mails.contains(&key) {
+    if !key.is_empty() && mail.result.main_file.is_some() && !report.mails.contains(&key) {
         report.mails.push(key);
     }
     // The names each attachment key has in the mails read so far, and the names its document
@@ -774,7 +824,15 @@ fn convert_mail(
         }
         queue.extend(done.derived.into_iter().map(|d| (d, prefix.clone())));
     }
-    Ok(())
+    Ok(Converted::Done)
+}
+
+/// What [`convert_mail`] did with a mail.
+enum Converted {
+    /// The mail and its parts were read and written (or their failed documents).
+    Done,
+    /// The mail's document is held: nothing of the mail was written. Why.
+    Held(String),
 }
 
 /// Adds the name of each attachment of `facts` to the names of its key: a second name for the
@@ -950,7 +1008,11 @@ fn convert_mbox(
         ctx.reads = &reads;
         ctx.account_addresses = &addresses;
         ctx.notes = span.notes;
-        convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, report)?;
+        if let Converted::Held(why) =
+            convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, report)?
+        {
+            report.messages.push(why);
+        }
     }
     report.messages.extend(file_losses);
     Ok(())

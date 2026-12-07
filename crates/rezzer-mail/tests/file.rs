@@ -466,6 +466,12 @@ fn folder_from_the_maildir_layout() {
     assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Archive\"]");
     assert!(md.contains("folder-archive"), "{md}");
     assert!(md.contains("maildir"), "{md}");
+    // A mailbox of another role: received, never sent.
+    let tags = line(&md, "tags:");
+    assert!(
+        tags.contains("\"received\"") && !tags.contains("\"sent\""),
+        "{tags}"
+    );
     // A loose file shows no folder.
     let loose = write(&dir.path().join("loose/note.eml"), &message);
     let loose_out = dir.path().join("loose-out");
@@ -491,19 +497,43 @@ fn folder_from_a_maildirpp_and_an_apple_layout() {
     let dir = tempfile::tempdir().unwrap();
     let p = pipeline();
     let message = mail("layout@example.org", &[]);
-    for sub in ["Maildir/cur", "Maildir/new", "Maildir/.Sent.2019/new"] {
+    for sub in [
+        "Maildir/cur",
+        "Maildir/new",
+        "Maildir/.Archive.2019/new",
+        "Maildir/.Sent/new",
+    ] {
         std::fs::create_dir_all(dir.path().join(sub)).unwrap();
     }
-    let sent = write(
-        &dir.path().join("Maildir/.Sent.2019/cur/1.host:2,S"),
+    let archived = write(
+        &dir.path().join("Maildir/.Archive.2019/cur/1.host:2,S"),
         &message,
     );
     let out = dir.path().join("out");
-    let key = converted(&p, &sent, &out).mail;
+    let key = converted(&p, &archived, &out).mail;
     let md = mail_md(&out, &key);
-    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Sent/2019\"]");
+    assert_eq!(
+        line(&md, "mail_folders:"),
+        "mail_folders: [\"Archive/2019\"]"
+    );
+    assert!(!line(&md, "tags:").contains("\"sent\""), "{md}");
     // The Sent mailbox gives the role: sent.
-    assert!(frontmatter(&md).iter().any(|l| l.contains("sent")), "{md}");
+    let sent = write(&dir.path().join("Maildir/.Sent/cur/2.host:2,S"), &message);
+    let sent_out = dir.path().join("sent-out");
+    converted(&p, &sent, &sent_out);
+    let md = mail_md(&sent_out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Sent\"]");
+    let tags = line(&md, "tags:");
+    assert!(
+        tags.contains("\"sent\"") && !tags.contains("\"received\""),
+        "{tags}"
+    );
+    // The Maildir++ root itself is INBOX.
+    let inbox = write(&dir.path().join("Maildir/new/3.host"), &message);
+    let inbox_out = dir.path().join("inbox-out");
+    converted(&p, &inbox, &inbox_out);
+    let md = mail_md(&inbox_out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"INBOX\"]");
     // Apple Mail: `<name>.mbox/Messages/<n>.emlx`, also below `<uuid>/Data/<d>/`.
     let apple = write(
         &dir.path().join("V10/Box.mbox/Messages/7.emlx"),
@@ -601,22 +631,24 @@ fn partial_emlx_without_one_clear_file_names_the_part() {
         "{md}"
     );
     // A symlink in the part folder is never followed.
-    let secret = write(&dir.path().join("secret.txt"), PARTIAL_TEXT.as_bytes());
+    #[cfg(unix)]
+    symlink_in_the_part_folder(&p, dir.path(), &out);
+}
+
+#[cfg(unix)]
+fn symlink_in_the_part_folder(p: &Pipeline, dir: &Path, out: &Path) {
+    let secret = write(&dir.join("secret.txt"), PARTIAL_TEXT.as_bytes());
     let path = write(
-        &dir.path().join("Box.mbox/Messages/10.partial.emlx"),
+        &dir.join("Box.mbox/Messages/10.partial.emlx"),
         &emlx(
             &partial_message("link@example.org", PARTIAL_TEXT.len() + 2),
             1,
         ),
     );
-    std::fs::create_dir_all(dir.path().join("Box.mbox/Attachments/10/2")).unwrap();
-    std::os::unix::fs::symlink(
-        &secret,
-        dir.path().join("Box.mbox/Attachments/10/2/big.txt"),
-    )
-    .unwrap();
-    let report = converted(&p, &path, &out);
-    let md = mail_md(&out, &report.mail);
+    std::fs::create_dir_all(dir.join("Box.mbox/Attachments/10/2")).unwrap();
+    std::os::unix::fs::symlink(&secret, dir.join("Box.mbox/Attachments/10/2/big.txt")).unwrap();
+    let report = converted(p, &path, out);
+    let md = mail_md(out, &report.mail);
     assert!(md.contains("there is no regular file"), "{md}");
     assert!(!md.contains(PARTIAL_TEXT), "{md}");
 }
@@ -829,7 +861,15 @@ fn output_named_mail_is_refused() {
         &dir.path().join("note.eml"),
         &mail("refuse@example.org", &[]),
     );
-    for name in ["mail", "MAIL", "out/mail/", "Attachment", "out/attachment"] {
+    for name in [
+        "mail",
+        "MAIL",
+        "out/mail/",
+        "Attachment",
+        "out/attachment",
+        "out/mail/sub/..",
+        "out/mail/.",
+    ] {
         let output = dir.path().join(name);
         let got = convert_file(&p, &path, &request(), &output);
         let shown = output.display().to_string();
@@ -850,15 +890,18 @@ fn output_named_mail_is_refused() {
 fn a_symlink_or_a_non_mail_is_not_converted() {
     let dir = tempfile::tempdir().unwrap();
     let p = pipeline();
-    let real = write(&dir.path().join("real.eml"), &mail("real@example.org", &[]));
-    let link = dir.path().join("link.eml");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
     let out = dir.path().join("out");
-    let got = convert_file(&p, &link, &request(), &out);
-    assert!(
-        matches!(&got, Err(MailError::Source(m)) if m.contains("symlink")),
-        "{got:?}"
-    );
+    #[cfg(unix)]
+    {
+        let real = write(&dir.path().join("real.eml"), &mail("real@example.org", &[]));
+        let link = dir.path().join("link.eml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let got = convert_file(&p, &link, &request(), &out);
+        assert!(
+            matches!(&got, Err(MailError::Source(m)) if m.contains("symlink")),
+            "{got:?}"
+        );
+    }
     let text_file = write(&dir.path().join("notes.txt"), b"Just notes.\n");
     let got = convert_file(&p, &text_file, &request(), &out);
     assert!(
@@ -1176,4 +1219,92 @@ fn clone_derived(d: &rezzer_mail::Derived) -> rezzer_mail::Derived {
         part: d.part.clone(),
         chain: d.chain.clone(),
     }
+}
+
+/// A mail document whose path is held by a file Rezzer did not write: nothing of the mail is
+/// written, and the call says so.
+#[test]
+fn a_held_mail_document_stops_the_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("held@example.org", &[("notes.txt", "Q4 went well.")]);
+    let path = write(&dir.path().join("held.eml"), &message);
+    let key = converted(&p, &path, &dir.path().join("first")).mail;
+    let out = dir.path().join("out");
+    let foreign = write(
+        &out.join(MAIL_DIR).join(format!("{key}.md")),
+        b"My own notes, not Rezzer's.\n",
+    );
+    let got = convert_file(&p, &path, &request(), &out);
+    assert!(
+        matches!(&got, Err(MailError::Write(m)) if m.contains(&format!("{MAIL_DIR}/{key}.md"))
+            && m.contains("is not written")),
+        "{got:?}"
+    );
+    assert_eq!(text(&foreign), "My own notes, not Rezzer's.\n");
+    assert!(
+        !out.join(ATTACHMENT_DIR).exists(),
+        "parts of a held mail were written"
+    );
+}
+
+/// The account's addresses come from the request (or the config): they decide the direction of
+/// a loose mail, which has no mailbox role.
+#[test]
+fn account_addresses_come_from_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let path = write(
+        &dir.path().join("loose.eml"),
+        &mail("account@example.org", &[]),
+    );
+    let none = dir.path().join("none");
+    let key = converted(&p, &path, &none).mail;
+    let tags = mail_md(&none, &key);
+    assert!(!line(&tags, "tags:").contains("\"received\""), "{tags}");
+    let given = dir.path().join("given");
+    let req = Request {
+        account_addresses: Some(vec!["bert@example.org".to_string()]),
+        ..request()
+    };
+    convert_file(&p, &path, &req, &given).unwrap();
+    let md = mail_md(&given, &key);
+    assert!(line(&md, "tags:").contains("\"received\""), "{md}");
+}
+
+/// A message over the file limit is named, never dropped silently; inline, a mailbox of two
+/// mails is to be converted even when one of them cannot be read.
+#[test]
+fn an_mbox_message_over_the_limit_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline_with(|l| l.max_file_bytes = 2_000);
+    let small = mail("small@example.org", &[]);
+    let big = mail("big@example.org", &[("big.txt", &"x".repeat(3_000))]);
+    let path = write(&dir.path().join("two.mbox"), &mbox_of(&[&small, &big]));
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.mails.len(), 1);
+    let message = report.message.clone().unwrap_or_default();
+    assert!(
+        message.contains("message 2") && message.contains("larger than the file limit"),
+        "{message}"
+    );
+    assert_ne!(report.completeness, Completeness::Complete);
+    let inline = read_inline(&p, &path, &request(), false);
+    assert!(
+        inline
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("is an mbox mailbox with 2 mails: convert it")),
+        "{:?}",
+        inline.message
+    );
+    // One mail, over the limit: no mail can be read, and why.
+    let only = write(&dir.path().join("one.mbox"), &mbox_of(&[&big]));
+    let inline = read_inline(&p, &only, &request(), false);
+    let m = inline.message.unwrap_or_default();
+    assert!(
+        m.contains("without a mail that can be read") && m.contains("larger than the file limit"),
+        "{m}"
+    );
 }
