@@ -11,26 +11,38 @@
 //! read from (path, file times, download address, file tags): they change without a change in
 //! the mail. An attachment's `resource` is `attachment:<sha256>`.
 //!
+//! A part holds parts of its own, each a document of its own, linked from the document that
+//! holds it with `has_attachment`: a forwarded mail (`mail/<key>`), and an attachment that is
+//! a mail by its bytes (an `.eml` sent as `application/octet-stream`) is routed the same way;
+//! a PDF's embedded files and a ZIP archive's members (`attachment/<key>`, or `mail/<key>`
+//! for one that is a mail). Nothing deeper than `Limits::max_container_depth` is derived: the
+//! document that holds it says so in a Warning.
+//!
 //! The engine (folder runs) and `convert_file` both drive these functions; the refusal of an
 //! output folder named `mail` or `attachment` is worded here once.
 
 #![forbid(unsafe_code)]
 
 use std::ffi::OsStr;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::sync::{Mutex, PoisonError};
 
+use mailstore::attachment_key;
 use rezzer_limits::Budget;
 use rezzer_model::{
-    AttachmentFacts, Completeness, Document, FormatId, Loss, LossReason, MailFacts, ReadOptions,
-    ReadOutcome, Severity, Source, SourceInfo,
+    AttachmentFacts, Block, Cell, Completeness, DocLink, Document, FormatId, Inline, Loss,
+    LossReason, MailFacts, MailRef, ReadOptions, ReadOutcome, Severity, Source, SourceInfo,
+    source_info,
 };
 use rezzer_pipeline::{
     EntryKind, Folder, Pipeline, Place, Request, RunResult, folder_stem, main_name, parts_folder,
 };
 use rezzer_read_mail::{
-    DerivedKind, DerivedPart, MessageContext, MessageKey, message_key, read_message,
+    DerivedKind, DerivedPart, MessageContext, MessageKey, SourceFormat, forward_ref, message_key,
+    read_message,
 };
+use sha2::{Digest, Sha256};
+use zipguard::{Caps, EntryInfo, Listed, SeekArchive, ZipError, listable_members};
 
 /// The folder under the output root that holds one document per mail, `mail/<key>.md`.
 pub const MAIL_DIR: &str = "mail";
@@ -166,6 +178,8 @@ pub fn read_mail(
         if let Some(key) = &key {
             message_source(&mut outcome.document.source, key);
         }
+        let max = budget.limits().max_container_depth;
+        route_attached_mails(p, ctx.depth, max, outcome, &mut read.derived);
         *found.lock().unwrap_or_else(PoisonError::into_inner) = read.derived;
         read.outcome
     };
@@ -252,8 +266,16 @@ fn message_source(source: &mut SourceInfo, key: &MessageKey) {
 /// into `attachment_names`. The first of them names the source (the detection hint and the
 /// title), so the bytes do not depend on which mail gave `d`; without any name the key does.
 ///
-/// Every attachment is read with the registry's reader for its format. A forwarded mail is
-/// not read here: the result says so.
+/// Every attachment is read with the registry's reader for its format, a ZIP archive into a
+/// list of its members. The parts it holds come back in [`DerivedDone::derived`], linked from
+/// its document with `has_attachment`: a PDF's embedded files (the assets `attachment-<n>`,
+/// which leave the PDF's assets) and a ZIP's members, each a mail (`mail/<key>`) when its
+/// bytes are a mail, else an attachment. A ZIP member the archive's rules refuse (encrypted,
+/// an unsafe name, a link, over a limit) is a loss in the ZIP's document. A part `d.depth + 1`
+/// deep past `Limits::max_container_depth` is not derived: a Warning says so.
+///
+/// A forward (`DerivedKind::Forward`) is read as a mail of its own ([`read_mail`] at
+/// `d.depth`, format `eml`) into `<out.root>/mail/<key>.md`; its own parts come back.
 pub fn read_derived(
     p: &Pipeline,
     d: Derived,
@@ -265,10 +287,6 @@ pub fn read_derived(
         result,
         derived: Vec::new(),
     };
-    if d.kind == DerivedKind::Forward {
-        let message = format!("the forwarded mail {} is not read as an attachment", d.key);
-        return done(failed(message, None));
-    }
     let mut all: Vec<String> = names.iter().chain(d.name.as_ref()).cloned().collect();
     all.sort();
     all.dedup();
@@ -282,6 +300,9 @@ pub fn read_derived(
             }
         }
     };
+    if d.kind == DerivedKind::Forward {
+        return read_forward(p, &d.key, &d.sha256, d.depth, bytes, req, out);
+    }
     let opened = match p.open_bytes(&shown, bytes, Some(&d.mime)) {
         Ok(opened) => opened,
         Err(e) => return done(failed(e.to_string(), None)),
@@ -309,8 +330,15 @@ pub fn read_derived(
         sha256: d.sha256.clone(),
         names: all,
     };
+    let found: Mutex<Vec<Derived>> = Mutex::new(Vec::new());
     let read = |src: &Source, opts: &ReadOptions, budget: &Budget| -> ReadOutcome {
-        let mut outcome = p.read_registered(src, opts, budget);
+        let mut parts = Vec::new();
+        let mut outcome = if src.format == FormatId::Zip {
+            zip_members(p, src, d.depth, budget, &mut parts)
+        } else {
+            p.read_registered(src, opts, budget)
+        };
+        embedded_files(p, &mut outcome, d.depth, budget, &mut parts);
         let document = &mut outcome.document;
         clear_file_facts(&mut document.source);
         document.source.path = Some(format!("attachment:{}", d.sha256));
@@ -320,10 +348,498 @@ pub fn read_derived(
             mail.resource = None;
         }
         document.facets.attachment = Some(facet.clone());
+        *found.lock().unwrap_or_else(PoisonError::into_inner) = parts;
         outcome
     };
     let place = place(&folder, &d.key);
-    done(p.run_into_with(opened, req, &folder, out.tmp, place, &read))
+    let result = p.run_into_with(opened, req, &folder, out.tmp, place, &read);
+    DerivedDone {
+        result,
+        derived: found.into_inner().unwrap_or_else(PoisonError::into_inner),
+    }
+}
+
+/// The relation every link to a part of a document has, as the mail reader writes it.
+const HAS_ATTACHMENT: &str = "has_attachment";
+
+/// Reads the forward `key` (`bytes`, SHA-256 `sha256`) as a mail `depth` levels deep into
+/// `<out.root>/mail/<key>.md`. The holding document links `mail/<key>`, so bytes that are not
+/// the part's any more, or a key the read would not give, write nothing. A depth past
+/// `Limits::max_container_depth` (the reader of the holding mail does not derive one) writes
+/// nothing either.
+fn read_forward(
+    p: &Pipeline,
+    key: &str,
+    sha256: &str,
+    depth: u32,
+    bytes: Vec<u8>,
+    req: &Request,
+    out: &MailOut<'_>,
+) -> DerivedDone {
+    let done = |message: String| DerivedDone {
+        result: failed(message, None),
+        derived: Vec::new(),
+    };
+    let max = p.config().limits.max_container_depth;
+    if depth > max {
+        return done(format!(
+            "the forwarded mail {key} lies {depth} levels deep, past the limit of {max}: not read"
+        ));
+    }
+    if sha256_hex(&bytes) != sha256 {
+        return done(format!(
+            "the bytes of the forwarded mail {key} changed since its mail was read: not written"
+        ));
+    }
+    // The name is only the detection hint: a mail document never shows it.
+    let name = format!("{key}.eml");
+    let made = message_key(&bytes, &name, SourceFormat::Eml).map(|k| k.key);
+    if made.as_deref() != Some(key) {
+        return done(format!(
+            "the forwarded mail {key} gives the key {} when read on its own: a fault in \
+             Rezzer, so it is not written",
+            made.as_deref().unwrap_or("none")
+        ));
+    }
+    let reads = reads_for(p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    ctx.depth = depth;
+    let mail = read_mail(p, &name, bytes, &ctx, req, Some(out));
+    DerivedDone {
+        result: mail.result,
+        derived: mail.derived,
+    }
+}
+
+/// The forward a part found where a file was expected stands for: `Some` when its bytes are
+/// detected as a mail (`eml`) by the pipeline's detector (by content, with the name and the
+/// media type as hints) and hold a mail header. Bytes over the file limit are not detected.
+/// An mbox stays a file: it holds many mails.
+fn as_mail(p: &Pipeline, name: &str, bytes: &[u8], mime: &str) -> Option<MailRef> {
+    if bytes.len() as u64 > p.config().limits.max_file_bytes {
+        return None;
+    }
+    let opened = p.open_bytes(name, bytes.to_vec(), Some(mime)).ok()?;
+    if opened.source().format != FormatId::Eml {
+        return None;
+    }
+    forward_ref(bytes)
+}
+
+/// Routes every attachment of a mail `depth` deep whose bytes are a mail ([`as_mail`]) like a
+/// forward (carry 1 of Task 13-1): the part becomes a `Forward` keyed by its mail key, the link
+/// `has_attachment [[attachment/<k>]]` becomes `[[mail/<key>]]`, the mail facts list it under
+/// `forwards`, not `attachments` (so no attachment link is left without its document). Past
+/// `max` (the depth limit, as the reader applies it to forwards) it is not derived: its link
+/// and its attachment entry go, and a Warning names it.
+fn route_attached_mails(
+    p: &Pipeline,
+    depth: u32,
+    max: u32,
+    outcome: &mut ReadOutcome,
+    derived: &mut Vec<DerivedPart>,
+) {
+    let mut kept: Vec<DerivedPart> = Vec::with_capacity(derived.len());
+    for mut part in std::mem::take(derived) {
+        let found = match part.kind {
+            DerivedKind::Attachment => as_mail(
+                p,
+                part.name.as_deref().unwrap_or(""),
+                &part.bytes,
+                &part.mime,
+            ),
+            DerivedKind::Forward => None,
+        };
+        let Some(mail_ref) = found else {
+            kept.push(part);
+            continue;
+        };
+        let document = &mut outcome.document;
+        let old = format!("attachment/{}", part.key);
+        if let Some(mail) = &mut document.facets.mail {
+            mail.attachments.retain(|a| a.key != part.key);
+        }
+        if depth >= max {
+            document
+                .facets
+                .links
+                .retain(|l| !(l.kind == HAS_ATTACHMENT && l.target == old));
+            let shown = match &part.name {
+                Some(name) => format!("part {} ({})", part.part, name.escape_debug()),
+                None => format!("part {}", part.part),
+            };
+            document.losses.push(Loss {
+                location: format!("part/{}", part.part),
+                what: format!(
+                    "{shown} is a mail attached {} levels deep, past the limit of {max}: not \
+                     read",
+                    depth.saturating_add(1)
+                ),
+                why: LossReason::Limit,
+                severity: Severity::Warning,
+            });
+            partial(&mut outcome.completeness);
+            continue;
+        }
+        let target = format!("mail/{}", mail_ref.key);
+        for link in &mut document.facets.links {
+            if link.kind == HAS_ATTACHMENT && link.target == old {
+                link.target = target.clone();
+            }
+        }
+        dedup_links(&mut document.facets.links);
+        if let Some(mail) = &mut document.facets.mail
+            && !mail.forwards.iter().any(|f| f.key == mail_ref.key)
+        {
+            mail.forwards.push(mail_ref.clone());
+        }
+        part.kind = DerivedKind::Forward;
+        part.key = mail_ref.key;
+        if !kept
+            .iter()
+            .any(|k| k.kind == DerivedKind::Forward && k.key == part.key)
+        {
+            kept.push(part);
+        }
+    }
+    *derived = kept;
+}
+
+/// Keeps the first of each (kind, target) link.
+fn dedup_links(links: &mut Vec<DocLink>) {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    links.retain(|l| {
+        let pair = (l.kind.clone(), l.target.clone());
+        let new = !seen.contains(&pair);
+        if new {
+            seen.push(pair);
+        }
+        new
+    });
+}
+
+/// Adds the link `has_attachment [[target]]` once.
+fn link(document: &mut Document, target: &str) {
+    let has = document
+        .facets
+        .links
+        .iter()
+        .any(|l| l.kind == HAS_ATTACHMENT && l.target == target);
+    if !has {
+        document.facets.links.push(DocLink {
+            kind: HAS_ATTACHMENT.to_string(),
+            target: target.to_string(),
+        });
+    }
+}
+
+/// A complete read with a loss that cuts it is partial.
+fn partial(completeness: &mut Completeness) {
+    if *completeness == Completeness::Complete {
+        *completeness = Completeness::Partial;
+    }
+}
+
+/// A part found inside the part being read, `depth` deep: a forward keyed by its mail key when
+/// its bytes are a mail ([`as_mail`]), else an attachment keyed by its hash, as the mail
+/// reader keys the parts of a mail (so the same bytes are one document at any depth). Gives
+/// the part and the target its holder links.
+fn found_part(
+    p: &Pipeline,
+    name: Option<String>,
+    mime: String,
+    bytes: Vec<u8>,
+    depth: u32,
+) -> (Derived, String) {
+    let sha256 = sha256_hex(&bytes);
+    let (kind, key, target) = match as_mail(p, name.as_deref().unwrap_or(""), &bytes, &mime) {
+        Some(mail) => {
+            let target = format!("mail/{}", mail.key);
+            (DerivedKind::Forward, mail.key, target)
+        }
+        None => {
+            let key = attachment_key(&sha256);
+            let target = format!("attachment/{key}");
+            (DerivedKind::Attachment, key, target)
+        }
+    };
+    let part = Derived {
+        kind,
+        key,
+        name,
+        mime,
+        sha256,
+        size: bytes.len() as u64,
+        bytes: DerivedBytes::Memory(bytes),
+        depth,
+    };
+    (part, target)
+}
+
+/// Whether `id` is an embedded file's asset id by the model's convention: `attachment-<n>`,
+/// `n` decimal digits (see `rezzer_model::Asset::id`).
+fn is_file_id(id: &str) -> bool {
+    id.strip_prefix("attachment-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Moves the embedded files of a document `depth` deep (assets `attachment-<n>` with their
+/// bytes, no `shows`) out of its assets into `parts`, each linked with `has_attachment` and
+/// named in the target of its `Embedded` entry. Past the depth limit they stay files of the
+/// document and a Warning says they are not read as documents of their own.
+fn embedded_files(
+    p: &Pipeline,
+    outcome: &mut ReadOutcome,
+    depth: u32,
+    budget: &Budget,
+    parts: &mut Vec<Derived>,
+) {
+    let ids: Vec<String> = outcome
+        .document
+        .assets
+        .iter()
+        .filter(|a| a.shows.is_none() && is_file_id(&a.id))
+        .filter(|a| outcome.blobs.iter().any(|b| b.asset == a.id))
+        .map(|a| a.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let max = budget.limits().max_container_depth;
+    let child = depth.saturating_add(1);
+    if child > max {
+        let n = ids.len();
+        let files = if n == 1 {
+            "1 embedded file lies".to_string()
+        } else {
+            format!("{n} embedded files lie")
+        };
+        outcome.document.losses.push(Loss {
+            location: "embedded".to_string(),
+            what: format!(
+                "{files} {child} levels deep, past the limit of {max}: not read as documents \
+                 of their own, kept as files of this document"
+            ),
+            why: LossReason::Limit,
+            severity: Severity::Warning,
+        });
+        partial(&mut outcome.completeness);
+        return;
+    }
+    for id in ids {
+        let document = &mut outcome.document;
+        let Some(at) = document.assets.iter().position(|a| a.id == id) else {
+            continue;
+        };
+        let Some(blob_at) = outcome.blobs.iter().position(|b| b.asset == id) else {
+            continue;
+        };
+        let asset = document.assets.remove(at);
+        let bytes = outcome.blobs.remove(blob_at).bytes;
+        let (part, target) = found_part(p, asset.caption.clone(), asset.mime, bytes, child);
+        link(document, &target);
+        // The k-th attachment entry is asset `attachment-<k>` (as the renderer pairs them),
+        // under the same name.
+        let k: usize = id["attachment-".len()..].parse().unwrap_or(0);
+        if let Some(entry) = document
+            .facets
+            .embedded
+            .iter_mut()
+            .filter(|e| e.kind == "attachment")
+            .nth(k.saturating_sub(1))
+            .filter(|e| k > 0 && Some(e.name.as_str()) == asset.caption.as_deref())
+            && entry.target.is_none()
+        {
+            entry.target = Some(target);
+        }
+        parts.push(part);
+    }
+}
+
+/// Model elements one row of a member list costs: the row and its two cells.
+const MEMBER_ROW_ELEMENTS: u64 = 3;
+
+/// The document of a ZIP archive `depth` deep: a table of its members (path, declared size)
+/// and its members as parts `depth + 1` deep in `parts`, each linked with `has_attachment`.
+/// Which members are unpacked is zipguard's rule ([`listable_members`], with the file limit
+/// per member and `max_container_bytes` for all); each member is unpacked within the file
+/// limit, its declared size and `max_ratio`. A refused member, or one that fails to unpack,
+/// is a loss. Past the depth limit the members are listed, not read, and a Warning says so.
+fn zip_members(
+    p: &Pipeline,
+    src: &Source,
+    depth: u32,
+    budget: &Budget,
+    parts: &mut Vec<Derived>,
+) -> ReadOutcome {
+    let limits = budget.limits();
+    let mut document = Document::new(source_info(src));
+    let mut completeness = Completeness::Complete;
+    let max_entries = usize::try_from(limits.max_container_entries).unwrap_or(usize::MAX);
+    let mut archive = match SeekArchive::open(Cursor::new(src.bytes()), max_entries) {
+        Ok(archive) => archive,
+        Err(e) => {
+            document.losses.push(Loss {
+                location: "document".to_string(),
+                what: format!("the ZIP archive cannot be listed: {e}"),
+                why: zip_reason(&e),
+                severity: Severity::Error,
+            });
+            return ReadOutcome {
+                document,
+                completeness: Completeness::Partial,
+                blobs: Vec::new(),
+            };
+        }
+    };
+    let max_ratio = u64::from(limits.max_ratio);
+    let caps = Caps {
+        max_entry_bytes: limits.max_file_bytes,
+        max_ratio,
+        remaining_total: limits.max_container_bytes,
+    };
+    let entries: Vec<EntryInfo> = archive.entries().to_vec();
+    let listed = listable_members(&entries, &caps);
+    let child = depth.saturating_add(1);
+    let deep = child > limits.max_container_depth;
+    let mut rows: Vec<Vec<Cell>> = vec![member_row("Path", "Size")];
+    let (mut unlisted, mut not_derived) = (0u64, 0u64);
+    let mut losses: Vec<Loss> = Vec::new();
+    let mut loss = |what: String, why: LossReason, location: String| {
+        losses.push(Loss {
+            location,
+            what,
+            why,
+            severity: Severity::Warning,
+        });
+    };
+    for (index, (entry, listed)) in entries.iter().zip(listed).enumerate() {
+        let path = entry
+            .parts
+            .as_ref()
+            .map_or_else(|_| entry.name.clone(), |parts| parts.join("/"));
+        let shown = if entry.name_cp437 {
+            format!("{path} (name read as CP437)")
+        } else {
+            path.clone()
+        };
+        let location = format!("member {}", path.escape_debug());
+        match listed {
+            Listed::Refused { name, why } => loss(
+                format!("member {} is not read: {why}", name.escape_debug()),
+                refused_reason(entry),
+                location,
+            ),
+            Listed::Member(info) if info.is_dir => {}
+            Listed::Member(info) => {
+                if unlisted > 0 || budget.add_elements(MEMBER_ROW_ELEMENTS).is_err() {
+                    unlisted += 1;
+                    continue;
+                }
+                rows.push(member_row(&shown, &info.size.to_string()));
+                if deep {
+                    not_derived += 1;
+                    continue;
+                }
+                let caps = Caps {
+                    max_entry_bytes: info.size.min(limits.max_file_bytes),
+                    max_ratio,
+                    // The total was spent by the list, from the declared sizes; each member is
+                    // held to its own.
+                    remaining_total: u64::MAX,
+                };
+                let mut bytes = Vec::new();
+                match archive.copy_to(index, &mut bytes, caps) {
+                    Ok(_) => {
+                        let name = info.parts.as_ref().ok().and_then(|p| p.last().cloned());
+                        let mime = "application/octet-stream".to_string();
+                        let (part, target) = found_part(p, name, mime, bytes, child);
+                        link(&mut document, &target);
+                        parts.push(part);
+                    }
+                    Err(e) => loss(
+                        format!("member {} is not read: {e}", shown.escape_debug()),
+                        zip_reason(&e),
+                        location,
+                    ),
+                }
+            }
+        }
+    }
+    if unlisted > 0 {
+        loss(
+            format!(
+                "the member list is cut by the element limit: {unlisted} members are not \
+                 listed and not read"
+            ),
+            LossReason::Limit,
+            "members".to_string(),
+        );
+    }
+    if not_derived > 0 {
+        loss(
+            format!(
+                "{not_derived} members lie {child} levels deep, past the limit of {}: listed, \
+                 not read",
+                limits.max_container_depth
+            ),
+            LossReason::Limit,
+            "members".to_string(),
+        );
+    }
+    if !losses.is_empty() {
+        partial(&mut completeness);
+    }
+    document.losses.extend(losses);
+    if rows.len() > 1 {
+        document.body.push(Block::Table {
+            caption: None,
+            header_rows: 1,
+            role: Some("members".to_string()),
+            rows,
+            alignments: Vec::new(),
+            anchor: None,
+            layout: None,
+        });
+    }
+    ReadOutcome {
+        document,
+        completeness,
+        blobs: Vec::new(),
+    }
+}
+
+fn member_row(path: &str, size: &str) -> Vec<Cell> {
+    vec![
+        Cell::new(vec![Inline::plain(path)]),
+        Cell::new(vec![Inline::plain(size)]),
+    ]
+}
+
+/// The reason of a member that [`listable_members`] refused, from its facts.
+fn refused_reason(entry: &EntryInfo) -> LossReason {
+    if entry.parts.is_err() {
+        LossReason::Damaged
+    } else if entry.is_symlink {
+        LossReason::Unsupported
+    } else if entry.encrypted {
+        LossReason::Encrypted
+    } else {
+        LossReason::Limit
+    }
+}
+
+fn zip_reason(e: &ZipError) -> LossReason {
+    match e {
+        ZipError::Encrypted(_) => LossReason::Encrypted,
+        ZipError::Limit { .. } => LossReason::Limit,
+        _ => LossReason::Damaged,
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    rezzer_model::text::hex(&Sha256::digest(bytes))
 }
 
 /// `MessageContext::reads` for every caller: whether the registry has a reader for the format

@@ -3123,12 +3123,17 @@ dependencies = [
 name = "rezzer-mail"
 version = "0.1.1"
 dependencies = [
+ "mailstore",
  "rezzer-limits",
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-mail",
+ "rezzer-read-pdf",
  "rezzer-read-text",
+ "sha2",
  "tempfile",
+ "zip",
+ "zipguard",
 ]
 
 [[package]]

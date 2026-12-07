@@ -477,6 +477,80 @@ impl<R: Read + Seek> SeekArchive<R> {
     }
 }
 
+/// What [`listable_members`] says of one entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listed {
+    /// The entry may be unpacked (a directory is listed as a member too; its
+    /// [`EntryInfo::is_dir`] tells it apart). [`EntryInfo::name_cp437`] says whether its name
+    /// was read as code page 437, which the caller shows with the name.
+    Member(EntryInfo),
+    /// The entry is not unpacked: `name` as the archive gives it, `why` in words.
+    Refused { name: String, why: String },
+}
+
+/// The rules for which entries of a [`SeekArchive`] may be unpacked, one [`Listed`] per entry
+/// of `entries`, in their order (so a caller zips the result with the entry indexes).
+///
+/// Refused, in this order: a name that is not safe as a path ([`EntryInfo::parts`]), a
+/// symbolic link, an encrypted entry, an entry that declares more than
+/// `caps.max_entry_bytes`, or one that declares more than what is left of
+/// `caps.remaining_total` after the members before it. A directory with a safe name is a
+/// member and spends nothing. The total is spent in archive order by the members only (a
+/// refused entry spends nothing), and once an entry passes it every later entry is refused
+/// too, so the same archive is cut at the same place on every run. `caps.max_ratio` is not
+/// judged here: a declared size says nothing about the ratio the bytes really unpack to,
+/// which [`SeekArchive::copy_to`] holds, as it holds each entry to the bytes really unpacked.
+/// A refused entry whose name was read as code page 437 says so. `u64::MAX` in
+/// `caps.remaining_total` means no total, so declared sizes that add up past it refuse
+/// nothing.
+pub fn listable_members(entries: &[EntryInfo], caps: &Caps) -> Vec<Listed> {
+    let mut left = caps.remaining_total;
+    let mut over = false;
+    entries
+        .iter()
+        .map(|e| {
+            let why = if let Err(why) = &e.parts {
+                Some(format!("its name {why}"))
+            } else if e.is_dir {
+                // A folder holds no bytes to unpack: listed, spends nothing.
+                None
+            } else if e.is_symlink {
+                Some("it is a symbolic link, not followed".to_string())
+            } else if e.encrypted {
+                Some("it is encrypted".to_string())
+            } else if e.size > caps.max_entry_bytes {
+                Some(format!(
+                    "it declares {} bytes, more than the {} bytes allowed for one member",
+                    e.size, caps.max_entry_bytes
+                ))
+            } else if caps.remaining_total != u64::MAX && (over || e.size > left) {
+                over = true;
+                Some(format!(
+                    "with it the members declare more than the {} bytes allowed in all",
+                    caps.remaining_total
+                ))
+            } else {
+                left = left.saturating_sub(e.size);
+                None
+            };
+            match why {
+                None => Listed::Member(e.clone()),
+                Some(why) => {
+                    let why = if e.name_cp437 {
+                        format!("{why} (name read as CP437)")
+                    } else {
+                        why
+                    };
+                    Listed::Refused {
+                        name: e.name.clone(),
+                        why,
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
 /// Fails when a file entry's path is also a folder of another entry (`a` and `a/b`): the
 /// archive unpacks two ways then. The safe paths are sorted, so every path below `P/` follows
 /// the lower bound of `P/` directly; the work is a sort and one search per file.

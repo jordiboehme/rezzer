@@ -1287,3 +1287,104 @@ fn a_file_also_used_as_a_folder_fails_the_archive() {
         assert_eq!(seek_open(&bytes, 10).unwrap().entries().len(), 2);
     }
 }
+
+use zipguard::{Listed, listable_members};
+
+/// Sets the encryption bit of the first entry in its local header and in the central
+/// directory.
+fn mark_first_encrypted(bytes: &mut [u8]) {
+    for (signature, at) in [([0x50, 0x4b, 0x03, 0x04], 6), ([0x50, 0x4b, 0x01, 0x02], 8)] {
+        let i = bytes.windows(4).position(|w| w == signature).unwrap();
+        bytes[i + at] |= 1;
+    }
+}
+
+fn verdicts(listed: &[Listed]) -> Vec<(String, Option<String>)> {
+    listed
+        .iter()
+        .map(|l| match l {
+            Listed::Member(info) => (info.name.clone(), None),
+            Listed::Refused { name, why } => (name.clone(), Some(why.clone())),
+        })
+        .collect()
+}
+
+#[test]
+fn listable_members_refuses_encrypted_and_capped() {
+    let stored = CompressionMethod::Stored;
+    let mut bytes = build(&[
+        ("secret.txt", b"classified", stored),
+        ("big.txt", &[b'x'; 100], stored),
+        ("dir/", b"", stored),
+        ("small.txt", b"0123456789", stored),
+        ("later.txt", b"0123456789", stored),
+    ]);
+    mark_first_encrypted(&mut bytes);
+    let archive = seek_open(&bytes, 10).unwrap();
+    let entries = archive.entries();
+    // No cap reached: only the encrypted entry is refused, one item per entry in order.
+    let listed = listable_members(entries, &GENEROUS);
+    let got = verdicts(&listed);
+    assert_eq!(got.len(), entries.len());
+    assert_eq!(got[0].0, "secret.txt");
+    assert!(
+        got[0].1.as_deref().unwrap().contains("encrypted"),
+        "{got:?}"
+    );
+    assert!(got[1..].iter().all(|(_, why)| why.is_none()), "{got:?}");
+    // An entry over the entry cap is refused by its declared size.
+    let caps = Caps {
+        max_entry_bytes: 50,
+        ..GENEROUS
+    };
+    let got = verdicts(&listable_members(entries, &caps));
+    let why = got[1].1.as_deref().unwrap();
+    assert!(why.contains("100") && why.contains("50"), "{why}");
+    assert_eq!(got[3], ("small.txt".to_string(), None));
+    // The total: big.txt (100) and small.txt (10) fit in 110, later.txt does not. A refused
+    // entry spends nothing, a directory spends nothing.
+    let caps = Caps {
+        remaining_total: 110,
+        ..GENEROUS
+    };
+    let got = verdicts(&listable_members(entries, &caps));
+    assert_eq!(got[1].1, None);
+    assert_eq!(got[2].1, None);
+    assert_eq!(got[3].1, None);
+    assert!(got[4].1.as_deref().unwrap().contains("110"), "{got:?}");
+    // The ratio is no rule of the list: copy_to holds it on the real bytes.
+    let caps = Caps {
+        max_ratio: 0,
+        ..GENEROUS
+    };
+    assert!(
+        verdicts(&listable_members(entries, &caps))[1..]
+            .iter()
+            .all(|(_, w)| w.is_none())
+    );
+}
+
+#[test]
+fn listable_members_refuses_unsafe_names_and_links() {
+    let bytes = build(&[("ok.txt", b"fine", CompressionMethod::Stored)]);
+    let archive = seek_open(&bytes, 10).unwrap();
+    let mut entries = archive.entries().to_vec();
+    let mut link = entries[0].clone();
+    link.name = "link".into();
+    link.is_symlink = true;
+    let mut bad = entries[0].clone();
+    bad.name = "../up.txt".into();
+    bad.parts = Err("climbs out");
+    entries.push(link);
+    entries.push(bad);
+    let got = verdicts(&listable_members(&entries, &GENEROUS));
+    assert_eq!(got[0], ("ok.txt".to_string(), None));
+    assert!(
+        got[1].1.as_deref().unwrap().contains("symbolic link"),
+        "{got:?}"
+    );
+    assert!(
+        got[2].1.as_deref().unwrap().contains("climbs out"),
+        "{got:?}"
+    );
+}

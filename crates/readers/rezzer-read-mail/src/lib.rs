@@ -203,6 +203,18 @@ pub fn message_key(bytes: &[u8], name: &str, source_format: SourceFormat) -> Opt
     envelope::message_key(bytes, name, source_format)
 }
 
+/// The Message-ID and key a mail in `bytes` gets as a forward of the mail that holds it, the
+/// same [`rezzer_model::MailRef`] a `message/rfc822` part gives in
+/// [`rezzer_model::MailFacts::forwards`]. For a part that holds a mail under another type (an
+/// `.eml` sent as `application/octet-stream`). `None` when the bytes hold no mail header.
+pub fn forward_ref(bytes: &[u8]) -> Option<rezzer_model::MailRef> {
+    let (id, key) = envelope::forward_key(bytes)?;
+    Some(rezzer_model::MailRef {
+        id: id.unwrap_or_default(),
+        key: key.as_str().to_string(),
+    })
+}
+
 /// The reader of a mail file given alone (`.eml`, `.emlx`): [`read_message`] with
 /// [`MessageContext::alone`].
 #[derive(Debug, Clone, Copy, Default)]

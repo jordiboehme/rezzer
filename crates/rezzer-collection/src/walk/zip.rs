@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Seek, Write};
 
 use rezzer_limits::Limits;
-use zipguard::{Caps, EntryInfo, SeekArchive, ZipError};
+use zipguard::{Caps, EntryInfo, Listed, SeekArchive, ZipError, listable_members};
 
 use super::{At, ContainerReader, HIDDEN_WHY, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked};
 use crate::names::{NameError, RESERVED_IN_LEVEL, Sibling, SiblingKind, plan_names};
@@ -301,7 +301,15 @@ impl<R: Read + Seek> ZipContainer<R> {
         classify: &mut ClassifyMember<'_>,
     ) -> Walked {
         let mut nested = BTreeSet::new();
-        for index in 0..self.archive.entries().len() {
+        // zipguard's member rules (unsafe names, links, encrypted entries) decide which
+        // members may be unpacked; the total is the walk's own (`tree`), so nothing is capped.
+        let uncapped = Caps {
+            max_entry_bytes: u64::MAX,
+            max_ratio: u64::MAX,
+            remaining_total: u64::MAX,
+        };
+        let listed = listable_members(self.archive.entries(), &uncapped);
+        for (index, listed) in listed.into_iter().enumerate() {
             // Per member: a stop ends the walk before the next member may be unpacked.
             if opts.cancelled() {
                 return Walked {
@@ -309,12 +317,14 @@ impl<R: Read + Seek> ZipContainer<R> {
                     ..Walked::default()
                 };
             }
-            let info = self.archive.entries()[index].clone();
+            let Listed::Member(info) = listed else {
+                continue;
+            };
             let Ok(parts) = &info.parts else {
                 continue;
             };
             let hidden = !opts.include_hidden && parts.iter().any(|p| p.starts_with('.'));
-            if info.is_dir || info.is_symlink || info.encrypted || hidden {
+            if info.is_dir || hidden {
                 continue;
             }
             let rel = self.rel(parts);

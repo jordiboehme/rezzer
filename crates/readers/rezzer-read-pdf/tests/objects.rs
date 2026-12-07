@@ -346,6 +346,44 @@ fn attachment_listed_and_extracted_only_on_request() {
     assert_eq!(out.completeness, Completeness::Complete);
 }
 
+/// The model convention the mail writer relies on (`Asset.id`): an embedded file is asset
+/// `attachment-<n>` (digits only), with its bytes in a blob, no `shows`, and an `Embedded`
+/// entry of kind `attachment` under the same name.
+#[test]
+fn embedded_files_are_attachment_assets() {
+    let bytes = corpus("pypdf-attachment.pdf");
+    let opts = ReadOptions {
+        extract_assets: true,
+        ..ReadOptions::default()
+    };
+    let out = read_opts(&bytes, &opts, Limits::default());
+    let files: Vec<_> = out
+        .document
+        .assets
+        .iter()
+        .filter(|a| a.id.starts_with("attachment-"))
+        .collect();
+    assert_eq!(files.len(), 1);
+    let asset = files[0];
+    let n = asset.id.strip_prefix("attachment-").unwrap();
+    assert!(
+        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        "{}",
+        asset.id
+    );
+    assert_eq!(asset.shows, None);
+    assert!(out.blobs.iter().any(|b| b.asset == asset.id));
+    let embedded: Vec<_> = out
+        .document
+        .facets
+        .embedded
+        .iter()
+        .filter(|e| e.kind == "attachment")
+        .collect();
+    assert_eq!(embedded.len(), 1);
+    assert_eq!(asset.caption.as_deref(), Some(embedded[0].name.as_str()));
+}
+
 #[test]
 fn attachment_over_the_limit_has_no_blob() {
     // Two megabytes of zeros, packed, with a description and a type.

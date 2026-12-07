@@ -19,10 +19,24 @@ fn pipeline() -> Pipeline {
     let mut registry = Registry::new();
     registry.register(Box::new(rezzer_read_text::TextReader));
     registry.register(Box::new(rezzer_read_mail::MailReader));
+    registry.register(Box::new(rezzer_read_pdf::PdfReader));
     let config = Config {
         cache: false,
         ..Config::default()
     };
+    Pipeline::new(config, registry)
+}
+
+/// [`pipeline`] with `max_container_depth` set to `depth`.
+fn pipeline_with_depth(depth: u32) -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    let mut config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    config.limits.max_container_depth = depth;
     Pipeline::new(config, registry)
 }
 
@@ -474,52 +488,75 @@ fn a_split_mail_does_not_depend_on_its_file_name() {
     assert_eq!(outputs[0], outputs[1]);
 }
 
-#[test]
-fn an_attached_mail_keeps_the_attachment_resource() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = Folder::create(dir.path()).unwrap();
-    let p = pipeline();
-    let inner = "From: carl@example.org\r\n\
-                 Subject: Inner\r\n\
-                 Message-ID: <inner@example.org>\r\n\
-                 \r\n\
-                 Inner body.\r\n";
-    let outer = format!(
+/// The mail `inner` attached under `name` as `application/octet-stream`, with a text body.
+fn with_attached_mail(id: &str, name: &str, inner: &str) -> String {
+    format!(
         "From: anne@example.org\r\n\
          Subject: Outer\r\n\
-         Message-ID: <outer@example.org>\r\n\
+         Message-ID: <{id}>\r\n\
          MIME-Version: 1.0\r\n\
-         Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+         Content-Type: multipart/mixed; boundary=\"b{id}\"\r\n\
          \r\n\
-         --b\r\n\
+         --b{id}\r\n\
          Content-Type: text/plain\r\n\
          \r\n\
          See attached.\r\n\
-         --b\r\n\
-         Content-Type: application/octet-stream; name=\"old.eml\"\r\n\
-         Content-Disposition: attachment; filename=\"old.eml\"\r\n\
+         --b{id}\r\n\
+         Content-Type: application/octet-stream; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
          \r\n\
          {inner}\r\n\
-         --b--\r\n"
-    );
+         --b{id}--\r\n"
+    )
+}
+
+/// Carry 1 of Task 13-1: an attachment whose bytes are a mail (an `.eml` sent as
+/// `application/octet-stream`) is routed like a forward: its own mail document, linked as a
+/// forward, its own parts derived, and no attachment document.
+#[test]
+fn an_attached_mail_is_its_own_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let inner =
+        String::from_utf8(mail("inner@example.org", &[("inner.txt", "Inner notes.")])).unwrap();
+    let outer = with_attached_mail("outer@example.org", "old.eml", &inner);
     let mut done = read(&p, outer.into_bytes(), &root);
+    assert_eq!(done.result.message, None);
     assert_eq!(done.derived.len(), 1);
     let d = done.derived.remove(0);
-    assert_eq!(d.kind, DerivedKind::Attachment);
-    let (key, sha) = (d.key.clone(), d.sha256.clone());
+    assert_eq!(d.kind, DerivedKind::Forward);
+    assert_eq!(d.depth, 1);
+    let key = d.key.clone();
+    let outer_key = done.facts.as_ref().unwrap().key.clone();
+    let outer_md = text(&dir.path().join(MAIL_DIR).join(format!("{outer_key}.md")));
+    assert!(
+        outer_md.contains(&format!("- has_attachment [[mail/{key}]]")),
+        "{outer_md}"
+    );
+    assert!(!outer_md.contains("[[attachment/"), "{outer_md}");
+    assert!(!outer_md.contains("link: \"attachment/"), "{outer_md}");
     let out = MailOut {
         root: &root,
         tmp: None,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     assert_eq!(got.result.message, None);
-    let md = text(&dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md")));
-    let head = frontmatter(&md);
-    // The inner mail is read by the mail reader, but its document is the attachment's.
-    assert!(head.contains(&"format: eml"), "{head:#?}");
-    let resource = format!("resource: \"attachment:{sha}\"");
-    assert!(head.contains(&resource.as_str()), "{head:#?}");
-    assert!(!md.contains("mid:inner@example.org"), "{md}");
+    let path = dir.path().join(MAIL_DIR).join(format!("{key}.md"));
+    assert_eq!(got.result.main_file.as_deref(), Some(path.as_path()));
+    let md = text(&path);
+    assert!(
+        frontmatter(&md).contains(&"resource: \"mid:inner@example.org\""),
+        "{md}"
+    );
+    assert!(md.contains("Hello Bert"), "{md}");
+    // Its own attachment is derived, one level deeper.
+    assert_eq!(got.derived.len(), 1);
+    assert_eq!(got.derived[0].kind, DerivedKind::Attachment);
+    assert_eq!(got.derived[0].name.as_deref(), Some("inner.txt"));
+    assert_eq!(got.derived[0].depth, 2);
+    // No attachment document for the mail.
+    assert!(!dir.path().join(ATTACHMENT_DIR).exists());
 }
 
 /// An `.emlx` file of `message` with the given Apple Mail flags in its property list.
@@ -594,4 +631,394 @@ fn source_hash_and_size_are_the_message_bytes() {
     let written: Vec<Written> = second.result.written.iter().map(|w| w.written).collect();
     assert_eq!(written, vec![Written::Unchanged]);
     assert_eq!(text(&path), emlx_md);
+}
+
+/// Base64 of `bytes`, in lines of 76 characters with CRLF ends.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    let mut lines = String::new();
+    for line in out.as_bytes().chunks(76) {
+        lines.push_str(std::str::from_utf8(line).unwrap());
+        lines.push_str("\r\n");
+    }
+    lines
+}
+
+/// A mail with one binary attachment `name` of type `mime`.
+fn mail_with_file(id: &str, name: &str, mime: &str, bytes: &[u8]) -> Vec<u8> {
+    format!(
+        "From: anne@example.org\r\n\
+         Subject: A file\r\n\
+         Message-ID: <{id}>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+         \r\n\
+         --b\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         The file.\r\n\
+         --b\r\n\
+         Content-Type: {mime}; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {}\
+         --b--\r\n",
+        base64(bytes)
+    )
+    .into_bytes()
+}
+
+fn corpus(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    std::fs::read(path.join(name)).expect("corpus file")
+}
+
+/// Reads `mail` into `root` and gives its one derived part.
+fn only_part(p: &Pipeline, mail: Vec<u8>, root: &Folder) -> rezzer_mail::Derived {
+    let mut done = read(p, mail, root);
+    assert_eq!(done.result.message, None);
+    assert_eq!(done.derived.len(), 1);
+    done.derived.remove(0)
+}
+
+#[test]
+fn pdf_embedded_file_becomes_an_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let pdf = corpus("pdf/pypdf-attachment.pdf");
+    let d = only_part(
+        &p,
+        mail_with_file("pdf@example.org", "report.pdf", "application/pdf", &pdf),
+        &root,
+    );
+    assert_eq!(d.depth, 1);
+    let pdf_key = d.key.clone();
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let got = read_derived(&p, d, &[], &request(), &out);
+    assert_eq!(got.result.message, None);
+    assert_eq!(got.derived.len(), 1, "{:?}", got.derived);
+    let e = &got.derived[0];
+    assert_eq!(e.kind, DerivedKind::Attachment);
+    assert_eq!(e.name.as_deref(), Some("image.png"));
+    assert_eq!(e.depth, 2);
+    assert_eq!(e.size, 6669);
+    assert!(e.sha256.starts_with(&e.key), "{} {}", e.key, e.sha256);
+    assert!(matches!(&e.bytes, DerivedBytes::Memory(b) if b.starts_with(b"\x89PNG")));
+    let md = text(
+        &dir.path()
+            .join(ATTACHMENT_DIR)
+            .join(format!("{pdf_key}.md")),
+    );
+    assert!(
+        md.contains(&format!("- has_attachment [[attachment/{}]]", e.key)),
+        "{md}"
+    );
+    // The embedded file is a document of its own now, not a file of the PDF's assets.
+    let assets = dir
+        .path()
+        .join(ATTACHMENT_DIR)
+        .join(format!("{pdf_key}.assets"));
+    let files: Vec<String> = std::fs::read_dir(&assets)
+        .map(|r| {
+            r.map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !files.iter().any(|f| f.starts_with("attachment-")),
+        "{files:?}"
+    );
+    let png_key = e.key.clone();
+    let e = got.derived.into_iter().next().unwrap();
+    let names: Vec<String> = e.name.iter().cloned().collect();
+    let png = read_derived(&p, e, &names, &request(), &out);
+    assert_eq!(
+        png.result.main_file.as_deref(),
+        Some(
+            dir.path()
+                .join(ATTACHMENT_DIR)
+                .join(format!("{png_key}.md"))
+                .as_path()
+        )
+    );
+}
+
+/// A ZIP of `(name, bytes)` members, stored.
+fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in members {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn zip_attachment_members_are_attachments() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let inner = String::from_utf8(mail("zipped@example.org", &[])).unwrap();
+    let zip = zip_of(&[
+        ("notes/a.txt", b"Alpha notes."),
+        ("b.txt", b"Beta notes, longer."),
+        ("old.eml", inner.as_bytes()),
+    ]);
+    let d = only_part(
+        &p,
+        mail_with_file("zip@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let zip_key = d.key.clone();
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let got = read_derived(&p, d, &[], &request(), &out);
+    assert_eq!(got.result.message, None);
+    let md = text(
+        &dir.path()
+            .join(ATTACHMENT_DIR)
+            .join(format!("{zip_key}.md")),
+    );
+    // The members with path and size.
+    assert!(md.contains("notes/a.txt"), "{md}");
+    assert!(md.contains("| 12 "), "{md}");
+    assert!(md.contains("b.txt"), "{md}");
+    let parts: Vec<(DerivedKind, Option<&str>, u32)> = got
+        .derived
+        .iter()
+        .map(|d| (d.kind, d.name.as_deref(), d.depth))
+        .collect();
+    assert_eq!(
+        parts,
+        vec![
+            (DerivedKind::Attachment, Some("a.txt"), 2),
+            (DerivedKind::Attachment, Some("b.txt"), 2),
+            (DerivedKind::Forward, Some("old.eml"), 2),
+        ]
+    );
+    for d in &got.derived {
+        let folder = if d.kind == DerivedKind::Forward {
+            "mail"
+        } else {
+            "attachment"
+        };
+        let link = format!("- has_attachment [[{folder}/{}]]", d.key);
+        assert!(md.contains(&link), "{link} in {md}");
+    }
+    let mut written = Vec::new();
+    for d in got.derived {
+        let names: Vec<String> = d.name.iter().cloned().collect();
+        let done = read_derived(&p, d, &names, &request(), &out);
+        assert_eq!(done.result.message, None);
+        written.push(text(done.result.main_file.as_deref().unwrap()));
+    }
+    assert!(written[0].contains("Alpha notes."), "{}", written[0]);
+    assert!(written[1].contains("Beta notes, longer."), "{}", written[1]);
+    assert!(
+        written[2].contains("mid:zipped@example.org"),
+        "{}",
+        written[2]
+    );
+}
+
+#[test]
+fn encrypted_zip_member_is_a_named_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let mut zip = zip_of(&[("secret.txt", b"classified"), ("open.txt", b"Open notes.")]);
+    // Sets the encryption bit (bit 0 of the general purpose flags) of the first member in its
+    // local header and in the central directory.
+    for (signature, at) in [([0x50, 0x4b, 0x03, 0x04], 6), ([0x50, 0x4b, 0x01, 0x02], 8)] {
+        let i = zip.windows(4).position(|w| w == signature).unwrap();
+        zip[i + at] |= 1;
+    }
+    let d = only_part(
+        &p,
+        mail_with_file("enc@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let got = read_derived(&p, d, &[], &request(), &out);
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("open.txt")]);
+    let doc = got.result.document.as_ref().unwrap();
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("secret.txt"))
+        .unwrap_or_else(|| panic!("no loss for secret.txt: {:#?}", doc.losses));
+    assert!(loss.what.contains("encrypted"), "{}", loss.what);
+    assert_eq!(loss.why, rezzer_model::LossReason::Encrypted);
+    assert_ne!(got.result.completeness, Completeness::Complete);
+}
+
+/// A mail that forwards `inner` as `message/rfc822`, or a plain mail when `inner` is `None`.
+fn forwarding(n: usize, inner: Option<&str>) -> String {
+    let head = format!(
+        "From: anne@example.org\r\n\
+         Subject: Level {n}\r\n\
+         Message-ID: <level{n}@example.org>\r\n\
+         MIME-Version: 1.0\r\n"
+    );
+    match inner {
+        None => format!("{head}Content-Type: text/plain\r\n\r\nThe last level.\r\n"),
+        Some(inner) => format!(
+            "{head}Content-Type: multipart/mixed; boundary=\"f{n}\"\r\n\
+             \r\n\
+             --f{n}\r\n\
+             Content-Type: text/plain\r\n\
+             \r\n\
+             Forwarding level {n}.\r\n\
+             --f{n}\r\n\
+             Content-Type: message/rfc822\r\n\
+             \r\n\
+             {inner}\r\n\
+             --f{n}--\r\n"
+        ),
+    }
+}
+
+#[test]
+fn forward_is_its_own_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let inner = String::from_utf8(mail("fwd@example.org", &[("plan.txt", "The plan.")])).unwrap();
+    let outer = forwarding(0, Some(&inner));
+    let mut done = read(&p, outer.into_bytes(), &root);
+    assert_eq!(done.derived.len(), 1);
+    let d = done.derived.remove(0);
+    assert_eq!(d.kind, DerivedKind::Forward);
+    let key = d.key.clone();
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let got = read_derived(&p, d, &[], &request(), &out);
+    assert_eq!(got.result.message, None);
+    assert_eq!(got.result.completeness, Completeness::Complete);
+    let path = dir.path().join(MAIL_DIR).join(format!("{key}.md"));
+    assert_eq!(got.result.main_file.as_deref(), Some(path.as_path()));
+    let md = text(&path);
+    let head = frontmatter(&md);
+    assert!(
+        head.contains(&"resource: \"mid:fwd@example.org\""),
+        "{head:#?}"
+    );
+    // Carry 2: named by its key, with the hash of the message bytes.
+    let doc = got.result.document.as_ref().unwrap();
+    assert_eq!(doc.source.name, key);
+    assert_eq!(doc.source.size, inner.len() as u64);
+    let parts: Vec<(DerivedKind, Option<&str>, u32)> = got
+        .derived
+        .iter()
+        .map(|d| (d.kind, d.name.as_deref(), d.depth))
+        .collect();
+    assert_eq!(parts, vec![(DerivedKind::Attachment, Some("plan.txt"), 2)]);
+}
+
+/// Reads every part in `derived` and every part they give, depth first; returns each result
+/// with the depth of its part.
+fn read_every(
+    p: &Pipeline,
+    derived: Vec<rezzer_mail::Derived>,
+    root: &Folder,
+) -> Vec<(u32, rezzer_mail::DerivedDone)> {
+    let out = MailOut { root, tmp: None };
+    let mut all = Vec::new();
+    let mut stack = derived;
+    while let Some(d) = stack.pop() {
+        let depth = d.depth;
+        let names: Vec<String> = d.name.iter().cloned().collect();
+        let mut done = read_derived(p, d, &names, &request(), &out);
+        stack.extend(std::mem::take(&mut done.derived));
+        all.push((depth, done));
+    }
+    all
+}
+
+#[test]
+fn forwards_past_the_depth_limit_are_a_loss() {
+    // Five levels of forwards: the mails at depths 0 to 3 are read, the fifth (depth 4) is
+    // past the default limit of 3 and is a Warning in the mail at depth 3.
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let mut message = forwarding(4, None);
+    for n in (0..4).rev() {
+        message = forwarding(n, Some(&message));
+    }
+    let done = read(&p, message.into_bytes(), &root);
+    assert_eq!(done.result.message, None);
+    let all = read_every(&p, done.derived, &root);
+    let depths: Vec<u32> = all.iter().map(|(d, _)| *d).collect();
+    assert_eq!(depths, vec![1, 2, 3]);
+    let (_, deepest) = &all[2];
+    let doc = deepest.result.document.as_ref().unwrap();
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("past the limit"))
+        .unwrap_or_else(|| panic!("no depth loss: {:#?}", doc.losses));
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    assert!(deepest.derived.is_empty());
+    let mails = std::fs::read_dir(dir.path().join(MAIL_DIR))
+        .unwrap()
+        .count();
+    assert_eq!(mails, 4);
+
+    // An attached mail (carry 1) counts the same: with a limit of 1 the outer mail's attached
+    // mail is read, the one attached to it is a Warning in its document and is not derived.
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with_depth(1);
+    let third = String::from_utf8(mail("third@example.org", &[])).unwrap();
+    let second = with_attached_mail("second@example.org", "second.eml", &third);
+    let first = with_attached_mail("first@example.org", "first.eml", &second);
+    let done = read(&p, first.into_bytes(), &root);
+    assert_eq!(done.derived.len(), 1);
+    assert_eq!(done.derived[0].kind, DerivedKind::Forward);
+    let all = read_every(&p, done.derived, &root);
+    assert_eq!(all.len(), 1);
+    let doc = all[0].1.result.document.as_ref().unwrap();
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("past the limit"))
+        .unwrap_or_else(|| panic!("no depth loss: {:#?}", doc.losses));
+    assert!(loss.what.contains("second.eml"), "{}", loss.what);
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    let mails = std::fs::read_dir(dir.path().join(MAIL_DIR))
+        .unwrap()
+        .count();
+    assert_eq!(mails, 2);
+    assert!(!dir.path().join(ATTACHMENT_DIR).exists());
 }

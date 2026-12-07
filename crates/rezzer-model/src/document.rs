@@ -167,6 +167,13 @@ pub struct FoundDate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct Asset {
+    /// The asset's id, unique in its document. A convention of the model: an id of the shape
+    /// `attachment-<n>` (`n` decimal digits only) is a file embedded in the document (a PDF's
+    /// embedded file), not a picture: its bytes are the file, its `caption` is the file's own
+    /// name and the document lists it as an `Embedded` entry of kind `attachment`. The mail
+    /// writer reads such an asset as an attachment document of its own and removes it from
+    /// the assets. A reader never gives a picture such an id (picture ids start with
+    /// `page-` or `mail-`, and write the dots of a part id as dashes).
     pub id: String,
     /// Path inside the output bundle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
