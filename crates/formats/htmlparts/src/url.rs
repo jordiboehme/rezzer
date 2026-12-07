@@ -262,8 +262,11 @@ impl Base {
 /// `http`, `https`, `ftp`, `file`, `ws` and `wss` addresses, the host is lowercased, a special
 /// scheme (not `file`) equal to the base's and not followed by two slashes is relative
 /// (`https:/p` on an `https` base is a path), and a base written without slashes
-/// (`https:h/`) is read as the authority it is. Nothing else is normalised (scheme case,
-/// port, percent escapes, the query stay as written).
+/// (`https:h/`) is read as the authority it is. Any other special address (not `file`) has its
+/// authority after any number of slashes, written after two (`https:/./u@k/x` is
+/// `https://./u@k/x`, host `.`, as in a browser): the authority is read before dot segments
+/// leave the path. Nothing else is normalised (scheme case, port, percent escapes, the query
+/// stay as written).
 ///
 /// A base without a scheme is ignored. Without a base, a reference without a scheme comes back
 /// cleaned and relative, as written. Pure string work: nothing is fetched or opened, and a
@@ -294,7 +297,7 @@ pub fn resolve_with(base: Option<&Base>, reference: &str) -> String {
     // path, not a host.
     let r = match same_scheme_relative(base.map(|b| b.scheme.as_str()), &r) {
         Some(rest) => rest,
-        None => r,
+        None => authority_after_slashes(r, base.map(|b| b.scheme.as_str())),
     };
     let rp = parse(&r);
     let Some(b) = base else {
@@ -329,6 +332,48 @@ pub fn resolve_with(base: Option<&Base>, reference: &str) -> String {
         (tidy(&merged, has_authority), rp.query)
     };
     assemble(scheme, b.authority.as_deref(), &path, query, rp.fragment)
+}
+
+/// A reference of a special scheme read as a browser reads its authority: after the scheme
+/// (not `file`), or at the start of a reference without a scheme, any number of slashes leads
+/// to the authority (WHATWG "special authority ignore slashes"), which is written after
+/// exactly two. So the authority is read before dot segments leave the path: `https:/./u@k/x`
+/// names the host `.` and the path `/u@k/x`, as in a browser, not the host `k`. The scheme is
+/// the reference's, else the base's (`base_scheme`); `file` reads its host its own way and is
+/// left as written. Backslashes of a special scheme are already slashes. A reference without a
+/// scheme keeps a single leading slash (a path).
+fn authority_after_slashes(r: String, base_scheme: Option<&str>) -> String {
+    let wanted = |sc: &str| is_special(sc) && !sc.eq_ignore_ascii_case("file");
+    let (prefix, rest) = match split_scheme(&r) {
+        Some((sc, rest)) if wanted(sc) => (format!("{sc}:"), rest),
+        Some(_) => return r,
+        None if base_scheme.is_some_and(wanted) && r.starts_with("//") => {
+            (String::new(), r.as_str())
+        }
+        None => return r,
+    };
+    let slashes = rest.len() - rest.trim_start_matches('/').len();
+    if slashes == 2 {
+        return r;
+    }
+    work::add(r.len() as u64);
+    format!("{prefix}//{}", &rest[slashes..])
+}
+
+/// True when what `reference` resolves to depends on the base, for a base of the scheme
+/// `base_scheme`: it has no scheme, or it names the base's own special scheme (not `file`)
+/// without two slashes, which [`resolve`] reads as a path on the base. Any other reference
+/// resolves the same on every base of that scheme. When the base is not known (it was not
+/// used), a reference that needs it has no known target.
+pub fn needs_base(base_scheme: &str, reference: &str) -> bool {
+    let r = clean(reference);
+    match split_scheme(&r) {
+        None => true,
+        Some((sc, _)) if is_special(sc) => {
+            same_scheme_relative(Some(base_scheme), &fix_backslashes(r.clone())).is_some()
+        }
+        Some(_) => false,
+    }
 }
 
 /// The reference without its scheme when it names the base's own special scheme (`base_scheme`)
@@ -511,16 +556,24 @@ fn authority_of(h: &str) -> Option<Auth<'_>> {
 }
 
 impl Auth<'_> {
-    /// True when the host is one a browser accepts: not empty, no white space, control or
-    /// forbidden host code point (`<`, `>`, `^`, `|`, `\`, `@`, `[` and `]` outside an IPv6
-    /// address). The port is not read.
+    /// True when the host is one a browser accepts: not empty, not `.` or `..` (also written
+    /// with `%2e`), no white space, control or forbidden host code point (`<`, `>`, `^`, `|`,
+    /// `\`, `@`, `[` and `]` outside an IPv6 address). The port is not read.
     fn host_ok(&self) -> bool {
         let h = self.hostport;
         if let Some(rest) = h.strip_prefix('[') {
             return rest.contains(']');
         }
         let host = h.split(':').next().unwrap_or("");
+        // `.` and `..` are dot segments, not names: no address can go to such a host. A
+        // browser decodes `%2e` in a host to `.` first. The longest such form is `%2e%2e`, six
+        // bytes, so a longer host is not looked at.
+        let dots = host.len() <= 6 && {
+            let d = host.to_ascii_lowercase().replace("%2e", ".");
+            d == "." || d == ".."
+        };
         !host.is_empty()
+            && !dots
             && !host
                 .chars()
                 .any(|c| c <= ' ' || c == '\x7f' || "<>^|\\@[]".contains(c))

@@ -18,6 +18,7 @@ mod map;
 mod page;
 mod work;
 
+#[doc(hidden)]
 pub use map::LINK_TIME_EVERY;
 pub use work::work_steps;
 
@@ -150,7 +151,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
         Some(Ok(b)) => b,
         Some(Err(why)) => {
-            losses::base_dropped(why, "the input base address", caps, &mut l);
+            losses::base_dropped(&why, "the input base address", caps, &mut l);
             None
         }
         None => None,
@@ -276,8 +277,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let book = links::LinkBook::new(caps, scan.base.as_ref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_ref(), &mut targets, book);
     mapper.anchor_prefix = input.anchor_prefix.to_string();
+    mapper.max_addresses = caps.max_address_bytes;
+    mapper.unknown_base = scan.unknown_base.take();
     // A scan stopped by the time has not looked at every in-page link: no link target is read.
-    if scan.links_stopped {
+    let scan_stopped = scan.links_stopped;
+    if scan_stopped {
         mapper.link_stop = Some(stop.get().unwrap_or("time"));
     }
     let mut blocks = mapper.blocks(walked.blocks);
@@ -314,6 +318,18 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Limit,
         );
     }
+    if mapper.targets_over_total > 0 || mapper.cites_over_total > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} link targets and {} quote cites were not stored: the addresses the page \
+                 stores reached the limit of {} bytes; their text is kept, the links are not in \
+                 the link list",
+                mapper.targets_over_total, mapper.cites_over_total, caps.max_address_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
     if mapper.flattened > 0 {
         l.info(
             losses::BODY,
@@ -333,19 +349,33 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.tables = std::mem::take(&mut mapper.tables);
     let title_links = mapper.title_links;
     let cites_dropped = mapper.cites_dropped;
-    let scan_base_dropped = scan.base_dropped;
-    let (link_stop, links_unread) = (mapper.link_stop, mapper.links_unread);
+    let scan_base_dropped = scan.base_dropped.take();
+    let (link_stop, links_unread, cites_unread) =
+        (mapper.link_stop, mapper.links_unread, mapper.cites_unread);
+    let (unknown_links, unknown_cites) = (mapper.unknown_links, mapper.unknown_cites);
     drop(mapper);
     if let Some(limit) = link_stop {
         l.note_stop(limit);
         let why = l.stop_reason();
-        l.cut(
-            losses::LINKS,
-            format!(
-                "{why} while mapping the links; {links_unread} links after that point keep \
-                 their text, their targets were not read"
-            ),
-        );
+        // A stop in the scan comes before any link: every link is unread.
+        let (place, after) = if scan_stopped {
+            ("while gathering the in-page links", "")
+        } else {
+            ("while mapping the links", " after that point")
+        };
+        let mut what = Vec::new();
+        if links_unread > 0 || cites_unread == 0 {
+            what.push(format!(
+                "{links_unread} links{after} keep their text, their targets were not read"
+            ));
+        }
+        if cites_unread > 0 {
+            what.push(format!(
+                "{cites_unread} quote cites{after} keep their quote, their addresses were not \
+                 read"
+            ));
+        }
+        l.cut(losses::LINKS, format!("{why} {place}; {}", what.join("; ")));
     }
     if script_links > 0 {
         l.info(
@@ -434,8 +464,18 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Unsupported,
         );
     }
-    if let Some(why) = scan_base_dropped {
+    if let Some(why) = &scan_base_dropped {
         losses::base_dropped(why, "the base address", caps, &mut l);
+    }
+    if unknown_links > 0 || unknown_cites > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{unknown_links} links and {unknown_cites} quote cites are relative to a base \
+                 address that was not used; their targets are not known and were not stored"
+            ),
+            LossReason::Limit,
+        );
     }
     if title_links > 0 {
         l.info(

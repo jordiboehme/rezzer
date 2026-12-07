@@ -143,6 +143,11 @@ pub(crate) struct Scan {
     pub(crate) base_dropped: Option<BaseDrop>,
     /// The time ran out while the in-page link targets were gathered: `keep` misses some.
     pub(crate) links_stopped: bool,
+    /// The scheme of a `base href` that was not used for its length (lowercased). The page's
+    /// base is then not known: a browser uses that base, so the input's base is not one to
+    /// fall back to, and an address that needs a base (see [`htmlparts::needs_base`]) has no
+    /// target.
+    pub(crate) unknown_base: Option<String>,
 }
 
 /// Scans the document tree once, in document order (template contents and shadow trees are
@@ -225,6 +230,13 @@ pub(crate) fn scan(
         .saturating_add(u32::try_from(lifted_styles.len()).unwrap_or(u32::MAX));
     out.base = match first_base {
         Some(Ok(Some(b))) => Some(b),
+        Some(Err(BaseDrop::TooLong { scheme })) => {
+            out.base_dropped = Some(BaseDrop::TooLong {
+                scheme: scheme.clone(),
+            });
+            out.unknown_base = Some(scheme);
+            None
+        }
         Some(Err(why)) => {
             out.base_dropped = Some(why);
             input_base.cloned()
@@ -238,6 +250,13 @@ pub(crate) fn scan(
             continue;
         }
         work::add(1);
+        // Under a base that is not known, a relative address goes nowhere known: it names no
+        // id of this page (the mapping gives it no target).
+        if let Some(sc) = &out.unknown_base
+            && htmlparts::needs_base(sc, href)
+        {
+            continue;
+        }
         // A bare fragment resolves to the page itself and that fragment, cleaned as the
         // resolver cleans it: no copy of the base is needed.
         let t = href.trim_matches(|c: char| c <= ' ');
@@ -247,9 +266,10 @@ pub(crate) fn scan(
                 .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
                 .collect::<String>()
         } else {
-            // The rest copies the base: the clock is read as in the link pass.
+            // The rest copies the base: the clock is read as in the link pass, at the first
+            // such address and every `LINK_TIME_EVERY` after it.
             resolved += 1;
-            if resolved.is_multiple_of(crate::map::LINK_TIME_EVERY) && !tick() {
+            if (resolved - 1).is_multiple_of(crate::map::LINK_TIME_EVERY) && !tick() {
                 out.links_stopped = true;
                 break;
             }
@@ -275,12 +295,12 @@ pub(crate) fn scan(
 }
 
 /// Why a base address was not used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BaseDrop {
     /// Login text in its path, or a host that is not one.
     Unusable,
-    /// Longer than `Caps::max_link_bytes` once resolved.
-    TooLong,
+    /// Longer than `Caps::max_link_bytes` once resolved; `scheme` is its scheme, lowercased.
+    TooLong { scheme: String },
 }
 
 /// A base address resolved against `against` (the input's base for a `base href`, nothing for
@@ -303,11 +323,12 @@ pub(crate) fn guarded_base(
         return Ok(None);
     }
     let base = htmlparts::Base::new(&r);
-    if base
-        .as_ref()
-        .is_some_and(|b| b.as_str().len() > caps.max_link_bytes)
+    if let Some(b) = &base
+        && b.as_str().len() > caps.max_link_bytes
     {
-        return Err(BaseDrop::TooLong);
+        return Err(BaseDrop::TooLong {
+            scheme: htmlparts::scheme(b.as_str()).unwrap_or_default(),
+        });
     }
     Ok(base)
 }
@@ -386,6 +407,39 @@ fn doctype(name: &str, public_id: &str, system_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The scan of a page of `n` links `p#s` (each resolved against the base) with a clock
+    /// that answers `false` from its `fail_at`-th reading on: the readings and the scan.
+    fn scan_links(n: usize, fail_at: u64) -> (u64, Scan) {
+        let html = format!(
+            "{}<h2 id=s>S</h2>",
+            "<p><a href=\"p#s\">t</a></p>".repeat(n)
+        );
+        let caps = Caps::default();
+        let (parsed, _) = htmlparts::parse_page(&html, false, &caps, &mut || true);
+        let base = htmlparts::Base::new("https://e.org/d/p");
+        let mut reads = 0u64;
+        let mut tick = || {
+            reads += 1;
+            reads < fail_at
+        };
+        let scan = scan(&parsed.tree, base.as_ref(), &caps, &mut tick);
+        (reads, scan)
+    }
+
+    #[test]
+    fn the_fragment_scan_reads_the_clock_at_the_first_link_and_every_64th_after() {
+        for (n, want) in [(1, 1), (64, 1), (65, 2), (129, 3)] {
+            let (reads, s) = scan_links(n, u64::MAX);
+            assert_eq!(reads, want, "{n} links");
+            assert!(!s.links_stopped);
+            assert!(s.keep.contains("s"));
+        }
+        // A clock that runs out on its second reading stops the scan there.
+        let (reads, s) = scan_links(640, 2);
+        assert_eq!(reads, 2);
+        assert!(s.links_stopped);
+    }
 
     #[test]
     fn javascript_dates_become_rfc3339() {

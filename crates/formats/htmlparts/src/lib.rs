@@ -63,7 +63,7 @@ pub use provenance::{Provenance, SingleFile, provenance};
 pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
 pub use url::{
     Base, DataUrl, DataUrlError, Unusable, data_url, decode_data_url, fragment, host, host_invalid,
-    login_in_relative_path, login_in_relative_path_with, resolve, resolve_checked,
+    login_in_relative_path, login_in_relative_path_with, needs_base, resolve, resolve_checked,
     resolve_checked_with, resolve_with, same_document, scheme, stored_href, stored_written_href,
     stored_written_href_with, without_userinfo,
 };
@@ -292,6 +292,16 @@ pub struct Caps {
     /// megabyte per link into 100,000 entries. A longer address is not cut (a cut address is
     /// a wrong address): the link is counted with the unlisted ones.
     pub max_link_bytes: usize,
+    /// Bytes of all the addresses one page stores in its body, added up in page order: link
+    /// targets and quote cites. Once an address would pass the total, it and every later one
+    /// is not stored (the text stays) and a loss counts them. Reason: each relative address
+    /// copies the base, up to [`Caps::max_link_bytes`], so a few megabytes of short links on a
+    /// long base would make the reader hold gigabytes (330,000 links on an 8 KiB base: 2.7 GB);
+    /// a cap per address does not help, the sum does. Real pages store a few hundred KiB (a
+    /// long Wikipedia article: about 3,000 links of about 100 bytes) and an index or sitemap
+    /// page some MiB (50,000 links of 100 bytes: 5 MB); 16 MiB keeps those whole, three times
+    /// over, and is the most a page can make the body hold in addresses.
+    pub max_address_bytes: usize,
 }
 
 impl Default for Caps {
@@ -325,6 +335,7 @@ impl Default for Caps {
             max_links: 100_000,
             max_internal_links: 1_000_000,
             max_link_bytes: 8 << 10,
+            max_address_bytes: 16 << 20,
         }
     }
 }

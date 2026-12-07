@@ -33,7 +33,9 @@
 //! search), and the white space at the start and end of each paragraph, heading, cell and
 //! caption.
 
-use htmlparts::{Base, HBlock, HCell, HInline, HTable, resolve_checked_with, scheme, stored_href};
+use htmlparts::{
+    Base, HBlock, HCell, HInline, HTable, needs_base, resolve_checked_with, scheme, stored_href,
+};
 use rezzer_limits::Budget;
 use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, TableNote, plain_text};
 
@@ -47,11 +49,14 @@ use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
 /// is the tree's depth cap (256), which is far above any nesting worth keeping.
 pub(crate) const MAX_NEST: usize = 64;
 
-/// The link pass reads the clock once every this many links. Reason: a link costs at most a
-/// few passes over `Caps::max_link_bytes` (8 KiB) plus its own text, so 64 links are at most a
-/// few megabytes of string work, well under a millisecond; the stop comes that late at most,
-/// and a page of short links reads the clock 64 times less often than once a link. With a
-/// counted clock every reading is a step, so the tests see the cadence exactly.
+/// The link pass reads the clock at the first link (or quote cite) and then once every this
+/// many. Reason: a link costs at most a few passes over `Caps::max_link_bytes` (8 KiB) plus its
+/// own text, so 64 links are at most a few megabytes of string work, well under a millisecond;
+/// the stop comes that late at most, and a page of short links reads the clock 64 times less
+/// often than once a link. The reading at the first link stops a read that is already late
+/// before any target. With a counted clock every reading is a step, so the tests see the
+/// cadence exactly. Public for the tests only.
+#[doc(hidden)]
 pub const LINK_TIME_EVERY: u64 = 64;
 
 /// The state of one mapping.
@@ -97,6 +102,25 @@ pub(crate) struct Mapper<'a> {
     pub(crate) link_stop: Option<&'static str>,
     /// Links met after the stop: their text is kept, their target was not read.
     pub(crate) links_unread: u64,
+    /// Quote cites met after the stop: the quote is kept, its address was not read.
+    pub(crate) cites_unread: u64,
+    /// The scheme of a base that was not used for its length (see
+    /// [`crate::page::Scan::unknown_base`]): an address that needs the base has no target.
+    pub(crate) unknown_base: Option<String>,
+    /// Links that need a base that is not known: their text is kept, they have no target.
+    pub(crate) unknown_links: u32,
+    /// Quote cites that need a base that is not known: not stored.
+    pub(crate) unknown_cites: u32,
+    /// `Caps::max_address_bytes`: the most bytes of link targets and cites the body stores.
+    pub(crate) max_addresses: usize,
+    /// Bytes of link targets and cites stored so far.
+    addresses: usize,
+    /// The total was reached: no later address is stored.
+    addresses_full: bool,
+    /// Link targets not stored because the total was reached; the link text is kept.
+    pub(crate) targets_over_total: u32,
+    /// Quote cites not stored because the total was reached.
+    pub(crate) cites_over_total: u32,
 }
 
 impl<'a> Mapper<'a> {
@@ -128,28 +152,82 @@ impl<'a> Mapper<'a> {
             links_met: 0,
             link_stop: None,
             links_unread: 0,
+            cites_unread: 0,
+            unknown_base: None,
+            unknown_links: 0,
+            unknown_cites: 0,
+            max_addresses: htmlparts::Caps::default().max_address_bytes,
+            addresses: 0,
+            addresses_full: false,
+            targets_over_total: 0,
+            cites_over_total: 0,
         }
     }
 
-    /// Charges one link as a work step and reads the clock every [`LINK_TIME_EVERY`] links,
-    /// also when the read is already late: each link can copy the base, up to
-    /// `Caps::max_link_bytes`, so the pass is not bounded by the tree alone. False once the
-    /// link pass is stopped.
+    /// Charges one link or quote cite as a work step and reads the clock at the first one and
+    /// every [`LINK_TIME_EVERY`] after it, also when the read is already late: each can copy
+    /// the base, up to `Caps::max_link_bytes`, so the pass is not bounded by the tree alone.
+    /// False once the link pass is stopped.
     fn link_time(&mut self) -> bool {
         crate::work::add(1);
         if self.link_stop.is_none() {
             self.links_met = self.links_met.saturating_add(1);
-            if self.links_met.is_multiple_of(LINK_TIME_EVERY)
+            if (self.links_met - 1).is_multiple_of(LINK_TIME_EVERY)
                 && let Err(hit) = self.budget.check_time()
             {
                 self.link_stop = Some(hit.limit);
             }
         }
-        if self.link_stop.is_some() {
-            self.links_unread = self.links_unread.saturating_add(1);
-            return false;
+        self.link_stop.is_none()
+    }
+
+    /// Adds an address of `len` bytes to the page's total of stored addresses; false (and
+    /// nothing added) when it would pass `Caps::max_address_bytes`. Once that happens no later
+    /// address is stored either, so what is kept is the addresses of the page up to a point.
+    fn store_address(&mut self, len: usize) -> bool {
+        if !self.addresses_full {
+            match self.addresses.checked_add(len) {
+                Some(t) if t <= self.max_addresses => {
+                    self.addresses = t;
+                    return true;
+                }
+                _ => self.addresses_full = true,
+            }
         }
-        true
+        false
+    }
+
+    /// True when `address` needs a base and the page's base is not known.
+    fn base_unknown_for(&self, address: &str) -> bool {
+        self.unknown_base
+            .as_deref()
+            .is_some_and(|sc| needs_base(sc, address))
+    }
+
+    /// The stored form of a quote's `cite`, read on the link clock and counted in the total
+    /// of stored addresses; `None` when it is empty or not stored (each case counted).
+    fn cite(&mut self, cite: Option<String>) -> Option<String> {
+        let c = cite.filter(|c| !c.trim().is_empty())?;
+        if !self.link_time() {
+            self.cites_unread = self.cites_unread.saturating_add(1);
+            return None;
+        }
+        if self.base_unknown_for(&c) {
+            self.unknown_cites = self.unknown_cites.saturating_add(1);
+            return None;
+        }
+        let stored = match resolve_checked_with(self.base, &c) {
+            Ok(r) => stored_href(&r),
+            Err(_) => {
+                self.cites_dropped = self.cites_dropped.saturating_add(1);
+                return None;
+            }
+        };
+        if !self.store_address(stored.len()) {
+            self.cites_over_total = self.cites_over_total.saturating_add(1);
+            return None;
+        }
+        Some(stored)
     }
 
     /// Puts the anchors of ids at the block that starts at `out[at]`: on a heading as marks at
@@ -358,15 +436,7 @@ impl<'a> Mapper<'a> {
                 if !self.charge() {
                     return;
                 }
-                let cite =
-                    cite.filter(|c| !c.trim().is_empty())
-                        .and_then(|c| match resolve_checked_with(self.base, &c) {
-                            Ok(r) => Some(stored_href(&r)),
-                            Err(_) => {
-                                self.cites_dropped = self.cites_dropped.saturating_add(1);
-                                None
-                            }
-                        });
+                let cite = self.cite(cite);
                 if let Some(blocks) = self.inner(blocks, depth, out) {
                     out.push(Block::Quote {
                         blocks,
@@ -638,12 +708,19 @@ impl<'a> Mapper<'a> {
                 } => {
                     if !self.link_time() {
                         // Past a stop the link keeps its text; its target is not read.
+                        self.links_unread = self.links_unread.saturating_add(1);
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
                     if depth + 1 >= MAX_NEST {
                         // A link this deep keeps its text, not its target.
                         self.flattened = self.flattened.saturating_add(1);
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
+                    if self.base_unknown_for(&href) {
+                        // Relative to a base that was not used: where it goes is not known.
+                        self.unknown_links = self.unknown_links.saturating_add(1);
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
@@ -684,6 +761,13 @@ impl<'a> Mapper<'a> {
                     if self.budget.charge_text(target.len()).is_err() {
                         // The target is dropped, the link text is kept.
                         self.targets_cut = self.targets_cut.saturating_add(1);
+                        out.extend(self.inlines(inlines, depth));
+                        continue;
+                    }
+                    // A link in a caption or summary becomes plain text and holds no address.
+                    if !self.in_title && !self.store_address(target.len()) {
+                        // Past the page's total: the target is dropped, the link text is kept.
+                        self.targets_over_total = self.targets_over_total.saturating_add(1);
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
@@ -939,6 +1023,52 @@ mod tests {
             h = quote(h);
         }
         vec![h]
+    }
+
+    /// `n` paragraphs of one relative link each.
+    fn links(n: usize) -> Vec<HBlock> {
+        (0..n)
+            .map(|_| HBlock::Paragraph {
+                inlines: vec![HInline::Link {
+                    href: "x".into(),
+                    title: None,
+                    rel: Vec::new(),
+                    inlines: vec![HInline::Text {
+                        text: "t".into(),
+                        em: false,
+                        strong: false,
+                        strike: false,
+                        code: false,
+                    }],
+                }],
+                role: None,
+                id: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_link_pass_reads_the_clock_at_the_first_link_and_every_64th_after() {
+        use rezzer_limits::{CancelToken, Clock, Limits};
+        // Only the link pass reads the clock here. Numbers, not the constant: 63 or 65 as
+        // the constant fail this.
+        for (n, reads) in [(1, 1), (63, 1), (64, 1), (65, 2), (128, 2), (129, 3)] {
+            let clock = Clock::steps(std::time::Duration::from_millis(1));
+            let budget =
+                Budget::with_clock(Limits::default(), CancelToken::default(), clock.clone());
+            let base = Base::new("https://e.org/d/p");
+            let mut targets = IdTargets::default();
+            let mut m = Mapper::new(
+                &budget,
+                base.as_ref(),
+                &mut targets,
+                LinkBook::new(&htmlparts::Caps::default(), base.as_ref()),
+            );
+            let out = m.blocks(links(n));
+            assert_eq!(out.len(), n);
+            assert_eq!(clock.reads(), reads, "{n} links");
+            assert_eq!(m.book.list.len(), n);
+        }
     }
 
     #[test]

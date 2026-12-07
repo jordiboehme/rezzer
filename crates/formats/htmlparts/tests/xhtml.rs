@@ -559,6 +559,7 @@ fn prefixed_attribute_copies_are_within_the_token_bound() {
         max_links: 4,
         max_internal_links: 4,
         max_link_bytes: 64,
+        max_address_bytes: 256,
     };
     let (_, used) = parse_page(&text, true, &caps, &mut || true);
     assert_ne!(used, ParserUsed::Html);

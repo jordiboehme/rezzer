@@ -397,3 +397,64 @@ fn resolving_against_a_prepared_base_costs_the_reference() {
         }
     }
 }
+
+#[test]
+fn an_authority_of_dots_is_an_invalid_host() {
+    use htmlparts::{Unusable, resolve_checked, stored_written_href};
+    // A special scheme without `//` on no base, or a base of another scheme, reads its
+    // authority after the slashes, before any dot segment goes: the host is `.` or `..`,
+    // which no address can name, and `u:PW@k` is path text.
+    let forms = [
+        "https:/./u:PW@k/x",
+        "https:/../u:PW@k/x",
+        "http:\\.\\u:PW@k\\x",
+        "https:///./u:PW@k/x",
+        "https://../u:PW@k/x",
+        "https:/%2e/u:PW@k/x",
+        "https:/%2E%2e/u:PW@k/x",
+        "https:/.%2e/u:PW@k/x",
+    ];
+    for base in [None, Some("ftp://e.org/d/p"), Some("foo://e.org/d/p")] {
+        for f in forms {
+            assert_eq!(
+                resolve_checked(base, f),
+                Err(Unusable::BadHost),
+                "{base:?} {f:?}"
+            );
+        }
+    }
+    // A scheme-relative form on a special base reads its authority the same way.
+    for f in ["//./u:PW@k/x", "\\\\..\\u:PW@k\\x", "///./u:PW@k/x"] {
+        assert_eq!(
+            resolve_checked(Some("https://e.org/d/p"), f),
+            Err(Unusable::BadHost),
+            "{f:?}"
+        );
+    }
+    // On a base of the same scheme the form is a path with login text, as before.
+    assert_eq!(
+        resolve_checked(Some("https://e.org/d/p"), "https:/./u:PW@k/x"),
+        Err(Unusable::LoginInPath)
+    );
+    // The authority comes before the dot segments: `a` is the host, `u:PW@k` path text.
+    assert_eq!(
+        resolve_checked(None, "https:/a/../u:PW@k/x").as_deref(),
+        Ok("https://a/u:PW@k/x")
+    );
+    assert_eq!(
+        host(&resolve(None, "https:/a/../u:PW@k/x")).as_deref(),
+        Some("a")
+    );
+    assert_eq!(
+        stored_written_href(None, "https:/a/../u:PW@k/x"),
+        "https:/a/../u:PW@k/x"
+    );
+    // `file` reads its host its own way: its forms stay as before.
+    assert_eq!(resolve(Some("file:///d/p"), "///h/x"), "file:///h/x");
+    assert_eq!(resolve(None, "file:/./x"), "file:/x");
+    // Dots inside a host name are not a dot host.
+    assert_eq!(
+        resolve_checked(None, "https:/a.b/./x").as_deref(),
+        Ok("https://a.b/x")
+    );
+}

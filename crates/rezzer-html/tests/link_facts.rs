@@ -816,13 +816,19 @@ fn a_base_longer_than_the_link_cap_is_not_used_both_ways() {
     assert!(loss_with(&ok, "base address").is_empty(), "{:?}", ok.losses);
     let long = read_with(&base_page(&at(65)), &caps, None);
     assert_eq!(long.page.base, None);
-    assert_eq!(long.page.link_list[0].target, "x");
+    // The relative link's target is not known: it is not stored.
+    assert!(long.page.link_list.is_empty(), "{:?}", long.page.link_list);
+    assert!(!format!("{:?}", long.blocks).contains("target"));
     let what = loss_with(&long, "base address");
     assert_eq!(
         what,
-        ["the base address is longer than the limit of 64 bytes; it was not used"]
+        [
+            "the base address is longer than the limit of 64 bytes; it was not used",
+            "1 links and 0 quote cites are relative to a base address that was not used; their \
+             targets are not known and were not stored"
+        ]
     );
-    assert_eq!(limit_losses(&long, "base address"), 1);
+    assert_eq!(limit_losses(&long, "base address"), 2);
     // The input base has the same cap.
     let ok = read_with("<p><a href=\"x\">t</a></p>", &caps, Some(&at(64)));
     assert_eq!(ok.page.base.as_deref(), Some(at(64).as_str()));
@@ -896,4 +902,101 @@ fn links_on_a_long_base_in_use_do_not_read_it_again() {
         extra < 32 * path.len() as u64,
         "{extra} ({with_long} - {with_short})"
     );
+}
+
+#[test]
+fn a_base_dropped_for_its_length_leaves_relative_targets_unknown() {
+    // A browser goes to the long base's host; Rezzer cannot keep that base, and the input base
+    // is not the page's base, so relative addresses get no target.
+    let long = format!("https://other.example/{}/", "a".repeat(9000));
+    let page = format!(
+        "<head><base href=\"{long}\"></head><body><p><a href=\"x\">a</a> \
+         <a href=\"#s\">b</a> <a href=\"?q\">c</a> <a href=\"https:y\">d</a> \
+         <a href=\"//o.example/z\">e</a> <a href=\"https://abs.example/z\">f</a></p>\
+         <blockquote cite=\"c\"><p>q</p></blockquote>\
+         <blockquote cite=\"ftp://abs.example/c\"><p>r</p></blockquote><h2 id=s>S</h2></body>"
+    );
+    let input = Some("https://e.org/d/p");
+    let body = read_with(&page, &Caps::default(), input);
+    assert_eq!(body.page.base, None);
+    let list: Vec<&str> = body
+        .page
+        .link_list
+        .iter()
+        .map(|l| l.target.as_str())
+        .collect();
+    assert_eq!(list, ["https://abs.example/z"]);
+    assert_eq!(
+        quote_cites(&body.blocks),
+        [None, Some("ftp://abs.example/c".to_string())]
+    );
+    let blocks = format!("{:?}", body.blocks);
+    assert!(!blocks.contains("e.org"), "{blocks}");
+    assert!(!blocks.contains("other.example"), "{blocks}");
+    assert!(!blocks.contains("internal: true"), "{blocks}");
+    for w in ["\"a\"", "\"b\"", "\"c\"", "\"d\"", "\"e\""] {
+        assert!(blocks.contains(w), "{w} {blocks}");
+    }
+    assert_eq!(
+        loss_with(&body, "relative to a base"),
+        [
+            "5 links and 1 quote cites are relative to a base address that was not used; their \
+          targets are not known and were not stored"
+        ]
+    );
+    assert_eq!(limit_losses(&body, "relative to a base"), 1);
+    // The id the dropped link pointed at gets no anchor, and no link is broken.
+    assert_eq!(body.page.link_stats.broken, 0);
+    // With the cap above the base, the base is used: the targets name its host.
+    let caps = Caps {
+        max_link_bytes: long.len() + 16,
+        ..Caps::default()
+    };
+    let used = read_with(&page, &caps, input);
+    assert_eq!(used.page.base.as_deref(), Some(long.as_str()));
+    assert_eq!(used.page.link_list[0].target, format!("{long}x"));
+    assert!(loss_with(&used, "relative to a base").is_empty());
+    assert!(
+        loss_with(&used, "base address").is_empty(),
+        "{:?}",
+        used.losses
+    );
+}
+
+#[test]
+fn an_authority_of_dots_has_no_target_and_keeps_no_login_text() {
+    let forms = [
+        "https:/./u:PW@k/x",
+        "https:/../u:PW@k/x",
+        "http:\\.\\u:PW@k\\x",
+    ];
+    let links: String = forms
+        .iter()
+        .map(|f| format!("<p><a href=\"{f}\">t</a></p>"))
+        .collect();
+    let cites: String = forms
+        .iter()
+        .map(|f| format!("<blockquote cite=\"{f}\"><p>q</p></blockquote>"))
+        .collect();
+    for base in [None, Some("ftp://e.org/d/p"), Some("foo://e.org/d/p")] {
+        let body = read_with(&format!("{links}{cites}"), &Caps::default(), base);
+        assert!(
+            body.page.link_list.is_empty(),
+            "{base:?} {:?}",
+            body.page.link_list
+        );
+        assert_eq!(quote_cites(&body.blocks), [None, None, None], "{base:?}");
+        let all = format!("{body:?}\n{}", markdown(body.blocks.clone()));
+        assert!(!all.contains("PW"), "{base:?} {all}");
+        assert!(!all.contains("//k"), "{base:?} {all}");
+        assert_eq!(
+            loss_with(&body, "invalid host"),
+            [
+                "3 links name an invalid host; their targets were not stored",
+                "3 quote cites held login details in their path or named an invalid host; they \
+                 were not stored"
+            ],
+            "{base:?}"
+        );
+    }
 }
