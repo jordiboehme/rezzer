@@ -3,6 +3,11 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The folder walk: depth first over open folder handles, never through a symbolic link.
+//!
+//! With the `mail` feature each folder is classified by its listing
+//! ([`mailstore::classify_dir`]): a Maildir is a mailbox level whose units are its messages
+//! (see [`super::mailbox`]), its `cur`, `new` and `tmp` folders are no levels, and its
+//! Maildir++ children (`.Sent`) are walked although their names start with `.`.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -10,6 +15,8 @@ use std::io;
 use rezzer_limits::Limits;
 use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 
+#[cfg(feature = "mail")]
+use super::mailbox;
 use super::{At, LevelItem, UnitItem, WalkLoss, WalkOptions, Walked, file_stamp};
 use crate::names::{NameError, RESERVED_IN_LEVEL, Sibling, SiblingKind, plan_names};
 use crate::state::{STATE_DIR, is_run_state};
@@ -23,6 +30,21 @@ struct Frame<'a> {
     dirs: Vec<OsString>,
     depth: u32,
     pending: std::vec::IntoIter<Pending>,
+    /// What the folder is in a mail store.
+    kind: Kind,
+}
+
+/// What a folder is to the walk. Without the `mail` feature (or with
+/// [`WalkOptions::mail_as_files`]) every folder is plain.
+#[derive(Debug, Clone, Default)]
+struct Kind {
+    /// The folder's kind in a mail store; `None` when the walk takes every folder as plain.
+    #[cfg(feature = "mail")]
+    dir: Option<mailstore::DirKind>,
+    /// The folders below the run root down to this one, each with its kind, as
+    /// [`mailstore::mailbox_path`] takes them.
+    #[cfg(feature = "mail")]
+    chain: Vec<(String, mailstore::DirKind)>,
 }
 
 enum Handle<'a> {
@@ -66,11 +88,21 @@ struct State<'a, 'c> {
     classify: &'a mut Classify<'c>,
     root_name: String,
     max_entries: u64,
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    limits: &'a Limits,
     opts: &'a WalkOptions,
     counted: u64,
     hit: bool,
+    /// A cancel ended the walk inside a listing (the messages of a mailbox).
+    cancelled: bool,
     unknown: Vec<String>,
     walked: Walked,
+    /// The run root's kind in a mail store, `Plain` when it is none.
+    #[cfg(feature = "mail")]
+    root_kind: mailstore::DirKind,
+    /// The caps of a mailbox walk's header reads.
+    #[cfg(feature = "mail")]
+    caps: mimeparts::Caps,
 }
 
 /// The source-relative path of `name` under `dirs`, `/`-joined and lossy.
@@ -117,7 +149,7 @@ fn holds_run(folder: &Folder) -> bool {
 }
 
 /// The sentence that names the entry limit and how to raise it.
-fn limit_hint(max: u64) -> String {
+pub(super) fn limit_hint(max: u64) -> String {
     format!(
         "the entry limit of {max} was reached; raise max_container_entries in the [limits] section of the config"
     )
@@ -175,19 +207,31 @@ pub fn walk_folder_with(
         classify,
         root_name: root_name.clone(),
         max_entries: limits.max_container_entries,
+        limits,
         opts,
         counted: 0,
         hit: false,
+        cancelled: false,
         unknown: Vec::new(),
         walked: Walked::default(),
+        #[cfg(feature = "mail")]
+        root_kind: mailstore::DirKind::Plain,
+        #[cfg(feature = "mail")]
+        caps: mimeparts::Caps::default(),
     };
     st.walked.levels.push(LevelItem {
         address: run_address.to_string(),
         parent: String::new(),
-        title: root_name,
+        title: root_name.clone(),
         source_rel: String::new(),
     });
-    let first = st.list(root, run_address, &[])?;
+    let root_entries = root.entries()?;
+    let root_kind = st.kind_of(&root_name, &root_entries, None);
+    #[cfg(feature = "mail")]
+    {
+        st.root_kind = root_kind.dir.unwrap_or(mailstore::DirKind::Plain);
+    }
+    let first = st.list(root, root_entries, run_address, &[], &root_kind);
     let mut ancestors: Vec<((u64, u64), String)> = vec![(
         root.self_meta().map_or((0, 0), |m| (m.dev, m.ino)),
         run_address.to_string(),
@@ -198,9 +242,14 @@ pub fn walk_folder_with(
         dirs: Vec::new(),
         depth: 0,
         pending: first.into_iter(),
+        kind: root_kind,
     }];
     let mut cancelled = false;
     while let Some(top) = stack.last_mut() {
+        if st.cancelled {
+            cancelled = true;
+            break;
+        }
         let Some(next) = top.pending.next() else {
             stack.pop();
             ancestors.pop();
@@ -220,6 +269,7 @@ pub fn walk_folder_with(
                         dirs: top.dirs.clone(),
                         name,
                     },
+                    mail: None,
                 });
             }
             Pending::Container { name, leaf, meta } => {
@@ -235,6 +285,7 @@ pub fn walk_folder_with(
                         dirs: top.dirs.clone(),
                         name,
                     },
+                    mail: None,
                 });
             }
             Pending::Dir { name, leaf } => {
@@ -298,18 +349,22 @@ pub fn walk_folder_with(
                 }
                 let mut dirs = top.dirs.clone();
                 dirs.push(name.clone());
-                let pending = match st.list(&sub, &address, &dirs) {
-                    Ok(p) => p,
+                let entries = match sub.entries() {
+                    Ok(entries) => entries,
                     Err(e) => {
                         st.walked.losses.push(loss("folder", reason(&e)));
                         st.unknown.push(address.clone());
                         continue;
                     }
                 };
+                let lossy = name.to_string_lossy().into_owned();
+                let kind = st.kind_of(&lossy, &entries, Some(&top.kind));
+                let title = st.title_of(&lossy, &kind);
+                let pending = st.list(&sub, entries, &address, &dirs, &kind);
                 st.walked.levels.push(LevelItem {
                     address: address.clone(),
                     parent: top.address.clone(),
-                    title: name.to_string_lossy().into_owned(),
+                    title,
                     source_rel: rel,
                 });
                 let depth = top.depth + 1;
@@ -321,6 +376,7 @@ pub fn walk_folder_with(
                     dirs,
                     depth,
                     pending: pending.into_iter(),
+                    kind,
                 });
             }
         }
@@ -346,15 +402,118 @@ pub fn walk_folder_with(
 }
 
 impl State<'_, '_> {
-    /// Lists one folder: files and folders that are read get their output leaves, everything
-    /// else becomes a loss right here.
-    fn list(
+    /// What the folder `name` with the listing `entries` is, below the folder of `parent`
+    /// (`None` for the run root).
+    #[cfg(feature = "mail")]
+    fn kind_of(
+        &self,
+        name: &str,
+        entries: &[(OsString, EntryKind)],
+        parent: Option<&Kind>,
+    ) -> Kind {
+        if self.opts.mail_as_files {
+            return Kind::default();
+        }
+        let dir = mailbox::classify(name, entries);
+        let chain = match parent {
+            None => Vec::new(),
+            Some(p) => {
+                let mut chain = p.chain.clone();
+                chain.push((name.to_string(), dir));
+                chain
+            }
+        };
+        Kind {
+            dir: Some(dir),
+            chain,
+        }
+    }
+
+    #[cfg(not(feature = "mail"))]
+    fn kind_of(&self, _: &str, _: &[(OsString, EntryKind)], _: Option<&Kind>) -> Kind {
+        Kind::default()
+    }
+
+    /// The mailbox name of a folder of `kind` when it is a Maildir, and whether it is known.
+    /// The run root's name is no segment of a mailbox path (see [`mailstore::mailbox_path`]),
+    /// so a run root that is a bare Maildir is named by its folder here.
+    #[cfg(feature = "mail")]
+    fn mailbox_of(&self, kind: &Kind) -> Option<(mailstore::MailboxPath, bool)> {
+        kind.dir.filter(|d| mailbox::is_maildir(*d))?;
+        let unknown = || Some((mailstore::MailboxPath(Vec::new()), false));
+        match mailstore::mailbox_path(self.root_kind, &kind.chain) {
+            Some(path) if !path.0.is_empty() => Some((path, true)),
+            Some(_) => {
+                let name = &self.root_name;
+                if name.is_empty() || name == "." || name == ".." {
+                    unknown()
+                } else {
+                    Some((mailstore::MailboxPath(vec![name.clone()]), true))
+                }
+            }
+            None => unknown(),
+        }
+    }
+
+    /// The title of the level of the folder `name` of `kind`.
+    #[cfg(feature = "mail")]
+    fn title_of(&self, name: &str, kind: &Kind) -> String {
+        match kind.dir {
+            Some(dir) => {
+                let path = self.mailbox_of(kind).map(|(path, _)| path);
+                mailbox::level_title(name, dir, path.as_ref())
+            }
+            None => name.to_string(),
+        }
+    }
+
+    #[cfg(not(feature = "mail"))]
+    fn title_of(&self, name: &str, _: &Kind) -> String {
+        name.to_string()
+    }
+
+    /// Walks the messages of the mailbox at `address` into the walk; gives their keys, which
+    /// no other leaf of the level may take.
+    #[cfg(feature = "mail")]
+    fn messages(
         &mut self,
         folder: &Folder,
         address: &str,
         dirs: &[OsString],
-    ) -> io::Result<Vec<Pending>> {
-        let mut entries = folder.entries()?;
+        path: &mailstore::MailboxPath,
+    ) -> Vec<String> {
+        let got = mailbox::Maildir {
+            folder,
+            address,
+            dirs,
+            path,
+            caps: &self.caps,
+            limits: self.limits,
+            opts: self.opts,
+            room: self.max_entries.saturating_sub(self.counted),
+        }
+        .walk();
+        self.counted += got.counted;
+        self.hit |= got.hit;
+        self.cancelled |= got.cancelled;
+        self.unknown.extend(got.unknown);
+        self.walked.losses.extend(got.losses);
+        let keys = got.units.iter().map(|u| u.leaf.clone()).collect();
+        self.walked.units.extend(got.units);
+        keys
+    }
+
+    /// Lists one folder (its `entries` as listed): files and folders that are read get their
+    /// output leaves, everything else becomes a loss right here. A Maildir's messages become
+    /// units of its level.
+    fn list(
+        &mut self,
+        folder: &Folder,
+        mut entries: Vec<(OsString, EntryKind)>,
+        address: &str,
+        dirs: &[OsString],
+        kind: &Kind,
+    ) -> Vec<Pending> {
         entries.sort_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
         let room =
             usize::try_from(self.max_entries.saturating_sub(self.counted)).unwrap_or(usize::MAX);
@@ -381,9 +540,51 @@ impl State<'_, '_> {
         }
         self.counted += entries.len() as u64;
 
-        // (name, is a folder or a container, meta of a file) of what will be named.
-        let mut named: Vec<(OsString, bool, Option<Meta>)> = Vec::new();
+        // The keys of a mailbox's messages: no folder of the level may take one as its leaf.
+        #[cfg_attr(not(feature = "mail"), allow(unused_mut))]
+        let mut keys: Vec<String> = Vec::new();
+        #[cfg(feature = "mail")]
+        let mailbox = self.mailbox_of(kind);
+        #[cfg(not(feature = "mail"))]
+        let _ = kind;
+        #[cfg(feature = "mail")]
+        let maildir_root = kind.dir == Some(mailstore::DirKind::MaildirRoot);
+        #[cfg(feature = "mail")]
+        if let Some((path, known)) = &mailbox {
+            if !known {
+                self.walked.losses.push(WalkLoss {
+                    address: address.to_string(),
+                    parent: address.to_string(),
+                    source_rel: rel_of(dirs, None),
+                    what: "folder".to_string(),
+                    why: mailbox::WHY_FOLDER_UNKNOWN.to_string(),
+                });
+            }
+            // Past the entry limit the line above names what is not walked.
+            if !self.hit {
+                keys = self.messages(folder, address, dirs, path);
+            }
+        }
+
+        // (name, is a folder or a container, meta of a file, the name it is planned under
+        // when that is not its own) of what will be named.
+        let mut named: Vec<(OsString, bool, Option<Meta>, Option<OsString>)> = Vec::new();
         for (name, kind) in entries {
+            #[cfg(feature = "mail")]
+            let in_mailbox = mailbox.is_some();
+            // A Maildir's own folders: `cur` and `new` were walked for messages above, `tmp`
+            // holds mail still being written and is never listed.
+            #[cfg(feature = "mail")]
+            if in_mailbox
+                && kind == EntryKind::Dir
+                && name
+                    .to_str()
+                    .is_some_and(|n| mailbox::STORAGE_DIRS.contains(&n))
+            {
+                continue;
+            }
+            #[cfg_attr(not(feature = "mail"), allow(unused_mut))]
+            let mut planned: Option<OsString> = None;
             let label = if kind == EntryKind::Dir {
                 "folder"
             } else {
@@ -418,7 +619,14 @@ impl State<'_, '_> {
                 lose("folder", WHY_OUTPUT);
                 continue;
             }
-            if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
+            let dotted = name.as_encoded_bytes().first() == Some(&b'.');
+            // A Maildir++ child (`.Sent`, itself a Maildir) of a Maildir root is a mailbox,
+            // planned under its mailbox name so its output folder is not hidden.
+            #[cfg(feature = "mail")]
+            if maildir_root && dotted && kind == EntryKind::Dir && mailbox::probe(folder, &name) {
+                planned = Some(mailbox::maildirpp_leaf(&name.to_string_lossy()).into());
+            }
+            if !self.opts.include_hidden && dotted && planned.is_none() {
                 lose(label, super::HIDDEN_WHY);
                 continue;
             }
@@ -440,17 +648,19 @@ impl State<'_, '_> {
                 continue;
             }
             match meta.kind {
+                #[cfg(feature = "mail")]
+                EntryKind::File if in_mailbox => lose("file", mailbox::WHY_PROGRAM_FILE),
                 EntryKind::File => {
                     let rel = rel_of(dirs, Some(&name));
                     let container = (self.classify)(folder, &name, &meta, &rel);
-                    named.push((name, container, Some(meta)));
+                    named.push((name, container, Some(meta), None));
                 }
                 EntryKind::Dir => {
                     if self.opts.skip == Some((meta.dev, meta.ino)) && meta.ino != 0 {
                         lose("folder", WHY_OUTPUT);
                         continue;
                     }
-                    named.push((name, true, None));
+                    named.push((name, true, None, planned));
                 }
                 EntryKind::Other => lose("special file", "not a regular file"),
             }
@@ -458,8 +668,8 @@ impl State<'_, '_> {
 
         let mut names: Vec<Sibling> = named
             .iter()
-            .map(|(name, dir, _)| Sibling {
-                name: name.clone(),
+            .map(|(name, dir, _, planned)| Sibling {
+                name: planned.as_ref().unwrap_or(name).clone(),
                 kind: if *dir {
                     SiblingKind::Level
                 } else {
@@ -467,12 +677,19 @@ impl State<'_, '_> {
                 },
             })
             .collect();
+        let reserved: Vec<&str> = RESERVED_IN_LEVEL
+            .iter()
+            .copied()
+            .chain(keys.iter().map(String::as_str))
+            .collect();
         let leaves = loop {
-            match plan_names(&names, RESERVED_IN_LEVEL) {
+            match plan_names(&names, &reserved) {
                 Ok(leaves) => break leaves,
                 Err(NameError::Unsettled(clash)) => {
                     for name in &clash {
-                        let dir = named.iter().any(|(n, d, m)| n == name && *d && m.is_none());
+                        let dir = named.iter().any(|(n, d, m, p)| {
+                            p.as_ref().unwrap_or(n) == name && *d && m.is_none()
+                        });
                         let lossy = name.to_string_lossy().into_owned();
                         self.walked.losses.push(WalkLoss {
                             address: join(address, &lossy),
@@ -484,7 +701,7 @@ impl State<'_, '_> {
                     }
                     let before = names.len();
                     names.retain(|s| !clash.contains(&s.name));
-                    named.retain(|(n, _, _)| !clash.contains(n));
+                    named.retain(|(n, _, _, p)| !clash.contains(p.as_ref().unwrap_or(n)));
                     if names.len() == before {
                         // Nothing to take out: give up on the whole level.
                         break Vec::new();
@@ -493,7 +710,7 @@ impl State<'_, '_> {
             }
         };
         if leaves.len() != named.len() {
-            for (name, level, meta) in &named {
+            for (name, level, meta, _) in &named {
                 let dir = *level && meta.is_none();
                 let lossy = name.to_string_lossy().into_owned();
                 self.walked.losses.push(WalkLoss {
@@ -504,17 +721,17 @@ impl State<'_, '_> {
                     why: "no unique output name found, not read".to_string(),
                 });
             }
-            return Ok(Vec::new());
+            return Vec::new();
         }
-        Ok(named
+        named
             .into_iter()
             .zip(leaves)
-            .map(|((name, level, meta), leaf)| match (level, meta) {
+            .map(|((name, level, meta, _), leaf)| match (level, meta) {
                 (false, Some(meta)) => Pending::File { name, leaf, meta },
                 (true, Some(meta)) => Pending::Container { name, leaf, meta },
                 _ => Pending::Dir { name, leaf },
             })
-            .collect())
+            .collect()
     }
 }
 

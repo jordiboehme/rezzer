@@ -1,0 +1,639 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Mailbox walks (built with the `mail` feature): a Maildir in a folder walk is a mailbox
+//! level, its messages are units named by their mail keys. The mailboxes are built here; no
+//! real mail is read.
+
+#![cfg(feature = "mail")]
+
+use std::ffi::OsString;
+use std::path::Path;
+use std::sync::Arc;
+
+use mailstore::{MailboxPath, MailboxRole};
+use rezzer_collection::{
+    At, ContainerReader, ConvertOptions, ConvertSource, MailboxReader, ProgressCell, TestHooks,
+    UnitItem, WalkOptions, Walked, convert, header_blocks_read, mailbox_stamp, walk_folder,
+};
+use rezzer_limits::Limits;
+use rezzer_model::Registry;
+use rezzer_pipeline::{Config, Folder, Pipeline, Request};
+use rezzer_read_mail::SourceFormat;
+
+/// A plain mail with the Message-ID `id` (none when `None`).
+fn mail(id: Option<&str>, subject: &str) -> String {
+    let id = id.map_or_else(String::new, |id| format!("Message-ID: <{id}>\r\n"));
+    format!(
+        "Received: from mx.example.org by mail.example.org; Tue, 2 Jan 2024 08:00:00 +0000\r\n\
+         From: Anne <Anne@Example.ORG>\r\n\
+         To: bert@example.org\r\n\
+         Subject: {subject}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\n\
+         {id}\
+         X-Gmail-Labels: Inbox,Work\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\nA short note.\r\n"
+    )
+}
+
+/// Writes `bytes` to `root/rel`, making the folders.
+fn put(root: &Path, rel: &str, bytes: &[u8]) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// Makes `root/rel` a Maildir: `cur`, `new` and `tmp`.
+fn maildir(root: &Path, rel: &str) {
+    for sub in ["cur", "new", "tmp"] {
+        std::fs::create_dir_all(root.join(rel).join(sub)).unwrap();
+    }
+}
+
+fn walk_opts(root: &Path, opts: &WalkOptions) -> Walked {
+    let folder = Folder::open(root).unwrap().unwrap();
+    walk_folder(&folder, "run", &Limits::default(), opts).unwrap()
+}
+
+fn walk(root: &Path) -> Walked {
+    walk_opts(root, &WalkOptions::default())
+}
+
+/// The key the read gives the message in `bytes`.
+fn key_of(bytes: &str) -> String {
+    rezzer_read_mail::message_key(bytes.as_bytes(), "m", SourceFormat::Eml)
+        .unwrap()
+        .key
+}
+
+fn unit<'w>(w: &'w Walked, address: &str) -> &'w UnitItem {
+    w.units
+        .iter()
+        .find(|u| u.address == address)
+        .unwrap_or_else(|| panic!("no unit {address} in {:#?}", w.units))
+}
+
+fn path(segments: &[&str]) -> MailboxPath {
+    MailboxPath(segments.iter().map(|s| s.to_string()).collect())
+}
+
+fn losses(w: &Walked) -> Vec<(&str, &str)> {
+    w.losses
+        .iter()
+        .map(|l| (l.address.as_str(), l.why.as_str()))
+        .collect()
+}
+
+#[test]
+fn maildir_root_and_maildirpp_children_are_mailboxes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b, c) = (
+        mail(Some("a@example.org"), "Inbox mail"),
+        mail(Some("b@example.org"), "Sent mail"),
+        mail(Some("c@example.org"), "Old mail"),
+    );
+    maildir(root, "Mail");
+    maildir(root, "Mail/.Sent");
+    maildir(root, "Mail/.Archive.2019");
+    put(root, "Mail/new/1.host", a.as_bytes());
+    put(root, "Mail/.Sent/cur/2.host:2,S", b.as_bytes());
+    put(root, "Mail/.Archive.2019/cur/3.host:2,", c.as_bytes());
+    let w = walk(root);
+    assert!(w.complete);
+    assert!(w.losses.is_empty(), "{:?}", losses(&w));
+    let (ka, kb, kc) = (key_of(&a), key_of(&b), key_of(&c));
+    let ua = unit(&w, &format!("run/Mail/{ka}"));
+    let ub = unit(&w, &format!("run/Mail/Sent/{kb}"));
+    let uc = unit(&w, &format!("run/Mail/Archive.2019/{kc}"));
+    assert_eq!(w.units.len(), 3);
+    assert_eq!(
+        (ua.leaf.as_str(), ua.parent.as_str()),
+        (ka.as_str(), "run/Mail")
+    );
+    assert_eq!(ua.source_rel, "Mail/1.host");
+    assert_eq!(ub.source_rel, "Mail/.Sent/2.host");
+    assert_eq!(
+        ua.at,
+        At::MailFile {
+            dirs: vec![OsString::from("Mail"), OsString::from("new")],
+            name: OsString::from("1.host"),
+        }
+    );
+    let item = |u: &UnitItem| u.mail.clone().expect("a mail item");
+    let (ma, mb, mc) = (item(ua), item(ub), item(uc));
+    assert_eq!(ma.key, ka);
+    assert_eq!(ma.folder, path(&["INBOX"]));
+    assert_eq!(mb.folder, path(&["Sent"]));
+    assert_eq!(mc.folder, path(&["Archive", "2019"]));
+    assert_eq!(
+        (ma.role, mb.role, mc.role),
+        (MailboxRole::Other, MailboxRole::Sent, MailboxRole::Other)
+    );
+    assert_eq!(ma.source_format, SourceFormat::Maildir);
+    assert_eq!(ma.head_from, ["anne@example.org"]);
+    assert_eq!(ma.labels, ["Inbox", "Work"]);
+    // The topmost Received date: 2024-01-02T08:00:00Z.
+    assert_eq!(ma.delivered_utc, Some(1_704_182_400));
+    // Only the header block was read: no hash of the message.
+    assert_eq!(ma.sha256, None);
+    let levels: Vec<(&str, &str)> = w
+        .levels
+        .iter()
+        .map(|l| (l.address.as_str(), l.title.as_str()))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            ("run", root.file_name().unwrap().to_str().unwrap()),
+            ("run/Mail", "INBOX"),
+            ("run/Mail/Archive.2019", "Archive/2019"),
+            ("run/Mail/Sent", "Sent"),
+        ]
+    );
+}
+
+#[test]
+fn tmp_is_never_walked() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    put(
+        root,
+        "Mail/tmp/1.host",
+        mail(Some("t@example.org"), "half").as_bytes(),
+    );
+    put(root, "Mail/tmp/sub/2.host", b"x");
+    let w = walk(root);
+    assert!(w.units.is_empty(), "{:#?}", w.units);
+    assert!(w.losses.is_empty(), "{:?}", losses(&w));
+    assert!(w.levels.iter().all(|l| !l.address.contains("tmp")));
+    assert!(w.complete);
+}
+
+#[test]
+fn unique_name_is_the_unit_not_the_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let m = mail(Some("u@example.org"), "flags");
+    maildir(root, "Mail");
+    put(root, "Mail/new/1700.host", m.as_bytes());
+    let first = walk(root);
+    let u1 = first.units[0].clone();
+    // Read and flagged: moved to cur/ with flags, then the flags change.
+    std::fs::rename(
+        root.join("Mail/new/1700.host"),
+        root.join("Mail/cur/1700.host:2,S"),
+    )
+    .unwrap();
+    let second = walk(root);
+    std::fs::rename(
+        root.join("Mail/cur/1700.host:2,S"),
+        root.join("Mail/cur/1700.host:2,RS"),
+    )
+    .unwrap();
+    let third = walk(root);
+    for w in [&second, &third] {
+        assert_eq!(w.units.len(), 1);
+        let u = &w.units[0];
+        assert_eq!(u.address, u1.address);
+        assert_eq!(u.source_rel, "Mail/1700.host");
+        assert_eq!(u.stamp, u1.stamp);
+        assert_eq!(u.mail, u1.mail);
+    }
+    assert_eq!(
+        third.units[0].at,
+        At::MailFile {
+            dirs: vec![OsString::from("Mail"), OsString::from("cur")],
+            name: OsString::from("1700.host:2,RS"),
+        }
+    );
+}
+
+/// A header block (the closing empty line counted) of exactly `len` bytes with the
+/// Message-ID `id`, and a body.
+fn sized_head(id: &str, len: usize) -> String {
+    let fixed = format!("Message-ID: <{id}>\r\nX-Pad: \r\n\r\n");
+    let pad = "p".repeat(len - fixed.len());
+    let text = format!("Message-ID: <{id}>\r\nX-Pad: {pad}\r\n\r\n");
+    assert_eq!(text.len(), len);
+    format!("{text}Body.\r\n")
+}
+
+#[test]
+fn header_cap_moves_both_ways() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "box");
+    let fits = sized_head("a@x.org", 64);
+    let over = sized_head("b@x.org", 65);
+    put(root, "box/cur/1.fits", fits.as_bytes());
+    put(root, "box/cur/2.over", over.as_bytes());
+    let folder = Folder::open(&root.join("box")).unwrap().unwrap();
+    let caps = mimeparts::Caps {
+        max_header_bytes: 64,
+        ..mimeparts::Caps::default()
+    };
+    let reader = MailboxReader::maildir(&folder, Vec::new(), path(&["box"])).with_caps(caps);
+    assert_eq!(reader.id(), "maildir");
+    let w = reader
+        .walk("run", &Limits::default(), &WalkOptions::default())
+        .unwrap();
+    assert_eq!(w.units.len(), 1, "{:?}", losses(&w));
+    assert_eq!(w.units[0].leaf, key_of(&fits));
+    assert_eq!(w.units[0].address, format!("run/{}", key_of(&fits)));
+    assert_eq!(w.losses.len(), 1);
+    let loss = &w.losses[0];
+    assert_eq!(loss.address, "run/2.over");
+    assert_eq!(loss.what, "file");
+    assert_eq!(
+        loss.why,
+        "its header block is larger than 64 bytes (max_header_bytes), not read"
+    );
+    // The walk goes on and says it saw everything.
+    assert!(w.complete);
+    // With the default cap both are units.
+    let all = MailboxReader::maildir(&folder, Vec::new(), path(&["box"]))
+        .walk("run", &Limits::default(), &WalkOptions::default())
+        .unwrap();
+    assert_eq!(all.units.len(), 2, "{:?}", losses(&all));
+}
+
+#[test]
+fn a_dotted_folder_outside_a_maildir_stays_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A Maildir named like a Maildir++ child, but in a plain folder.
+    maildir(root, "plain/.Sent");
+    put(
+        root,
+        "plain/.Sent/cur/1.host",
+        mail(Some("h@example.org"), "x").as_bytes(),
+    );
+    // A dotted folder in a Maildir root that is no Maildir.
+    maildir(root, "Mail");
+    put(root, "Mail/.notes/todo.txt", b"x");
+    let w = walk(root);
+    assert!(w.units.is_empty(), "{:#?}", w.units);
+    let mut got = losses(&w);
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("run/Mail/.notes", "hidden, not read; use --include-hidden"),
+            ("run/plain/.Sent", "hidden, not read; use --include-hidden"),
+        ]
+    );
+}
+
+#[test]
+fn maildir_root_is_inbox() {
+    // The run root itself is a Maildir++ root: its own messages are INBOX.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (a, b) = (
+        mail(Some("ra@example.org"), "a"),
+        mail(Some("rb@example.org"), "b"),
+    );
+    maildir(root, "");
+    maildir(root, ".Sent");
+    put(root, "cur/1.host:2,S", a.as_bytes());
+    put(root, ".Sent/new/2.host", b.as_bytes());
+    let w = walk(root);
+    assert!(w.losses.is_empty(), "{:?}", losses(&w));
+    let ua = unit(&w, &format!("run/{}", key_of(&a)));
+    let ub = unit(&w, &format!("run/Sent/{}", key_of(&b)));
+    assert_eq!(ua.mail.as_ref().unwrap().folder, path(&["INBOX"]));
+    assert_eq!(ub.mail.as_ref().unwrap().folder, path(&["Sent"]));
+    assert_eq!(ua.source_rel, "1.host");
+    assert_eq!(
+        ua.at,
+        At::MailFile {
+            dirs: vec![OsString::from("cur")],
+            name: OsString::from("1.host:2,S"),
+        }
+    );
+}
+
+#[test]
+fn a_bare_maildir_run_root_is_named_by_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Work");
+    let a = mail(Some("bare@example.org"), "a");
+    maildir(&root, "");
+    put(&root, "cur/1.host", a.as_bytes());
+    let w = walk(&root);
+    let u = unit(&w, &format!("run/{}", key_of(&a)));
+    let m = u.mail.as_ref().unwrap();
+    assert_eq!(m.folder, path(&["Work"]));
+    assert_eq!(m.role, MailboxRole::Other);
+}
+
+#[test]
+fn sibling_maildirs_keep_their_folder_names() {
+    // mbsync and offlineimap: one Maildir per mailbox side by side, no Maildir++ root.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut keys = Vec::new();
+    for (n, name) in ["INBOX", "Sent", "Archive"].iter().enumerate() {
+        let m = mail(Some(&format!("s{n}@example.org")), name);
+        maildir(root, &format!("acct/{name}"));
+        put(root, &format!("acct/{name}/cur/{n}.host"), m.as_bytes());
+        keys.push((name, key_of(&m)));
+    }
+    let w = walk(root);
+    for (name, key) in keys {
+        let u = unit(&w, &format!("run/acct/{name}/{key}"));
+        assert_eq!(u.mail.as_ref().unwrap().folder, path(&["acct", name]));
+    }
+    let sent = unit(
+        &w,
+        &format!(
+            "run/acct/Sent/{}",
+            key_of(&mail(Some("s1@example.org"), "Sent"))
+        ),
+    );
+    assert_eq!(sent.mail.as_ref().unwrap().role, MailboxRole::Sent);
+}
+
+#[test]
+fn zip_and_folder_walks_are_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // A folder with only `cur` (no `new`) is no Maildir: a plain folder of files.
+    put(root, "notes/cur/a.txt", b"x");
+    put(root, "b.txt", b"x");
+    let w = walk(root);
+    let addresses: Vec<&str> = w.units.iter().map(|u| u.address.as_str()).collect();
+    assert_eq!(addresses, ["run/b.txt", "run/notes/cur/a.txt"]);
+    assert!(w.units.iter().all(|u| u.mail.is_none()));
+    assert!(w.units.iter().all(|u| matches!(u.at, At::File { .. })));
+    // A run without a mail reader walks a Maildir as a plain folder.
+    maildir(root, "Mail");
+    put(
+        root,
+        "Mail/cur/1.host",
+        mail(Some("p@example.org"), "x").as_bytes(),
+    );
+    let plain = walk_opts(
+        root,
+        &WalkOptions {
+            mail_as_files: true,
+            ..WalkOptions::default()
+        },
+    );
+    let u = unit(&plain, "run/Mail/cur/1.host");
+    assert!(u.mail.is_none());
+    assert!(matches!(u.at, At::File { .. }));
+}
+
+#[test]
+fn other_entries_of_a_maildir_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    put(root, "Mail/dovecot-uidlist", b"3 V1 N1\n");
+    put(root, "Mail/cur/sub/1.host", b"x");
+    put(root, "Mail/new/.hidden", b"x");
+    put(root, "Mail/cur/2.host", b"not a mail at all");
+    let w = walk(root);
+    assert!(w.units.is_empty(), "{:#?}", w.units);
+    let mut got = losses(&w);
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("run/Mail/.hidden", "hidden, not read; use --include-hidden"),
+            ("run/Mail/2.host", "no mail header found, not read"),
+            (
+                "run/Mail/dovecot-uidlist",
+                "a file of the mail program next to the Maildir's messages, not read"
+            ),
+            (
+                "run/Mail/sub",
+                "a folder inside the cur or new folder of a Maildir, not read"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn one_mail_twice_in_a_mailbox_is_one_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let m = mail(Some("twice@example.org"), "twice");
+    maildir(root, "Mail");
+    // A copy under another unique name, and the same unique name in new/ and cur/.
+    put(root, "Mail/cur/1.host:2,S", m.as_bytes());
+    put(root, "Mail/cur/2.host", m.as_bytes());
+    put(root, "Mail/new/1.host", m.as_bytes());
+    let w = walk(root);
+    assert_eq!(w.units.len(), 1);
+    let u = &w.units[0];
+    assert_eq!(u.address, format!("run/Mail/{}", key_of(&m)));
+    assert_eq!(u.source_rel, "Mail/1.host");
+    let mut got = losses(&w);
+    got.sort();
+    let why = format!(
+        "another copy of the mail {} in this mailbox, read once",
+        key_of(&m)
+    );
+    assert_eq!(
+        got,
+        [
+            (
+                "run/Mail/1.host",
+                "the same Maildir message as cur/1.host:2,S, read once"
+            ),
+            ("run/Mail/2.host", why.as_str()),
+        ]
+    );
+}
+
+#[test]
+fn a_mail_without_message_id_gets_the_key_of_its_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let m = mail(None, "no id");
+    maildir(root, "Mail");
+    put(root, "Mail/cur/1.host", m.as_bytes());
+    let w = walk(root);
+    let key = key_of(&m);
+    assert_eq!(w.units.len(), 1, "{:?}", losses(&w));
+    assert_eq!(w.units[0].leaf, key);
+    assert_eq!(w.units[0].mail.as_ref().unwrap().key, key);
+}
+
+#[test]
+fn header_blocks_read_are_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    for n in 0..3 {
+        let m = mail(Some(&format!("c{n}@example.org")), "count");
+        put(root, &format!("Mail/cur/{n}.host"), m.as_bytes());
+    }
+    let before = header_blocks_read();
+    let w = walk(root);
+    let after = header_blocks_read();
+    assert_eq!(w.units.len(), 3);
+    if let (Some(before), Some(after)) = (before, after) {
+        assert_eq!(after - before, 3);
+    }
+}
+
+#[test]
+fn the_entry_limit_counts_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    for n in 0..4 {
+        let m = mail(Some(&format!("l{n}@example.org")), "limit");
+        put(root, &format!("Mail/cur/{n}.host"), m.as_bytes());
+    }
+    let folder = Folder::open(root).unwrap().unwrap();
+    // The run root's entry, `Mail`'s three folders and two messages.
+    let limits = Limits {
+        max_container_entries: 6,
+        ..Limits::default()
+    };
+    let w = walk_folder(&folder, "run", &limits, &WalkOptions::default()).unwrap();
+    assert!(!w.complete);
+    assert_eq!(w.units.len(), 2);
+    assert!(
+        w.losses
+            .iter()
+            .any(|l| l.what == "entries" && l.why.starts_with("2 more entries in Mail/cur")),
+        "{:?}",
+        losses(&w)
+    );
+}
+
+#[test]
+fn mail_store_folders_lose_their_suffix_in_titles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    put(root, "Local/Inbox.sbd/Archive", b"x");
+    put(root, "Local/Inbox.sbd/Archive.msf", b"x");
+    let w = walk(root);
+    let title = |address: &str| {
+        w.levels
+            .iter()
+            .find(|l| l.address.ends_with(address))
+            .map(|l| l.title.clone())
+            .unwrap()
+    };
+    assert_eq!(title("/Inbox.sbd"), "Inbox");
+    assert_eq!(title("/Local"), "Local");
+}
+
+#[test]
+fn mailbox_stamp_is_order_free_and_moves_with_a_message() {
+    let a = ("1.host".to_string(), 10, 5);
+    let b = ("2.host".to_string(), 20, 6);
+    let one = mailbox_stamp(&[a.clone(), b.clone()]);
+    assert!(one.starts_with("b:"), "{one}");
+    assert_eq!(one.len(), 2 + 64);
+    assert_eq!(one, mailbox_stamp(&[b.clone(), a.clone(), a.clone()]));
+    assert_ne!(one, mailbox_stamp(std::slice::from_ref(&a)));
+    assert_ne!(
+        one,
+        mailbox_stamp(&[a.clone(), ("2.host".to_string(), 21, 6)])
+    );
+    assert_ne!(one, mailbox_stamp(&[a, ("2.host".to_string(), 20, 7)]));
+}
+
+/// A pipeline that reads text and mail, without a cache.
+fn mail_pipeline() -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    Pipeline::new(
+        Config {
+            cache: false,
+            ..Config::default()
+        },
+        registry,
+    )
+}
+
+#[test]
+fn a_maildir_message_is_a_mail_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let m = mail(Some("sent@example.org"), "Sent one");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    put(&src, "Mail/.Sent/cur/1.host:2,S", m.as_bytes());
+    let opts = ConvertOptions {
+        source: ConvertSource::Path(src.clone()),
+        output: out.clone(),
+        request: Request {
+            generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+            ..Request::default()
+        },
+        workers: 1,
+        include_hidden: false,
+        progress: Arc::new(ProgressCell::new()),
+        hooks: TestHooks::default(),
+    };
+    let report = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(report.summary.read, 1, "{report:?}");
+    let doc = std::fs::read_to_string(out.join(format!("mail/{}.md", key_of(&m)))).unwrap();
+    assert!(doc.contains("maildir"), "{doc}");
+    assert!(doc.contains("folder-sent"), "{doc}");
+    // Nothing of the mail is in its level folder: only the level's overview.
+    let level: Vec<String> = std::fs::read_dir(out.join("src/Mail/Sent"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(level, ["_overview.md"]);
+    // A flag change renames the file: the same unit, not read again.
+    std::fs::rename(
+        src.join("Mail/.Sent/cur/1.host:2,S"),
+        src.join("Mail/.Sent/cur/1.host:2,RS"),
+    )
+    .unwrap();
+    let again = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(
+        (
+            again.summary.read,
+            again.summary.unchanged,
+            again.summary.removed
+        ),
+        (0, 1, 0),
+        "{again:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_message_leaves_its_mailbox_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    let file = root.join("Mail/cur/1.host");
+    put(
+        root,
+        "Mail/cur/1.host",
+        mail(Some("x@example.org"), "x").as_bytes(),
+    );
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let w = walk(root);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(w.units.is_empty());
+    assert_eq!(losses(&w), [("run/Mail/1.host", "permission denied")]);
+    assert_eq!(w.unknown_levels, ["run/Mail"]);
+    // A header block over the cap is no I/O error: the mailbox is known.
+    let mut big = String::from("X-Big: ");
+    big.push_str(&"b".repeat(300 << 10));
+    big.push_str("\r\n");
+    big.push_str(&mail(Some("y@example.org"), "y"));
+    put(root, "Mail/cur/1.host", big.as_bytes());
+    let w = walk(root);
+    assert!(w.unknown_levels.is_empty(), "{:?}", w.unknown_levels);
+    assert_eq!(w.losses.len(), 1);
+}

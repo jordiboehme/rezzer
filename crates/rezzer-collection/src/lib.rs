@@ -56,8 +56,11 @@ pub use state::{
     FINGERPRINT_LIMITS, FINGERPRINT_SKIPPED_LIMITS, RunFile, RunLock, RunStatus, STATE_DIR,
     SourceKind, Summary, settings_fingerprint,
 };
+pub use walk::MailItem;
 pub use walk::{
     At, Classify, ClassifyMember, ContainerReader, LevelItem, ReadMember, TOTAL_WHY, Total,
     UnitItem, WalkLoss, WalkOptions, Walked, ZipContainer, ZipPlace, file_stamp, member_stamp,
     walk_folder, walk_folder_with,
 };
+#[cfg(feature = "mail")]
+pub use walk::{MailboxReader, header_blocks_read, mailbox_stamp};

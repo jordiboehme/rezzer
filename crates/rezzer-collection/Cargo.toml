@@ -10,7 +10,7 @@ publish = false
 default = ["mail"]
 # Mail files in folder runs are mail units, written into the mail layout. Without it a folder
 # run links no mail crate and reads a mail file as any other file.
-mail = ["dep:rezzer-mail", "dep:rezzer-read-mail", "dep:mimeparts"]
+mail = ["dep:rezzer-mail", "dep:rezzer-read-mail", "dep:mimeparts", "dep:mailstore"]
 
 [dependencies]
 rezzer-pipeline = { path = "../rezzer-pipeline" }
@@ -22,6 +22,7 @@ rezzer-limits = { path = "../rezzer-limits" }
 rezzer-mail = { path = "../rezzer-mail", optional = true }
 rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
 mimeparts = { path = "../formats/mimeparts", optional = true }
+mailstore = { path = "../formats/mailstore", optional = true }
 zipguard = { path = "../formats/zipguard" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

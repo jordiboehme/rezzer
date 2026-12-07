@@ -435,3 +435,27 @@ fn an_entry_whose_meta_fails_marks_its_level_unknown() {
     assert_eq!(w.unknown_levels, ["run"]);
     assert!(w.complete);
 }
+
+/// Without the `mail` feature a Maildir is a plain folder of files: its messages are units
+/// of their `cur` and `new` folders, `tmp` included. Run it with
+/// `cargo nextest run -p rezzer-collection --no-default-features --test walk`.
+#[cfg(not(feature = "mail"))]
+#[test]
+fn without_mail_a_maildir_is_a_plain_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    for rel in ["Mail/cur/1.host:2,S", "Mail/new/2.host", "Mail/tmp/3.host"] {
+        put(dir.path(), rel);
+    }
+    std::fs::create_dir_all(dir.path().join("Mail/.Sent/cur")).unwrap();
+    let w = walk(dir.path());
+    assert_eq!(
+        unit_addresses(&w),
+        [
+            "run/Mail/cur/1.host:2,S",
+            "run/Mail/new/2.host",
+            "run/Mail/tmp/3.host"
+        ]
+    );
+    assert!(w.units.iter().all(|u| u.mail.is_none()));
+    assert!(w.losses.iter().any(|l| l.address == "run/Mail/.Sent"));
+}

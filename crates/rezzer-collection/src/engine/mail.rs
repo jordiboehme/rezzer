@@ -197,7 +197,10 @@ impl Ctx<'_> {
         e.sha256 = Some(source.sha256.clone());
         e.format = Some(source.format);
         e.reader = reader_of(p.registry(), source.format);
-        let key = message_key(source.bytes(), &source.name, SourceFormat::Eml).map(|k| k.key);
+        // A mailbox's message reads with its mailbox: its format, name and role.
+        let mailbox = item.mail.as_deref();
+        let format = mailbox.map_or(SourceFormat::Eml, |m| m.source_format);
+        let key = message_key(source.bytes(), &source.name, format).map(|k| k.key);
         let main_existed = key.as_ref().is_some_and(|k| {
             self.out_root
                 .sub(MAIL_DIR, false)
@@ -207,7 +210,13 @@ impl Ctx<'_> {
         });
         let reads = reads_for(p);
         let addresses = p.account_addresses(&self.request);
-        let mut ctx = MessageContext::alone(SourceFormat::Eml);
+        let mut ctx = MessageContext::alone(format);
+        if let Some(m) = mailbox {
+            if !m.folder.0.is_empty() {
+                ctx.folders = vec![m.folder.clone()];
+            }
+            ctx.role = m.role;
+        }
         ctx.reads = &reads;
         ctx.account_addresses = &addresses;
         let out = MailOut {

@@ -670,6 +670,18 @@ fn read_again(e: &Entry, registry: &Registry, password: bool) -> bool {
 
 /// Whether `e` is a mail line an older Rezzer wrote into its level folder (see
 /// `mail::old_layout`); never without the `mail` feature.
+/// Whether a run with `registry` reads mail: then a Maildir is a mailbox of mail units, else a
+/// plain folder of files.
+#[cfg(feature = "mail")]
+fn reads_mail(registry: &Registry) -> bool {
+    mail::is_mail_unit(registry, FormatId::Eml)
+}
+
+#[cfg(not(feature = "mail"))]
+fn reads_mail(_: &Registry) -> bool {
+    false
+}
+
 #[cfg(feature = "mail")]
 fn old_layout(e: &Entry, registry: &Registry) -> bool {
     mail::old_layout(e, registry)
@@ -1432,8 +1444,12 @@ impl Ctx<'_> {
                 Err(why) => return Done::NotRead(item, why),
             },
         };
+        // A mailbox's message is a mail unit whatever its bytes detect as (one that starts
+        // with a `From ` line detects as an mbox): it never goes to its level folder.
         #[cfg(feature = "mail")]
-        if mail::is_mail_unit(self.pipeline.registry(), opened.source().format) {
+        if item.mail.is_some()
+            || mail::is_mail_unit(self.pipeline.registry(), opened.source().format)
+        {
             return self.mail_unit(item, e, &opened);
         }
         // Made only now that the unit writes into it: a level whose units are all not read
@@ -1590,7 +1606,7 @@ impl Ctx<'_> {
         item: &UnitItem,
         detected: Option<(FormatId, Detection)>,
     ) -> Result<Result<rezzer_pipeline::Opened, OpenError>, String> {
-        let At::File { dirs, name } = &item.at else {
+        let (At::File { dirs, name } | At::MailFile { dirs, name }) = &item.at else {
             return Err("not a file of this folder".to_string());
         };
         let dir = self.source_dir(dirs)?;
@@ -2382,6 +2398,7 @@ impl Run<'_> {
             skip: self.skip,
             password_given: ctx.request.password.is_some(),
             cancel: Some(ctx.request.cancel.clone()),
+            mail_as_files: !reads_mail(ctx.pipeline.registry()),
         };
         let (walked, carried) = self.walk(&walk_opts)?;
         // A stop during the walk (or right after it) journals nothing of it: the run ends

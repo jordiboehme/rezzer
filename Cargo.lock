@@ -3032,6 +3032,7 @@ dependencies = [
 name = "rezzer-collection"
 version = "0.1.1"
 dependencies = [
+ "mailstore",
  "mimeparts",
  "rezzer-detect",
  "rezzer-enrich",

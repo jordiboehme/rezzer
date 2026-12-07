@@ -462,6 +462,7 @@ impl<R: Read + Seek> ZipContainer<R> {
                             archive: self.place.number,
                             index,
                         },
+                        mail: None,
                     });
                 }
             }
@@ -479,7 +480,7 @@ impl<R: Read + Seek> ZipContainer<R> {
         // they share is spent the same way on every run.
         walked.containers.sort_by_key(|c| match c.at {
             At::Member { index, .. } => index,
-            At::File { .. } => 0,
+            At::File { .. } | At::MailFile { .. } | At::MboxRange { .. } => 0,
         });
         walked
     }

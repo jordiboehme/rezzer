@@ -14,8 +14,13 @@
 //! parent's address, a `/` and its output leaf (see [`crate::plan_names`]). A loss that names an
 //! entry which has no output name (a symbolic link, a hidden entry) uses the entry's name, read
 //! lossily, as its last segment: it is a label, never an output path.
+//!
+//! Mailboxes (built with the `mail` feature): a Maildir in a folder walk is a mailbox level
+//! whose units are its messages, each named by its mail key (see [`MailboxReader`]).
 
 mod folder;
+#[cfg(feature = "mail")]
+mod mailbox;
 mod zip;
 
 use std::ffi::OsString;
@@ -25,6 +30,8 @@ use rezzer_limits::{CancelToken, Limits};
 use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_with};
+#[cfg(feature = "mail")]
+pub use mailbox::{MailItem, MailboxReader, header_blocks_read, mailbox_stamp};
 pub(crate) use zip::encrypted_why;
 pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
 
@@ -47,7 +54,33 @@ pub enum At {
         /// The member's index.
         index: usize,
     },
+    /// A message file of a Maildir: the folder names from the walked root down to its `cur`
+    /// or `new` folder, and the file name with its flags, raw as the file system has them. The
+    /// unit's identity is the unique name (the file name before the flags), so the source path
+    /// of its line leaves `cur` and `new` and the flags out.
+    MailFile {
+        /// The folders from the root, outermost first, `cur` or `new` last.
+        dirs: Vec<OsString>,
+        /// The file name.
+        name: OsString,
+    },
+    /// A message of an mbox file found in the walk: the mbox's number in its walker, and the
+    /// message's byte range in the file.
+    MboxRange {
+        /// The mbox file's number.
+        mbox: usize,
+        /// The offset of the message's first byte.
+        offset: u64,
+        /// The length of the message in bytes.
+        len: u64,
+    },
 }
+
+/// What a build without the `mail` feature knows of a mail unit: nothing, so
+/// [`UnitItem::mail`] is always `None` there.
+#[cfg(not(feature = "mail"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailItem {}
 
 /// A file to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +99,9 @@ pub struct UnitItem {
     pub stamp: String,
     /// Where the unit is in its source.
     pub at: At,
+    /// The mail facts the walk of a mailbox read from the message's header block; `None` for
+    /// any other unit (a mail file in a plain folder included: its read finds them).
+    pub mail: Option<Box<MailItem>>,
 }
 
 /// A folder (or archive) that becomes a level of the output. The run root is one too.
@@ -142,6 +178,10 @@ pub struct WalkOptions {
     /// Looked at per folder and per archive member: once it is set the walk ends at once and
     /// says so in [`Walked::cancelled`], so a stop is obeyed during the walk of a large tree.
     pub cancel: Option<CancelToken>,
+    /// Walk a mail folder (a Maildir) as a plain folder of files. A run sets it when its
+    /// pipeline has no mail reader, so no message becomes a mail unit nobody can read. Without
+    /// the `mail` feature every folder is plain anyway.
+    pub mail_as_files: bool,
 }
 
 impl WalkOptions {
