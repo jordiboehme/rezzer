@@ -40,8 +40,8 @@ use htmlparts::{
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
-    Anchor, Block, CalloutKind, Cell, CellMedia, Inline, PictureNote, SectionKind, TableNote,
-    plain_text,
+    Anchor, Block, CalloutKind, Cell, CellMedia, Embedded, Inline, PictureNote, SectionKind,
+    TableNote, plain_text,
 };
 
 use crate::assets::{Outcome, Pictures};
@@ -66,6 +66,9 @@ pub(crate) const MAX_NEST: usize = 64;
 /// cadence exactly. Public for the tests only.
 #[doc(hidden)]
 pub const LINK_TIME_EVERY: u64 = 64;
+
+/// A list of addresses held once and shared.
+type Shared = std::rc::Rc<[String]>;
 
 /// The state of one mapping.
 pub(crate) struct Mapper<'a> {
@@ -150,6 +153,10 @@ pub(crate) struct Mapper<'a> {
     /// when those differ from the asset's alt text: written after the block (or into its
     /// cell).
     media_after: Vec<(String, Option<String>)>,
+    /// The `part-missing` entries of the pictures, one per address.
+    pub(crate) picture_embedded: Vec<Embedded>,
+    /// The last shared `picture` sources met and their stored forms.
+    sources_cache: Option<(Shared, Shared)>,
 }
 
 impl<'a> Mapper<'a> {
@@ -198,6 +205,8 @@ impl<'a> Mapper<'a> {
             notes: Vec::new(),
             pictures_over_total: 0,
             media_after: Vec::new(),
+            picture_embedded: Vec::new(),
+            sources_cache: None,
         }
     }
 
@@ -948,6 +957,20 @@ impl<'a> Mapper<'a> {
             }
             return;
         }
+        if let Some(missing) = &found.missing {
+            // Listed once per address; the address is stored within the page's total.
+            let target = self.store_address(missing.len()).then(|| missing.clone());
+            if target.is_none() {
+                self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            }
+            self.picture_embedded.push(Embedded {
+                kind: "part-missing".into(),
+                name: format!("missing part {}", self.picture_embedded.len() + 1),
+                detail: None,
+                target,
+                text: None,
+            });
+        }
         // A `data:` form is no address the page stores (its payload is not kept).
         let target = if found.data || self.store_address(found.target.len()) {
             found.target
@@ -958,18 +981,7 @@ impl<'a> Mapper<'a> {
         if !self.charge() {
             return;
         }
-        let sources = p
-            .srcset
-            .iter()
-            .chain(&p.sources)
-            .map(|c| {
-                if scheme(c).as_deref() == Some("data") {
-                    stored_href(c)
-                } else {
-                    c.clone()
-                }
-            })
-            .collect();
+        let sources = self.picture_sources(&p);
         self.notes.push(PictureNote {
             target: target.clone(),
             alt: p.alt.clone(),
@@ -977,13 +989,19 @@ impl<'a> Mapper<'a> {
             height: p.height.take(),
             kind: found.kind.into(),
             sources,
+            decorative: p.decorative_by.iter().map(|r| (*r).to_string()).collect(),
+            dropped: found.dropped,
         });
+        if let Some(pics) = self.pics.as_mut() {
+            pics.noted(found.outcome, self.notes.len());
+        }
         if let Some(media) = asset {
             self.media_after.push(media);
             return;
         }
         let alt = p.alt.unwrap_or_default();
-        if !target.is_empty() {
+        // The mark in the text is a second stored copy of the address.
+        if !target.is_empty() && (found.data || self.store_address(target.len())) {
             if self.charge_text(alt.len()) && self.charge() {
                 out.push(Inline::Image {
                     target,
@@ -991,9 +1009,60 @@ impl<'a> Mapper<'a> {
                     title: None,
                 });
             }
-        } else if !alt.is_empty() && self.charge_text(alt.len()) && self.charge() {
-            out.push(Inline::plain(alt));
+        } else {
+            if !target.is_empty() {
+                self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            }
+            if !alt.is_empty() && self.charge_text(alt.len()) && self.charge() {
+                out.push(Inline::plain(alt));
+            }
         }
+    }
+
+    /// The candidate addresses of a picture for its note, each stored within the page's total
+    /// of addresses (a `data:` candidate as its type and size); past it the rest are counted.
+    /// The stored forms of a `picture`'s shared sources are made once.
+    fn picture_sources(&mut self, p: &HPicture) -> Vec<String> {
+        let stored = |c: &String| {
+            if scheme(c.trim_start_matches(|ch: char| ch <= ' ')).as_deref() == Some("data") {
+                stored_href(c)
+            } else {
+                c.clone()
+            }
+        };
+        let shared = match &self.sources_cache {
+            Some((raw, done)) if std::rc::Rc::ptr_eq(raw, &p.sources) => std::rc::Rc::clone(done),
+            _ if p.sources.is_empty() => std::rc::Rc::default(),
+            _ => {
+                let done: std::rc::Rc<[String]> = p.sources.iter().map(stored).collect();
+                self.sources_cache =
+                    Some((std::rc::Rc::clone(&p.sources), std::rc::Rc::clone(&done)));
+                done
+            }
+        };
+        let mut out = Vec::new();
+        for c in p.srcset.iter().map(stored) {
+            if self.store_address(c.len()) {
+                out.push(c);
+            } else {
+                self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            }
+        }
+        if self.addresses_full {
+            self.pictures_over_total = self
+                .pictures_over_total
+                .saturating_add(u32::try_from(shared.len()).unwrap_or(u32::MAX));
+            return out;
+        }
+        for c in shared.iter() {
+            crate::work::add(1);
+            if self.store_address(c.len()) {
+                out.push(c.clone());
+            } else {
+                self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            }
+        }
+        out
     }
 }
 

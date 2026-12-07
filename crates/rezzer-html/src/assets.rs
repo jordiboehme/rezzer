@@ -25,7 +25,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use htmlparts::{Caps, HInline, HPicture};
 use rezzer_limits::Budget;
-use rezzer_model::{Asset, Blob, Embedded, LossReason};
+use rezzer_model::{Asset, Blob, LossReason};
 use sha2::{Digest, Sha256};
 
 use crate::losses::Losses;
@@ -160,6 +160,20 @@ pub(crate) enum Outcome {
     Unread,
 }
 
+/// The index of an outcome's loss in [`Pictures::first_place`]; `None` for an outcome that
+/// gives no loss of its own.
+fn loss_kind(o: Outcome) -> Option<usize> {
+    Some(match o {
+        Outcome::Cut => 0,
+        Outcome::NotPicture => 1,
+        Outcome::Malformed => 2,
+        Outcome::TooLarge => 3,
+        Outcome::Unpacked => 4,
+        Outcome::Unread => 5,
+        Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return None,
+    })
+}
+
 /// One picture as found: what became of it, the kind of its note, and its address in the
 /// stored form (a `data:` URL reduced to its type and size).
 pub(crate) struct Found {
@@ -171,6 +185,11 @@ pub(crate) struct Found {
     pub(crate) target: String,
     /// True when the target is a `data:` form: no address the page stores.
     pub(crate) data: bool,
+    /// The `src` the parser dropped for its size (`data:<type>`), when another candidate was
+    /// read instead.
+    pub(crate) dropped: Option<String>,
+    /// The stored address of a `cid:` part that is not there, the first time it is met.
+    pub(crate) missing: Option<String>,
 }
 
 /// The pictures of one body.
@@ -184,8 +203,14 @@ pub(crate) struct Pictures<'a> {
     pub(crate) next: u32,
     pub(crate) assets: Vec<Asset>,
     pub(crate) blobs: Vec<Blob>,
-    pub(crate) embedded: Vec<Embedded>,
     pub(crate) used: BTreeSet<String>,
+    /// For each asset: its caption was looked for (the first place with a caption gives it).
+    captioned: Vec<bool>,
+    /// A missing part met by the last [`Pictures::part`], for the caller to list.
+    missing: Option<String>,
+    /// The note number of the first place of each kind of picture that gave no asset (see
+    /// [`Pictures::noted`]), for the location of its loss.
+    first_place: [Option<usize>; 6],
     /// What became of each address as written, with its note kind and stored form: an
     /// address named many times is resolved, decoded and hashed once.
     by_written: HashMap<String, (Outcome, &'static str, String)>,
@@ -234,8 +259,10 @@ impl<'a> Pictures<'a> {
             next,
             assets: Vec::new(),
             blobs: Vec::new(),
-            embedded: Vec::new(),
             used: BTreeSet::new(),
+            captioned: Vec::new(),
+            missing: None,
+            first_place: [None; 6],
             by_written: HashMap::new(),
             by_address: HashMap::new(),
             by_part: HashMap::new(),
@@ -263,17 +290,20 @@ impl<'a> Pictures<'a> {
         p: &mut HPicture,
         resolve: impl FnOnce(&str) -> Option<String>,
     ) -> Option<Found> {
-        if let Some(cut) = &p.data_cut {
-            // Dropped by the parser for its size (said with the parse caps): the picture stays
-            // marked with its type.
+        let dropped = p.data_cut.as_ref().map(|c| format!("data:{}", c.mime));
+        let Some(src) = p.src.take() else {
+            // Dropped by the parser for its size (said with the parse caps) and no other
+            // candidate: the picture stays marked with its type.
+            let target = dropped?;
             return Some(Found {
                 outcome: Outcome::TooLarge,
                 kind: "data",
-                target: format!("data:{}", cut.mime),
+                target,
                 data: true,
+                dropped: None,
+                missing: None,
             });
-        }
-        let src = p.src.take()?;
+        };
         crate::work::add(1);
         let (outcome, kind, target) = match self.by_written.get(&src) {
             Some(known) => known.clone(),
@@ -290,7 +320,25 @@ impl<'a> Pictures<'a> {
             kind,
             data: kind == "data",
             target,
+            dropped,
+            missing: self.missing.take(),
         })
+    }
+
+    /// Notes that the place of a picture with this outcome is note `n` (1-based) of the
+    /// body: the first place of each kind locates its loss.
+    pub(crate) fn noted(&mut self, outcome: Outcome, n: usize) {
+        if let Some(k) = loss_kind(outcome) {
+            self.first_place[k].get_or_insert(n);
+        }
+    }
+
+    /// The location of the loss of kind `k`: its first picture, else the pictures.
+    fn place(&self, k: usize) -> String {
+        match self.first_place[k] {
+            Some(n) => format!("picture {n}"),
+            None => PICTURES.to_string(),
+        }
     }
 
     /// An address as written met for the first time: what becomes of it, the kind of its
@@ -301,7 +349,9 @@ impl<'a> Pictures<'a> {
         p: &HPicture,
         resolve: impl FnOnce(&str) -> Option<String>,
     ) -> (Outcome, &'static str, String) {
-        if htmlparts::scheme(src).as_deref() == Some("data") {
+        // A browser strips the white space around an address (as the parser's data check does).
+        let bare = src.trim_start_matches(|c: char| c <= ' ');
+        if htmlparts::scheme(bare).as_deref() == Some("data") {
             let target = htmlparts::stored_href(src);
             return (self.data(src, p), "data", target);
         }
@@ -359,13 +409,17 @@ impl<'a> Pictures<'a> {
             Err(_) => return Outcome::Malformed,
         };
         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
-        if !self.unpack(bytes.len()) {
-            return Outcome::Unpacked;
-        }
         let (mime, sha) = match self.check(&bytes) {
             Ok(found) => found,
             Err(o) => return o,
         };
+        // Equal bytes are an asset already: charged once, also past the limit.
+        if let Some(&i) = self.by_hash.get(&sha) {
+            return Outcome::Asset(i);
+        }
+        if !self.unpack(bytes.len()) {
+            return Outcome::Unpacked;
+        }
         let blob = self.extract.then_some(bytes);
         self.add(mime, sha, p, blob)
     }
@@ -387,13 +441,7 @@ impl<'a> Pictures<'a> {
                 return (Outcome::Cut, "part");
             }
             Err(PartMiss::NotFound) if cid => {
-                self.embedded.push(Embedded {
-                    kind: "part-missing".into(),
-                    name: format!("missing part {}", self.embedded.len() + 1),
-                    detail: None,
-                    target: Some(htmlparts::stored_href(resolved)),
-                    text: None,
-                });
+                self.missing = Some(htmlparts::stored_href(resolved));
                 return (Outcome::Missing, "part-missing");
             }
             Err(PartMiss::NotFound) => return (Outcome::Elsewhere, ""),
@@ -404,12 +452,13 @@ impl<'a> Pictures<'a> {
         let bytes = part.bytes;
         let outcome = match self.check(bytes) {
             Err(o) => o,
+            Ok((_, sha)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, None),
             Ok((mime, sha)) => {
                 // The blob is a copy of the part: charged when it is made.
-                if self.extract && !self.by_hash.contains_key(&sha) && !self.unpack(bytes.len()) {
+                if self.extract && !self.unpack(bytes.len()) {
                     Outcome::Unpacked
                 } else {
-                    let blob = (self.extract && !self.by_hash.contains_key(&sha)).then(|| {
+                    let blob = self.extract.then(|| {
                         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
                         bytes.to_vec()
                     });
@@ -470,6 +519,7 @@ impl<'a> Pictures<'a> {
             self.blobs.push(Blob { asset: id, bytes });
         }
         let i = self.assets.len() - 1;
+        self.captioned.push(false);
         self.by_hash.insert(sha, i);
         self.join(i, p);
         Outcome::Asset(i)
@@ -485,12 +535,13 @@ impl<'a> Pictures<'a> {
         if a.alt.is_none() {
             a.alt.clone_from(&p.alt);
         }
-        if a.caption.is_none() {
-            a.caption = p
-                .caption
-                .as_deref()
-                .map(caption_text)
-                .filter(|c| !c.is_empty());
+        // The caption is looked at once per asset: a shared caption is not read again at
+        // each of its pictures.
+        if let Some(c) = p.caption.as_deref()
+            && !self.captioned.get(i).copied().unwrap_or(true)
+        {
+            self.captioned[i] = true;
+            a.caption = Some(caption_text(c)).filter(|c| !c.is_empty());
         }
     }
 
@@ -509,7 +560,7 @@ impl<'a> Pictures<'a> {
             l.note_stop(limit);
             let why = l.stop_reason();
             l.cut(
-                PICTURES,
+                &self.place(5),
                 format!(
                     "{why} while reading the picture addresses; {} pictures after that point \
                      were not read, their alt text is kept",
@@ -530,7 +581,7 @@ impl<'a> Pictures<'a> {
                 String::new()
             };
             l.info(
-                PICTURES,
+                &self.place(0),
                 format!(
                     "{} pictures name {} parts over the part size limit; they were not \
                      extracted, their alt text is kept: {}{tail}",
@@ -543,7 +594,7 @@ impl<'a> Pictures<'a> {
         }
         if self.not_pictures > 0 {
             l.info(
-                PICTURES,
+                &self.place(1),
                 format!(
                     "{} pictures hold bytes that are not a picture of a type Rezzer reads (PNG, \
                      JPEG, GIF, WebP, AVIF, JPEG XL, SVG, BMP, ICO); they were not extracted, \
@@ -555,7 +606,7 @@ impl<'a> Pictures<'a> {
         }
         if self.malformed > 0 {
             l.info(
-                PICTURES,
+                &self.place(2),
                 format!(
                     "{} pictures stored in the page (data: URL) do not decode; their alt text \
                      is kept",
@@ -566,7 +617,7 @@ impl<'a> Pictures<'a> {
         }
         if self.too_large > 0 {
             l.info(
-                PICTURES,
+                &self.place(3),
                 format!(
                     "{} pictures stored in the page (data: URL) are over the limit of {} \
                      bytes and were not decoded; their alt text is kept",
@@ -577,7 +628,7 @@ impl<'a> Pictures<'a> {
         }
         if let Some(max) = self.unpacked {
             l.info(
-                PICTURES,
+                &self.place(4),
                 format!(
                     "the pictures reached the limit of {max} unpacked bytes; {} pictures \
                      were not extracted, their alt text is kept",

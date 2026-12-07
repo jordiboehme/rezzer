@@ -354,7 +354,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             BODY,
             format!(
-                "{pictures_in_code} pictures inside preformatted text were left out; the text                  around them is kept"
+                "{pictures_in_code} pictures inside preformatted text were left out; the text \
+                 around them is kept"
             ),
             LossReason::NotImplemented,
         );
@@ -514,6 +515,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
+            assert!(!l.what.contains("  "), "two spaces: {l:?}");
         }
         // Each count on its own gives exactly one loss.
         let one = |f: fn(&mut WalkFacts)| {

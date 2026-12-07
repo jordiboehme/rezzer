@@ -685,6 +685,8 @@ struct Walker<'a> {
     carried: Vec<HInline>,
     /// [`WalkFacts::pictures_in_code`].
     pictures_in_code: u32,
+    /// The `picture` element whose sources were read last, and its sources.
+    picture_sources: Option<(NodeId, Rc<[String]>)>,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -812,6 +814,7 @@ pub fn walk(
         empty_mains: 0,
         carried: Vec::new(),
         pictures_in_code: 0,
+        picture_sources: None,
         stopped: false,
     };
     let mut stopped = false;

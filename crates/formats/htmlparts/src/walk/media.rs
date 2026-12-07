@@ -19,6 +19,8 @@
 //! The walk decides nothing more: where the bytes come from and whether the picture needs
 //! vision is the adapter's part.
 
+use std::rc::Rc;
+
 use crate::tree::DataCut;
 use crate::{NodeId, NodeKind, Ns, Tree, work};
 
@@ -42,16 +44,19 @@ pub struct HPicture {
     /// The addresses of the `srcset` candidates, in order.
     pub srcset: Vec<String>,
     /// The addresses of the `srcset` candidates of the `source` elements of the enclosing
-    /// `picture`, in order.
-    pub sources: Vec<String>,
+    /// `picture`, in order. Held once per `picture` and shared by every `img` in it.
+    pub sources: Rc<[String]>,
     pub alt: Option<String>,
-    pub caption: Option<Vec<HInline>>,
+    /// A figure's caption is held once and shared by every picture of the figure.
+    pub caption: Option<Rc<[HInline]>>,
     pub decorative: bool,
+    /// Why it is decorative, in the page's terms: `alt`, `role`, `aria-hidden`.
+    pub decorative_by: Vec<&'static str>,
     pub width: Option<String>,
     pub height: Option<String>,
     pub svg: Option<SvgFacts>,
-    /// The `src` was a `data:` URL over `Caps::max_data_url_bytes`: the parser dropped it
-    /// (and `src` is `None`), the picture stays marked.
+    /// The `src` was a `data:` URL over `Caps::max_data_url_bytes`: the parser dropped it.
+    /// `src` is then the first `srcset` candidate, else `None`, and the picture stays marked.
     pub data_cut: Option<DataCut>,
 }
 
@@ -100,35 +105,39 @@ pub(super) fn srcset_urls(value: &str) -> Vec<String> {
     }
 }
 
-fn attr_is(tree: &Tree, id: NodeId, name: &str, word: &str) -> bool {
-    tree.attr(id, name)
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case(word))
+/// The first token of the `role` attribute (ARIA reads a role list from the first token it
+/// knows; the decorative roles are taken only as the first, the safe side for a picture that
+/// may need vision).
+fn first_role(tree: &Tree, id: NodeId) -> Option<String> {
+    tree.attr(id, "role")?
+        .split_ascii_whitespace()
+        .next()
+        .map(str::to_ascii_lowercase)
 }
 
-/// The `source` elements before the `img` in its `picture` parent: their `srcset` addresses.
-fn picture_sources(tree: &Tree, img: NodeId) -> Vec<String> {
-    let Some(parent) = tree.parent(img) else {
-        return Vec::new();
-    };
-    match tree.element(parent) {
-        Some(e) if e.ns == Ns::Html && e.local == "picture" => {}
-        _ => return Vec::new(),
-    }
+/// The `source` elements of a `picture` before its first `img`: their `srcset` addresses.
+/// One pass over the children, the copied bytes counted.
+fn picture_sources(tree: &Tree, picture: NodeId) -> Rc<[String]> {
     let mut out = Vec::new();
-    for &c in tree.children(parent) {
+    for &c in tree.children(picture) {
         work::add(1);
-        if c == img {
+        let NodeKind::Element(e) = tree.kind(c) else {
+            continue;
+        };
+        if e.ns != Ns::Html {
+            continue;
+        }
+        if e.local == "img" {
             break;
         }
-        if let NodeKind::Element(e) = tree.kind(c)
-            && e.ns == Ns::Html
-            && e.local == "source"
+        if e.local == "source"
             && let Some(v) = tree.attr(c, "srcset")
         {
+            work::add(v.len() as u64 / 64);
             out.extend(srcset_urls(v));
         }
     }
-    out
+    out.into()
 }
 
 impl Walker<'_> {
@@ -163,18 +172,34 @@ impl Walker<'_> {
         // An empty `alt` says the picture is decoration: the later attributes do not
         // name it.
         .filter(|_| alt_attr.is_none_or(|a| !collapse(a).is_empty()));
-        let decorative = alt_attr.is_some_and(|a| a.is_empty())
-            || attr_is(tree, id, "role", "presentation")
-            || attr_is(tree, id, "role", "none")
-            || attr_is(tree, id, "aria-hidden", "true");
-        let caption = self.described(id).map(|t| vec![super::inline::plain(&t)]);
+        let mut decorative_by = Vec::new();
+        if alt_attr.is_some_and(str::is_empty) {
+            decorative_by.push("alt");
+        }
+        if matches!(
+            first_role(tree, id).as_deref(),
+            Some("presentation" | "none")
+        ) {
+            decorative_by.push("role");
+        }
+        if tree
+            .attr(id, "aria-hidden")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+        {
+            decorative_by.push("aria-hidden");
+        }
+        let caption = self
+            .described(id)
+            .map(|t| Rc::from(vec![super::inline::plain(&t)]));
+        let sources = self.sources_of(id);
         let p = HPicture {
             src,
             srcset,
-            sources: picture_sources(tree, id),
+            sources,
             alt,
             caption,
-            decorative,
+            decorative: !decorative_by.is_empty(),
+            decorative_by,
             width: tree.attr(id, "width").map(str::to_owned),
             height: tree.attr(id, "height").map(str::to_owned),
             svg: None,
@@ -185,6 +210,26 @@ impl Walker<'_> {
             .inl
             .literal_item(HInline::Picture(Box::new(p)), marks);
     }
+
+    /// The sources of the `picture` the `img` stands in, read at its first `img` and shared.
+    fn sources_of(&mut self, img: NodeId) -> Rc<[String]> {
+        let tree = self.tree;
+        let Some(parent) = tree.parent(img) else {
+            return Rc::default();
+        };
+        match tree.element(parent) {
+            Some(e) if e.ns == Ns::Html && e.local == "picture" => {}
+            _ => return Rc::default(),
+        }
+        if let Some((at, list)) = &self.picture_sources
+            && *at == parent
+        {
+            return Rc::clone(list);
+        }
+        let list = picture_sources(tree, parent);
+        self.picture_sources = Some((parent, Rc::clone(&list)));
+        list
+    }
 }
 
 /// Gives a figure's caption to the pictures directly in it (in its paragraphs, links looked
@@ -194,6 +239,7 @@ pub(super) fn caption_pictures(blocks: &mut [HBlock], caption: &[HInline]) {
     if caption.is_empty() {
         return;
     }
+    let mut shared: Option<Rc<[HInline]>> = None;
     let mut stack: Vec<&mut Vec<HInline>> = Vec::new();
     for b in blocks.iter_mut() {
         work::add(1);
@@ -205,7 +251,21 @@ pub(super) fn caption_pictures(blocks: &mut [HBlock], caption: &[HInline]) {
         for i in list.iter_mut() {
             work::add(1);
             match i {
-                HInline::Picture(p) => p.caption = Some(caption.to_vec()),
+                HInline::Picture(p) => {
+                    // Copied once per figure, the bytes counted; then shared.
+                    let c = shared.get_or_insert_with(|| {
+                        let bytes: usize = caption
+                            .iter()
+                            .map(|i| match i {
+                                HInline::Text { text, .. } => text.len(),
+                                _ => 1,
+                            })
+                            .sum();
+                        work::add(caption.len() as u64 + bytes as u64 / 64);
+                        Rc::from(caption)
+                    });
+                    p.caption = Some(Rc::clone(c));
+                }
                 HInline::Link { inlines, .. } => stack.push(inlines),
                 _ => {}
             }

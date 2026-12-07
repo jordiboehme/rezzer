@@ -380,15 +380,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         state.pictures = pics.next;
         out.assets = pics.assets;
         out.blobs = pics.blobs;
-        out.embedded = pics.embedded;
         out.used_parts = pics.used.into_iter().collect();
     }
     out.page.pictures = std::mem::take(&mut mapper.notes);
+    out.embedded = std::mem::take(&mut mapper.picture_embedded);
     if mapper.pictures_over_total > 0 {
         l.info(
             assets::PICTURES,
             format!(
-                "{} picture addresses were not stored: the addresses the page stores reached                  the limit of {} bytes; the pictures keep their alt text",
+                "{} picture addresses were not stored: the addresses the page stores reached \
+                 the limit of {} bytes; the pictures keep their alt text",
                 mapper.pictures_over_total, caps.max_address_bytes
             ),
             LossReason::Limit,

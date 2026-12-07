@@ -135,7 +135,7 @@ fn picture_takes_its_img_and_lists_its_sources() {
     assert_eq!(p.src, s("d.jpg"));
     assert_eq!(p.alt, s("D"));
     assert_eq!(
-        p.sources,
+        p.sources.to_vec(),
         vec![
             "a.webp".to_owned(),
             "b.avif".to_owned(),
@@ -192,8 +192,107 @@ fn decorative_by_empty_alt_role_or_aria_hidden_both_ways() {
 }
 
 #[test]
+fn decorative_reasons_are_kept_as_facts() {
+    assert_eq!(one("<img src=a.png alt=\"\">").decorative_by, vec!["alt"]);
+    assert_eq!(
+        one("<img src=a.png alt=\"\" role=presentation aria-hidden=true>").decorative_by,
+        vec!["alt", "role", "aria-hidden"]
+    );
+    // `role` is a token list: the first token is the role.
+    for (html, decorative) in [
+        ("<img src=a.png role=\"none presentation\">", true),
+        ("<img src=a.png role=\" presentation img\">", true),
+        ("<img src=a.png role=\"img presentation\">", false),
+        ("<img src=a.png role=\"NONE\">", true),
+    ] {
+        let p = one(html);
+        assert_eq!(p.decorative, decorative, "{html}");
+        assert_eq!(p.decorative_by == vec!["role"], decorative, "{html}");
+    }
+    assert!(one("<img src=a.png>").decorative_by.is_empty());
+}
+
+/// The bytes the pictures of a walk hold in captions and source lists, each shared list
+/// counted once.
+fn held_bytes(ps: &[HPicture]) -> usize {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut n = 0;
+    for p in ps {
+        if let Some(c) = &p.caption
+            && seen.insert(c.as_ptr() as usize)
+        {
+            n += c
+                .iter()
+                .map(|i| match i {
+                    HInline::Text { text, .. } => text.len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+        }
+        if !p.sources.is_empty() && seen.insert(p.sources.as_ptr() as usize) {
+            n += p.sources.iter().map(String::len).sum::<usize>();
+        }
+    }
+    n
+}
+
+#[test]
+fn a_large_figcaption_is_held_once_for_all_its_pictures() {
+    let caption = "word ".repeat(20_000);
+    let page = |n: usize| {
+        format!(
+            "<figure><p>{}</p><figcaption>{caption}</figcaption></figure>",
+            "<img src=\"cid:x\">".repeat(n)
+        )
+    };
+    for n in [50, 500] {
+        let html = page(n);
+        let ps = pics(&html);
+        assert_eq!(ps.len(), n);
+        assert!(ps.iter().all(|p| p.caption.is_some()));
+        // A copy per picture would hold n times the caption.
+        assert!(held_bytes(&ps) <= html.len(), "{n}: {}", held_bytes(&ps));
+    }
+}
+
+#[test]
+fn the_sources_of_a_picture_are_held_once_for_all_its_imgs() {
+    let long = format!("https://e.example/{}", "a".repeat(100_000));
+    let page = |n: usize| {
+        format!(
+            "<picture><source srcset=\"{long} 1x\">{}</picture>",
+            "<img src=\"cid:x\">".repeat(n)
+        )
+    };
+    for n in [50, 500] {
+        let html = page(n);
+        let ps = pics(&html);
+        assert_eq!(ps.len(), n);
+        assert!(ps.iter().all(|p| p.sources.len() == 1));
+        assert!(held_bytes(&ps) <= html.len(), "{n}: {}", held_bytes(&ps));
+    }
+}
+
+#[test]
+fn a_dropped_src_falls_back_to_the_srcset_and_keeps_the_drop() {
+    let caps = Caps {
+        max_data_url_bytes: 40,
+        ..Caps::default()
+    };
+    let big = format!("data:image/png;base64,{}", "A".repeat(60));
+    let w = walk_with(
+        &format!("<img src=\"{big}\" srcset=\"data:image/png;base64,AAAA 1x\">"),
+        &caps,
+    );
+    let mut ps = Vec::new();
+    pics_of(&w.blocks, &mut ps);
+    assert_eq!(ps[0].src, s("data:image/png;base64,AAAA"));
+    assert!(ps[0].data_cut.is_some());
+}
+
+#[test]
 fn figure_caption_goes_to_its_pictures() {
-    let cap = vec![HInline::Text {
+    let cap = [HInline::Text {
         text: "A cat".into(),
         em: false,
         strong: false,
@@ -202,31 +301,33 @@ fn figure_caption_goes_to_its_pictures() {
     }];
     // After the picture and before it.
     let p = one("<figure><img src=a.png><figcaption>A cat</figcaption></figure>");
-    assert_eq!(p.caption, Some(cap.clone()));
+    assert_eq!(p.caption.as_deref(), Some(&cap[..]));
     let p = one("<figure><figcaption>A cat</figcaption><p><img src=a.png></p></figure>");
-    assert_eq!(p.caption, Some(cap.clone()));
+    assert_eq!(p.caption.as_deref(), Some(&cap[..]));
     // Each picture of the figure shares its caption.
     let ps = pics("<figure><img src=a.png><img src=b.png><figcaption>A cat</figcaption></figure>");
     assert_eq!(ps.len(), 2);
-    assert!(ps.iter().all(|p| p.caption == Some(cap.clone())));
+    assert!(ps.iter().all(|p| p.caption.as_deref() == Some(&cap[..])));
     // Not a picture outside the figure.
     let ps = pics("<img src=x.png><figure><img src=a.png><figcaption>A cat</figcaption></figure>");
     assert_eq!(ps[0].caption, None);
-    assert_eq!(ps[1].caption, Some(cap));
+    assert_eq!(ps[1].caption.as_deref(), Some(&cap[..]));
 }
 
 #[test]
 fn aria_describedby_text_is_the_caption_without_a_figcaption() {
     let p = one("<p><img src=a.png aria-describedby=\"d\"></p><p id=d>A  long\ndescription</p>");
     assert_eq!(
-        p.caption,
-        Some(vec![HInline::Text {
-            text: "A long description".into(),
-            em: false,
-            strong: false,
-            strike: false,
-            code: false,
-        }])
+        p.caption.as_deref(),
+        Some(
+            &[HInline::Text {
+                text: "A long description".into(),
+                em: false,
+                strong: false,
+                strike: false,
+                code: false,
+            }][..]
+        )
     );
     // A missing target gives no caption.
     assert_eq!(

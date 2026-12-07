@@ -721,6 +721,15 @@ pub struct PictureNote {
     /// The candidate addresses of a `srcset` or `picture`, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Why the page marks the picture as decoration, in the page's own terms: `alt` (an
+    /// empty alt text), `role` (`presentation` or `none`), `aria-hidden`. Empty when it does
+    /// not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decorative: Vec<String>,
+    /// A `src` address the reader dropped for its size, reduced to its type (`data:image/png`),
+    /// when the picture was read from another candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped: Option<String>,
 }
 
 /// Facts about the MHTML archive a page came from.

@@ -220,6 +220,18 @@ fn data_png_becomes_an_asset_that_needs_vision() {
     let body = run(&i);
     assert_eq!(one_asset(&body).sha256, hex(&bytes));
     assert!(body.blobs.is_empty());
+
+    // White space around the address and the scheme in any case, as a browser reads it.
+    let url = data_url("image/png", &bytes);
+    for src in [
+        format!(" {url}"),
+        format!("\n\t{url} "),
+        url.replacen("data:", "DATA:", 1),
+    ] {
+        let body = read(&format!("<img src=\"{src}\" alt=\"A\">"));
+        assert_eq!(body.assets.len(), 1, "{src:?}: {:?}", body.losses);
+        assert_eq!(body.page.pictures[0].kind, "data");
+    }
 }
 
 #[test]
@@ -342,6 +354,19 @@ fn type_comes_from_the_bytes() {
         let body = read(&format!("<img src=\"{}\">", data_url("image/png", bytes)));
         assert_eq!(one_asset(&body).mime, mime, "{bytes:?}");
     }
+    // Near misses of the stricter signatures are no picture.
+    let misses: [&[u8]; 6] = [
+        b"BM\x3a\0\0\0\x01\0\0\0\x36\0\0\0",
+        b"BM\x3a\0",
+        b"\0\0\x01\0\0\0\x10\x10",
+        b"<svgx/>",
+        b"\0\0\0\x1cftypisom\0\0\0\0",
+        b"<!-- open comment <svg/>",
+    ];
+    for bytes in misses {
+        let body = read(&format!("<img src=\"{}\">", data_url("image/png", bytes)));
+        assert!(body.assets.is_empty(), "{bytes:?}");
+    }
 }
 
 #[test]
@@ -409,7 +434,7 @@ fn cut_part_gives_a_limit_loss_at_the_picture() {
         .unwrap_or_else(|| panic!("{:?}", body.losses));
     assert_eq!(l.severity, Severity::Info);
     assert!(l.what.contains("99000000 bytes"), "{}", l.what);
-    assert_eq!(l.location, "pictures");
+    assert_eq!(l.location, "picture 1", "at its picture: the first note");
     // The picture stays marked with its alt text.
     assert!(matches!(
         &body.blocks[1],
@@ -722,4 +747,178 @@ fn picture_inside_text_gets_its_media_after_the_paragraph() {
     };
     assert_eq!(rows[1][1].media.len(), 1);
     assert_eq!(rows[1][1].media[0].asset, "pic1");
+}
+
+#[test]
+fn notes_keep_the_decorative_reasons_and_the_dropped_address() {
+    let mut parts = Parts::default();
+    parts.cut.insert("cid:big".into(), 99_000_000);
+    // A decorative picture that gives no asset keeps the fact on its note.
+    let body = read_parts(
+        "<img src=\"cid:big\" alt=\"\" aria-hidden=\"true\">",
+        &parts,
+    );
+    assert_eq!(body.page.pictures[0].decorative, vec!["alt", "aria-hidden"]);
+    assert!(
+        read("<img src=\"cid:x\">").page.pictures[0]
+            .decorative
+            .is_empty()
+    );
+
+    // A `src` dropped for its size: the srcset candidate is read, the drop is noted.
+    let bytes = png(16, 16);
+    let mut large = png(64, 64);
+    large.resize(200, 0);
+    let big = data_url("image/png", &large);
+    let small = data_url("image/png", &bytes);
+    let caps = Caps {
+        max_data_url_bytes: small.len() + 4,
+        ..Caps::default()
+    };
+    let html = format!("<img src=\"{big}\" srcset=\"{small} 1x\" alt=\"A\">");
+    let body = run(&input(html.as_bytes(), &caps));
+    assert_eq!(one_asset(&body).sha256, hex(&bytes));
+    assert_eq!(
+        body.page.pictures[0].dropped.as_deref(),
+        Some("data:image/png")
+    );
+}
+
+#[test]
+fn the_cut_part_loss_is_at_the_first_picture_it_names() {
+    let mut parts = Parts::default();
+    parts.cut.insert("cid:big".into(), 99_000_000);
+    let body = read_parts(
+        "<p><img src=\"cid:x\"></p><p>Text</p><p><img src=\"cid:big\"><img src=\"cid:big\"></p>",
+        &parts,
+    );
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("cid:big"))
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    // The second note of the page is the first place; one line for both places.
+    assert_eq!(l.location, "picture 2");
+    assert!(l.what.starts_with("2 pictures name 1 parts"), "{}", l.what);
+    assert_eq!(body.page.pictures[1].target, "cid:big");
+}
+
+#[test]
+fn picture_addresses_count_against_the_page_total() {
+    // Each picture lists a long srcset address; the page stores at most the total.
+    let long = format!("https://e.example/{}", "a".repeat(2000));
+    let one = format!(
+        "<img src=\"{}\" srcset=\"{long} 2x\">",
+        data_url("image/png", &png(16, 16))
+    );
+    let html = format!("{}<img src=\"cid:{}\">", one.repeat(10), "m".repeat(3000));
+    let caps = Caps {
+        max_address_bytes: 5000,
+        ..Caps::default()
+    };
+    let body = run(&input(html.as_bytes(), &caps));
+    let stored: usize = body
+        .page
+        .pictures
+        .iter()
+        .flat_map(|n| n.sources.iter().chain([&n.target]))
+        .filter(|a| !a.starts_with("data:"))
+        .map(String::len)
+        .sum::<usize>()
+        + body
+            .embedded
+            .iter()
+            .filter_map(|e| e.target.as_ref())
+            .map(String::len)
+            .sum::<usize>();
+    assert!(stored <= 5000, "{stored}");
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit && l.what.contains("picture addresses")),
+        "{:?}",
+        body.losses
+    );
+    // The missing part is still listed, its address left out.
+    let missing: Vec<_> = body
+        .embedded
+        .iter()
+        .filter(|e| e.kind == "part-missing")
+        .collect();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].target, None);
+}
+
+#[test]
+fn loss_texts_hold_no_double_spaces() {
+    let caps = Caps {
+        max_address_bytes: 10,
+        ..Caps::default()
+    };
+    let mut parts = Parts::default();
+    parts.cut.insert("cid:big".into(), 99_000_000);
+    let html = format!(
+        "<pre>a<img src=\"x.png\">b</pre><img src=\"cid:big\"><img src=\"cid:{}\">\
+         <img src=\"{}\"><img src=\"data:image/png;base64,%%%\">",
+        "m".repeat(40),
+        data_url("image/png", b"no picture")
+    );
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(&parts);
+    let body = run(&i);
+    assert!(body.losses.len() >= 4, "{:?}", body.losses);
+    for l in &body.losses {
+        assert!(!l.what.contains("  "), "{:?}", l.what);
+    }
+}
+
+#[test]
+fn same_bytes_are_charged_once_and_join_past_the_limit() {
+    let bytes = png(16, 16);
+    let pct: String = bytes.iter().map(|b| format!("%{b:02X}")).collect();
+    // A, then other bytes B over the limit, then A written another way.
+    let html = format!(
+        "<p><img src=\"{}\" alt=\"A\"></p><p><img src=\"{}\" alt=\"B\"></p>\
+         <p><img src=\"data:image/png,{pct}\" alt=\"A\"></p>",
+        data_url("image/png", &bytes),
+        data_url("image/png", &png(32, 32))
+    );
+    let caps = Caps::default();
+    let limits = Limits {
+        max_unpacked_bytes: bytes.len() as u64,
+        ..Limits::default()
+    };
+    let body = read_body(
+        &input(html.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &Budget::new(limits),
+    );
+    assert_eq!(body.assets.len(), 1);
+    assert_eq!(media(&body), vec!["pic1".to_owned(), "pic1".to_owned()]);
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("unpacked"))
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+}
+
+#[test]
+fn equal_data_urls_are_decoded_and_hashed_once() {
+    // The adapter's own work: a decode or hash per place would grow with the places.
+    let mut bytes = png(16, 16);
+    bytes.resize(64 << 10, 0);
+    let url = data_url("image/png", &bytes);
+    let work = |n: usize| {
+        let html = format!("<img src=\"{url}\">").repeat(n);
+        let before = rezzer_html::work_steps().unwrap_or(0);
+        let body = read(&html);
+        assert_eq!(body.assets.len(), 1);
+        rezzer_html::work_steps().unwrap_or(0) - before
+    };
+    let (few, many) = (work(10), work(200));
+    if rezzer_html::work_steps().is_some() {
+        // One decode and hash is about 2 K steps; 190 more would be 380 K.
+        assert!(many <= few + 190 * 200, "{few} vs {many}");
+    }
 }
