@@ -14,7 +14,6 @@ mimeparts = { path = "../../formats/mimeparts" }
 mailstore = { path = "../../formats/mailstore" }
 percent-encoding.workspace = true
 sha2.workspace = true
-encoding_rs.workspace = true
 
 [dev-dependencies]
 rezzer-render = { path = "../../rezzer-render" }

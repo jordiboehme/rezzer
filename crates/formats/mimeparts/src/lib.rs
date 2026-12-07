@@ -380,6 +380,20 @@ fn parser(caps: &Caps) -> MessageParser {
     parser
 }
 
+/// Decodes the bytes of a part (as [`Part::bytes`] gives them) in the charset `label` names,
+/// with every charset mail-parser knows (its `full_encoding` set: the WHATWG encodings, UTF-7
+/// and the others). Returns the text and whether a byte sequence was not valid in the charset
+/// (it became U+FFFD); `None` for a label mail-parser does not know, or one WHATWG maps to the
+/// replacement encoding (ISO-2022-KR, HZ-GB-2312: decoded, the text would be one U+FFFD).
+pub fn decode_charset(label: &str, bytes: &[u8]) -> Option<(String, bool)> {
+    let charset = mail_parser::Charset::from_label(label.trim().as_bytes())?;
+    if charset == mail_parser::Charset::Replacement {
+        return None;
+    }
+    let (text, malformed) = charset.decode_checked(bytes);
+    Some((text.into_owned(), malformed))
+}
+
 /// Reads the part tree of `bytes` within `caps`.
 pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
     if u32::try_from(bytes.len()).is_err() {

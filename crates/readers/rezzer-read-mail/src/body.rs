@@ -12,8 +12,7 @@
 //! text version of a `multipart/alternative` it is one Info loss, as the only body (or beside
 //! text it is no version of) a Warning, and the parts table lists it.
 
-use encoding_rs::{Encoding, REPLACEMENT, WINDOWS_1252};
-use mimeparts::{Message, Part, Problem};
+use mimeparts::{Mailbox, Message, Part, Problem};
 use rezzer_limits::Budget;
 use rezzer_model::{Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity};
 
@@ -30,19 +29,8 @@ pub(crate) const HTML_BODY: &str = "HTML body not read: the HTML reader is not i
 /// The fields of the header table, in table order.
 const TABLE_FIELDS: [&str; 5] = ["From", "To", "Cc", "Date", "Subject"];
 
-/// The header fields whose values reach the header table or the mail facts.
-const FACT_FIELDS: [&str; 10] = [
-    "From",
-    "To",
-    "Cc",
-    "Bcc",
-    "Reply-To",
-    "Subject",
-    "Date",
-    "Message-ID",
-    "In-Reply-To",
-    "References",
-];
+/// The header fields whose raw values reach the mail facts as written (ids and the date).
+const RAW_FACT_FIELDS: [&str; 4] = ["Date", "Message-ID", "In-Reply-To", "References"];
 
 /// The labels of US-ASCII (the IANA name and its aliases). A part that names one of them is
 /// read as a part that names no charset: senders write it as a default over 8-bit text, and
@@ -72,11 +60,20 @@ const LINE_ELEMENTS: u64 = 2;
 /// Model elements a row of the header table costs: the row and its two cells.
 const ROW_ELEMENTS: u64 = 3;
 
-/// Paragraphs read between two time checks; the text reader's interval.
-const CHECK_EVERY: usize = 1000;
+/// Lines read between two time checks: a check is one clock read, and 1000 short lines are
+/// read in far less time than the limit's resolution, while one paragraph of millions of lines
+/// is still checked as it is read.
+const CHECK_LINES: usize = 1000;
 
-/// The header table (role `headers`) and the copies note: the blocks that open the body.
-pub(crate) fn head(mail: &MailFacts, ctx: &MessageContext<'_>, budget: &Budget) -> Vec<Block> {
+/// The header table (role `headers`) and the copies note: the blocks that open the body. A
+/// row the element budget refuses ends the table: one Warning loss at `headers` names the
+/// fields not written.
+pub(crate) fn head(
+    mail: &MailFacts,
+    ctx: &MessageContext<'_>,
+    budget: &Budget,
+    losses: &mut Vec<Loss>,
+) -> Vec<Block> {
     let mut blocks = Vec::new();
     let values = [
         addresses(&mail.from),
@@ -89,10 +86,27 @@ pub(crate) fn head(mail: &MailFacts, ctx: &MessageContext<'_>, budget: &Budget) 
         mail.subject.clone().unwrap_or_default(),
     ];
     let mut rows = vec![row("Field", "Value")];
+    let mut refused: Vec<&str> = Vec::new();
     for (field, value) in TABLE_FIELDS.iter().zip(values) {
-        if !value.is_empty() && budget.add_elements(ROW_ELEMENTS).is_ok() {
-            rows.push(row(field, &value));
+        if value.is_empty() {
+            continue;
         }
+        if refused.is_empty() && budget.add_elements(ROW_ELEMENTS).is_ok() {
+            rows.push(row(field, &value));
+        } else {
+            refused.push(field);
+        }
+    }
+    if !refused.is_empty() {
+        losses.push(loss(
+            "headers",
+            format!(
+                "the header table is cut by the element limit: the rows {} are not written",
+                refused.join(", ")
+            ),
+            LossReason::Limit,
+            Severity::Warning,
+        ));
     }
     if rows.len() > 1 {
         blocks.push(Block::Table {
@@ -179,18 +193,45 @@ fn display_name(name: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-/// One Damaged Info loss per field of [`FACT_FIELDS`] whose value holds bytes that are not
-/// text (read as U+FFFD by `mimeparts`: raw 8-bit bytes that are not UTF-8, RFC 6532, or bytes
-/// of an encoded word that its charset does not allow). A field whose charset is named as one
-/// that cannot be decoded has its loss already ([`Problem::UnknownCharset`]).
+/// One Damaged Info loss per header field whose value, as it reaches the header table or the
+/// mail facts, holds U+FFFD: bytes that are not text, read as replacement characters by
+/// `mimeparts` (raw 8-bit bytes that are not UTF-8, RFC 6532, or bytes of an encoded word that
+/// its charset does not allow). The decoded values are checked (the subject, every display
+/// name and address), and the raw value of the ids and the date, which are kept as written. A
+/// field whose charset is named as one that cannot be decoded has its loss already
+/// ([`Problem::UnknownCharset`]).
 pub(crate) fn header_losses(message: &Message, losses: &mut Vec<Loss>) {
-    for field in FACT_FIELDS {
-        let Some(value) = message.header(field) else {
-            continue;
-        };
-        if !value.contains('\u{FFFD}') {
-            continue;
+    let env = &message.envelope;
+    let bad = |text: &str| text.contains(char::REPLACEMENT_CHARACTER);
+    let bad_list = |list: &[Mailbox]| {
+        list.iter().any(|m| {
+            [&m.name, &m.address, &m.group]
+                .into_iter()
+                .flatten()
+                .any(|t| bad(t))
+        })
+    };
+    let mut fields: Vec<&str> = Vec::new();
+    for (field, list) in [
+        ("From", &env.from),
+        ("To", &env.to),
+        ("Cc", &env.cc),
+        ("Bcc", &env.bcc),
+        ("Reply-To", &env.reply_to),
+    ] {
+        if bad_list(list) {
+            fields.push(field);
         }
+    }
+    if env.subject.as_deref().is_some_and(bad) {
+        fields.push("Subject");
+    }
+    for field in RAW_FACT_FIELDS {
+        if message.header(field).is_some_and(bad) {
+            fields.push(field);
+        }
+    }
+    for field in fields {
         let named = message.problems.iter().any(|p| {
             matches!(p, Problem::UnknownCharset { part, field: f, .. }
                 if part == "0" && f.eq_ignore_ascii_case(field))
@@ -199,8 +240,8 @@ pub(crate) fn header_losses(message: &Message, losses: &mut Vec<Loss>) {
             losses.push(loss(
                 &format!("header/{field}"),
                 format!(
-                    "{field} holds bytes that are not UTF-8 and names no charset for them: \
-                     they are read as replacement characters"
+                    "{field} holds bytes that are not text in its charset (or UTF-8 when none \
+                     is named): they are read as replacement characters"
                 ),
                 LossReason::Damaged,
                 Severity::Info,
@@ -226,7 +267,7 @@ pub(crate) fn read(message: &Message, budget: &Budget, losses: &mut Vec<Loss>) -
         }
     }
     let mut stopped = false;
-    let mut paragraphs = 0usize;
+    let mut lines_read = 0usize;
     for part in &shown {
         let Some(bytes) = part.bytes() else {
             continue;
@@ -239,7 +280,7 @@ pub(crate) fn read(message: &Message, budget: &Budget, losses: &mut Vec<Loss>) -
             &text,
             &part.id,
             budget,
-            &mut paragraphs,
+            &mut lines_read,
             &mut blocks,
             losses,
         );
@@ -320,10 +361,11 @@ fn part_text(part: &Part, bytes: &[u8], losses: &mut Vec<Loss>) -> String {
 
 /// The bytes of a body part as text, by its `charset`. No charset (or US-ASCII): UTF-8 when
 /// the bytes are valid UTF-8, else Windows-1252 with an Info loss (the usual 8-bit charset of
-/// mails without a label; the read is a guess). A label `encoding_rs` knows: decoded by it, a
-/// Damaged loss when bytes were not valid there. A label it does not know (or one WHATWG maps
-/// to the replacement encoding): read as UTF-8 with replacement characters and a Damaged loss
-/// naming the part and the label.
+/// mails without a label; the read is a guess). A label mail-parser knows (its full set:
+/// the WHATWG encodings, UTF-7 and the others, through [`mimeparts::decode_charset`]):
+/// decoded by it, a Damaged loss when bytes were not valid there, a byte order mark dropped. A
+/// label it does not know (or one WHATWG maps to the replacement encoding): read as UTF-8 with
+/// replacement characters and a Damaged loss naming the part and the label.
 fn decode(part: &Part, bytes: &[u8], losses: &mut Vec<Loss>) -> String {
     let at = format!("part/{}", part.id);
     let id = &part.id;
@@ -347,28 +389,29 @@ fn decode(part: &Part, bytes: &[u8], losses: &mut Vec<Loss>) -> String {
             LossReason::Uncertain,
             Severity::Info,
         ));
-        return WINDOWS_1252
-            .decode_without_bom_handling(bytes)
-            .0
-            .into_owned();
+        return mimeparts::decode_charset("windows-1252", bytes)
+            .map(|(text, _)| text)
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned());
     }
     let label = label.unwrap_or_default();
-    match Encoding::for_label(label.as_bytes()).filter(|e| *e != REPLACEMENT) {
-        Some(encoding) => {
-            let (text, had_errors) = encoding.decode_with_bom_removal(bytes);
-            if had_errors {
+    match mimeparts::decode_charset(label, bytes) {
+        Some((text, malformed)) => {
+            if malformed {
                 losses.push(loss(
                     &at,
                     format!(
-                        "part {id} holds bytes that are not valid {}: they are read as \
-                         replacement characters",
-                        encoding.name()
+                        "part {id} holds bytes that are not valid in its charset {}: they are \
+                         read as replacement characters",
+                        shown_label(label)
                     ),
                     LossReason::Damaged,
                     Severity::Info,
                 ));
             }
-            text.into_owned()
+            match text.strip_prefix('\u{FEFF}') {
+                Some(rest) => rest.to_string(),
+                None => text,
+            }
         }
         None => {
             losses.push(loss(
@@ -418,7 +461,16 @@ fn unflow(text: &str, delsp: bool) -> String {
         let rest = &raw[depth..];
         let content = rest.strip_prefix(' ').unwrap_or(rest);
         let signature = content == "-- ";
-        let flowed = !signature && content.ends_with(' ');
+        if signature {
+            // Neither fixed nor flowed (section 4.3): it ends an open paragraph of any depth
+            // and is never joined to it.
+            if let Some((d, acc)) = open.take() {
+                out.push(line_of(d, &acc));
+            }
+            out.push(line_of(depth, content));
+            continue;
+        }
+        let flowed = content.ends_with(' ');
         if let Some((d, acc)) = open.take_if(|(d, _)| *d != depth) {
             out.push(line_of(d, &acc));
         }
@@ -442,8 +494,11 @@ fn unflow(text: &str, delsp: bool) -> String {
 }
 
 /// Adds the paragraphs of `text` (split at blank lines, lines kept apart by hard line breaks)
-/// within the element and text limits and the time. Returns false when a limit stopped the
-/// read, with a Warning loss at `body/<part id>`.
+/// within the element and text limits and the time. Each line is charged as it is read (its
+/// elements, and the paragraph's text up to it), so a refused line ends the read at once and
+/// the lines before it are kept; the time is checked every [`CHECK_LINES`] lines (`count`
+/// counts the lines of the whole body). Returns false when a limit stopped the read, with a
+/// Warning loss at `body/<part id>`.
 fn push_paragraphs(
     text: &str,
     part: &str,
@@ -452,24 +507,9 @@ fn push_paragraphs(
     blocks: &mut Vec<Block>,
     losses: &mut Vec<Loss>,
 ) -> bool {
-    let mut lines: Vec<&str> = Vec::new();
-    let mut flush = |lines: &mut Vec<&str>, blocks: &mut Vec<Block>| -> Result<(), &'static str> {
+    let flush = |lines: &mut Vec<&str>, blocks: &mut Vec<Block>| {
         if lines.is_empty() {
-            return Ok(());
-        }
-        if *count > 0 && count.is_multiple_of(CHECK_EVERY) && budget.check_time().is_err() {
-            return Err("time");
-        }
-        let n = u64::try_from(lines.len()).unwrap_or(u64::MAX);
-        if budget
-            .add_elements(n.saturating_mul(LINE_ELEMENTS))
-            .is_err()
-        {
-            return Err("element");
-        }
-        let bytes = lines.iter().map(|l| l.len() + 1).sum::<usize>();
-        if budget.charge_text(bytes.saturating_sub(1)).is_err() {
-            return Err("text");
+            return;
         }
         let mut inlines = Vec::with_capacity(lines.len() * 2);
         for (i, line) in lines.drain(..).enumerate() {
@@ -479,26 +519,38 @@ fn push_paragraphs(
             inlines.push(Inline::plain(line));
         }
         blocks.push(Block::paragraph(inlines));
-        *count += 1;
-        Ok(())
     };
-    let mut result = Ok(());
+    let mut lines: Vec<&str> = Vec::new();
+    // The text bytes of the paragraph in `lines`, line breaks included.
+    let mut paragraph_bytes = 0usize;
+    let mut stop: Option<&str> = None;
     for line in text.split('\n') {
         if line.trim().is_empty() {
-            result = flush(&mut lines, blocks);
-        } else {
-            lines.push(line);
+            flush(&mut lines, blocks);
+            paragraph_bytes = 0;
+            continue;
         }
-        if result.is_err() {
+        *count += 1;
+        if count.is_multiple_of(CHECK_LINES) && budget.check_time().is_err() {
+            stop = Some("time");
             break;
         }
+        if budget.add_elements(LINE_ELEMENTS).is_err() {
+            stop = Some("element");
+            break;
+        }
+        let bytes = paragraph_bytes + usize::from(!lines.is_empty()) + line.len();
+        if budget.charge_text(bytes).is_err() {
+            stop = Some("text");
+            break;
+        }
+        paragraph_bytes = bytes;
+        lines.push(line);
     }
-    if result.is_ok() {
-        result = flush(&mut lines, blocks);
-    }
-    match result {
-        Ok(()) => true,
-        Err(limit) => {
+    flush(&mut lines, blocks);
+    match stop {
+        None => true,
+        Some(limit) => {
             losses.push(loss(
                 &format!("body/{part}"),
                 format!(
@@ -525,6 +577,8 @@ mod tests {
         assert_eq!(unflow("> a \n>> b", false), "> a \n>> b");
         assert_eq!(unflow("-- \nAnn", false), "-- \nAnn");
         assert_eq!(unflow("end ", false), "end ");
+        assert_eq!(unflow("regards \n-- \nAnn", false), "regards \n-- \nAnn");
+        assert_eq!(unflow("> soft \n> -- \n> Bo", true), "> soft\n> -- \n> Bo");
     }
 
     #[test]

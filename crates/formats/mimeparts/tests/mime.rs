@@ -586,3 +586,19 @@ fn a_multipart_cut_by_depth_is_an_attachment_without_bytes() {
         }]
     );
 }
+
+#[test]
+fn decode_charset_knows_the_full_encoding_set() {
+    assert_eq!(
+        mimeparts::decode_charset("utf-7", b"Hi +AOk-"),
+        Some(("Hi \u{e9}".to_string(), false))
+    );
+    assert_eq!(
+        mimeparts::decode_charset(" ISO-8859-1 ", b"caf\xe9"),
+        Some(("caf\u{e9}".to_string(), false))
+    );
+    let (text, malformed) = mimeparts::decode_charset("utf-8", b"a\xffb").expect("known");
+    assert_eq!((text.as_str(), malformed), ("a\u{FFFD}b", true));
+    assert_eq!(mimeparts::decode_charset("x-unknown-9", b"a"), None);
+    assert_eq!(mimeparts::decode_charset("iso-2022-kr", b"a"), None);
+}

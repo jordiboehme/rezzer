@@ -105,7 +105,7 @@ pub(crate) fn read(
     let mut losses = parts::problem_losses(&message, &caps);
     let mut mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
     body::header_losses(&message, &mut losses);
-    doc.body = body::head(&mail, ctx, budget);
+    doc.body = body::head(&mail, ctx, budget, &mut losses);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
     doc.body.extend(body::read(&message, budget, &mut losses));
     mail.attachments = parts.attachments;

@@ -362,7 +362,7 @@ ab",
     let damaged = losses_at(&r, "part/1");
     assert_eq!(damaged.len(), 1, "{:?}", r.outcome.document.losses);
     assert_eq!(damaged[0].why, LossReason::Damaged);
-    assert!(damaged[0].what.contains("UTF-8"), "{}", damaged[0].what);
+    assert!(damaged[0].what.contains("utf-8"), "{}", damaged[0].what);
 }
 
 #[test]
@@ -666,4 +666,173 @@ fn body_text_is_cut_by_the_element_limit_with_a_loss() {
         (LossReason::Limit, Severity::Warning)
     );
     assert_eq!(r.outcome.completeness, Completeness::Partial);
+}
+
+// Fix round 1.
+
+#[test]
+fn flowed_line_before_the_signature_keeps_the_separator() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: Signature
+Content-Type: text/plain; charset=utf-8; format=flowed
+
+Best regards\x20
+--\x20
+Ann
+",
+    );
+    assert_eq!(
+        paragraphs(&read(&mail)),
+        vec![vec![
+            "Best regards ".to_string(),
+            "-- ".to_string(),
+            "Ann".to_string()
+        ]]
+    );
+    let quoted = crlf(
+        "From: a@example.com
+Subject: Quoted signature
+Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes
+
+> soft\x20
+> --\x20
+> Bo
+",
+    );
+    assert_eq!(
+        paragraphs(&read(&quoted)),
+        vec![vec![
+            "> soft".to_string(),
+            "> -- ".to_string(),
+            "> Bo".to_string()
+        ]]
+    );
+}
+
+/// The text of the loss of a header field with bytes that are not text.
+fn not_text(field: &str) -> String {
+    format!(
+        "{field} holds bytes that are not text in its charset (or UTF-8 when none is named): \
+         they are read as replacement characters"
+    )
+}
+
+#[test]
+fn bad_bytes_in_an_encoded_display_name_are_a_loss() {
+    for (field, other) in [("From", "To"), ("To", "From")] {
+        let mail = crlf(&format!(
+            "{other}: b@example.com
+{field}: =?utf-8?Q?Ann_=FF?= <a@example.com>
+Subject: Name
+
+Hi.
+"
+        ));
+        let r = read(&mail);
+        let at = losses_at(&r, &format!("header/{field}"));
+        assert_eq!(at.len(), 1, "{field}: {:?}", r.outcome.document.losses);
+        assert_eq!(at[0].what, not_text(field));
+        assert_eq!(
+            (at[0].why, at[0].severity),
+            (LossReason::Damaged, Severity::Info)
+        );
+    }
+}
+
+#[test]
+fn header_loss_text_fits_raw_bytes_and_encoded_words() {
+    let encoded = crlf(
+        "From: a@example.com
+Subject: =?utf-8?Q?caf=FF?=
+
+Hi.
+",
+    );
+    let mut raw = b"From: a@example.com\r\nSubject: Caf".to_vec();
+    raw.extend_from_slice(b"\xe9\r\n\r\nHi.\r\n");
+    for mail in [encoded, raw] {
+        let r = read(&mail);
+        let at = losses_at(&r, "header/Subject");
+        assert_eq!(at.len(), 1, "{:?}", r.outcome.document.losses);
+        assert_eq!(at[0].what, not_text("Subject"));
+    }
+}
+
+fn three_fields() -> Vec<u8> {
+    crlf(
+        "From: a@example.com
+To: b@example.net
+Subject: Rows
+
+Hi.
+",
+    )
+}
+
+#[test]
+fn header_rows_refused_by_the_element_limit_are_a_loss() {
+    // Each row costs 3 elements: 8 hold From and To, not Subject.
+    let limits = |max_elements| Limits {
+        max_elements,
+        ..Limits::default()
+    };
+    let r = read_under(
+        &three_fields(),
+        &MessageContext::alone(SourceFormat::Eml),
+        limits(8),
+    );
+    assert_eq!(table(&r, "headers").len(), 3, "{:?}", body(&r));
+    let lost = losses_at(&r, "headers");
+    assert_eq!(lost.len(), 1, "{:?}", r.outcome.document.losses);
+    assert!(lost[0].what.contains("Subject"), "{}", lost[0].what);
+    assert!(!lost[0].what.contains("To"), "{}", lost[0].what);
+    assert_eq!(
+        (lost[0].why, lost[0].severity),
+        (LossReason::Limit, Severity::Warning)
+    );
+    assert_eq!(r.outcome.completeness, Completeness::Partial);
+    // At the table cost every row is written.
+    let r = read_under(
+        &three_fields(),
+        &MessageContext::alone(SourceFormat::Eml),
+        limits(9),
+    );
+    assert_eq!(table(&r, "headers").len(), 4);
+    assert!(losses_at(&r, "headers").is_empty());
+}
+
+#[test]
+fn one_long_paragraph_is_cut_line_by_line() {
+    let lines: String = (0..50).map(|i| format!("Line {i}.\n")).collect();
+    let mail = crlf(&format!("From: a@example.com\nSubject: Long\n\n{lines}"));
+    let limits = Limits {
+        max_elements: 40,
+        ..Limits::default()
+    };
+    let r = read_under(&mail, &MessageContext::alone(SourceFormat::Eml), limits);
+    let kept = paragraphs(&r);
+    assert_eq!(kept.len(), 1, "{:?}", body(&r));
+    assert!(kept[0].len() > 1 && kept[0].len() < 50, "{}", kept[0].len());
+    assert_eq!(kept[0][0], "Line 0.");
+    assert_eq!(losses_at(&r, "body/1").len(), 1);
+}
+
+#[test]
+fn utf7_text_is_decoded() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: Seven
+Content-Type: text/plain; charset=utf-7
+
+Hi +AOk-
+",
+    );
+    let r = read(&mail);
+    assert_eq!(text(&r), "Hi \u{e9}");
+    assert!(
+        losses_at(&r, "part/1").is_empty(),
+        "{:?}",
+        r.outcome.document.losses
+    );
 }
