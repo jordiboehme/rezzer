@@ -1527,3 +1527,29 @@ fn a_write_error_with_several_workers_keeps_each_line_once_and_resume_reads_the_
     drop(guard);
     check_stop_and_resume(&p, &src, &out, &first);
 }
+
+/// Without the `mail` feature an mbox file is a file unit, as before mailboxes: no level, no
+/// mail layout. Run it with `cargo nextest run -p rezzer-collection --no-default-features`.
+#[cfg(not(feature = "mail"))]
+#[test]
+fn without_the_mail_feature_an_mbox_is_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("Inbox"),
+        "From anne@example.org Mon Jan  1 10:00:00 2024\nFrom: anne@example.org\n\
+         Subject: s\nMessage-ID: <x@example.org>\n\nbody\n",
+    )
+    .unwrap();
+    let (pipeline, _) = counting_pipeline("1");
+    let report = convert(&pipeline, &opts(&src, &out)).unwrap();
+    let lines = load(&state(&report.run_dir)).unwrap();
+    let line = lines
+        .entries
+        .get("src/Inbox")
+        .unwrap_or_else(|| panic!("no line src/Inbox"));
+    assert_ne!(line.kind, JournalKind::Level, "{line:?}");
+    assert!(!out.join("mail").exists());
+}

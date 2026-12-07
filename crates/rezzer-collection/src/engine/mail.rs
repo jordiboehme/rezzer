@@ -20,6 +20,7 @@
 //! A mail line never sets `Entry::encrypted`: an S/MIME or PGP body is never opened with a
 //! password, so a run with `--password` has no reason to read the mail again.
 
+use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -36,7 +37,31 @@ use sha2::{Digest, Sha256};
 
 use super::{Ctx, Done, ReadUnit, changed, completeness_name, failed, folders_of, reader_of};
 use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
-use crate::walk::{At, UnitItem};
+use crate::walk::{At, MailItem, UnitItem, stamp_base};
+use mailstore::MailboxRole;
+
+/// The copy order (spec: one Message-ID with different contents is one document): which of
+/// two copies of one mail is the primary, the same in every walk order. `Less` puts `a` first.
+/// Step by step: a copy outside a Sent mailbox first; then the earliest delivery
+/// (`delivered_utc`, an instant, so the clock and its zone never decide alone; a copy without
+/// one after those with one); then the smallest content hash (a copy whose hash is not known
+/// after those with one); then the address bytes, which decide only between copies whose
+/// bytes are equal (any of them gives the same document).
+pub(crate) fn primary_order(
+    a: &MailItem,
+    b: &MailItem,
+    a_address: &str,
+    b_address: &str,
+) -> Ordering {
+    let sent = |m: &MailItem| m.role == MailboxRole::Sent;
+    let delivered = |m: &MailItem| (m.delivered_utc.is_none(), m.delivered_utc);
+    let hash = |m: &MailItem| (m.sha256.is_none(), m.sha256.clone());
+    sent(a)
+        .cmp(&sent(b))
+        .then_with(|| delivered(a).cmp(&delivered(b)))
+        .then_with(|| hash(a).cmp(&hash(b)))
+        .then_with(|| a_address.as_bytes().cmp(b_address.as_bytes()))
+}
 
 /// The suffix of an Apple Mail message whose large parts are kept outside it.
 const PARTIAL_SUFFIX: &str = ".partial.emlx";
@@ -261,8 +286,7 @@ impl Ctx<'_> {
         {
             // The walk's stamp is the hash of the message it saw: another message now is a file
             // that changed while Rezzer was reading.
-            let walked = item
-                .stamp
+            let walked = stamp_base(&item.stamp)
                 .strip_prefix("e:")
                 .and_then(|s| s.split(':').next());
             if walked.is_some_and(|w| w != sha) {
@@ -272,6 +296,15 @@ impl Ctx<'_> {
             notes.extend(note);
             framed = frame;
             bytes = &framed;
+        }
+        // What the walk found about the message (an mbox line), for its document.
+        for note in mailbox.map_or(&[][..], |m| m.notes.as_slice()) {
+            notes.push(Loss {
+                location: "document".to_string(),
+                what: note.clone(),
+                why: LossReason::Uncertain,
+                severity: Severity::Info,
+            });
         }
         let key = message_key(bytes, &source.name, format).map(|k| k.key);
         let main_existed = key.as_ref().is_some_and(|k| {
@@ -290,6 +323,7 @@ impl Ctx<'_> {
             }
             ctx.role = m.role;
             ctx.account.clone_from(&m.account);
+            ctx.copies.clone_from(&m.copies);
         }
         let parts = self.partial_files(item, &source.name);
         ctx.partial = parts.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
@@ -465,7 +499,65 @@ fn unclaimed<'w>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mailstore::MailboxPath;
     use rezzer_model::{MailAttachment, MailRef};
+
+    /// A copy in a mailbox of `role`, delivered at `delivered`, with the hash `sha`.
+    fn copy(role: MailboxRole, delivered: Option<i64>, sha: Option<&str>) -> MailItem {
+        MailItem {
+            key: "k".to_string(),
+            folder: MailboxPath(vec!["Inbox".to_string()]),
+            role,
+            source_format: SourceFormat::Mbox,
+            delivered_utc: delivered,
+            sha256: sha.map(str::to_string),
+            head_from: Vec::new(),
+            labels: Vec::new(),
+            account: None,
+            copies: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Each step decides alone: the expected primary `a` loses every later step and comes
+    /// later by address, so neither a later step nor the walk order can make it first.
+    #[test]
+    fn primary_order_rule() {
+        use MailboxRole::{Other, Sent};
+        let first = |a: &MailItem, b: &MailItem| {
+            assert_eq!(primary_order(a, b, "z", "a"), Ordering::Less);
+            assert_eq!(primary_order(b, a, "a", "z"), Ordering::Greater);
+        };
+        // 1. Outside a Sent mailbox, although delivered later and with a larger hash.
+        first(
+            &copy(Other, Some(200), Some("ff")),
+            &copy(Sent, Some(100), Some("00")),
+        );
+        // 2. The earliest delivery, although its hash is larger.
+        first(
+            &copy(Other, Some(100), Some("ff")),
+            &copy(Other, Some(200), Some("00")),
+        );
+        // A copy without a delivery date comes after one with it.
+        first(
+            &copy(Other, Some(200), Some("ff")),
+            &copy(Other, None, Some("00")),
+        );
+        // 3. The smallest content hash; a copy without one after those with one.
+        first(
+            &copy(Other, Some(100), Some("00")),
+            &copy(Other, Some(100), Some("ff")),
+        );
+        first(
+            &copy(Other, Some(100), Some("ff")),
+            &copy(Other, Some(100), None),
+        );
+        // 4. The address bytes, only between copies with equal bytes.
+        let same = copy(Other, Some(100), Some("aa"));
+        assert_eq!(primary_order(&same, &same, "a", "z"), Ordering::Less);
+        assert_eq!(primary_order(&same, &same, "z", "a"), Ordering::Greater);
+        assert_eq!(primary_order(&same, &same, "a", "a"), Ordering::Equal);
+    }
 
     fn address(n: usize) -> MailAddress {
         MailAddress {

@@ -12,6 +12,11 @@
 //! queue and one the feeder holds while the queue is full. With 16 workers that is about
 //! 2.1 GiB at most, before the readers' own memory.
 //!
+//! The messages of an mbox file (built with the `mail` feature) are read by position from the
+//! file the walk split, on the calling thread, and held in memory for their worker: each at most
+//! `max_file_bytes`, at most `2 * workers + 1` at once as for members. They are not spilled to
+//! a temporary file: the mail reader holds the whole message in memory anyway.
+//!
 //! Archives inside archives (up to `max_container_depth` archives deep, the outermost
 //! counted) are held in memory while they are walked or fed, each at most
 //! `max_nested_container_bytes`: the walker holds at most `max_container_depth - 1` of them
@@ -64,4 +69,7 @@ pub use walk::{
     walk_folder_with,
 };
 #[cfg(feature = "mail")]
-pub use walk::{MailboxReader, header_blocks_read, mailbox_stamp};
+pub use walk::{
+    MailboxReader, MboxPlace, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,
+    messages_hashed,
+};

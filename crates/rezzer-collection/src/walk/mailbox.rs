@@ -32,7 +32,7 @@
 //! stamp ([`mailbox_stamp`]) from every entry listed there. A mailbox the journal holds at that
 //! stamp, unchanged, is carried ([`super::MailboxCheck`]): no header block is read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -40,16 +40,19 @@ use mailstore::{
     DirEntry, DirKind, MailboxPath, MailboxRole, emlx_count_line, id_key, mailbox_role,
     normalize_id, parse_gmail_labels,
 };
+use mailstore::{MboxCaps, MboxEntry, MboxEvent, Splitter};
 use mimeparts::Caps;
 use rezzer_limits::Limits;
+use rezzer_model::MailCopies;
 use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
 use rezzer_read_mail::SourceFormat;
 use sha2::{Digest, Sha256};
 
 use super::{
-    At, ContainerReader, HIDDEN_WHY, LevelItem, MailboxCheck, MailboxStamp, UnitItem, WalkLoss,
-    WalkOptions, Walked, message_stamp,
+    At, COPIES_MARK, ContainerReader, HIDDEN_WHY, LevelItem, MailboxCheck, MailboxStamp, UnitItem,
+    WalkLoss, WalkOptions, Walked, message_stamp,
 };
+use crate::engine::mail::primary_order;
 
 /// The mail facts of a message, read from its header block by the walk of its mailbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,9 +76,15 @@ pub struct MailItem {
     pub head_from: Vec<String>,
     /// The labels of `X-Gmail-Labels`, as written, in order.
     pub labels: Vec<String>,
-    /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`); `None`
-    /// for a Maildir and wherever the layout shows no account.
+    /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`, Thunderbird's
+    /// `Mail/<server>/`); `None` for a Maildir and wherever the layout shows no account.
     pub account: Option<String>,
+    /// How many copies of the mail the walk met in this mailbox and whether their bytes differ;
+    /// `None` for one copy. This item is the primary copy (see the copy order of the engine).
+    pub copies: Option<MailCopies>,
+    /// Info notes the walk found about the message for its document (an mbox body line that
+    /// starts with `From `), each once.
+    pub notes: Vec<String>,
 }
 
 #[cfg(debug_assertions)]
@@ -103,6 +112,51 @@ pub fn header_blocks_read() -> Option<u64> {
     }
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static MBOX_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MESSAGES_HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes of an mbox file split on this thread.
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn count_split(n: u64) {
+    #[cfg(debug_assertions)]
+    MBOX_BYTES.with(|c| c.set(c.get().saturating_add(n)));
+}
+
+/// Counts one message hashed on this thread to order its copies.
+fn count_hashed() {
+    #[cfg(debug_assertions)]
+    MESSAGES_HASHED.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// The bytes of mbox files the walks of this thread split so far, the work of an mbox walk;
+/// `None` in a release build. A test reads it before and after a run.
+pub fn mbox_bytes_split() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MBOX_BYTES.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
+/// The messages the walks of this thread hashed so far to order the copies of one mail (a
+/// Maildir message read only for its header block); `None` in a release build.
+pub fn messages_hashed() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MESSAGES_HASHED.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
 /// The stamp of a mailbox from its message list: `b:` and the SHA-256 (lowercase hex) of the
 /// entries (unique name, size, modification time in nanoseconds) sorted and without repeats,
 /// so the order of a listing never changes it. A message added, removed or changed in size or
@@ -119,6 +173,125 @@ pub fn mailbox_stamp(entries: &[(String, u64, i128)]) -> String {
     }
     let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
     format!("b:{hex}")
+}
+
+/// A copy of a mail met in one mailbox, before the fold: its item, its own place in the
+/// mailbox (the address the copy order takes, so copies with equal bytes are told apart by
+/// where they are, never by walk order) and what the walk makes its unit from.
+struct Met<T> {
+    item: MailItem,
+    place: String,
+    data: T,
+}
+
+/// A unit of the fold: the primary copy of its key, and the copies part of its stamp (empty
+/// for one copy, see [`super::stamp_now`]).
+struct Folded<T> {
+    met: Met<T>,
+    copies: String,
+}
+
+/// The copies of a fold whose hash could not be made, each with its error.
+type Unhashed<T> = Vec<(Met<T>, io::Error)>;
+
+/// The SHA-256 of `bytes`, lowercase hex.
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The SHA-256 of everything `reader` gives, lowercase hex, read in pieces.
+fn hash_stream(mut reader: impl Read) -> io::Result<String> {
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 64 << 10];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Folds the copies of one mail key in `met` into one unit each: the primary by
+/// [`primary_order`], with the number of copies and whether their bytes differ. A copy whose
+/// hash is not known (a Maildir message read for its header block only) is hashed with `hash`
+/// first, counted in [`messages_hashed`], so the hash step of the order and `differ` are known;
+/// only keys met twice or more are hashed. A copy whose hash fails is given back with the
+/// error and counts for nothing. The units come in the order their keys were first met.
+fn fold<T>(
+    met: Vec<Met<T>>,
+    mut hash: impl FnMut(&T) -> io::Result<String>,
+) -> (Vec<Folded<T>>, Unhashed<T>) {
+    let mut groups: Vec<Vec<Met<T>>> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for m in met {
+        match at.get(&m.item.key) {
+            Some(i) => groups[*i].push(m),
+            None => {
+                at.insert(m.item.key.clone(), groups.len());
+                groups.push(vec![m]);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(groups.len());
+    let mut failed = Vec::new();
+    for group in groups {
+        if group.len() == 1 {
+            out.extend(group.into_iter().map(|met| Folded {
+                met,
+                copies: String::new(),
+            }));
+            continue;
+        }
+        let mut known: Vec<Met<T>> = Vec::with_capacity(group.len());
+        for mut m in group {
+            if m.item.sha256.is_none() {
+                count_hashed();
+                match hash(&m.data) {
+                    Ok(sha) => m.item.sha256 = Some(sha),
+                    Err(e) => {
+                        failed.push((m, e));
+                        continue;
+                    }
+                }
+            }
+            known.push(m);
+        }
+        known.sort_by(|a, b| primary_order(&a.item, &b.item, &a.place, &b.place));
+        let mut hashes: Vec<&str> = known
+            .iter()
+            .filter_map(|m| m.item.sha256.as_deref())
+            .collect();
+        hashes.sort_unstable();
+        let count = known.len();
+        let differ = hashes.windows(2).any(|w| w[0] != w[1]);
+        // The copies part: the count and a short hash of every copy's hash, so a copy that
+        // comes, goes or changes changes the primary's stamp.
+        let copies = if count >= 2 {
+            let all = sha256_hex(hashes.join("\n").as_bytes());
+            format!("{COPIES_MARK}c{count}:{}", &all[..16])
+        } else {
+            String::new()
+        };
+        let Some(mut primary) = known.into_iter().next() else {
+            continue;
+        };
+        if count >= 2 {
+            primary.item.copies = Some(MailCopies {
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+                differ,
+            });
+        }
+        out.push(Folded {
+            met: primary,
+            copies,
+        });
+    }
+    (out, failed)
 }
 
 /// The folders of a Maildir that hold message files, in the order they are walked: a message
@@ -535,8 +708,7 @@ impl Maildir<'_> {
         }
     }
 
-    /// Walks the messages: one unit per mail key, the first by unique name bytes; every other
-    /// copy is a not-read line.
+    /// Walks the messages: one unit per mail key, its copies folded into it (see [`fold`]).
     pub(super) fn walk(&self) -> Messages {
         self.walk_with(&mut walk_all)
     }
@@ -573,7 +745,7 @@ impl Maildir<'_> {
                 .as_encoded_bytes()
                 .cmp(b.unique_raw.as_encoded_bytes())
         });
-        let mut keys: HashSet<String> = HashSet::new();
+        let mut met: Vec<Met<Found>> = Vec::new();
         for f in found {
             if out.cancelled || self.opts.cancelled() {
                 out.cancelled = true;
@@ -592,29 +764,46 @@ impl Maildir<'_> {
                     continue;
                 }
             };
-            if !keys.insert(item.key.clone()) {
-                let why = format!(
-                    "another copy of the mail {} in this mailbox, read once",
-                    item.key
-                );
-                out.losses.push(self.loss(&f.unique, at, "file", why));
-                continue;
-            }
+            met.push(Met {
+                item,
+                place: rel(self.dirs, &[OsStr::new(&f.unique)]),
+                data: f,
+            });
+        }
+        let (units, failed) = fold(met, |f: &Found| self.hash_message(f));
+        for (m, e) in failed {
+            let f = m.data;
+            out.unknown.push(self.address.to_string());
+            let at = rel(self.dirs, &[OsStr::new(f.dir), &f.name]);
+            out.losses
+                .push(self.loss(&f.unique, at, "file", reason(&e)));
+        }
+        for Folded { met, copies } in units {
+            let (item, f) = (met.item, met.data);
             let mut dirs = self.dirs.to_vec();
             dirs.push(OsString::from(f.dir));
             out.units.push(UnitItem {
                 address: format!("{}/{}", self.address, item.key),
                 parent: self.address.to_string(),
                 leaf: item.key.clone(),
-                source_rel: rel(self.dirs, &[OsStr::new(&f.unique)]),
+                source_rel: met.place,
                 size: f.meta.size,
-                stamp: message_stamp(&f.meta),
+                stamp: format!("{}{copies}", message_stamp(&f.meta)),
                 at: At::MailFile { dirs, name: f.name },
                 mail: Some(Box::new(item)),
             });
         }
         out.settle();
         out
+    }
+
+    /// The SHA-256 of the whole message file `f`, streamed.
+    fn hash_message(&self, f: &Found) -> io::Result<String> {
+        let sub = self.folder.sub_os(OsStr::new(f.dir))?;
+        let file = sub
+            .open_file(&f.name)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        hash_stream(&file)
     }
 
     /// Reads the header block of the message `f` and makes its mail item; the error is the
@@ -679,6 +868,8 @@ impl Maildir<'_> {
                 .map(parse_gmail_labels)
                 .unwrap_or_default(),
             account: None,
+            copies: None,
+            notes: Vec::new(),
         })
     }
 }
@@ -1168,8 +1359,8 @@ impl AppleBox<'_> {
         }
     }
 
-    /// Walks the messages: one unit per mail key, the first by source path bytes; every other
-    /// copy is a not-read line. Carries the mailbox when `check` says it is unchanged.
+    /// Walks the messages: one unit per mail key, its copies folded into it (see [`fold`]).
+    /// Carries the mailbox when `check` says it is unchanged.
     pub(super) fn walk_with(&self, check: &mut MailboxCheck<'_>) -> Messages {
         let mut out = Messages::default();
         if self.opts.cancelled() {
@@ -1201,9 +1392,9 @@ impl AppleBox<'_> {
             return out;
         }
         found.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
-        let mut keys: HashSet<String> = HashSet::new();
         // The `Messages/` folder of the last message: the messages of one folder share it.
         let mut open: Option<(Vec<OsString>, Folder)> = None;
+        let mut met: Vec<Met<EmlxFile>> = Vec::new();
         for f in found {
             if out.cancelled || self.opts.cancelled() {
                 out.cancelled = true;
@@ -1221,19 +1412,24 @@ impl AppleBox<'_> {
                     continue;
                 }
             };
-            if !keys.insert(item.key.clone()) {
-                let why = format!(
-                    "another copy of the mail {} in this mailbox, read once",
-                    item.key
-                );
-                out.losses
-                    .push(self.loss(&lossy, f.rel.clone(), "file", &why));
-                continue;
-            }
+            met.push(Met {
+                item,
+                place: f.rel.clone(),
+                data: f,
+            });
+        }
+        // Every `.emlx` item has its hash: the fold never asks for one.
+        let (units, _) = fold(met, |_: &EmlxFile| {
+            Err(io::Error::other(
+                "an .emlx message is hashed when it is walked",
+            ))
+        });
+        for Folded { met, copies } in units {
+            let (item, f) = (met.item, met.data);
             let sha = item.sha256.clone().unwrap_or_default();
             let stamp = match &f.parts {
-                Some(parts) => format!("e:{sha}:{parts}"),
-                None => format!("e:{sha}"),
+                Some(parts) => format!("e:{sha}:{parts}{copies}"),
+                None => format!("e:{sha}{copies}"),
             };
             out.units.push(UnitItem {
                 address: format!("{}/{}", self.address, item.key),
@@ -1394,6 +1590,8 @@ impl AppleBox<'_> {
                 .map(parse_gmail_labels)
                 .unwrap_or_default(),
             account: self.account.map(str::to_string),
+            copies: None,
+            notes: Vec::new(),
         })
     }
 }
@@ -1678,6 +1876,7 @@ impl ContainerReader for MailboxReader<'_> {
                 })
                 .into_iter()
                 .collect(),
+            mbox_places: Vec::new(),
         };
         walked.unknown_levels.sort();
         walked.unknown_levels.dedup();
@@ -1687,6 +1886,421 @@ impl ContainerReader for MailboxReader<'_> {
         walked.losses.sort_by(|a, b| {
             (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
         });
+        Ok(walked)
+    }
+}
+
+/// The Info note of a body line of an mbox message that starts with `From ` and has no date.
+pub(crate) const UNDATED_FROM_NOTE: &str =
+    "a body line starting with From has no date and was kept as text";
+
+/// The Info note of a line of an mbox message that may be a separator but was kept as text.
+pub(crate) const POSSIBLE_SEPARATOR_NOTE: &str =
+    "possible separator kept as text, messages may be merged";
+
+/// The account folder of a Thunderbird profile above an mbox file: the nearest folder above it
+/// that is a Thunderbird account folder (a `ThunderbirdChildren` folder not named `.sbd`, which
+/// holds the account's mbox files with their `.msf` indexes), the run root too. `root` is the
+/// run root (its name and kind), `chain` the folders below it down to the folder that holds
+/// the file. `None` when the layout shows none (a plain folder of mbox files, a Takeout
+/// folder).
+pub(super) fn thunderbird_account(
+    root: (&str, DirKind),
+    chain: &[(String, DirKind)],
+) -> Option<String> {
+    std::iter::once(root)
+        .chain(chain.iter().map(|(n, k)| (n.as_str(), *k)))
+        .rev()
+        .find(|(name, kind)| {
+            *kind == DirKind::ThunderbirdChildren && !has_suffix_ci(name.as_bytes(), ".sbd")
+        })
+        .map(|(name, _)| name.to_string())
+}
+
+/// The mailbox segment of an mbox file named `name`: the name without `.mbox` (ASCII case
+/// ignored, a Takeout file), the whole name when no name would be left.
+pub(super) fn mbox_file_segment(name: &str) -> String {
+    let stem = if has_suffix_ci(name.as_bytes(), ".mbox") {
+        &name[..name.len() - ".mbox".len()]
+    } else {
+        name
+    };
+    match stem {
+        "" | "." | ".." => name.to_string(),
+        stem => stem.to_string(),
+    }
+}
+
+/// The message of the mbox span `offset`, `len` of `file`, as a reader gets it: without its
+/// separator line and unquoted ([`mailstore::unquote`]). Read by position from the open
+/// handle; a span the file no longer holds whole is an `UnexpectedEof` error.
+pub(crate) fn mbox_message(file: &std::fs::File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut raw = Vec::with_capacity(usize::try_from(len).unwrap_or(0).min(64 << 20));
+    reader.take(len).read_to_end(&mut raw)?;
+    if raw.len() as u64 != len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the file changed while it was read",
+        ));
+    }
+    let body = raw
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(raw.len(), |i| i + 1);
+    Ok(mailstore::unquote(&raw[body..]))
+}
+
+/// A message of an mbox found by the split, with its notes.
+struct MboxFound {
+    entry: MboxEntry,
+    notes: Vec<String>,
+}
+
+/// A reader of one mbox file: its messages as units of the mailbox's level, each named by its
+/// mail key, its copies folded (see [`fold`]).
+///
+/// The file is split once ([`Splitter`], with `max_message_bytes` the per-unit file limit and
+/// `max_head_bytes` the header cap of the MIME reader), streaming: only the header block of the
+/// current message is held. A message's unit has the stamp `m:<sha256>` of its unquoted
+/// contents and its byte range ([`At::MboxRange`]): a message whose bytes stay keeps its unit
+/// when others come or go. Its key comes from its header block; a message without a Message-ID
+/// is read whole once more for its content key, within `max_file_bytes`.
+///
+/// Not read, each a line of the level: a message larger than `max_file_bytes` (its number and
+/// size), the bytes before the first separator, a line there that may start a message, a
+/// message whose header block passes the cap or holds no mail header, and the rest of a file
+/// that cannot be read (the level is then unknown). A body line that starts with `From ` is an
+/// Info note of its message ([`MailItem::notes`]).
+///
+/// Work: the bytes split ([`mbox_bytes_split`]), one more read of a message without a
+/// Message-ID.
+pub struct MboxReader<'f> {
+    file: &'f std::fs::File,
+    rel: String,
+    path: MailboxPath,
+    account: Option<String>,
+    caps: Caps,
+    number: usize,
+}
+
+impl<'f> MboxReader<'f> {
+    /// The mbox `file` open for reading, at the source-relative path `rel`, the mailbox `path`
+    /// (empty when not known), with the default caps, no account and the number 0.
+    pub fn new(file: &'f std::fs::File, rel: impl Into<String>, path: MailboxPath) -> Self {
+        MboxReader {
+            file,
+            rel: rel.into(),
+            path,
+            account: None,
+            caps: Caps::default(),
+            number: 0,
+        }
+    }
+
+    /// The same reader with the `account` folder the store layout shows.
+    #[must_use]
+    pub fn with_account(mut self, account: Option<String>) -> Self {
+        self.account = account;
+        self
+    }
+
+    /// The same reader with `caps`: `max_header_bytes` caps each header block kept,
+    /// `max_list_items` the From addresses kept.
+    #[must_use]
+    pub fn with_caps(mut self, caps: Caps) -> Self {
+        self.caps = caps;
+        self
+    }
+
+    /// The same reader giving its units the mbox number `number` ([`At::MboxRange::mbox`]).
+    #[must_use]
+    pub fn with_number(mut self, number: usize) -> Self {
+        self.number = number;
+        self
+    }
+
+    /// A not-read line of the level at `address` for the entry `name`.
+    fn loss(&self, address: &str, name: &str, what: &str, why: String) -> WalkLoss {
+        WalkLoss {
+            address: if name.is_empty() {
+                address.to_string()
+            } else {
+                format!("{address}/{name}")
+            },
+            parent: address.to_string(),
+            source_rel: self.rel.clone(),
+            what: what.to_string(),
+            why,
+        }
+    }
+
+    /// The mail item of the message `found`; the error is the not-read reason.
+    fn item(&self, found: &MboxFound) -> Result<MailItem, NotRead> {
+        let entry = &found.entry;
+        let cap = self.caps.max_header_bytes;
+        if entry.head_cut {
+            return Err(NotRead::fixed(format!(
+                "its header block is larger than {cap} bytes (max_header_bytes), not read"
+            )));
+        }
+        let message = mimeparts::parse(&entry.head, &self.caps)
+            .map_err(|_| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
+        let env = &message.envelope;
+        let key = match env.message_id.as_deref().and_then(normalize_id) {
+            // The key the read makes from the same Message-ID.
+            Some(id) => id_key(&id).as_str().to_string(),
+            None => {
+                // A content key needs the first body part: the message is read once more.
+                let bytes = mbox_message(self.file, entry.offset, entry.len)
+                    .map_err(|e| NotRead::io(&e))?;
+                if sha256_hex(&bytes) != entry.sha256 {
+                    return Err(NotRead::io(&io::Error::other(
+                        "the file changed while it was read",
+                    )));
+                }
+                rezzer_read_mail::message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox)
+                    .ok_or_else(|| NotRead::fixed(WHY_NO_HEADER.to_string()))?
+                    .key
+            }
+        };
+        Ok(MailItem {
+            key,
+            folder: self.path.clone(),
+            role: mailbox_role(&self.path, true),
+            source_format: SourceFormat::Mbox,
+            delivered_utc: env.delivered.as_ref().and_then(|d| d.utc_seconds),
+            sha256: Some(entry.sha256.clone()),
+            head_from: addresses(&env.from, self.caps.max_list_items),
+            labels: env
+                .gmail_labels
+                .as_deref()
+                .map(parse_gmail_labels)
+                .unwrap_or_default(),
+            account: self.account.clone(),
+            copies: None,
+            notes: found.notes.clone(),
+        })
+    }
+}
+
+/// The name a message of an mbox is read under: a plain mail.
+pub(crate) const MBOX_MESSAGE_NAME: &str = "message.eml";
+
+impl ContainerReader for MboxReader<'_> {
+    fn id(&self) -> &'static str {
+        "mbox"
+    }
+
+    /// Splits the mbox under `address` (its own level): its level, one unit per mail key and a
+    /// line per part that is not read. An I/O error at the start is the error; one later ends
+    /// the split with a line, and the level is unknown.
+    fn walk(&self, address: &str, limits: &Limits, opts: &WalkOptions) -> io::Result<Walked> {
+        if opts.cancelled() {
+            return Ok(Walked {
+                cancelled: true,
+                ..Walked::default()
+            });
+        }
+        let max = limits.max_file_bytes;
+        let caps = MboxCaps {
+            max_message_bytes: max,
+            max_head_bytes: self.caps.max_header_bytes,
+        };
+        let mut start = self.file;
+        start.seek(SeekFrom::Start(0))?;
+        let mut walked = Walked {
+            complete: true,
+            ..Walked::default()
+        };
+        let mut losses: Vec<WalkLoss> = Vec::new();
+        let mut found: Vec<MboxFound> = Vec::new();
+        let mut notes: HashMap<u64, Vec<String>> = HashMap::new();
+        // Each note once per message: a message with many such lines gets one of each kind.
+        fn note(notes: &mut HashMap<u64, Vec<String>>, index: u64, text: &str) {
+            let list = notes.entry(index).or_default();
+            if !list.iter().any(|n| n == text) {
+                list.push(text.to_string());
+            }
+        }
+        let room = limits.max_container_entries;
+        let mut lines: u64 = 0;
+        let mut split: u64 = 0;
+        let mut cut = false;
+        for event in Splitter::new(io::BufReader::new(self.file), caps) {
+            // Per event: a stop ends the split before the next message is looked at.
+            if opts.cancelled() {
+                walked.cancelled = true;
+                break;
+            }
+            let event = match event {
+                Ok(event) => event,
+                Err(e) => {
+                    losses.push(self.loss(
+                        address,
+                        "",
+                        "entries",
+                        format!(
+                            "the rest of the file could not be read ({}), not read",
+                            reason(&e)
+                        ),
+                    ));
+                    cut = true;
+                    break;
+                }
+            };
+            let line = matches!(
+                event,
+                MboxEvent::Message(_)
+                    | MboxEvent::TooLarge { .. }
+                    | MboxEvent::Preamble { .. }
+                    | MboxEvent::PossibleSeparator { index: None, .. }
+            );
+            if line && lines >= room {
+                losses.push(self.loss(
+                    address,
+                    "",
+                    "entries",
+                    format!(
+                        "more messages in {} not walked; {}",
+                        self.rel,
+                        super::folder::limit_hint(room)
+                    ),
+                ));
+                walked.complete = false;
+                cut = true;
+                break;
+            }
+            lines += u64::from(line);
+            match event {
+                MboxEvent::Message(entry) => {
+                    split += entry.len;
+                    let notes = notes.remove(&entry.index).unwrap_or_default();
+                    found.push(MboxFound { entry, notes });
+                }
+                MboxEvent::TooLarge { index, len, .. } => {
+                    split += len;
+                    notes.remove(&index);
+                    let n = index + 1;
+                    losses.push(self.loss(
+                        address,
+                        &format!("message-{n}"),
+                        "message",
+                        format!(
+                            "message {n} has {len} bytes in the file and is larger than \
+                             max_file_bytes ({max} bytes), not read"
+                        ),
+                    ));
+                }
+                MboxEvent::Preamble { len } => {
+                    split += len;
+                    losses.push(self.loss(
+                        address,
+                        "preamble",
+                        "text",
+                        format!(
+                            "{len} bytes before the first separator line are no message, not read"
+                        ),
+                    ));
+                }
+                MboxEvent::UndatedFrom {
+                    index: Some(index), ..
+                } => note(&mut notes, index, UNDATED_FROM_NOTE),
+                // In the bytes before the first separator: said with them.
+                MboxEvent::UndatedFrom { index: None, .. } => {}
+                MboxEvent::PossibleSeparator {
+                    index: Some(index), ..
+                } => note(&mut notes, index, POSSIBLE_SEPARATOR_NOTE),
+                MboxEvent::PossibleSeparator { index: None, line } => {
+                    losses.push(self.loss(
+                        address,
+                        &format!("line-{line}"),
+                        "line",
+                        format!(
+                            "line {line} is before the first separator line and may start a \
+                             message: {POSSIBLE_SEPARATOR_NOTE}; not read"
+                        ),
+                    ));
+                }
+            }
+        }
+        count_split(split);
+        let mut met: Vec<Met<MboxEntry>> = Vec::with_capacity(found.len());
+        for f in found {
+            if walked.cancelled || opts.cancelled() {
+                walked.cancelled = true;
+                break;
+            }
+            let n = f.entry.index + 1;
+            match self.item(&f) {
+                Ok(item) => met.push(Met {
+                    item,
+                    // Its place in the file, for copies with equal bytes only.
+                    place: format!("{:020}", f.entry.offset),
+                    data: f.entry,
+                }),
+                Err(not_read) => {
+                    cut |= not_read.io;
+                    losses.push(self.loss(
+                        address,
+                        &format!("message-{n}"),
+                        "message",
+                        format!("message {n}: {}", not_read.why),
+                    ));
+                }
+            }
+        }
+        // Every mbox item has its hash: the fold never asks for one.
+        let (units, _) = fold(met, |_: &MboxEntry| {
+            Err(io::Error::other(
+                "an mbox message is hashed when it is split",
+            ))
+        });
+        for Folded { met, copies } in units {
+            let (item, entry) = (met.item, met.data);
+            walked.units.push(UnitItem {
+                address: format!("{address}/{}", item.key),
+                parent: address.to_string(),
+                leaf: item.key.clone(),
+                // No byte position: a message keeps its source when others come or go.
+                source_rel: format!("{}/{}", self.rel, item.key),
+                size: entry.len,
+                stamp: format!("m:{}{copies}", entry.sha256),
+                at: At::MboxRange {
+                    mbox: self.number,
+                    offset: entry.offset,
+                    len: entry.len,
+                },
+                mail: Some(Box::new(item)),
+            });
+        }
+        if self.path.0.is_empty() {
+            losses.push(self.loss(address, "", "folder", WHY_FOLDER_UNKNOWN.to_string()));
+        }
+        let name = self.rel.rsplit('/').next().unwrap_or_default();
+        walked.levels.push(LevelItem {
+            address: address.to_string(),
+            parent: String::new(),
+            title: if self.path.0.is_empty() {
+                name.to_string()
+            } else {
+                self.path.0.join("/")
+            },
+            source_rel: self.rel.clone(),
+        });
+        if cut {
+            // What was not split is not known: the level's old lines stay.
+            walked.unknown_levels.push(address.to_string());
+        }
+        walked.complete &= !walked.cancelled;
+        walked
+            .units
+            .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+        losses.sort_by(|a, b| {
+            (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
+        });
+        walked.losses = losses;
         Ok(walked)
     }
 }

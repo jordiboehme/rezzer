@@ -302,6 +302,10 @@ pub fn walk_folder_mail<'c>(
             }
             Pending::Container { name, leaf, meta } => {
                 let address = join(&top.address, &leaf);
+                #[cfg(feature = "mail")]
+                if let Some(place) = st.mbox_place(&top.kind, &name, &address) {
+                    st.walked.mbox_places.push(place);
+                }
                 st.walked.containers.push(UnitItem {
                     address,
                     parent: top.address.clone(),
@@ -426,6 +430,10 @@ pub fn walk_folder_mail<'c>(
     walked
         .mailboxes
         .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+    #[cfg(feature = "mail")]
+    walked
+        .mbox_places
+        .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
     walked.losses.sort_by(|a, b| {
         (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
     });
@@ -511,6 +519,28 @@ impl State<'_, '_> {
     #[cfg(feature = "mail")]
     fn account_of(&self, kind: &Kind) -> Option<String> {
         mailbox::apple_account((&self.root_name, self.root_kind), &kind.chain)
+    }
+
+    /// Where the container file `name` (at `address`) in the folder of `kind` stands in a mail
+    /// store, should it be an mbox: its mailbox name (the folders above it as
+    /// [`mailstore::mailbox_path`] names them, then the file name without `.mbox`, an mbox file
+    /// being the last level) and the Thunderbird account above it. `None` when the walk takes
+    /// every folder as plain.
+    #[cfg(feature = "mail")]
+    fn mbox_place(&self, kind: &Kind, name: &OsStr, address: &str) -> Option<super::MboxPlace> {
+        kind.dir?;
+        let mut levels = kind.chain.clone();
+        levels.push((
+            mailbox::mbox_file_segment(&name.to_string_lossy()),
+            mailstore::DirKind::Plain,
+        ));
+        let path = mailstore::mailbox_path(self.root_kind, &levels)
+            .unwrap_or_else(|| mailstore::MailboxPath(Vec::new()));
+        Some(super::MboxPlace {
+            address: address.to_string(),
+            path,
+            account: mailbox::thunderbird_account((&self.root_name, self.root_kind), &kind.chain),
+        })
     }
 
     /// The title of the level of the folder `name` of `kind`.

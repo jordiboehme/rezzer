@@ -481,21 +481,14 @@ fn one_mail_twice_in_a_mailbox_is_one_unit() {
     let u = &w.units[0];
     assert_eq!(u.address, format!("run/Mail/{}", key_of(&m)));
     assert_eq!(u.source_rel, "Mail/1.host");
-    let mut got = losses(&w);
-    got.sort();
-    let why = format!(
-        "another copy of the mail {} in this mailbox, read once",
-        key_of(&m)
-    );
+    // The copy under another unique name folds into the unit: no line of its own. The same
+    // unique name in new/ and cur/ is one message file, named once.
     assert_eq!(
-        got,
-        [
-            (
-                "run/Mail/1.host",
-                "the same Maildir message as cur/1.host:2,S, read once"
-            ),
-            ("run/Mail/2.host", why.as_str()),
-        ]
+        losses(&w),
+        [(
+            "run/Mail/1.host",
+            "the same Maildir message as cur/1.host:2,S, read once"
+        )]
     );
 }
 
@@ -1958,4 +1951,455 @@ fn losses_of_one_name_in_two_folders_stay_once_each() {
         assert_eq!(lines[1].0, format!("{two}/3.emlx"), "run {run}: {lines:?}");
         assert!(lines[1].1.contains("no byte count"), "run {run}: {lines:?}");
     }
+}
+
+// Task 17b-1: mbox files as mailboxes and the copy order.
+
+/// One message of an mbox: a separator line, then a mail with the Message-ID `id`, the
+/// topmost Received date `received` and the body `body`, closed by an empty line so a message
+/// appended after it leaves its bytes as they are.
+fn mbox_message(id: &str, received: &str, body: &str) -> String {
+    format!(
+        "From anne@example.org Mon Jan  1 10:00:00 2024\n\
+         Received: from mx.example.org by mail.example.org; {received}\n\
+         From: Anne <anne@example.org>\n\
+         To: bert@example.org\n\
+         Subject: mbox mail\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\n\
+         Message-ID: <{id}>\n\
+         Content-Type: text/plain; charset=utf-8\n\n\
+         {body}\n\n"
+    )
+}
+
+/// The message `mbox_message` makes, as a reader gets it: without its separator line.
+fn contents(message: &str) -> &str {
+    &message[message.find('\n').unwrap() + 1..]
+}
+
+/// Bytes the mbox splits of this thread read so far; `None` in a release build.
+fn split_by<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
+    let before = rezzer_collection::mbox_bytes_split();
+    let got = f();
+    let after = rezzer_collection::mbox_bytes_split();
+    (got, before.zip(after).map(|(b, a)| a - b))
+}
+
+/// The unit lines of the journal's final state under the level `level`: (address, stamp).
+fn units_under(run_dir: &Path, level: &str) -> Vec<(String, String)> {
+    final_lines(run_dir)
+        .into_values()
+        .filter(|e| e.kind == rezzer_collection::JournalKind::Unit && e.parent == level)
+        .map(|e| (e.address, e.stamp))
+        .collect()
+}
+
+/// The frontmatter value of `key` in the document of the mail `key_of`.
+fn doc_of(out: &Path, key: &str) -> String {
+    std::fs::read_to_string(out.join(format!("mail/{key}.md")))
+        .unwrap_or_else(|e| panic!("no document of {key}: {e}"))
+}
+
+#[test]
+fn delivery_dates_compare_as_instants() {
+    // 10:00 at +0200 is 08:00 UTC: earlier than 09:30 at +0000, although its clock reads later.
+    let early = mbox_message(
+        "instants@example.org",
+        "Mon, 1 Jan 2024 10:00:00 +0200",
+        "the early copy",
+    );
+    let late = mbox_message(
+        "instants@example.org",
+        "Mon, 1 Jan 2024 09:30:00 +0000",
+        "the late copy",
+    );
+    // Either file order: the walk order never picks the copy.
+    for (n, file) in [format!("{late}{early}"), format!("{early}{late}")]
+        .iter()
+        .enumerate()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        put(&src, "Inbox", file.as_bytes());
+        let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+        assert_eq!(r.summary.read, 1, "order {n}: {r:?}");
+        let doc = doc_of(&out, &key_of(contents(&early)));
+        assert!(doc.contains("the early copy"), "order {n}: {doc}");
+        assert!(!doc.contains("the late copy"), "order {n}: {doc}");
+    }
+}
+
+#[test]
+fn mbox_messages_are_units_by_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message("a@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "one");
+    // A quoted `>From ` body line: the hash is over the unquoted contents.
+    let b = mbox_message(
+        "b@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "two\n>From here on",
+    );
+    put(&src, "Inbox", format!("{a}{b}").as_bytes());
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    let unquoted_b = contents(&b).replace(">From here", "From here");
+    let mut want = vec![
+        (
+            format!("src/Inbox/{}", key_of(contents(&a))),
+            format!("m:{}", sha256_hex(contents(&a).as_bytes())),
+        ),
+        (
+            format!("src/Inbox/{}", key_of(&unquoted_b)),
+            format!("m:{}", sha256_hex(unquoted_b.as_bytes())),
+        ),
+    ];
+    want.sort();
+    assert_eq!(units_under(&r.run_dir, "src/Inbox"), want);
+    let lines = final_lines(&r.run_dir);
+    let line = &lines[&want[0].0];
+    // No byte position in the source: a message keeps its source when others come or go.
+    assert!(line.source.starts_with("Inbox/"), "{line:?}");
+    assert!(!line.source.contains('#'), "{line:?}");
+    let doc = doc_of(&out, &key_of(&unquoted_b));
+    let tags = doc.lines().find(|l| l.starts_with("tags:")).unwrap();
+    assert!(tags.contains("\"mbox\""), "{tags}");
+    assert!(tags.contains("\"folder-inbox\""), "{tags}");
+    assert!(doc.contains("From here on"), "{doc}");
+    assert!(!doc.contains(">From here on"), "{doc}");
+}
+
+#[test]
+fn two_copies_in_one_mailbox_fold_into_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let one = mbox_message(
+        "fold@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "first",
+    );
+    let two = mbox_message(
+        "fold@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "second",
+    );
+    let key = key_of(contents(&one));
+    put(&src, "Inbox", format!("{one}{two}").as_bytes());
+    // A Maildir with two copies of one Message-ID under two unique names.
+    let m1 = mail(Some("md-fold@example.org"), "one");
+    let m2 = mail(Some("md-fold@example.org"), "two");
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1700000001.M1.host:2,S", m1.as_bytes());
+    put(&src, "Mail/cur/1700000002.M1.host:2,S", m2.as_bytes());
+    let opts = convert_opts(&src, &out);
+    let hashed_before = rezzer_collection::messages_hashed();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    let hashed = hashed_before
+        .zip(rezzer_collection::messages_hashed())
+        .map(|(b, a)| a - b);
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    assert_eq!(r.summary.not_read, 0, "{r:?}");
+    assert_eq!(units_under(&r.run_dir, "src/Inbox").len(), 1);
+    assert_eq!(units_under(&r.run_dir, "src/Mail").len(), 1);
+    if let Some(n) = hashed {
+        assert_eq!(n, 2, "both Maildir copies are hashed to order them");
+    }
+    for k in [key.clone(), key_of(&m1)] {
+        let doc = doc_of(&out, &k);
+        assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+        assert!(doc.contains("mail_copies_differ: true\n"), "{doc}");
+    }
+    // One copy goes: the document no longer says two copies.
+    put(&src, "Inbox", one.as_bytes());
+    std::fs::remove_file(src.join("Mail/cur/1700000002.M1.host:2,S")).unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    for k in [key.clone(), key_of(&m1)] {
+        let doc = doc_of(&out, &k);
+        assert!(!doc.contains("mail_copies"), "{doc}");
+    }
+    // A copy comes again: read again, two copies.
+    put(&src, "Inbox", format!("{one}{two}").as_bytes());
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 1, 0), "{r:?}");
+    assert!(doc_of(&out, &key).contains("mail_copies: 2\n"));
+}
+
+#[test]
+fn deleting_an_earlier_message_rereads_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..3)
+        .map(|n| {
+            mbox_message(
+                &format!("del{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    put(&src, "Inbox", msgs.concat().as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    put(&src, "Inbox", msgs[1..].concat().as_bytes());
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 2, 1), "{r:?}");
+    assert!(
+        !out.join(format!("mail/{}.md", key_of(contents(&msgs[0]))))
+            .exists()
+    );
+    assert!(
+        out.join(format!("mail/{}.md", key_of(contents(&msgs[1]))))
+            .exists()
+    );
+}
+
+#[test]
+fn appended_mail_converts_only_the_new_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..3)
+        .map(|n| {
+            mbox_message(
+                &format!("app{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    put(&src, "Inbox", msgs[..2].concat().as_bytes());
+    let opts = convert_opts(&src, &out);
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    #[cfg(debug_assertions)]
+    assert!(split.is_some(), "a debug build counts split bytes");
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(
+            n,
+            msgs[..2].concat().len() as u64,
+            "the first run splits the file"
+        );
+    }
+    put(&src, "Inbox", msgs.concat().as_bytes());
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (1, 2, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(
+            n,
+            msgs.concat().len() as u64,
+            "a changed file is split again"
+        );
+    }
+    assert!(
+        out.join(format!("mail/{}.md", key_of(contents(&msgs[2]))))
+            .exists()
+    );
+    // Unchanged: not split at all.
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(n, 0, "an unchanged mbox is not split again");
+    }
+}
+
+#[test]
+fn oversized_is_a_not_read_line_and_undated_is_an_info_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let undated = mbox_message(
+        "undated@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "first line\nFrom the start of the week on, we meet",
+    );
+    let big = mbox_message(
+        "big@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        &"x".repeat(5000),
+    );
+    // A relaxed separator (no seconds) right after a body line: kept as text.
+    let merged = mbox_message(
+        "merged@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "first line\nFrom anne@example.org Mon Jan  1 10:00 2024\nmore",
+    );
+    // Bytes before the first separator; the file still starts like an mbox (detection asks a
+    // `From ` line and a header block), but this line has no date.
+    let preamble = "From the archive, no date\nX-Note: kept\n\n";
+    let file = format!("{preamble}{undated}{big}{merged}");
+    put(&src, "Inbox", file.as_bytes());
+    let limits = Limits {
+        max_file_bytes: 2000,
+        ..Limits::default()
+    };
+    let opts = convert_opts(&src, &out);
+    let mut first = Vec::new();
+    for run in 1..=3 {
+        let (r, split) = split_by(|| convert(&pipeline_with(limits.clone()), &opts).unwrap());
+        let expect = if run == 1 { (2, 0, 0) } else { (0, 2, 0) };
+        assert_eq!(counts(&r), expect, "run {run}: {r:?}");
+        if run > 1
+            && let Some(n) = split
+        {
+            assert_eq!(n, 0, "run {run} carries the mbox");
+        }
+        // The preamble and the message over the limit.
+        assert_eq!(r.summary.not_read, 2, "run {run}: {r:?}");
+        let lines = not_read_lines(&r.run_dir);
+        assert!(
+            lines.iter().any(|(_, why)| why.contains("message 2")
+                && why.contains(&format!("{} bytes", big.len()))
+                && why.contains("max_file_bytes (2000 bytes)")),
+            "run {run}: {lines:?}"
+        );
+        let before = format!("{} bytes before the first separator", preamble.len());
+        assert!(
+            lines.iter().any(|(_, why)| why.contains(&before)),
+            "run {run}: {lines:?}"
+        );
+        if run == 1 {
+            first = lines;
+        } else {
+            assert_eq!(lines, first, "run {run}");
+        }
+    }
+    let doc = doc_of(&out, &key_of(contents(&undated)));
+    assert!(
+        doc.contains("a body line starting with From has no date and was kept as text"),
+        "{doc}"
+    );
+    assert!(doc.contains("From the start of the week"), "{doc}");
+    let doc = doc_of(&out, &key_of(contents(&merged)));
+    assert!(
+        doc.contains("possible separator kept as text, messages may be merged"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn without_the_mail_reader_an_mbox_is_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let m = mbox_message(
+        "plain@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "body",
+    );
+    put(&src, "Inbox", m.as_bytes());
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    let pipeline = Pipeline::new(
+        Config {
+            cache: false,
+            ..Config::default()
+        },
+        registry,
+    );
+    let r = convert(&pipeline, &convert_opts(&src, &out)).unwrap();
+    let lines = final_lines(&r.run_dir);
+    let line = &lines["src/Inbox"];
+    assert_ne!(line.kind, rezzer_collection::JournalKind::Level, "{line:?}");
+    assert!(!out.join("mail").exists());
+}
+
+#[test]
+fn a_thunderbird_mbox_gives_its_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message("tb@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "tb");
+    let b = mbox_message(
+        "loose@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "loose",
+    );
+    put(&src, "Mail/Local Folders/Inbox", a.as_bytes());
+    put(&src, "Mail/Local Folders/Inbox.msf", b"placeholder\n");
+    put(&src, "Other/Inbox", b.as_bytes());
+    convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    let doc = doc_of(&out, &key_of(contents(&a)));
+    assert!(doc.contains("mail_account: \"Local Folders\""), "{doc}");
+    assert!(doc.contains("\"folder-inbox\""), "{doc}");
+    // A plain folder of mbox files shows no account.
+    let doc = doc_of(&out, &key_of(contents(&b)));
+    assert!(!doc.contains("mail_account"), "{doc}");
+}
+
+#[test]
+fn an_mbox_message_without_message_id_gets_the_key_of_its_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let with = mbox_message("with@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "with");
+    let without = mbox_message(
+        "x",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "without\n>From a quote",
+    )
+    .replace("Message-ID: <x>\n", "");
+    put(&src, "Inbox", format!("{with}{without}").as_bytes());
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    let unquoted = contents(&without).replace(">From a quote", "From a quote");
+    let key = key_of(&unquoted);
+    assert!(
+        units_under(&r.run_dir, "src/Inbox")
+            .iter()
+            .any(|(a, _)| *a == format!("src/Inbox/{key}")),
+        "{:?}",
+        units_under(&r.run_dir, "src/Inbox")
+    );
+    assert!(doc_of(&out, &key).contains("From a quote"));
+}
+
+#[test]
+fn the_entry_limit_counts_mbox_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: String = (0..3)
+        .map(|n| {
+            mbox_message(
+                &format!("lim{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                "x",
+            )
+        })
+        .collect();
+    put(&src, "Inbox", msgs.as_bytes());
+    let opts = convert_opts(&src, &out);
+    let limits = |max| Limits {
+        max_container_entries: max,
+        ..Limits::default()
+    };
+    // Two of three messages: one line names the rest, and the mbox is split again next time.
+    for run in 1..=2 {
+        let (r, split) = split_by(|| convert(&pipeline_with(limits(2)), &opts).unwrap());
+        assert_eq!(units_under(&r.run_dir, "src/Inbox").len(), 2, "run {run}");
+        let lines = not_read_lines(&r.run_dir);
+        assert!(
+            lines
+                .iter()
+                .any(|(a, why)| a == "src/Inbox//" && why.contains("more messages in Inbox")),
+            "run {run}: {lines:?}"
+        );
+        if let Some(n) = split {
+            assert!(n > 0, "run {run}: a cut mbox keeps no stamp");
+        }
+    }
+    // Room for all three: no such line.
+    let r = convert(&pipeline_with(limits(3)), &opts).unwrap();
+    assert_eq!(units_under(&r.run_dir, "src/Inbox").len(), 3);
+    assert!(
+        !not_read_lines(&r.run_dir)
+            .iter()
+            .any(|(_, why)| why.contains("more messages")),
+    );
 }

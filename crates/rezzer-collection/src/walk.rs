@@ -19,7 +19,14 @@
 //! in a folder walk is a mailbox level whose units are its messages, each named by its mail key
 //! (see [`MailboxReader`]). A mailbox whose message list did not change since the last run is
 //! carried: its message lines stay as the journal has them and no header block is read (see
-//! [`MailboxCheck`]).
+//! [`MailboxCheck`]). An mbox file is a container of the folder walk, like a ZIP archive: the
+//! engine splits it with [`MboxReader`] into a mailbox level, and an mbox whose file stamp did
+//! not change is carried whole without being split.
+//!
+//! Two copies of one mail in one mailbox fold into one unit: the primary copy by the copy
+//! order of the engine, with the number of copies in its [`MailItem::copies`]. The unit's stamp
+//! then ends in a copies part (`|c<count>:<hash of the copies' hashes>`), so a copy that comes
+//! or goes reads the mail again and its document never names a stale count.
 
 mod folder;
 #[cfg(feature = "mail")]
@@ -34,7 +41,12 @@ use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
-pub use mailbox::{MailItem, MailboxReader, header_blocks_read, mailbox_stamp};
+pub(crate) use mailbox::{MBOX_MESSAGE_NAME, mbox_message};
+#[cfg(feature = "mail")]
+pub use mailbox::{
+    MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,
+    messages_hashed,
+};
 pub(crate) use zip::encrypted_why;
 pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
 
@@ -166,6 +178,26 @@ pub struct Walked {
     /// mailbox's level line, so the next run can carry the mailbox. A mailbox cut by the entry
     /// limit or a cancel, or with a part that could not be read, has none. Sorted by address.
     pub mailboxes: Vec<MailboxStamp>,
+    /// Where each container file of a folder walk stands in a mail store, should it be an mbox
+    /// (the walk does not open it to tell): its mailbox name and account. Empty when the walk
+    /// takes every folder as plain ([`WalkOptions::mail_as_files`]). Sorted by address.
+    #[cfg(feature = "mail")]
+    pub mbox_places: Vec<MboxPlace>,
+}
+
+/// Where a container file found by a folder walk stands in a mail store, for an mbox file (see
+/// [`Walked::mbox_places`]).
+#[cfg(feature = "mail")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MboxPlace {
+    /// The container's address.
+    pub address: String,
+    /// The mailbox name of the file: the folders above it as [`mailstore::mailbox_path`] names
+    /// them and the file name without `.mbox`; empty when it is not known.
+    pub path: mailstore::MailboxPath,
+    /// The account folder the store layout shows (Thunderbird's `Mail/<server>/`); `None`
+    /// wherever the layout shows none.
+    pub account: Option<String>,
 }
 
 /// The stamp of a mailbox's message list (see [`Walked::mailboxes`]).
@@ -232,16 +264,29 @@ pub fn message_stamp(meta: &Meta) -> String {
     format!("m:{}:{}", meta.size, meta.modified_ns)
 }
 
+/// The mark that starts the copies part of a unit's stamp (see the module docs).
+pub(crate) const COPIES_MARK: char = '|';
+
+/// `stamp` without its copies part.
+pub(crate) fn stamp_base(stamp: &str) -> &str {
+    stamp.split(COPIES_MARK).next().unwrap_or(stamp)
+}
+
 /// The stamp `meta` gives a file in the form of `stamp` (a file stamp or a Maildir message
-/// stamp), to check that a unit's file is the one the walk saw. `None` for a content stamp
-/// (`e:`, an `.emlx` message's hash), which the metadata cannot tell: the read checks it.
+/// stamp, with the copies part `stamp` has), to check that a unit's file is the one the walk
+/// saw. `None` for a content stamp (`e:`, an `.emlx` message's hash; `m:` and a hash, an mbox
+/// message), which the metadata cannot tell: the read checks it.
 pub fn stamp_now(stamp: &str, meta: &Meta) -> Option<String> {
-    if stamp.starts_with("e:") {
+    let base = stamp_base(stamp);
+    let copies = &stamp[base.len()..];
+    if base.starts_with("e:") {
         None
-    } else if stamp.starts_with("m:") {
-        Some(message_stamp(meta))
+    } else if let Some(rest) = base.strip_prefix("m:") {
+        // A Maildir message stamp is `m:<size>:<time>`, an mbox message's `m:<hash>`.
+        rest.contains(':')
+            .then(|| format!("{}{copies}", message_stamp(meta)))
     } else {
-        Some(file_stamp(meta))
+        Some(format!("{}{copies}", file_stamp(meta)))
     }
 }
 

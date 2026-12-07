@@ -65,7 +65,7 @@ use archive::{Archive, Member, OpenFail, Origin, Payload, Top, Unpacked};
 
 mod archive;
 #[cfg(feature = "mail")]
-mod mail;
+pub(crate) mod mail;
 mod removal;
 
 /// The run's message when the walk was cut by the entry limit.
@@ -525,6 +525,16 @@ fn may_be_zip(file: &std::fs::File) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether `file` starts like an mbox (with `From `), so only such a file is opened further to
+/// tell whether it is one.
+fn starts_like_mbox(file: &std::fs::File) -> io::Result<bool> {
+    use std::io::{Seek, SeekFrom};
+    let mut head = [0u8; 5];
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(0))?;
+    Ok(reader.read_exact(&mut head).is_ok() && head == *b"From ")
+}
+
 /// Whether `file` is a plain ZIP archive: [`may_be_zip`], then detected as one.
 fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
     Ok(may_be_zip(file)? && rezzer_detect::detect_file(file, name)?.0 == FormatId::Zip)
@@ -780,6 +790,14 @@ struct Run<'a> {
     /// The container levels walked in this run with their stamps: a clean end stores each
     /// stamp in its level line, so the next run skips an unchanged container whole.
     containers: Vec<(String, String, u64)>,
+    /// The mbox files split in this run, open, by their number ([`At::MboxRange::mbox`]): the
+    /// feeder reads each message by position from the handle the walk split, never through
+    /// the path again. Empty without the `mail` feature.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mboxes: Vec<std::fs::File>,
+    /// The addresses of the mbox levels of this run, split or carried: their level lines say
+    /// `format: mbox`, so the next run knows an unchanged one without opening it.
+    mbox_levels: HashSet<String>,
     /// Members unpacked into a temporary file.
     spills: u64,
     /// The detections the walk made of files that are no archive, by source path, with the
@@ -944,6 +962,9 @@ struct Job<'w> {
     owned: Vec<String>,
     /// The walk's detection of this file, when it made one.
     detected: Option<(FormatId, Detection)>,
+    /// A message of an mbox, as the feeder read it from the open file: without its separator
+    /// line, unquoted and checked against the walk's hash.
+    message: Option<Vec<u8>>,
 }
 
 /// A unit read on its worker, its files synced.
@@ -1317,6 +1338,8 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         title: plan.name.to_string_lossy().into_owned(),
         archives: Vec::new(),
         containers: Vec::new(),
+        mboxes: Vec::new(),
+        mbox_levels: HashSet::new(),
         spills: 0,
         detected: HashMap::new(),
         shared_counted: BTreeSet::new(),
@@ -1510,6 +1533,7 @@ impl Ctx<'_> {
             mut member,
             owned,
             detected,
+            message,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1542,10 +1566,26 @@ impl Ctx<'_> {
                 }
                 Err(err) => return failed(e, err.to_string()),
             },
-            None => match self.open_unit_file(item, detected) {
-                Ok(Ok(opened)) => opened,
-                Ok(Err(err)) => return failed(e, err.to_string()),
-                Err(why) => return Done::NotRead(item, why),
+            None => match message {
+                // A message of an mbox, read by the feeder: a mail by its place.
+                #[cfg(feature = "mail")]
+                Some(bytes) => {
+                    match self
+                        .pipeline
+                        .open_bytes(crate::walk::MBOX_MESSAGE_NAME, bytes, None)
+                    {
+                        Ok(opened) => opened,
+                        Err(OpenError::Io(error)) => {
+                            return Done::NotRead(item, format!("could not be read: {error}"));
+                        }
+                        Err(err) => return failed(e, err.to_string()),
+                    }
+                }
+                _ => match self.open_unit_file(item, detected) {
+                    Ok(Ok(opened)) => opened,
+                    Ok(Err(err)) => return failed(e, err.to_string()),
+                    Err(why) => return Done::NotRead(item, why),
+                },
             },
         };
         // A mailbox's message is a mail unit whatever its bytes detect as (one that starts
@@ -2038,21 +2078,38 @@ impl Run<'_> {
             (Some(root), _) => {
                 // What the journal knows of a file at this stamp: a unit or a container. Only
                 // files new or changed since are opened to detect an archive.
-                let known: HashMap<&str, (JournalKind, &str)> = self
+                let known: HashMap<&str, (JournalKind, &str, Option<FormatId>)> = self
                     .entries
                     .values()
                     .filter(|e| e.stamp.starts_with("f:"))
-                    .map(|e| (e.source.as_str(), (e.kind, e.stamp.as_str())))
+                    .map(|e| (e.source.as_str(), (e.kind, e.stamp.as_str(), e.format)))
                     .collect();
                 let hidden = walk_opts.include_hidden;
+                // An mbox file is a mailbox level only when the run reads mail.
+                let mail_on = cfg!(feature = "mail") && !walk_opts.mail_as_files;
                 let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
+                // The container files that are mbox files, by source path.
+                let mut mboxes: HashSet<String> = HashSet::new();
                 let mut classify =
                     |folder: &Folder, name: &OsStr, meta: &rezzer_pipeline::Meta, rel: &str| {
                         ctx.event(|| format!("classify {rel}"));
-                        let was_level = known
-                            .get(rel)
-                            .map(|(kind, stamp)| (*kind == JournalKind::Level, *stamp));
-                        if let Some((level, stamp)) = was_level {
+                        let was = known.get(rel).map(|(kind, stamp, format)| {
+                            (
+                                *kind == JournalKind::Level,
+                                *stamp,
+                                *format == Some(FormatId::Mbox),
+                            )
+                        });
+                        // An mbox level of a run that read mail, or an mbox read as a file by
+                        // one that did not: looked at again when this run differs.
+                        let stale = was.is_some_and(|(level, _, mbox)| mbox && level != mail_on);
+                        // An mbox level stays one unless detection says otherwise below.
+                        if was.is_some_and(|(level, _, mbox)| level && mbox && mail_on) {
+                            mboxes.insert(rel.to_string());
+                        }
+                        if let Some((level, stamp, _)) = was
+                            && !stale
+                        {
                             let now = file_stamp(meta);
                             let now = if level {
                                 container_stamp(&now, hidden)
@@ -2065,19 +2122,30 @@ impl Run<'_> {
                         }
                         // A file that cannot be read now stays what it was: an archive whose
                         // contents are unknown keeps its members' outputs (see `OpenFail`).
-                        let unreadable = was_level.is_some_and(|(level, _)| level);
+                        let unreadable = was.is_some_and(|(level, _, _)| level) && !stale;
                         let Ok(Some(file)) = folder.open_file(name) else {
                             return unreadable;
                         };
-                        match may_be_zip(&file) {
-                            Ok(true) => {}
-                            Ok(false) => return false,
+                        let zip = match may_be_zip(&file) {
+                            Ok(zip) => zip,
                             Err(_) => return unreadable,
+                        };
+                        // Only a file that starts with a separator line is opened further.
+                        let mbox = mail_on && !zip && starts_like_mbox(&file).unwrap_or(false);
+                        if !zip && !mbox {
+                            return false;
                         }
-                        // Detected once, here: a file that is no archive takes its detection
+                        // Detected once, here: a file that is no container takes its detection
                         // to its read (`Job::detected`).
                         match ctx.pipeline.detect_file(&file, &name.to_string_lossy()) {
-                            Ok(found) if found.0 == FormatId::Zip => true,
+                            Ok(found) if found.0 == FormatId::Zip => {
+                                mboxes.remove(rel);
+                                true
+                            }
+                            Ok(found) if mail_on && found.0 == FormatId::Mbox => {
+                                mboxes.insert(rel.to_string());
+                                true
+                            }
                             Ok(found) => {
                                 detected.insert(rel.to_string(), (file_stamp(meta), found));
                                 false
@@ -2119,7 +2187,22 @@ impl Run<'_> {
                 }
                 mailbox_carried = boxes;
                 self.detected = detected;
+                #[cfg(feature = "mail")]
+                let places: HashMap<String, crate::walk::MboxPlace> =
+                    std::mem::take(&mut walked.mbox_places)
+                        .into_iter()
+                        .map(|p| (p.address.clone(), p))
+                        .collect();
                 for item in std::mem::take(&mut walked.containers) {
+                    #[cfg(feature = "mail")]
+                    if mboxes.contains(&item.source_rel) {
+                        let place = places.get(&item.address).cloned();
+                        self.walk_mbox(item, place, walk_opts, &mut walked, &mut mailbox_carried);
+                        if walked.cancelled {
+                            return Ok((walked, Carried::default()));
+                        }
+                        continue;
+                    }
                     let At::File { dirs, name } = item.at else {
                         continue;
                     };
@@ -2255,6 +2338,91 @@ impl Run<'_> {
             }
         }
         Ok((walked, carried))
+    }
+
+    /// Walks the mbox file `item` (a container of the folder walk) as a mailbox level at
+    /// `place`: carried whole when its level line has its file stamp and nothing under it is to
+    /// be read again (it is not opened), else opened from the source folder handles, never
+    /// through a link, and split ([`MboxReader`]). The open handle stays in the run for the
+    /// feeder. The stamp stored is the one of the open handle before the split, and only when
+    /// the split saw the whole file and it did not change meanwhile.
+    #[cfg(feature = "mail")]
+    fn walk_mbox(
+        &mut self,
+        item: UnitItem,
+        place: Option<crate::walk::MboxPlace>,
+        walk_opts: &WalkOptions,
+        walked: &mut Walked,
+        carried: &mut Carried,
+    ) {
+        use crate::walk::{ContainerReader, MboxReader};
+        let ctx = self.ctx;
+        let limits = &ctx.pipeline.config().limits;
+        let hidden = walk_opts.include_hidden;
+        self.mbox_levels.insert(item.address.clone());
+        if self.container_unchanged(&item.address, &container_stamp(&item.stamp, hidden)) {
+            self.carry(&item.address, carried);
+            return;
+        }
+        let lose = |why: String, walked: &mut Walked| {
+            walked.unknown_levels.push(item.address.clone());
+            walked.losses.push(WalkLoss {
+                address: item.address.clone(),
+                parent: item.parent.clone(),
+                source_rel: item.source_rel.clone(),
+                what: "file".to_string(),
+                why,
+            });
+        };
+        let At::File { dirs, name } = &item.at else {
+            return;
+        };
+        let dir = match ctx.source_dir(dirs) {
+            Ok(dir) => dir,
+            Err(why) => return lose(why, walked),
+        };
+        let Some(folder) = dir.as_ref().or(ctx.src_root.as_ref()) else {
+            return;
+        };
+        let file = match folder.open_file(name) {
+            Ok(Some(file)) => file,
+            Ok(None) => return lose(changed("now not a regular file"), walked),
+            Err(e) => return lose(changed(&reason(&e)), walked),
+        };
+        let stamp_of = |file: &std::fs::File| file_meta(file).map(|m| file_stamp(&m)).ok();
+        let Some(before) = stamp_of(&file) else {
+            return lose(changed("its size and time cannot be read"), walked);
+        };
+        let (path, account) = place.map_or_else(
+            || (mailstore::MailboxPath(Vec::new()), None),
+            |p| (p.path, p.account),
+        );
+        ctx.event(|| format!("split {}", item.source_rel));
+        let got = MboxReader::new(&file, item.source_rel.clone(), path)
+            .with_account(account)
+            .with_number(self.mboxes.len())
+            .walk(&item.address, limits, walk_opts);
+        let mut w = match got {
+            Ok(w) => w,
+            Err(e) => return lose(format!("could not be read: {}", reason(&e)), walked),
+        };
+        if w.cancelled {
+            walked.cancelled = true;
+            return;
+        }
+        for level in &mut w.levels {
+            level.parent.clone_from(&item.parent);
+        }
+        let whole = w.complete && w.unknown_levels.is_empty();
+        walked.levels.extend(w.levels);
+        walked.units.extend(w.units);
+        walked.losses.extend(w.losses);
+        walked.unknown_levels.extend(w.unknown_levels);
+        if whole && stamp_of(&file).as_ref() == Some(&before) {
+            self.containers
+                .push((item.address.clone(), container_stamp(&before, hidden), 0));
+        }
+        self.mboxes.push(file);
     }
 
     /// Walks one archive: skipped as unchanged (its lines carried), or opened (from the source,
@@ -2505,9 +2673,12 @@ impl Run<'_> {
             .filter(|(k, _)| !lost.iter().any(|l| at_or_under(k, l)))
             .all(|(k, e)| match e.kind {
                 JournalKind::Level => e.settings == ctx.settings,
+                // A mail's outputs are under the output root, outside the level: one that is
+                // gone reads the mailbox again, as for a carried mailbox.
                 JournalKind::Unit => {
                     e.settings == ctx.settings
                         && !read_again(e, registry, ctx.request.password.is_some())
+                        && (e.mail.is_none() || outputs_there(&ctx.out_root, e))
                 }
                 // A walk loss is the same for the same archive, and so is a member settled as
                 // not read; a member not read for another reason is tried again.
@@ -2629,6 +2800,9 @@ impl Run<'_> {
                 level.source_rel.clone(),
             );
             e.title = Some(level.title.clone());
+            if self.mbox_levels.contains(&level.address) {
+                e.format = Some(FormatId::Mbox);
+            }
             // The overview stays named until the end of the run writes it again (and a line
             // that waits for its old overview to move keeps waiting). A container's stamp is
             // stored only when a run read all of it (see `stamp_containers`).
@@ -3218,6 +3392,34 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         Ok(member)
     }
 
+    /// The message of the mbox unit `item` (the span `offset`, `len` of the mbox `mbox`), read
+    /// by position from the handle the walk split and unquoted; it must have the hash of the
+    /// walk's stamp. The error is the not-read reason.
+    #[cfg(feature = "mail")]
+    fn message(
+        &self,
+        item: &UnitItem,
+        mbox: usize,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, String> {
+        let Some(file) = self.run.mboxes.get(mbox) else {
+            return Err("not a message of this run".to_string());
+        };
+        let bytes = crate::walk::mbox_message(file, offset, len).map_err(|e| {
+            if e.kind() == io::ErrorKind::UnexpectedEof {
+                changed("the file is shorter")
+            } else {
+                format!("could not be read: {}", reason(&e))
+            }
+        })?;
+        let walked = crate::walk::stamp_base(&item.stamp).strip_prefix("m:");
+        if walked != Some(hex(&Sha256::digest(&bytes)).as_str()) {
+            return Err(changed("the message changed"));
+        }
+        Ok(bytes)
+    }
+
     /// The next unit to read: none when the run stops or the list is done.
     fn next_item(&mut self) -> Option<&'w UnitItem> {
         if self.error.is_some() {
@@ -3282,6 +3484,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             member,
             owned,
             detected,
+            message: None,
         }
     }
 
@@ -3309,6 +3512,28 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
     fn next(&mut self) -> Option<Job<'w>> {
         loop {
             let item = self.next_item()?;
+            #[cfg(feature = "mail")]
+            if let At::MboxRange { mbox, offset, len } = item.at {
+                match self.message(item, mbox, offset, len) {
+                    Ok(bytes) => {
+                        let mut job = self.job(item, None);
+                        job.message = Some(bytes);
+                        return Some(job);
+                    }
+                    // A message that cannot be read again (the file changed since the walk) is
+                    // a not-read line here, on the calling thread; the run goes on.
+                    Err(why) => {
+                        if self.journal_broken {
+                            continue;
+                        }
+                        let recorded = self.run.not_read(item, why);
+                        if self.journal(recorded) {
+                            self.run.ctx.opts.progress.advance(1, &self.run.summary);
+                        }
+                        continue;
+                    }
+                }
+            }
             let At::Member { archive, index } = item.at else {
                 return Some(self.job(item, None));
             };
