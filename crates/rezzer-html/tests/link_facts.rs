@@ -594,3 +594,121 @@ fn a_caption_link_does_not_use_up_the_check_cap() {
     assert!(l[1].anchor.is_some() && l[2].anchor.is_some());
     assert_eq!(limit_losses(&body, "checked"), 0, "{:?}", body.losses);
 }
+
+fn quote_cites(blocks: &[rezzer_model::Block]) -> Vec<Option<String>> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            rezzer_model::Block::Quote { cite, .. } => Some(cite.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn loss_with(body: &Body, word: &str) -> Vec<String> {
+    body.losses
+        .iter()
+        .filter(|l| l.what.contains(word))
+        .map(|l| l.what.clone())
+        .collect()
+}
+
+#[test]
+fn a_cite_with_login_text_in_its_path_is_not_stored() {
+    for (base, forms) in [
+        (
+            "https://e.org/d/p",
+            ["https:/u:SECRET@h.example/x", "HTTPS:u:SECRET@h.example/x"],
+        ),
+        (
+            "http://e.org/d/p",
+            ["http:/u:SECRET@h.example/x", "HTTP:u:SECRET@h.example/x"],
+        ),
+    ] {
+        let page: String = forms
+            .iter()
+            .map(|c| format!("<blockquote cite=\"{c}\"><p>q</p></blockquote>"))
+            .collect();
+        let body = read_with(&page, &Caps::default(), Some(base));
+        assert_eq!(quote_cites(&body.blocks), [None, None]);
+        let all = format!("{body:?}\n{}", markdown(body.blocks.clone()));
+        assert!(!all.contains("SECRET"), "{all}");
+        assert_eq!(
+            loss_with(&body, "cites"),
+            [
+                "2 quote cites held login details in their path or named an invalid host; they were not stored"
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_base_with_login_text_in_its_path_is_not_used() {
+    for (base, form) in [
+        ("https://e.org/d/p", "https:/u:SECRET@h.example/"),
+        ("https://e.org/d/p", "https:u:SECRET@h.example/"),
+        ("http://e.org/d/p", "http:/u:SECRET@h.example/"),
+    ] {
+        let page = format!("<head><base href=\"{form}\"></head><body><a href=\"x\">a</a></body>");
+        let body = read_with(&page, &Caps::default(), Some(base));
+        let all = format!("{body:?}\n{}", markdown(body.blocks.clone()));
+        assert!(!all.contains("SECRET"), "{all}");
+        assert_eq!(body.page.base.as_deref(), Some(base));
+        assert_eq!(
+            body.page.link_list[0].target,
+            format!("{}x", base.strip_suffix('p').unwrap())
+        );
+        assert_eq!(
+            loss_with(&body, "base address"),
+            [
+                "the base address held login details in its path or named an invalid host; it was not used"
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_stored_href_is_the_authors_text() {
+    let body = read_with(
+        "<p><a href=\"https:/y\">t</a></p>",
+        &Caps::default(),
+        Some("https://e.org/d/p"),
+    );
+    let l = &body.page.link_list[0];
+    assert_eq!(
+        (l.href.as_str(), l.target.as_str()),
+        ("https:/y", "https://e.org/y")
+    );
+}
+
+#[test]
+fn a_host_that_is_not_one_gives_no_target_both_ways() {
+    let bad = read("<p><a href=\"https: /u:SECRET@n6.example/x\">t</a></p>");
+    assert!(bad.page.link_list.is_empty(), "{:?}", bad.page.link_list);
+    let s = &bad.page.link_stats;
+    assert_eq!((s.internal, s.external), (0, 0));
+    assert!(s.top_hosts.is_empty());
+    assert!(!format!("{bad:?}").contains("SECRET"));
+    assert_eq!(
+        loss_with(&bad, "invalid host"),
+        ["1 links name an invalid host; their targets were not stored"]
+    );
+    let good = read("<p><a href=\"https:/h\">t</a></p>");
+    assert_eq!(good.page.link_stats.top_hosts, [("h".to_string(), 1)]);
+    assert!(loss_with(&good, "invalid host").is_empty());
+}
+
+#[test]
+fn a_base_without_slashes_is_read_as_an_authority() {
+    let body = read(
+        "<head><base href=\"https:u:SECRET@h/\"></head><body><a href=\"https:/y\">t</a></body>",
+    );
+    let all = format!("{body:?}");
+    assert!(!all.contains("SECRET"), "{all}");
+    assert_eq!(body.page.base.as_deref(), Some("https://h/"));
+    assert_eq!(body.page.link_list[0].target, "https://h/y");
+    assert_eq!(
+        (body.page.link_stats.internal, body.page.link_stats.external),
+        (1, 0)
+    );
+}

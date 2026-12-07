@@ -2,7 +2,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Addresses as strings: the RFC 3986 section 5.2 resolver and the stored forms of an address.
+//! Addresses as strings: the resolver (WHATWG for special schemes, RFC 3986 section 5.2 for the
+//! rest) and the stored forms of an address.
 //!
 //! Everything here is pure string work. Nothing is fetched, opened or looked up, whatever the
 //! scheme says (`file:`, `javascript:` and `data:` are text like any other). The work is linear
@@ -186,11 +187,13 @@ fn tidy(path: &str, has_authority: bool) -> String {
     }
 }
 
-/// Resolves `reference` against `base` by RFC 3986 section 5.2 (strict), with the WHATWG
-/// quirks that decide what a browser would open: leading and trailing C0 controls and spaces
+/// Resolves `reference` against `base` as a browser does (the WHATWG URL standard for special
+/// schemes, RFC 3986 section 5.2 for the rest): leading and trailing C0 controls and spaces
 /// and every tab and line break are removed, `\` counts as `/` in the authority and path of
-/// `http`, `https`, `ftp`, `file`, `ws` and `wss` addresses, and the host is lowercased. Nothing
-/// else is normalised (scheme case, port, percent escapes, the query stay as written).
+/// `http`, `https`, `ftp`, `file`, `ws` and `wss` addresses, the host is lowercased, a special
+/// scheme (not `file`) equal to the base's and not followed by two slashes is relative
+/// (`https:/p` on an `https` base is a path), and a base written without slashes
+/// (`https:h/`) is read as the authority it is. Nothing else is normalised (scheme case, port, percent escapes, the query stay as written).
 ///
 /// A base without a scheme is ignored. Without a base, a reference without a scheme comes back
 /// cleaned and relative, as written. Pure string work: nothing is fetched or opened, and a
@@ -198,7 +201,11 @@ fn tidy(path: &str, has_authority: bool) -> String {
 /// `\`, line separators and bidirectional controls; writers escape.
 pub fn resolve(base: Option<&str>, reference: &str) -> String {
     let r = clean(reference);
-    let base = base.map(clean).filter(|b| split_scheme(b).is_some());
+    let base = base
+        .map(clean)
+        .filter(|b| split_scheme(b).is_some())
+        // A base in an authority-less form (`https:u@h/`) is read as the authority it is.
+        .map(|b| normalize_authority(&b).unwrap_or(b));
     let base_special = base
         .as_deref()
         .and_then(split_scheme)
@@ -287,18 +294,10 @@ fn same_scheme_relative(base: Option<&str>, r: &str) -> Option<String> {
 /// as a path, not a login; the text is not an address worth storing, and a path with login
 /// details in it must not be stored as it is.
 pub fn login_in_relative_path(base: Option<&str>, reference: &str) -> bool {
-    let r = clean(reference);
-    let base = base.map(clean);
-    let r = if split_scheme(&r).is_some_and(|(s, _)| is_special(s)) {
-        fix_backslashes(r)
-    } else {
-        r
-    };
-    let Some(rest) = same_scheme_relative(base.as_deref(), &r) else {
+    let Some(rest) = relative_rest(base, &clean(reference)) else {
         return false;
     };
-    let path = rest.split(['?', '#']).next().unwrap_or("");
-    path.contains('@')
+    rest.split(['?', '#']).next().unwrap_or("").contains('@')
 }
 
 /// The scheme of an address, lowercased.
@@ -390,15 +389,28 @@ pub fn stored_href(href: &str) -> String {
     }
 }
 
-/// The address with every authority a browser reads written as `scheme://host...` or
-/// `//host...`, and its login details removed. The forms: a special scheme (not `file`) followed
-/// by no, one or more slashes or backslashes (`http:c.example/x`, `https:/u@h`, `http:\\\\h`),
-/// or no scheme and two or more slashes or backslashes in any mix (`//h`, `\\\\h`, `/\\h`), as
-/// the WHATWG parser's "special authority ignore slashes" state reads them. This holds for an
-/// address with no base or a base of another scheme: [`resolve`] has already turned a special
-/// scheme equal to the base's, without `//`, into a relative reference. `None` when the address
-/// has no such authority (the caller only strips the login of a `scheme://` authority).
-fn normalize_authority(h: &str) -> Option<String> {
+/// An authority a browser reads in an address, cut into its parts.
+struct Auth<'a> {
+    /// The text before the authority: the scheme, its colon and the slashes, or the slashes.
+    prefix: &'a str,
+    /// The scheme as written; `None` for a scheme-relative address.
+    scheme: Option<&'a str>,
+    /// The host and port, after the last `@`.
+    hostport: &'a str,
+    /// Whether the authority held login details (text before an `@`).
+    login: bool,
+    /// The rest: from the first `/`, `\`, `?` or `#` after the authority.
+    tail: &'a str,
+}
+
+/// The authority of an address in every form a browser reads one: a special scheme (not `file`)
+/// followed by no, one or more slashes or backslashes (`http:c.example/x`, `https:/u@h`,
+/// `http:\\\\h`), or no scheme and two or more slashes or backslashes in any mix (`//h`,
+/// `\\\\h`, `/\\h`), as the WHATWG parser's "special authority ignore slashes" state reads
+/// them. This holds for an address with no base or a base of another scheme: [`resolve`] has
+/// already turned a special scheme equal to the base's, without `//`, into a relative reference.
+/// `None` when the address has no such authority.
+fn authority_of(h: &str) -> Option<Auth<'_>> {
     work::add(h.len() as u64);
     let slash = |c: char| c == '/' || c == '\\';
     let (scheme, after) = match split_scheme(h) {
@@ -417,13 +429,98 @@ fn normalize_authority(h: &str) -> Option<String> {
     };
     let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
     let (authority, tail) = after.split_at(end);
-    let host = authority
-        .rfind('@')
-        .map_or(authority, |at| &authority[at + 1..]);
-    Some(match scheme {
-        Some(s) => format!("{s}://{host}{tail}"),
-        None => format!("//{host}{tail}"),
+    let at = authority.rfind('@');
+    Some(Auth {
+        prefix: &h[..h.len() - after.len()],
+        scheme,
+        hostport: at.map_or(authority, |at| &authority[at + 1..]),
+        login: at.is_some(),
+        tail,
     })
+}
+
+impl Auth<'_> {
+    /// True when the host is one a browser accepts: not empty, no white space, control or
+    /// forbidden host code point (`<`, `>`, `^`, `|`, `\`, `@`, `[` and `]` outside an IPv6
+    /// address). The port is not read.
+    fn host_ok(&self) -> bool {
+        let h = self.hostport;
+        if let Some(rest) = h.strip_prefix('[') {
+            return rest.contains(']');
+        }
+        let host = h.split(':').next().unwrap_or("");
+        !host.is_empty()
+            && !host
+                .chars()
+                .any(|c| c <= ' ' || c == '\x7f' || "<>^|\\@[]".contains(c))
+    }
+}
+
+/// The address with every authority a browser reads written as `scheme://host...` or
+/// `//host...` and its login details removed; `None` when it has none (see [`authority_of`]).
+fn normalize_authority(h: &str) -> Option<String> {
+    let a = authority_of(h)?;
+    Some(match a.scheme {
+        Some(s) => format!("{s}://{}{}", a.hostport, a.tail),
+        None => format!("//{}{}", a.hostport, a.tail),
+    })
+}
+
+/// True when `address` (resolved) has an authority whose host is not valid (empty, white space,
+/// forbidden characters): a browser fails such an address, so it has no target and no host.
+pub fn host_invalid(address: &str) -> bool {
+    authority_of(address).is_some_and(|a| !a.host_ok())
+}
+
+/// The `href` as the author wrote it, with only the login removed: no rewriting into a form
+/// that names a host the link does not go to. A form the base reads as a path (a special scheme
+/// equal to the base's, no `//`) and an address with no authority come back as written, apart
+/// from what [`stored_href`] does for scripts, `data:` and non-special logins.
+pub fn stored_written_href(base: Option<&str>, href: &str) -> String {
+    let h = clean(href);
+    if relative_rest(base, &h).is_some() {
+        return h;
+    }
+    match authority_of(&h) {
+        Some(a) if a.login => format!("{}{}{}", a.prefix, a.hostport, a.tail),
+        Some(_) => h,
+        None => stored_href(href),
+    }
+}
+
+/// What [`same_scheme_relative`] gives for a cleaned reference, read as [`resolve`] reads it
+/// (backslashes of a special scheme fixed first).
+fn relative_rest(base: Option<&str>, reference: &str) -> Option<String> {
+    let base = base.map(clean);
+    let r = if split_scheme(reference).is_some_and(|(s, _)| is_special(s)) {
+        fix_backslashes(reference.to_owned())
+    } else {
+        reference.to_owned()
+    };
+    same_scheme_relative(base.as_deref(), &r)
+}
+
+/// The reason an address could not be resolved to something worth storing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unusable {
+    /// A path on the base's site that holds login-like text (`https:/user:pw@host/x` on an
+    /// `https` base): not an authority, and not stored as it is.
+    LoginInPath,
+    /// An authority whose host is not valid (see [`host_invalid`]).
+    BadHost,
+}
+
+/// [`resolve`] with the guard every caller needs: the address, or why it is not stored. Use
+/// this and not `resolve` for any address that reaches the output.
+pub fn resolve_checked(base: Option<&str>, reference: &str) -> Result<String, Unusable> {
+    if login_in_relative_path(base, reference) {
+        return Err(Unusable::LoginInPath);
+    }
+    let r = resolve(base, reference);
+    if host_invalid(&r) {
+        return Err(Unusable::BadHost);
+    }
+    Ok(r)
 }
 
 fn data_form(href: &str) -> String {

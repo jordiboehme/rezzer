@@ -139,6 +139,8 @@ pub(crate) struct Scan {
     pub(crate) style_skipped: u32,
     /// The doctype as written: its name, then the public and system ids when it has them.
     pub(crate) doctype: Option<String>,
+    /// The first `base href` was not used: its path held login text or its host was not one.
+    pub(crate) base_dropped: bool,
 }
 
 /// Scans the document tree once, in document order (template contents and shadow trees are
@@ -182,7 +184,7 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
             NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
                 "base" if first_base.is_none() => {
                     if let Some(href) = tree.attr(id, "href") {
-                        first_base = Some(base_of(input_base, href));
+                        first_base = Some(base_of(input_base, href, &mut out.base_dropped));
                     }
                 }
                 "a" => {
@@ -219,7 +221,9 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
         _ => input_base.map(str::to_string),
     };
     for href in hrefs {
-        let r = htmlparts::resolve(out.base.as_deref(), href);
+        let Ok(r) = htmlparts::resolve_checked(out.base.as_deref(), href) else {
+            continue;
+        };
         if let Some(f) = crate::links::page_fragment(&r, out.base.as_deref()) {
             let f = crate::links::element_part(f);
             if !f.is_empty() {
@@ -238,8 +242,12 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
 
 /// The first `base href` resolved against the input's base. A `javascript:` or `data:` base is
 /// ignored, as browsers do (the HTML standard's frozen base URL): `None`.
-fn base_of(input_base: Option<&str>, href: &str) -> Option<String> {
-    let r = htmlparts::resolve(input_base, href);
+fn base_of(input_base: Option<&str>, href: &str, dropped: &mut bool) -> Option<String> {
+    let Ok(r) = htmlparts::resolve_checked(input_base, href) else {
+        // Login text in a path, or a host that is not one: the base is not used.
+        *dropped = true;
+        return None;
+    };
     match htmlparts::scheme(&r).as_deref() {
         Some("javascript" | "data") => None,
         _ => Some(r),

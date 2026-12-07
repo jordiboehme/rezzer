@@ -33,7 +33,7 @@
 //! search), and the white space at the start and end of each paragraph, heading, cell and
 //! caption.
 
-use htmlparts::{HBlock, HCell, HInline, HTable, resolve, scheme, stored_href};
+use htmlparts::{HBlock, HCell, HInline, HTable, resolve_checked, scheme, stored_href};
 use rezzer_limits::Budget;
 use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, TableNote, plain_text};
 
@@ -72,6 +72,8 @@ pub(crate) struct Mapper<'a> {
     pub(crate) book: LinkBook,
     /// The notes of the tables that have facts to note, in page order.
     pub(crate) tables: Vec<TableNote>,
+    /// Quote cites not stored (login text in a path, or an invalid host).
+    pub(crate) cites_dropped: u32,
     /// Inside a caption or summary, whose links become plain text.
     in_title: bool,
     /// In-page links met in captions and summaries (counted, not checked).
@@ -104,6 +106,7 @@ impl<'a> Mapper<'a> {
             data_links: Vec::new(),
             book,
             tables: Vec::new(),
+            cites_dropped: 0,
             in_title: false,
             title_links: 0,
             table_no: 0,
@@ -318,9 +321,16 @@ impl<'a> Mapper<'a> {
                 if !self.charge() {
                     return;
                 }
-                let cite = cite
-                    .filter(|c| !c.trim().is_empty())
-                    .map(|c| stored_href(&resolve(self.base, &c)));
+                let cite =
+                    cite.filter(|c| !c.trim().is_empty()).and_then(|c| {
+                        match resolve_checked(self.base, &c) {
+                            Ok(r) => Some(stored_href(&r)),
+                            Err(_) => {
+                                self.cites_dropped = self.cites_dropped.saturating_add(1);
+                                None
+                            }
+                        }
+                    });
                 if let Some(blocks) = self.inner(blocks, depth, out) {
                     out.push(Block::Quote {
                         blocks,
@@ -596,13 +606,16 @@ impl<'a> Mapper<'a> {
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
-                    if htmlparts::login_in_relative_path(self.base, &href) {
-                        // A path on this site that holds `name:pw@`: not stored, text kept.
-                        self.book.no_target();
-                        out.extend(self.inlines(inlines, depth));
-                        continue;
-                    }
-                    let resolved = resolve(self.base, &href);
+                    let resolved = match resolve_checked(self.base, &href) {
+                        Ok(r) => r,
+                        Err(why) => {
+                            // Login text in a path, or a host that is not one: not stored,
+                            // the text is kept.
+                            self.book.no_target(why);
+                            out.extend(self.inlines(inlines, depth));
+                            continue;
+                        }
+                    };
                     // The scheme of the cleaned address: a tab or a leading space cannot
                     // hide it.
                     match scheme(&resolved).as_deref() {

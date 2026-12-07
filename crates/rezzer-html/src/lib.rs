@@ -313,6 +313,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
     out.page.tables = std::mem::take(&mut mapper.tables);
     let title_links = mapper.title_links;
+    let cites_dropped = mapper.cites_dropped;
+    let scan_base_dropped = scan.base_dropped;
     drop(mapper);
     if script_links > 0 {
         l.info(
@@ -378,6 +380,35 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
                 "{} links held login details in their path; their targets were not stored",
                 book.no_target
             ),
+            LossReason::Unsupported,
+        );
+    }
+    if book.bad_host > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links name an invalid host; their targets were not stored",
+                book.bad_host
+            ),
+            LossReason::Damaged,
+        );
+    }
+    if cites_dropped > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{cites_dropped} quote cites held login details in their path or named an \
+                 invalid host; they were not stored"
+            ),
+            LossReason::Unsupported,
+        );
+    }
+    if scan_base_dropped {
+        l.info(
+            losses::LINKS,
+            "the base address held login details in its path or named an invalid host; it was \
+             not used"
+                .into(),
             LossReason::Unsupported,
         );
     }

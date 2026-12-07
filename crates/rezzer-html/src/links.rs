@@ -63,9 +63,9 @@ pub(crate) const MAX_LINK_TEXT_BYTES: usize = 200;
 pub(crate) const TOP_HOSTS: usize = 10;
 
 /// The most different schemes the statistics keep: the first ones met, in page order (not the
-/// most used: the map stays bounded as the page is read); links of later schemes are summed under [`OTHER_SCHEMES`]. Reason: real pages use a handful
-/// (`https`, `http`, `mailto`, `tel`, `javascript`, `data`, `ftp`); 32 is far above that and
-/// bounds what a page of 200,000 invented schemes puts into the facet.
+/// most used: the map stays bounded as the page is read); links of later schemes are summed
+/// under [`OTHER_SCHEMES`]. Reason: real pages use a handful (`https`, `http`, `mailto`, `tel`,
+/// `javascript`, `data`, `ftp`); 32 is far above that and bounds what a page of 200,000 invented schemes puts into the facet.
 pub(crate) const MAX_SCHEMES: usize = 32;
 
 /// The longest scheme kept by name. Reason: registered schemes are under 40 bytes (the longest
@@ -119,6 +119,8 @@ pub(crate) struct LinkBook {
     max_links: usize,
     max_bytes: usize,
     max_internal: usize,
+    /// The page's own address, to read the written `href`s against.
+    base: Option<String>,
     /// In-page links met so far.
     in_page: usize,
     base_host: Option<String>,
@@ -133,6 +135,8 @@ pub(crate) struct LinkBook {
     /// Links read as a path on the page's site that holds login-like text: counted internal,
     /// never listed, their target not stored.
     pub(crate) no_target: u64,
+    /// Links whose address names an invalid host: never listed, counted nowhere else.
+    pub(crate) bad_host: u64,
     /// Links whose scheme is over the caps.
     pub(crate) other_schemes: u64,
     hosts: BTreeMap<String, u64>,
@@ -145,7 +149,7 @@ impl LinkBook {
             max_bytes: caps.max_link_bytes,
             max_internal: caps.max_internal_links,
             in_page: 0,
-            base_host: base.and_then(htmlparts::host),
+            base_host: base.and_then(|b| htmlparts::host(&htmlparts::stored_href(b))),
             list: Vec::new(),
             fragments: Vec::new(),
             unlisted: 0,
@@ -153,6 +157,8 @@ impl LinkBook {
             external: 0,
             schemes: BTreeMap::new(),
             no_target: 0,
+            bad_host: 0,
+            base: base.map(str::to_string),
             other_schemes: 0,
             hosts: BTreeMap::new(),
         }
@@ -207,7 +213,7 @@ impl LinkBook {
                 }
             }
         }
-        let href = htmlparts::stored_href(l.href);
+        let href = htmlparts::stored_written_href(self.base.as_deref(), l.href);
         if self.list.len() >= self.max_links
             || href.len() > self.max_bytes
             || target.len() > self.max_bytes
@@ -231,10 +237,16 @@ impl LinkBook {
         });
     }
 
-    /// Counts a link whose target is not stored (see [`LinkBook::no_target`]) as internal.
-    pub(crate) fn no_target(&mut self) {
-        self.no_target = self.no_target.saturating_add(1);
-        self.internal = self.internal.saturating_add(1);
+    /// Counts a link whose target is not stored: a path with login text counts internal, an
+    /// invalid host counts nowhere but in its own loss.
+    pub(crate) fn no_target(&mut self, why: htmlparts::Unusable) {
+        match why {
+            htmlparts::Unusable::LoginInPath => {
+                self.no_target = self.no_target.saturating_add(1);
+                self.internal = self.internal.saturating_add(1);
+            }
+            htmlparts::Unusable::BadHost => self.bad_host = self.bad_host.saturating_add(1),
+        }
     }
 
     /// The counts by scheme sorted by name, then the links of schemes over the caps.
