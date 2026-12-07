@@ -16,6 +16,9 @@
 //!   decode and of each blob are charged to the budget's unpacked bytes
 //! - Ids are `{asset_prefix}pic{n}`, `n` counting on across the bodies of one document
 //! - A picture needs vision unless it is decorative (spec 12.1)
+//! - Each PNG and JPEG asset is scanned for barcodes once, when it is made ([`crate::codes`]);
+//!   an asset of another kind, and one whose scan did not run or end, gets one loss at its
+//!   first picture
 //!
 //! What gives no asset is said: a part over the part cap (Limit), a `cid:` part that is not
 //! there (`part-missing`), bytes that are no picture, a `data:` URL that does not decode, and
@@ -44,6 +47,7 @@ use rezzer_limits::Budget;
 use rezzer_model::{Asset, Blob, LossReason};
 use sha2::{Digest, Sha256};
 
+use crate::codes::{self, ScanStop};
 use crate::losses::Losses;
 use crate::{PartMiss, PartResolver};
 
@@ -534,6 +538,16 @@ pub(crate) struct Pictures<'a> {
     pub(crate) used: BTreeSet<String>,
     /// For each asset: its caption was looked for (the first place with a caption gives it).
     captioned: Vec<bool>,
+    /// For each asset: the note number of its first place (1-based), where a loss about the
+    /// asset itself is located.
+    first_note: Vec<Option<usize>>,
+    /// For each asset: why its barcode scan did not run or did not end, for its loss.
+    scans: Vec<Option<ScanStop>>,
+    /// The bounds of one picture's barcode scan.
+    code_limits: barcodes::Limits,
+    /// The limit (`time` or `cancelled`) that stopped the barcode scans: no later picture is
+    /// scanned.
+    scan_stopped: Option<&'static str>,
     /// A missing part met by the last [`Pictures::part`], for the caller to list.
     missing: Option<String>,
     /// The note number of the first place of each kind of picture that gave no asset (see
@@ -629,6 +643,10 @@ impl<'a> Pictures<'a> {
             blobs: Vec::new(),
             used: BTreeSet::new(),
             captioned: Vec::new(),
+            first_note: Vec::new(),
+            scans: Vec::new(),
+            code_limits: barcodes::Limits::default(),
+            scan_stopped: None,
             missing: None,
             first_place: [None; LOSS_KINDS],
             by_written: HashMap::new(),
@@ -763,11 +781,12 @@ impl<'a> Pictures<'a> {
                 Outcome::Asset(i)
             }
             Ok((mime, sha, _)) => {
-                if self.unpack(bytes.len()) {
-                    let blob = self.extract.then_some(bytes);
-                    self.add(mime, sha, p, blob)
-                } else {
+                if !self.unpack(bytes.len()) {
                     Outcome::Unpacked
+                } else if self.extract {
+                    self.add(mime, sha, p, &[], Some(bytes))
+                } else {
+                    self.add(mime, sha, p, &bytes, None)
                 }
             }
         };
@@ -909,6 +928,9 @@ impl<'a> Pictures<'a> {
             });
         }
         self.captioned.push(false);
+        // Audio and video are no pictures: no barcode scan and no loss about it.
+        self.first_note.push(None);
+        self.scans.push(None);
         self.by_hash.insert(sha, self.assets.len() - 1);
         MediaFound::Asset(id, target)
     }
@@ -918,6 +940,11 @@ impl<'a> Pictures<'a> {
     pub(crate) fn noted(&mut self, outcome: Outcome, n: usize) {
         if let Some(k) = loss_kind(outcome) {
             self.first_place[k].get_or_insert(n);
+        }
+        if let Outcome::Asset(i) = outcome
+            && let Some(first) = self.first_note.get_mut(i)
+        {
+            first.get_or_insert(n);
         }
     }
 
@@ -1038,8 +1065,11 @@ impl<'a> Pictures<'a> {
         if !self.unpack(bytes.len()) {
             return Outcome::Unpacked;
         }
-        let blob = self.extract.then_some(bytes);
-        self.add(mime, sha, p, blob)
+        if self.extract {
+            self.add(mime, sha, p, &[], Some(bytes))
+        } else {
+            self.add(mime, sha, p, &bytes, None)
+        }
     }
 
     /// A part address met for the first time.
@@ -1069,7 +1099,7 @@ impl<'a> Pictures<'a> {
         }
         let outcome = match self.check(part.bytes, true) {
             Err(o) => o,
-            Ok((_, sha, _)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, None),
+            Ok((_, sha, _)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, &[], None),
             Ok((mime, sha, cleaned)) => {
                 let bytes = cleaned.as_deref().unwrap_or(part.bytes);
                 // The blob is a copy of the part: charged when it is made.
@@ -1080,7 +1110,7 @@ impl<'a> Pictures<'a> {
                         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
                         bytes.to_vec()
                     });
-                    self.add(mime, sha, p, blob)
+                    self.add(mime, sha, p, bytes, blob)
                 }
             }
         };
@@ -1173,8 +1203,15 @@ impl<'a> Pictures<'a> {
     }
 
     /// The asset of checked bytes: an earlier asset with the same bytes, else a new one with
-    /// its blob.
-    fn add(&mut self, mime: &str, sha: String, p: &HPicture, blob: Option<Vec<u8>>) -> Outcome {
+    /// its blob, scanned for codes. The bytes are the blob's when there is one, else `bytes`.
+    fn add(
+        &mut self,
+        mime: &str,
+        sha: String,
+        p: &HPicture,
+        bytes: &[u8],
+        blob: Option<Vec<u8>>,
+    ) -> Outcome {
         if let Some(&i) = self.by_hash.get(&sha) {
             return Outcome::Asset(i);
         }
@@ -1192,14 +1229,61 @@ impl<'a> Pictures<'a> {
             code_unread: false,
             shows: None,
         });
+        let i = self.assets.len() - 1;
+        self.first_note.push(None);
+        let stop = self.scan_codes(i, mime, blob.as_deref().unwrap_or(bytes));
+        self.scans.push(stop);
         if let Some(bytes) = blob {
             self.blobs.push(Blob { asset: id, bytes });
         }
-        let i = self.assets.len() - 1;
         self.captioned.push(false);
         self.by_hash.insert(sha, i);
         self.join(i, p);
         Outcome::Asset(i)
+    }
+
+    /// Scans the new asset at `i` for codes (only once per asset, as an asset is made once
+    /// per content): what is read goes into the asset, why it did not run or end is returned
+    /// for its loss. The budget is checked before each PNG or JPEG scan, so a cancel or the
+    /// time limit stops the scans between assets, and one scan never runs past the time the
+    /// read has left.
+    fn scan_codes(&mut self, i: usize, mime: &str, bytes: &[u8]) -> Option<ScanStop> {
+        if let Some(kind) = codes::kind_not_scanned(mime) {
+            return Some(ScanStop::NotScanned(kind));
+        }
+        if let Some(limit) = self.scan_stopped {
+            return Some(ScanStop::Stopped(limit));
+        }
+        // One reading of the clock: the stop as `check_time` gives it, and the time left of
+        // the read, which bounds this scan's own time limit (as the PDF reader does).
+        let elapsed = self.budget.elapsed();
+        let left = self.budget.limits().max_time.saturating_sub(elapsed);
+        let stop = if self.budget.is_cancelled() {
+            Some("cancelled")
+        } else if left.is_zero() {
+            Some("time")
+        } else {
+            None
+        };
+        if let Some(limit) = stop {
+            self.budget.note_time_stop();
+            self.scan_stopped = Some(limit);
+            return Some(ScanStop::Stopped(limit));
+        }
+        let limits = barcodes::Limits {
+            time: self.code_limits.time.min(left),
+            ..self.code_limits
+        };
+        let found = codes::scan(bytes, mime, &limits);
+        if found.stop == Some(ScanStop::Time) {
+            // A scan cut by its time depends on the machine's load: not to be cached.
+            self.budget.note_time_stop();
+        }
+        if let Some(a) = self.assets.get_mut(i) {
+            a.codes = found.codes;
+            a.code_unread = found.code_unread;
+        }
+        found.stop
     }
 
     /// A place of the asset: it needs vision when one place is not decorative; its alt text
@@ -1245,6 +1329,72 @@ impl<'a> Pictures<'a> {
         self.assets
             .get(i)
             .map(|a| (a.id.as_str(), a.alt.as_deref()))
+    }
+
+    /// One loss for each asset whose barcode scan did not run or did not end, at the
+    /// asset's first picture (else the pictures), in the order of the assets.
+    fn code_losses(&self, l: &mut Losses) {
+        for (i, stop) in self.scans.iter().enumerate() {
+            let Some(stop) = stop else {
+                continue;
+            };
+            let place = match self.first_note.get(i).copied().flatten() {
+                Some(n) => format!("picture {n}"),
+                None => PICTURES.to_string(),
+            };
+            let (what, why) = match stop {
+                ScanStop::NotScanned(kind) => (
+                    format!(
+                        "pictures of a kind not scanned for codes: this picture is {kind}; only \
+                         PNG and JPEG pictures are read for barcodes and QR codes"
+                    ),
+                    LossReason::Unsupported,
+                ),
+                ScanStop::TooLarge { pixels, max } => (
+                    format!(
+                        "the picture has {pixels} pixels, more than the {max} a barcode scan \
+                         may take; it was not decoded or scanned for codes"
+                    ),
+                    LossReason::Limit,
+                ),
+                ScanStop::Damaged => (
+                    "the picture does not decode (its data is damaged or cut short); it was \
+                     not scanned for codes"
+                        .to_string(),
+                    LossReason::Damaged,
+                ),
+                ScanStop::DecoderLimit => (
+                    "the picture's decoder reached its memory limit; it was not scanned for \
+                     codes"
+                        .to_string(),
+                    LossReason::Limit,
+                ),
+                ScanStop::Time => (
+                    "the barcode scan of the picture reached its time limit; the codes read \
+                     until then are kept, others may be missing"
+                        .to_string(),
+                    LossReason::Limit,
+                ),
+                ScanStop::Internal => (
+                    "the barcode reader stopped with an internal error; the picture was not \
+                     scanned for codes to the end"
+                        .to_string(),
+                    LossReason::Internal,
+                ),
+                ScanStop::Stopped(limit) => (
+                    format!(
+                        "{} before the picture was scanned for codes; it was not scanned",
+                        if *limit == "cancelled" {
+                            "the read was cancelled"
+                        } else {
+                            "the read reached its time limit"
+                        }
+                    ),
+                    LossReason::Limit,
+                ),
+            };
+            l.info(&place, what, why);
+        }
     }
 
     /// The losses of the pictures that gave no asset.
@@ -1473,6 +1623,7 @@ impl<'a> Pictures<'a> {
                 LossReason::Unsupported,
             );
         }
+        self.code_losses(l);
         if let Some(max) = self.unpacked {
             l.info(
                 &self.place(4),

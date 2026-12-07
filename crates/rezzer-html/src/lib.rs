@@ -13,6 +13,8 @@
 
 mod assets;
 mod chrome;
+#[doc(hidden)]
+pub mod codes;
 mod finish;
 mod links;
 mod losses;

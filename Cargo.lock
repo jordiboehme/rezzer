@@ -3085,13 +3085,16 @@ dependencies = [
 name = "rezzer-html"
 version = "0.1.1"
 dependencies = [
+ "barcodes",
  "htmlparts",
  "mimeparts",
+ "png",
  "rezzer-limits",
  "rezzer-model",
  "rezzer-render",
  "serde_json",
  "sha2",
+ "zune-jpeg",
 ]
 
 [[package]]
