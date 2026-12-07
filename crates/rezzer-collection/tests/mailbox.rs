@@ -1165,6 +1165,8 @@ fn apple_mailbox_finds_emlx_under_data() {
     put(root, &format!("{sent}/Messages/notes.txt"), b"not mail");
     let (w, headers) = headers_read_by(|| walk(root));
     assert!(w.complete);
+    #[cfg(debug_assertions)]
+    assert!(headers.is_some(), "a debug build counts header blocks");
     if let Some(n) = headers {
         assert_eq!(n, 3, "one header block per message");
     }
@@ -1308,6 +1310,9 @@ fn unchanged_mailbox_is_not_walked_again() {
     }
     let opts = convert_opts(&src, &out);
     let (first, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    // The counts below cannot tell a carried mailbox from a walked one: the header blocks can.
+    #[cfg(debug_assertions)]
+    assert!(headers.is_some(), "a debug build counts header blocks");
     assert_eq!(counts(&first), (5, 0, 0), "{first:?}");
     if let Some(n) = headers {
         assert_eq!(n, 5, "the first run reads every header block");
