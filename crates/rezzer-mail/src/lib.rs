@@ -25,7 +25,7 @@
 
 mod file;
 
-pub use file::{AttachmentFiles, FileReport, MailError, convert_file, read_inline};
+pub use file::{AttachmentFiles, FileReport, MailError, convert_file, is_mail_file, read_inline};
 
 use std::ffi::OsStr;
 use std::io::{Cursor, Read};

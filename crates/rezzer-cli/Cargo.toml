@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
+rezzer-mail = { path = "../rezzer-mail" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-collection = { path = "../rezzer-collection" }
 rezzer-render = { path = "../rezzer-render" }

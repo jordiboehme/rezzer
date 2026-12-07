@@ -125,6 +125,11 @@ pub struct RezParams {
     #[serde(default)]
     #[schemars(extend("default" = false))]
     pub include_hidden: Option<bool>,
+    /// Addresses of your own mailbox, to tell sent mail from received mail. Used for a mail
+    /// file (.eml, .emlx, mbox) given as path. Default: the config key
+    /// mail.account_addresses. An empty list means none.
+    #[serde(default)]
+    pub account_addresses: Option<Vec<String>>,
 }
 
 fn table_style_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -172,6 +177,11 @@ impl std::fmt::Debug for RezParams {
             .field("notes", &self.notes)
             .field("sheets", &self.sheets)
             .field("include_hidden", &self.include_hidden)
+            // Only the count: the addresses are never shown.
+            .field(
+                "account_addresses",
+                &self.account_addresses.as_ref().map(Vec::len),
+            )
             .finish()
     }
 }
@@ -231,6 +241,20 @@ impl RezParams {
                 ));
             }
         };
+        // The error names the key and the type only, never a value: they are addresses.
+        let account_addresses = match take(&mut args, "account_addresses") {
+            None => None,
+            Some(Value::Array(items)) => Some(
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        Value::String(address) => Ok(address),
+                        _ => Err("account_addresses must be a list of strings".to_string()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Some(_) => return Err("account_addresses must be a list of strings".to_string()),
+        };
         let part_size = match take(&mut args, "part_size") {
             None => None,
             Some(value) => Some(integer(&value).filter(|n| *n >= 0).ok_or_else(|| {
@@ -257,6 +281,7 @@ impl RezParams {
             notes: string(&mut args, "notes")?,
             sheets,
             include_hidden,
+            account_addresses,
         })
     }
 }
@@ -490,6 +515,7 @@ pub fn rez(
         table_style,
         notes,
         sheets: params.sheets.take().unwrap_or_default(),
+        account_addresses: params.account_addresses.take(),
         ..Request::default()
     };
     let job_source = match (container, &params.path) {
@@ -530,6 +556,18 @@ pub fn rez(
             Err(e) => rez_failed(e.to_string()),
         };
     }
+    // A mail given by path gets the mail layout; a mail sent as file is read as any file.
+    if let Some(path) = &params.path
+        && rezzer_mail::is_mail_file(pipeline, Path::new(path))
+    {
+        return rez_mail(pipeline, Path::new(path), request, output, page);
+    }
+    let inline_mail = inline.as_ref().is_some_and(|d| {
+        matches!(
+            rezzer_detect::detect(&d.name, &d.bytes).0,
+            FormatId::Eml | FormatId::Emlx | FormatId::Mbox
+        )
+    });
     let result = if let Some(path) = &params.path {
         pipeline.run_path(Path::new(path), &request)
     } else if let Some(data) = inline {
@@ -544,7 +582,76 @@ pub fn rez(
     } else {
         return rez_failed(SOURCE_NOT_AVAILABLE.to_string());
     };
-    rez_answer(result, output, page)
+    let mut answer = rez_answer(result, output, page);
+    if inline_mail {
+        answer.text.push_str(&format!("\n\n{MAIL_AS_FILE}\n"));
+        if let Some(object) = answer.structured.as_object_mut() {
+            let message = match object.get("message").and_then(Value::as_str) {
+                Some(message) => format!("{message} {MAIL_AS_FILE}"),
+                None => MAIL_AS_FILE.to_string(),
+            };
+            object.insert("message".to_string(), Value::String(message));
+        }
+    }
+    answer
+}
+
+/// The line added to the answer for a mail sent as file with output_dir.
+const MAIL_AS_FILE: &str =
+    "a mail given as file is not written in the mail layout: give it as path";
+
+/// A mail file given by path. With output_dir it is written into the mail layout and the
+/// answer names each `mail/<key>.md`; without it the mail is read with its attachments as
+/// sections (or as the mail's own model for format json).
+fn rez_mail(
+    pipeline: &Pipeline,
+    path: &Path,
+    mut request: Request,
+    output: OutputKind,
+    page: usize,
+) -> Answer {
+    let Some(dir) = request.output_dir.take() else {
+        let merge = output == OutputKind::Markdown;
+        let result = rezzer_mail::read_inline(pipeline, path, &request, merge);
+        return rez_answer(result, output, page);
+    };
+    let report = match rezzer_mail::convert_file(pipeline, path, &request, &dir) {
+        Ok(report) => report,
+        Err(e) => return rez_failed(e.to_string()),
+    };
+    let mut text = String::new();
+    for key in &report.mails {
+        text.push_str(&format!("mail/{key}.md\n"));
+    }
+    if let Some(message) = &report.message {
+        text = format!("{message}\n{text}");
+    }
+    let main_file = report
+        .mails
+        .first()
+        .map(|key| dir.join("mail").join(format!("{key}.md")))
+        .map(|p| p.to_string_lossy().into_owned());
+    let structured = RezOutput {
+        status: status(report.completeness),
+        page: None,
+        pages: 0,
+        format: None,
+        sha256: None,
+        losses: usize::try_from(report.losses).unwrap_or(usize::MAX),
+        assets: 0,
+        needs_vision: Vec::new(),
+        message: report.message.clone(),
+        parts: Vec::new(),
+        main_file,
+        job_id: None,
+        output_dir: None,
+        address: None,
+    };
+    Answer {
+        text,
+        structured: to_value(&structured),
+        failed: report.completeness == Completeness::Failed,
+    }
 }
 
 /// What a `path` names that `rez` converts as a job, not as one file.

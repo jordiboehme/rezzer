@@ -179,6 +179,11 @@ struct ReadArgs {
     /// for more sheets. It changes only the Markdown: --json prints all sheets.
     #[arg(long = "sheet", value_name = "SELECTOR")]
     sheets: Vec<String>,
+    /// An address of your own mailbox, to tell sent mail from received mail. Give it more than
+    /// once for more addresses. Used for a mail file (.eml, .emlx, mbox); with it the config
+    /// key mail.account_addresses is not used.
+    #[arg(long = "account-address", value_name = "ADDR")]
+    account_addresses: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -221,6 +226,16 @@ struct ConvertArgs {
     /// else brief. See rezzer read --help.
     #[arg(long, value_name = "full|brief|none")]
     notes: Option<NoteLevel>,
+    /// An address of your own mailbox, to tell sent mail from received mail. Give it more than
+    /// once for more addresses. With it the config key mail.account_addresses is not used.
+    #[arg(long = "account-address", value_name = "ADDR")]
+    account_addresses: Vec<String>,
+}
+
+/// The `--account-address` values as a request field: `None` without a flag (the config
+/// decides), else the list given.
+fn account_addresses(given: &[String]) -> Option<Vec<String>> {
+    (!given.is_empty()).then(|| given.to_vec())
 }
 
 /// The most workers `--jobs` takes. Each worker is a thread and may hold an archive member

@@ -67,6 +67,7 @@ pub(crate) fn run(
         part_size: args.part_size,
         table_style: args.table_style,
         notes: args.notes,
+        account_addresses: crate::account_addresses(&args.account_addresses),
         ..Request::default()
     };
     let cancel = request.cancel.clone();

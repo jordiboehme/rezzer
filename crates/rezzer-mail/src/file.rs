@@ -184,6 +184,25 @@ fn folder_name(path: &Path) -> Option<String> {
     parts.last()?.to_str().map(str::to_string)
 }
 
+/// Whether `path` is a regular file (not a symlink) that detects as a mail file: `eml`, `emlx`
+/// or `mbox`. Nothing is read beyond what detection needs; any failure answers `false`, and
+/// the caller then reads the path as any other file.
+pub fn is_mail_file(p: &Pipeline, path: &Path) -> bool {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    matches!(
+        p.detect_file(&file, &name),
+        Ok((FormatId::Eml | FormatId::Emlx | FormatId::Mbox, _))
+    )
+}
+
 /// Reads the mail file `path` without an output folder. With `merge_attachments` the mail's
 /// document holds each readable attachment after its body as a section `Attachment: <name>`
 /// (the attachment's body, its losses with the location prefix `attachment <name>: `, its

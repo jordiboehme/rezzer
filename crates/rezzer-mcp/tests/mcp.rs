@@ -1581,3 +1581,183 @@ async fn tool_results_keep_their_shape_in_every_version() {
         );
     }
 }
+
+// ---- One mail file (path form gets the mail layout) ----
+
+fn mail_registry() -> Registry {
+    let mut registry = registry();
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    registry
+}
+
+async fn connect_mail() -> RunningService<RoleClient, ()> {
+    connect_to(Pipeline::new(config(), mail_registry())).await
+}
+
+/// A mail from Anne to Bert with one text attachment, built here.
+fn eml() -> String {
+    "From: Anne <anne@example.org>\r\n\
+     To: Bert <bert@example.org>\r\n\
+     Subject: Quarterly notes\r\n\
+     Date: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+     Message-ID: <task15mcp@example.org>\r\n\
+     MIME-Version: 1.0\r\n\
+     Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+     \r\n\
+     --b1\r\n\
+     Content-Type: text/plain; charset=utf-8\r\n\
+     \r\n\
+     Hello Bert, the notes are attached.\r\n\
+     --b1\r\n\
+     Content-Type: text/plain; charset=utf-8; name=\"notes.txt\"\r\n\
+     Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+     \r\n\
+     The attached notes say pineapple.\r\n\
+     --b1--\r\n"
+        .to_string()
+}
+
+fn key_files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_with_output_dir() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": out.path() }),
+    )
+    .await;
+    let s = structured(&result);
+    assert_ne!(result.is_error, Some(true), "{s}");
+    let mails = key_files(&out.path().join("mail"));
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert!(mails[0].ends_with(".md"), "{mails:?}");
+    assert!(
+        text(&result).contains(&format!("mail/{}", mails[0])),
+        "{}",
+        text(&result)
+    );
+    assert_eq!(key_files(&out.path().join("attachment")).len(), 1);
+    assert_eq!(s["status"], "complete", "{s}");
+    let main = s["main_file"].as_str().expect("the mail file is named");
+    assert!(
+        main.ends_with(&format!("mail/{}", mails[0])),
+        "{main} {mails:?}"
+    );
+    assert!(!out.path().join("notes.eml.md").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_without_output_dir_shows_attachment_sections() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(&client, "rez", json!({ "path": path })).await;
+    assert_ne!(result.is_error, Some(true));
+    assert!(
+        text(&result).contains("Attachment: notes.txt"),
+        "{}",
+        text(&result)
+    );
+    assert!(text(&result).contains("pineapple"));
+    let json_result = call(&client, "rez", json!({ "path": path, "format": "json" })).await;
+    assert!(!text(&json_result).contains("pineapple"));
+    assert!(text(&json_result).contains("Hello Bert"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_as_file_says_to_use_path() {
+    let client = connect_mail().await;
+    let out = tempfile::tempdir().unwrap();
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, eml());
+    let file = format!("data:message/rfc822;name=notes.eml;base64,{data}");
+    let result = call(
+        &client,
+        "rez",
+        json!({ "file": file, "output_dir": out.path() }),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true), "{}", text(&result));
+    assert!(
+        text(&result)
+            .contains("a mail given as file is not written in the mail layout: give it as path"),
+        "{}",
+        text(&result)
+    );
+    // Read as today: one document in the output folder, no mail layout.
+    assert!(out.path().join("notes.eml.md").exists());
+    assert!(!out.path().join("mail").exists());
+    // Without output_dir the line is not added.
+    let plain = call(&client, "rez", json!({ "file": file })).await;
+    assert!(!text(&plain).contains("give it as path"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_takes_account_addresses() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let tags = |out: &Path| {
+        let name = key_files(&out.join("mail")).remove(0);
+        let md = std::fs::read_to_string(out.join("mail").join(name)).unwrap();
+        md.lines()
+            .find(|l| l.starts_with("tags:"))
+            .unwrap()
+            .to_string()
+    };
+    let none = tempfile::tempdir().unwrap();
+    call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": none.path() }),
+    )
+    .await;
+    assert!(!tags(none.path()).contains("\"received\""));
+    let given = tempfile::tempdir().unwrap();
+    call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": given.path(), "account_addresses": ["bert@example.org"] }),
+    )
+    .await;
+    assert!(tags(given.path()).contains("\"received\""));
+    let bad = call(
+        &client,
+        "rez",
+        json!({ "path": path, "account_addresses": "bert@example.org" }),
+    )
+    .await;
+    assert_eq!(bad.is_error, Some(true));
+    assert!(!text(&bad).contains("bert@example.org"), "{}", text(&bad));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rez_eml_refused_output_folder_is_passed_on() {
+    let client = connect_mail().await;
+    let src = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let refused = out.path().join("mail");
+    std::fs::create_dir(&refused).unwrap();
+    let path = write(src.path(), "notes.eml", &eml());
+    let result = call(
+        &client,
+        "rez",
+        json!({ "path": path, "output_dir": refused }),
+    )
+    .await;
+    assert_eq!(result.is_error, Some(true));
+    assert_eq!(structured(&result)["status"], "failed");
+    assert!(text(&result).contains("mail"), "{}", text(&result));
+    assert!(!refused.join("mail").exists());
+}

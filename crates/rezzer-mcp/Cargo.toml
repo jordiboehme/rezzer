@@ -21,12 +21,14 @@ anyhow.workspace = true
 base64.workspace = true
 percent-encoding.workspace = true
 rezzer-limits = { path = "../rezzer-limits" }
+rezzer-mail = { path = "../rezzer-mail" }
 
 [dev-dependencies]
 rezzer-read-text = { path = "../readers/rezzer-read-text" }
 rezzer-read-markdown = { path = "../readers/rezzer-read-markdown" }
 rezzer-read-csv = { path = "../readers/rezzer-read-csv" }
 rezzer-read-sheet = { path = "../readers/rezzer-read-sheet" }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail" }
 rmcp = { workspace = true, features = ["client"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }
 tempfile.workspace = true
