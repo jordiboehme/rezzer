@@ -11,11 +11,11 @@
 //! `region:<n>` (`n` numbers the regions in page order, see [`Found`]); this step, which runs
 //! before the final pass, removes every marker:
 //!
-//! - One shown main region, at the top level of the body, and no main read in place: the main
-//!   region's blocks become the body. The top-level blocks before and after it go, in page
-//!   order, into one trailing `Section { title: "Outside the main content" }`: each chrome
-//!   region as `Section { title: "<Words>: <label>" }`, each run of other content as `Section
-//!   { title: "Other content outside the main region" }`, each opening with a `place`
+//! - One main region that shows content, at the top level of the body, and no main read in
+//!   place: the main region's blocks become the body. The top-level blocks before and after it
+//!   go, in page order, into one trailing `Section { title: "Outside the main content" }`: each
+//!   chrome region as `Section { title: "<Words>: <label>" }`, each run of other content as
+//!   `Section { title: "Other content outside the main region" }`, each opening with a `place`
 //!   paragraph ("Before the main content" or "After the main content"). A run of other content
 //!   that holds only id marks and rules (`<a name="top"></a>`, an `hr`) shows nothing to move:
 //!   it stays where it is, before or after the main content, so a link to it does not land in
@@ -24,12 +24,25 @@
 //! - Several main regions, a main region read in place, or the one main region inside other
 //!   content (a quote, a list, a box, another region): nothing moves, the chrome is wrapped where
 //!   it stands, and one Info Uncertain loss says why
+//! - A main region that shows nothing (only id marks and rules: a page shell a script fills)
+//!   is not the main content and no second main. With no other main nothing moves and one Info
+//!   Uncertain loss says the main region is empty; an empty `main` with an id reads as one
+//!   without, which gives no region at all and is counted by the walk
 //!
 //! Regions inside other content (a chrome region inside the main region or inside another
 //! region, any region inside a list or a quote) are unwrapped: their blocks stay where they are.
-//! Chrome sections get no anchor here: the final pass gives them `h:<slug of the title>` in
-//! output order, as headings, so in-page links land on them. The reserved names `chrome:outside`
-//! and `chrome:<n>` are in the page's landmarks.
+//!
+//! Ids: the walk puts the id of an element whose only content is a region (`<div id="menu">`
+//! around a `nav`) inside the region, so it moves with it and a link to it lands on its
+//! section. An empty element before a region (`<a name="menu"></a><nav>`) is not inside it: the
+//! page does not say that the anchor names the region and not the place before it, so it stays
+//! with the content before the region (kept in place before the main content when it shows
+//! nothing). This is a known ambiguity; a link to it lands on the main content's first heading.
+//!
+//! Chrome sections get the reserved anchors `chrome:outside` and `chrome:<n>` here, which mark
+//! them for the final pass: it gives them `h:<slug of the title>` in output order, as headings,
+//! so in-page links land on them, and reports each slug, which goes into the section anchor of
+//! the page's landmarks. The reserved names stay in the landmarks.
 
 use htmlparts::{HBlock, LandmarkKind, WalkFacts};
 use rezzer_model::{
@@ -42,6 +55,12 @@ use crate::work;
 /// The anchor prefix of a region's section between the mapping and this step. No anchor of the
 /// page takes it (ids are `id:`, headings `h:`, tables `table:`), and none leaves this crate.
 const MARK: &str = "region:";
+
+/// The prefix of the reserved anchors of chrome sections (`chrome:<n>`, `chrome:outside`); the
+/// final pass reads it ([`crate::finish`]).
+pub(crate) const CHROME: &str = "chrome:";
+/// The reserved anchor of the trailing section.
+const OUTSIDE_ANCHOR: &str = "chrome:outside";
 
 /// The title of the trailing section that holds the moved chrome.
 pub(crate) const OUTSIDE: &str = "Outside the main content";
@@ -95,16 +114,37 @@ impl Plan {
     }
 }
 
-/// Counts the main regions of the walk at every level, with those read in place.
+/// True when walk blocks show nothing: only paragraphs of ids and rules (as [`shows`] for model
+/// blocks).
+fn shows_nothing(blocks: &[HBlock]) -> bool {
+    blocks.iter().all(|b| match b {
+        HBlock::Paragraph { inlines, .. } => inlines
+            .iter()
+            .all(|i| matches!(i, htmlparts::HInline::Id(_))),
+        HBlock::Rule => true,
+        _ => false,
+    })
+}
+
+/// The loss when the page's only main region shows nothing.
+pub(crate) const EMPTY: &str = "the page's main region is empty; none is taken as the main content";
+
+/// Counts the main regions of the walk at every level, with those read in place and the empty
+/// ones apart.
 pub(crate) fn plan(blocks: &[HBlock], facts: &WalkFacts) -> Plan {
-    let mut regions = 0u32;
+    let mut shown = 0u32;
+    let mut empty = facts.empty_mains;
     let mut stack: Vec<&HBlock> = blocks.iter().collect();
     while let Some(b) = stack.pop() {
         work::add(1);
         match b {
             HBlock::Region { kind, blocks, .. } => {
                 if *kind == LandmarkKind::Main {
-                    regions = regions.saturating_add(1);
+                    if shows_nothing(blocks) {
+                        empty = empty.saturating_add(1);
+                    } else {
+                        shown = shown.saturating_add(1);
+                    }
                 }
                 stack.extend(blocks);
             }
@@ -117,9 +157,11 @@ pub(crate) fn plan(blocks: &[HBlock], facts: &WalkFacts) -> Plan {
         }
     }
     let in_place = facts.mains_in_place;
-    let total = regions.saturating_add(in_place);
+    let total = shown.saturating_add(in_place);
     match (total, in_place) {
-        (0, _) => Plan::Wrap { loss: None },
+        (0, _) => Plan::Wrap {
+            loss: (empty > 0).then(|| EMPTY.to_string()),
+        },
         (1, 0) => Plan::Move,
         (1, _) => Plan::Wrap {
             loss: Some(
@@ -171,9 +213,10 @@ pub(crate) fn apply(
     l: &mut Losses,
 ) -> Vec<Landmark> {
     let kind_at = |n: usize| found.get(n).map(|f| f.kind);
-    let main_at = blocks
-        .iter()
-        .position(|b| region_of(b).and_then(kind_at) == Some(LandmarkKind::Main));
+    let main_at = blocks.iter().position(|b| {
+        region_of(b).and_then(kind_at) == Some(LandmarkKind::Main)
+            && matches!(b, Block::Section { blocks, .. } if shows(blocks))
+    });
     let loss = match (plan, main_at) {
         (Plan::Move, Some(at)) => return move_chrome(blocks, at, found),
         // The mapping met the main region inside other content, or not at all (a limit
@@ -224,11 +267,15 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
                 moved: false,
                 place: None,
                 characters: characters(&content),
+                section: None,
             });
             blocks.extend(content);
             continue;
         }
-        let region = region_of(&b).and_then(|n| found.get(n));
+        // A main region that shows nothing is no chrome: it reads as other content.
+        let region = region_of(&b)
+            .and_then(|n| found.get(n))
+            .filter(|f| f.kind != LandmarkKind::Main);
         let Some(f) = region else {
             run.push(b);
             continue;
@@ -249,12 +296,13 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
         marks.push(Landmark {
             kind: kind_name(f.kind).into(),
             label: f.label.clone(),
-            anchor: Some(Anchor(format!("chrome:{numbered}"))),
+            anchor: Some(chrome_anchor(numbered)),
             moved: true,
             place: Some(place_words(before).into()),
             characters: characters(&inner),
+            section: None,
         });
-        moved.push(section(title(f), before, inner));
+        moved.push(section(title(f), before, inner, numbered));
     }
     flush(
         &mut run,
@@ -276,16 +324,17 @@ fn move_chrome(blocks: &mut Vec<Block>, at: usize, found: &[Found]) -> Vec<Landm
             Landmark {
                 kind: "outside".into(),
                 label: None,
-                anchor: Some(Anchor("chrome:outside".into())),
+                anchor: Some(Anchor(OUTSIDE_ANCHOR.into())),
                 moved: true,
                 place: None,
                 characters: total,
+                section: None,
             },
         );
         blocks.push(Block::Section {
             kind: SectionKind::Other,
             title: Some(OUTSIDE.into()),
-            anchor: None,
+            anchor: Some(Anchor(OUTSIDE_ANCHOR.into())),
             blocks: moved,
         });
     }
@@ -296,8 +345,13 @@ fn place_words(before: bool) -> &'static str {
     if before { BEFORE } else { AFTER }
 }
 
-/// A moved section: its `place` paragraph, then its blocks.
-fn section(title: String, before: bool, inner: Vec<Block>) -> Block {
+/// The reserved anchor of the chrome section numbered `n`.
+fn chrome_anchor(n: usize) -> Anchor {
+    Anchor(format!("{CHROME}{n}"))
+}
+
+/// A moved section: its `place` paragraph, then its blocks; it carries `chrome:<n>`.
+fn section(title: String, before: bool, inner: Vec<Block>, n: usize) -> Block {
     let mut blocks = Vec::with_capacity(inner.len() + 1);
     blocks.push(Block::Paragraph {
         inlines: vec![Inline::plain(place_words(before))],
@@ -308,9 +362,20 @@ fn section(title: String, before: bool, inner: Vec<Block>) -> Block {
     Block::Section {
         kind: SectionKind::Other,
         title: Some(title),
-        anchor: None,
+        anchor: Some(chrome_anchor(n)),
         blocks,
     }
+}
+
+/// True when the blocks show something: anything but paragraphs of id marks and rules.
+fn shows(blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| match b {
+        Block::Paragraph { inlines, .. } => inlines
+            .iter()
+            .any(|i| !matches!(i, Inline::AnchorMark { .. })),
+        Block::Rule { .. } => false,
+        _ => true,
+    })
 }
 
 /// Ends a run of content outside the main region that is in no region: moved as its own
@@ -327,14 +392,7 @@ fn flush(
         return;
     }
     let blocks = unwrap(std::mem::take(run));
-    let shows = blocks.iter().any(|b| match b {
-        Block::Paragraph { inlines, .. } => inlines
-            .iter()
-            .any(|i| !matches!(i, Inline::AnchorMark { .. })),
-        Block::Rule { .. } => false,
-        _ => true,
-    });
-    if !shows {
+    if !shows(&blocks) {
         keep.extend(blocks);
         return;
     }
@@ -342,12 +400,13 @@ fn flush(
     marks.push(Landmark {
         kind: "other".into(),
         label: None,
-        anchor: Some(Anchor(format!("chrome:{numbered}"))),
+        anchor: Some(chrome_anchor(*numbered)),
         moved: true,
         place: Some(place_words(before).into()),
         characters: characters(&blocks),
+        section: None,
     });
-    moved.push(section(OTHER.into(), before, blocks));
+    moved.push(section(OTHER.into(), before, blocks, *numbered));
 }
 
 /// Wraps each top-level chrome region where it stands and unwraps every other region.
@@ -367,6 +426,11 @@ fn wrap(blocks: &mut Vec<Block>, found: &[Found]) -> Vec<Landmark> {
         let inner = unwrap(inner);
         let characters = characters(&inner);
         if f.kind == LandmarkKind::Main {
+            if !shows(&inner) {
+                // No main content: it reads as the page shows it, without a landmark.
+                blocks.extend(inner);
+                continue;
+            }
             marks.push(Landmark {
                 kind: kind_name(f.kind).into(),
                 label: f.label.clone(),
@@ -374,6 +438,7 @@ fn wrap(blocks: &mut Vec<Block>, found: &[Found]) -> Vec<Landmark> {
                 moved: false,
                 place: None,
                 characters,
+                section: None,
             });
             blocks.extend(inner);
             continue;
@@ -382,15 +447,16 @@ fn wrap(blocks: &mut Vec<Block>, found: &[Found]) -> Vec<Landmark> {
         marks.push(Landmark {
             kind: kind_name(f.kind).into(),
             label: f.label.clone(),
-            anchor: Some(Anchor(format!("chrome:{numbered}"))),
+            anchor: Some(chrome_anchor(numbered)),
             moved: false,
             place: None,
             characters,
+            section: None,
         });
         blocks.push(Block::Section {
             kind: SectionKind::Other,
             title: Some(title(f)),
-            anchor: None,
+            anchor: Some(chrome_anchor(numbered)),
             blocks: inner,
         });
     }

@@ -131,6 +131,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) region_nest: usize,
     /// The chrome step adds a `place` paragraph to each region it moves: charged here.
     pub(crate) region_place: bool,
+    /// Levels of sections the chrome step may put around top-level content that is in no
+    /// region (2 when it moves the chrome: the trailing section, then the run's own).
+    pub(crate) loose_nest: usize,
 }
 
 impl<'a> Mapper<'a> {
@@ -174,6 +177,7 @@ impl<'a> Mapper<'a> {
             regions: Vec::new(),
             region_nest: 0,
             region_place: false,
+            loose_nest: 0,
         }
     }
 
@@ -332,7 +336,19 @@ impl<'a> Mapper<'a> {
     /// Maps a list of walk blocks.
     pub(crate) fn blocks(&mut self, hs: Vec<HBlock>) -> Vec<Block> {
         let mut out = Vec::new();
-        self.into(hs, 0, &mut out);
+        for h in hs {
+            if self.stopped {
+                break;
+            }
+            // Content outside every region may move into chrome sections: mapped that much
+            // deeper ([`Mapper::loose_nest`]).
+            let depth = if matches!(h, HBlock::Region { .. }) {
+                0
+            } else {
+                self.loose_nest
+            };
+            self.block(h, depth, &mut out);
+        }
         out
     }
 

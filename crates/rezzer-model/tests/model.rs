@@ -1714,6 +1714,7 @@ fn full_page() -> Page {
             kind: "navigation".into(),
             label: Some("Main".into()),
             anchor: Some(Anchor("chrome:1".into())),
+            section: Some(Anchor("h:navigation-main".into())),
             moved: true,
             place: Some("before the article".into()),
             characters: 120,

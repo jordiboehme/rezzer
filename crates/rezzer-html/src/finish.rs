@@ -13,8 +13,8 @@
 //! - an id in or on a heading: that heading's slug
 //! - an id after a heading or a chrome section title: the nearest one before it in output
 //!   order. Ids with no content between them and the next heading (`<a name="x"></a><h2>`,
-//!   `<section id="x"><h2>`) name that heading; a chrome section's title is never named this
-//!   way (it stands where the chrome was put, not where the id stands in the page)
+//!   `<section id="x"><h2>`) name that heading; after a move a chrome section's title is never
+//!   named this way (it stands where the chrome was put, not where the id stands in the page)
 //! - an id before any heading, `#`, `#top` (no element with that id), an empty `href` and a
 //!   text fragment (`#:~:text=`): the first heading; with no heading at all the link text
 //!   stays as text, with no loss. When the chrome was moved after the main content, no
@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use htmlparts::NodeId;
 use rezzer_model::{Anchor, Block, Inline, plain_text};
 
+use crate::chrome::CHROME;
 use crate::links::{IdTargets, NAMED_BROKEN, element_part, named};
 use crate::{BodyState, work};
 
@@ -50,6 +51,9 @@ pub(crate) struct LinkFacts {
     /// For each fragment the link list asked for (see [`Plan::want`]): the slug of the
     /// heading its links land on. A fragment whose links stay text is not here.
     pub(crate) landed: BTreeMap<String, String>,
+    /// The slug each chrome section got, by its reserved name (`chrome:outside`,
+    /// `chrome:<n>`), which its anchor held until the pass.
+    pub(crate) sections: BTreeMap<String, String>,
 }
 
 /// What the caller asks of the final pass besides the anchors.
@@ -157,6 +161,8 @@ fn block_anchor(b: &Block) -> Option<&str> {
 struct Places {
     at: BTreeMap<String, Option<String>>,
     first: Option<String>,
+    /// The slug each chrome section got, by its reserved name.
+    sections: BTreeMap<String, String>,
 }
 
 /// The first pass: heading slugs in output order, and the place of each id anchor that starts
@@ -176,16 +182,18 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
     // comes before it.
     let mut waiting: Vec<String> = Vec::new();
     each_block(blocks, &mut |block| {
-        // A chrome section (a title and no anchor yet) stands where the chrome was put, not
-        // where the page shows it: an id waiting before it does not name it.
-        let chrome = matches!(
-            block,
+        // A chrome section carries its reserved name until here (`chrome:<n>`).
+        let reserved = match block {
             Block::Section {
                 title: Some(_),
-                anchor: None,
+                anchor: Some(a),
                 ..
-            }
-        );
+            } if a.0.starts_with(CHROME) => Some(a.0.clone()),
+            _ => None,
+        };
+        // After a move a chrome section stands where the chrome was put, not where the page
+        // shows it: an id waiting before it does not name it, and it is not the top.
+        let moved = reserved.is_some() && chrome_moved;
         let slug = match block {
             Block::Heading {
                 inlines, anchor, ..
@@ -198,6 +206,14 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
                 (Some(t), None) => {
                     let slug = state.slugs.unique(t);
                     *anchor = Some(Anchor(format!("h:{slug}")));
+                    Some(slug)
+                }
+                (Some(t), Some(_)) if reserved.is_some() => {
+                    let slug = state.slugs.unique(t);
+                    *anchor = Some(Anchor(format!("h:{slug}")));
+                    if let Some(r) = &reserved {
+                        places.sections.insert(r.clone(), slug.clone());
+                    }
                     Some(slug)
                 }
                 (_, Some(a)) => a.0.strip_prefix("h:").map(str::to_string),
@@ -218,12 +234,12 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str, chrome_moved: b
             Block::Paragraph { .. } => !only_marks,
             _ => true,
         };
-        in_chrome |= chrome && chrome_moved;
+        in_chrome |= moved;
         if let Some(s) = &slug {
             if !in_chrome {
                 places.first.get_or_insert_with(|| s.clone());
             }
-            let named = if chrome {
+            let named = if moved {
                 current.clone()
             } else {
                 Some(s.clone())
@@ -353,8 +369,9 @@ impl Resolver<'_> {
 }
 
 /// Gives every heading the anchor `h:<slug>` in output order, with slugs from `state`, so they
-/// stay unique across all bodies of one document; a section with a title and no anchor (a
-/// chrome section) gets the slug of its title the same way. `h:` anchors never take
+/// stay unique across all bodies of one document; a section with a title and no anchor, and a
+/// chrome section (its anchor a reserved `chrome:` name, which the slug replaces; see
+/// [`LinkFacts::sections`]), get the slug of their title the same way. `h:` anchors never take
 /// `anchor_prefix`. Then writes each in-page link (`internal: true`, target `#<fragment>`) as
 /// the fragment of the heading its target stands under, or as its text (see the module).
 #[allow(
@@ -375,7 +392,10 @@ pub(crate) fn finish(
         places: &places,
         plan,
     };
-    let mut facts = LinkFacts::default();
+    let mut facts = LinkFacts {
+        sections: places.sections.clone(),
+        ..LinkFacts::default()
+    };
     each_block(blocks, &mut |block| {
         each_line(block, &mut |list| resolver.rewrite(list, &mut facts));
     });
@@ -421,5 +441,85 @@ mod tests {
         assert_eq!((facts.broken, facts.left_limit), (0, 1));
         assert!(facts.left_at.is_empty());
         assert_eq!(blocks[1], Block::paragraph(vec![Inline::plain("l")]));
+    }
+
+    /// A heading, a paragraph holding only the mark of `x`, then `section`; a link to `x`.
+    fn before_section(section: Block, chrome_moved: bool) -> (Vec<Block>, LinkFacts) {
+        let wanted: BTreeSet<String> = ["x".to_string()].into();
+        let present = [("x".to_string(), NodeId(0))].into();
+        let mut targets = IdTargets::new(wanted, present, "");
+        let mark = targets.claim("x").expect("claimed");
+        let mut blocks = vec![
+            Block::Heading {
+                level: 1,
+                inlines: vec![Inline::plain("T")],
+                anchor: None,
+            },
+            Block::paragraph(vec![Inline::AnchorMark { anchor: mark }]),
+            section,
+            Block::paragraph(vec![Inline::Link {
+                target: "#x".into(),
+                title: None,
+                internal: true,
+                wiki: false,
+                inlines: vec![Inline::plain("l")],
+            }]),
+        ];
+        let facts = finish(
+            &mut blocks,
+            &targets,
+            &mut BodyState::default(),
+            "",
+            &Plan {
+                max_internal: usize::MAX,
+                chrome_moved,
+                ..Plan::default()
+            },
+        );
+        (blocks, facts)
+    }
+
+    fn link_target(blocks: &[Block]) -> String {
+        match &blocks[3] {
+            Block::Paragraph { inlines, .. } => match &inlines[0] {
+                Inline::Link { target, .. } => target.clone(),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_titled_section_that_is_no_chrome_takes_the_ids_before_it() {
+        let section = |anchor: Option<&str>| Block::Section {
+            kind: rezzer_model::SectionKind::Other,
+            title: Some("S".into()),
+            anchor: anchor.map(|a| Anchor(a.into())),
+            blocks: vec![Block::paragraph(vec![Inline::plain("s")])],
+        };
+        // Not chrome: it takes the waiting id, after a move too.
+        for moved in [false, true] {
+            let (blocks, facts) = before_section(section(None), moved);
+            assert_eq!(link_target(&blocks), "#s", "moved {moved}");
+            assert!(facts.sections.is_empty());
+        }
+        // A chrome section wrapped in place takes it too, and reports its slug.
+        let (blocks, facts) = before_section(section(Some("chrome:1")), false);
+        assert_eq!(link_target(&blocks), "#s");
+        assert_eq!(
+            facts.sections.get("chrome:1").map(String::as_str),
+            Some("s")
+        );
+        // After a move it does not: the id falls to the heading before it.
+        let (blocks, facts) = before_section(section(Some("chrome:1")), true);
+        assert_eq!(link_target(&blocks), "#t");
+        assert_eq!(
+            facts.sections.get("chrome:1").map(String::as_str),
+            Some("s")
+        );
+        match &blocks[2] {
+            Block::Section { anchor, .. } => assert_eq!(anchor, &Some(Anchor("h:s".into()))),
+            other => panic!("{other:?}"),
+        }
     }
 }

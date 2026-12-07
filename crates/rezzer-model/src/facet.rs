@@ -597,9 +597,13 @@ pub struct Landmark {
     /// The accessible label of the region, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The anchor of the section that holds the region's text (`chrome:<n>`).
+    /// The reserved name of the region (`chrome:outside`, `chrome:<n>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<Anchor>,
+    /// The anchor of the section in the body that holds the region's text (`h:<slug>`), so a
+    /// reader of the facts finds the section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Anchor>,
     /// True when the region was moved from where it stands in the page.
     #[serde(default, skip_serializing_if = "is_false")]
     pub moved: bool,

@@ -346,6 +346,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         table_facts_left_out,
         landmarks_in_place,
         mains_in_place,
+        // Said by the chrome step (`crate::chrome::plan`), with the main regions.
+        empty_mains: _,
     } = facts;
     if *hidden > 0 {
         let what = match hidden_first {
@@ -480,6 +482,7 @@ mod tests {
             table_facts_left_out: 1,
             landmarks_in_place: 1,
             mains_in_place: 1,
+            empty_mains: 1,
         }
     }
 
@@ -518,6 +521,8 @@ mod tests {
         assert_eq!(one(|w| w.table_facts_left_out = 1), 1);
         assert_eq!(one(|w| w.landmarks_in_place = 1), 1);
         assert_eq!(one(|w| w.mains_in_place = 1), 1);
+        // An empty main is said by the chrome step, which reads it with the main regions.
+        assert_eq!(one(|w| w.empty_mains = 1), 0);
         // The first hidden text is named.
         assert!(all.iter().any(|l| l.what.contains("\"first\"")));
     }

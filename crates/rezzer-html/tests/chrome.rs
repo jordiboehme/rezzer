@@ -113,7 +113,32 @@ fn landmark(
         moved: place.is_some() || anchor == Some("chrome:outside"),
         place: place.map(str::to_string),
         characters,
+        section: None,
     }
+}
+
+/// The landmarks without their section anchors (pinned on their own).
+fn plain(body: &Body) -> Vec<Landmark> {
+    body.page
+        .landmarks
+        .iter()
+        .map(|l| Landmark {
+            section: None,
+            ..l.clone()
+        })
+        .collect()
+}
+
+/// Each landmark's reserved name and its section anchor.
+fn sections(body: &Body) -> Vec<(String, String)> {
+    body.page
+        .landmarks
+        .iter()
+        .map(|l| {
+            let a = |x: &Option<Anchor>| x.as_ref().map(|a| a.0.clone()).unwrap_or_default();
+            (a(&l.anchor), a(&l.section))
+        })
+        .collect()
 }
 
 const BEFORE: &str = "Before the main content";
@@ -157,7 +182,7 @@ fn one_main_moves_chrome_after_it_in_page_order() {
         body.blocks
     );
     assert_eq!(
-        body.page.landmarks,
+        plain(&body),
         [
             landmark("outside", None, Some("chrome:outside"), None, 27),
             landmark("header", Some("Top"), Some("chrome:1"), Some(BEFORE), 4),
@@ -197,7 +222,7 @@ fn no_main_wraps_regions_in_place() {
         body.blocks
     );
     assert_eq!(
-        body.page.landmarks,
+        plain(&body),
         [
             landmark("navigation", Some("Menu"), Some("chrome:1"), None, 1),
             landmark("footer", None, Some("chrome:2"), None, 1),
@@ -232,7 +257,7 @@ fn two_mains_move_nothing_with_a_loss() {
     );
     assert_eq!(body.losses.len(), 1, "{:?}", body.losses);
     assert_eq!(
-        body.page.landmarks,
+        plain(&body),
         [
             landmark("navigation", None, Some("chrome:1"), None, 1),
             landmark("main", None, None, None, 1),
@@ -334,7 +359,7 @@ fn chrome_off_keeps_regions_in_place_without_sections() {
 fn one_main_alone_gives_no_outside_section() {
     let body = read("<main><p>m</p></main>");
     assert_eq!(outline(&body.blocks), ["p m"], "{:#?}", body.blocks);
-    assert_eq!(body.page.landmarks, [landmark("main", None, None, None, 1)]);
+    assert_eq!(plain(&body), [landmark("main", None, None, None, 1)]);
     assert!(body.losses.is_empty(), "{:?}", body.losses);
 }
 
@@ -648,4 +673,241 @@ fn the_top_of_the_page_never_lands_in_the_moved_chrome() {
     // right.
     let page = "<header><h1>Site</h1></header><p><a href=\"#top\">top</a> t</p>";
     assert_eq!(targets(&read(page).blocks), ["#banner"]);
+}
+
+#[test]
+fn each_landmark_names_its_section() {
+    // Two navigation regions and a main heading "Navigation": the slugs take suffixes, and
+    // each landmark holds the one its section got.
+    let page = "<nav><p>a</p></nav><nav><p>b</p></nav><main><h2>Navigation</h2><p>m</p></main>\
+        <footer><p>f</p></footer>";
+    let body = read(page);
+    assert_eq!(
+        sections(&body),
+        [
+            ("chrome:outside".into(), "h:outside-the-main-content".into()),
+            ("chrome:1".into(), "h:navigation-1".into()),
+            ("chrome:2".into(), "h:navigation-2".into()),
+            (String::new(), String::new()),
+            ("chrome:3".into(), "h:footer".into()),
+        ]
+    );
+    // Wrapped in place: the same.
+    let body = read("<h2>Navigation</h2><nav><p>a</p></nav><p>x</p>");
+    assert_eq!(
+        sections(&body),
+        [("chrome:1".into(), "h:navigation-1".into())]
+    );
+}
+
+#[test]
+fn a_main_in_a_data_cell_counts_as_a_main() {
+    // P1: a main region and a main in a data table cell: two mains, nothing moves.
+    let page = "<nav><p>n</p></nav><main><h1>M</h1><p>m</p></main><table><tr><th>A</th>\
+        <th>B</th></tr><tr><td><main><p>x</p></main></td><td>y</td></tr></table>";
+    let body = read(page);
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.what == "the page has 2 main regions; none is taken as the main content"),
+        "{:?}",
+        body.losses
+    );
+    assert_eq!(outline(&body.blocks)[0], "section Navigation h:navigation");
+    // P1b: the only main is in a data cell: read in place.
+    let page = "<nav><p>n</p></nav><table><tr><th>A</th><th>B</th></tr><tr><td><main><p>x</p>\
+        <p>z</p></main></td><td>y</td></tr></table>";
+    let body = read(page);
+    let mains: Vec<_> = body
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("main region"))
+        .collect();
+    assert_eq!(mains.len(), 1, "{:?}", body.losses);
+    assert!(mains[0].what.contains("read in place"), "{}", mains[0].what);
+}
+
+/// The outline without paragraphs that hold only id marks (an id the page links to).
+fn shown(blocks: &[Block]) -> Vec<String> {
+    outline(blocks)
+        .into_iter()
+        .filter(|l| l.trim_end() != "p")
+        .collect()
+}
+
+const EMPTY: &str = "the page's main region is empty; none is taken as the main content";
+
+#[test]
+fn an_empty_main_is_not_the_main_content() {
+    // Q3 and Q4: a page shell whose script fills the main content, with and without an id on
+    // the main. Both read the same: nothing moves, one loss.
+    let with = read(
+        "<header><p>Site</p></header><main id=app></main><noscript><p>Enable JS</p></noscript>\
+         <footer><p>f</p></footer><p><a href=\"#app\">x</a> y</p>",
+    );
+    let without = read(
+        "<header><p>Site</p></header><main></main><noscript><p>Enable JS</p></noscript>\
+         <footer><p>f</p></footer><p>x y</p>",
+    );
+    assert_eq!(shown(&with.blocks), shown(&without.blocks));
+    assert_eq!(
+        shown(&with.blocks),
+        [
+            "section Banner h:banner",
+            "  p Site",
+            "p Enable JS",
+            "section Footer h:footer",
+            "  p f",
+            "p x y",
+        ]
+    );
+    assert_eq!(plain(&with), plain(&without));
+    for body in [&with, &without] {
+        let losses: Vec<&str> = body.losses.iter().map(|l| l.what.as_str()).collect();
+        assert_eq!(losses, [EMPTY]);
+        assert_eq!(body.losses[0].why, LossReason::Uncertain);
+    }
+    // R1: an `hr role=main` beside a real main shows nothing: it is no second main.
+    let body = read("<nav><p>n</p></nav><hr role=main><main><p>m</p></main>");
+    assert_eq!(
+        outline(&body.blocks),
+        [
+            "Rule { anchor: None }",
+            "p m",
+            "section Outside the main content h:outside-the-main-content",
+            "  section Navigation h:navigation",
+            "    place Before the main content",
+            "    p n",
+        ],
+        "{:#?}",
+        body.blocks
+    );
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}
+
+#[test]
+fn a_main_inside_the_main_is_a_second_main() {
+    let body = read(
+        "<nav><p>n</p></nav><main><p>a</p><blockquote><main><p>b</p></main></blockquote></main>",
+    );
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.what == "the page has 2 main regions; none is taken as the main content"),
+        "{:?}",
+        body.losses
+    );
+    assert_eq!(outline(&body.blocks)[0], "section Navigation h:navigation");
+}
+
+#[test]
+fn an_id_before_a_wrapped_region_lands_on_it() {
+    // P8: no main; the id of the wrapper stands right before the wrapped section.
+    let page = "<h1>T</h1><p>x</p><div id=menu><nav aria-label=Site><p>n</p></nav></div>\
+        <p><a href=\"#menu\">m</a> y</p>";
+    assert_eq!(targets(&read(page).blocks), ["#navigation-site"]);
+    // An anchor right before a wrapped section names it too, as before a heading.
+    let page = "<h1>T</h1><p>x</p><a name=menu></a><nav aria-label=Site><p>n</p></nav>\
+        <p><a href=\"#menu\">m</a> y</p>";
+    assert_eq!(targets(&read(page).blocks), ["#navigation-site"]);
+}
+
+#[test]
+fn the_id_of_a_wrapper_moves_with_its_region() {
+    // P9: the wrapper holds only the nav: its id moves with it.
+    let page = "<div id=menu><nav aria-label=Site><p>n</p></nav></div><main><h1>A</h1>\
+        <p><a href=\"#menu\">m</a> y</p></main>";
+    assert_eq!(targets(&read(page).blocks), ["#navigation-site"]);
+    // P9c: after the main content.
+    let page = "<main><h1>A</h1><p><a href=\"#foot\">m</a> y</p></main><div id=foot><footer>\
+        <p>f</p></footer></div>";
+    assert_eq!(targets(&read(page).blocks), ["#footer"]);
+    // P3: a wrapper around the whole page stays where it is: the top of the main content.
+    let page = "<div id=page><header><p>h</p></header><main><h1>A</h1><p><a href=\"#page\">pg\
+        </a> b</p></main><footer><p>f</p></footer></div>";
+    assert_eq!(targets(&read(page).blocks), ["#a"]);
+    // P9b: an anchor before the nav is not its wrapper (see the chrome module): it stays
+    // before the main content.
+    let page = "<a name=menu></a><nav aria-label=Site><p>n</p></nav><main><h1>A</h1>\
+        <p><a href=\"#menu\">m</a> y</p></main>";
+    assert_eq!(targets(&read(page).blocks), ["#a"]);
+    // Through the splitter: the link into the moved chrome points at its part.
+    let page = format!(
+        "<div id=menu><nav aria-label=\"Site menu\"><ul><li>Home</li></ul></nav></div>\
+         <main><h1>Article</h1><p><a href=\"#menu\">the menu</a> {}</p>\
+         <h2>More</h2><p>{}</p></main>",
+        words(6_000),
+        words(6_000)
+    );
+    let body = read(&page);
+    let units = split(&doc(body.blocks), &split_opts(), 2_500, "page").expect("split");
+    let menu = units
+        .iter()
+        .find(|u| u.markdown.contains("Navigation: Site menu"))
+        .expect("a part holds the chrome section");
+    assert!(
+        units[0].markdown.contains(&format!(
+            "[the menu]({}.md#navigation-site-menu)",
+            menu.file
+        )),
+        "{}",
+        units[0].markdown
+    );
+}
+
+fn split_opts() -> RenderOptions {
+    RenderOptions {
+        generated_at: "2026-10-20T12:00:00Z".into(),
+        rezzer_version: "0.1.0".into(),
+        ..RenderOptions::default()
+    }
+}
+
+/// The deepest nesting of sections, quotes, boxes and lists.
+fn depth(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .map(|b| match b {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => 1 + depth(blocks),
+            Block::List { items, .. } => 1 + items.iter().map(|i| depth(i)).max().unwrap_or(0),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn moved_content_stays_within_the_nesting_limit() {
+    // 80 nested quotes: the read without the move keeps 64 levels. Moved under two sections
+    // (Outside, then its own), it may not nest deeper.
+    let q = |open: &str| open.repeat(80);
+    for (name, page) in [
+        (
+            "loose",
+            format!(
+                "<div>{}<p>q</p>{}</div><main><p>m</p></main>",
+                q("<blockquote>"),
+                q("</blockquote>")
+            ),
+        ),
+        (
+            "nav",
+            format!(
+                "<nav>{}<p>q</p>{}</nav><main><p>m</p></main>",
+                q("<blockquote>"),
+                q("</blockquote>")
+            ),
+        ),
+    ] {
+        let off = depth(&read_as(&page, Chrome::Off).blocks);
+        let moved = read(&page);
+        assert!(outline(&moved.blocks)[0] == "p m", "{name}");
+        assert!(
+            depth(&moved.blocks) <= off,
+            "{name}: {} > {off}",
+            depth(&moved.blocks)
+        );
+    }
 }

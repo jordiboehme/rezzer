@@ -298,6 +298,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     if let Some(p) = &chrome_plan {
         mapper.region_nest = p.nest();
         mapper.region_place = *p == chrome::Plan::Move;
+        if *p == chrome::Plan::Move {
+            mapper.loose_nest = 2;
+        }
     }
     // A scan stopped by the time has not looked at every in-page link: no link target is read.
     let scan_stopped = scan.links_stopped;
@@ -433,6 +436,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         chrome_moved,
     };
     let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    for m in &mut out.page.landmarks {
+        if let Some(slug) = m.anchor.as_ref().and_then(|a| facts.sections.get(&a.0)) {
+            m.section = Some(rezzer_model::Anchor(format!("h:{slug}")));
+        }
+    }
     for (at, fragment) in std::mem::take(&mut book.fragments) {
         if let Some(slug) = facts.landed.get(&fragment) {
             book.list[at].anchor = Some(rezzer_model::Anchor(format!("h:{slug}")));
