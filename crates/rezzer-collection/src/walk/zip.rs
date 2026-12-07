@@ -308,8 +308,11 @@ impl<R: Read + Seek> ZipContainer<R> {
             max_ratio: u64::MAX,
             remaining_total: u64::MAX,
         };
-        let listed = listable_members(self.archive.entries(), &uncapped);
-        for (index, listed) in listed.into_iter().enumerate() {
+        let open: Vec<bool> = listable_members(self.archive.entries(), &uncapped)
+            .iter()
+            .map(|listed| matches!(listed, Listed::Member(_)))
+            .collect();
+        for (index, open) in open.into_iter().enumerate() {
             // Per member: a stop ends the walk before the next member may be unpacked.
             if opts.cancelled() {
                 return Walked {
@@ -317,9 +320,10 @@ impl<R: Read + Seek> ZipContainer<R> {
                     ..Walked::default()
                 };
             }
-            let Listed::Member(info) = listed else {
+            if !open {
                 continue;
-            };
+            }
+            let info = self.archive.entries()[index].clone();
             let Ok(parts) = &info.parts else {
                 continue;
             };

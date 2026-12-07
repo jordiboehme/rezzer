@@ -1388,3 +1388,23 @@ fn listable_members_refuses_unsafe_names_and_links() {
         "{got:?}"
     );
 }
+
+#[test]
+fn listable_members_total_is_sticky() {
+    let stored = CompressionMethod::Stored;
+    let bytes = build(&[
+        ("a.txt", &[b'a'; 60], stored),
+        ("b.txt", &[b'b'; 60], stored),
+        ("c.txt", b"tiny", stored),
+    ]);
+    let archive = seek_open(&bytes, 10).unwrap();
+    let caps = Caps {
+        remaining_total: 100,
+        ..GENEROUS
+    };
+    let got = verdicts(&listable_members(archive.entries(), &caps));
+    assert_eq!(got[0].1, None);
+    assert!(got[1].1.is_some(), "{got:?}");
+    // c.txt would fit in the 40 bytes left, but the archive is cut at b.txt.
+    assert!(got[2].1.is_some(), "{got:?}");
+}

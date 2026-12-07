@@ -27,17 +27,23 @@ fn pipeline() -> Pipeline {
     Pipeline::new(config, registry)
 }
 
-/// [`pipeline`] with `max_container_depth` set to `depth`.
-fn pipeline_with_depth(depth: u32) -> Pipeline {
+/// [`pipeline`] with the limits `set` changes.
+fn pipeline_with(set: impl FnOnce(&mut rezzer_limits::Limits)) -> Pipeline {
     let mut registry = Registry::new();
     registry.register(Box::new(rezzer_read_text::TextReader));
     registry.register(Box::new(rezzer_read_mail::MailReader));
+    registry.register(Box::new(rezzer_read_pdf::PdfReader));
     let mut config = Config {
         cache: false,
         ..Config::default()
     };
-    config.limits.max_container_depth = depth;
+    set(&mut config.limits);
     Pipeline::new(config, registry)
+}
+
+/// [`pipeline`] with `max_container_depth` set to `depth`.
+fn pipeline_with_depth(depth: u32) -> Pipeline {
+    pipeline_with(|l| l.max_container_depth = depth)
 }
 
 fn request() -> Request {
@@ -80,7 +86,11 @@ fn read(p: &Pipeline, bytes: Vec<u8>, root: &Folder) -> MailDone {
     let reads = reads_for(p);
     let mut ctx = MessageContext::alone(SourceFormat::Eml);
     ctx.reads = &reads;
-    let out = MailOut { root, tmp: None };
+    let out = MailOut {
+        root,
+        tmp: None,
+        include_hidden: false,
+    };
     read_mail(p, "note.eml", bytes, &ctx, &request(), Some(&out))
 }
 
@@ -173,6 +183,7 @@ fn attachment_goes_to_attachment_key_md_with_its_names() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &["notes.txt".to_string()], &request(), &out);
     assert_eq!(got.result.message, None);
@@ -226,6 +237,7 @@ fn same_bytes_under_two_names_is_one_document() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     // Read once, from whichever mail: the names come sorted, the source is named by the
     // first, so the bytes do not depend on the mail that gave the part.
@@ -276,7 +288,11 @@ fn read_all(p: &Pipeline, root: &Folder) -> Vec<Written> {
     let bytes = mail("again@example.org", &[("notes.txt", "Q4 went well.")]);
     let done = read(p, bytes, root);
     let mut written: Vec<Written> = done.result.written.iter().map(|w| w.written).collect();
-    let out = MailOut { root, tmp: None };
+    let out = MailOut {
+        root,
+        tmp: None,
+        include_hidden: false,
+    };
     for d in done.derived {
         let names: Vec<String> = d.name.iter().cloned().collect();
         let got = read_derived(p, d, &names, &request(), &out);
@@ -338,6 +354,7 @@ fn parts_of_the_same_mail_from_another_source_are_replaced() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let first = read_mail(&p, "a.eml", bytes.clone(), &ctx, &req, Some(&out));
     assert_eq!(first.result.message, None);
@@ -387,6 +404,7 @@ fn fewer_parts_from_another_source_leave_no_stale_part() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let first = read_mail(&p, "a.eml", long_mail(4000), &ctx, &req, Some(&out));
     let second = read_mail(&p, "b.eml", long_mail(2000), &ctx, &req, Some(&out));
@@ -418,7 +436,11 @@ fn read_as(
     let reads = reads_for(p);
     let mut ctx = MessageContext::alone(format);
     ctx.reads = &reads;
-    let out = MailOut { root, tmp: None };
+    let out = MailOut {
+        root,
+        tmp: None,
+        include_hidden: false,
+    };
     read_mail(p, name, bytes, &ctx, req, Some(&out))
 }
 
@@ -520,7 +542,7 @@ fn an_attached_mail_is_its_own_mail() {
     let p = pipeline();
     let inner =
         String::from_utf8(mail("inner@example.org", &[("inner.txt", "Inner notes.")])).unwrap();
-    let outer = with_attached_mail("outer@example.org", "old.eml", &inner);
+    let outer = with_attached_mail("outer@example.org", "notes.bin", &inner);
     let mut done = read(&p, outer.into_bytes(), &root);
     assert_eq!(done.result.message, None);
     assert_eq!(done.derived.len(), 1);
@@ -539,6 +561,7 @@ fn an_attached_mail_is_its_own_mail() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     assert_eq!(got.result.message, None);
@@ -712,6 +735,7 @@ fn pdf_embedded_file_becomes_an_attachment() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     assert_eq!(got.result.message, None);
@@ -795,6 +819,7 @@ fn zip_attachment_members_are_attachments() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     assert_eq!(got.result.message, None);
@@ -805,7 +830,8 @@ fn zip_attachment_members_are_attachments() {
     );
     // The members with path and size.
     assert!(md.contains("notes/a.txt"), "{md}");
-    assert!(md.contains("| 12 "), "{md}");
+    assert!(md.contains("| notes/a.txt | 12 |"), "{md}");
+    assert!(md.contains("| b.txt | 19 |"), "{md}");
     assert!(md.contains("b.txt"), "{md}");
     let parts: Vec<(DerivedKind, Option<&str>, u32)> = got
         .derived
@@ -865,6 +891,7 @@ fn encrypted_zip_member_is_a_named_loss() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
@@ -921,6 +948,7 @@ fn forward_is_its_own_mail() {
     let out = MailOut {
         root: &root,
         tmp: None,
+        include_hidden: false,
     };
     let got = read_derived(&p, d, &[], &request(), &out);
     assert_eq!(got.result.message, None);
@@ -952,7 +980,11 @@ fn read_every(
     derived: Vec<rezzer_mail::Derived>,
     root: &Folder,
 ) -> Vec<(u32, rezzer_mail::DerivedDone)> {
-    let out = MailOut { root, tmp: None };
+    let out = MailOut {
+        root,
+        tmp: None,
+        include_hidden: false,
+    };
     let mut all = Vec::new();
     let mut stack = derived;
     while let Some(d) = stack.pop() {
@@ -996,18 +1028,21 @@ fn forwards_past_the_depth_limit_are_a_loss() {
     assert_eq!(mails, 4);
 
     // An attached mail (carry 1) counts the same: with a limit of 1 the outer mail's attached
-    // mail is read, the one attached to it is a Warning in its document and is not derived.
+    // mail is read as a mail; the one attached to it is past the limit, so it is written as a
+    // plain attachment document without its own parts, and Warnings say so.
     let dir = tempfile::tempdir().unwrap();
     let root = Folder::create(dir.path()).unwrap();
     let p = pipeline_with_depth(1);
-    let third = String::from_utf8(mail("third@example.org", &[])).unwrap();
+    let third =
+        String::from_utf8(mail("third@example.org", &[("deep.txt", "Deep notes.")])).unwrap();
     let second = with_attached_mail("second@example.org", "second.eml", &third);
     let first = with_attached_mail("first@example.org", "first.eml", &second);
     let done = read(&p, first.into_bytes(), &root);
     assert_eq!(done.derived.len(), 1);
     assert_eq!(done.derived[0].kind, DerivedKind::Forward);
     let all = read_every(&p, done.derived, &root);
-    assert_eq!(all.len(), 1);
+    let kinds: Vec<u32> = all.iter().map(|(d, _)| *d).collect();
+    assert_eq!(kinds, vec![1, 2]);
     let doc = all[0].1.result.document.as_ref().unwrap();
     let loss = doc
         .losses
@@ -1015,10 +1050,339 @@ fn forwards_past_the_depth_limit_are_a_loss() {
         .find(|l| l.what.contains("past the limit"))
         .unwrap_or_else(|| panic!("no depth loss: {:#?}", doc.losses));
     assert!(loss.what.contains("second.eml"), "{}", loss.what);
+    assert!(
+        loss.what.contains("written as an attachment"),
+        "{}",
+        loss.what
+    );
     assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    // The deep mail is an attachment document: its own part is not derived, a Warning says
+    // so, and it links nothing that is not written.
+    let deep = &all[1].1;
+    assert!(deep.derived.is_empty());
+    let deep_doc = deep.result.document.as_ref().unwrap();
+    assert!(
+        deep_doc
+            .losses
+            .iter()
+            .any(|l| l.severity == rezzer_model::Severity::Warning && l.what.contains("not read")),
+        "{:#?}",
+        deep_doc.losses
+    );
+    let deep_md = text(deep.result.main_file.as_deref().unwrap());
+    assert!(
+        deep_md.contains("Deep notes") || deep_md.contains("deep.txt"),
+        "{deep_md}"
+    );
+    assert!(!deep_md.contains("[[attachment/"), "{deep_md}");
+    assert!(!deep_md.contains("link: \"attachment/"), "{deep_md}");
     let mails = std::fs::read_dir(dir.path().join(MAIL_DIR))
         .unwrap()
         .count();
     assert_eq!(mails, 2);
+    let files = std::fs::read_dir(dir.path().join(ATTACHMENT_DIR))
+        .unwrap()
+        .count();
+    assert_eq!(files, 1);
+}
+
+fn out(root: &Folder) -> MailOut<'_> {
+    MailOut {
+        root,
+        tmp: None,
+        include_hidden: false,
+    }
+}
+
+/// The first loss of `done`'s document whose text holds `needle`.
+fn loss_with<'a>(done: &'a rezzer_mail::DerivedDone, needle: &str) -> &'a rezzer_model::Loss {
+    let doc = done.result.document.as_ref().unwrap();
+    doc.losses
+        .iter()
+        .find(|l| l.what.contains(needle))
+        .unwrap_or_else(|| panic!("no loss with {needle}: {:#?}", doc.losses))
+}
+
+#[test]
+fn a_name_that_says_mail_does_not_make_a_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let outer = with_attached_mail("fake@example.org", "fake.eml", "Just a line of text.");
+    let d = only_part(&p, outer.into_bytes(), &root);
+    assert_eq!(d.kind, DerivedKind::Attachment);
+    assert_eq!(d.name.as_deref(), Some("fake.eml"));
+}
+
+#[test]
+fn an_attached_emlx_is_its_own_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let message = mail("apple@example.org", &[("inside.txt", "Inside the emlx.")]);
+    let file = emlx(&message, 8590195713);
+    let outer = mail_with_file(
+        "holds-emlx@example.org",
+        "4711.emlx",
+        "application/octet-stream",
+        &file,
+    );
+    let d = only_part(&p, outer, &root);
+    assert_eq!(d.kind, DerivedKind::Forward);
+    assert_eq!(d.mail_format, Some(SourceFormat::Emlx));
+    let key = d.key.clone();
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    assert_eq!(got.result.message, None);
+    let path = dir.path().join(MAIL_DIR).join(format!("{key}.md"));
+    assert_eq!(got.result.main_file.as_deref(), Some(path.as_path()));
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("inside.txt")]);
     assert!(!dir.path().join(ATTACHMENT_DIR).exists());
+}
+
+/// `message` as an mbox: each with a `From ` line before it.
+fn mbox_of(messages: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for m in messages {
+        out.extend_from_slice(b"From anne@example.org Mon Dec  7 09:30:00 2026\r\n");
+        out.extend_from_slice(m);
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+#[test]
+fn an_mbox_of_one_mail_is_that_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let message = mail("saved@example.org", &[("kept.txt", "Kept.")]);
+    let file = mbox_of(&[&message]);
+    let outer = mail_with_file(
+        "holds-mbox@example.org",
+        "saved.eml",
+        "application/octet-stream",
+        &file,
+    );
+    let d = only_part(&p, outer, &root);
+    assert_eq!(d.kind, DerivedKind::Forward, "{d:?}");
+    assert_eq!(d.mail_format, Some(SourceFormat::Eml));
+    let key = d.key.clone();
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    assert_eq!(got.result.message, None);
+    let md = text(&dir.path().join(MAIL_DIR).join(format!("{key}.md")));
+    assert!(
+        frontmatter(&md).contains(&"resource: \"mid:saved@example.org\""),
+        "{md}"
+    );
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("kept.txt")]);
+}
+
+#[test]
+fn an_mbox_of_two_mails_stays_an_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let one = mail("one-of-two@example.org", &[]);
+    let two = mail("two-of-two@example.org", &[]);
+    let file = mbox_of(&[&one, &two]);
+    let outer = mail_with_file(
+        "holds-two@example.org",
+        "box.mbox",
+        "application/mbox",
+        &file,
+    );
+    let d = only_part(&p, outer, &root);
+    assert_eq!(d.kind, DerivedKind::Attachment);
+    assert_eq!(d.mail_format, None);
+}
+
+#[test]
+fn a_mail_with_its_holders_key_is_not_derived() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    // An attached copy with the holder's Message-ID.
+    let copy = String::from_utf8(mail("self@example.org", &[])).unwrap();
+    let outer = with_attached_mail("self@example.org", "copy.bin", &copy);
+    let done = read(&p, outer.into_bytes(), &root);
+    assert!(done.derived.is_empty(), "{:?}", done.derived);
+    let key = done.facts.as_ref().unwrap().key.clone();
+    let doc = done.result.document.as_ref().unwrap();
+    let loss = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains("own key"))
+        .unwrap_or_else(|| panic!("no own-key loss: {:#?}", doc.losses));
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    let md = text(&dir.path().join(MAIL_DIR).join(format!("{key}.md")));
+    assert!(md.contains("See attached."), "{md}");
+    assert!(!md.contains(&format!("[[mail/{key}]]")), "{md}");
+
+    // A message/rfc822 forward with the holder's Message-ID.
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let inner = forwarding(7, None);
+    let outer = forwarding(7, Some(&inner));
+    let done = read(&p, outer.into_bytes(), &root);
+    assert!(done.derived.is_empty(), "{:?}", done.derived);
+    let doc = done.result.document.as_ref().unwrap();
+    assert!(
+        doc.losses.iter().any(|l| l.what.contains("own key")),
+        "{:#?}",
+        doc.losses
+    );
+}
+
+#[test]
+fn zip_members_past_the_nested_limit_are_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with(|l| l.max_nested_container_bytes = 20);
+    let zip = zip_of(&[
+        ("a.txt", b"Alpha notes."),
+        ("b.txt", b"Beta notes, longer."),
+    ]);
+    let d = only_part(
+        &p,
+        mail_with_file("nested@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("a.txt")]);
+    let loss = loss_with(&got, "b.txt");
+    assert_eq!(loss.why, rezzer_model::LossReason::Limit);
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    assert!(loss.what.contains("20 bytes"), "{}", loss.what);
+}
+
+/// A ZIP of `(name, bytes)` members, deflated.
+fn zip_deflated(members: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in members {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_zip_member_over_the_file_limit_is_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with(|l| l.max_file_bytes = 2000);
+    let big = vec![b'x'; 3000];
+    let zip = zip_deflated(&[("big.txt", &big), ("small.txt", b"Small.")]);
+    let d = only_part(
+        &p,
+        mail_with_file("filelimit@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("small.txt")]);
+    let loss = loss_with(&got, "big.txt");
+    assert_eq!(loss.why, rezzer_model::LossReason::Limit);
+    assert!(loss.what.contains("3000"), "{}", loss.what);
+}
+
+#[test]
+fn hidden_zip_members_are_read_only_when_asked() {
+    let p = pipeline();
+    let zip = zip_of(&[(".DS_Store", b"finder data"), ("seen.txt", b"Seen.")]);
+    for include_hidden in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder::create(dir.path()).unwrap();
+        let d = only_part(
+            &p,
+            mail_with_file("hidden@example.org", "pack.zip", "application/zip", &zip),
+            &root,
+        );
+        let out = MailOut {
+            root: &root,
+            tmp: None,
+            include_hidden,
+        };
+        let got = read_derived(&p, d, &[], &request(), &out);
+        let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+        if include_hidden {
+            assert_eq!(names, vec![Some(".DS_Store"), Some("seen.txt")]);
+        } else {
+            assert_eq!(names, vec![Some("seen.txt")]);
+            let loss = loss_with(&got, ".DS_Store");
+            assert!(loss.what.contains("hidden"), "{}", loss.what);
+        }
+    }
+}
+
+#[test]
+fn same_bytes_in_a_zip_are_one_part_with_every_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let zip = zip_of(&[("one/same.txt", b"Same."), ("two/other.txt", b"Same.")]);
+    let d = only_part(
+        &p,
+        mail_with_file("same@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    assert_eq!(got.derived.len(), 1);
+    let part = &got.derived[0];
+    assert_eq!(part.name.as_deref(), Some("same.txt"));
+    assert_eq!(part.more_names, vec!["other.txt".to_string()]);
+    let key = part.key.clone();
+    let part = got.derived.into_iter().next().unwrap();
+    let done = read_derived(&p, part, &[], &request(), &out(&root));
+    assert_eq!(done.result.message, None);
+    let md = text(&dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md")));
+    assert!(
+        frontmatter(&md).contains(&"attachment_names: [\"other.txt\", \"same.txt\"]"),
+        "{md}"
+    );
+}
+
+#[test]
+fn parts_past_the_depth_limit_in_zips_and_pdfs_are_a_loss() {
+    // Limit 2: the mail (0), its ZIP (1), the ZIP's members (2) are read; what they hold (3)
+    // is not.
+    let p = pipeline_with_depth(2);
+    let inner = zip_of(&[("deep.txt", b"Deep.")]);
+    let pdf = corpus("pdf/pypdf-attachment.pdf");
+    let outer = zip_of(&[("inner.zip", &inner), ("report.pdf", &pdf)]);
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let d = only_part(
+        &p,
+        mail_with_file("deepzip@example.org", "pack.zip", "application/zip", &outer),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    assert_eq!(got.derived.len(), 2);
+    let mut by_name: std::collections::BTreeMap<String, rezzer_mail::DerivedDone> =
+        std::collections::BTreeMap::new();
+    for d in got.derived {
+        assert_eq!(d.depth, 2);
+        let name = d.name.clone().unwrap();
+        by_name.insert(name, read_derived(&p, d, &[], &request(), &out(&root)));
+    }
+    // The inner ZIP lists its member, does not derive it, and says why.
+    let zip = &by_name["inner.zip"];
+    assert!(zip.derived.is_empty());
+    let loss = loss_with(zip, "past the limit");
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    let md = text(zip.result.main_file.as_deref().unwrap());
+    assert!(md.contains("| deep.txt | 5 |"), "{md}");
+    // The PDF keeps its embedded file as an asset and says why.
+    let pdf = &by_name["report.pdf"];
+    assert!(pdf.derived.is_empty());
+    let loss = loss_with(pdf, "past the limit");
+    assert_eq!(loss.severity, rezzer_model::Severity::Warning);
+    let doc = pdf.result.document.as_ref().unwrap();
+    assert!(doc.assets.iter().any(|a| a.id == "attachment-1"));
 }

@@ -479,11 +479,11 @@ impl<R: Read + Seek> SeekArchive<R> {
 
 /// What [`listable_members`] says of one entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listed {
+pub enum Listed<'a> {
     /// The entry may be unpacked (a directory is listed as a member too; its
     /// [`EntryInfo::is_dir`] tells it apart). [`EntryInfo::name_cp437`] says whether its name
     /// was read as code page 437, which the caller shows with the name.
-    Member(EntryInfo),
+    Member(&'a EntryInfo),
     /// The entry is not unpacked: `name` as the archive gives it, `why` in words.
     Refused { name: String, why: String },
 }
@@ -503,7 +503,7 @@ pub enum Listed {
 /// A refused entry whose name was read as code page 437 says so. `u64::MAX` in
 /// `caps.remaining_total` means no total, so declared sizes that add up past it refuse
 /// nothing.
-pub fn listable_members(entries: &[EntryInfo], caps: &Caps) -> Vec<Listed> {
+pub fn listable_members<'a>(entries: &'a [EntryInfo], caps: &Caps) -> Vec<Listed<'a>> {
     let mut left = caps.remaining_total;
     let mut over = false;
     entries
@@ -534,7 +534,7 @@ pub fn listable_members(entries: &[EntryInfo], caps: &Caps) -> Vec<Listed> {
                 None
             };
             match why {
-                None => Listed::Member(e.clone()),
+                None => Listed::Member(e),
                 Some(why) => {
                     let why = if e.name_cp437 {
                         format!("{why} (name read as CP437)")
