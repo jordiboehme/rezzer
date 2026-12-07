@@ -52,7 +52,7 @@ use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker};
 use crate::page_ids::PageIds;
-use crate::{NodeId, NodeKind, Ns, Tree, work};
+use crate::{LandmarkKind, NodeId, NodeKind, Ns, Tree, work};
 
 /// A data table.
 #[derive(Debug, Clone, PartialEq)]
@@ -768,6 +768,10 @@ pub(super) struct TableFacts {
     pub(super) nested: u32,
     /// Marked `data` values written or left out.
     pub(super) values: u32,
+    /// Regions flattened into its cells (they are counted as landmarks read in place).
+    pub(super) regions: u32,
+    /// The `main` regions among them.
+    pub(super) mains: u32,
 }
 
 /// Where a table ends: inside a table cell (a data table is then kept lazy, it may be
@@ -1000,6 +1004,8 @@ pub(super) fn finish(
     }
     facts.nested = flat.nested;
     facts.left_out = flat.left_out;
+    facts.regions = flat.regions;
+    facts.mains = flat.mains;
     facts.values = flat.values;
     let table = Lazy {
         caption,
@@ -1026,6 +1032,9 @@ struct Flat {
     nested: u32,
     left_out: u32,
     values: u32,
+    /// Regions flattened with their cell, and the `main` ones among them.
+    regions: u32,
+    mains: u32,
 }
 
 /// Adds the inlines of one block to a cell's text. Marked `data` values are left out: in a
@@ -1081,9 +1090,20 @@ fn push_block(cell: &mut CellText, inls: &mut Inls, b: HBlock, flat: &mut Flat) 
                 cell.rope(inls, seq);
             }
         }
-        HBlock::Quote { blocks, id, .. }
-        | HBlock::Aside { blocks, id }
-        | HBlock::Region { blocks, id, .. } => {
+        HBlock::Region {
+            kind, blocks, id, ..
+        } => {
+            // The cell's text holds the region's: it is a landmark read in place.
+            flat.regions = flat.regions.saturating_add(1);
+            if kind == LandmarkKind::Main {
+                flat.mains = flat.mains.saturating_add(1);
+            }
+            push_part(cell, inls, ids_of(id), flat);
+            for b in blocks {
+                push_block(cell, inls, b, flat);
+            }
+        }
+        HBlock::Quote { blocks, id, .. } | HBlock::Aside { blocks, id } => {
             push_part(cell, inls, ids_of(id), flat);
             for b in blocks {
                 push_block(cell, inls, b, flat);

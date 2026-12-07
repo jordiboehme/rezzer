@@ -6,9 +6,9 @@
 //! footer and aside, roles, labels and hidden main elements.
 
 use htmlparts::{
-    Caps, ControlMap, HBlock, LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks,
-    NodeId, ScopedSheet, Tree, WalkFacts, WalkOptions, Walked, hidden, landmark, parse_html,
-    style_sheet, walk, work_steps,
+    Caps, ControlMap, HBlock, HInline, LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind,
+    Landmarks, NodeId, ScopedSheet, Tree, WalkFacts, WalkOptions, Walked, hidden, landmark,
+    parse_html, style_sheet, walk, work_steps,
 };
 
 fn tree(html: &str) -> Tree {
@@ -267,6 +267,7 @@ fn shared(f: &WalkFacts) -> WalkFacts {
     WalkFacts {
         landmarks_in_place: 0,
         mains_in_place: 0,
+        empty_mains: 0,
         ..f.clone()
     }
 }
@@ -978,4 +979,183 @@ fn a_landmark_role_on_a_void_or_replaced_element_is_not_counted() {
     assert_eq!(regions(&w.blocks), 1);
     // An element with content still counts.
     assert_eq!(count("<p><a role=navigation href=x>n</a></p>"), (1, 0), "a");
+}
+
+#[test]
+fn a_landmark_role_on_an_embedded_element_is_not_counted() {
+    let count = |page: &str| {
+        let w = walked(page, true);
+        (w.facts.landmarks_in_place, w.facts.mains_in_place)
+    };
+    // Each beside a real main: no second main.
+    let main = "<main><p>m</p></main>";
+    assert_eq!(
+        count(&format!("{main}<video role=main src=x></video>")),
+        (0, 0),
+        "video"
+    );
+    assert_eq!(
+        count(&format!("{main}<audio role=main src=x></audio>")),
+        (0, 0),
+        "audio"
+    );
+    assert_eq!(
+        count(&format!("{main}<canvas role=main></canvas>")),
+        (0, 0),
+        "canvas"
+    );
+    assert_eq!(
+        count(&format!("{main}<object role=main data=x></object>")),
+        (0, 0),
+        "object"
+    );
+    assert_eq!(
+        count(&format!("{main}<iframe role=main src=x></iframe>")),
+        (0, 0),
+        "iframe"
+    );
+}
+
+/// A data table with a header row whose second row holds `cell` in its first cell.
+fn data_table(cell: &str) -> String {
+    format!("<table><tr><th>A</th><th>B</th></tr><tr><td>{cell}</td><td>y</td></tr></table>")
+}
+
+#[test]
+fn a_region_flattened_into_a_data_cell_is_counted() {
+    let read = |page: &str| {
+        let w = walked(page, true);
+        assert!(format!("{:?}", w.blocks).contains("\"x\""), "{page}");
+        (
+            regions(&w.blocks),
+            w.facts.landmarks_in_place,
+            w.facts.mains_in_place,
+        )
+    };
+    assert_eq!(
+        read(&data_table("<main><p>x</p></main>")),
+        (0, 1, 1),
+        "main"
+    );
+    assert_eq!(
+        read(&data_table("<nav><p>x</p><p>z</p></nav>")),
+        (0, 1, 0),
+        "nav"
+    );
+    assert_eq!(
+        read(&data_table(
+            "<blockquote><main><p>x</p></main></blockquote>"
+        )),
+        (0, 1, 1),
+        "main in a quote"
+    );
+    assert_eq!(
+        read(&data_table("<nav><main><p>x</p></main></nav>")),
+        (0, 2, 1),
+        "main in a nav"
+    );
+    // A layout table keeps the region.
+    assert_eq!(
+        read("<table><tr><td><main><p>x</p></main></td><td><nav><p>n</p></nav></td></tr></table>"),
+        (2, 0, 0),
+        "layout"
+    );
+}
+
+#[test]
+fn an_empty_main_is_counted() {
+    let count = |page: &str| walked(page, true).facts.empty_mains;
+    assert_eq!(count("<main></main><p>x</p>"), 1, "empty");
+    assert_eq!(
+        count("<main>  <!-- c --> </main><p>x</p>"),
+        1,
+        "white space"
+    );
+    assert_eq!(count("<div role=main></div>"), 1, "role");
+    assert_eq!(
+        count("<aside role=main id=a></aside>"),
+        1,
+        "aside with an id"
+    );
+    assert_eq!(count("<main><p>m</p></main>"), 0, "content");
+    assert_eq!(count("<nav></nav>"), 0, "not a main");
+    assert_eq!(walked("<main></main>", false).facts.empty_mains, 0, "off");
+}
+
+/// The ids of the first region's top-level paragraphs and lists (their own id and the id
+/// marks in their text), and those of the blocks before it.
+fn ids_in_and_before(blocks: &[HBlock]) -> (Vec<String>, Vec<String>) {
+    let ids = |b: &HBlock| -> Vec<String> {
+        match b {
+            HBlock::Paragraph { inlines, id, .. } => id
+                .iter()
+                .cloned()
+                .chain(inlines.iter().filter_map(|i| match i {
+                    HInline::Id(v) => Some(v.clone()),
+                    _ => None,
+                }))
+                .collect(),
+            HBlock::List { id, .. } => id.iter().cloned().collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut before = Vec::new();
+    for b in blocks {
+        if let HBlock::Region { blocks, .. } = b {
+            return (blocks.iter().flat_map(ids).collect(), before);
+        }
+        before.extend(ids(b));
+    }
+    panic!("no region: {blocks:?}")
+}
+
+#[test]
+fn the_id_of_a_wrapper_holding_only_a_region_goes_inside_it() {
+    let read = |page: &str| ids_in_and_before(&walked(page, true).blocks);
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        read("<div id=menu><nav aria-label=Site><p>n</p></nav></div><p>x</p>"),
+        (s(&["menu"]), s(&[])),
+        "one wrapper"
+    );
+    assert_eq!(
+        read("<div id=a>\n <div id=b> <!-- c --><nav><p>n</p></nav></div></div>"),
+        (s(&["a", "b"]), s(&[])),
+        "two wrappers, white space and a comment"
+    );
+    assert_eq!(
+        read("<div id=foot><footer><ul><li>f</li></ul></footer></div>"),
+        (s(&["foot"]), s(&[])),
+        "a footer with a list"
+    );
+    // A wrapper that holds more keeps its id where it is.
+    assert_eq!(
+        read("<div id=page><nav><p>n</p></nav><p>x</p></div>"),
+        (s(&[]), s(&["page"])),
+        "more content"
+    );
+    assert_eq!(
+        read("<div id=page>t<nav><p>n</p></nav></div>"),
+        (s(&[]), s(&["page"])),
+        "text before"
+    );
+    // An anchor before the region is no wrapper: it stays.
+    assert_eq!(
+        read("<a name=menu></a><nav><p>n</p></nav>"),
+        (s(&[]), s(&["menu"])),
+        "an anchor before"
+    );
+    assert_eq!(
+        read("<a name=top></a><div id=menu><nav><p>n</p></nav></div>"),
+        (s(&["menu"]), s(&["top"])),
+        "an anchor and a wrapper"
+    );
+    // Without regions the ids read as before.
+    let w = walked("<div id=menu><nav><p>n</p></nav></div>", false);
+    assert!(
+        matches!(&w.blocks[0], HBlock::Paragraph { inlines, .. }
+            if inlines == &[HInline::Id("menu".into())]),
+        "{:?}",
+        w.blocks
+    );
 }

@@ -190,8 +190,10 @@ pub struct WalkFacts {
     /// or `summary` inside its own structure (a region there would break the table or
     /// list), a landmark below the depth cap, one inside an inline-only container or `pre`,
     /// or a landmark role on an element that is not a block (`span`, a custom element),
-    /// whose content is in line. Their content stays where it is. A landmark role on a void
-    /// element (`img`, `input`, `br` ...) or on `select` or `textarea` that opens no region is
+    /// whose content is in line, and a region flattened into a data table cell with the cell's
+    /// text. Their content stays where it is. A landmark role on a void element (`img`,
+    /// `input`, `br` ...), on `select` or `textarea`, or on an embedded element (`video`,
+    /// `audio`, `canvas`, `object`, `iframe`) that opens no region is
     /// not counted: such an element holds no content of the page's flow, so it names no part
     /// of the page. The page's `html` and `body` open regions as any block element does and
     /// are not counted.
@@ -199,6 +201,10 @@ pub struct WalkFacts {
     /// The `main` landmarks among [`WalkFacts::landmarks_in_place`], by the same rules: a
     /// page whose main content is not all in regions.
     pub mains_in_place: u32,
+    /// `main` landmarks that hold nothing (only when [`WalkOptions::regions`] is set): no
+    /// block of content, so no [`HBlock::Region`] or only a paragraph of ids. A page shell
+    /// whose script fills the main content shows one.
+    pub empty_mains: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -265,8 +271,21 @@ fn is_block(local: &str) -> bool {
     BLOCKS.contains(&local)
 }
 
-/// HTML void elements and the replaced form controls `select` and `textarea`: they hold no
-/// content of the page's flow, so a landmark role on one that cannot open a region is not
+/// Other children of an element looked at to tell whether a region's element is its only
+/// shown content (white space and hidden elements between). Reason: a wrapper holds its region
+/// and at most a few blank text nodes or hidden helpers; past this many the element is taken
+/// to hold more, so its id stays where it is, and the work per region stays bounded.
+const WRAPPER_SIBLINGS: usize = 16;
+
+/// Levels of wrappers looked through from an element to a region inside it. Reason: pages
+/// wrap a navigation or a footer in a few `div` levels for styling; past this many an id is
+/// placed where it stands, as without regions, and the look-ahead of each element is bounded.
+const WRAPPER_DEPTH: usize = 16;
+
+/// HTML void elements, the replaced form controls `select` and `textarea`, and the embedded
+/// elements `video`, `audio`, `canvas`, `object` and `iframe` (whose children are fallback a
+/// browser shows only when the element cannot play or draw): they hold no content of the
+/// page's flow, so a landmark role on one that cannot open a region is not
 /// counted in [`WalkFacts::landmarks_in_place`] (an `hr` in the flow still opens one around
 /// its rule, as before).
 fn holds_no_content(local: &str) -> bool {
@@ -287,6 +306,11 @@ fn holds_no_content(local: &str) -> bool {
             | "wbr"
             | "select"
             | "textarea"
+            | "video"
+            | "audio"
+            | "canvas"
+            | "object"
+            | "iframe"
     )
 }
 
@@ -604,6 +628,11 @@ struct Walker<'a> {
     /// [`WalkFacts::landmarks_in_place`] and [`WalkFacts::mains_in_place`].
     landmarks_in_place: u32,
     mains_in_place: u32,
+    /// [`WalkFacts::empty_mains`].
+    empty_mains: u32,
+    /// Ids of the elements around a region's element whose only content it is, taken for the
+    /// region about to open ([`Walker::carry_wrapper_ids`]).
+    carried: Vec<HInline>,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -728,6 +757,8 @@ pub fn walk(
         page_ids: None,
         landmarks_in_place: 0,
         mains_in_place: 0,
+        empty_mains: 0,
+        carried: Vec::new(),
         stopped: false,
     };
     let mut stopped = false;
@@ -806,10 +837,14 @@ pub fn walk(
                 };
                 w.apply_pending();
                 let flow = w.mode() == Mode::Flow;
+                let kind = w.landmark_kind(id, local);
                 if flow && (is_block(local) || local == "hr") {
+                    if kind.is_some() && w.region_opens(id, local) {
+                        w.carry_wrapper_ids(id);
+                    }
                     w.place_ids(id, local);
                 }
-                let (close, region) = w.enter(id, local);
+                let (close, region) = w.enter(id, local, kind);
                 // Below the depth cap a table part with content ends where its content in
                 // the page ends.
                 let flat_frame = vdepth.is_some()
@@ -892,6 +927,7 @@ pub fn walk(
             table_facts_left_out: w.table_facts_left_out,
             landmarks_in_place: w.landmarks_in_place,
             mains_in_place: w.mains_in_place,
+            empty_mains: w.empty_mains,
         },
     }
 }
@@ -1018,9 +1054,15 @@ impl Walker<'_> {
         if !inl.items.iter().all(|i| matches!(i, HInline::Id(_))) {
             return;
         }
+        let one = inl.items.len() == 1;
+        if self.leads_to_region(id) {
+            // The ids wait for the region inside: those of its wrappers go into it
+            // ([`Walker::carry_wrapper_ids`]), the others are placed before it.
+            return;
+        }
         let slot = keeps_id(local)
             && !matches!(local, "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
-            && inl.items.len() == 1
+            && one
             && id_attr(tree, id).is_none();
         if slot {
             if let Some(HInline::Id(v)) = self.top().inl.take().pop() {
@@ -1291,6 +1333,145 @@ impl Walker<'_> {
         }
     }
 
+    /// The landmark the element is, when regions are asked for. Every HTML element is asked:
+    /// a landmark role on an inline or custom element opens no region (its content is in
+    /// line), but it is counted.
+    fn landmark_kind(&mut self, id: NodeId, local: &str) -> Option<LandmarkKind> {
+        match self.landmarks.as_mut() {
+            Some(l) if !local.is_empty() => l.kind(id),
+            _ => None,
+        }
+    }
+
+    /// A landmark element opens a region here: it is a block in the flow, not below the depth
+    /// cap and not a part of the open table or list.
+    fn region_opens(&self, id: NodeId, local: &str) -> bool {
+        let flat_here = self.flat.is_some() && self.tree.parent(id) == self.flat;
+        is_block(local) && self.mode() == Mode::Flow && !flat_here && !self.part_in_place(id, local)
+    }
+
+    /// Takes the ids of the elements around a region's element whose only content it is (a
+    /// `div id="menu"` around a `nav`) from the ids waiting for the next block, so they go
+    /// inside the region and stay with it when it moves. An id of an element that holds more,
+    /// and an id before the element (`<a name="menu"></a><nav>`), stay where they are.
+    fn carry_wrapper_ids(&mut self, id: NodeId) {
+        let tree = self.tree;
+        let mut wrappers: Vec<String> = Vec::new();
+        let mut child = id;
+        while let Some(p) = tree.parent(child) {
+            match tree.element(p) {
+                Some(e) if e.ns == Ns::Html && !matches!(e.local.as_str(), "html" | "body") => {}
+                _ => break,
+            }
+            if !self.only_child_shown(p, child) {
+                break;
+            }
+            wrappers.extend(id_attr(tree, p));
+            child = p;
+        }
+        if wrappers.is_empty() {
+            return;
+        }
+        let inl = &mut self.top().inl;
+        let mut n = 0;
+        while n < inl.items.len() {
+            match &inl.items[inl.items.len() - 1 - n] {
+                HInline::Id(v) if wrappers.contains(v) => n += 1,
+                _ => break,
+            }
+        }
+        let keep = inl.items.len() - n;
+        // An inline element open across the ids starts inside them: they stay.
+        if n == 0 || inl.starts.iter().any(|&(_, at)| at > keep) {
+            return;
+        }
+        self.carried = inl.items.split_off(keep);
+    }
+
+    /// True when `child` is the only shown content of `p`: every other child is white space or
+    /// hidden. At most [`WRAPPER_SIBLINGS`] other children are looked at.
+    fn only_child_shown(&self, p: NodeId, child: NodeId) -> bool {
+        let tree = self.tree;
+        let mut seen = 0usize;
+        for &c in tree.children(p) {
+            if c == child {
+                continue;
+            }
+            seen += 1;
+            work::add(1);
+            if seen > WRAPPER_SIBLINGS {
+                return false;
+            }
+            let empty = match tree.kind(c) {
+                NodeKind::Text(t) => t
+                    .chars()
+                    .all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')),
+                NodeKind::Element(_) => self.hidden.is_hidden(c),
+                _ => true,
+            };
+            if !empty {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The only shown child of `p` when it is an HTML element and every other child is white
+    /// space or hidden ([`Walker::only_child_shown`]).
+    fn single_child(&self, p: NodeId) -> Option<NodeId> {
+        let tree = self.tree;
+        let mut found = None;
+        for (k, &c) in tree.children(p).iter().enumerate() {
+            work::add(1);
+            if k > WRAPPER_SIBLINGS {
+                return None;
+            }
+            let shown = match tree.kind(c) {
+                NodeKind::Text(t) => !t
+                    .chars()
+                    .all(|ch| matches!(ch, ' ' | '\t' | '\n' | '\r' | '\x0c')),
+                NodeKind::Element(_) => !self.hidden.is_hidden(c),
+                _ => false,
+            };
+            if !shown {
+                continue;
+            }
+            match (found, tree.element(c)) {
+                (None, Some(e)) if e.ns == Ns::Html => found = Some(c),
+                _ => return None,
+            }
+        }
+        found
+    }
+
+    /// True when regions are read and the element holds, through elements whose only shown
+    /// content is one element (at most [`WRAPPER_DEPTH`] of them), a landmark block element.
+    fn leads_to_region(&mut self, id: NodeId) -> bool {
+        if self.landmarks.is_none() {
+            return false;
+        }
+        let mut at = id;
+        for _ in 0..WRAPPER_DEPTH {
+            let Some(c) = self.single_child(at) else {
+                return false;
+            };
+            let local = self.tree.element(c).map_or("", |e| e.local.as_str());
+            if is_block(local) && self.landmark_kind(c, local).is_some() {
+                return true;
+            }
+            at = c;
+        }
+        false
+    }
+
+    /// Puts the ids taken by [`Walker::carry_wrapper_ids`] into the region just opened.
+    fn put_carried(&mut self) {
+        let carried = std::mem::take(&mut self.carried);
+        for i in carried {
+            self.top().inl.push(i);
+        }
+    }
+
     /// Opens what the element starts. Returns what its end does, and whether a region opened
     /// around it (it ends after the element's own end).
     ///
@@ -1298,23 +1479,17 @@ impl Walker<'_> {
     /// handling, so a list stays a list and a table a table. A landmark aside is the region
     /// itself. Where a region would break a structure or cannot open (a part of the open
     /// table or list, below the depth cap, in an inline-only container or `pre`) the landmark
-    /// is read in place and counted.
-    fn enter(&mut self, id: NodeId, local: &str) -> (Option<Close>, bool) {
-        // Every HTML element is asked: a landmark role on an inline or custom element opens
-        // no region (its content is in line), but it is counted.
-        let kind = match self.landmarks.as_mut() {
-            Some(l) if !local.is_empty() => l.kind(id),
-            _ => None,
-        };
+    /// is read in place and counted. `kind` is [`Walker::landmark_kind`].
+    fn enter(
+        &mut self,
+        id: NodeId,
+        local: &str,
+        kind: Option<LandmarkKind>,
+    ) -> (Option<Close>, bool) {
         let Some(kind) = kind else {
             return (self.enter_own(id, local), false);
         };
-        let flat_here = self.flat.is_some() && self.tree.parent(id) == self.flat;
-        if !is_block(local)
-            || self.mode() != Mode::Flow
-            || flat_here
-            || self.part_in_place(id, local)
-        {
+        if !self.region_opens(id, local) {
             if holds_no_content(local) {
                 // A void or replaced element holds no content of the page's flow: its role
                 // names no part of the page, so it is not counted.
@@ -1344,7 +1519,9 @@ impl Walker<'_> {
                 id: own,
                 shape: None,
             };
-            return (self.push_frame(id, region), false);
+            let close = self.push_frame(id, region);
+            self.put_carried();
+            return (close, false);
         }
         let shape = matches!(self.below_regions().map(|f| &f.kind), Some(Kind::Cell(_)))
             .then(CellShape::default);
@@ -1355,6 +1532,7 @@ impl Walker<'_> {
             shape,
         };
         self.push_frame(id, region);
+        self.put_carried();
         (self.enter_own(id, local), true)
     }
 
@@ -1605,12 +1783,22 @@ impl Walker<'_> {
                 self.nested_tables = self.nested_tables.saturating_add(facts.nested);
                 self.table_facts_left_out =
                     self.table_facts_left_out.saturating_add(facts.left_out);
+                self.landmarks_in_place = self.landmarks_in_place.saturating_add(facts.regions);
+                self.mains_in_place = self.mains_in_place.saturating_add(facts.mains);
                 self.values_taken = self.values_taken.saturating_add(facts.values);
                 self.table_out(out);
                 return;
             }
             k => k,
         };
+        if let Kind::Region {
+            kind: LandmarkKind::Main,
+            ..
+        } = &kind
+            && blocks.is_empty()
+        {
+            self.empty_mains = self.empty_mains.saturating_add(1);
+        }
         let parent = self.top();
         match kind {
             Kind::Root | Kind::Table(_) => {}
