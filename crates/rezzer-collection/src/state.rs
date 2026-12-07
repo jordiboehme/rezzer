@@ -189,7 +189,8 @@ pub struct RunLock {
 /// How many times [`RunLock::acquire`] tries the lock before it says `Locked`. Besides a run,
 /// only the probe of another run's removal step ([`lock_held`]) holds a lock, and only for the
 /// open, lock and close of one file (microseconds). A few tries make a run that starts in that
-/// moment wait instead of fail; a run that holds the lock still refuses at once in human terms.
+/// moment wait instead of fail; a start against a run that holds the lock is refused after the
+/// waits below, 75 ms in all.
 const LOCK_TRIES: u32 = 6;
 
 /// The wait between two tries of [`RunLock::acquire`]. With [`LOCK_TRIES`] the waits add up to
@@ -446,6 +447,38 @@ mod tests {
         assert!(lock_held(&state).unwrap());
         drop(run);
         assert!(!lock_held(&state).unwrap());
+    }
+
+    /// A lock another thread holds for a moment (as another run's probe holds it) is waited
+    /// for: the holder lets go when the acquirer's first try has failed, and the next try takes
+    /// it. Driven by the events, not by time.
+    #[test]
+    fn a_lock_held_for_a_moment_is_waited_for() {
+        let (_dir, state) = state();
+        let path = state.path().to_path_buf();
+        let (taken_tx, taken_rx) = std::sync::mpsc::channel();
+        let (failed_tx, failed_rx) = std::sync::mpsc::channel::<()>();
+        let (released_tx, released_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let state = Folder::open(&path).unwrap().unwrap();
+            let lock = RunLock::acquire(&state).unwrap();
+            taken_tx.send(()).unwrap();
+            failed_rx.recv().unwrap();
+            drop(lock);
+            released_tx.send(()).unwrap();
+        });
+        taken_rx.recv().unwrap();
+        let mut failed = Vec::new();
+        let got = RunLock::acquire_with(&state, |tried| {
+            failed.push(tried);
+            if tried == 1 {
+                failed_tx.send(()).unwrap();
+                released_rx.recv().unwrap();
+            }
+        });
+        holder.join().unwrap();
+        assert!(got.is_ok(), "{:?}", got.err());
+        assert_eq!(failed, [1]);
     }
 
     /// The retries of `acquire` wait for a holder that lets go between two tries, and give up

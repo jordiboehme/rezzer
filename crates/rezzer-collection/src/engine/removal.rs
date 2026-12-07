@@ -670,6 +670,9 @@ impl Run<'_> {
         others: &mut Option<Others>,
     ) -> Result<BTreeMap<&'p str, Outcome>, String> {
         let blind = self.ctx.opts.hooks.no_file_identity;
+        // A recorded shared file is a file Rezzer wrote from one source file, so it is never
+        // larger than the largest file a run reads: its hash is read at most that far.
+        let cap = self.ctx.pipeline.config().limits.max_file_bytes;
         let out_root = &self.ctx.out_root;
         let mut outcomes: BTreeMap<&str, Outcome> = BTreeMap::new();
         let mut candidates = Vec::new();
@@ -688,17 +691,24 @@ impl Run<'_> {
                     {
                         Outcome::Shared
                     }
-                    Ok(Ok(_))
-                        if shared
-                            && shas.get(path.as_str()).is_some_and(|sha| {
-                                file_sha(out_root, dirs, name).is_ok_and(|now| now != *sha)
-                            }) =>
-                    {
-                        Outcome::Changed
-                    }
                     Ok(Ok((file, folder))) => {
-                        candidates.push(Candidate { path, file, folder });
-                        continue;
+                        // A recorded shared file moves only while it is the recorded file.
+                        let check = shas
+                            .get(path.as_str())
+                            .filter(|_| shared)
+                            .map(|sha| (sha, file_sha(out_root, dirs, name, cap)));
+                        match check {
+                            Some((_, Err(e))) => Outcome::Stayed(format!(
+                                "cannot check it is the recorded file ({e})"
+                            )),
+                            Some((sha, Ok(now))) if now.as_deref() != Some(sha.as_str()) => {
+                                Outcome::Changed
+                            }
+                            _ => {
+                                candidates.push(Candidate { path, file, folder });
+                                continue;
+                            }
+                        }
                     }
                     Ok(Err(outcome)) => outcome,
                     Err(e) => Outcome::Stayed(e.to_string()),
@@ -833,8 +843,11 @@ impl Run<'_> {
 }
 
 /// The SHA-256 (lower case hex) of the file `name` in the folder `dirs` of `root`, read never
-/// through a link. The work is the file's bytes, read only for a shared file about to move.
-fn file_sha(root: &Folder, dirs: &[&str], name: &str) -> io::Result<String> {
+/// through a link; `None` when the file has more than `cap` bytes, which the recorded file
+/// cannot have (so it differs). The work is at most `cap + 1` bytes, read only for a recorded
+/// shared file about to move. Journal records hold no size, so `cap` is the most bytes such a
+/// file can have, not its recorded size.
+fn file_sha(root: &Folder, dirs: &[&str], name: &str, cap: u64) -> io::Result<Option<String>> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let folder = open_dirs(root, dirs)?;
@@ -843,21 +856,32 @@ fn file_sha(root: &Folder, dirs: &[&str], name: &str) -> io::Result<String> {
         .unwrap_or(root)
         .open_file(OsStr::new(name))?
         .ok_or_else(|| io::Error::other(NOT_A_FILE))?;
+    if file.metadata()?.len() > cap {
+        return Ok(None);
+    }
     let mut hasher = Sha256::new();
-    let mut reader = io::BufReader::new(file);
+    // One byte past the cap tells a file that grew since its length was read.
+    let mut reader = io::BufReader::new(file.take(cap.saturating_add(1)));
     let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }
+        total += n as u64;
+        if total > cap {
+            return Ok(None);
+        }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    ))
 }
 
 /// The identities of an output that may move and of its folder.
@@ -940,6 +964,20 @@ mod tests {
         }
         // A run folder named like a shared folder in another case is that run's, not shared.
         assert!(!shared_path(&["mail", "k.md"], "Mail"));
+    }
+
+    /// The hash of a recorded shared file is read up to the bytes the file can have plus one:
+    /// a longer file is not the recorded one (`None`), without reading it to its end.
+    #[test]
+    fn a_file_hash_is_read_only_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("f"), b"0123456789").unwrap();
+        let root = Folder::open(dir.path()).unwrap().unwrap();
+        let whole = file_sha(&root, &[], "f", 10).unwrap();
+        assert_eq!(whole.as_deref().map(str::len), Some(64));
+        assert_eq!(file_sha(&root, &[], "f", 11).unwrap(), whole);
+        assert_eq!(file_sha(&root, &[], "f", 9).unwrap(), None);
+        assert_eq!(file_sha(&root, &[], "f", 0).unwrap(), None);
     }
 
     #[test]

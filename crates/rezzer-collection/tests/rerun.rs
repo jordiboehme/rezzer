@@ -1734,6 +1734,45 @@ mod shared {
         assert!(root_pending(&r.run_dir, "src1").is_empty());
     }
 
+    /// A recorded shared file whose bytes cannot be read cannot be shown to be the recorded
+    /// file: it stays with its record, the run says why, and a later run tries again. Skipped
+    /// where the test runs as root (the mode does not stop root from reading).
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_file_that_cannot_be_read_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, out, src1, attachment, doc) = two_runs(("other.txt", "Other notes."));
+        let lock = hold_lock(&out.join("src2"));
+        let p = mail_pipeline(Config::default());
+        convert(&p, &opts(&src1, &out)).unwrap();
+        drop(lock);
+        let file = out.join(&attachment);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&file).is_ok() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            return;
+        }
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert!(file.is_file());
+        assert!(!r.run_dir.join(".rezzer/removed").join(&attachment).exists());
+        assert_eq!(
+            root_pending(&r.run_dir, "src1"),
+            std::slice::from_ref(&attachment)
+        );
+        let message = r.message.unwrap_or_default();
+        assert!(
+            message.contains(&attachment) && message.contains("cannot check"),
+            "{message}"
+        );
+        // The unchanged mail document moved; once readable again, the attachment goes too.
+        assert!(!out.join(&doc).exists());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert!(!file.exists());
+        assert!(root_pending(&r.run_dir, "src1").is_empty());
+    }
+
     /// A file held back while another run worked is recorded with its hash; when it changed
     /// before a later run, it stays and the record goes. The unchanged one moves.
     #[test]

@@ -475,26 +475,6 @@ fn old_run_json_without_shared_kept_loads() {
     );
 }
 
-/// A lock held for a moment (as another run's probe holds it) is waited for: a run that starts
-/// then is not refused. The holder lets go after about 30 ms, well inside the retries.
-#[test]
-fn a_lock_held_for_a_moment_is_waited_for() {
-    let (_dir, state) = state();
-    let path = state.path().to_path_buf();
-    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
-    let holder = std::thread::spawn(move || {
-        let state = Folder::open(&path).unwrap().unwrap();
-        let lock = RunLock::acquire(&state).unwrap();
-        taken_tx.send(()).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        drop(lock);
-    });
-    taken_rx.recv().unwrap();
-    let got = RunLock::acquire(&state);
-    holder.join().unwrap();
-    assert!(got.is_ok(), "{:?}", got.err());
-}
-
 /// A lock held for good still ends in `Locked` after the retries.
 #[test]
 fn a_lock_held_for_good_ends_in_locked() {
