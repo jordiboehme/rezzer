@@ -675,3 +675,14 @@ fn rel_words_are_lowercased_once_and_capped() {
     };
     assert_eq!(rel.len(), at - 1);
 }
+
+#[test]
+fn a_rel_word_over_the_byte_cap_is_dropped_both_ways() {
+    let at = "a".repeat(htmlparts::MAX_REL_WORD_BYTES);
+    let over = "b".repeat(htmlparts::MAX_REL_WORD_BYTES + 1);
+    let got = inlines(&format!("<p><a href=u rel=\"{at} {over} ok\">x</a></p>"));
+    let HInline::Link { rel, .. } = &got[0] else {
+        panic!("a link");
+    };
+    assert_eq!(rel, &[at, "ok".to_string()]);
+}

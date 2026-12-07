@@ -260,6 +260,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     );
     let book = links::LinkBook::new(caps, scan.base.as_deref());
     let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets, book);
+    mapper.anchor_prefix = input.anchor_prefix.to_string();
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
         l.cut(
@@ -311,6 +312,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let data_links = std::mem::take(&mut mapper.data_links);
     let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
     out.page.tables = std::mem::take(&mut mapper.tables);
+    let title_links = mapper.title_links;
     drop(mapper);
     if script_links > 0 {
         l.info(
@@ -351,7 +353,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} links are not in the link list (it holds at most {} entries and addresses                  of at most {} bytes); the link statistics count them",
+                "{} links are not in the link list (it holds at most {} entries and addresses of \
+                 at most {} bytes); the link statistics count them",
                 book.unlisted, caps.max_links, caps.max_link_bytes
             ),
             LossReason::Limit,
@@ -361,8 +364,33 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} in-page links were not checked, past the limit of {} checked; their text is                  kept and they are counted as internal",
+                "{} in-page links were not checked, past the limit of {} checked; their text is \
+                 kept and they are counted as internal",
                 facts.unchecked, caps.max_internal_links
+            ),
+            LossReason::Limit,
+        );
+    }
+    if title_links > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{title_links} in-page links in captions and summaries were not checked; their \
+                 text is kept and they are counted as internal"
+            ),
+            LossReason::Uncertain,
+        );
+    }
+    if book.other_schemes > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links use more than {} different schemes or a scheme of over {} bytes; they \
+                 are counted together as \"{}\"",
+                book.other_schemes,
+                links::MAX_SCHEMES,
+                links::MAX_SCHEME_BYTES,
+                links::OTHER_SCHEMES
             ),
             LossReason::Limit,
         );

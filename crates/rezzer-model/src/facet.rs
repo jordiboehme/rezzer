@@ -436,7 +436,8 @@ pub struct Page {
     /// The links of the body, in document order, up to a cap.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_list: Vec<PageLink>,
-    /// How many links came after the cap and are not in `link_list`.
+    /// How many links are not in `link_list`: they came after its entry cap, or their address is
+    /// over the byte cap.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub more_links: u64,
     /// Counts and groupings over all the links of the body.
@@ -618,7 +619,8 @@ pub struct PageLink {
     /// its scheme, a `data:` address reduced to its type and size.
     #[serde(default)]
     pub href: String,
-    /// The address resolved against the base, as written to the output.
+    /// The address resolved against the base, user information removed (the body writes an
+    /// in-page link as the fragment of its heading instead).
     #[serde(default)]
     pub target: String,
     /// The link text.
@@ -680,7 +682,8 @@ pub struct TableNote {
     /// themselves are not kept; there is no sort direction here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sort_keys: Vec<(String, u64)>,
-    /// Set when the table was used for page layout, not data, and how it was read.
+    /// Set when the table was used for page layout, not data, and how it was read. The HTML
+    /// reader does not fill it: it unwraps layout tables and counts them in a loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
     /// The description the page gives the table (`caption` or `aria-describedby`).

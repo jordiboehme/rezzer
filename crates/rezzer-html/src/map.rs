@@ -72,6 +72,16 @@ pub(crate) struct Mapper<'a> {
     pub(crate) book: LinkBook,
     /// The notes of the tables that have facts to note, in page order.
     pub(crate) tables: Vec<TableNote>,
+    /// Inside a caption or summary, whose links become plain text.
+    in_title: bool,
+    /// In-page links met in captions and summaries (counted, not checked).
+    pub(crate) title_links: u32,
+    /// Data tables met so far (the ordinal in a note's anchor `table:<n>`).
+    table_no: u32,
+    /// The ordinal of the table the last note belongs to.
+    noted_no: u32,
+    /// The anchor prefix of the page, as for ids.
+    pub(crate) anchor_prefix: String,
 }
 
 impl<'a> Mapper<'a> {
@@ -94,6 +104,11 @@ impl<'a> Mapper<'a> {
             data_links: Vec::new(),
             book,
             tables: Vec::new(),
+            in_title: false,
+            title_links: 0,
+            table_no: 0,
+            noted_no: 0,
+            anchor_prefix: String::new(),
         }
     }
 
@@ -144,6 +159,12 @@ impl<'a> Mapper<'a> {
         fragment: Option<&str>,
         mapped: &[Inline],
     ) {
+        let kind = if kind == Kind::InPage && self.in_title {
+            self.title_links = self.title_links.saturating_add(1);
+            Kind::InPageTitle
+        } else {
+            kind
+        };
         let text = plain_text(mapped);
         self.book.add(&Seen {
             kind,
@@ -226,15 +247,24 @@ impl<'a> Mapper<'a> {
             .collect();
         let start = out.len();
         let noted = self.tables.len();
+        let is_table = matches!(h, HBlock::Table(_));
         self.block_content(h, depth, out, &mut marks);
         self.place(out, start, marks);
-        // The note of a table that got an anchor (a link points at its id) names it.
-        if self.tables.len() == noted + 1
+        // The note of a table names it: the anchor a link gave it, else `table:<n>` (n counts
+        // the data tables of the body from 1), which the table block gets too.
+        if is_table
+            && self.tables.len() == noted + 1
             && let Some(Block::Table { anchor, .. }) = out
-                .get(start..)
-                .and_then(|r| r.iter().find(|b| matches!(b, Block::Table { .. })))
+                .get_mut(start..)
+                .and_then(|r| r.iter_mut().find(|b| matches!(b, Block::Table { .. })))
             && let Some(note) = self.tables.last_mut()
         {
+            if anchor.is_none() {
+                *anchor = Some(Anchor(format!(
+                    "table:{}{}",
+                    self.anchor_prefix, self.noted_no
+                )));
+            }
             note.anchor = anchor.clone();
         }
     }
@@ -478,7 +508,9 @@ impl<'a> Mapper<'a> {
             .into_iter()
             .map(|(col, n)| (column_heading(&model_rows, header_rows, col), n))
             .collect();
+        self.table_no = self.table_no.saturating_add(1);
         if header_column || !sort_keys.is_empty() || description.is_some() {
+            self.noted_no = self.table_no;
             self.tables.push(TableNote {
                 anchor: None,
                 header_column,
@@ -501,7 +533,9 @@ impl<'a> Mapper<'a> {
     /// The plain text of inlines on one line, for a title or caption; `None` when empty. The
     /// anchors of ids in it are added to `marks`.
     fn title(&mut self, hs: Vec<HInline>, marks: &mut Vec<Anchor>) -> Option<String> {
+        let outer = std::mem::replace(&mut self.in_title, true);
         let line = self.line(hs);
+        self.in_title = outer;
         take_marks(&line, marks);
         let text = plain_text(&line);
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");

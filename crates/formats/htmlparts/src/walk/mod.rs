@@ -41,7 +41,7 @@ mod layout;
 mod rope;
 mod table;
 
-pub use inline::{HInline, MAX_REL_WORDS};
+pub use inline::{HInline, MAX_REL_WORD_BYTES, MAX_REL_WORDS};
 use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{Chunks, TableMarks};
 use rope::Inls;

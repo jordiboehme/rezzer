@@ -62,6 +62,21 @@ pub(crate) const MAX_LINK_TEXT_BYTES: usize = 200;
 /// page points, short enough for one line in the Overview.
 pub(crate) const TOP_HOSTS: usize = 10;
 
+/// The most different schemes the statistics keep (the first ones met, in page order); links
+/// of later schemes are summed under [`OTHER_SCHEMES`]. Reason: real pages use a handful
+/// (`https`, `http`, `mailto`, `tel`, `javascript`, `data`, `ftp`); 32 is far above that and
+/// bounds what a page of 200,000 invented schemes puts into the facet.
+pub(crate) const MAX_SCHEMES: usize = 32;
+
+/// The longest scheme kept by name. Reason: registered schemes are under 40 bytes (the longest
+/// of the IANA list is `iris.lwz`-like names of about 20); a longer one is not a scheme worth
+/// a name and is summed under [`OTHER_SCHEMES`].
+pub(crate) const MAX_SCHEME_BYTES: usize = 40;
+
+/// The name under which links of schemes past the caps are counted. It holds a space, which no
+/// scheme can.
+pub(crate) const OTHER_SCHEMES: &str = "other schemes";
+
 /// The link text of a list entry: white space collapsed, cut past [`MAX_LINK_TEXT_BYTES`].
 pub(crate) fn list_text(text: &str) -> String {
     let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -70,36 +85,6 @@ pub(crate) fn list_text(text: &str) -> String {
     }
     let cut = t.floor_char_boundary(MAX_LINK_TEXT_BYTES);
     format!("{}...", &t[..cut])
-}
-
-/// The address of an `href` as written, in its stored form: user information removed (also
-/// from a scheme-relative `//user:pw@host` address and from one written with backslashes,
-/// which a browser reads as slashes), a script address reduced to its scheme, a `data:`
-/// address to its type and size.
-pub(crate) fn written_href(href: &str) -> String {
-    let stored = htmlparts::stored_href(href);
-    let end = stored.find(['?', '#']).unwrap_or(stored.len());
-    let (head, tail) = stored.split_at(end);
-    if !head.contains('@') {
-        return stored;
-    }
-    let slashed = head.replace('\\', "/");
-    let relative = slashed.starts_with("//");
-    let probe = if relative {
-        format!("https:{slashed}")
-    } else {
-        slashed
-    };
-    let stripped = htmlparts::without_userinfo(&probe);
-    if stripped == probe {
-        return stored;
-    }
-    let stripped = if relative {
-        &stripped["https:".len()..]
-    } else {
-        &stripped
-    };
-    format!("{stripped}{tail}")
 }
 
 /// What kind of link the mapping saw.
@@ -111,6 +96,9 @@ pub(crate) enum Kind {
     Special,
     /// Any other.
     Other,
+    /// To the page itself, but written in a caption or a summary, which the final pass does
+    /// not visit: counted, never checked, no place.
+    InPageTitle,
 }
 
 /// One link as the mapping saw it.
@@ -142,6 +130,8 @@ pub(crate) struct LinkBook {
     internal: u64,
     external: u64,
     schemes: BTreeMap<String, u64>,
+    /// Links whose scheme is over the caps.
+    pub(crate) other_schemes: u64,
     hosts: BTreeMap<String, u64>,
 }
 
@@ -159,6 +149,7 @@ impl LinkBook {
             internal: 0,
             external: 0,
             schemes: BTreeMap::new(),
+            other_schemes: 0,
             hosts: BTreeMap::new(),
         }
     }
@@ -166,37 +157,53 @@ impl LinkBook {
     /// Counts one link and lists it when the caps allow. Every link counts once.
     pub(crate) fn add(&mut self, l: &Seen<'_>) {
         crate::work::add(1);
-        let scheme = htmlparts::scheme(l.resolved);
+        // One normalized form for scheme, host and the stored address: login details gone,
+        // `http:u@h/x` and `//u@h/x` shown as the authorities they are.
+        let target = htmlparts::stored_href(l.resolved);
+        let scheme = htmlparts::scheme(&target);
         if let Some(s) = &scheme {
-            let n = self.schemes.entry(s.clone()).or_insert(0);
-            *n = n.saturating_add(1);
+            if s.len() <= MAX_SCHEME_BYTES
+                && (self.schemes.len() < MAX_SCHEMES || self.schemes.contains_key(s))
+            {
+                let n = self.schemes.entry(s.clone()).or_insert(0);
+                *n = n.saturating_add(1);
+            } else {
+                self.other_schemes = self.other_schemes.saturating_add(1);
+            }
         }
         match l.kind {
             Kind::Special => {}
-            Kind::InPage => {
+            Kind::InPage | Kind::InPageTitle => {
                 self.internal = self.internal.saturating_add(1);
-                self.in_page = self.in_page.saturating_add(1);
+                if l.kind == Kind::InPage {
+                    self.in_page = self.in_page.saturating_add(1);
+                }
             }
             Kind::Other => {
-                let host = htmlparts::host(l.resolved);
+                // A scheme-relative address (no base) still names its host.
+                let host = match &scheme {
+                    Some(_) => htmlparts::host(&target),
+                    None if target.starts_with("//") => htmlparts::host(&format!("https:{target}")),
+                    None => None,
+                };
                 match (&scheme, host) {
-                    // No scheme: a relative address on a page with no base, the same site.
-                    (None, _) => self.internal = self.internal.saturating_add(1),
-                    (Some(_), Some(h)) if Some(&h) == self.base_host.as_ref() => {
+                    (_, Some(h)) if Some(&h) == self.base_host.as_ref() => {
                         self.internal = self.internal.saturating_add(1);
                     }
-                    (Some(_), Some(h)) => {
+                    (_, Some(h)) => {
                         self.external = self.external.saturating_add(1);
                         let n = self.hosts.entry(h).or_insert(0);
                         *n = n.saturating_add(1);
                     }
+                    // No scheme and no host: a relative address on a page with no base, the
+                    // same site.
+                    (None, None) => self.internal = self.internal.saturating_add(1),
                     // `mailto:`, `tel:` and the like: counted by scheme only.
                     (Some(_), None) => {}
                 }
             }
         }
-        let target = htmlparts::stored_href(l.resolved);
-        let href = written_href(l.href);
+        let href = htmlparts::stored_href(l.href);
         if self.list.len() >= self.max_links
             || href.len() > self.max_bytes
             || target.len() > self.max_bytes
@@ -220,6 +227,15 @@ impl LinkBook {
         });
     }
 
+    /// The counts by scheme sorted by name, then the links of schemes over the caps.
+    fn by_scheme(&self) -> Vec<(String, u64)> {
+        let mut v: Vec<(String, u64)> = self.schemes.iter().map(|(s, n)| (s.clone(), *n)).collect();
+        if self.other_schemes > 0 {
+            v.push((OTHER_SCHEMES.to_string(), self.other_schemes));
+        }
+        v
+    }
+
     /// The statistics; `broken` and `first` come from the final pass, which decides what is
     /// broken.
     pub(crate) fn stats(&self, broken: u64, first: &[String]) -> LinkStats {
@@ -232,7 +248,7 @@ impl LinkBook {
             external: self.external,
             broken,
             broken_first: first.to_vec(),
-            by_scheme: self.schemes.iter().map(|(s, n)| (s.clone(), *n)).collect(),
+            by_scheme: self.by_scheme(),
             top_hosts: hosts,
         }
     }
@@ -518,19 +534,6 @@ mod tests {
             list_text(&wide),
             format!("{}...", "a".repeat(MAX_LINK_TEXT_BYTES - 1))
         );
-    }
-
-    #[test]
-    fn written_hrefs_lose_their_user_information() {
-        assert_eq!(
-            written_href("https://u:p@h.org/x?a=b@c"),
-            "https://h.org/x?a=b@c"
-        );
-        assert_eq!(written_href("//u:p@h.org/x"), "//h.org/x");
-        assert_eq!(written_href("https:\\\\u:p@h.org\\x"), "https://h.org/x");
-        assert_eq!(written_href("mailto:a@b.org"), "mailto:a@b.org");
-        assert_eq!(written_href("/a/b@c"), "/a/b@c");
-        assert_eq!(written_href("javascript:alert(1)"), "javascript:");
     }
 
     #[test]

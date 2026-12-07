@@ -66,8 +66,8 @@ pub use url::{
     scheme, stored_href, without_userinfo,
 };
 pub use walk::{
-    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORDS, WalkFacts, WalkOptions,
-    Walked, walk,
+    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORD_BYTES, MAX_REL_WORDS,
+    WalkFacts, WalkOptions, Walked, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;

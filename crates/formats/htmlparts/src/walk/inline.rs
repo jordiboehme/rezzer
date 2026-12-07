@@ -150,12 +150,21 @@ impl MarkCount {
 /// noreferrer ugc`); 16 is three times that and bounds what a hostile page copies per link.
 pub const MAX_REL_WORDS: usize = 16;
 
+/// The longest `rel` word kept; a longer one is dropped. Reason: link types are short
+/// registered words (the longest in use, `privacy-policy` or `shortlink`, are under 20 bytes);
+/// 64 is three times that. Without a cap, a hostile page copies an attribute-sized word into
+/// every link's list entry.
+pub const MAX_REL_WORD_BYTES: usize = 64;
+
 /// The words of a `rel` attribute: lowercased, each once, in order, at most [`MAX_REL_WORDS`].
 fn rel_words(rel: Option<&str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for w in rel.unwrap_or("").split_ascii_whitespace() {
         if out.len() == MAX_REL_WORDS {
             break;
+        }
+        if w.len() > MAX_REL_WORD_BYTES {
+            continue;
         }
         let w = w.to_ascii_lowercase();
         if !out.contains(&w) {

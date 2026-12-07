@@ -336,8 +336,42 @@ pub fn stored_href(href: &str) -> String {
         Some((s, _)) if matches!(s.as_str(), "javascript" | "vbscript" | "livescript") => {
             format!("{s}:")
         }
-        _ => without_userinfo(&h),
+        _ => strip_login(&h).unwrap_or_else(|| without_userinfo(&h)),
     }
+}
+
+/// The address with its login details removed when it has an authority in a form a browser
+/// reads as one but `scheme://` does not show: a special scheme (not `file`) followed by no, one
+/// or more slashes or backslashes (`http:u:pw@h/x`, `https:/u@h`, `http:\\u@h`), or no scheme
+/// and two or more slashes or backslashes in any mix (`//u@h`, `\\u@h`, `/\u@h`), as the
+/// WHATWG parser's "special authority ignore slashes" state does. The result is written as
+/// `scheme://host...` or `//host...`. `None` when there is no login to remove (the caller
+/// keeps the address as it is).
+fn strip_login(h: &str) -> Option<String> {
+    work::add(h.len() as u64);
+    let slash = |c: char| c == '/' || c == '\\';
+    let (scheme, after) = match split_scheme(h) {
+        Some((s, rest)) if is_special(s) && !s.eq_ignore_ascii_case("file") => {
+            (Some(s), rest.trim_start_matches(slash))
+        }
+        Some(_) => return None,
+        None => {
+            let mut c = h.chars();
+            if c.next().is_some_and(slash) && c.next().is_some_and(slash) {
+                (None, h.trim_start_matches(slash))
+            } else {
+                return None;
+            }
+        }
+    };
+    let end = after.find(['/', '\\', '?', '#']).unwrap_or(after.len());
+    let (authority, tail) = after.split_at(end);
+    let at = authority.rfind('@')?;
+    let host = &authority[at + 1..];
+    Some(match scheme {
+        Some(s) => format!("{s}://{host}{tail}"),
+        None => format!("//{host}{tail}"),
+    })
 }
 
 fn data_form(href: &str) -> String {

@@ -115,6 +115,11 @@ fn link_list_cap_both_ways() {
     assert_eq!(over.page.link_list.len(), 3);
     assert_eq!(over.page.more_links, 1);
     assert_eq!(limit_losses(&over, "link list"), 1, "{:?}", over.losses);
+    assert!(
+        over.losses.iter().all(|l| !l.what.contains("  ")),
+        "{:?}",
+        over.losses
+    );
     // The statistics count every link, listed or not.
     assert_eq!(over.page.link_stats.external, 4);
     assert_eq!(over.page.link_list[2].text, "l2");
@@ -156,6 +161,11 @@ fn internal_link_cap_both_ways() {
 
     let over = read_with(&page(3), &caps, None);
     assert_eq!(limit_losses(&over, "checked"), 1, "{:?}", over.losses);
+    assert!(
+        over.losses.iter().all(|l| !l.what.contains("  ")),
+        "{:?}",
+        over.losses
+    );
     // Counted as internal, never as broken; the unchecked one has no place.
     assert_eq!(over.page.link_stats.internal, 3);
     assert_eq!(over.page.link_stats.broken, 0);
@@ -212,23 +222,71 @@ fn same_host_links_are_internal_and_not_a_top_host() {
     assert_eq!(s.top_hosts, [("o.org".to_string(), 1)]);
 }
 
-#[test]
-fn userinfo_is_never_stored() {
-    let body = read_with(
-        "<p><a href=\"https://user:secret@h.example/x\">a</a> \
-         <a href=\"//u2:pw2@h2.example/y\">b</a></p>",
-        &Caps::default(),
-        Some("https://basey:basepw@e.org/dir/p"),
-    );
-    let json = format!("{:?}", body.page);
-    for secret in ["user:secret", "secret", "u2:pw2", "pw2", "basepw"] {
-        assert!(!json.contains(secret), "{secret} in {json}");
+fn markdown(blocks: Vec<rezzer_model::Block>) -> String {
+    use rezzer_model::{Completeness, Confidence, Detection, Document, FormatId, SourceInfo};
+    let mut d = Document::new(SourceInfo {
+        path: None,
+        name: "page.html".into(),
+        sha256: "00".into(),
+        size: 1,
+        format: FormatId::Html,
+        detection: Detection {
+            confidence: Confidence::Certain,
+            evidence: "test".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+        encoding: None,
+        reader: None,
+    });
+    d.body = blocks;
+    let opts = rezzer_render::RenderOptions {
+        generated_at: "2026-10-20T12:00:00Z".into(),
+        rezzer_version: "0.1.0".into(),
+        ..rezzer_render::RenderOptions::default()
+    };
+    rezzer_render::render(&d, Completeness::Complete, &opts)
+}
+
+/// Every form of an address with login details; each has a secret the output must never hold.
+const LOGIN_FORMS: [(&str, &str); 6] = [
+    ("https://u:SECRET0@h0.example/x", "h0.example"),
+    ("//u:SECRET1@h1.example/x", "h1.example"),
+    ("\\\\u:SECRET2@h2.example/x", "h2.example"),
+    ("/\\u:SECRET3@h3.example/x", "h3.example"),
+    ("http:u:SECRET4@h4.example/x", "h4.example"),
+    ("https:/u:SECRET5@h5.example/x", "h5.example"),
+];
+
+fn login_page() -> String {
+    LOGIN_FORMS
+        .iter()
+        .map(|(h, _)| format!("<p><a href=\"{h}\">t</a></p>"))
+        .collect()
+}
+
+fn no_secret(body: &Body) {
+    let md = markdown(body.blocks.clone());
+    let all = format!("{body:?}\n{md}");
+    for i in 0..LOGIN_FORMS.len() {
+        assert!(!all.contains(&format!("SECRET{i}")), "SECRET{i} in {all}");
     }
+}
+
+fn login_case(body: &Body, base_scheme_other: bool) {
+    no_secret(body);
     let l = &body.page.link_list;
-    assert_eq!(l[0].href, "https://h.example/x");
-    assert_eq!(l[0].target, "https://h.example/x");
-    assert_eq!(l[1].href, "//h2.example/y");
-    assert_eq!(l[1].target, "https://h2.example/y");
+    assert_eq!(l.len(), LOGIN_FORMS.len(), "{l:?}");
+    for (entry, (_, host)) in l.iter().zip(LOGIN_FORMS) {
+        assert!(entry.href.contains(host), "{entry:?}");
+        assert!(entry.target.contains(host), "{entry:?}");
+        assert!(
+            !entry.href.contains('@') && !entry.target.contains('@'),
+            "{entry:?}"
+        );
+    }
     let hosts: Vec<&str> = body
         .page
         .link_stats
@@ -236,7 +294,43 @@ fn userinfo_is_never_stored() {
         .iter()
         .map(|(h, _)| h.as_str())
         .collect();
-    assert_eq!(hosts, ["h.example", "h2.example"]);
+    let want: Vec<&str> = LOGIN_FORMS.iter().map(|(_, h)| *h).collect();
+    // The two forms that a same-scheme base reads as a path are on the base's host.
+    if base_scheme_other {
+        assert_eq!(hosts, want);
+    }
+    let s = &body.page.link_stats;
+    assert_eq!(s.internal + s.external, LOGIN_FORMS.len() as u64, "{s:?}");
+}
+
+#[test]
+fn userinfo_is_never_stored_without_a_base() {
+    let body = read(&login_page());
+    login_case(&body, true);
+    // They name hosts: external, never the same site.
+    assert_eq!(body.page.link_stats.external, 6);
+}
+
+#[test]
+fn userinfo_is_never_stored_with_a_base_of_another_scheme() {
+    let body = read_with(
+        &login_page(),
+        &Caps::default(),
+        Some("ftp://basey:BASEPW@e.org/d/p"),
+    );
+    assert!(!format!("{body:?}").contains("BASEPW"));
+    no_secret(&body);
+}
+
+#[test]
+fn userinfo_is_never_stored_with_a_base_of_the_same_scheme() {
+    let body = read_with(
+        &login_page(),
+        &Caps::default(),
+        Some("https://basey:BASEPW@e.org/d/p"),
+    );
+    assert!(!format!("{body:?}").contains("BASEPW"));
+    no_secret(&body);
 }
 
 #[test]
@@ -281,4 +375,121 @@ fn a_linked_table_note_carries_the_table_anchor() {
     let t = &body.page.tables[0];
     assert!(t.header_column);
     assert_eq!(t.anchor, Some(Anchor("id:t".into())));
+}
+
+#[test]
+fn caption_and_summary_links_are_named_as_unchecked() {
+    let body = read(
+        "<h1>T</h1><table><caption><a href=\"#nope\">c</a></caption><tr><th>a</th></tr></table>\
+         <details><summary><a href=\"#zz\">s</a></summary><p>b</p></details>\
+         <h2 id=s>S</h2>",
+    );
+    let named: Vec<_> = body
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("captions and summaries"))
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", body.losses);
+    assert!(
+        named[0].what.starts_with("2 in-page links"),
+        "{}",
+        named[0].what
+    );
+    assert!(body.page.link_list.iter().all(|l| l.anchor.is_none()));
+    assert_eq!(body.page.link_stats.internal, 2);
+}
+
+#[test]
+fn a_caption_link_never_gets_a_place_from_a_body_link() {
+    let body = read(
+        "<h1>T</h1><table><caption><a href=\"#s\">c</a></caption><tr><th>a</th></tr></table>\
+         <p><a href=\"#s\">x</a></p><h2 id=s>S</h2>",
+    );
+    let l = &body.page.link_list;
+    assert_eq!(l.len(), 2);
+    assert_eq!((l[0].text.as_str(), l[0].anchor.is_none()), ("c", true));
+    assert!(l[1].anchor.is_some());
+}
+
+#[test]
+fn by_scheme_is_sorted_by_name() {
+    let body = read(
+        "<p><a href=\"tel:1\">a</a> <a href=\"tel:2\">b</a> <a href=\"ftp://f.example/\">c</a> \
+         <a href=\"https://x.example/1\">d</a> <a href=\"https://x.example/2\">e</a> \
+         <a href=\"https://x.example/3\">f</a></p>",
+    );
+    assert_eq!(
+        body.page.link_stats.by_scheme,
+        [
+            ("ftp".to_string(), 1),
+            ("https".to_string(), 3),
+            ("tel".to_string(), 2)
+        ]
+    );
+}
+
+#[test]
+fn a_noted_table_names_its_ordinal_as_an_anchor() {
+    let plain = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";
+    let keyed = "<table><tr><th>H</th><th>V</th></tr>\
+                 <tr><td>a</td><td data-sort-value=\"2\">1</td></tr></table>";
+    let body = read(&format!("{plain}{plain}{keyed}"));
+    assert_eq!(body.page.tables.len(), 1);
+    assert_eq!(body.page.tables[0].anchor, Some(Anchor("table:3".into())));
+    let anchors: Vec<_> = body
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            rezzer_model::Block::Table { anchor, .. } => Some(anchor.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(anchors, [None, None, Some(Anchor("table:3".into()))]);
+    let pre = rezzer_html::read_body(
+        &BodyInput {
+            anchor_prefix: "m2/",
+            ..BodyInput {
+                bytes: format!("{plain}{keyed}").as_bytes(),
+                name: "p.html",
+                transport_charset: None,
+                declared_mime: None,
+                base: None,
+                resolver: None,
+                anchor_prefix: "",
+                asset_prefix: "",
+                loss_prefix: "",
+                chrome: Chrome::Off,
+                extract_assets: false,
+                caps: &Caps::default(),
+            }
+        },
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    );
+    assert_eq!(pre.page.tables[0].anchor, Some(Anchor("table:m2/2".into())));
+}
+
+fn scheme_links(n: usize) -> String {
+    (0..n)
+        .map(|i| format!("<p><a href=\"sch{i}:x\">l</a></p>"))
+        .collect()
+}
+
+#[test]
+fn schemes_are_capped_both_ways() {
+    let at = read(&scheme_links(32)).page.link_stats.by_scheme;
+    assert_eq!(at.len(), 32, "{at:?}");
+    assert!(at.iter().all(|(s, _)| s != "other schemes"));
+    let over = read(&scheme_links(34)).page.link_stats.by_scheme;
+    assert_eq!(over.len(), 33, "{over:?}");
+    assert_eq!(over.last().unwrap(), &("other schemes".to_string(), 2));
+}
+
+#[test]
+fn a_scheme_over_the_byte_cap_counts_as_other_both_ways() {
+    let page = |n: usize| format!("<p><a href=\"{}:x\">l</a></p>", "a".repeat(n));
+    let at = read(&page(40)).page.link_stats.by_scheme;
+    assert_eq!(at, [("a".repeat(40), 1)]);
+    let over = read(&page(41)).page.link_stats.by_scheme;
+    assert_eq!(over, [("other schemes".to_string(), 1)]);
 }
