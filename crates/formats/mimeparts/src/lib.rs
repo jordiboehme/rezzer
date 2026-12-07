@@ -321,6 +321,15 @@ impl Part {
     pub fn bytes(&self) -> Option<&[u8]> {
         self.bytes.as_deref()
     }
+
+    /// Sets the transfer-decoded bytes of a part whose body lives outside the message (a
+    /// partial `.emlx`), and `decoded_len` with them; `None` leaves the part without bytes (a
+    /// part that has an empty body here has none to take). The caller checks the size against
+    /// its limit.
+    pub fn set_external_bytes(&mut self, bytes: Option<Vec<u8>>) {
+        self.decoded_len = bytes.as_ref().map_or(0, |b| b.len() as u64);
+        self.bytes = bytes;
+    }
 }
 
 /// Header names whose structured forms Rezzer does not use; kept raw, so mail-parser's

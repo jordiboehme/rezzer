@@ -18,3 +18,4 @@ unicode-segmentation.workspace = true
 
 [dev-dependencies]
 rezzer-render = { path = "../../rezzer-render" }
+serde_json.workspace = true

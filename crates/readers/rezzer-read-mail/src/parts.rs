@@ -442,6 +442,73 @@ fn encrypted_loss(location: &str) -> Loss {
     )
 }
 
+/// The field Apple Mail writes into a part of a partial `.emlx` whose body it keeps outside
+/// the file; its value is the size of the body.
+const APPLE_CONTENT_LENGTH: &str = "X-Apple-Content-Length";
+
+/// The text of the loss of a partial part whose bytes are not at hand.
+const PARTIAL_MISSING: &str =
+    "partial emlx: the attachment bytes Apple Mail keeps in Attachments/<n>/<part>/ are missing";
+
+/// Fills the parts of a partial `.emlx` that Apple Mail keeps outside the file: a part of an
+/// `.emlx` with an empty body and an `X-Apple-Content-Length` field takes its bytes from
+/// `ctx.partial`. Without them (no files given, no file, a path that cannot be built, a part
+/// over the part limit) the part stays without bytes and a Warning names it: nothing is
+/// written in place of bytes that are not known.
+pub(crate) fn fill_partial(
+    message: &mut Message,
+    ctx: &MessageContext<'_>,
+    caps: &Caps,
+    losses: &mut Vec<Loss>,
+) {
+    if ctx.source_format != crate::SourceFormat::Emlx {
+        return;
+    }
+    for part in &mut message.parts {
+        let outside = part
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(APPLE_CONTENT_LENGTH))
+            && part.bytes().is_some_and(<[u8]>::is_empty);
+        if !outside {
+            continue;
+        }
+        let location = format!("part/{}", part.id);
+        let got = match ctx.partial {
+            None => Err(PARTIAL_MISSING.to_string()),
+            Some(files) => files
+                .part_bytes(&part.id)
+                .map_err(|why| format!("{PARTIAL_MISSING}: {why}")),
+        };
+        match got {
+            Ok(bytes) if bytes.len() as u64 > caps.max_part_bytes => {
+                part.set_external_bytes(None);
+                losses.push(loss(
+                    &location,
+                    format!(
+                        "part {} of {} bytes is over the limit of {} bytes: listed, not read",
+                        part.id,
+                        bytes.len(),
+                        caps.max_part_bytes
+                    ),
+                    LossReason::Limit,
+                    Severity::Warning,
+                ));
+            }
+            Ok(bytes) => part.set_external_bytes(Some(bytes)),
+            Err(what) => {
+                part.set_external_bytes(None);
+                losses.push(loss(
+                    &location,
+                    what,
+                    LossReason::Damaged,
+                    Severity::Warning,
+                ));
+            }
+        }
+    }
+}
+
 /// The parts of the mail itself: the parts table, the attachments and forwards with their
 /// links, the derived parts, and the losses of encrypted parts, of forwards that are not read
 /// and of a table cut by the element budget.

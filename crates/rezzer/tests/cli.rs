@@ -1379,3 +1379,79 @@ fn a_short_alignment_field_is_a_named_loss() {
             "| document | the whole file: the package could not be opened: damaged ZIP archive: Alignment extra field too short | damaged | error |",
         ));
 }
+
+/// Standard base64, for the mail test below.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [
+            chunk[0],
+            chunk.get(1).copied().unwrap_or(0),
+            chunk.get(2).copied().unwrap_or(0),
+        ];
+        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out.as_bytes()
+        .chunks(76)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect::<Vec<_>>()
+        .join("\r\n")
+}
+
+/// The shape of CPython's `msg_07.txt`: a text part and `dingusfish.gif`, written with
+/// example.com names.
+fn msg_07() -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend((0..3506u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    let head = "MIME-Version: 1.0\r\n\
+        From: Barry <barry@example.com>\r\n\
+        To: Dingus Lovers <cravindogs@example.com>\r\n\
+        Subject: Here is your dingus fish\r\n\
+        Date: Fri, 20 Apr 2001 19:35:02 -0400\r\n\
+        Message-ID: <msg07@example.com>\r\n\
+        Content-Type: multipart/mixed; boundary=\"BOUNDARY\"\r\n\r\n\
+        --BOUNDARY\r\n\
+        Content-Type: text/plain; charset=\"us-ascii\"\r\n\
+        Content-Transfer-Encoding: 7bit\r\n\r\n\
+        Hi there,\r\n\r\nThis is the dingus fish.\r\n\r\n\
+        --BOUNDARY\r\n\
+        Content-Type: image/gif; name=\"dingusfish.gif\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\
+        content-disposition: attachment; filename=\"dingusfish.gif\"\r\n\r\n";
+    format!("{head}{}\r\n--BOUNDARY--\r\n", base64(&gif)).into_bytes()
+}
+
+#[test]
+fn rezzer_read_eml_prints_a_mail() {
+    let env = Env::new();
+    let eml = env.file("dingus.eml", &msg_07());
+    let out = env.cmd().arg("read").arg(&eml).output().unwrap();
+    let text = stdout_of(&out);
+    assert!(out.status.success(), "{text}");
+    let front = text
+        .strip_prefix("---\n")
+        .and_then(|t| t.split("\n---\n").next())
+        .expect("frontmatter");
+    assert!(front.lines().any(|l| l.starts_with("mail_key:")), "{front}");
+    let tags = front
+        .lines()
+        .find(|l| l.starts_with("tags:"))
+        .expect("tags line");
+    let tags: Vec<&str> = tags
+        .trim_start_matches("tags:")
+        .trim()
+        .trim_matches(['[', ']'])
+        .split(',')
+        .map(|t| t.trim().trim_matches('"'))
+        .collect();
+    assert!(tags.contains(&"mail") && tags.contains(&"eml"), "{front}");
+    assert!(text.contains("dingusfish.gif"), "{text}");
+}

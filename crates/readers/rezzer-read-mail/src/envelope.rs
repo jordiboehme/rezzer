@@ -89,21 +89,29 @@ pub(crate) fn read(
     });
     let mut doc = Document::new(info);
     let caps = parts::caps(budget.limits());
-    let message = match mimeparts::parse(src.bytes(), &caps) {
+    let mut losses: Vec<Loss> = Vec::new();
+    let Ok(bytes) = framed(src, ctx, &mut losses) else {
+        doc.losses = losses;
+        doc.losses.extend(ctx.notes.iter().cloned());
+        return outcome(doc, Completeness::Failed);
+    };
+    let mut message = match mimeparts::parse(bytes, &caps) {
         Ok(message) => message,
         Err(error) => {
             let what = match error {
                 MimeError::NotMime => "not a mail: no header field before the body".to_string(),
                 MimeError::Damaged(why) => why,
             };
+            doc.losses = losses;
             doc.losses
                 .push(loss("document", what, LossReason::Damaged, Severity::Error));
             doc.losses.extend(ctx.notes.iter().cloned());
             return outcome(doc, Completeness::Failed);
         }
     };
-    let mut losses = parts::problem_losses(&message, &caps);
-    let mut mail = facts(&message, src.bytes(), &caps, ctx, &mut losses);
+    parts::fill_partial(&mut message, ctx, &caps, &mut losses);
+    losses.extend(parts::problem_losses(&message, &caps));
+    let mut mail = facts(&message, bytes, &caps, ctx, &mut losses);
     body::header_losses(&message, &mut losses);
     doc.body = body::head(&mail, ctx, budget, &mut losses);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
@@ -149,6 +157,60 @@ pub(crate) fn read(
     read.outcome.blobs = body.blobs;
     read.derived = parts.derived;
     read
+}
+
+/// The bytes of the message: for an `.emlx` the range its count line frames (the plist after
+/// it is never read), for every other format the whole file.
+///
+/// A bad count line is a Damaged Warning, and the file is read as it is when it starts with a
+/// header block. When it does not, the loss is an Error and there is no message (`Err`). A
+/// cut message is never read: a count past the end of the file frames nothing.
+fn framed<'a>(
+    src: &'a Source,
+    ctx: &MessageContext<'_>,
+    losses: &mut Vec<Loss>,
+) -> Result<&'a [u8], ()> {
+    let bytes = src.bytes();
+    if ctx.source_format != crate::SourceFormat::Emlx {
+        return Ok(bytes);
+    }
+    let error = match mailstore::parse_emlx(bytes, &src.name) {
+        Ok(emlx) => return Ok(&bytes[emlx.message]),
+        Err(error) => error,
+    };
+    let what = match error {
+        mailstore::EmlxError::NoCountLine => "emlx: the first line is no byte count".to_string(),
+        mailstore::EmlxError::CountPastEnd {
+            declared,
+            available,
+        } => format!("emlx: the byte count line says {declared} bytes, but {available} follow it"),
+    };
+    if starts_with_header(bytes) {
+        losses.push(loss(
+            "document",
+            format!("{what}: the file is read as a message as it is"),
+            LossReason::Damaged,
+            Severity::Warning,
+        ));
+        Ok(bytes)
+    } else {
+        losses.push(loss(
+            "document",
+            format!("{what}, and the file does not start with a header block: not read"),
+            LossReason::Damaged,
+            Severity::Error,
+        ));
+        Err(())
+    }
+}
+
+/// True when the first line is a header field: a name of printable ASCII characters (no
+/// space, no colon), a colon, then anything.
+fn starts_with_header(bytes: &[u8]) -> bool {
+    let line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
+    line.iter()
+        .position(|&b| b == b':')
+        .is_some_and(|colon| colon > 0 && line[..colon].iter().all(|b| b.is_ascii_graphic()))
 }
 
 fn outcome(document: Document, completeness: Completeness) -> MailRead {
