@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod finish;
+mod links;
 mod losses;
 mod map;
 mod page;
@@ -24,7 +25,8 @@ use std::cell::Cell;
 use htmlparts::{ControlMap, ScopedSheet, WalkOptions};
 use rezzer_model::LossReason;
 
-use finish::{IdTargets, finish};
+use finish::finish;
+use links::IdTargets;
 use losses::Losses;
 
 use rezzer_limits::Budget;
@@ -205,7 +207,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.stopped("parsing the page");
     }
 
-    let scan = page::scan(tree, input.base, caps);
+    let mut scan = page::scan(tree, input.base, caps);
     out.page.doctype = scan.doctype.clone();
     out.page.base = scan.base.as_deref().map(htmlparts::stored_href);
     let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
@@ -248,7 +250,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     losses::walk(&walked.facts, &mut l);
 
-    let mut mapper = map::Mapper::new(budget, scan.base.as_deref());
+    // The ids the page's in-page links point at: only these get anchors.
+    let mut targets = IdTargets::new(std::mem::take(&mut scan.keep), input.anchor_prefix);
+    let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets);
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
         l.cut(
@@ -296,14 +300,46 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         );
     }
 
+    let script_links = mapper.script_links;
+    let data_links = std::mem::take(&mut mapper.data_links);
+    drop(mapper);
+    if script_links > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{script_links} links run a script (javascript: addresses); their text is kept, \
+                 the script is not"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    out.embedded.extend(
+        data_links
+            .into_iter()
+            .enumerate()
+            .map(|(k, target)| Embedded {
+                kind: "data-link".into(),
+                name: format!("data link {}", k + 1),
+                detail: None,
+                target: Some(target),
+                text: None,
+            }),
+    );
+
     // The chrome move goes here, before the final pass.
     let _ = input.chrome;
-    finish(
-        &mut blocks,
-        &IdTargets::default(),
-        state,
-        input.anchor_prefix,
-    );
+    let facts = finish(&mut blocks, &targets, state, input.anchor_prefix);
+    if facts.broken > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} in-page links point at anchors that do not exist, first: {}",
+                facts.broken,
+                facts.first.join(", ")
+            ),
+            LossReason::Damaged,
+        );
+    }
     out.blocks = blocks;
     done(out, l)
 }

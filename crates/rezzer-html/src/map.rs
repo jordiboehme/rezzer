@@ -17,14 +17,27 @@
 //! | `Aside` | `Callout { kind: Note, title: "Sidebar" }` |
 //! | `Table` | `Table`, the caption as plain text |
 //!
+//! Ids: only an id an in-page link points at becomes an anchor (see [`crate::links`]): a
+//! block's id is its anchor, a heading's id a mark at the start of its text (its anchor is its
+//! slug), an id inside text a mark at its place. An id with no block slot free (a figure's,
+//! or one in a summary or caption, which become plain titles) goes on the first block the
+//! element gives, else into a paragraph of marks before it, so no targeted id is lost.
+//!
+//! Links: an address into the page itself keeps its fragment as `#<fragment>` with
+//! `internal: true`, for the final pass to resolve; any other address is resolved and kept in
+//! its stored form (no user information). A `javascript:` link and a `data:` link keep their
+//! text only; the script links are counted, the `data:` links listed in their stored form.
+//!
 //! Every block, inline and cell is charged to the budget's element count, every text run to
 //! its text size. Soft hyphens and zero width spaces are dropped (they would split a word for
 //! search), and the white space at the start and end of each paragraph, heading, cell and
 //! caption.
 
-use htmlparts::{HBlock, HCell, HInline, HTable, resolve, stored_href};
+use htmlparts::{HBlock, HCell, HInline, HTable, resolve, scheme, stored_href};
 use rezzer_limits::Budget;
-use rezzer_model::{Block, CalloutKind, Cell, Inline, plain_text};
+use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, plain_text};
+
+use crate::links::{IdTargets, page_fragment};
 
 /// Levels of nested blocks (a list in a quote in a list) the model gets; deeper blocks are
 /// written in the block at this level, after what it holds before them, so their text stays
@@ -49,10 +62,20 @@ pub(crate) struct Mapper<'a> {
     pub(crate) flattened: u32,
     /// Link targets left out because each is over the text size limit.
     pub(crate) targets_cut: u32,
+    /// The ids links point at, and their anchors.
+    targets: &'a mut IdTargets,
+    /// Links that run a script (`javascript:`, `vbscript:`, `livescript:`), kept as text.
+    pub(crate) script_links: u32,
+    /// The stored form of each `data:` link, kept as text, in page order.
+    pub(crate) data_links: Vec<String>,
 }
 
 impl<'a> Mapper<'a> {
-    pub(crate) fn new(budget: &'a Budget, base: Option<&'a str>) -> Self {
+    pub(crate) fn new(
+        budget: &'a Budget,
+        base: Option<&'a str>,
+        targets: &'a mut IdTargets,
+    ) -> Self {
         Mapper {
             budget,
             base,
@@ -61,6 +84,46 @@ impl<'a> Mapper<'a> {
             text_cut_max: 0,
             flattened: 0,
             targets_cut: 0,
+            targets,
+            script_links: 0,
+            data_links: Vec::new(),
+        }
+    }
+
+    /// Puts the anchors of ids at the block that starts at `out[at]`: on a heading as marks at
+    /// the start of its text, else the first in the block's free anchor slot; the others (or
+    /// all, when no block was given) as a paragraph of marks before it.
+    fn place(&mut self, out: &mut Vec<Block>, at: usize, mut marks: Vec<Anchor>) {
+        if marks.is_empty() {
+            return;
+        }
+        match out.get_mut(at) {
+            Some(Block::Heading { inlines, .. }) => {
+                let n = marks.len();
+                inlines.splice(
+                    0..0,
+                    marks
+                        .into_iter()
+                        .map(|anchor| Inline::AnchorMark { anchor }),
+                );
+                crate::work::add(n as u64);
+                return;
+            }
+            Some(b) => {
+                if let Some(slot) = anchor_slot(b)
+                    && slot.is_none()
+                {
+                    *slot = Some(marks.remove(0));
+                }
+            }
+            None => {}
+        }
+        if !marks.is_empty() && self.charge() {
+            let inlines = marks
+                .into_iter()
+                .map(|anchor| Inline::AnchorMark { anchor })
+                .collect();
+            out.insert(at.min(out.len()), Block::paragraph(inlines));
         }
     }
 
@@ -115,8 +178,37 @@ impl<'a> Mapper<'a> {
         Some(inner)
     }
 
-    fn block(&mut self, h: HBlock, depth: usize, out: &mut Vec<Block>) {
-        // The anchors of ids (`id` fields and `HInline::Id`) come with in-page links.
+    fn block(&mut self, mut h: HBlock, depth: usize, out: &mut Vec<Block>) {
+        let id = match &mut h {
+            HBlock::Heading { id, .. }
+            | HBlock::Paragraph { id, .. }
+            | HBlock::List { id, .. }
+            | HBlock::Quote { id, .. }
+            | HBlock::Code { id, .. }
+            | HBlock::Details { id, .. }
+            | HBlock::Figure { id, .. }
+            | HBlock::Aside { id, .. } => id.take(),
+            HBlock::Table(t) => t.id.take(),
+            HBlock::Rule => None,
+        };
+        // Claimed before the content, so the first element with an id in page order gets it.
+        let mut marks: Vec<Anchor> = id
+            .and_then(|v| self.targets.claim(&v))
+            .into_iter()
+            .collect();
+        let start = out.len();
+        self.block_content(h, depth, out, &mut marks);
+        self.place(out, start, marks);
+    }
+
+    /// The model blocks of one walk block; ids its titles held are added to `marks`.
+    fn block_content(
+        &mut self,
+        h: HBlock,
+        depth: usize,
+        out: &mut Vec<Block>,
+        marks: &mut Vec<Anchor>,
+    ) {
         match h {
             HBlock::Heading { level, inlines, .. } => {
                 let inlines = self.line(inlines);
@@ -184,7 +276,7 @@ impl<'a> Mapper<'a> {
                 if !self.charge() {
                     return;
                 }
-                let title = self.title(summary);
+                let title = self.title(summary, marks);
                 if depth + 1 >= MAX_NEST
                     && let Some(t) = &title
                 {
@@ -229,7 +321,7 @@ impl<'a> Mapper<'a> {
                     });
                 }
             }
-            HBlock::Table(t) => self.table(t, out),
+            HBlock::Table(t) => self.table(t, out, marks),
         }
     }
 
@@ -296,7 +388,7 @@ impl<'a> Mapper<'a> {
         });
     }
 
-    fn table(&mut self, t: HTable, out: &mut Vec<Block>) {
+    fn table(&mut self, t: HTable, out: &mut Vec<Block>, marks: &mut Vec<Anchor>) {
         // The description, header column and sort keys of a table are page facts.
         let HTable {
             caption,
@@ -307,7 +399,7 @@ impl<'a> Mapper<'a> {
         if !self.charge() {
             return;
         }
-        let caption = caption.and_then(|c| self.title(c));
+        let caption = caption.and_then(|c| self.title(c, marks));
         let mut model_rows: Vec<Vec<Cell>> = Vec::with_capacity(rows.len());
         for row in rows {
             let mut cells = Vec::with_capacity(row.len());
@@ -342,9 +434,12 @@ impl<'a> Mapper<'a> {
         });
     }
 
-    /// The plain text of inlines on one line, for a title or caption; `None` when empty.
-    fn title(&mut self, hs: Vec<HInline>) -> Option<String> {
-        let text = plain_text(&self.line(hs));
+    /// The plain text of inlines on one line, for a title or caption; `None` when empty. The
+    /// anchors of ids in it are added to `marks`.
+    fn title(&mut self, hs: Vec<HInline>, marks: &mut Vec<Anchor>) -> Option<String> {
+        let line = self.line(hs);
+        take_marks(&line, marks);
+        let text = plain_text(&line);
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         (!text.is_empty()).then_some(text)
     }
@@ -402,8 +497,28 @@ impl<'a> Mapper<'a> {
                         out.extend(self.inlines(inlines, depth));
                         continue;
                     }
-                    // In-page links are resolved by the final pass with the anchors.
-                    let target = stored_href(&resolve(self.base, &href));
+                    let resolved = resolve(self.base, &href);
+                    // The scheme of the cleaned address: a tab or a leading space cannot
+                    // hide it.
+                    match scheme(&resolved).as_deref() {
+                        Some("javascript" | "vbscript" | "livescript") => {
+                            self.script_links = self.script_links.saturating_add(1);
+                            out.extend(self.inlines(inlines, depth));
+                            continue;
+                        }
+                        Some("data") => {
+                            self.data_links.push(stored_href(&resolved));
+                            out.extend(self.inlines(inlines, depth));
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    // In-page links keep their fragment; the final pass resolves them.
+                    let (target, internal) = match page_fragment(&resolved, self.base) {
+                        Some(f) => (format!("#{f}"), true),
+                        None => (stored_href(&resolved), false),
+                    };
+                    drop(resolved);
                     if self.budget.charge_text(target.len()).is_err() {
                         // The target is dropped, the link text is kept.
                         self.targets_cut = self.targets_cut.saturating_add(1);
@@ -418,16 +533,52 @@ impl<'a> Mapper<'a> {
                     out.push(Inline::Link {
                         target,
                         title: title.map(|t| clean(&t)).filter(|t| !t.is_empty()),
-                        internal: false,
+                        internal,
                         wiki: false,
                         inlines,
                     });
                 }
-                // The anchors of ids come with in-page links.
-                HInline::Id(_) => {}
+                HInline::Id(v) => {
+                    if let Some(anchor) = self.targets.claim(&v)
+                        && self.charge()
+                    {
+                        out.push(Inline::AnchorMark { anchor });
+                    }
+                }
             }
         }
         out
+    }
+}
+
+/// The anchor slot of a block; `None` for a section and a heading, whose anchors are given by
+/// the final pass.
+fn anchor_slot(b: &mut Block) -> Option<&mut Option<Anchor>> {
+    match b {
+        Block::Section { .. } | Block::Heading { .. } => None,
+        Block::Paragraph { anchor, .. }
+        | Block::List { anchor, .. }
+        | Block::Table { anchor, .. }
+        | Block::Code { anchor, .. }
+        | Block::Spatial { anchor, .. }
+        | Block::Quote { anchor, .. }
+        | Block::Math { anchor, .. }
+        | Block::Media { anchor, .. }
+        | Block::Callout { anchor, .. }
+        | Block::Rule { anchor, .. }
+        | Block::Task { anchor, .. } => Some(anchor),
+    }
+}
+
+/// The anchors of the marks in `list` and in its link texts, in order. Link texts nest at most
+/// [`MAX_NEST`] levels (the mapping writes deeper links as text), which bounds the recursion.
+fn take_marks(list: &[Inline], out: &mut Vec<Anchor>) {
+    for i in list {
+        match i {
+            Inline::AnchorMark { anchor } => out.push(anchor.clone()),
+            Inline::Link { inlines, .. } => take_marks(inlines, out),
+            _ => {}
+        }
     }
 }
 
@@ -478,17 +629,20 @@ fn html_space(c: char) -> bool {
 }
 
 /// Removes the white space and line breaks at both ends of a line of inlines, and runs of
-/// text that are left empty.
+/// text that are left empty. Anchor marks are passed over: they show nothing.
 fn tidy(inlines: &mut Vec<Inline>) {
-    loop {
-        match inlines.first_mut() {
-            Some(Inline::LineBreak) => {
-                inlines.remove(0);
+    let shown = |i: &Inline| !matches!(i, Inline::AnchorMark { .. });
+    // Each step removes an inline or ends the loop. The walk already folds the white space at
+    // the ends of a line, so the loops run a few steps.
+    while let Some(k) = inlines.iter().position(shown) {
+        match &mut inlines[k] {
+            Inline::LineBreak => {
+                inlines.remove(k);
             }
-            Some(Inline::Text { text, .. }) => {
+            Inline::Text { text, .. } => {
                 let t = text.trim_start_matches(html_space);
                 if t.is_empty() {
-                    inlines.remove(0);
+                    inlines.remove(k);
                 } else {
                     if t.len() != text.len() {
                         *text = t.to_string();
@@ -499,15 +653,15 @@ fn tidy(inlines: &mut Vec<Inline>) {
             _ => break,
         }
     }
-    loop {
-        match inlines.last_mut() {
-            Some(Inline::LineBreak) => {
-                inlines.pop();
+    while let Some(k) = inlines.iter().rposition(shown) {
+        match &mut inlines[k] {
+            Inline::LineBreak => {
+                inlines.remove(k);
             }
-            Some(Inline::Text { text, .. }) => {
+            Inline::Text { text, .. } => {
                 let t = text.trim_end_matches(html_space);
                 if t.is_empty() {
-                    inlines.pop();
+                    inlines.remove(k);
                 } else {
                     text.truncate(t.len());
                     break;
@@ -549,6 +703,13 @@ mod tests {
         let mut v = vec![Inline::plain("\u{a0}a\u{a0}")];
         tidy(&mut v);
         assert_eq!(v, vec![Inline::plain("\u{a0}a\u{a0}")]);
+        // Marks are passed over and kept.
+        let mark = || Inline::AnchorMark {
+            anchor: Anchor("id:x".into()),
+        };
+        let mut v = vec![mark(), Inline::LineBreak, Inline::plain(" a "), mark()];
+        tidy(&mut v);
+        assert_eq!(v, vec![mark(), Inline::plain("a"), mark()]);
     }
 
     fn quote(inner: HBlock) -> HBlock {
@@ -591,11 +752,13 @@ mod tests {
     #[test]
     fn nesting_is_kept_up_to_the_cap_and_flat_past_it() {
         let budget = Budget::new(rezzer_limits::Limits::default());
-        let mut m = Mapper::new(&budget, None);
+        let mut targets = IdTargets::default();
+        let mut m = Mapper::new(&budget, None, &mut targets);
         let out = m.blocks(nested(MAX_NEST - 1));
         assert_eq!(depth(&out), MAX_NEST - 1);
         assert_eq!(m.flattened, 0);
-        let mut m = Mapper::new(&budget, None);
+        let mut targets = IdTargets::default();
+        let mut m = Mapper::new(&budget, None, &mut targets);
         let out = m.blocks(nested(MAX_NEST + 5));
         assert_eq!(depth(&out), MAX_NEST - 1);
         assert!(m.flattened > 0);

@@ -12,3 +12,7 @@ rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
 htmlparts = { path = "../formats/htmlparts" }
 mimeparts = { path = "../formats/mimeparts" }
+
+[dev-dependencies]
+rezzer-render = { path = "../rezzer-render" }
+serde_json.workspace = true

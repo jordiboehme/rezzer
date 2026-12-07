@@ -1,0 +1,504 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Anchors of element ids and in-page links (spec 11, plan Q4).
+
+use htmlparts::Caps;
+use rezzer_html::{Body, BodyInput, BodyState, Chrome, read_body};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{
+    Block, Completeness, Confidence, Detection, Document, FormatId, Inline, LossReason, Severity,
+    SourceInfo, plain_text,
+};
+use rezzer_render::{RenderOptions, render, split};
+
+fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
+    BodyInput {
+        bytes,
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base: None,
+        resolver: None,
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: false,
+        caps,
+    }
+}
+
+fn read(html: &str) -> Body {
+    read_with(html, |_| {})
+}
+
+fn read_with(html: &str, set: impl FnOnce(&mut BodyInput<'_>)) -> Body {
+    let caps = Caps::default();
+    let mut i = input(html.as_bytes(), &caps);
+    set(&mut i);
+    read_body(
+        &i,
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    )
+}
+
+/// A link as (its text, its target, internal).
+type L = (String, String, bool);
+
+fn links_in(list: &[Inline], out: &mut Vec<L>) {
+    for i in list {
+        if let Inline::Link {
+            target,
+            internal,
+            inlines,
+            ..
+        } = i
+        {
+            out.push((plain_text(inlines), target.clone(), *internal));
+            links_in(inlines, out);
+        }
+    }
+}
+
+fn walk<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Block)) {
+    for b in blocks {
+        f(b);
+        match b {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => walk(blocks, f),
+            Block::List { items, .. } => items.iter().for_each(|i| walk(i, f)),
+            _ => {}
+        }
+    }
+}
+
+fn links(blocks: &[Block]) -> Vec<L> {
+    let mut out = Vec::new();
+    walk(blocks, &mut |b| match b {
+        Block::Paragraph { inlines, .. }
+        | Block::Heading { inlines, .. }
+        | Block::Task { inlines, .. } => links_in(inlines, &mut out),
+        Block::Table { rows, .. } => rows
+            .iter()
+            .flatten()
+            .for_each(|c| links_in(&c.inlines, &mut out)),
+        _ => {}
+    });
+    out
+}
+
+fn link(text: &str, target: &str, internal: bool) -> L {
+    (text.into(), target.into(), internal)
+}
+
+fn marks_in(list: &[Inline], out: &mut Vec<String>) {
+    for i in list {
+        match i {
+            Inline::AnchorMark { anchor } => out.push(anchor.0.clone()),
+            Inline::Link { inlines, .. } => marks_in(inlines, out),
+            _ => {}
+        }
+    }
+}
+
+/// Every anchor in output order: block anchors, then the marks inside the block.
+fn anchors(blocks: &[Block]) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(blocks, &mut |b| {
+        let anchor = match b {
+            Block::Section { anchor, .. }
+            | Block::Heading { anchor, .. }
+            | Block::Paragraph { anchor, .. }
+            | Block::List { anchor, .. }
+            | Block::Table { anchor, .. }
+            | Block::Code { anchor, .. }
+            | Block::Spatial { anchor, .. }
+            | Block::Quote { anchor, .. }
+            | Block::Math { anchor, .. }
+            | Block::Media { anchor, .. }
+            | Block::Callout { anchor, .. }
+            | Block::Rule { anchor, .. }
+            | Block::Task { anchor, .. } => anchor,
+        };
+        if let Some(a) = anchor {
+            out.push(a.0.clone());
+        }
+        match b {
+            Block::Paragraph { inlines, .. }
+            | Block::Heading { inlines, .. }
+            | Block::Task { inlines, .. } => marks_in(inlines, &mut out),
+            Block::Table { rows, .. } => rows
+                .iter()
+                .flatten()
+                .for_each(|c| marks_in(&c.inlines, &mut out)),
+            _ => {}
+        }
+    });
+    out
+}
+
+fn doc(blocks: Vec<Block>) -> Document {
+    let mut d = Document::new(SourceInfo {
+        path: None,
+        name: "page.html".into(),
+        sha256: "00".into(),
+        size: 1,
+        format: FormatId::Html,
+        detection: Detection {
+            confidence: Confidence::Certain,
+            evidence: "test".into(),
+        },
+        modified: None,
+        created: None,
+        downloaded_from: None,
+        file_tags: Vec::new(),
+        encoding: None,
+        reader: None,
+    });
+    d.body = blocks;
+    d
+}
+
+fn opts() -> RenderOptions {
+    RenderOptions {
+        generated_at: "2026-10-20T12:00:00Z".into(),
+        rezzer_version: "0.1.0".into(),
+        ..RenderOptions::default()
+    }
+}
+
+fn markdown(blocks: Vec<Block>) -> String {
+    render(&doc(blocks), Completeness::Complete, &opts())
+}
+
+#[test]
+fn anchor_prefix_applies_to_ids_not_to_headings() {
+    let page = "<h2>Intro</h2><p id=\"x\">Text</p><p id=\"y\">Not linked</p>\
+                <p><a href=\"#x\">go</a></p>";
+    let body = read_with(page, |i| i.anchor_prefix = "m2/");
+    assert_eq!(anchors(&body.blocks), ["h:intro", "id:m2/x"]);
+    assert_eq!(links(&body.blocks), [link("go", "#intro", true)]);
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}
+
+#[test]
+fn reserved_looking_ids_stay_apart() {
+    let long = "L".repeat(300);
+    let page = format!(
+        "<h1>Top</h1><p id=\"fn:1\">a</p><p id=\"chrome:1\">b</p><p id=\"field:x\">c</p>\
+         <p id=\"p3\">d</p><p>e <a name=\"old\"></a>f</p><p id=\"c&#1;d\">g</p>\
+         <p id=\"{long}\">h</p><p id=\"fn:1\">a second element with the same id</p>\
+         <p><a href=\"#fn:1\">1</a> <a href=\"#chrome:1\">2</a> <a href=\"#field:x\">3</a> \
+         <a href=\"#p3\">4</a> <a href=\"#old\">5</a> <a href=\"#c&#1;d\">6</a> \
+         <a href=\"#{long}\">7</a></p>"
+    );
+    let body = read(&page);
+    let cut = format!("id:{}~1", "L".repeat(200));
+    assert_eq!(
+        anchors(&body.blocks),
+        [
+            "h:top",
+            "id:fn:1",
+            "id:chrome:1",
+            "id:field:x",
+            "id:p3",
+            "id:old",
+            "id:c_d",
+            cut.as_str(),
+        ]
+    );
+    // Every link lands on the one heading.
+    let all = links(&body.blocks);
+    assert_eq!(all.len(), 7);
+    assert!(all.iter().all(|(_, t, i)| t == "#top" && *i), "{all:?}");
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}
+
+#[test]
+fn an_id_that_spells_a_heading_slug_lands_on_its_own_element() {
+    // The heading "A" has the anchor `h:a`; the author id `a` stands under the heading "B".
+    let page = "<h2>A</h2><p>first</p><h2>B</h2><p id=\"a\">target</p>\
+                <h2>Summary</h2><p>one</p><h2>Summary</h2><p id=\"s\">two</p>\
+                <p><a href=\"#a\">to a</a> <a href=\"#s\">to s</a></p>";
+    let body = read(page);
+    assert_eq!(
+        anchors(&body.blocks),
+        ["h:a", "h:b", "id:a", "h:summary", "h:summary-1", "id:s"]
+    );
+    assert_eq!(
+        links(&body.blocks),
+        [link("to a", "#b", true), link("to s", "#summary-1", true)]
+    );
+    let md = markdown(body.blocks);
+    assert!(md.contains("[to a](#b)"), "{md}");
+    assert!(md.contains("[to s](#summary-1)"), "{md}");
+    // The Markdown gives the second "Summary" the fragment `summary-1`.
+    assert_eq!(md.matches("## Summary\n").count(), 2, "{md}");
+}
+
+#[test]
+fn link_to_an_id_inside_a_section_points_at_the_heading_before_it() {
+    let page = "<h2>One</h2><p>x</p>\
+                <h2>Two</h2><p>y <span id=\"in-text\">t</span></p>\
+                <table><tr><th>K</th></tr><tr><td><span id=\"cell\">v</span></td></tr></table>\
+                <ul><li><p id=\"item\">i</p></li></ul>\
+                <h2 id=\"own\">Three <span id=\"inner\">x</span></h2>\
+                <a name=\"four\"></a><h2>Four</h2><p>z</p>\
+                <section id=\"five\"><h2>Five</h2><p>w</p></section>\
+                <p><a href=\"#in-text\">1</a> <a href=\"#cell\">2</a> <a href=\"#item\">3</a> \
+                <a href=\"#own\">4</a> <a href=\"#inner\">5</a> <a href=\"#four\">6</a> \
+                <a href=\"#five\">7</a></p>";
+    let body = read(page);
+    let targets: Vec<String> = links(&body.blocks).into_iter().map(|l| l.1).collect();
+    assert_eq!(
+        targets,
+        [
+            "#two", "#two", "#two", "#three-x", "#three-x", "#four", "#five"
+        ]
+    );
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+}
+
+#[test]
+fn link_before_the_first_heading_and_hash_top_point_at_the_first_heading() {
+    let page = "<p id=\"pre\">Before</p>\
+                <p><a href=\"#pre\">a</a> <a href=\"#\">b</a> <a href=\"#top\">c</a> \
+                <a href=\"#TOP\">d</a> <a href=\"\">e</a> <a href=\"#:~:text=First\">f</a></p>\
+                <h1>First</h1><h2>Second</h2><p id=\"x\">x</p>\
+                <p><a href=\"#x:~:text=x\">g</a></p>";
+    let body = read(page);
+    let targets: Vec<String> = links(&body.blocks).into_iter().map(|l| l.1).collect();
+    assert_eq!(
+        targets,
+        [
+            "#first", "#first", "#first", "#first", "#first", "#first", "#second"
+        ]
+    );
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+    // An element with the id `top` wins over the top of the page.
+    let body =
+        read("<h1>First</h1><h2>Second</h2><p id=\"top\">t</p><p><a href=\"#top\">c</a></p>");
+    assert_eq!(links(&body.blocks), [link("c", "#second", true)]);
+    // With no heading at all, the link text stays as text, with no loss.
+    let body = read("<p id=\"x\">x</p><p><a href=\"#x\">a</a> and <a href=\"#top\">b</a></p>");
+    assert!(links(&body.blocks).is_empty());
+    assert!(body.losses.is_empty(), "{:?}", body.losses);
+    match &body.blocks[1] {
+        Block::Paragraph { inlines, .. } => assert_eq!(plain_text(inlines), "a and b"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn broken_fragments_are_text_with_one_loss_naming_five() {
+    let mut page = String::from("<h1>T</h1><p>");
+    for n in 1..=7 {
+        page.push_str(&format!("<a href=\"#missing-{n}\">m{n}</a> "));
+    }
+    // A text fragment on the missing id is not an anchor and gives no loss.
+    page.push_str("<a href=\"#:~:text=T\">t</a></p>");
+    let body = read(&page);
+    assert_eq!(links(&body.blocks), [link("t", "#t", true)]);
+    match &body.blocks[1] {
+        Block::Paragraph { inlines, .. } => {
+            assert_eq!(plain_text(inlines), "m1 m2 m3 m4 m5 m6 m7 t");
+        }
+        other => panic!("{other:?}"),
+    }
+    let broken: Vec<_> = body
+        .losses
+        .iter()
+        .filter(|l| l.what.contains("in-page links"))
+        .collect();
+    assert_eq!(broken.len(), 1, "{:?}", body.losses);
+    assert_eq!(broken[0].why, LossReason::Damaged);
+    assert_eq!(broken[0].severity, Severity::Info);
+    assert_eq!(
+        broken[0].what,
+        "7 in-page links point at anchors that do not exist, first: #missing-1, #missing-2, \
+         #missing-3, #missing-4, #missing-5"
+    );
+    assert!(!body.cut);
+    // A long missing fragment is named cut, its control characters replaced.
+    let long = format!("a&#1;{}", "z".repeat(1000));
+    let body = read(&format!("<h1>T</h1><p><a href=\"#{long}\">x</a></p>"));
+    let l = &body.losses[0];
+    assert!(l.what.contains("first: #a_zzz"), "{}", l.what);
+    assert!(l.what.len() < 400, "{}", l.what.len());
+}
+
+#[test]
+fn javascript_and_data_hrefs_are_stored_short() {
+    let page = "<h1>T</h1><p>\
+                <a href=\"javascript:steal('TOKEN1')\">js</a> \
+                <a href=\" java&#9;script:steal('TOKEN2')\">tabbed</a> \
+                <a href=\"data:text/html,&lt;b&gt;TOKEN3&lt;/b&gt;\">data</a> \
+                <a href=\"https://user:TOKEN4@example.org/x\">userinfo</a> \
+                <a href=\"mailto:a@example.org\">mail</a> <a href=\"tel:+491\">tel</a> \
+                <a href=\"sms:+491\">sms</a> <a href=\"geo:1,2\">geo</a></p>\
+                <blockquote cite=\"data:text/html,TOKEN5\"><p>q</p></blockquote>\
+                <blockquote cite=\"https://u:TOKEN6@example.org/c\"><p>r</p></blockquote>";
+    let body = read(page);
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("userinfo", "https://example.org/x", false),
+            link("mail", "mailto:a@example.org", false),
+            link("tel", "tel:+491", false),
+            link("sms", "sms:+491", false),
+            link("geo", "geo:1,2", false),
+        ]
+    );
+    match &body.blocks[1] {
+        Block::Paragraph { inlines, .. } => assert_eq!(
+            plain_text(inlines),
+            "js tabbed data userinfo mail tel sms geo"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(body.embedded.len(), 1, "{:?}", body.embedded);
+    let e = &body.embedded[0];
+    assert_eq!(e.kind, "data-link");
+    assert_eq!(e.name, "data link 1");
+    assert_eq!(e.target.as_deref(), Some("data:text/html;13 bytes"));
+    let script = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("javascript:"))
+        .expect("the script links are counted");
+    assert!(script.what.starts_with("2 links"), "{}", script.what);
+    assert_eq!(script.why, LossReason::NotImplemented);
+    assert_eq!(script.severity, Severity::Info);
+    let debug = format!("{body:?}");
+    let mut d = doc(body.blocks.clone());
+    d.losses = body.losses.clone();
+    let json = serde_json::to_string(&d).unwrap();
+    let md = markdown(body.blocks.clone());
+    for token in ["TOKEN1", "TOKEN2", "TOKEN3", "TOKEN4", "TOKEN5", "TOKEN6"] {
+        assert!(!debug.contains(token), "{token} in {debug}");
+        assert!(!json.contains(token), "{token} in {json}");
+        assert!(!md.contains(token), "{token} in {md}");
+    }
+}
+
+#[test]
+fn same_document_links_follow_the_page_base() {
+    let page = "<h1>T</h1><p id=\"x\">x</p><p>\
+                <a href=\"#x\">1</a> <a href=\"page.html#x\">2</a> \
+                <a href=\"https://example.org/a/page.html#x\">3</a> \
+                <a href=\"other.html#x\">4</a></p>";
+    let body = read_with(page, |i| {
+        i.base = Some("https://u:pw@example.org/a/page.html")
+    });
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("1", "#t", true),
+            link("2", "#t", true),
+            link("3", "#t", true),
+            link("4", "https://example.org/a/other.html#x", false),
+        ]
+    );
+    // Without a base, only a bare fragment is in the page; relative addresses stay as written.
+    let body = read(page);
+    assert_eq!(
+        links(&body.blocks),
+        [
+            link("1", "#t", true),
+            link("2", "page.html#x", false),
+            link("3", "https://example.org/a/page.html#x", false),
+            link("4", "other.html#x", false),
+        ]
+    );
+}
+
+#[test]
+fn a_link_target_over_the_text_limit_is_dropped_without_a_cut() {
+    let page = format!(
+        "<p><a href=\"https://example.org/{}\">kept text</a></p>",
+        "q".repeat(200)
+    );
+    let caps = Caps::default();
+    let budget = Budget::new(Limits {
+        max_text_bytes: 100,
+        ..Limits::default()
+    });
+    let body = read_body(
+        &input(page.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &budget,
+    );
+    assert!(!body.cut, "{:?}", body.losses);
+    assert!(links(&body.blocks).is_empty());
+    match &body.blocks[0] {
+        Block::Paragraph { inlines, .. } => assert_eq!(plain_text(inlines), "kept text"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(body.losses.len(), 1, "{:?}", body.losses);
+    let l = &body.losses[0];
+    assert_eq!((l.why, l.severity), (LossReason::Limit, Severity::Info));
+    assert!(l.what.contains("link targets"), "{}", l.what);
+}
+
+/// `n` characters of plain words.
+fn words(n: usize) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    while out.len() < n {
+        out.push_str(["lorem ", "ipsum ", "dolor ", "sit ", "amet "][i % 5]);
+        i += 1;
+    }
+    out.trim_end().to_string()
+}
+
+#[test]
+fn a_split_document_resolves_links_into_two_bodies() {
+    let caps = Caps::default();
+    let budget = Budget::new(Limits::default());
+    let mut state = BodyState::default();
+    let first = format!(
+        "<h1>Summary</h1><p><a href=\"#later\">see later</a> {}</p>\
+         <h1>Notes</h1><p id=\"later\">{}</p>",
+        words(6_000),
+        words(6_000)
+    );
+    let second = format!(
+        "<h1>Summary</h1><p><a href=\"#n2\">see notes</a> {}</p>\
+         <h1>Notes</h1><p id=\"n2\">{}</p>",
+        words(6_000),
+        words(6_000)
+    );
+    let mut i = input(first.as_bytes(), &caps);
+    let a = read_body(&i, &mut state, &budget);
+    i = input(second.as_bytes(), &caps);
+    i.anchor_prefix = "m2/";
+    let b = read_body(&i, &mut state, &budget);
+    assert_eq!(links(&a.blocks), [link("see later", "#notes", true)]);
+    assert_eq!(links(&b.blocks), [link("see notes", "#notes-1", true)]);
+    let mut blocks = a.blocks;
+    blocks.extend(b.blocks);
+    let d = doc(blocks);
+    let units = split(&d, &opts(), 2_500, "page").expect("the document is over the part size");
+    let names: Vec<&str> = units.iter().map(|u| u.file.as_str()).collect();
+    assert_eq!(names.len(), 4, "{names:?}");
+    // Each link points at the part of its own body's "Notes", by the fragment the heading
+    // has in that part.
+    assert!(
+        units[0]
+            .markdown
+            .contains(&format!("[see later]({}.md#notes)", units[1].file)),
+        "{}",
+        units[0].markdown
+    );
+    assert!(
+        units[2]
+            .markdown
+            .contains(&format!("[see notes]({}.md#notes)", units[3].file)),
+        "{}",
+        units[2].markdown
+    );
+}

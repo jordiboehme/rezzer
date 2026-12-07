@@ -125,7 +125,8 @@ pub(crate) struct Scan {
     /// The page's own address: the first `base href` resolved against the input's base, else
     /// the input's base. Not yet in its stored form.
     pub(crate) base: Option<String>,
-    /// The `#fragment` targets of the page's own links, as written and percent-decoded.
+    /// The `#fragment` targets of the page's own links (the part before a fragment directive),
+    /// as written and percent-decoded.
     pub(crate) keep: BTreeSet<String>,
     /// The text of the document's `style` elements, joined: one sheet for the document scope.
     pub(crate) style: String,
@@ -200,12 +201,12 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     };
     for href in hrefs {
         let r = htmlparts::resolve(out.base.as_deref(), href);
-        if htmlparts::same_document(&r, out.base.as_deref())
-            && let Some(f) = htmlparts::fragment(&r)
-            && !f.is_empty()
-        {
-            out.keep.insert(percent_decode(f));
-            out.keep.insert(f.to_string());
+        if let Some(f) = crate::links::page_fragment(&r, out.base.as_deref()) {
+            let f = crate::links::element_part(f);
+            if !f.is_empty() {
+                out.keep.insert(percent_decode(f));
+                out.keep.insert(f.to_string());
+            }
         }
     }
     out

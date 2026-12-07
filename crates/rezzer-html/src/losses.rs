@@ -44,6 +44,7 @@ pub(crate) const MARKUP: &str = "markup";
 pub(crate) const STYLES: &str = "style sheets";
 pub(crate) const BODY: &str = "body";
 pub(crate) const TABLES: &str = "tables";
+pub(crate) const LINKS: &str = "links";
 
 impl Losses {
     pub(crate) fn new(prefix: &str) -> Self {

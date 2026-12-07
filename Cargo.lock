@@ -3089,6 +3089,8 @@ dependencies = [
  "mimeparts",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-render",
+ "serde_json",
 ]
 
 [[package]]
