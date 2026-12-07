@@ -109,9 +109,12 @@ pub(crate) fn read(
             return outcome(doc, Completeness::Failed);
         }
     };
-    parts::fill_partial(&mut message, ctx, &caps, &mut losses);
     losses.extend(parts::problem_losses(&message, &caps));
+    // The facts (the content key among them) are made from the message as framed, before the
+    // bytes of a partial `.emlx` are filled in: a key never depends on whether those files
+    // were found.
     let mut mail = facts(&message, bytes, &caps, ctx, &mut losses);
+    parts::fill_partial(&mut message, ctx, &caps, budget, &mut losses);
     body::header_losses(&message, &mut losses);
     doc.body = body::head(&mail, ctx, budget, &mut losses);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
@@ -160,11 +163,14 @@ pub(crate) fn read(
 }
 
 /// The bytes of the message: for an `.emlx` the range its count line frames (the plist after
-/// it is never read), for every other format the whole file.
+/// it is never interpreted), for every other format the whole file.
 ///
 /// A bad count line is a Damaged Warning, and the file is read as it is when it starts with a
 /// header block. When it does not, the loss is an Error and there is no message (`Err`). A
-/// cut message is never read: a count past the end of the file frames nothing.
+/// cut message is never read: a count past the end of the file frames nothing. A count that
+/// is too short leaves bytes after the message that are no property list: the message is read
+/// as counted, with a Damaged Warning that it may be cut (a sniff of the first bytes, not an
+/// interpretation of the plist).
 fn framed<'a>(
     src: &'a Source,
     ctx: &MessageContext<'_>,
@@ -174,18 +180,37 @@ fn framed<'a>(
     if ctx.source_format != crate::SourceFormat::Emlx {
         return Ok(bytes);
     }
-    let error = match mailstore::parse_emlx(bytes, &src.name) {
-        Ok(emlx) => return Ok(&bytes[emlx.message]),
-        Err(error) => error,
-    };
-    let what = match error {
-        mailstore::EmlxError::NoCountLine => "emlx: the first line is no byte count".to_string(),
-        mailstore::EmlxError::CountPastEnd {
+    let (what, cut) = match mailstore::parse_emlx(bytes, &src.name) {
+        Ok(emlx) if emlx.message.is_empty() => {
+            ("emlx: the byte count line says 0 bytes".to_string(), false)
+        }
+        Ok(emlx) => {
+            if let Some(after) = emlx.plist.as_ref().map(|r| &bytes[r.clone()])
+                && !is_plist_start(after)
+            {
+                losses.push(loss(
+                    "document",
+                    "emlx: the bytes after the counted message are no property list: the \
+                     count may be wrong, the message may be cut"
+                        .to_string(),
+                    LossReason::Damaged,
+                    Severity::Warning,
+                ));
+            }
+            return Ok(&bytes[emlx.message]);
+        }
+        Err(mailstore::EmlxError::NoCountLine) => {
+            ("emlx: the first line is no byte count".to_string(), false)
+        }
+        Err(mailstore::EmlxError::CountPastEnd {
             declared,
             available,
-        } => format!("emlx: the byte count line says {declared} bytes, but {available} follow it"),
+        }) => (
+            format!("emlx: the byte count line says {declared} bytes, but {available} follow it"),
+            true,
+        ),
     };
-    if starts_with_header(bytes) {
+    if !cut && starts_with_header_block(bytes) {
         losses.push(loss(
             "document",
             format!("{what}: the file is read as a message as it is"),
@@ -194,9 +219,14 @@ fn framed<'a>(
         ));
         Ok(bytes)
     } else {
+        let why = if cut {
+            "the message is cut: not read"
+        } else {
+            "the file does not start with a header block: not read"
+        };
         losses.push(loss(
             "document",
-            format!("{what}, and the file does not start with a header block: not read"),
+            format!("{what}; {why}"),
             LossReason::Damaged,
             Severity::Error,
         ));
@@ -204,13 +234,59 @@ fn framed<'a>(
     }
 }
 
-/// True when the first line is a header field: a name of printable ASCII characters (no
-/// space, no colon), a colon, then anything.
-fn starts_with_header(bytes: &[u8]) -> bool {
-    let line = bytes.split(|&b| b == b'\n').next().unwrap_or_default();
-    line.iter()
-        .position(|&b| b == b':')
-        .is_some_and(|colon| colon > 0 && line[..colon].iter().all(|b| b.is_ascii_graphic()))
+/// True when `after` (what follows a counted message) starts like Apple Mail's property list:
+/// XML (`<?xml`, `<!DOCTYPE plist`, `<plist`) or `bplist00`, after any white space. Only
+/// white space is no cut either: a line end after the message.
+fn is_plist_start(after: &[u8]) -> bool {
+    let start = after
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(after.len());
+    let rest = &after[start..];
+    rest.is_empty()
+        || [&b"<?xml"[..], b"<!DOCTYPE plist", b"<plist", b"bplist00"]
+            .iter()
+            .any(|p| rest.starts_with(p))
+}
+
+/// True when the file starts with a header block as the detection of `.eml` asks for: field
+/// lines (a name of printable ASCII, a colon) and their continuations up to the first blank
+/// line, with `From` and one of `Date`, `Subject`, `To`, `Message-ID`, `MIME-Version` or
+/// `Received`.
+fn starts_with_header_block(bytes: &[u8]) -> bool {
+    let (mut from, mut other) = (false, false);
+    for raw in bytes.split(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() {
+            break;
+        }
+        if line[0] == b' ' || line[0] == b'\t' {
+            continue;
+        }
+        let Some(colon) = line.iter().position(|&b| b == b':') else {
+            return false;
+        };
+        let name = &line[..colon];
+        if name.is_empty() || !name.iter().all(|b| b.is_ascii_graphic()) {
+            return false;
+        }
+        if name.eq_ignore_ascii_case(b"From") {
+            from = true;
+        } else if [
+            &b"Date"[..],
+            b"Subject",
+            b"To",
+            b"Message-ID",
+            b"MIME-Version",
+            b"Received",
+        ]
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        {
+            other = true;
+        }
+    }
+    from && other
 }
 
 fn outcome(document: Document, completeness: Completeness) -> MailRead {

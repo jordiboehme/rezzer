@@ -185,12 +185,39 @@ fn partial_part_without_its_file_is_a_loss() {
     assert_ne!(r.outcome.completeness, Completeness::Complete);
 }
 
-struct Stub(Result<Vec<u8>, String>, std::sync::Mutex<Vec<String>>);
+type Answer = Box<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// The files of a partial message: the answer per part id, and what each call was asked.
+struct Stub {
+    answer: Answer,
+    asked: std::sync::Mutex<Vec<(String, u64)>>,
+}
+
+impl Stub {
+    fn new(answer: impl Fn(&str) -> Result<Vec<u8>, String> + Send + Sync + 'static) -> Stub {
+        Stub {
+            answer: Box::new(answer),
+            asked: Default::default(),
+        }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| a.0.clone())
+            .collect()
+    }
+}
 
 impl PartialFiles for Stub {
-    fn part_bytes(&self, part_id: &str) -> Result<Vec<u8>, String> {
-        self.1.lock().unwrap().push(part_id.to_string());
-        self.0.clone()
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((part_id.to_string(), max_bytes));
+        (self.answer)(part_id)
     }
 }
 
@@ -203,7 +230,8 @@ fn gif40() -> Vec<u8> {
 #[test]
 fn partial_part_reads_from_the_given_files() {
     let gif = gif40();
-    let stub = Stub(Ok(gif.clone()), Default::default());
+    let want = gif.clone();
+    let stub = Stub::new(move |_| Ok(want.clone()));
     let mut ctx = MessageContext::alone(SourceFormat::Emlx);
     ctx.partial = Some(&stub);
     let file = emlx(&partial_message());
@@ -213,7 +241,7 @@ fn partial_part_reads_from_the_given_files() {
         &ReadOptions::default(),
         &Budget::new(Limits::default()),
     );
-    assert_eq!(*stub.1.lock().unwrap(), ["2"], "only the empty part asked");
+    assert_eq!(stub.ids(), ["2"], "only the empty part asked");
     assert!(
         r.outcome.document.losses.is_empty(),
         "{:?}",
@@ -237,7 +265,7 @@ fn partial_part_reads_from_the_given_files() {
     assert_eq!(cells[3], "40");
 
     // The files fail: the Warning names the part and the reason.
-    let stub = Stub(Err("no such file".into()), Default::default());
+    let stub = Stub::new(|_| Err("no such file".into()));
     let mut ctx = MessageContext::alone(SourceFormat::Emlx);
     ctx.partial = Some(&stub);
     let r = read_message(
@@ -262,4 +290,231 @@ fn mail_reader_reads_an_emlx_given_alone() {
         &Budget::new(Limits::default()),
     );
     assert_eq!(out.document.properties.title.as_deref(), Some("Plain note"));
+}
+
+fn read_with_files(file: &[u8], files: &Stub, limits: Limits) -> rezzer_read_mail::MailRead {
+    let mut ctx = MessageContext::alone(SourceFormat::Emlx);
+    ctx.partial = Some(files);
+    read_message(
+        &source(file, "77.partial.emlx"),
+        &ctx,
+        &ReadOptions::default(),
+        &Budget::new(limits),
+    )
+}
+
+#[test]
+fn a_short_count_names_the_cut_message() {
+    let message = crlf(SIMPLE);
+    // The right count: no loss (see emlx_reads_its_message_only). Twenty bytes short: the
+    // bytes after the counted message are no plist.
+    let mut file = format!("{}\n", message.len() - 20).into_bytes();
+    file.extend_from_slice(&message);
+    file.extend_from_slice(b"<?xml version=\"1.0\"?><plist/>\n");
+    let r = read_file(&file, "a.emlx");
+    let l = losses_at(&r, "document");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(l[0].why, LossReason::Damaged);
+    assert_eq!(l[0].severity, Severity::Warning);
+    assert!(l[0].what.contains("may be cut"), "{}", l[0].what);
+    assert_eq!(r.outcome.completeness, Completeness::Partial);
+    // A count that cuts the header block is named the same way.
+    let mut file = b"40\n".to_vec();
+    file.extend_from_slice(&message);
+    file.extend_from_slice(b"<?xml version=\"1.0\"?><plist/>\n");
+    let r = read_file(&file, "a.emlx");
+    assert!(
+        losses_at(&r, "document")
+            .iter()
+            .any(|l| l.severity == Severity::Warning && l.what.contains("may be cut")),
+        "{:?}",
+        r.outcome.document.losses
+    );
+    assert_ne!(r.outcome.completeness, Completeness::Complete);
+    // A binary plist and a trailing blank line are no cut.
+    for tail in [&b"bplist00\x00\x01"[..], b"\r\n", b"  <plist/>"] {
+        let mut file = emlx(&message);
+        file.truncate(format!("{}\n", message.len()).len() + message.len());
+        file.extend_from_slice(tail);
+        let r = read_file(&file, "a.emlx");
+        assert!(r.outcome.document.losses.is_empty(), "{tail:?}");
+    }
+}
+
+#[test]
+fn a_count_of_zero_is_named() {
+    let mut file = b"0\n".to_vec();
+    file.extend_from_slice(&crlf(SIMPLE));
+    let r = read_file(&file, "a.emlx");
+    assert_eq!(r.outcome.completeness, Completeness::Failed);
+    let l = losses_at(&r, "document");
+    assert!(l.iter().any(|l| l.what.contains("says 0 bytes")), "{l:?}");
+}
+
+#[test]
+fn a_first_line_with_a_colon_is_no_header_block() {
+    for file in [&b"https://example.com/x\nhello\n"[..], b"C:\\x\\y\nstuff\n"] {
+        let r = read_file(file, "a.emlx");
+        assert_eq!(r.outcome.completeness, Completeness::Failed);
+    }
+}
+
+#[test]
+fn an_empty_partial_file_is_missing_not_a_zero_byte_attachment() {
+    let file = emlx(&partial_message());
+    let stub = Stub::new(|_| Ok(Vec::new()));
+    let r = read_with_files(&file, &stub, Limits::default());
+    let l = losses_at(&r, "part/2");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert!(l[0].what.starts_with(MISSING), "{}", l[0].what);
+    assert!(l[0].what.contains("empty"), "{}", l[0].what);
+    assert!(r.derived.is_empty());
+}
+
+#[test]
+fn partial_bytes_are_compared_with_the_declared_length() {
+    let file = emlx(&partial_message());
+    // 40 declared. 40 supplied, and 30 (the decoded size of 40 base64 characters): fine.
+    for n in [40usize, 30] {
+        let stub = Stub::new(move |_| Ok(vec![7u8; n]));
+        let r = read_with_files(&file, &stub, Limits::default());
+        assert!(r.outcome.document.losses.is_empty(), "{n}");
+        assert_eq!(r.derived.len(), 1);
+    }
+    // Anything else: kept, with a Warning that names both sizes.
+    for n in [5000usize, 1, 27] {
+        let stub = Stub::new(move |_| Ok(vec![7u8; n]));
+        let r = read_with_files(&file, &stub, Limits::default());
+        let l = losses_at(&r, "part/2");
+        assert_eq!(l.len(), 1, "{n}: {:?}", r.outcome.document.losses);
+        assert_eq!(l[0].why, LossReason::Uncertain);
+        assert_eq!(l[0].severity, Severity::Warning);
+        assert!(l[0].what.contains(&n.to_string()) && l[0].what.contains("40"));
+        assert_eq!(r.derived.len(), 1);
+    }
+}
+
+fn two_partial_parts() -> Vec<u8> {
+    let text = String::from_utf8(partial_message()).unwrap();
+    let extra = "--BOUNDARY\r\nContent-Type: image/gif; name=\"two.gif\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\
+        Content-Disposition: attachment; filename=\"two.gif\"\r\n\
+        X-Apple-Content-Length: 40\r\n\r\n\r\n--BOUNDARY--";
+    let at = text.rfind("--BOUNDARY--").unwrap();
+    format!(
+        "{}{extra}{}",
+        &text[..at],
+        &text[at + "--BOUNDARY--".len()..]
+    )
+    .into_bytes()
+}
+
+#[test]
+fn partial_bytes_are_charged_to_the_budget() {
+    let file = emlx(&two_partial_parts());
+    let limits = Limits {
+        max_unpacked_bytes: 60,
+        ..Limits::default()
+    };
+    let stub = Stub::new(|id| Ok(vec![id.len() as u8 + id.as_bytes()[0]; 40]));
+    let r = read_with_files(&file, &stub, limits);
+    assert_eq!(r.derived.len(), 1, "{:?}", r.outcome.document.losses);
+    let asked = stub.asked.lock().unwrap().clone();
+    assert_eq!(asked[0], ("2".to_string(), 60), "the whole budget is left");
+    assert!(asked.iter().skip(1).all(|a| a.1 <= 20), "{asked:?}");
+    let l = losses_at(&r, "part/3");
+    assert_eq!(l.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(l[0].why, LossReason::Limit);
+    assert_eq!(l[0].severity, Severity::Warning);
+    // Without the small budget the part limit is what the files are asked with.
+    let stub = Stub::new(|id| Ok(vec![id.len() as u8 + id.as_bytes()[0]; 40]));
+    let r = read_with_files(&file, &stub, Limits::default());
+    assert_eq!(r.derived.len(), 2);
+    assert_eq!(
+        stub.asked.lock().unwrap()[0].1,
+        Limits::default().max_file_bytes
+    );
+}
+
+#[test]
+fn parts_of_a_forwarded_mail_are_not_asked_for() {
+    let inner = "From: Carl <carl@example.com>\r\nSubject: Inner\r\n\
+        Message-ID: <inner@example.com>\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"IN\"\r\n\r\n\
+        --IN\r\nContent-Type: text/plain\r\n\r\nInner text.\r\n\
+        --IN\r\nContent-Type: image/gif; name=\"in.gif\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\
+        Content-Disposition: attachment; filename=\"in.gif\"\r\n\
+        X-Apple-Content-Length: 40\r\n\r\n\r\n--IN--\r\n";
+    let outer = format!(
+        "From: Barry <barry@example.com>\r\nSubject: Fwd\r\n\
+         Message-ID: <outer@example.com>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"OUT\"\r\n\r\n\
+         --OUT\r\nContent-Type: text/plain\r\n\r\nSee below.\r\n\
+         --OUT\r\nContent-Type: message/rfc822\r\n\r\n{inner}\r\n--OUT--\r\n"
+    );
+    let file = emlx(outer.as_bytes());
+    let stub = Stub::new(|id| Ok(vec![id.len() as u8 + id.as_bytes()[0]; 40]));
+    let r = read_with_files(&file, &stub, Limits::default());
+    assert!(stub.ids().is_empty(), "{:?}", stub.ids());
+    assert!(
+        losses_at(&r, "part/2.2").is_empty(),
+        "{:?}",
+        r.outcome.document.losses
+    );
+}
+
+#[test]
+fn the_content_key_does_not_depend_on_the_partial_files() {
+    let text = String::from_utf8(partial_message()).unwrap();
+    let no_id: String = text
+        .lines()
+        .filter(|l| !l.starts_with("Message-ID"))
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        .replace("--BOUNDARY\r\nContent-Type: text/plain; charset=\"us-ascii\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\nSee the picture.\r\n\r\n", "");
+    let file = emlx(no_id.as_bytes());
+    let none = read_file(&file, "77.partial.emlx");
+    let stub = Stub::new(|id| Ok(vec![id.len() as u8 + id.as_bytes()[0]; 40]));
+    let with = read_with_files(&file, &stub, Limits::default());
+    let key = |r: &rezzer_read_mail::MailRead| {
+        r.outcome.document.facets.mail.as_ref().unwrap().key.clone()
+    };
+    assert!(
+        no_id.contains("big.gif") && !no_id.contains("See the picture"),
+        "the external part is the first leaf"
+    );
+    assert_eq!(key(&none), key(&with));
+}
+
+#[test]
+fn the_plist_and_the_frame_do_not_change_a_content_key() {
+    let message = crlf(&SIMPLE.replace("Message-ID: <emlx1@example.com>\n", ""));
+    let facts = |r: &rezzer_read_mail::MailRead| {
+        r.outcome.document.facets.mail.as_ref().unwrap().key.clone()
+    };
+    let as_eml = {
+        let mut s = source(&message, "a.eml");
+        s.format = FormatId::Eml;
+        read_message(
+            &s,
+            &MessageContext::alone(SourceFormat::Eml),
+            &ReadOptions::default(),
+            &Budget::new(Limits::default()),
+        )
+    };
+    let file = emlx(&message);
+    let key = facts(&read_file(&file, "a.emlx"));
+    assert_eq!(key, facts(&as_eml));
+    let mut other = file.clone();
+    let n = other.len();
+    other[n - 5] = b'x';
+    assert_eq!(key, facts(&read_file(&other, "a.emlx")));
+    // The key does follow the message.
+    let changed = crlf(
+        &SIMPLE
+            .replace("Message-ID: <emlx1@example.com>\n", "")
+            .replace("Hello", "Howdy"),
+    );
+    assert_ne!(key, facts(&read_file(&emlx(&changed), "a.emlx")));
 }

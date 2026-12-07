@@ -287,7 +287,8 @@ pub struct Part {
     pub content_language: Option<String>,
     /// `Content-Transfer-Encoding`, lowercase.
     pub transfer_encoding: Option<String>,
-    /// The transfer-decoded length, measured before decoding; 0 when the part was cut by
+    /// The transfer-decoded length, measured before decoding (for bytes set with
+    /// [`Part::set_external_bytes`]: their length); 0 when the part was cut by
     /// depth or search budget, or its transfer encoding is unknown.
     pub decoded_len: u64,
     /// The role in the part's own message (a part of a nested message: in that message).

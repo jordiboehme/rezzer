@@ -450,63 +450,123 @@ const APPLE_CONTENT_LENGTH: &str = "X-Apple-Content-Length";
 const PARTIAL_MISSING: &str =
     "partial emlx: the attachment bytes Apple Mail keeps in Attachments/<n>/<part>/ are missing";
 
-/// Fills the parts of a partial `.emlx` that Apple Mail keeps outside the file: a part of an
-/// `.emlx` with an empty body and an `X-Apple-Content-Length` field takes its bytes from
-/// `ctx.partial`. Without them (no files given, no file, a path that cannot be built, a part
-/// over the part limit) the part stays without bytes and a Warning names it: nothing is
-/// written in place of bytes that are not known.
+/// Fills the parts of a partial `.emlx` that Apple Mail keeps outside the file: a part of the
+/// mail itself with an empty body and an `X-Apple-Content-Length` field takes its bytes from
+/// `ctx.partial`. (Parts of a forwarded mail are not filled: the forward is read from its own
+/// bytes, where they would be missing again.)
+///
+/// The files are asked with the most bytes the part limit and the rest of the unpacked budget
+/// allow; what they return is charged to the budget. Without bytes (no files given, no file, an
+/// empty file, a path that cannot be built, a part over a limit) the part stays without bytes
+/// and a Warning names it: nothing is written in place of bytes that are not known.
+///
+/// The field is compared with the bytes after the part's transfer decoding. Apple Mail's
+/// documentation does not say what the field counts, so the length is accepted when it equals
+/// the supplied length, or, for a base64 part, when the supplied length is what that many
+/// base64 characters decode to (3 per 4, less up to 2 for padding; a count that includes line
+/// ends is not matched and gets the Warning). Any other pair is kept with an Uncertain Warning naming both sizes.
 pub(crate) fn fill_partial(
     message: &mut Message,
     ctx: &MessageContext<'_>,
     caps: &Caps,
+    budget: &Budget,
     losses: &mut Vec<Loss>,
 ) {
     if ctx.source_format != crate::SourceFormat::Emlx {
         return;
     }
-    for part in &mut message.parts {
-        let outside = part
+    for part in message.parts.iter_mut().filter(|p| p.in_message.is_none()) {
+        let declared = part
             .headers
             .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(APPLE_CONTENT_LENGTH))
-            && part.bytes().is_some_and(<[u8]>::is_empty);
+            .find(|(name, _)| name.eq_ignore_ascii_case(APPLE_CONTENT_LENGTH))
+            .map(|(_, value)| value.trim().parse::<u64>().ok());
+        let outside = declared.is_some() && part.bytes().is_some_and(<[u8]>::is_empty);
         if !outside {
             continue;
         }
+        let declared = declared.flatten();
         let location = format!("part/{}", part.id);
+        let max_bytes = caps.max_part_bytes.min(budget.unpacked_left());
         let got = match ctx.partial {
             None => Err(PARTIAL_MISSING.to_string()),
-            Some(files) => files
-                .part_bytes(&part.id)
-                .map_err(|why| format!("{PARTIAL_MISSING}: {why}")),
+            Some(files) => match files.part_bytes(&part.id, max_bytes) {
+                Ok(bytes) if bytes.is_empty() => {
+                    Err(format!("{PARTIAL_MISSING}: the file is empty"))
+                }
+                Ok(bytes) => Ok(bytes),
+                Err(why) => Err(format!("{PARTIAL_MISSING}: {why}")),
+            },
         };
-        match got {
-            Ok(bytes) if bytes.len() as u64 > caps.max_part_bytes => {
-                part.set_external_bytes(None);
+        let bytes = match got {
+            Ok(bytes) if bytes.len() as u64 > max_bytes => {
                 losses.push(loss(
                     &location,
                     format!(
-                        "part {} of {} bytes is over the limit of {} bytes: listed, not read",
+                        "part {} of {} bytes is over the limit of {max_bytes} bytes: listed, \
+                         not read",
                         part.id,
-                        bytes.len(),
-                        caps.max_part_bytes
+                        bytes.len()
                     ),
                     LossReason::Limit,
                     Severity::Warning,
                 ));
+                None
             }
-            Ok(bytes) => part.set_external_bytes(Some(bytes)),
+            Ok(bytes) => match budget.add_unpacked(bytes.len() as u64) {
+                Ok(()) => Some(bytes),
+                Err(hit) => {
+                    losses.push(loss(
+                        &location,
+                        format!("part {}: {hit}: listed, not read", part.id),
+                        LossReason::Limit,
+                        Severity::Warning,
+                    ));
+                    None
+                }
+            },
             Err(what) => {
-                part.set_external_bytes(None);
                 losses.push(loss(
                     &location,
                     what,
                     LossReason::Damaged,
                     Severity::Warning,
                 ));
+                None
             }
+        };
+        if let (Some(bytes), Some(declared)) = (&bytes, declared)
+            && !length_fits(
+                declared,
+                bytes.len() as u64,
+                part.transfer_encoding.as_deref(),
+            )
+        {
+            losses.push(loss(
+                &location,
+                format!(
+                    "the file has {} bytes, the message says {declared}: the file may be the \
+                     wrong one or cut",
+                    bytes.len()
+                ),
+                LossReason::Uncertain,
+                Severity::Warning,
+            ));
         }
+        part.set_external_bytes(bytes);
     }
+}
+
+/// True when `got` bytes fit the `declared` length of an `X-Apple-Content-Length` field.
+fn length_fits(declared: u64, got: u64, transfer_encoding: Option<&str>) -> bool {
+    if got == declared {
+        return true;
+    }
+    if transfer_encoding != Some("base64") {
+        return false;
+    }
+    let decoded = declared / 4 * 3;
+    got <= decoded && got + 2 >= decoded
 }
 
 /// The parts of the mail itself: the parts table, the attachments and forwards with their

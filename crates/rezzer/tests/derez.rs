@@ -177,6 +177,12 @@ fn every_format_gives_its_own_grid() {
             failures.push(format!("{format}: {sample} read as {read_as}"));
             continue;
         }
+        if built_sample(format).is_some() {
+            assert!(
+                doc.source.reader.as_ref().is_some_and(|r| r.id == "mail"),
+                "{format}: the mail reader did not read the sample"
+            );
+        }
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         let r = rounds(&name, Some(doc), None);
         if let Some(note) = &r.note {

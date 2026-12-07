@@ -379,6 +379,13 @@ impl Budget {
         self.time_stopped.load(Ordering::Relaxed)
     }
 
+    /// The unpacked bytes still allowed before [`Budget::add_unpacked`] fails.
+    pub fn unpacked_left(&self) -> u64 {
+        self.limits
+            .max_unpacked_bytes
+            .saturating_sub(self.unpacked.load(Ordering::Relaxed))
+    }
+
     /// Adds `n` unpacked bytes to the running total and checks the limit.
     pub fn add_unpacked(&self, n: u64) -> Result<(), LimitHit> {
         let previous = self

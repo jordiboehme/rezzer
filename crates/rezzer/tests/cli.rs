@@ -1429,6 +1429,7 @@ fn msg_07() -> Vec<u8> {
     format!("{head}{}\r\n--BOUNDARY--\r\n", base64(&gif)).into_bytes()
 }
 
+#[cfg(feature = "fmt-mail")]
 #[test]
 fn rezzer_read_eml_prints_a_mail() {
     let env = Env::new();
@@ -1453,5 +1454,10 @@ fn rezzer_read_eml_prints_a_mail() {
         .map(|t| t.trim().trim_matches('"'))
         .collect();
     assert!(tags.contains(&"mail") && tags.contains(&"eml"), "{front}");
-    assert!(text.contains("dingusfish.gif"), "{text}");
+    // The parts table names the attachment in its row for part 2.
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("| 2 ") && l.contains("dingusfish.gif")),
+        "{text}"
+    );
 }

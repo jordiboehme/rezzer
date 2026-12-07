@@ -66,8 +66,10 @@ impl SourceFormat {
 /// The bytes of the parts a partial `.emlx` keeps outside the file.
 pub trait PartialFiles {
     /// The decoded bytes of part `part_id` (an IMAP-style id, `2`, `1.3`), or why there are
-    /// none.
-    fn part_bytes(&self, part_id: &str) -> Result<Vec<u8>, String>;
+    /// none. An implementation reads at most `max_bytes` bytes (the part limit and what is left
+    /// of the unpacked budget): it checks the size of the file first and answers `Err` for a
+    /// larger one, before any of it is in memory. A longer answer is dropped with a Limit loss.
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, String>;
 }
 
 /// What the caller knows about one message beyond its bytes.
