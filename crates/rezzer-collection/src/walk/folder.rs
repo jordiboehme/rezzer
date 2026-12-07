@@ -226,7 +226,7 @@ pub fn walk_folder_with(
         source_rel: String::new(),
     });
     let root_entries = root.entries()?;
-    let root_kind = st.kind_of(&root_name, &root_entries, None);
+    let root_kind = st.kind_of(root, &root_name, &root_entries, None);
     #[cfg(feature = "mail")]
     {
         st.root_kind = root_kind.dir.unwrap_or(mailstore::DirKind::Plain);
@@ -358,7 +358,7 @@ pub fn walk_folder_with(
                     }
                 };
                 let lossy = name.to_string_lossy().into_owned();
-                let kind = st.kind_of(&lossy, &entries, Some(&top.kind));
+                let kind = st.kind_of(&sub, &lossy, &entries, Some(&top.kind));
                 let title = st.title_of(&lossy, &kind);
                 let pending = st.list(&sub, entries, &address, &dirs, &kind);
                 st.walked.levels.push(LevelItem {
@@ -402,11 +402,13 @@ pub fn walk_folder_with(
 }
 
 impl State<'_, '_> {
-    /// What the folder `name` with the listing `entries` is, below the folder of `parent`
-    /// (`None` for the run root).
+    /// What the folder `name` (open as `folder`) with the listing `entries` is, below the
+    /// folder of `parent` (`None` for the run root). A folder whose listing shows a Maildir is
+    /// one only when its files support it ([`mailbox::supported`]); else it is plain.
     #[cfg(feature = "mail")]
     fn kind_of(
         &self,
+        folder: &Folder,
         name: &str,
         entries: &[(OsString, EntryKind)],
         parent: Option<&Kind>,
@@ -414,7 +416,10 @@ impl State<'_, '_> {
         if self.opts.mail_as_files {
             return Kind::default();
         }
-        let dir = mailbox::classify(name, entries);
+        let mut dir = mailbox::classify(name, entries);
+        if mailbox::is_maildir(dir) && !mailbox::supported(folder, &self.caps) {
+            dir = mailstore::DirKind::Plain;
+        }
         let chain = match parent {
             None => Vec::new(),
             Some(p) => {
@@ -430,7 +435,7 @@ impl State<'_, '_> {
     }
 
     #[cfg(not(feature = "mail"))]
-    fn kind_of(&self, _: &str, _: &[(OsString, EntryKind)], _: Option<&Kind>) -> Kind {
+    fn kind_of(&self, _: &Folder, _: &str, _: &[(OsString, EntryKind)], _: Option<&Kind>) -> Kind {
         Kind::default()
     }
 
@@ -548,7 +553,12 @@ impl State<'_, '_> {
         #[cfg(not(feature = "mail"))]
         let _ = kind;
         #[cfg(feature = "mail")]
-        let maildir_root = kind.dir == Some(mailstore::DirKind::MaildirRoot);
+        // Only a Maildir++ account root (its own mailbox is INBOX) has `.Name` children; a dotted
+        // folder below any other mailbox (`.Sent/.Old`) stays hidden.
+        let maildir_root = kind.dir == Some(mailstore::DirKind::MaildirRoot)
+            && mailbox
+                .as_ref()
+                .is_some_and(|(path, _)| path.0 == [mailbox::INBOX]);
         #[cfg(feature = "mail")]
         if let Some((path, known)) = &mailbox {
             if !known {
@@ -623,7 +633,11 @@ impl State<'_, '_> {
             // A Maildir++ child (`.Sent`, itself a Maildir) of a Maildir root is a mailbox,
             // planned under its mailbox name so its output folder is not hidden.
             #[cfg(feature = "mail")]
-            if maildir_root && dotted && kind == EntryKind::Dir && mailbox::probe(folder, &name) {
+            if maildir_root
+                && dotted
+                && kind == EntryKind::Dir
+                && mailbox::probe(folder, &name, &self.caps)
+            {
                 planned = Some(mailbox::maildirpp_leaf(&name.to_string_lossy()).into());
             }
             if !self.opts.include_hidden && dotted && planned.is_none() {
@@ -649,7 +663,13 @@ impl State<'_, '_> {
             }
             match meta.kind {
                 #[cfg(feature = "mail")]
-                EntryKind::File if in_mailbox => lose("file", mailbox::WHY_PROGRAM_FILE),
+                // Only the known files of mail programs; any other file is a file of the level.
+                EntryKind::File
+                    if in_mailbox
+                        && mailstore::is_maildir_program_file(&name.to_string_lossy()) =>
+                {
+                    lose("file", mailbox::WHY_PROGRAM_FILE);
+                }
                 EntryKind::File => {
                     let rel = rel_of(dirs, Some(&name));
                     let container = (self.classify)(folder, &name, &meta, &rel);
@@ -666,18 +686,27 @@ impl State<'_, '_> {
             }
         }
 
-        // A planned name another entry of the folder has (`.Sent` next to `Sent`) gives way: the
-        // dotted folder is planned under its own name, which the file system keeps unique.
-        let taken: Vec<OsString> = named
+        // A planned name that another entry of the folder folds to (`.Sent` or `.sent` next to
+        // `Sent`; the fold of `plan_names`) gives way: the dotted folder is planned under its
+        // own name, which the file system keeps unique, so the other keeps its plain leaf.
+        let slugs = |name: &OsString| crate::names::keys(&name.to_string_lossy());
+        let taken: Vec<usize> = named
             .iter()
-            .filter(|(_, _, _, planned)| planned.is_some())
-            .filter_map(|(_, _, _, planned)| planned.clone())
-            .filter(|p| named.iter().any(|(n, ..)| n == p))
+            .enumerate()
+            .filter_map(|(i, (_, _, _, planned))| Some((i, planned.as_ref()?)))
+            .filter(|(i, planned)| {
+                let mine = slugs(planned);
+                named.iter().enumerate().any(|(j, (n, _, _, p))| {
+                    j != *i
+                        && slugs(p.as_ref().unwrap_or(n))
+                            .iter()
+                            .any(|k| mine.contains(k))
+                })
+            })
+            .map(|(i, _)| i)
             .collect();
-        for (_, _, _, planned) in &mut named {
-            if planned.as_ref().is_some_and(|p| taken.contains(p)) {
-                *planned = None;
-            }
+        for i in taken {
+            named[i].3 = None;
         }
         let mut names: Vec<Sibling> = named
             .iter()

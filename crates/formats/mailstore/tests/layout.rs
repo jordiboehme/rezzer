@@ -5,8 +5,8 @@
 //! Maildir names and mailbox store layouts. Every listing is built in code.
 
 use mailstore::{
-    DirEntry, DirKind, MailboxPath, classify_dir, is_maildir, mailbox_path, maildirpp_path,
-    unique_name,
+    DirEntry, DirKind, MailboxPath, classify_dir, is_maildir, is_maildir_name,
+    is_maildir_program_file, mailbox_path, maildirpp_path, unique_name,
 };
 use std::collections::BTreeMap;
 
@@ -84,10 +84,13 @@ fn unique_name_is_stable_when_flags_are_added() {
 }
 
 #[test]
-fn is_maildir_needs_cur_and_new_folders() {
+fn is_maildir_needs_cur_new_and_tmp_folders() {
     assert!(is_maildir(&[dir("cur"), dir("new"), dir("tmp")]));
-    assert!(is_maildir(&[dir("cur"), dir("new")]));
+    // Two folders named cur and new alone are no evidence: a project can have them.
+    assert!(!is_maildir(&[dir("cur"), dir("new")]));
+    assert!(!is_maildir(&[dir("cur"), dir("new"), file("tmp")]));
     assert!(!is_maildir(&[dir("cur"), dir("tmp")]));
+    assert!(!is_maildir(&[dir("new"), dir("tmp")]));
     assert!(!is_maildir(&[file("cur"), dir("new")]));
     assert!(!is_maildir(&[dir("Cur"), dir("New")]));
     assert!(!is_maildir(&[]));
@@ -152,9 +155,12 @@ fn layouts_by_name() {
         classify_dir("Maildir", &[dir("cur"), dir("new"), dir("tmp")]),
         Maildir
     );
-    assert_eq!(classify_dir("Maildir", &[dir("cur"), dir("new")]), Maildir);
+    assert_eq!(classify_dir("Maildir", &[dir("cur"), dir("new")]), Plain);
     assert_eq!(
-        classify_dir("Maildir", &[dir("cur"), dir("new"), dir(".Archive")]),
+        classify_dir(
+            "Maildir",
+            &[dir("cur"), dir("new"), dir("tmp"), dir(".Archive")]
+        ),
         MaildirRoot
     );
     assert_eq!(
@@ -211,7 +217,10 @@ fn more_layout_cues() {
     assert_eq!(classify_dir("Box.mbox", &[file("Messages")]), Plain);
     // A Maildir++ root shows its `.Name` folders; a dotted file is no cue.
     assert_eq!(
-        classify_dir("Maildir", &[dir("cur"), dir("new"), file(".Archive")]),
+        classify_dir(
+            "Maildir",
+            &[dir("cur"), dir("new"), dir("tmp"), file(".Archive")]
+        ),
         Maildir
     );
     assert_eq!(
@@ -223,7 +232,7 @@ fn more_layout_cues() {
     );
     // Content cues come before name cues.
     assert_eq!(
-        classify_dir("Inbox.sbd", &[dir("cur"), dir("new")]),
+        classify_dir("Inbox.sbd", &[dir("cur"), dir("new"), dir("tmp")]),
         Maildir
     );
 }
@@ -663,5 +672,72 @@ fn a_plain_folder_above_the_store_keeps_the_paths() {
             }
             assert_eq!(below_plain.0, expected, "{} {levels:?}", store.name);
         }
+    }
+}
+
+#[test]
+fn maildir_file_names_have_the_writers_form() {
+    // `<time>.<unique>.<host>` (the Maildir spec), with or without the info part.
+    for name in [
+        "1700000000.M1P2.host",
+        "1700000000.M1P2.host:2,S",
+        "1700000000.M1P2.host,S=1234:2,RS",
+        "1.2.h!2,",
+        "1700000000.123_4.host.example.org",
+    ] {
+        assert!(is_maildir_name(name), "{name}");
+    }
+    // An info part alone marks a Maildir file too: writers differ in the unique part.
+    assert!(is_maildir_name("abc:2,S"));
+    for name in [
+        "notes.txt",
+        "data.csv",
+        "2024.csv",
+        "1700000000",
+        "1700000000.host",
+        ".1.2.host",
+        "x1.2.host",
+        "1..host",
+        "1.2.",
+        "",
+        "abc:2",
+    ] {
+        assert!(!is_maildir_name(name), "{name}");
+    }
+}
+
+#[test]
+fn only_known_files_are_the_mail_programs() {
+    for name in [
+        "dovecot-uidlist",
+        "dovecot-keywords",
+        "dovecot.index",
+        "dovecot.index.cache",
+        "dovecot.index.log",
+        "dovecot-uidvalidity",
+        "dovecot-uidvalidity.5f3a2b1c",
+        "dovecot.mailbox.log",
+        "maildirfolder",
+        "maildirsize",
+        "subscriptions",
+        "courierimapuiddb",
+        "courierimapkeywords",
+        "courierimapsubscribed",
+        "courierpop3dsizelist",
+        ".uidvalidity",
+        ".mbsyncstate",
+        ".isyncuidmap.db",
+    ] {
+        assert!(is_maildir_program_file(name), "{name}");
+    }
+    for name in [
+        "README.md",
+        "notes.txt",
+        "dovecot",
+        "index",
+        "Subscriptions.txt",
+        "courier",
+    ] {
+        assert!(!is_maildir_program_file(name), "{name}");
     }
 }

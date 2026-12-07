@@ -32,12 +32,53 @@ pub fn unique_name(file_name: &str) -> &str {
     }
 }
 
-/// A folder is a Maildir when it holds the folders `cur` and `new` (the Maildir spec; `tmp`
-/// holds mail still being written, so it is neither needed nor read). Names are compared
-/// exactly: Maildir writers use these lowercase names.
+/// A folder may be a Maildir when it holds the folders `cur`, `new` and `tmp` (the Maildir
+/// spec: every writer makes all three, `tmp` for mail still being written). Two folders named
+/// `cur` and `new` alone are no evidence: a project can have them. Names are compared exactly
+/// (Maildir writers use these lowercase names), and only folders count: the caller lists a
+/// symbolic link as no folder. This looks at names only; a caller that can read the files
+/// checks them too (most should have [`is_maildir_name`]'s form or a mail header).
 pub fn is_maildir(entries: &[DirEntry]) -> bool {
     let has = |name: &str| entries.iter().any(|e| e.dir && e.name == name);
-    has("cur") && has("new")
+    has("cur") && has("new") && has("tmp")
+}
+
+/// Whether `file_name` has the form Maildir writers give message files: `<time>.<unique>.<host>`
+/// (the Maildir spec: a decimal time, then at least two more non-empty parts), with or without
+/// the info part, or any name with an info part (`:2,` or `!2,` after a non-empty stem), as
+/// writers differ in the unique part but all add the info part in `cur/`. A file name of a
+/// project (`notes.txt`, `2024.csv`) has neither.
+pub fn is_maildir_name(file_name: &str) -> bool {
+    let stem = unique_name(file_name);
+    let has_info = stem.len() < file_name.len();
+    let parts: Vec<&str> = stem.split('.').collect();
+    let form = parts.len() >= 3
+        && parts[0].bytes().all(|b| b.is_ascii_digit())
+        && parts.iter().all(|p| !p.is_empty());
+    form || has_info
+}
+
+/// Whether `name`, a file at the top of a Maildir, is one the mail programs write there and
+/// no message: Dovecot's index, cache, log, uid and keyword files (`dovecot.*`, `dovecot-*`),
+/// Courier's (`courierimap*`, `courierpop3d*`), Maildir++'s `maildirfolder` and `maildirsize`,
+/// the `subscriptions` list, and mbsync's (isync's) state files. Any other file is no file of
+/// a mail program.
+pub fn is_maildir_program_file(name: &str) -> bool {
+    const EXACT: [&str; 5] = [
+        "maildirfolder",
+        "maildirsize",
+        "subscriptions",
+        ".uidvalidity",
+        ".isyncuidmap.db",
+    ];
+    const PREFIXES: [&str; 5] = [
+        "dovecot.",
+        "dovecot-",
+        "courierimap",
+        "courierpop3d",
+        ".mbsyncstate",
+    ];
+    EXACT.contains(&name) || PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
 /// The mailbox path of a Maildir++ folder: `.Archive.2019` is `["Archive", "2019"]`.

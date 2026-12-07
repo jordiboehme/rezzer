@@ -195,10 +195,17 @@ impl Ctx<'_> {
         let source = opened.source();
         let p = self.pipeline;
         e.sha256 = Some(source.sha256.clone());
-        e.format = Some(source.format);
-        e.reader = reader_of(p.registry(), source.format);
         // A mailbox's message reads with its mailbox: its format, name and role.
         let mailbox = item.mail.as_deref();
+        // A mailbox's message is one message by its place, whatever its bytes detect as (one
+        // that starts with a `From ` line detects as an mbox): its line says what reads it.
+        let detected = if mailbox.is_some() {
+            FormatId::Eml
+        } else {
+            source.format
+        };
+        e.format = Some(detected);
+        e.reader = reader_of(p.registry(), detected);
         let format = mailbox.map_or(SourceFormat::Eml, |m| m.source_format);
         let key = message_key(source.bytes(), &source.name, format).map(|k| k.key);
         let main_existed = key.as_ref().is_some_and(|k| {

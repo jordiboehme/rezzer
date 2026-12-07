@@ -8,7 +8,7 @@
 //! folder's name and listing. No account or settings file is read; the layouts are told
 //! apart by names alone:
 //!
-//! - Maildir++: a Maildir root (`cur/` and `new/`, [`is_maildir`]) holding `.Name.Child`
+//! - Maildir++: a Maildir root (`cur/`, `new/` and `tmp/`, [`is_maildir`]) holding `.Name.Child`
 //!   folders. The root's mailbox is `INBOX` (Dovecot and Courier name it so); its children are
 //!   `Name/Child`, their names decoded from IMAP's modified UTF-7.
 //! - A Maildir without `.Name` folders (mbsync, offlineimap: one Maildir per mailbox side by

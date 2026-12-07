@@ -106,6 +106,9 @@ pub fn mailbox_stamp(entries: &[(String, u64, i128)]) -> String {
 /// seen in both (a move caught half-way) is taken from `cur`, its later place.
 const MESSAGE_DIRS: [&str; 2] = ["cur", "new"];
 
+/// The mailbox of a Maildir++ account root (Dovecot and Courier name it so).
+pub(super) const INBOX: &str = "INBOX";
+
 /// The folders a Maildir keeps for itself: `cur`, `new` and `tmp`. None is a level.
 pub(super) const STORAGE_DIRS: [&str; 3] = ["cur", "new", "tmp"];
 
@@ -181,8 +184,34 @@ struct Found {
     /// Its folder: `cur` or `new`.
     dir: &'static str,
     name: OsString,
+    /// The unique name, read lossily: a label and the last segment of the source path.
     unique: String,
+    /// The unique name as the file system has it: the identity of the message.
+    unique_raw: OsString,
     meta: Meta,
+}
+
+/// The unique name of the file `name` as [`mailstore::unique_name`] cuts it, with the bytes the
+/// file system has: two names that differ only in bytes that are not UTF-8 stay apart.
+#[cfg(unix)]
+fn unique_os(name: &OsStr) -> OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = name.as_bytes();
+    let cut = [&b":2,"[..], &b"!2,"[..]]
+        .iter()
+        .filter_map(|sep| bytes.windows(sep.len()).position(|w| w == *sep))
+        .min()
+        .unwrap_or(bytes.len());
+    match &bytes[..cut] {
+        b"" | b"." | b".." => name.to_os_string(),
+        stem => OsStr::from_bytes(stem).to_os_string(),
+    }
+}
+
+/// Off Unix a listed name is always Unicode, so the lossy form is the name.
+#[cfg(not(unix))]
+fn unique_os(name: &OsStr) -> OsString {
+    OsString::from(unique_name(&name.to_string_lossy()))
 }
 
 /// `dirs` and `more` joined with `/`, read lossily.
@@ -382,10 +411,12 @@ impl Maildir<'_> {
         match meta.kind {
             EntryKind::File => {
                 let unique = unique_name(&lossy).to_string();
+                let unique_raw = unique_os(&name);
                 Some(Found {
                     dir,
                     name,
                     unique,
+                    unique_raw,
                     meta,
                 })
             }
@@ -406,20 +437,24 @@ impl Maildir<'_> {
         let mut out = Messages::default();
         let listed = self.list(&mut out);
         // One unique name in `cur/` and `new/` at once: one message, taken from `cur/`.
-        let mut seen: HashMap<String, String> = HashMap::new();
+        let mut seen: HashMap<OsString, String> = HashMap::new();
         let mut found: Vec<Found> = Vec::new();
         for f in listed {
-            if let Some(first) = seen.get(&f.unique) {
+            if let Some(first) = seen.get(&f.unique_raw) {
                 let why = format!("the same Maildir message as {first}, read once");
                 let at = rel(self.dirs, &[OsStr::new(f.dir), &f.name]);
                 out.losses.push(self.loss(&f.unique, at, "file", why));
                 continue;
             }
             let shown = format!("{}/{}", f.dir, f.name.to_string_lossy());
-            seen.insert(f.unique.clone(), shown);
+            seen.insert(f.unique_raw.clone(), shown);
             found.push(f);
         }
-        found.sort_by(|a, b| a.unique.as_bytes().cmp(b.unique.as_bytes()));
+        found.sort_by(|a, b| {
+            a.unique_raw
+                .as_encoded_bytes()
+                .cmp(b.unique_raw.as_encoded_bytes())
+        });
         let mut keys: HashSet<String> = HashSet::new();
         for f in found {
             if out.cancelled || self.opts.cancelled() {
@@ -486,7 +521,9 @@ impl Maildir<'_> {
             }
         };
         let message = mimeparts::parse(&block, self.caps)
-            .map_err(|_| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
+            .ok()
+            .filter(has_mail_field)
+            .ok_or_else(|| NotRead::fixed(WHY_NO_HEADER.to_string()))?;
         let env = &message.envelope;
         let (key, sha256) = match env.message_id.as_deref().and_then(normalize_id) {
             // The key the read makes from the same Message-ID.
@@ -528,6 +565,83 @@ impl Maildir<'_> {
     }
 }
 
+/// Whether the header block of `message` holds a field only a mail has: `Message-ID`,
+/// `Date`, `From` or `Received`. Header-like text (`Title: x`) has none.
+fn has_mail_field(message: &mimeparts::Message) -> bool {
+    ["Message-ID", "Date", "From", "Received"]
+        .iter()
+        .any(|name| message.header(name).is_some_and(|v| !v.trim().is_empty()))
+}
+
+/// Whether the files of `cur/` and `new/` of `folder` (whose listing shows the three Maildir
+/// folders) support it being a Maildir: most of them have the Maildir name form
+/// ([`mailstore::is_maildir_name`]) or a header block with a mail field. Folders, links and
+/// special files there count against it; hidden names are left out.
+///
+/// "Most" is a strict majority: a Maildir writer names every file in the form and every file
+/// is a mail, so a real Maildir keeps its majority with a few strays, while a folder whose files
+/// are mostly not mail-shaped is read as files. A tie goes to the plain folder: a file read as
+/// a mail is a wrong read, a mail read as a file is not. No files: the three folders decide (an
+/// empty mailbox). A folder that cannot be listed gives no evidence either way.
+///
+/// Work: one listing of `cur/` and `new/`; a header block (counted in
+/// [`header_blocks_read`]) only for a file without the name form, and the count stops as soon
+/// as the majority is settled.
+pub(super) fn supported(folder: &Folder, caps: &Caps) -> bool {
+    let mut subs: Vec<(Folder, Vec<(OsString, EntryKind)>)> = Vec::new();
+    for dir in MESSAGE_DIRS {
+        let Ok(sub) = folder.sub_os(OsStr::new(dir)) else {
+            continue;
+        };
+        let Ok(entries) = sub.entries() else {
+            continue;
+        };
+        let mut entries: Vec<(OsString, EntryKind)> = entries
+            .into_iter()
+            .filter(|(n, _)| n.as_encoded_bytes().first() != Some(&b'.'))
+            .collect();
+        entries.sort_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
+        subs.push((sub, entries));
+    }
+    let total: usize = subs.iter().map(|(_, e)| e.len()).sum();
+    if total == 0 {
+        return true;
+    }
+    let need = total / 2 + 1;
+    let (mut yes, mut no) = (0, 0);
+    for (sub, entries) in &subs {
+        for (name, kind) in entries {
+            let mail = *kind == EntryKind::File
+                && (mailstore::is_maildir_name(&name.to_string_lossy())
+                    || looks_like_mail(sub, name, caps));
+            if mail {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+            if yes >= need {
+                return true;
+            }
+            if no > total - need {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the file `name` in `sub` starts with a header block that holds a mail field.
+fn looks_like_mail(sub: &Folder, name: &OsStr, caps: &Caps) -> bool {
+    let Ok(Some(mut file)) = sub.open_file(name) else {
+        return false;
+    };
+    count_header_read();
+    match read_head(&mut file, caps.max_header_bytes) {
+        Ok(Head::Block(block)) => mimeparts::parse(&block, caps).is_ok_and(|m| has_mail_field(&m)),
+        _ => false,
+    }
+}
+
 /// The kind of a folder from its listing (see [`mailstore::classify_dir`]).
 pub(super) fn classify(name: &str, entries: &[(OsString, EntryKind)]) -> DirKind {
     let listing: Vec<DirEntry> = entries
@@ -541,12 +655,15 @@ pub(super) fn classify(name: &str, entries: &[(OsString, EntryKind)]) -> DirKind
 }
 
 /// Whether the folder `name` in `folder` is a Maildir (opened and listed, never through a
-/// symbolic link); `false` when it cannot be read.
-pub(super) fn probe(folder: &Folder, name: &OsStr) -> bool {
-    let Ok(entries) = folder.sub_os(name).and_then(|sub| sub.entries()) else {
+/// symbolic link, and its files [`supported`]); `false` when it cannot be read.
+pub(super) fn probe(folder: &Folder, name: &OsStr, caps: &Caps) -> bool {
+    let Ok(sub) = folder.sub_os(name) else {
         return false;
     };
-    is_maildir(classify(&name.to_string_lossy(), &entries))
+    let Ok(entries) = sub.entries() else {
+        return false;
+    };
+    is_maildir(classify(&name.to_string_lossy(), &entries)) && supported(&sub, caps)
 }
 
 /// Whether a folder of this kind is a Maildir mailbox.
@@ -672,6 +789,24 @@ impl ContainerReader for MailboxReader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn unique_names_keep_their_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let a = unique_os(OsStr::from_bytes(b"\xff1.host:2,S"));
+        let b = unique_os(OsStr::from_bytes(b"\xfe1.host:2,S"));
+        assert_ne!(a, b);
+        assert_eq!(a.as_bytes(), b"\xff1.host");
+        assert_eq!(
+            unique_os(OsStr::new("1.host!2,RS")),
+            OsString::from("1.host")
+        );
+        assert_eq!(unique_os(OsStr::new("1.host")), OsString::from("1.host"));
+        // As `mailstore::unique_name`: an empty stem keeps the whole name.
+        assert_eq!(unique_os(OsStr::new(":2,S")), OsString::from(":2,S"));
+        assert_eq!(unique_os(OsStr::new("..:2,S")), OsString::from("..:2,S"));
+    }
 
     #[test]
     fn the_header_block_ends_at_its_empty_line() {

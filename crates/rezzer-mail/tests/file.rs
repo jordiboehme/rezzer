@@ -454,8 +454,9 @@ fn folder_from_the_maildir_layout() {
     let dir = tempfile::tempdir().unwrap();
     let p = pipeline();
     let message = mail("box@example.org", &[]);
-    // A Maildir needs both `cur/` and `new/`.
+    // A Maildir needs `cur/`, `new/` and `tmp/`.
     std::fs::create_dir_all(dir.path().join("Archive/new")).unwrap();
+    std::fs::create_dir_all(dir.path().join("Archive/tmp")).unwrap();
     let in_box = write(
         &dir.path().join("Archive/cur/1700000000.M1P2.host:2,S"),
         &message,
@@ -490,6 +491,13 @@ fn folder_from_the_maildir_layout() {
     converted(&p, &half, &half_out);
     let md = mail_md(&half_out, &key);
     assert!(!md.contains("mail_folders:"), "{md}");
+    // Nor are `cur/` and `new/` without `tmp/`: a project can have them.
+    std::fs::create_dir_all(dir.path().join("Proj/new")).unwrap();
+    let proj = write(&dir.path().join("Proj/cur/1.eml"), &message);
+    let proj_out = dir.path().join("proj-out");
+    converted(&p, &proj, &proj_out);
+    let md = mail_md(&proj_out, &key);
+    assert!(!md.contains("mail_folders:"), "{md}");
 }
 
 #[test]
@@ -500,8 +508,11 @@ fn folder_from_a_maildirpp_and_an_apple_layout() {
     for sub in [
         "Maildir/cur",
         "Maildir/new",
+        "Maildir/tmp",
         "Maildir/.Archive.2019/new",
+        "Maildir/.Archive.2019/tmp",
         "Maildir/.Sent/new",
+        "Maildir/.Sent/tmp",
     ] {
         std::fs::create_dir_all(dir.path().join(sub)).unwrap();
     }
@@ -1690,12 +1701,13 @@ fn a_maildir_root_is_named_as_the_store_run_names_it() {
     let p = pipeline();
     let message = mail("root@example.org", &[]);
     std::fs::create_dir_all(dir.path().join("Maildir/new")).unwrap();
+    std::fs::create_dir_all(dir.path().join("Maildir/tmp")).unwrap();
     let path = write(&dir.path().join("Maildir/cur/1.host:2,S"), &message);
     let out = dir.path().join("out");
     let key = converted(&p, &path, &out).mail;
     let alone = line(&mail_md(&out, &key), "mail_folders:").to_string();
     assert_eq!(alone, "mail_folders: [\"Maildir\"]");
-    for sub in [".Archive/cur", ".Archive/new"] {
+    for sub in [".Archive/cur", ".Archive/new", ".Archive/tmp"] {
         std::fs::create_dir_all(dir.path().join("Maildir").join(sub)).unwrap();
     }
     let out = dir.path().join("out2");

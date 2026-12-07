@@ -36,7 +36,9 @@ pub use ids::{
     normalize_id, raw_content_key, thread_key,
 };
 pub use layout::{DirEntry, DirKind, MailboxPath, classify_dir, mailbox_path};
-pub use maildir::{is_maildir, maildirpp_path, unique_name};
+pub use maildir::{
+    is_maildir, is_maildir_name, is_maildir_program_file, maildirpp_path, unique_name,
+};
 pub use mbox::{
     LINE_PIECE_BYTES, MboxCaps, MboxEntry, MboxEvent, Separator, Splitter, parse_separator, unquote,
 };

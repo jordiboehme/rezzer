@@ -668,8 +668,6 @@ fn read_again(e: &Entry, registry: &Registry, password: bool) -> bool {
         || old_layout(e, registry)
 }
 
-/// Whether `e` is a mail line an older Rezzer wrote into its level folder (see
-/// `mail::old_layout`); never without the `mail` feature.
 /// Whether a run with `registry` reads mail: then a Maildir is a mailbox of mail units, else a
 /// plain folder of files.
 #[cfg(feature = "mail")]
@@ -682,6 +680,8 @@ fn reads_mail(_: &Registry) -> bool {
     false
 }
 
+/// Whether `e` is a mail line an older Rezzer wrote into its level folder (see
+/// `mail::old_layout`); never without the `mail` feature.
 #[cfg(feature = "mail")]
 fn old_layout(e: &Entry, registry: &Registry) -> bool {
     mail::old_layout(e, registry)
