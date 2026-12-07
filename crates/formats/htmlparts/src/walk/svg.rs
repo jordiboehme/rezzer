@@ -199,24 +199,59 @@ fn listed_attr(name: &str) -> bool {
         )
 }
 
-/// True when every `url(...)` in a value names a place in the same file (`url(#id)`); also
-/// true for a value with none. A value with a CSS escape is never kept: an escape can spell
-/// `url`.
-fn urls_in_file(value: &str) -> bool {
-    if value.contains('\\') {
+/// The CSS functions a written value may call (review ruling of B7c, fix round 2): colours
+/// and the transform functions; `url` only with a place in the file ([`value_ok`]). Any other
+/// function (`image-set`, `image`, `cross-fade`, `src`, `var`, `attr` ...) can name another
+/// file or is not needed to draw.
+const FUNCTIONS: &[&str] = &[
+    "url",
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "matrix",
+    "translate",
+    "translatex",
+    "translatey",
+    "scale",
+    "scalex",
+    "scaley",
+    "rotate",
+    "skewx",
+    "skewy",
+];
+
+/// True when an attribute value may be written: no quote (no quoted string survives), no
+/// backslash (an escape can spell any name), and every function it calls is in
+/// [`FUNCTIONS`], a `url(...)` only naming a place in the same file (`url(#id)`).
+fn value_ok(value: &str) -> bool {
+    if value.contains(['\\', '\'', '"']) {
         return false;
     }
-    let lower = value.to_ascii_lowercase();
-    let mut rest = lower.as_str();
-    while let Some(i) = rest.find("url(") {
-        rest = &rest[i + 4..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        let inner =
-            rest[..end].trim_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
-        if !inner.starts_with('#') {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut from = 0;
+    while let Some(p) = value[from..].find('(') {
+        let at = from + p;
+        work::add(1);
+        let start = value[..at]
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !ident(c))
+            .map_or(0, |(k, c)| k + c.len_utf8());
+        let name = value[start..at].to_ascii_lowercase();
+        if !FUNCTIONS.contains(&name.as_str()) {
             return false;
         }
-        rest = &rest[end..];
+        if name == "url" {
+            let end = value[at..].find(')').map_or(value.len(), |k| at + k);
+            if !value[at + 1..end]
+                .trim_matches(|c: char| c.is_ascii_whitespace())
+                .starts_with('#')
+            {
+                return false;
+            }
+        }
+        from = at + 1;
     }
     true
 }
@@ -227,7 +262,7 @@ fn raster_data(value: &str) -> bool {
         return false;
     }
     let after = value
-        .trim_start()
+        .trim_start_matches(|c: char| c <= ' ')
         .get(5..)
         .unwrap_or("")
         .trim_start()
@@ -312,6 +347,12 @@ fn unsafe_css(css: &str) -> bool {
     .any(|w| s.contains(w))
 }
 
+/// A Unicode noncharacter: U+FDD0 to U+FDEF and the last two code points of each plane.
+fn noncharacter(c: char) -> bool {
+    let u = c as u32;
+    (0xfdd0..=0xfdef).contains(&u) || u & 0xfffe == 0xfffe
+}
+
 fn escape(out: &mut String, s: &str, attr: bool) {
     for c in s.chars() {
         match c {
@@ -319,8 +360,10 @@ fn escape(out: &mut String, s: &str, attr: bool) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' if attr => out.push_str("&quot;"),
-            // Characters XML does not allow are left out of the file.
+            // Characters XML does not allow are left out of the file; noncharacters (U+FFFE,
+            // U+FFFF and the others) become U+FFFD, as an XML reader refuses some of them.
             c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
+            c if noncharacter(c) => out.push('\u{fffd}'),
             c => out.push(c),
         }
     }
@@ -438,7 +481,14 @@ pub(crate) fn serialise(
                 continue;
             }
             NodeKind::Element(e) => e,
-            // Comments and processing instructions are not written.
+            // A style sheet the file asks for is left out, counted; comments and other
+            // processing instructions are not written.
+            NodeKind::ProcessingInstruction { target } => {
+                if target.eq_ignore_ascii_case("xml-stylesheet") {
+                    clean.left_out = clean.left_out.saturating_add(1);
+                }
+                continue;
+            }
             _ => continue,
         };
         let local = e.local.as_str();
@@ -494,8 +544,10 @@ pub(crate) fn serialise(
             out.push_str(XLINK_NS);
             out.push('"');
         }
-        // A page's link is read by the first pass, which counts its one script address.
-        let link_href = (!file && local == "a")
+        let defs = in_defs || not_drawn(local) || invisible(tree, n);
+        // A page's link is read by the first pass, which counts its one script address; the
+        // first pass reads no link in a container that is not drawn.
+        let link_href = (!file && local == "a" && !defs)
             .then(|| href_attr(tree, n))
             .flatten();
         // A `use` or `image` draws only when its address is kept.
@@ -523,7 +575,7 @@ pub(crate) fn serialise(
                 }
                 continue;
             }
-            if !listed || (!href && !urls_in_file(value)) {
+            if !listed || (!href && !value_ok(value)) {
                 if unsafe_css(value) {
                     clean.scripts = clean.scripts.saturating_add(1);
                 } else {
@@ -531,8 +583,10 @@ pub(crate) fn serialise(
                 }
                 continue;
             }
+            // An address is trimmed as a URL parser trims it (C0 controls and space only) and
+            // written trimmed.
+            let v = value.trim_matches(|c: char| c <= ' ');
             if href {
-                let v = value.trim();
                 let place = v.strip_prefix('#');
                 let keep = match (local, place) {
                     (_, Some(id)) => local != "image" && ids.contains(id),
@@ -561,11 +615,10 @@ pub(crate) fn serialise(
             out.push(' ');
             out.push_str(name);
             out.push_str("=\"");
-            escape(&mut out, value, true);
+            escape(&mut out, if href { v } else { value }, true);
             out.push('"');
         }
         out.push('>');
-        let defs = in_defs || not_drawn(local) || invisible(tree, n);
         if !defs && (draws(local) || (matches!(local, "use" | "image") && kept_ref)) {
             clean.drawn = true;
         }
@@ -767,10 +820,20 @@ impl Walker<'_> {
                 Step::EndLink(at, a) => {
                     // The link's text is what was read since it started.
                     let t = collapse(&std::mem::take(&mut text));
-                    if let Some(HInline::Link { href, inlines, .. }) = f.inlines.get_mut(at)
-                        && let Some(t) = link_text(tree, a, href, t)
-                    {
-                        inlines.push(plain(&t));
+                    match link_text(tree, a, t) {
+                        Some(t) => {
+                            if let Some(HInline::Link { inlines, .. }) = f.inlines.get_mut(at) {
+                                inlines.push(plain(&t));
+                            }
+                        }
+                        // A link that shows no text adds no drawn text (the space before it
+                        // goes too).
+                        None => {
+                            f.inlines[at] = plain("");
+                            if at > 0 {
+                                f.inlines[at - 1] = plain("");
+                            }
+                        }
                     }
                     continue;
                 }
@@ -863,27 +926,21 @@ impl Walker<'_> {
             }
         }
         push_run(&mut f.inlines, &collapse(&text));
+        f.inlines
+            .retain(|i| !matches!(i, HInline::Text { text, .. } if text.is_empty()));
         Some(f)
     }
 }
 
-/// The text of an SVG link: the text read inside it, else its `aria-label`, else its
-/// address as written, unless that is a script or `data:` address, which is never written
-/// as text (the link then shows nothing and the adapter counts it).
-fn link_text(tree: &Tree, a: NodeId, href: &str, read: String) -> Option<String> {
+/// The text of an SVG link: the text read inside it, else its `aria-label`; `None` when it
+/// shows none (its address is never written as drawn text).
+fn link_text(tree: &Tree, a: NodeId, read: String) -> Option<String> {
     if !read.is_empty() {
         return Some(read);
     }
-    if let Some(l) = tree
-        .attr(a, "aria-label")
+    tree.attr(a, "aria-label")
         .map(collapse)
         .filter(|l| !l.is_empty())
-    {
-        return Some(l);
-    }
-    let h = href.trim();
-    let hides = script_scheme(h) || clean_scheme(h).as_deref() == Some("data");
-    (!h.is_empty() && !hides).then(|| h.to_owned())
 }
 
 /// Adds a run of drawn text, a space before it when something comes before.
@@ -934,6 +991,11 @@ pub struct SvgFile {
     pub empty: bool,
     /// `tick` stopped the read.
     pub stopped: bool,
+    /// The written file would pass `Caps::max_svg_bytes`: not written.
+    pub over_room: bool,
+    /// A read cap of the XML parser cut the file (its name, as in [`crate::CapHit::cap`]):
+    /// not written, as part of the file is missing.
+    pub cap: Option<&'static str>,
     /// What was left out, as for an inline SVG ([`crate::WalkFacts::svg_scripts`] and the
     /// fields after it).
     pub scripts: u32,
@@ -957,11 +1019,24 @@ pub fn clean_svg(bytes: &[u8], caps: &crate::Caps, tick: &mut dyn FnMut() -> boo
         out.stopped = true;
         return out;
     }
-    if run.errors.is_some() || run.prefix_hit.is_some() || !run.parsed.facts.cut.is_empty() {
+    if let Some(hit) = run.prefix_hit.as_ref().or(run.parsed.facts.cut.first()) {
+        out.cap = Some(hit.cap);
+        return out;
+    }
+    if run.errors.is_some() {
         out.unreadable = true;
         return out;
     }
     let tree = &run.parsed.tree;
+    // A style sheet the file asks for before its root is left out, counted.
+    let mut clean = Clean::default();
+    for &c in tree.children(tree.document()) {
+        if let NodeKind::ProcessingInstruction { target } = tree.kind(c)
+            && target.eq_ignore_ascii_case("xml-stylesheet")
+        {
+            clean.left_out = clean.left_out.saturating_add(1);
+        }
+    }
     let root = tree
         .children(tree.document())
         .iter()
@@ -975,13 +1050,12 @@ pub fn clean_svg(bytes: &[u8], caps: &crate::Caps, tick: &mut dyn FnMut() -> boo
         return out;
     };
     let ids = ids_under(tree, root);
-    let mut clean = Clean::default();
     let mut refs = Vec::new();
     let Some(written) = serialise(
         tree,
         root,
         &ids,
-        usize::MAX,
+        caps.max_svg_bytes,
         Source::File,
         &mut refs,
         &mut clean,
@@ -993,10 +1067,10 @@ pub fn clean_svg(bytes: &[u8], caps: &crate::Caps, tick: &mut dyn FnMut() -> boo
     out.scripts = clean.scripts;
     out.refs_out = clean.refs_out;
     out.left_out = clean.left_out;
-    if clean.drawn {
-        out.markup = written;
-    } else {
-        out.empty = true;
+    match written {
+        None => out.over_room = true,
+        Some(_) if !clean.drawn => out.empty = true,
+        Some(m) => out.markup = Some(m),
     }
     out
 }

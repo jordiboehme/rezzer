@@ -65,8 +65,11 @@ pub enum NodeKind {
     Element(Element),
     /// Text; adjacent text is joined into one node.
     Text(String),
-    /// A processing instruction (XML parsing only); its content is not kept.
-    ProcessingInstruction,
+    /// A processing instruction (XML parsing only): its target (`xml-stylesheet`); its data
+    /// is not kept.
+    ProcessingInstruction {
+        target: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -480,13 +480,14 @@ impl TreeSink for Sink {
         Handle::Comment
     }
 
-    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> Handle {
+    fn create_pi(&self, target: StrTendril, _data: StrTendril) -> Handle {
         self.step(1);
         let mut inner = self.inner.borrow_mut();
         if !inner.room(1, self.max_nodes) {
             return Handle::Dead(Dead::fragment());
         }
-        Handle::Live(inner.push(NodeKind::ProcessingInstruction, None))
+        let target = target.to_string();
+        Handle::Live(inner.push(NodeKind::ProcessingInstruction { target }, None))
     }
 
     fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {

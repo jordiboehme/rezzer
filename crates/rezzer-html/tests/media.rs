@@ -287,7 +287,8 @@ fn svg_serializer_leaves_out_every_kind_of_script_and_outside_reference() {
     assert!(!svg.contains("#elsewhere"), "{svg}");
     // Values and text are escaped: no attribute or element comes from them.
     assert!(!svg.contains("\" onclick=\""), "{svg}");
-    assert!(svg.contains("&quot; onclick=&quot;TOKQUOTE"), "{svg}");
+    // A value with a quote is not written at all (fix round 2: no quoted string survives).
+    assert!(!svg.contains("TOKQUOTE"), "{svg}");
     assert!(!svg.contains("<script>"), "{svg}");
     assert!(svg.contains("&lt;script&gt;TOKTEXT"), "{svg}");
     // The script link is dropped (its text stays) and nowhere in the output.

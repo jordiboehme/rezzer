@@ -70,8 +70,30 @@ pub(crate) const SPACER_MAX_PIXELS: u64 = 2;
 /// some bytes per nanosecond, while a step is a few nanoseconds of tree work.
 const BYTES_PER_STEP: u64 = 64;
 
-/// The picture type of the bytes, by their own signature; `None` for anything else.
+/// The largest first `ftyp` box Rezzer takes for an ISO box-format file (AVIF, MP4,
+/// QuickTime), in bytes. Reason: the box holds a major brand, a version and 4 bytes per
+/// compatible brand; real files list a handful of brands (well under 100 bytes), so 4096
+/// leaves room for a thousand. It refuses text: any 4 printable bytes read as a size are far
+/// above it (`<!--` is over 1,000,000,000), so bytes that only put `ftyp` at offset 4 (an SVG
+/// comment) are never typed by it.
+const MAX_FTYP_BYTES: u32 = 4096;
+
+/// The major brand of an ISO box-format file: the first box is `ftyp` with a sane size (at
+/// least 16 bytes, a whole number of 4-byte brands, at most [`MAX_FTYP_BYTES`]).
+fn ftyp_brand(b: &[u8]) -> Option<&[u8]> {
+    let size = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
+    (b.get(4..8) == Some(b"ftyp") && (16..=MAX_FTYP_BYTES).contains(&size) && size % 4 == 0)
+        .then(|| b.get(8..12))
+        .flatten()
+}
+
+/// The picture type of the bytes, by their own signature; `None` for anything else. SVG is
+/// tested first: bytes an SVG reader accepts are never typed as another picture, so they
+/// always go through the cleaner.
 pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
+    if is_svg(b) {
+        return Some("image/svg+xml");
+    }
     let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
     if at(0, b"\x89PNG\r\n\x1a\n") {
         return Some("image/png");
@@ -85,7 +107,7 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
     if at(0, b"RIFF") && at(8, b"WEBP") {
         return Some("image/webp");
     }
-    if at(4, b"ftyp") && (at(8, b"avif") || at(8, b"avis")) {
+    if matches!(ftyp_brand(b), Some(b"avif" | b"avis")) {
         return Some("image/avif");
     }
     if at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n") {
@@ -99,7 +121,7 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
     if at(0, &[0, 0, 1, 0]) && b.len() >= 6 && (b[4] != 0 || b[5] != 0) {
         return Some("image/x-icon");
     }
-    is_svg(b).then_some("image/svg+xml")
+    None
 }
 
 /// The type of an audio, video or caption file by its own signature (spec 12.5); `None` for
@@ -111,9 +133,13 @@ pub(crate) fn media_type(b: &[u8], kind: &str, track: bool) -> Option<&'static s
     if track {
         return (at(0, b"WEBVTT") || at(0, b"\xef\xbb\xbfWEBVTT")).then_some("text/vtt");
     }
+    // SVG bytes are never a media file (they would be written uncleaned).
+    if is_svg(b) {
+        return None;
+    }
     let audio = kind == "audio";
     if at(4, b"ftyp") {
-        return match b.get(8..12) {
+        return match ftyp_brand(b) {
             // AVIF is a picture in the same box format.
             Some(b"avif" | b"avis") => None,
             Some(b"M4A " | b"M4B ") => Some("audio/mp4"),
@@ -439,6 +465,10 @@ pub(crate) enum Outcome {
     SvgUnreadable,
     /// SVG bytes that draw nothing once cleaned.
     SvgEmpty,
+    /// SVG bytes whose written file would pass `Caps::max_svg_bytes`.
+    SvgOverTotal,
+    /// SVG bytes a read cap of the XML parser cut.
+    SvgCapped,
 }
 
 /// Why an address was not resolved.
@@ -468,6 +498,8 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         Outcome::SvgUnreadable => 8,
         Outcome::Asset(_)
         | Outcome::SvgEmpty
+        | Outcome::SvgOverTotal
+        | Outcome::SvgCapped
         | Outcome::Missing
         | Outcome::Elsewhere
         | Outcome::Spacer
@@ -609,6 +641,11 @@ pub(crate) struct Pictures<'a> {
     /// what the cleaning left out of the others (as for inline SVG).
     svg_unreadable: u32,
     svg_empty: u32,
+    /// SVG files over `Caps::max_svg_bytes` once written, and those a parse cap cut (with the
+    /// names of the caps).
+    svg_over_total: u32,
+    svg_capped: u32,
+    svg_caps: BTreeSet<&'static str>,
     pub(crate) svg_scripts: u32,
     pub(crate) svg_refs_out: u32,
     pub(crate) svg_left_out: u32,
@@ -665,6 +702,9 @@ impl<'a> Pictures<'a> {
             broken: 0,
             svg_unreadable: 0,
             svg_empty: 0,
+            svg_over_total: 0,
+            svg_capped: 0,
+            svg_caps: BTreeSet::new(),
             svg_scripts: 0,
             svg_refs_out: 0,
             svg_left_out: 0,
@@ -1006,6 +1046,8 @@ impl<'a> Pictures<'a> {
             Outcome::Broken => &mut self.broken,
             Outcome::SvgUnreadable => &mut self.svg_unreadable,
             Outcome::SvgEmpty => &mut self.svg_empty,
+            Outcome::SvgOverTotal => &mut self.svg_over_total,
+            Outcome::SvgCapped => &mut self.svg_capped,
             Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return,
         };
         *n = n.saturating_add(1);
@@ -1155,6 +1197,13 @@ impl<'a> Pictures<'a> {
         if file.stopped {
             self.stopped = Some(hit.unwrap_or("time"));
             return Err(Outcome::Unread);
+        }
+        if let Some(cap) = file.cap {
+            self.svg_caps.insert(cap);
+            return Err(Outcome::SvgCapped);
+        }
+        if file.over_room {
+            return Err(Outcome::SvgOverTotal);
         }
         if file.unreadable {
             return Err(Outcome::SvgUnreadable);
@@ -1313,6 +1362,30 @@ impl<'a> Pictures<'a> {
                     self.svg_unreadable
                 ),
                 LossReason::Damaged,
+            );
+        }
+        if self.svg_over_total > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} SVG files the page carries are over the limit of {} SVG bytes once \
+                     written; they were not extracted, their alt text is kept",
+                    self.svg_over_total, self.caps.max_svg_bytes
+                ),
+                LossReason::Limit,
+            );
+        }
+        if self.svg_capped > 0 {
+            let caps: Vec<&str> = self.svg_caps.iter().copied().collect();
+            l.info(
+                PICTURES,
+                format!(
+                    "{} SVG files the page carries went past a read limit ({}); part of each \
+                     is missing, so they were not extracted, their alt text is kept",
+                    self.svg_capped,
+                    caps.join(", ")
+                ),
+                LossReason::Limit,
             );
         }
         if self.svg_empty > 0 {

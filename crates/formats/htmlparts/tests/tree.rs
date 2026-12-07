@@ -82,7 +82,7 @@ fn dump(tree: &Tree) -> String {
                 format!("<{:?} {} {:?} {:?}>", e.ns, e.local, e.prefix, e.attrs)
             }
             NodeKind::Text(t) => format!("{t:?}"),
-            NodeKind::ProcessingInstruction => "<?pi?>".to_owned(),
+            NodeKind::ProcessingInstruction { .. } => "<?pi?>".to_owned(),
         };
         out.push_str(&pad);
         out.push_str(&line);

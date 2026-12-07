@@ -472,7 +472,7 @@ pub fn hidden_with(
                     });
                 }
             }
-            NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {
+            NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction { .. } => {
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }

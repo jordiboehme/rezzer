@@ -395,7 +395,18 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         svg_left_out: _,
         math_links,
         object_fallback_parts,
+        script_objects,
     } = facts;
+    if *script_objects > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{script_objects} object elements name a script address (javascript:, \
+                 vbscript:, livescript:); it is not run, their fallback is read"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
     if *math_links > 0 {
         l.info(
             BODY,
@@ -575,6 +586,7 @@ mod tests {
             svg_left_out: 1,
             math_links: 1,
             object_fallback_parts: 1,
+            script_objects: 1,
         }
     }
 
@@ -591,7 +603,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 15, "{all:#?}");
+        assert_eq!(all.len(), 16, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -612,6 +624,7 @@ mod tests {
         assert_eq!(one(|w| w.svg_left_out = 1), 0);
         assert_eq!(one(|w| w.math_links = 1), 1);
         assert_eq!(one(|w| w.object_fallback_parts = 1), 1);
+        assert_eq!(one(|w| w.script_objects = 1), 1);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

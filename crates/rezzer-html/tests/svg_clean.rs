@@ -576,3 +576,327 @@ fn only_listed_svg_names_are_written() {
     // the style element.
     counted(&b, "may look different", 7);
 }
+
+// Fix round 2 (re-review 1).
+
+/// SVG bytes that start with a comment putting `ftyp` at offset 4.
+fn ftyp_svg(brand: &str, tok: &str) -> Vec<u8> {
+    format!(
+        "<!--ftyp{brand}--><svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"{tok}()\">\
+         <script>{tok}b()</script><rect width=\"5\" height=\"5\"/></svg>"
+    )
+    .into_bytes()
+}
+
+/// No raw SVG reaches an asset: any SVG asset is cleaned, and no other asset holds `<svg`.
+fn no_raw_svg(b: &Body, tok: &str) {
+    bytes_clean_of(b, &[tok]);
+    for a in &b.assets {
+        if a.mime != "image/svg+xml" {
+            let blob = b.blobs.iter().find(|x| x.asset == a.id).expect("blob");
+            assert!(
+                !String::from_utf8_lossy(&blob.bytes).contains("<svg"),
+                "{} holds svg",
+                a.mime
+            );
+        }
+    }
+}
+
+#[test]
+fn probe_q1_svg_bytes_that_look_like_avif_are_cleaned() {
+    let b = read(&format!(
+        "<p><img alt=\"q\" src=\"data:image/svg+xml;base64,{}\"></p>",
+        b64(&ftyp_svg("avif", "TOKS1"))
+    ));
+    no_raw_svg(&b, "TOKS1");
+    assert!(
+        b.assets.iter().all(|a| a.mime == "image/svg+xml"),
+        "{:?}",
+        b.assets
+    );
+}
+
+#[test]
+fn probe_q2_svg_parts_that_look_like_avif_or_mp4_are_never_raw() {
+    let parts = Parts(vec![
+        ("cid:pic", ftyp_svg("avif", "TOKS2")),
+        ("cid:vid", ftyp_svg("isom", "TOKS2c")),
+    ]);
+    let caps = Caps::default();
+    let page = b"<p><img alt=\"p\" src=\"cid:pic\"></p><video src=\"cid:vid\"></video>";
+    let mut i = input(page, &caps);
+    i.resolver = Some(&parts);
+    let b = read_body(
+        &i,
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    );
+    no_raw_svg(&b, "TOKS2");
+    assert!(
+        !b.assets.iter().any(|a| a.mime.starts_with("video/")),
+        "{:?}",
+        b.assets
+    );
+}
+
+#[test]
+fn probe_q3_svg_bytes_as_video_or_audio_are_no_media_asset() {
+    let b = read(&format!(
+        "<video src=\"data:image/svg+xml;base64,{0}\"></video>\
+         <audio src=\"data:video/mp4;base64,{0}\"></audio>",
+        b64(&ftyp_svg("isom", "TOKS3"))
+    ));
+    no_raw_svg(&b, "TOKS3");
+    assert!(b.assets.is_empty(), "{:?}", b.assets);
+}
+
+/// A box-format header: an `ftyp` box of `size` bytes with this brand.
+fn ftyp(size: u32, brand: &[u8; 4]) -> Vec<u8> {
+    let mut v = size.to_be_bytes().to_vec();
+    v.extend(b"ftyp");
+    v.extend(brand);
+    v.extend(0u32.to_be_bytes());
+    v.resize(size.max(16) as usize, 0);
+    v
+}
+
+#[test]
+fn a_box_format_file_needs_a_sane_first_ftyp_box_both_ways() {
+    let pic = |bytes: &[u8]| {
+        read(&format!(
+            "<p><img alt=\"a\" src=\"data:image/avif;base64,{}\"></p>",
+            b64(bytes)
+        ))
+    };
+    assert_eq!(pic(&ftyp(4096, b"avif")).assets[0].mime, "image/avif");
+    assert!(pic(&ftyp(4100, b"avif")).assets.is_empty());
+    assert!(pic(&ftyp(18, b"avif")).assets.is_empty());
+    let vid = |bytes: &[u8]| {
+        read(&format!(
+            "<video src=\"data:video/mp4;base64,{}\"></video>",
+            b64(bytes)
+        ))
+    };
+    assert_eq!(vid(&ftyp(4096, b"isom")).assets[0].mime, "video/mp4");
+    assert!(vid(&ftyp(4100, b"isom")).assets.is_empty());
+}
+
+/// One drawing with `attr="value"` on a rect: the value's token gone and counted.
+fn value_left_out(attr: &str, value: &str, tok: &str) {
+    let b = read(&format!(
+        "<p><svg><rect width=\"1\" {attr}=\"{value}\"/></svg></p>"
+    ));
+    clean_of(&b, &[tok]);
+    counted(&b, "may look different", 1);
+}
+
+#[test]
+fn image_set_is_left_out() {
+    value_left_out(
+        "mask",
+        "image-set(https://evil.example/TOKF1.png 1x)",
+        "TOKF1",
+    );
+}
+
+#[test]
+fn webkit_image_set_is_left_out() {
+    value_left_out(
+        "fill",
+        "-webkit-image-set(https://evil.example/TOKF2.png 1x)",
+        "TOKF2",
+    );
+}
+
+#[test]
+fn image_function_is_left_out() {
+    value_left_out("stroke", "image(https://evil.example/TOKF3.png)", "TOKF3");
+}
+
+#[test]
+fn cross_fade_is_left_out() {
+    value_left_out(
+        "filter",
+        "cross-fade(50% https://evil.example/TOKF4.png)",
+        "TOKF4",
+    );
+}
+
+#[test]
+fn src_function_is_left_out() {
+    value_left_out(
+        "marker-start",
+        "src(https://evil.example/TOKF5.svg)",
+        "TOKF5",
+    );
+}
+
+#[test]
+fn a_quoted_string_is_left_out() {
+    value_left_out("font-family", "&#39;TOKF6&#39;, serif", "TOKF6");
+    value_left_out("mask", "image-set(&quot;TOKF7.png&quot; 1x)", "TOKF7");
+}
+
+#[test]
+fn string_image_functions_in_animations_are_left_out() {
+    let b = read(
+        "<p><svg><rect width=\"1\"/><set attributeName=\"fill\" to=\"image-set(TOKQ4a 1x)\"/>\
+         <animate attributeName=\"stroke\" values=\"red;image(TOKQ4b)\"/></svg></p>",
+    );
+    clean_of(&b, &["TOKQ4"]);
+    counted(&b, "may look different", 2);
+}
+
+#[test]
+fn listed_functions_are_kept() {
+    let b = read(
+        "<p><svg><defs><linearGradient id=\"g\"/></defs><rect width=\"1\" fill=\"url(#g)\" \
+         stroke=\"rgb(1, 2, 3)\" stop-color=\"hsla(1, 2%, 3%, 0.5)\" \
+         transform=\"rotate(45) translate(1 2) scale(2) matrix(1 0 0 1 0 0) skewX(3)\"/></svg></p>",
+    );
+    let svg = one_svg(&b);
+    for v in [
+        "fill=\"url(#g)\"",
+        "stroke=\"rgb(1, 2, 3)\"",
+        "stop-color=\"hsla(1, 2%, 3%, 0.5)\"",
+        "transform=\"rotate(45) translate(1 2) scale(2) matrix(1 0 0 1 0 0) skewX(3)\"",
+    ] {
+        assert!(svg.contains(v), "{v} in {svg}");
+    }
+    assert!(
+        losses_with(&b, "may look different").is_empty(),
+        "{:?}",
+        b.losses
+    );
+}
+
+#[test]
+fn only_c0_and_space_are_trimmed_from_an_address() {
+    // U+00A0 and U+3000 are no white space to a URL parser: a relative address, not `#c`.
+    let b = read(
+        "<p><svg><defs><circle id=\"c\" r=\"1\"/></defs><rect width=\"1\"/>\
+         <use href=\"\u{a0}#c\"/><use xlink:href=\"\u{3000}#c\"/><use href=\" #c \"/></svg></p>",
+    );
+    let svg = one_svg(&b);
+    assert!(
+        !svg.contains('\u{a0}') && !svg.contains('\u{3000}'),
+        "{svg}"
+    );
+    // A space is trimmed: the address is written without it.
+    assert!(svg.contains("<use href=\"#c\"></use>"), "{svg}");
+    assert_eq!(svg.matches("<use").count(), 3, "{svg}");
+    // In a file the page carries, a raster data: picture behind U+00A0 is left out, counted.
+    let inner = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\"/>\
+         <image href=\"\u{a0}{}\"/></svg>",
+        png_url(4, 4)
+    );
+    let b = read(&format!(
+        "<p><img alt=\"x\" src=\"data:image/svg+xml;base64,{}\"></p>",
+        b64(inner.as_bytes())
+    ));
+    let svg = one_svg(&b);
+    assert!(!svg.contains("data:image/png"), "{svg}");
+    counted(&b, "outside the picture", 1);
+}
+
+#[test]
+fn script_links_in_defs_and_hidden_groups_are_counted() {
+    let b = read(
+        "<p><svg><rect width=\"1\"/><defs><a href=\"javascript:TOKD1()\"><text>a</text></a></defs>\
+         <g display=\"none\"><a href=\"vbscript:TOKD2\"><text>b</text></a></g></svg></p>",
+    );
+    clean_of(&b, &["TOKD"]);
+    counted(&b, "event handlers", 2);
+}
+
+#[test]
+fn an_object_with_a_script_address_is_counted() {
+    let b = read("<p><object type=\"image/png\" data=\"javascript:TOKO()\">The chart</object></p>");
+    clean_of(&b, &["TOKO"]);
+    let l = one_loss(&b, "object elements", LossReason::NotImplemented);
+    assert!(l.what.starts_with("1 "), "{}", l.what);
+}
+
+#[test]
+fn an_xml_stylesheet_instruction_in_a_file_is_counted() {
+    // Before the root and inside it.
+    for inner in [
+        "<?xml version=\"1.0\"?><?xml-stylesheet href=\"https://evil.example/TOKPI.css\"?>\
+         <svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\"/></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><?xml-stylesheet href=\"TOKPI2.css\"?>\
+         <?other x?><rect width=\"1\"/></svg>",
+    ] {
+        let b = read(&format!(
+            "<p><img alt=\"x\" src=\"data:image/svg+xml;base64,{}\"></p>",
+            b64(inner.as_bytes())
+        ));
+        clean_of(&b, &["TOKPI"]);
+        counted(&b, "may look different", 1);
+    }
+}
+
+#[test]
+fn a_file_over_the_svg_limit_is_a_limit_loss_both_ways() {
+    let inner = "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\"/></svg>";
+    let page = format!(
+        "<p><img alt=\"x\" src=\"data:image/svg+xml;base64,{}\"></p>",
+        b64(inner.as_bytes())
+    );
+    let size = one_svg(&read(&page)).len();
+    let at = |max: usize| {
+        read_with(
+            &page,
+            &Caps {
+                max_svg_bytes: max,
+                ..Caps::default()
+            },
+        )
+    };
+    let fits = at(size);
+    assert_eq!(fits.assets.len(), 1);
+    let over = at(size - 1);
+    assert!(over.assets.is_empty());
+    let l = one_loss(&over, "SVG bytes", LossReason::Limit);
+    assert!(l.what.starts_with("1 "), "{}", l.what);
+    assert!(losses_with(&over, "do not parse").is_empty());
+}
+
+#[test]
+fn a_file_cut_by_a_parse_cap_is_a_limit_loss() {
+    let inner = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">{}<rect width=\"1\"/>{}</svg>",
+        "<g>".repeat(400),
+        "</g>".repeat(400)
+    );
+    let b = read(&format!(
+        "<p><img alt=\"x\" src=\"data:image/svg+xml;base64,{}\"></p>",
+        b64(inner.as_bytes())
+    ));
+    assert!(b.assets.is_empty());
+    assert!(losses_with(&b, "do not parse").is_empty(), "{:?}", b.losses);
+    let l = one_loss(&b, "depth", LossReason::Limit);
+    assert!(l.what.starts_with("1 "), "{}", l.what);
+}
+
+#[test]
+fn noncharacters_are_replaced_so_the_file_is_well_formed() {
+    let b = read("<p><svg><rect width=\"1\"/><text>a\u{fffe}b\u{ffff}c</text></svg></p>");
+    let svg = one_svg(&b);
+    assert!(
+        !svg.contains('\u{fffe}') && !svg.contains('\u{ffff}'),
+        "{svg}"
+    );
+    let file = htmlparts::clean_svg(svg.as_bytes(), &Caps::default(), &mut || true);
+    assert!(!file.unreadable, "{file:?}");
+    assert!(file.markup.is_some());
+}
+
+#[test]
+fn a_link_with_no_text_adds_no_drawn_text() {
+    let b = read("<h1>T</h1><p><svg><a href=\"#r\"><rect id=\"r\" width=\"1\"/></a></svg></p>");
+    let all = plain_text(&paragraph_inlines(&b));
+    assert!(!all.contains("Text in the picture"), "{all}");
+    assert!(!all.contains("#r"), "{all}");
+}

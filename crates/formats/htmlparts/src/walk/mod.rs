@@ -201,6 +201,8 @@ pub struct WalkFacts {
     /// Links and pictures in the fallback of an `object` that is a picture: its fallback is
     /// the picture's alt text, they are not read.
     pub object_fallback_parts: u32,
+    /// `object` elements whose `data` is a script address (not run; the fallback is read).
+    pub script_objects: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
     /// Table descriptions and picture captions (`aria-describedby` text) left out because the
@@ -753,6 +755,7 @@ struct Walker<'a> {
     svg_left_out: u32,
     math_links: u32,
     object_fallback_parts: u32,
+    script_objects: u32,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -893,6 +896,7 @@ pub fn walk(
         svg_left_out: 0,
         math_links: 0,
         object_fallback_parts: 0,
+        script_objects: 0,
         stopped: false,
     };
     let mut stopped = false;
@@ -1031,8 +1035,12 @@ pub fn walk(
                 } else if local == "video" || local == "audio" {
                     w.media(id, if local == "video" { "video" } else { "audio" });
                     skip_children = true;
-                } else if local == "object" && w.object_picture(id) {
-                    skip_children = true;
+                } else if local == "object" {
+                    // A script address is not run: counted, the fallback is read.
+                    if tree.attr(id, "data").is_some_and(svg::script_scheme) {
+                        w.script_objects = w.script_objects.saturating_add(1);
+                    }
+                    skip_children = w.object_picture(id);
                 }
                 if region {
                     // The region around the element ends after the element's own end.
@@ -1069,7 +1077,9 @@ pub fn walk(
                     stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
                 }
             }
-            NodeKind::Document | NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {}
+            NodeKind::Document
+            | NodeKind::Doctype { .. }
+            | NodeKind::ProcessingInstruction { .. } => {}
         }
     }
     w.stopped = stopped;
@@ -1103,6 +1113,7 @@ pub fn walk(
             svg_left_out: w.svg_left_out,
             math_links: w.math_links,
             object_fallback_parts: w.object_fallback_parts,
+            script_objects: w.script_objects,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,
