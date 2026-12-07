@@ -210,7 +210,8 @@ impl Messages {
         };
         match check(address, &stamp) {
             Some(leaves) => {
-                self.losses.clear();
+                // The losses of the listing stay: the listing was made in this run, and the
+                // journal's lines of them are replaced by these (see `Run::walk`).
                 self.carried = Some(leaves);
                 self.stamp = Some(stamp);
                 true
@@ -759,12 +760,6 @@ fn is_uuid(name: &str) -> bool {
         })
 }
 
-/// `V` and a number: the folder of an Apple Mail store (`V2` up to `V10` so far).
-fn is_version_dir(name: &str) -> bool {
-    name.strip_prefix('V')
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-}
-
 /// Whether the folder `name` in an Apple Mail mailbox is its storage (its `Messages/`, its
 /// `Attachments/` or its `<uuid>/` data folder), walked for the mailbox's messages and never a
 /// level.
@@ -783,23 +778,20 @@ pub(super) fn apple_root_name(name: &str) -> String {
     level_title(name, DirKind::AppleMailbox, None)
 }
 
-/// The account of a mailbox, as the store layout shows it: the folder right below an Apple
-/// Mail store folder (`V<n>/<account>/`), else the nearest folder above the mailbox that Apple
-/// Mail names by a UUID and that holds mailboxes. `root` is the run root (its name and kind),
-/// `chain` the folders below it down to the mailbox itself, each with its kind. `None` when the
-/// layout shows no account (a single mailbox, a plain folder of mailboxes).
+/// The account of a mailbox, as the store layout shows it: the nearest folder above the
+/// mailbox that Apple Mail names by a UUID and that holds mailboxes (an account folder,
+/// `V<n>/<uuid>/`, the run root too). `root` is the run root (its name and kind), `chain` the
+/// folders below it down to the mailbox itself, each with its kind. `None` when the layout
+/// shows no such folder (a single mailbox, a plain folder of mailboxes). A folder with any other
+/// name is never an account, even right below `V<n>`: older stores name account folders by
+/// type and address (`IMAP-anne@example.org`), and an address is never written as an account;
+/// such a folder stays a segment of the mailbox's path.
 pub(super) fn apple_account(root: (&str, DirKind), chain: &[(String, DirKind)]) -> Option<String> {
     let all: Vec<(&str, DirKind)> = std::iter::once(root)
         .chain(chain.iter().map(|(n, k)| (n.as_str(), *k)))
         .collect();
     // The folders above the mailbox.
     let above = &all[..all.len().saturating_sub(1)];
-    if let Some(at) = above
-        .iter()
-        .position(|(name, kind)| *kind == DirKind::AppleStore && is_version_dir(name))
-    {
-        return above.get(at + 1).map(|(name, _)| (*name).to_string());
-    }
     above
         .iter()
         .rev()
@@ -917,8 +909,14 @@ impl AppleBox<'_> {
         let entries = match self.folder.entries() {
             Ok(entries) => entries,
             Err(e) => {
-                out.losses
-                    .push(self.loss("", rel(self.dirs, &[]), "folder", &reason(&e)));
+                // The mailbox folder itself: its line is the level's own, as the entry limit's.
+                out.losses.push(WalkLoss {
+                    address: self.address.to_string(),
+                    parent: self.address.to_string(),
+                    source_rel: rel(self.dirs, &[]),
+                    what: "folder".to_string(),
+                    why: reason(&e),
+                });
                 out.unknown.push(self.address.to_string());
                 return (found, parts);
             }
@@ -1044,6 +1042,12 @@ impl AppleBox<'_> {
                     let mut entries = Vec::new();
                     let mut sub_dirs = dirs.clone();
                     sub_dirs.push(name.clone());
+                    if sub_dirs.len() as u64 > u64::from(self.limits.max_walk_depth) {
+                        let why =
+                            format!("folder deeper than {} levels", self.limits.max_walk_depth);
+                        lose("folder", &why, 0, 0);
+                        continue;
+                    }
                     match folder.sub_os(&name) {
                         Ok(sub) => self.tree(&sub, &sub_dirs, out, &mut entries),
                         Err(e) => {
@@ -1086,8 +1090,11 @@ impl AppleBox<'_> {
 
     /// Every entry below the parts folder `folder` (reached through `dirs`), each with its size
     /// and time, for the stamp of its partial message: a part file that comes, goes or changes
-    /// reads the message again. Folders deeper than the walk depth are not listed (the read
-    /// does not look there either), a folder that cannot be listed leaves the mailbox unknown.
+    /// reads the message again. What is not listed is a not-read line, never a silent gap: a
+    /// folder deeper than the walk depth (in the stamp by its name, as `scan_dir` does), a
+    /// folder that cannot be opened or listed and an entry whose metadata cannot be read (both
+    /// leave the mailbox unknown), a link or special file (the read takes only regular files),
+    /// and a hidden entry. A stop ends the listing at the next entry.
     fn tree(
         &self,
         folder: &Folder,
@@ -1095,9 +1102,6 @@ impl AppleBox<'_> {
         out: &mut Messages,
         entries: &mut Vec<(String, u64, i128)>,
     ) {
-        if dirs.len() as u64 > u64::from(self.limits.max_walk_depth) {
-            return;
-        }
         let here = rel(dirs, &[]);
         let mut listed = match folder.entries() {
             Ok(listed) => listed,
@@ -1111,19 +1115,55 @@ impl AppleBox<'_> {
         };
         self.count(&mut listed, &here, out);
         for (name, _) in listed {
+            if self.opts.cancelled() {
+                out.cancelled = true;
+                return;
+            }
+            let lossy = label(&name);
             let at = rel(dirs, &[&name]);
+            let mut lose = |what: &str, why: &str| {
+                out.losses.push(self.loss(&lossy, at.clone(), what, why));
+            };
+            if !self.opts.include_hidden && name.as_encoded_bytes().first() == Some(&b'.') {
+                lose("file", HIDDEN_WHY);
+                entries.push((at, 0, 0));
+                continue;
+            }
             match folder.meta(&name) {
-                Ok(Some(meta)) if meta.kind == EntryKind::Dir && !meta.symlink => {
+                Ok(Some(meta)) if meta.symlink => {
+                    lose("symbolic link", "symbolic link, not followed");
                     entries.push((at, 0, 0));
+                }
+                Ok(Some(meta)) if meta.kind == EntryKind::Dir => {
+                    entries.push((at.clone(), 0, 0));
                     let mut sub_dirs = dirs.to_vec();
                     sub_dirs.push(name.clone());
-                    if let Ok(sub) = folder.sub_os(&name) {
-                        self.tree(&sub, &sub_dirs, out, entries);
+                    if sub_dirs.len() as u64 > u64::from(self.limits.max_walk_depth) {
+                        let why =
+                            format!("folder deeper than {} levels", self.limits.max_walk_depth);
+                        lose("folder", &why);
+                        continue;
+                    }
+                    match folder.sub_os(&name) {
+                        Ok(sub) => self.tree(&sub, &sub_dirs, out, entries),
+                        Err(e) => {
+                            lose("folder", &reason(&e));
+                            out.unknown.push(self.address.to_string());
+                        }
                     }
                 }
-                Ok(Some(meta)) => entries.push((at, meta.size, meta.modified_ns)),
-                Ok(None) => {}
-                Err(_) => out.unknown.push(self.address.to_string()),
+                Ok(Some(meta)) if meta.kind == EntryKind::File => {
+                    entries.push((at, meta.size, meta.modified_ns));
+                }
+                Ok(Some(_)) => {
+                    lose("special file", "not a regular file");
+                    entries.push((at, 0, 0));
+                }
+                Ok(None) => lose("file", "gone while the folder was listed"),
+                Err(e) => {
+                    lose("file", &reason(&e));
+                    out.unknown.push(self.address.to_string());
+                }
             }
         }
     }

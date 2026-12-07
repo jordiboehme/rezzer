@@ -817,6 +817,43 @@ fn at_or_under(key: &str, level: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// The journal keys of the walk losses `losses`, in order: `<level>//<name>`, and `#2`, `#3`
+/// for a second and third loss of one name (the walk gives at most one, but a key is never
+/// shared).
+fn loss_keys(losses: &[WalkLoss]) -> Vec<String> {
+    let mut keys: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(losses.len());
+    for loss in losses {
+        let name = loss
+            .address
+            .strip_prefix(&format!("{}/", loss.parent))
+            .unwrap_or(if loss.address == loss.parent {
+                ""
+            } else {
+                &loss.address
+            });
+        let base = format!("{}//{name}", loss.parent);
+        let mut key = base.clone();
+        let mut n = 2;
+        while !keys.insert(key.clone()) {
+            key = format!("{base}#{n}");
+            n += 1;
+        }
+        out.push(key);
+    }
+    out
+}
+
+/// The message lines of an unchanged mailbox (see [`Run::mailbox_unchanged`]).
+struct MailboxLines {
+    /// The journal keys of its message units.
+    units: Vec<String>,
+    /// Their output leaves.
+    leaves: Vec<String>,
+    /// The journal keys of its walk losses in its message folders.
+    losses: Vec<String>,
+}
+
 /// The journal's lines by the address of their level, for [`Run::mailbox_unchanged`]: one pass
 /// over the journal, so each mailbox looks only at its own lines.
 fn lines_by_parent(entries: &BTreeMap<String, Entry>) -> HashMap<&str, Vec<(&str, &Entry)>> {
@@ -1984,6 +2021,8 @@ impl Run<'_> {
         let limits = &ctx.pipeline.config().limits;
         let mut walked;
         let mut mailbox_carried = Carried::default();
+        // The loss lines of carried mailboxes, carried unless this walk names them again.
+        let mut box_losses: Vec<String> = Vec::new();
         let mut found: Vec<Archive> = Vec::new();
         match (&ctx.src_root, &ctx.top) {
             (Some(root), _) => {
@@ -2041,12 +2080,11 @@ impl Run<'_> {
                 let lines = lines_by_parent(&self.entries);
                 let mut boxes = Carried::default();
                 let mut check = |address: &str, stamp: &str| {
-                    let (keys, leaves, units, not_read) =
-                        self.mailbox_unchanged(&lines, address, stamp)?;
-                    boxes.keys.extend(keys);
-                    boxes.units += units;
-                    boxes.not_read += not_read;
-                    Some(leaves)
+                    let lines = self.mailbox_unchanged(&lines, address, stamp)?;
+                    boxes.units += lines.units.len() as u64;
+                    boxes.keys.extend(lines.units);
+                    box_losses.extend(lines.losses);
+                    Some(lines.leaves)
                 };
                 walked = walk_folder_mail(
                     root,
@@ -2190,6 +2228,16 @@ impl Run<'_> {
             (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
         });
         walked.unknown_levels.sort();
+        // A carried mailbox's losses of its listing were named again by this walk, which
+        // listed it: those lines are this walk's, the others (from reading its messages) are
+        // carried.
+        let fresh: HashSet<String> = loss_keys(&walked.losses).into_iter().collect();
+        for k in box_losses {
+            if !fresh.contains(&k) {
+                carried.keys.push(k);
+                carried.not_read += 1;
+            }
+        }
         Ok((walked, carried))
     }
 
@@ -2457,9 +2505,10 @@ impl Run<'_> {
     /// The message lines of the mailbox at `address` when the journal holds it unchanged at
     /// `stamp`: its level line has this stamp (stored only after a run that walked its message
     /// list whole and ended clean) and these settings, and no message line would be read
-    /// again (see [`unchanged`]: the reader, a cut, an output that is gone). Gives the journal
-    /// keys to carry, the output leaves of the message units, and the counts of unit and
-    /// not-read lines. `lines` are the journal's lines by parent ([`lines_by_parent`]).
+    /// again (see [`unchanged`]: the reader, a cut, an output that is gone). Gives its message
+    /// lines: the unit keys to carry, their output leaves, and its loss lines (carried unless
+    /// this run's walk names them again). `lines` are the journal's lines by parent
+    /// ([`lines_by_parent`]).
     ///
     /// Only the mailbox's own message lines count and are carried ([`is_message_line`]): its
     /// child levels (a Maildir++ `.Sent`, a child `.mbox`) and the plain files next to its
@@ -2470,7 +2519,7 @@ impl Run<'_> {
         lines: &HashMap<&str, Vec<(&str, &Entry)>>,
         address: &str,
         stamp: &str,
-    ) -> Option<(Vec<String>, Vec<String>, u64, u64)> {
+    ) -> Option<MailboxLines> {
         let ctx = self.ctx;
         let level = self.entries.get(address)?;
         if level.kind != JournalKind::Level
@@ -2481,7 +2530,11 @@ impl Run<'_> {
         }
         let registry = ctx.pipeline.registry();
         let password = ctx.request.password.is_some();
-        let (mut keys, mut leaves, mut units, mut not_read) = (Vec::new(), Vec::new(), 0, 0);
+        let mut got = MailboxLines {
+            units: Vec::new(),
+            leaves: Vec::new(),
+            losses: Vec::new(),
+        };
         for (k, e) in lines.get(address).map_or(&[][..], Vec::as_slice) {
             match is_message_line(k, e, &level.source) {
                 MessageLine::No => {}
@@ -2493,18 +2546,14 @@ impl Run<'_> {
                         return None;
                     }
                     let leaf = k.strip_prefix(address)?.strip_prefix('/')?;
-                    leaves.push(leaf.to_string());
-                    keys.push((*k).to_string());
-                    units += 1;
+                    got.leaves.push(leaf.to_string());
+                    got.units.push((*k).to_string());
                 }
-                MessageLine::Loss => {
-                    keys.push((*k).to_string());
-                    not_read += 1;
-                }
+                MessageLine::Loss => got.losses.push((*k).to_string()),
                 MessageLine::NotRead => return None,
             }
         }
-        Some((keys, leaves, units, not_read))
+        Some(got)
     }
 
     /// Takes every line at or under the unchanged container `address` over as it is.
@@ -2579,24 +2628,9 @@ impl Run<'_> {
             }
             self.record(e)?;
         }
-        let mut keys = BTreeSet::new();
-        for loss in &walked.losses {
-            let name = loss
-                .address
-                .strip_prefix(&format!("{}/", loss.parent))
-                .unwrap_or(if loss.address == loss.parent {
-                    ""
-                } else {
-                    &loss.address
-                });
-            let base = format!("{}//{name}", loss.parent);
-            // Two losses of one name (the walk gives at most one, but a key is never shared).
-            let mut key = base.clone();
-            let mut n = 2;
-            while !keys.insert(key.clone()) {
-                key = format!("{base}#{n}");
-                n += 1;
-            }
+        let keys = loss_keys(&walked.losses);
+        for (loss, key) in walked.losses.iter().zip(&keys) {
+            let key = key.clone();
             let mut e = ctx.entry(
                 JournalKind::NotRead,
                 key,

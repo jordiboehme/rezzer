@@ -26,8 +26,8 @@
 mod file;
 
 pub use file::{
-    AttachmentFiles, FileReport, MailError, MailWritten, convert_file, is_mail_file, read_inline,
-    write_mail,
+    AttachmentFiles, EMLX_TAIL_NOTE, FileReport, MailError, MailWritten, convert_file,
+    is_mail_file, read_inline, write_mail,
 };
 
 use std::ffi::OsStr;

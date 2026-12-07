@@ -479,7 +479,17 @@ impl State<'_, '_> {
         let dir = kind.dir.filter(|d| is_mailbox(*d))?;
         let unknown = || Some((mailstore::MailboxPath(Vec::new()), false));
         match mailstore::mailbox_path(self.root_kind, &kind.chain) {
-            Some(path) if !path.0.is_empty() => Some((path, true)),
+            // Below a run root that is an Apple mailbox: Apple Mail shows the child under the
+            // root's mailbox (`Foo/B`), and the root's own messages are named `Foo`.
+            Some(mut path) if !path.0.is_empty() => {
+                if self.root_kind == mailstore::DirKind::AppleMailbox {
+                    let name = mailbox::apple_root_name(&self.root_name);
+                    if !(name.is_empty() || name == "." || name == "..") {
+                        path.0.insert(0, name);
+                    }
+                }
+                Some((path, true))
+            }
             Some(_) => {
                 let name = if dir == mailstore::DirKind::AppleMailbox {
                     mailbox::apple_root_name(&self.root_name)

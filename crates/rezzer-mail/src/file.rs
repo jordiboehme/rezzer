@@ -509,9 +509,7 @@ impl MailFile {
         if !after.is_empty() && !emlx_plist_follows(&after) {
             notes.push(Loss {
                 location: "document".to_string(),
-                what: "emlx: the bytes after the counted message are no property list: the \
-                       count may be wrong, the message may be cut"
-                    .to_string(),
+                what: EMLX_TAIL_NOTE.to_string(),
                 why: LossReason::Damaged,
                 severity: Severity::Warning,
             });
@@ -688,6 +686,11 @@ fn is_apple_storage(name: &str) -> bool {
         });
     name == "Data" || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())) || uuid
 }
+
+/// The note of an `.emlx` whose bytes after the counted message are no property list. A folder
+/// run gives the same note for a message of a mailbox.
+pub const EMLX_TAIL_NOTE: &str = "emlx: the bytes after the counted message are no property \
+                                  list: the count may be wrong, the message may be cut";
 
 /// The suffix Apple Mail gives a message whose attachment bodies are stored outside it.
 const PARTIAL_SUFFIX: &str = ".partial.emlx";

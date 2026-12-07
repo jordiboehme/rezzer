@@ -1602,3 +1602,279 @@ fn a_single_apple_mailbox_has_no_account() {
     let w = walk(&md);
     assert_eq!(w.units[0].mail.as_ref().unwrap().account, None);
 }
+
+// Fix round 1 of Task 17a-2.
+
+/// A pipeline that reads text and mail with `limits`, without a cache.
+fn pipeline_with(limits: Limits) -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    Pipeline::new(
+        Config {
+            cache: false,
+            limits,
+            ..Config::default()
+        },
+        registry,
+    )
+}
+
+/// The last line of every address in the journal of `run_dir`.
+fn final_lines(run_dir: &Path) -> std::collections::BTreeMap<String, rezzer_collection::Entry> {
+    journal(run_dir)
+        .into_iter()
+        .map(|e| (e.address.clone(), e))
+        .collect()
+}
+
+/// The not-read lines of the journal's final state: (address, why).
+fn not_read_lines(run_dir: &Path) -> Vec<(String, String)> {
+    final_lines(run_dir)
+        .into_values()
+        .filter(|e| e.kind == rezzer_collection::JournalKind::NotRead)
+        .map(|e| (e.address, e.why.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn a_depth_loss_stays_with_a_carried_mailbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("deep@example.org"), "deep");
+    put(&src, "Box.mbox/Messages/1.emlx", &emlx(&m, 1));
+    let limits = Limits {
+        max_walk_depth: 1,
+        ..Limits::default()
+    };
+    let opts = convert_opts(&src, &out);
+    for run in 1..=3 {
+        let r = convert(&pipeline_with(limits.clone()), &opts).unwrap();
+        // Info.plist and the Messages folder past the depth.
+        assert_eq!(r.summary.not_read, 2, "run {run}: {r:?}");
+        let lines = not_read_lines(&r.run_dir);
+        assert!(
+            lines
+                .iter()
+                .any(|(a, why)| a == "src/Box.mbox//Messages" && why.contains("deeper than 1")),
+            "run {run}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn parts_folders_that_are_not_listed_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    apple_mailbox(root, "Box.mbox");
+    put(
+        root,
+        "Box.mbox/Messages/5.partial.emlx",
+        &emlx(&partial_message(), 1),
+    );
+    put(root, "Box.mbox/Attachments/5/2/deep/big.txt", b"deep part");
+    let walk_with = |depth: u32| {
+        let limits = Limits {
+            max_walk_depth: depth,
+            ..Limits::default()
+        };
+        let folder = Folder::open(root).unwrap().unwrap();
+        walk_folder(&folder, "run", &limits, &WalkOptions::default()).unwrap()
+    };
+    // `Box.mbox/Attachments/5/2/deep` is five folders down: cut at a depth of 4, named.
+    let w = walk_with(4);
+    assert_eq!(w.units.len(), 1);
+    let lost = losses(&w);
+    assert!(
+        lost.iter()
+            .any(|(a, why)| *a == "run/Box.mbox/deep" && why.contains("deeper than 4")),
+        "{lost:?}"
+    );
+    // At a depth of 5 it is listed: no such line.
+    let w = walk_with(5);
+    assert!(
+        !losses(&w).iter().any(|(_, why)| why.contains("deeper")),
+        "{:?}",
+        losses(&w)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parts_folder_that_cannot_be_opened_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    apple_mailbox(root, "Box.mbox");
+    put(
+        root,
+        "Box.mbox/Messages/5.partial.emlx",
+        &emlx(&partial_message(), 1),
+    );
+    put(root, "Box.mbox/Attachments/5/2/big.txt", b"part");
+    let part = root.join("Box.mbox/Attachments/5/2");
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let w = walk(root);
+    std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let lost = losses(&w);
+    assert!(
+        lost.iter()
+            .any(|(a, why)| *a == "run/Box.mbox/2" && why.contains("permission denied")),
+        "{lost:?}"
+    );
+    assert_eq!(w.unknown_levels, ["run/Box.mbox"]);
+}
+
+#[test]
+fn a_child_of_an_mbox_run_root_is_below_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Foo.mbox");
+    put(&root, "Info.plist", plist(1).as_bytes());
+    let own = mail(Some("own@example.org"), "own");
+    let child = mail(Some("child@example.org"), "child");
+    put(&root, "Messages/1.emlx", &emlx(&own, 1));
+    apple_mailbox(&root, "B.mbox");
+    put(&root, "B.mbox/Messages/2.emlx", &emlx(&child, 1));
+    let w = walk(&root);
+    let folder = |address: &str| unit(&w, address).mail.as_ref().unwrap().folder.clone();
+    assert_eq!(folder(&format!("run/{}", emlx_key(&own))), path(&["Foo"]));
+    assert_eq!(
+        folder(&format!("run/B.mbox/{}", emlx_key(&child))),
+        path(&["Foo", "B"])
+    );
+    let title = w
+        .levels
+        .iter()
+        .find(|l| l.address == "run/B.mbox")
+        .map(|l| l.title.as_str());
+    assert_eq!(title, Some("Foo/B"));
+}
+
+#[test]
+fn a_named_account_folder_gives_no_mail_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let named = "IMAP-anne@example.org";
+    apple_mailbox(root, &format!("V10/{ACCOUNT_A}/INBOX.mbox"));
+    let u = mail(Some("u@example.org"), "u");
+    let n = mail(Some("n@example.org"), "n");
+    put(
+        root,
+        &format!("V10/{ACCOUNT_A}/INBOX.mbox/Messages/1.emlx"),
+        &emlx(&u, 1),
+    );
+    apple_mailbox(root, &format!("V10/{named}/INBOX.mbox"));
+    put(
+        root,
+        &format!("V10/{named}/INBOX.mbox/Messages/2.emlx"),
+        &emlx(&n, 1),
+    );
+    let w = walk(root);
+    let item = |address: String| unit(&w, &address).mail.clone().unwrap();
+    let a = item(format!("run/V10/{ACCOUNT_A}/INBOX.mbox/{}", emlx_key(&u)));
+    assert_eq!(a.account.as_deref(), Some(ACCOUNT_A));
+    let b = item(format!("run/V10/{named}/INBOX.mbox/{}", emlx_key(&n)));
+    // A named folder may hold an address: never an account, it stays a folder segment.
+    assert_eq!(b.account, None);
+    assert_eq!(b.folder, path(&[named, "INBOX"]));
+    // A store whose V10 holds no UUID folder at all: no account either.
+    let other = tempfile::tempdir().unwrap();
+    apple_mailbox(other.path(), &format!("V10/{named}/INBOX.mbox"));
+    put(
+        other.path(),
+        &format!("V10/{named}/INBOX.mbox/Messages/2.emlx"),
+        &emlx(&n, 1),
+    );
+    let w = walk(other.path());
+    assert_eq!(w.units.len(), 1);
+    assert_eq!(w.units[0].mail.as_ref().unwrap().account, None);
+}
+
+#[test]
+fn a_deleted_document_of_a_carried_mailbox_is_written_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("back@example.org"), "back");
+    put(&src, "Box.mbox/Messages/1.emlx", &emlx(&m, 1));
+    let opts = convert_opts(&src, &out);
+    convert(&mail_pipeline(), &opts).unwrap();
+    let doc = out.join(format!("mail/{}.md", emlx_key(&m)));
+    let bytes = std::fs::read(&doc).unwrap();
+    std::fs::remove_file(&doc).unwrap();
+    let again = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&again), (1, 0, 0), "{again:?}");
+    assert_eq!(std::fs::read(&doc).unwrap(), bytes);
+}
+
+#[test]
+fn a_message_that_was_not_read_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("retry@example.org"), "retry");
+    put(&src, "Box.mbox/Messages/1.emlx", &emlx(&m, 1));
+    let mut opts = convert_opts(&src, &out);
+    opts.hooks.open_error = Some(Arc::new(|_: &str| Some("injected".to_string())));
+    let first = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(first.summary.read, 0, "{first:?}");
+    opts.hooks.open_error = None;
+    let (second, headers) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&second), (1, 0, 0), "{second:?}");
+    #[cfg(debug_assertions)]
+    assert!(headers.is_some_and(|n| n > 0), "walked again: {headers:?}");
+}
+
+#[test]
+fn a_part_file_changed_in_place_reads_the_message_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    put(
+        &src,
+        "Box.mbox/Messages/77.partial.emlx",
+        &emlx(&partial_message(), 1),
+    );
+    let p = "Box.mbox/Attachments/77/2/big.txt";
+    put(&src, p, b"The picture is a forty byte long text.\r\n");
+    touch(&src, p, 0);
+    let opts = convert_opts(&src, &out);
+    assert_eq!(convert(&mail_pipeline(), &opts).unwrap().summary.read, 1);
+    assert_eq!(
+        counts(&convert(&mail_pipeline(), &opts).unwrap()),
+        (0, 1, 0)
+    );
+    // The same size, new bytes and a new time.
+    put(&src, p, b"THE picture is a forty byte long text.\r\n");
+    touch(&src, p, 60);
+    let third = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&third), (1, 0, 0), "{third:?}");
+}
+
+#[test]
+fn a_mailbox_frame_note_reads_as_the_file_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let m = mail(Some("tail@example.org"), "tail");
+    let mut file = format!("{}\n", m.len()).into_bytes();
+    file.extend_from_slice(m.as_bytes());
+    file.extend_from_slice(b"not a property list\n");
+    put(&src, "Box.mbox/Messages/1.emlx", &file);
+    let report = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(report.summary.read, 1, "{report:?}");
+    let doc = std::fs::read_to_string(out.join(format!("mail/{}.md", emlx_key(&m)))).unwrap();
+    assert!(
+        doc.contains(
+            "emlx: the bytes after the counted message are no property list: the count may be \
+             wrong, the message may be cut"
+        ),
+        "{doc}"
+    );
+}

@@ -23,7 +23,7 @@
 use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use rezzer_mail::{AttachmentFiles, MailOut, MailWritten, reads_for, write_mail};
+use rezzer_mail::{AttachmentFiles, EMLX_TAIL_NOTE, MailOut, MailWritten, reads_for, write_mail};
 use rezzer_model::{
     Completeness, FormatId, Loss, LossReason, MailAddress, MailFacts, Registry, Severity,
 };
@@ -64,8 +64,7 @@ fn frame_emlx(bytes: &[u8], name: &str) -> Option<(Vec<u8>, String, Option<Loss>
     let tail = &bytes[end..bytes.len().min(end.saturating_add(EMLX_TAIL_SNIFF_BYTES))];
     let note = (!mailstore::plist_follows(tail)).then(|| Loss {
         location: "document".to_string(),
-        what: "emlx: the bytes after the counted message are no property list: the count may                be wrong, the message may be cut"
-            .to_string(),
+        what: EMLX_TAIL_NOTE.to_string(),
         why: LossReason::Damaged,
         severity: Severity::Warning,
     });
