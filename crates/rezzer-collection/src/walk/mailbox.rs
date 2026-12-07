@@ -555,13 +555,12 @@ pub(super) fn is_maildir(kind: DirKind) -> bool {
 }
 
 /// The name a Maildir++ child folder (`.Archive.2019`) is planned under in its level: its
-/// mailbox segments joined with `.` (`Archive.2019`; `.Entw&APw-rfe` is `Entwürfe`), so the
-/// output folder is not hidden. A name that does not split loses its leading dot only.
+/// folder name without the leading dot (`Archive.2019`), so the output folder is not hidden.
+/// It comes from the name on disk, never from the decoded mailbox name: two folders whose
+/// mailbox names agree (`.A&-` and `.A&` both read `A&`) keep two names. The caller keeps the
+/// dotted name when this one is taken by a sibling.
 pub(super) fn maildirpp_leaf(name: &str) -> String {
-    match mailstore::maildirpp_path(name) {
-        Some(parts) => parts.join("."),
-        None => name.strip_prefix('.').unwrap_or(name).to_string(),
-    }
+    name.strip_prefix('.').unwrap_or(name).to_string()
 }
 
 /// The title of a level: a mailbox's name, or the folder name with the `.mbox` or `.sbd` of a
@@ -700,7 +699,9 @@ mod tests {
     fn maildirpp_children_are_planned_without_their_dot() {
         assert_eq!(maildirpp_leaf(".Sent"), "Sent");
         assert_eq!(maildirpp_leaf(".Archive.2019"), "Archive.2019");
-        assert_eq!(maildirpp_leaf(".Entw&APw-rfe"), "Entwürfe");
+        assert_eq!(maildirpp_leaf(".Entw&APw-rfe"), "Entw&APw-rfe");
+        assert_eq!(maildirpp_leaf(".A&-"), "A&-");
+        assert_eq!(maildirpp_leaf(".A&"), "A&");
         assert_eq!(maildirpp_leaf(".Archive..2019"), "Archive..2019");
     }
 }

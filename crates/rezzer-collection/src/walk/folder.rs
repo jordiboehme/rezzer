@@ -666,6 +666,19 @@ impl State<'_, '_> {
             }
         }
 
+        // A planned name another entry of the folder has (`.Sent` next to `Sent`) gives way: the
+        // dotted folder is planned under its own name, which the file system keeps unique.
+        let taken: Vec<OsString> = named
+            .iter()
+            .filter(|(_, _, _, planned)| planned.is_some())
+            .filter_map(|(_, _, _, planned)| planned.clone())
+            .filter(|p| named.iter().any(|(n, ..)| n == p))
+            .collect();
+        for (_, _, _, planned) in &mut named {
+            if planned.as_ref().is_some_and(|p| taken.contains(p)) {
+                *planned = None;
+            }
+        }
         let mut names: Vec<Sibling> = named
             .iter()
             .map(|(name, dir, _, planned)| Sibling {

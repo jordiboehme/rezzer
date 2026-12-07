@@ -637,3 +637,57 @@ fn an_unreadable_message_leaves_its_mailbox_unknown() {
     assert!(w.unknown_levels.is_empty(), "{:?}", w.unknown_levels);
     assert_eq!(w.losses.len(), 1);
 }
+
+#[test]
+fn maildirpp_children_keep_apart_from_siblings_of_their_name() {
+    // `.Sent` next to a plain folder `Sent` and a Maildir `Drafts` next to `.Drafts`; `.A&-`
+    // and `.A&` both read as the mailbox `A&`. Every folder is a level of its own and every
+    // message a unit.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    maildir(root, "Mail");
+    let mut want = Vec::new();
+    for (n, rel) in [".Sent", ".Drafts", "Drafts", ".A&-", ".A&"]
+        .iter()
+        .enumerate()
+    {
+        maildir(root, &format!("Mail/{rel}"));
+        let m = mail(Some(&format!("k{n}@example.org")), rel);
+        put(root, &format!("Mail/{rel}/cur/{n}.host"), m.as_bytes());
+        want.push(key_of(&m));
+    }
+    put(root, "Mail/Sent/notes.txt", b"x");
+    let w = walk(root);
+    assert!(w.losses.is_empty(), "{:?}", losses(&w));
+    let mut keys: Vec<&str> = w
+        .units
+        .iter()
+        .filter_map(|u| u.mail.as_ref())
+        .map(|m| m.key.as_str())
+        .collect();
+    keys.sort_unstable();
+    want.sort();
+    assert_eq!(keys, want);
+    // Five mails and the text file of the plain `Sent`.
+    assert_eq!(w.units.len(), 6, "{:#?}", w.units);
+    let mut addresses: Vec<&str> = w.levels.iter().map(|l| l.address.as_str()).collect();
+    let n = addresses.len();
+    addresses.dedup();
+    assert_eq!(addresses.len(), n);
+    // The root, Mail and six folders below it.
+    assert_eq!(n, 8, "{addresses:?}");
+    // The plain `Sent` keeps its name; `.Sent` gives way.
+    assert!(addresses.contains(&"run/Mail/Sent"), "{addresses:?}");
+    let parents: std::collections::BTreeSet<&str> =
+        w.units.iter().map(|u| u.parent.as_str()).collect();
+    assert_eq!(parents.len(), 6, "{parents:?}");
+    // Both `A&` mailboxes are named `A&`, at their own addresses.
+    let a: Vec<&str> = w
+        .units
+        .iter()
+        .filter(|u| u.mail.as_ref().is_some_and(|m| m.folder == path(&["A&"])))
+        .map(|u| u.parent.as_str())
+        .collect();
+    assert_eq!(a.len(), 2);
+    assert_ne!(a[0], a[1]);
+}
