@@ -148,10 +148,16 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.declared_encoding = sniffed.declared.clone();
     page::provenance(&htmlparts::provenance(input.bytes), &mut out.page);
     // The input's base goes through the same guard as a `base href`.
+    // An input base cut for its length leaves the page's address unknown, as a `base href`
+    // cut for its length does: an address that needs it gets no target.
+    let mut input_unknown = None;
     let input_base = match input.base.map(|b| page::guarded_base(None, b, caps)) {
         Some(Ok(b)) => b,
         Some(Err(why)) => {
             losses::base_dropped(&why, "the input base address", caps, &mut l);
+            if let page::BaseDrop::TooLong { scheme } = why {
+                input_unknown = Some(scheme);
+            }
             None
         }
         None => None,
@@ -222,7 +228,13 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.stopped("parsing the page");
     }
 
-    let mut scan = page::scan(tree, input_base.as_ref(), caps, &mut tick);
+    let mut scan = page::scan(
+        tree,
+        input_base.as_ref(),
+        input_unknown.as_deref(),
+        caps,
+        &mut tick,
+    );
     out.page.doctype = scan.doctype.clone();
     out.page.base = scan
         .base
@@ -311,7 +323,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             losses::BODY,
             format!(
                 "{} link targets are over the limit of {} bytes and were left out; the link \
-                 text is kept",
+                 text is kept, the links are left out of the link list and the link statistics",
                 mapper.targets_cut,
                 budget.limits().max_text_bytes
             ),
@@ -323,8 +335,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             losses::LINKS,
             format!(
                 "{} link targets and {} quote cites were not stored: the addresses the page \
-                 stores reached the limit of {} bytes; their text is kept, the links are not in \
-                 the link list",
+                 stores reached the limit of {} bytes; their text is kept, the links are left \
+                 out of the link list and the link statistics",
                 mapper.targets_over_total, mapper.cites_over_total, caps.max_address_bytes
             ),
             LossReason::Limit,
@@ -366,7 +378,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         let mut what = Vec::new();
         if links_unread > 0 || cites_unread == 0 {
             what.push(format!(
-                "{links_unread} links{after} keep their text, their targets were not read"
+                "{links_unread} links{after} keep their text, their targets were not read, they \
+                 are left out of the link list and the link statistics"
             ));
         }
         if cites_unread > 0 {
@@ -448,7 +461,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{} links name an invalid host; their targets were not stored",
+                "{} links name an invalid host; their targets were not stored, they are left out \
+                 of the link list and the link statistics",
                 book.bad_host
             ),
             LossReason::Damaged,
@@ -472,7 +486,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             losses::LINKS,
             format!(
                 "{unknown_links} links and {unknown_cites} quote cites are relative to a base \
-                 address that was not used; their targets are not known and were not stored"
+                 address that was not used; their targets are not known and were not stored, the \
+                 links are left out of the link list and the link statistics"
             ),
             LossReason::Limit,
         );

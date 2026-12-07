@@ -691,7 +691,10 @@ fn a_host_that_is_not_one_gives_no_target_both_ways() {
     assert!(!format!("{bad:?}").contains("SECRET"));
     assert_eq!(
         loss_with(&bad, "invalid host"),
-        ["1 links name an invalid host; their targets were not stored"]
+        [
+            "1 links name an invalid host; their targets were not stored, they are left out of the \
+          link list and the link statistics"
+        ]
     );
     let good = read("<p><a href=\"https:/h\">t</a></p>");
     assert_eq!(good.page.link_stats.top_hosts, [("h".to_string(), 1)]);
@@ -825,7 +828,8 @@ fn a_base_longer_than_the_link_cap_is_not_used_both_ways() {
         [
             "the base address is longer than the limit of 64 bytes; it was not used",
             "1 links and 0 quote cites are relative to a base address that was not used; their \
-             targets are not known and were not stored"
+             targets are not known and were not stored, the links are left out of the link list \
+             and the link statistics"
         ]
     );
     assert_eq!(limit_losses(&long, "base address"), 2);
@@ -941,7 +945,8 @@ fn a_base_dropped_for_its_length_leaves_relative_targets_unknown() {
         loss_with(&body, "relative to a base"),
         [
             "5 links and 1 quote cites are relative to a base address that was not used; their \
-          targets are not known and were not stored"
+          targets are not known and were not stored, the links are left out of the link list \
+          and the link statistics"
         ]
     );
     assert_eq!(limit_losses(&body, "relative to a base"), 1);
@@ -992,11 +997,131 @@ fn an_authority_of_dots_has_no_target_and_keeps_no_login_text() {
         assert_eq!(
             loss_with(&body, "invalid host"),
             [
-                "3 links name an invalid host; their targets were not stored",
+                "3 links name an invalid host; their targets were not stored, they are left out \
+                 of the link list and the link statistics",
                 "3 quote cites held login details in their path or named an invalid host; they \
                  were not stored"
             ],
             "{base:?}"
         );
     }
+}
+
+#[test]
+fn an_input_base_dropped_for_its_length_leaves_relative_targets_unknown() {
+    // The input base is the page's address; cut for its length, it is not known, as a
+    // `base href` cut for its length: relative addresses get no target, none stays as written.
+    let long = format!("https://other.example/{}/", "a".repeat(9000));
+    let links = "<p><a href=\"x\">a</a> <a href=\"#s\">b</a> <a href=\"https:y\">c</a> \
+                 <a href=\"https://abs.example/z\">d</a></p>\
+                 <blockquote cite=\"c\"><p>q</p></blockquote><h2 id=s>S</h2>";
+    let want = "3 links and 1 quote cites are relative to a base address that was not used; \
+                their targets are not known and were not stored, the links are left out of the \
+                link list and the link statistics";
+    // No `base href`, and a `base href` that needs a base itself (`https:rel/` is a path on
+    // an https base): the base stays unknown.
+    for head in ["", "<base href=\"/rel/\">", "<base href=\"https:rel/\">"] {
+        let page = format!("<head>{head}</head><body>{links}</body>");
+        let body = read_with(&page, &Caps::default(), Some(&long));
+        assert_eq!(body.page.base, None, "{head}");
+        let list: Vec<&str> = body
+            .page
+            .link_list
+            .iter()
+            .map(|l| l.target.as_str())
+            .collect();
+        assert_eq!(list, ["https://abs.example/z"], "{head}");
+        assert_eq!(quote_cites(&body.blocks), [None], "{head}");
+        let blocks = format!("{:?}", body.blocks);
+        assert!(!blocks.contains("internal: true"), "{blocks}");
+        assert!(!blocks.contains("target: \"x\""), "{blocks}");
+        assert_eq!(loss_with(&body, "relative to a base"), [want], "{head}");
+        assert_eq!(
+            loss_with(&body, "input base"),
+            ["the input base address is longer than the limit of 8192 bytes; it was not used"]
+        );
+        let s = &body.page.link_stats;
+        assert_eq!(s.internal + s.external + 3, 4, "{s:?}");
+    }
+    // A `base href` that names its own address is the page's base.
+    let page = format!("<head><base href=\"https://b.example/d/\"></head><body>{links}</body>");
+    let body = read_with(&page, &Caps::default(), Some(&long));
+    assert_eq!(body.page.base.as_deref(), Some("https://b.example/d/"));
+    assert_eq!(body.page.link_list[0].target, "https://b.example/d/x");
+    assert!(loss_with(&body, "relative to a base").is_empty());
+    // An input base that fits is used.
+    let short = read_with(links, &Caps::default(), Some("https://e.org/d/p"));
+    assert_eq!(short.page.link_list[0].target, "https://e.org/d/x");
+    assert!(loss_with(&short, "relative to a base").is_empty());
+}
+
+/// The links a loss leaves out of the link list and the statistics: the first number before
+/// ` links` or ` link targets` in each loss that says so.
+fn dropped(body: &Body) -> u64 {
+    body.losses
+        .iter()
+        .filter(|l| {
+            l.what
+                .contains("left out of the link list and the link statistics")
+        })
+        .map(|l| {
+            let words: Vec<&str> = l.what.split([' ', ';']).collect();
+            let at = words
+                .windows(2)
+                .position(|w| w[1] == "links" || w[1] == "link")
+                .expect("a count");
+            words[at].parse::<u64>().expect("a number")
+        })
+        .sum()
+}
+
+#[test]
+fn the_counts_and_the_dropped_links_add_up_to_the_links_seen() {
+    let links = "<p><a href=\"x\">a</a> <a href=\"https://abs.example/z\">b</a> \
+                 <a href=\"https://a b/x\">c</a> <a href=\"https://e.org/d/q\">d</a> \
+                 <a href=\"https://other.example/a/long/address\">e</a></p>";
+    let seen = 5;
+    let check = |body: &Body, what: &str| {
+        let s = &body.page.link_stats;
+        let d = dropped(body);
+        assert!(d > 0, "{what}: {:?}", body.losses);
+        assert_eq!(
+            s.internal + s.external + d,
+            seen,
+            "{what}: {s:?} {:?}",
+            body.losses
+        );
+    };
+    // An invalid host only.
+    check(
+        &read_with(links, &Caps::default(), Some("https://e.org/d/p")),
+        "bad host",
+    );
+    // The address total: the first target fits, the rest are dropped.
+    let caps = Caps {
+        max_address_bytes: 20,
+        ..Caps::default()
+    };
+    check(&read_with(links, &caps, Some("https://e.org/d/p")), "total");
+    // A base that is not known.
+    let long = format!("https://other.example/{}/", "a".repeat(9000));
+    check(
+        &read_with(links, &Caps::default(), Some(&long)),
+        "unknown base",
+    );
+    // A target over the text size limit.
+    let small = Limits {
+        max_text_bytes: 24,
+        ..Limits::default()
+    };
+    let body = read_limited(links, Some("https://e.org/d/p"), small);
+    let cut = loss_with(&body, "link targets are over");
+    assert_eq!(
+        cut,
+        [
+            "1 link targets are over the limit of 24 bytes and were left out; the link text is \
+          kept, the links are left out of the link list and the link statistics"
+        ]
+    );
+    check(&body, "text size");
 }

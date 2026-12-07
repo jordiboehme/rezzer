@@ -160,7 +160,8 @@ fn a_stop_while_gathering_the_in_page_links_reads_no_target() {
     assert_eq!(
         l.what,
         "the read reached its time limit while gathering the in-page links; 640 links keep \
-         their text, their targets were not read"
+         their text, their targets were not read, they are left out of the link list and the \
+         link statistics"
     );
     assert!(
         !body
@@ -196,7 +197,8 @@ fn a_tiny_time_budget_stops_the_link_pass() {
         l.what,
         format!(
             "the read reached its time limit while mapping the links; {} links after that \
-             point keep their text, their targets were not read",
+             point keep their text, their targets were not read, they are left out of the link \
+             list and the link statistics",
             k - listed
         )
     );

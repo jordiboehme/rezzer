@@ -143,10 +143,10 @@ pub(crate) struct Scan {
     pub(crate) base_dropped: Option<BaseDrop>,
     /// The time ran out while the in-page link targets were gathered: `keep` misses some.
     pub(crate) links_stopped: bool,
-    /// The scheme of a `base href` that was not used for its length (lowercased). The page's
-    /// base is then not known: a browser uses that base, so the input's base is not one to
-    /// fall back to, and an address that needs a base (see [`htmlparts::needs_base`]) has no
-    /// target.
+    /// The scheme of a `base href` (or of the input's base, when no `base href` is used) that
+    /// was not used for its length (lowercased). The page's base is then not known: a browser
+    /// uses that base, so nothing else is one to fall back to, and an address that needs a base
+    /// (see [`htmlparts::needs_base`]) has no target.
     pub(crate) unknown_base: Option<String>,
 }
 
@@ -155,6 +155,7 @@ pub(crate) struct Scan {
 pub(crate) fn scan(
     tree: &Tree,
     input_base: Option<&htmlparts::Base>,
+    input_unknown: Option<&str>,
     caps: &Caps,
     tick: &mut dyn FnMut() -> bool,
 ) -> Scan {
@@ -196,7 +197,12 @@ pub(crate) fn scan(
             NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
                 "base" if first_base.is_none() => {
                     if let Some(href) = tree.attr(id, "href") {
-                        first_base = Some(guarded_base(input_base, href, caps));
+                        // Against an input base that is not known, a `base href` that needs
+                        // one is not known either.
+                        first_base = Some(match input_unknown {
+                            Some(sc) if htmlparts::needs_base(sc, href) => Ok(None),
+                            _ => guarded_base(input_base, href, caps),
+                        });
                     }
                 }
                 "a" => {
@@ -239,9 +245,13 @@ pub(crate) fn scan(
         }
         Some(Err(why)) => {
             out.base_dropped = Some(why);
+            out.unknown_base = input_unknown.map(str::to_string);
             input_base.cloned()
         }
-        _ => input_base.cloned(),
+        _ => {
+            out.unknown_base = input_unknown.map(str::to_string);
+            input_base.cloned()
+        }
     };
     let mut resolved = 0u64;
     for href in hrefs {
@@ -423,7 +433,7 @@ mod tests {
             reads += 1;
             reads < fail_at
         };
-        let scan = scan(&parsed.tree, base.as_ref(), &caps, &mut tick);
+        let scan = scan(&parsed.tree, base.as_ref(), None, &caps, &mut tick);
         (reads, scan)
     }
 

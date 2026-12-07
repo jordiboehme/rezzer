@@ -126,8 +126,8 @@ fn the_address_total_holds_both_ways() {
         address_loss(&under),
         [format!(
             "0 link targets and 1 quote cites were not stored: the addresses the page stores \
-             reached the limit of {} bytes; their text is kept, the links are not in the link \
-             list",
+             reached the limit of {} bytes; their text is kept, the links are left out \
+             of the link list and the link statistics",
             total - 1
         )]
     );
@@ -159,7 +159,8 @@ fn past_the_total_every_later_address_is_dropped() {
         address_loss(&body),
         [
             "12 link targets and 6 quote cites were not stored: the addresses the page stores \
-          reached the limit of 30 bytes; their text is kept, the links are not in the link list"
+          reached the limit of 30 bytes; their text is kept, the links are left out of the link \
+          list and the link statistics"
         ]
     );
     // Every link keeps its text.
@@ -201,8 +202,8 @@ fn a_long_base_cannot_make_the_body_hold_more_than_the_total() {
             address_loss(&body),
             [format!(
                 "{} link targets and {} quote cites were not stored: the addresses the page \
-                 stores reached the limit of {cap} bytes; their text is kept, the links are not \
-                 in the link list",
+                 stores reached the limit of {cap} bytes; their text is kept, the links are left \
+                 out of the link list and the link statistics",
                 links_in - t,
                 cites_in - c
             )]
