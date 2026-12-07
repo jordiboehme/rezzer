@@ -832,15 +832,16 @@ fn landmarks_read_in_place_are_counted() {
     assert_eq!((w.facts.landmarks_in_place, w.facts.mains_in_place), (0, 0));
 }
 
-/// The kinds of the top-level blocks. A region of an `aside` reads as the `Aside` it
-/// replaces; other regions give the kinds of their blocks.
+/// The kinds of the top-level blocks. A region of an `aside` element reads as the `Aside` it
+/// replaces. The test pages give every `aside` an id and no other landmark one: an aside's
+/// region carries the aside's id, a wrapping region never has an id of its own (its element
+/// keeps it). So only a region with an id reads as "Aside"; any other region, a
+/// `role="complementary"` one too, gives the kinds of its blocks, and a wrong region type
+/// shows.
 fn kinds(blocks: &[HBlock], out: &mut Vec<&'static str>) {
     for b in blocks {
         match b {
-            HBlock::Region {
-                kind: LandmarkKind::Complementary,
-                ..
-            } => out.push("Aside"),
+            HBlock::Region { id: Some(_), .. } => out.push("Aside"),
             HBlock::Region { blocks, .. } => kinds(blocks, out),
             HBlock::Aside { .. } => out.push("Aside"),
             HBlock::Paragraph { .. } => out.push("P"),
@@ -855,22 +856,34 @@ fn kinds(blocks: &[HBlock], out: &mut Vec<&'static str>) {
 fn an_aside_region_in_a_cell_reads_as_its_aside() {
     let rest = "<td>y</td></tr><tr><td>c</td><td>d</td></tr></table>";
     let pages = [
-        format!("<table><tr><td><aside><ul><li>a</li></ul></aside><p>x</p></td>{rest}"),
+        format!("<table><tr><td><aside id=s1><ul><li>a</li></ul></aside><p>x</p></td>{rest}"),
         format!(
-            "<table><tr><td><aside><table><tr><td>a</td></tr><tr><td>b</td></tr></table>\
+            "<table><tr><td><aside id=s1><table><tr><td>a</td></tr><tr><td>b</td></tr></table>\
              </aside></td>{rest}"
         ),
-        format!("<table><tr><td><ul><li>a</li></ul><aside><ul><li>b</li></ul></aside></td>{rest}"),
         format!(
-            "<table><tr><td><aside><p>a</p></aside><aside><ul><li>b</li></ul></aside></td>{rest}"
+            "<table><tr><td><ul><li>a</li></ul><aside id=s1><ul><li>b</li></ul></aside></td>{rest}"
         ),
+        format!(
+            "<table><tr><td><aside id=s1><p>a</p></aside><aside id=s2><ul><li>b</li></ul>\
+             </aside></td>{rest}"
+        ),
+        // A complementary region that wraps a list is no aside: it reads as its list.
+        format!("<table><tr><td><div role=complementary><ul><li>a</li></ul></div></td>{rest}"),
     ];
-    for page in &pages {
-        let (mut on, mut off) = (Vec::new(), Vec::new());
-        kinds(&walked(page, true).blocks, &mut on);
-        kinds(&walked(page, false).blocks, &mut off);
-        assert_eq!(on, off, "{page}");
-    }
+    // Each page is checked and reported on its own, so a failure names every page that reads
+    // differently, not only the first.
+    let differ: Vec<String> = pages
+        .iter()
+        .enumerate()
+        .filter_map(|(n, page)| {
+            let (mut on, mut off) = (Vec::new(), Vec::new());
+            kinds(&walked(page, true).blocks, &mut on);
+            kinds(&walked(page, false).blocks, &mut off);
+            (on != off).then(|| format!("page {n}: on {on:?}, off {off:?}"))
+        })
+        .collect();
+    assert!(differ.is_empty(), "{differ:#?}");
 }
 
 #[test]
@@ -901,4 +914,68 @@ fn an_empty_landmark_gives_a_region_only_for_its_id() {
     let w = walked("<aside id=a></aside><p>after</p>", true);
     assert_eq!(regions(&w.blocks), 0);
     assert!(format!("{:?}", w.blocks).contains("Id(\"a\")"));
+}
+
+#[test]
+fn a_landmark_role_on_html_or_body_is_a_region() {
+    // The page's root and body open regions as any block element does: one each, never
+    // counted as read in place, so a `main` role there is the page's main content.
+    let read = |page: &str| {
+        let w = walked(page, true);
+        assert!(format!("{:?}", w.blocks).contains("\"x\""), "{page}");
+        let kinds: Vec<LandmarkKind> = w
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                HBlock::Region { kind, .. } => Some(*kind),
+                _ => None,
+            })
+            .collect();
+        (
+            kinds,
+            regions(&w.blocks),
+            w.facts.landmarks_in_place,
+            w.facts.mains_in_place,
+        )
+    };
+    use LandmarkKind::{Main, Navigation};
+    assert_eq!(read("<body role=main>x</body>"), (vec![Main], 1, 0, 0));
+    assert_eq!(
+        read("<body role=main><p>x</p></body>"),
+        (vec![Main], 1, 0, 0)
+    );
+    assert_eq!(read("<html role=main>x</html>"), (vec![Main], 1, 0, 0));
+    assert_eq!(
+        read("<html role=main><body role=main><p>x</p></body></html>"),
+        (vec![Main], 2, 0, 0)
+    );
+    assert_eq!(
+        read("<body role=navigation><p>x</p></body>"),
+        (vec![Navigation], 1, 0, 0)
+    );
+    assert_eq!(read("<body><p>x</p></body>"), (vec![], 0, 0, 0));
+}
+
+#[test]
+fn a_landmark_role_on_a_void_or_replaced_element_is_not_counted() {
+    let count = |page: &str| {
+        let w = walked(page, true);
+        (w.facts.landmarks_in_place, w.facts.mains_in_place)
+    };
+    assert_eq!(count("<p>a <img role=main alt=pic> b</p>"), (0, 0), "img");
+    assert_eq!(count("<p><input role=search></p>"), (0, 0), "input");
+    assert_eq!(count("<select role=navigation></select>"), (0, 0), "select");
+    assert_eq!(
+        count("<textarea role=main>t</textarea>"),
+        (0, 0),
+        "textarea"
+    );
+    assert_eq!(count("<p>a<br role=main>b</p>"), (0, 0), "br");
+    assert_eq!(count("<p>a <hr role=navigation></p>"), (0, 0), "hr");
+    // One real main and an `img role=main`: one main, all of it a region.
+    let w = walked("<main><p>m</p></main><img role=main alt=pic>", true);
+    assert_eq!((w.facts.landmarks_in_place, w.facts.mains_in_place), (0, 0));
+    assert_eq!(regions(&w.blocks), 1);
+    // An element with content still counts.
+    assert_eq!(count("<p><a role=navigation href=x>n</a></p>"), (1, 0), "a");
 }

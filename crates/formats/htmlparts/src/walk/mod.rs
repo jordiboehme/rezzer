@@ -190,10 +190,14 @@ pub struct WalkFacts {
     /// or `summary` inside its own structure (a region there would break the table or
     /// list), a landmark below the depth cap, one inside an inline-only container or `pre`,
     /// or a landmark role on an element that is not a block (`span`, a custom element),
-    /// whose content is in line. Their content stays where it is.
+    /// whose content is in line. Their content stays where it is. A landmark role on a void
+    /// element (`img`, `input`, `br` ...) or on `select` or `textarea` that opens no region is
+    /// not counted: such an element holds no content of the page's flow, so it names no part
+    /// of the page. The page's `html` and `body` open regions as any block element does and
+    /// are not counted.
     pub landmarks_in_place: u32,
-    /// The `main` landmarks among [`WalkFacts::landmarks_in_place`]: a page whose main
-    /// content is not all in regions.
+    /// The `main` landmarks among [`WalkFacts::landmarks_in_place`], by the same rules: a
+    /// page whose main content is not all in regions.
     pub mains_in_place: u32,
 }
 
@@ -259,6 +263,31 @@ const BLOCKS: [&str; 54] = [
 
 fn is_block(local: &str) -> bool {
     BLOCKS.contains(&local)
+}
+
+/// HTML void elements and the replaced form controls `select` and `textarea`: they hold no
+/// content of the page's flow, so a landmark role on one that cannot open a region is not
+/// counted in [`WalkFacts::landmarks_in_place`] (an `hr` in the flow still opens one around
+/// its rule, as before).
+fn holds_no_content(local: &str) -> bool {
+    matches!(
+        local,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "source"
+            | "track"
+            | "wbr"
+            | "select"
+            | "textarea"
+    )
 }
 
 /// HTML elements whose content later tasks read (form controls, C2a); left out and counted.
@@ -1286,6 +1315,11 @@ impl Walker<'_> {
             || flat_here
             || self.part_in_place(id, local)
         {
+            if holds_no_content(local) {
+                // A void or replaced element holds no content of the page's flow: its role
+                // names no part of the page, so it is not counted.
+                return (self.enter_own(id, local), false);
+            }
             self.landmarks_in_place = self.landmarks_in_place.saturating_add(1);
             if kind == LandmarkKind::Main {
                 self.mains_in_place = self.mains_in_place.saturating_add(1);
