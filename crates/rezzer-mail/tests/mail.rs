@@ -1065,11 +1065,20 @@ fn forwards_past_the_depth_limit_are_a_loss() {
         deep_doc
             .losses
             .iter()
-            .any(|l| l.severity == rezzer_model::Severity::Warning && l.what.contains("not read")),
+            .any(|l| l.severity == rezzer_model::Severity::Warning
+                && l.what
+                    .contains("1 part it holds is not read as a document of its own")),
         "{:#?}",
         deep_doc.losses
     );
     let deep_md = text(deep.result.main_file.as_deref().unwrap());
+    // Only mail/<key>.md carries the mail's identity: the attachment document does not.
+    for key in ["mail_id:", "mail_key:", "mail_thread:", "mail_id_from:"] {
+        assert!(
+            !frontmatter(&deep_md).iter().any(|l| l.starts_with(key)),
+            "{key} in {deep_md}"
+        );
+    }
     assert!(
         deep_md.contains("Deep notes") || deep_md.contains("deep.txt"),
         "{deep_md}"
@@ -1108,7 +1117,9 @@ fn a_name_that_says_mail_does_not_make_a_mail() {
     let dir = tempfile::tempdir().unwrap();
     let root = Folder::create(dir.path()).unwrap();
     let p = pipeline();
-    let outer = with_attached_mail("fake@example.org", "fake.eml", "Just a line of text.");
+    // Header-like text: a mail header parser takes it, the detector calls it text.
+    let notes = "From: the team\r\nNotes: plans for the year\r\n\r\nWe meet on Monday.";
+    let outer = with_attached_mail("fake@example.org", "fake.eml", notes);
     let d = only_part(&p, outer.into_bytes(), &root);
     assert_eq!(d.kind, DerivedKind::Attachment);
     assert_eq!(d.name.as_deref(), Some("fake.eml"));
@@ -1385,4 +1396,79 @@ fn parts_past_the_depth_limit_in_zips_and_pdfs_are_a_loss() {
     assert_eq!(loss.severity, rezzer_model::Severity::Warning);
     let doc = pdf.result.document.as_ref().unwrap();
     assert!(doc.assets.iter().any(|a| a.id == "attachment-1"));
+}
+
+#[test]
+fn hidden_members_do_not_spend_the_in_memory_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with(|l| l.max_nested_container_bytes = 25);
+    let zip = zip_of(&[(".big/x.bin", &[b'x'; 20]), ("a.txt", b"Alpha notes.")]);
+    let d = only_part(
+        &p,
+        mail_with_file(
+            "hidden-total@example.org",
+            "pack.zip",
+            "application/zip",
+            &zip,
+        ),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    let names: Vec<Option<&str>> = got.derived.iter().map(|d| d.name.as_deref()).collect();
+    assert_eq!(names, vec![Some("a.txt")]);
+    let doc = got.result.document.as_ref().unwrap();
+    assert!(
+        !doc.losses.iter().any(|l| l.what.contains("allowed in all")),
+        "{:#?}",
+        doc.losses
+    );
+}
+
+#[test]
+fn past_the_depth_limit_every_member_is_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with(|l| {
+        l.max_container_depth = 1;
+        l.max_nested_container_bytes = 20;
+    });
+    let zip = zip_of(&[
+        ("a.txt", b"Alpha notes."),
+        ("b.txt", b"Beta notes, longer."),
+    ]);
+    let d = only_part(
+        &p,
+        mail_with_file(
+            "deep-total@example.org",
+            "pack.zip",
+            "application/zip",
+            &zip,
+        ),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    assert!(got.derived.is_empty());
+    let md = text(got.result.main_file.as_deref().unwrap());
+    assert!(md.contains("| a.txt | 12 |"), "{md}");
+    assert!(md.contains("| b.txt | 19 |"), "{md}");
+    assert!(!md.contains("allowed in all"), "{md}");
+    let loss = loss_with(&got, "past the limit");
+    assert!(loss.what.starts_with("2 members lie"), "{}", loss.what);
+}
+
+#[test]
+fn one_member_past_the_limit_is_said_in_the_singular() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline_with_depth(1);
+    let zip = zip_of(&[("a.txt", b"Alpha notes.")]);
+    let d = only_part(
+        &p,
+        mail_with_file("one-deep@example.org", "pack.zip", "application/zip", &zip),
+        &root,
+    );
+    let got = read_derived(&p, d, &[], &request(), &out(&root));
+    let loss = loss_with(&got, "past the limit");
+    assert!(loss.what.starts_with("1 member lies"), "{}", loss.what);
 }

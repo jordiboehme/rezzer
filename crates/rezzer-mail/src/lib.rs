@@ -355,10 +355,16 @@ pub fn read_derived(
         let document = &mut outcome.document;
         clear_file_facts(&mut document.source);
         document.source.path = Some(format!("attachment:{}", d.sha256));
-        // An attached mail read by the mail reader names its own resource (`mid:...`); the
-        // attachment's document keeps the attachment's.
+        // A mail read as an attachment (one past the depth limit) keeps the attachment's
+        // resource, not its own (`mid:...`), and no id, key or thread: only the mail's own
+        // document (`mail/<key>`) carries its identity, so one mail never has two documents
+        // with one id.
         if let Some(mail) = &mut document.facets.mail {
             mail.resource = None;
+            mail.id = None;
+            mail.key.clear();
+            mail.thread.clear();
+            mail.id_from = None;
         }
         document.facets.attachment = Some(facet.clone());
         *found.lock().unwrap_or_else(PoisonError::into_inner) = parts;
@@ -392,14 +398,14 @@ fn unwritten_parts(outcome: &mut ReadOutcome) {
         }
     }
     let parts = if n == 1 {
-        "1 part it holds is".to_string()
+        "1 part it holds is not read as a document of its own".to_string()
     } else {
-        format!("{n} parts it holds are")
+        format!("{n} parts it holds are not read as documents of their own")
     };
     document.losses.push(Loss {
         location: "document".to_string(),
         what: format!(
-            "{parts} not read as documents of their own: this file is read as an attachment, \
+            "{parts}: this file is read as an attachment, \
              which writes no documents for its parts"
         ),
         why: LossReason::Limit,
@@ -909,13 +915,20 @@ fn zip_members(
         }
     };
     let max_ratio = u64::from(limits.max_ratio);
+    // The bytes the members held in memory may declare in all. The lister gets no total: it
+    // would spend it on every entry, also on hidden members that are skipped and on the
+    // members of a ZIP past the depth limit, which are only listed. The total is spent here,
+    // in archive order, on the members that are really unpacked; once one passes it every
+    // later one is cut too, as zipguard's total is.
     let held = limits
         .max_nested_container_bytes
         .min(budget.unpacked_left());
+    let mut left = held;
+    let mut over = false;
     let caps = Caps {
         max_entry_bytes: limits.max_file_bytes,
         max_ratio,
-        remaining_total: held,
+        remaining_total: u64::MAX,
     };
     // The verdicts as owned reasons, so the archive can be unpacked while they are walked.
     let verdicts: Vec<Option<String>> = listable_members(archive.entries(), &caps)
@@ -999,11 +1012,26 @@ fn zip_members(
             stopped = Some((hit.to_string(), 1));
             continue;
         }
+        if over || entry.size > left {
+            over = true;
+            losses.push(warning(
+                format!(
+                    "member {} is not read: with it the members declare more than the {held} \
+                     bytes allowed in all (the smaller of max_nested_container_bytes and the \
+                     unpacked budget left)",
+                    shown.escape_debug()
+                ),
+                LossReason::Limit,
+                location,
+            ));
+            continue;
+        }
+        left -= entry.size;
         let caps = Caps {
             max_entry_bytes: entry.size.min(limits.max_file_bytes),
             max_ratio,
-            // The total was spent by the list, from the declared sizes; each member is held to
-            // its own.
+            // The total was spent above, from the declared sizes; each member is held to its
+            // own.
             remaining_total: u64::MAX,
         };
         let mut bytes = Vec::new();
@@ -1011,6 +1039,9 @@ fn zip_members(
             .copy_to(index, &mut bytes, caps)
             .map_err(|e| (e.to_string(), zip_reason(&e)))
             .and_then(|n| {
+                // A guard: the total above is at most what the budget had left, and each
+                // member is held to its declared size, so this fails only when another read
+                // spends the same budget meanwhile.
                 budget
                     .add_unpacked(n)
                     .map_err(|hit| (hit.to_string(), LossReason::Limit))
@@ -1032,7 +1063,7 @@ fn zip_members(
     }
     if let Some((why, left)) = stopped {
         losses.push(warning(
-            format!("{left} members are not read: {why}"),
+            format!("{} not read: {why}", members_are(left)),
             LossReason::Limit,
             "members".to_string(),
         ));
@@ -1050,8 +1081,12 @@ fn zip_members(
     if not_derived > 0 {
         losses.push(warning(
             format!(
-                "{not_derived} members lie {child} levels deep, past the limit of {}: listed, \
-                 not read",
+                "{} {child} levels deep, past the limit of {}: listed, not read",
+                if not_derived == 1 {
+                    "1 member lies".to_string()
+                } else {
+                    format!("{not_derived} members lie")
+                },
                 limits.max_container_depth
             ),
             LossReason::Limit,
@@ -1079,6 +1114,15 @@ fn zip_members(
         document,
         completeness,
         blobs: Vec::new(),
+    }
+}
+
+/// "1 member is" or "n members are".
+fn members_are(n: u64) -> String {
+    if n == 1 {
+        "1 member is".to_string()
+    } else {
+        format!("{n} members are")
     }
 }
 
@@ -1446,18 +1490,24 @@ mod tests {
             max_unpacked_bytes: 4,
             ..rezzer_limits::Limits::default()
         };
-        let (outcome, parts) = read_zip(three(), &Budget::new(limits));
-        // The list holds the members to the 4 bytes left: two of 2 bytes each.
+        let budget = Budget::new(limits);
+        let (outcome, parts) = read_zip(three(), &budget);
+        // The in-memory total is the 4 bytes the budget has left: two members of 2 bytes
+        // each. c.txt is cut by that total ("allowed in all"), not by a failed charge.
         assert_eq!(parts.len(), 2);
+        let loss = outcome
+            .document
+            .losses
+            .iter()
+            .find(|l| l.what.contains("c.txt"))
+            .unwrap_or_else(|| panic!("{:#?}", outcome.document.losses));
         assert!(
-            outcome
-                .document
-                .losses
-                .iter()
-                .any(|l| l.what.contains("c.txt")),
-            "{:#?}",
-            outcome.document.losses
+            loss.what.contains("4 bytes allowed in all"),
+            "{}",
+            loss.what
         );
+        // The copied members are charged to the budget.
+        assert_eq!(budget.unpacked_left(), 0);
     }
 
     #[test]
