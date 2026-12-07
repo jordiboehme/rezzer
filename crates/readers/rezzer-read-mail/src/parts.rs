@@ -452,8 +452,10 @@ const PARTIAL_MISSING: &str =
 
 /// Fills the parts of a partial `.emlx` that Apple Mail keeps outside the file: a part of the
 /// mail itself with an empty body and an `X-Apple-Content-Length` field takes its bytes from
-/// `ctx.partial`. (Parts of a forwarded mail are not filled: the forward is read from its own
-/// bytes, where they would be missing again.)
+/// `ctx.partial`. (Parts of a forwarded mail are not filled here: the forward is read from its
+/// own bytes, where they would be missing again. Its own read fills them: a forward of a
+/// partial `.emlx` is read with partial files that take its own part ids, so it is filled when
+/// `ctx.partial` is given whatever its format.)
 ///
 /// The files are asked with the most bytes the part limit and the rest of the unpacked budget
 /// allow; what they return is charged to the budget, and a longer answer is dropped. Once the
@@ -469,7 +471,7 @@ pub(crate) fn fill_partial(
     budget: &Budget,
     losses: &mut Vec<Loss>,
 ) {
-    if ctx.source_format != crate::SourceFormat::Emlx {
+    if ctx.source_format != crate::SourceFormat::Emlx && ctx.partial.is_none() {
         return;
     }
     let mut left_out: Vec<String> = Vec::new();

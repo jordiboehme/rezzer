@@ -120,6 +120,10 @@ pub struct Request {
     /// `[mail] account_addresses`, `Some` replaces them (an empty list means none). See
     /// [`Pipeline::account_addresses`]. Personal data: never shown in Debug, logs or errors.
     pub account_addresses: Option<Vec<String>>,
+    /// Read hidden members of an archive a mail brings (a path part that starts with a dot),
+    /// as a folder run with hidden files on reads them. Default false: each is an Info loss.
+    /// Only the mail writer looks at it; no reader does, so it is not part of the cache key.
+    pub include_hidden: bool,
 }
 
 impl Default for Request {
@@ -138,6 +142,7 @@ impl Default for Request {
             sheets: Vec::new(),
             geometry: false,
             account_addresses: None,
+            include_hidden: false,
         }
     }
 }
@@ -161,6 +166,7 @@ impl fmt::Debug for Request {
                 "account_addresses",
                 &self.account_addresses.as_ref().map(|a| a.len()),
             )
+            .field("include_hidden", &self.include_hidden)
             .finish()
     }
 }

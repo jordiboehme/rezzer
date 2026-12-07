@@ -1,0 +1,1179 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One mail file given alone: converted into the layout of a store run, or read inline. Every
+//! mail is built in code with example.org addresses.
+
+use std::path::{Path, PathBuf};
+
+use rezzer_mail::{
+    ATTACHMENT_DIR, DerivedBytes, FileReport, MAIL_DIR, MailError, MailOut, convert_file,
+    read_derived, read_inline, read_mail, reads_for, refused_output_message,
+};
+use rezzer_model::{Block, Completeness, Registry, SectionKind, Severity};
+use rezzer_pipeline::{Config, Folder, Pipeline, Request, Written};
+use rezzer_read_mail::{DerivedKind, MessageContext, SourceFormat};
+
+fn pipeline_with(set: impl FnOnce(&mut rezzer_limits::Limits)) -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    registry.register(Box::new(rezzer_read_pdf::PdfReader));
+    let mut config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    set(&mut config.limits);
+    Pipeline::new(config, registry)
+}
+
+fn pipeline() -> Pipeline {
+    pipeline_with(|_| {})
+}
+
+fn request() -> Request {
+    Request {
+        generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+        ..Request::default()
+    }
+}
+
+/// The head of a mail: From, To, Subject, Date, Message-ID and `more` header lines.
+fn head(id: &str, subject: &str, more: &str) -> String {
+    format!(
+        "From: Anne <anne@example.org>\r\n\
+         To: Bert <bert@example.org>\r\n\
+         Subject: {subject}\r\n\
+         Date: Mon, 07 Dec 2026 09:30:00 +0100\r\n\
+         Message-ID: <{id}>\r\n\
+         {more}\
+         MIME-Version: 1.0\r\n"
+    )
+}
+
+/// A mail with a text body and the given text attachments (name, text), CRLF line ends.
+fn mail(id: &str, attachments: &[(&str, &str)]) -> Vec<u8> {
+    let mut text = head(id, "Quarterly notes", "");
+    text.push_str(
+        "Content-Type: multipart/mixed; boundary=\"b1\"\r\n\
+         \r\n\
+         --b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         \r\n\
+         Hello Bert, the notes are attached.\r\n",
+    );
+    for (name, body) in attachments {
+        text.push_str(&format!(
+            "--b1\r\n\
+             Content-Type: text/plain; charset=utf-8; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\
+             \r\n\
+             {body}\r\n"
+        ));
+    }
+    text.push_str("--b1--\r\n");
+    text.into_bytes()
+}
+
+/// A mail with one binary attachment `name` of type `mime`, base64.
+fn mail_with_file(id: &str, name: &str, mime: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut text = head(id, "A file", "");
+    text.push_str(&format!(
+        "Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+         \r\n\
+         --b\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         The file.\r\n\
+         --b\r\n\
+         Content-Type: {mime}; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {}\
+         --b--\r\n",
+        base64(bytes)
+    ));
+    text.into_bytes()
+}
+
+/// A mail `id` that forwards `inner` as `message/rfc822`, with a text body.
+fn forwarding(id: &str, inner: &[u8]) -> Vec<u8> {
+    let mut text = head(id, "Fwd: plans", "");
+    text.push_str(
+        "Content-Type: multipart/mixed; boundary=\"f\"\r\n\
+         \r\n\
+         --f\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         See the forwarded mail.\r\n\
+         --f\r\n\
+         Content-Type: message/rfc822\r\n\
+         \r\n",
+    );
+    let mut bytes = text.into_bytes();
+    bytes.extend_from_slice(inner);
+    bytes.extend_from_slice(b"\r\n--f--\r\n");
+    bytes
+}
+
+/// A mail `id` with the mail `inner` attached as `application/octet-stream` under `name`.
+fn with_attached_mail(id: &str, name: &str, inner: &[u8]) -> Vec<u8> {
+    let mut text = head(id, "Outer", "");
+    text.push_str(&format!(
+        "Content-Type: multipart/mixed; boundary=\"o\"\r\n\
+         \r\n\
+         --o\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         See attached.\r\n\
+         --o\r\n\
+         Content-Type: application/octet-stream; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
+         \r\n"
+    ));
+    let mut bytes = text.into_bytes();
+    bytes.extend_from_slice(inner);
+    bytes.extend_from_slice(b"\r\n--o--\r\n");
+    bytes
+}
+
+/// Base64 of `bytes`, in lines of 76 characters with CRLF ends.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    let mut lines = String::new();
+    for line in out.as_bytes().chunks(76) {
+        lines.push_str(std::str::from_utf8(line).unwrap());
+        lines.push_str("\r\n");
+    }
+    lines
+}
+
+/// A ZIP of `(name, bytes)` members, stored.
+fn zip_of(members: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in members {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// An `.emlx` file of `message` with the given Apple Mail flags in its property list.
+fn emlx(message: &[u8], flags: u64) -> Vec<u8> {
+    let mut file = format!("{}\n", message.len()).into_bytes();
+    file.extend_from_slice(message);
+    file.extend_from_slice(
+        format!(
+            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict><key>flags</key>\
+             <integer>{flags}</integer></dict></plist>\n"
+        )
+        .as_bytes(),
+    );
+    file
+}
+
+/// An mbox of `messages`, each after a dated separator line.
+fn mbox_of(messages: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for m in messages {
+        out.extend_from_slice(b"From anne@example.org Mon Dec  7 09:30:00 2026\n");
+        out.extend_from_slice(m);
+        out.extend_from_slice(b"\n");
+    }
+    out
+}
+
+fn write(path: &Path, bytes: &[u8]) -> PathBuf {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    path.to_path_buf()
+}
+
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The lines of the leading `---` block.
+fn frontmatter(markdown: &str) -> Vec<&str> {
+    markdown
+        .lines()
+        .skip(1)
+        .take_while(|l| *l != "---")
+        .collect()
+}
+
+/// The frontmatter line that starts with `key`.
+fn line<'a>(md: &'a str, key: &str) -> &'a str {
+    frontmatter(md)
+        .into_iter()
+        .find(|l| l.starts_with(key))
+        .unwrap_or_else(|| panic!("no {key} in {md}"))
+}
+
+/// Every file below `dir` with its bytes, sorted by relative path.
+fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let rel = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
+                out.push((rel, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The mail document of `report` in `out`.
+fn mail_md(out: &Path, key: &str) -> String {
+    text(&out.join(MAIL_DIR).join(format!("{key}.md")))
+}
+
+fn converted(p: &Pipeline, path: &Path, out: &Path) -> FileReport {
+    convert_file(p, path, &request(), out).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The targets of every `has_attachment`, `replies_to` and other wikilink of `md`.
+fn links(md: &str) -> Vec<String> {
+    md.split("[[")
+        .skip(1)
+        .filter_map(|s| s.split("]]").next())
+        .map(|s| s.split('|').next().unwrap().to_string())
+        .collect()
+}
+
+/// Asserts that every `has_attachment` target of every document below `out` is a file there.
+fn every_part_link_has_a_target(out: &Path) {
+    for (rel, bytes) in snapshot(out) {
+        if !rel.ends_with(".md") {
+            continue;
+        }
+        let md = String::from_utf8(bytes).unwrap();
+        for l in md.lines().filter(|l| l.starts_with("- has_attachment [[")) {
+            let target = &links(l)[0];
+            let path = out.join(format!("{target}.md"));
+            assert!(path.exists(), "{rel} links {target}, which is not there");
+        }
+    }
+}
+
+/// The section titles of a document body, in order.
+fn section_titles(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Section {
+                kind: SectionKind::Part,
+                title: Some(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn pipeline_case_writes_the_store_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let message = mail("store@example.org", &[("notes.txt", "Q4 went well.")]);
+    let path = write(&dir.path().join("in/note.eml"), &message);
+    let out = dir.path().join("out");
+    let p = pipeline();
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.message, None);
+    assert_eq!(report.completeness, Completeness::Complete);
+    let key = report.mail.clone();
+    assert!(!key.is_empty());
+    assert_eq!(report.mails, vec![key.clone()]);
+    let md = mail_md(&out, &key);
+    assert!(md.contains("Hello Bert"), "{md}");
+    assert_eq!(
+        line(&md, "source_size:"),
+        format!("source_size: {}", message.len())
+    );
+    let attachment = links(&md)
+        .into_iter()
+        .find(|l| l.starts_with("attachment/"))
+        .unwrap_or_else(|| panic!("no attachment link in {md}"));
+    let att = text(&out.join(format!("{attachment}.md")));
+    assert!(att.contains("Q4 went well."), "{att}");
+    assert_eq!(
+        line(&att, "attachment_names:"),
+        "attachment_names: [\"notes.txt\"]"
+    );
+    assert!(
+        line(&att, "resource:").starts_with("resource: \"attachment:"),
+        "{att}"
+    );
+    // The report names every file relative to the output folder.
+    let paths: Vec<&str> = report.written.iter().map(|w| w.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec![format!("{MAIL_DIR}/{key}.md"), format!("{attachment}.md")]
+    );
+    assert_eq!(report.losses, 0);
+    // The file's own facts never reach the documents.
+    assert!(!md.contains("note.eml") && !md.contains("in/"), "{md}");
+    // Converted again, nothing changes: no state is kept between calls.
+    let before = snapshot(&out);
+    let again = converted(&p, &path, &out);
+    assert!(
+        again
+            .written
+            .iter()
+            .all(|w| w.written == Written::Unchanged),
+        "{:?}",
+        again.written
+    );
+    assert_eq!(snapshot(&out), before);
+}
+
+#[test]
+fn saved_mail_with_a_from_line_converts() {
+    let dir = tempfile::tempdir().unwrap();
+    let message = mail("saved@example.org", &[]);
+    let path = write(&dir.path().join("saved.eml"), &mbox_of(&[&message]));
+    let p = pipeline();
+    // The key of the same mail read from an `.eml`.
+    let eml = write(&dir.path().join("plain.eml"), &message);
+    let eml_out = dir.path().join("eml-out");
+    let key = converted(&p, &eml, &eml_out).mail;
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.message, None);
+    assert_eq!(report.mails, vec![key.clone()]);
+    let names: Vec<String> = snapshot(&out).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, vec![format!("{MAIL_DIR}/{key}.md")]);
+    let md = mail_md(&out, &key);
+    assert!(md.contains("Hello Bert"), "{md}");
+    assert!(frontmatter(&md).iter().any(|l| l.contains("mbox")), "{md}");
+    // Inline: the mail.
+    let inline = read_inline(&p, &path, &request(), false);
+    assert_eq!(inline.message, None);
+    let doc = inline.document.as_ref().unwrap();
+    assert_eq!(doc.facets.mail.as_ref().unwrap().key, key);
+    assert!(inline.markdown_pages.concat().contains("Hello Bert"));
+}
+
+#[test]
+fn an_mbox_file_writes_every_mail_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = mail("one@example.org", &[]);
+    let second = mail("two@example.org", &[("t.txt", "Two.")]);
+    let path = write(
+        &dir.path().join("saved.mbox"),
+        &mbox_of(&[&first, &second, &first]),
+    );
+    let p = pipeline();
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    assert_eq!(report.mails.len(), 2, "{report:?}");
+    for key in &report.mails {
+        assert!(out.join(MAIL_DIR).join(format!("{key}.md")).exists());
+    }
+    // The third message is a copy of the first: said, not written twice.
+    let message = report.message.clone().unwrap_or_default();
+    assert!(
+        message.contains("message 3") && message.contains(&report.mails[0]),
+        "{message}"
+    );
+    every_part_link_has_a_target(&out);
+    // Inline, a mailbox of more than one mail is to be converted.
+    let inline = read_inline(&p, &path, &request(), true);
+    assert_eq!(inline.completeness, Completeness::Failed);
+    let shown = path.display().to_string();
+    assert_eq!(
+        inline.message.as_deref(),
+        Some(
+            format!(
+                "{shown} is an mbox mailbox with 3 mails: convert it with rezzer convert \
+                 {shown} -o <dir>"
+            )
+            .as_str()
+        )
+    );
+}
+
+#[test]
+fn reply_in_a_second_output_links_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = mail("orig@example.org", &[]);
+    let mut reply = head(
+        "reply@example.org",
+        "Re: Quarterly notes",
+        "In-Reply-To: <orig@example.org>\r\nReferences: <orig@example.org>\r\n",
+    );
+    reply.push_str("Content-Type: text/plain\r\n\r\nThanks, Anne.\r\n");
+    let original = write(&dir.path().join("a/orig.eml"), &original);
+    let reply = write(&dir.path().join("b/reply.eml"), reply.as_bytes());
+    let p = pipeline();
+    let out_a = dir.path().join("out-a");
+    let out_b = dir.path().join("out-b");
+    let orig_key = converted(&p, &original, &out_a).mail;
+    let before = snapshot(&out_a);
+    let reply_report = converted(&p, &reply, &out_b);
+    let md = mail_md(&out_b, &reply_report.mail);
+    assert!(
+        md.contains(&format!("- replies_to [[mail/{orig_key}]]")),
+        "{md}"
+    );
+    assert_eq!(snapshot(&out_a), before, "out-a was touched");
+    assert!(!out_b.join(MAIL_DIR).join(format!("{orig_key}.md")).exists());
+}
+
+#[test]
+fn folder_from_the_maildir_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("box@example.org", &[]);
+    // A Maildir needs both `cur/` and `new/`.
+    std::fs::create_dir_all(dir.path().join("Archive/new")).unwrap();
+    let in_box = write(
+        &dir.path().join("Archive/cur/1700000000.M1P2.host:2,S"),
+        &message,
+    );
+    let out = dir.path().join("out");
+    let key = converted(&p, &in_box, &out).mail;
+    let md = mail_md(&out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Archive\"]");
+    assert!(md.contains("folder-archive"), "{md}");
+    assert!(md.contains("maildir"), "{md}");
+    // A loose file shows no folder.
+    let loose = write(&dir.path().join("loose/note.eml"), &message);
+    let loose_out = dir.path().join("loose-out");
+    converted(&p, &loose, &loose_out);
+    let md = mail_md(&loose_out, &key);
+    assert!(
+        !frontmatter(&md)
+            .iter()
+            .any(|l| l.starts_with("mail_folders:")),
+        "{md}"
+    );
+    assert!(!md.contains("folder-"), "{md}");
+    // `cur/` without `new/` is no Maildir.
+    let half = write(&dir.path().join("Half/cur/1.eml"), &message);
+    let half_out = dir.path().join("half-out");
+    converted(&p, &half, &half_out);
+    let md = mail_md(&half_out, &key);
+    assert!(!md.contains("mail_folders:"), "{md}");
+}
+
+#[test]
+fn folder_from_a_maildirpp_and_an_apple_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("layout@example.org", &[]);
+    for sub in ["Maildir/cur", "Maildir/new", "Maildir/.Sent.2019/new"] {
+        std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+    }
+    let sent = write(
+        &dir.path().join("Maildir/.Sent.2019/cur/1.host:2,S"),
+        &message,
+    );
+    let out = dir.path().join("out");
+    let key = converted(&p, &sent, &out).mail;
+    let md = mail_md(&out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Sent/2019\"]");
+    // The Sent mailbox gives the role: sent.
+    assert!(frontmatter(&md).iter().any(|l| l.contains("sent")), "{md}");
+    // Apple Mail: `<name>.mbox/Messages/<n>.emlx`, also below `<uuid>/Data/<d>/`.
+    let apple = write(
+        &dir.path().join("V10/Box.mbox/Messages/7.emlx"),
+        &emlx(&message, 1),
+    );
+    let apple_out = dir.path().join("apple-out");
+    converted(&p, &apple, &apple_out);
+    let md = mail_md(&apple_out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Box\"]");
+    let deep = write(
+        &dir.path()
+            .join("V10/Deep.mbox/1A2B3C4D-0000-1111-2222-333344445555/Data/3/Messages/8.emlx"),
+        &emlx(&message, 1),
+    );
+    let deep_out = dir.path().join("deep-out");
+    converted(&p, &deep, &deep_out);
+    let md = mail_md(&deep_out, &key);
+    assert_eq!(line(&md, "mail_folders:"), "mail_folders: [\"Deep\"]");
+}
+
+/// A mail whose part 2 Apple Mail keeps outside the file (`X-Apple-Content-Length`, no body).
+fn partial_message(id: &str, declared: usize) -> Vec<u8> {
+    let mut text = head(id, "Big notes", "");
+    text.push_str(&format!(
+        "Content-Type: multipart/mixed; boundary=\"P\"\r\n\
+         \r\n\
+         --P\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         The notes are outside.\r\n\
+         --P\r\n\
+         Content-Type: text/plain; name=\"big.txt\"\r\n\
+         Content-Transfer-Encoding: 7bit\r\n\
+         Content-Disposition: attachment; filename=\"big.txt\"\r\n\
+         X-Apple-Content-Length: {declared}\r\n\
+         \r\n\
+         \r\n\
+         --P--\r\n"
+    ));
+    text.into_bytes()
+}
+
+const PARTIAL_TEXT: &str = "The big notes, kept by Apple Mail.";
+
+#[test]
+fn partial_emlx_reads_its_attachment_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = partial_message("partial@example.org", PARTIAL_TEXT.len() + 2);
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/7.partial.emlx"),
+        &emlx(&message, 1),
+    );
+    write(
+        &dir.path().join("Box.mbox/Attachments/7/2/big.txt"),
+        PARTIAL_TEXT.as_bytes(),
+    );
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(!md.contains("are missing"), "{md}");
+    let target = links(&md)
+        .into_iter()
+        .find(|l| l.starts_with("attachment/"))
+        .unwrap_or_else(|| panic!("no attachment in {md}"));
+    let att = text(&out.join(format!("{target}.md")));
+    assert!(att.contains(PARTIAL_TEXT), "{att}");
+    assert_eq!(
+        line(&att, "attachment_names:"),
+        "attachment_names: [\"big.txt\"]"
+    );
+    // Inline the same.
+    let inline = read_inline(&p, &path, &request(), true);
+    assert!(inline.markdown_pages.concat().contains(PARTIAL_TEXT));
+}
+
+#[test]
+fn partial_emlx_without_one_clear_file_names_the_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = partial_message("unclear@example.org", PARTIAL_TEXT.len() + 2);
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/9.partial.emlx"),
+        &emlx(&message, 1),
+    );
+    // Two files: which one is the part is not known.
+    write(&dir.path().join("Box.mbox/Attachments/9/2/a.txt"), b"A");
+    write(&dir.path().join("Box.mbox/Attachments/9/2/b.txt"), b"B");
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(md.contains("are missing: there are 2 files"), "{md}");
+    assert!(
+        !links(&md).iter().any(|l| l.starts_with("attachment/")),
+        "{md}"
+    );
+    // A symlink in the part folder is never followed.
+    let secret = write(&dir.path().join("secret.txt"), PARTIAL_TEXT.as_bytes());
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/10.partial.emlx"),
+        &emlx(
+            &partial_message("link@example.org", PARTIAL_TEXT.len() + 2),
+            1,
+        ),
+    );
+    std::fs::create_dir_all(dir.path().join("Box.mbox/Attachments/10/2")).unwrap();
+    std::os::unix::fs::symlink(
+        &secret,
+        dir.path().join("Box.mbox/Attachments/10/2/big.txt"),
+    )
+    .unwrap();
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(md.contains("there is no regular file"), "{md}");
+    assert!(!md.contains(PARTIAL_TEXT), "{md}");
+}
+
+#[test]
+fn forward_in_a_partial_emlx_reads_its_attachment_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let inner = partial_message("inner-partial@example.org", PARTIAL_TEXT.len() + 2);
+    let outer = forwarding("outer-partial@example.org", &inner);
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/11.partial.emlx"),
+        &emlx(&outer, 1),
+    );
+    // The forward is part 2; its own part 2 is 2.2 in the outer mail.
+    write(
+        &dir.path().join("Box.mbox/Attachments/11/2.2/big.txt"),
+        PARTIAL_TEXT.as_bytes(),
+    );
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    let forward = links(&md)
+        .into_iter()
+        .find(|l| l.starts_with("mail/"))
+        .unwrap_or_else(|| panic!("no forward in {md}"));
+    let fwd = text(&out.join(format!("{forward}.md")));
+    assert!(!fwd.contains("are missing"), "{fwd}");
+    let target = links(&fwd)
+        .into_iter()
+        .find(|l| l.starts_with("attachment/"))
+        .unwrap_or_else(|| panic!("no attachment in {fwd}"));
+    assert!(text(&out.join(format!("{target}.md"))).contains(PARTIAL_TEXT));
+    every_part_link_has_a_target(&out);
+    // Inline the same.
+    let inline = read_inline(&p, &path, &request(), true);
+    let all = inline.markdown_pages.concat();
+    assert!(all.contains(PARTIAL_TEXT), "{all}");
+}
+
+#[test]
+fn inline_read_appends_attachments_as_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let inner = mail("inner@example.org", &[("plan.txt", "The plan.")]);
+    let zip = zip_of(&[(".hidden/a.txt", b"hidden"), ("b.txt", b"Beta.")]);
+    // Notes, a ZIP and a forward.
+    let mut message = head("inline@example.org", "Three parts", "");
+    message.push_str(&format!(
+        "Content-Type: multipart/mixed; boundary=\"m\"\r\n\
+         \r\n\
+         --m\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         Three parts follow.\r\n\
+         --m\r\n\
+         Content-Type: text/plain; name=\"notes.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"notes.txt\"\r\n\
+         \r\n\
+         Q4 went well.\r\n\
+         --m\r\n\
+         Content-Type: application/zip; name=\"pack.zip\"\r\n\
+         Content-Disposition: attachment; filename=\"pack.zip\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {}\
+         --m\r\n\
+         Content-Type: message/rfc822\r\n\
+         \r\n",
+        base64(&zip)
+    ));
+    let mut bytes = message.into_bytes();
+    bytes.extend_from_slice(&inner);
+    bytes.extend_from_slice(b"\r\n--m--\r\n");
+    let path = write(&dir.path().join("three.eml"), &bytes);
+    let result = read_inline(&p, &path, &request(), true);
+    assert_eq!(result.message, None);
+    let doc = result.document.as_ref().unwrap();
+    assert_eq!(
+        section_titles(&doc.body),
+        vec![
+            "Attachment: notes.txt".to_string(),
+            "Attachment: pack.zip".to_string(),
+            "Forwarded mail: Quarterly notes".to_string(),
+        ]
+    );
+    // The sections come after the mail's own body.
+    let first = doc
+        .body
+        .iter()
+        .position(|b| matches!(b, Block::Section { .. }))
+        .unwrap();
+    assert!(
+        doc.body[first..]
+            .iter()
+            .all(|b| matches!(b, Block::Section { .. })),
+        "{:#?}",
+        doc.body
+    );
+    let all = result.markdown_pages.concat();
+    for needle in [
+        "Three parts follow.",
+        "Q4 went well.",
+        "b.txt",
+        "Hello Bert",
+    ] {
+        assert!(all.contains(needle), "{needle} in {all}");
+    }
+    // The forward's own attachment is a section inside its section.
+    let Block::Section { blocks, .. } = doc.body.last().unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        section_titles(blocks),
+        vec!["Attachment: plan.txt".to_string()]
+    );
+    // The ZIP's own loss keeps its place, under the attachment's name.
+    let hidden = doc
+        .losses
+        .iter()
+        .find(|l| l.what.contains(".hidden/a.txt"))
+        .unwrap_or_else(|| panic!("{:#?}", doc.losses));
+    assert!(
+        hidden.location.starts_with("attachment pack.zip: "),
+        "{}",
+        hidden.location
+    );
+    // The members are not read inline: said.
+    assert!(
+        doc.losses
+            .iter()
+            .any(|l| l.location == "attachment pack.zip: members"
+                && l.what.contains("not read in an inline read")),
+        "{:#?}",
+        doc.losses
+    );
+}
+
+#[test]
+fn inline_part_assets_get_their_prefix() {
+    // A forwarded mail with a picture in its body: the picture is an asset of its section.
+    let mut inner = head("pictured@example.org", "A chart", "");
+    inner.push_str(
+        "Content-Type: multipart/mixed; boundary=\"MIX\"\r\n\
+         \r\n\
+         --MIX\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\
+         \r\n\
+         Before the picture.\r\n\
+         --MIX\r\n\
+         Content-Type: image/png; name=\"chart.png\"\r\n\
+         Content-Disposition: inline; filename=\"chart.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         iVBORw0KGgo=\r\n\
+         --MIX--\r\n",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let path = write(
+        &dir.path().join("pictured.eml"),
+        &forwarding("holds-picture@example.org", inner.as_bytes()),
+    );
+    let result = read_inline(&p, &path, &request(), true);
+    let doc = result.document.as_ref().unwrap();
+    assert_eq!(
+        section_titles(&doc.body),
+        vec!["Forwarded mail: A chart".to_string()]
+    );
+    let ids: Vec<&str> = doc.assets.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, vec!["att1-mail-2"]);
+    let Block::Section { blocks, .. } = doc.body.last().unwrap() else {
+        unreachable!()
+    };
+    assert!(
+        blocks
+            .iter()
+            .any(|b| matches!(b, Block::Media { asset, .. } if asset == "att1-mail-2")),
+        "{blocks:#?}"
+    );
+}
+
+#[test]
+fn inline_read_without_merge_is_the_mail_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("alone@example.org", &[("notes.txt", "Q4 went well.")]);
+    let path = write(&dir.path().join("alone.eml"), &message);
+    let result = read_inline(&p, &path, &request(), false);
+    assert_eq!(result.message, None);
+    let doc = result.document.as_ref().unwrap();
+    assert!(section_titles(&doc.body).is_empty(), "{:#?}", doc.body);
+    assert!(!result.markdown_pages.concat().contains("Q4 went well."));
+    // It is what read_mail gives inline.
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let direct = read_mail(&p, "alone.eml", message, &ctx, &request(), None);
+    assert_eq!(result.markdown_pages, direct.result.markdown_pages);
+    // With the merge, the attachment is there.
+    let merged = read_inline(&p, &path, &request(), true);
+    assert!(merged.markdown_pages.concat().contains("Q4 went well."));
+}
+
+#[test]
+fn output_named_mail_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let path = write(
+        &dir.path().join("note.eml"),
+        &mail("refuse@example.org", &[]),
+    );
+    for name in ["mail", "MAIL", "out/mail/", "Attachment", "out/attachment"] {
+        let output = dir.path().join(name);
+        let got = convert_file(&p, &path, &request(), &output);
+        let shown = output.display().to_string();
+        assert_eq!(
+            got.err(),
+            Some(MailError::OutputName(refused_output_message(&shown))),
+            "{name}"
+        );
+        assert!(!output.exists(), "{name} was made");
+    }
+    assert!(!dir.path().join("out").exists());
+    // A name that only holds the word is fine.
+    let fine = dir.path().join("mail-out");
+    assert!(convert_file(&p, &path, &request(), &fine).is_ok());
+}
+
+#[test]
+fn a_symlink_or_a_non_mail_is_not_converted() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let real = write(&dir.path().join("real.eml"), &mail("real@example.org", &[]));
+    let link = dir.path().join("link.eml");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let out = dir.path().join("out");
+    let got = convert_file(&p, &link, &request(), &out);
+    assert!(
+        matches!(&got, Err(MailError::Source(m)) if m.contains("symlink")),
+        "{got:?}"
+    );
+    let text_file = write(&dir.path().join("notes.txt"), b"Just notes.\n");
+    let got = convert_file(&p, &text_file, &request(), &out);
+    assert!(
+        matches!(&got, Err(MailError::Source(m)) if m.contains("not a mail")),
+        "{got:?}"
+    );
+    let inline = read_inline(&p, &text_file, &request(), true);
+    assert_eq!(inline.completeness, Completeness::Failed);
+    assert!(inline.document.is_none());
+}
+
+/// Carry 5: an `.emlx` is the framed message only; a flag change writes nothing new, and the
+/// hash is the message's, the same as the `.eml` of it.
+#[test]
+fn an_emlx_flag_change_keeps_the_mail_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let message = mail("flags@example.org", &[("notes.txt", "Q4 went well.")]);
+    let eml = write(&dir.path().join("flags.eml"), &message);
+    let eml_out = dir.path().join("eml-out");
+    let key = converted(&p, &eml, &eml_out).mail;
+    let path = write(
+        &dir.path().join("Box.mbox/Messages/5.emlx"),
+        &emlx(&message, 1),
+    );
+    let out = dir.path().join("out");
+    assert_eq!(converted(&p, &path, &out).mail, key);
+    let md = mail_md(&out, &key);
+    let eml_md = mail_md(&eml_out, &key);
+    for k in ["source_sha256:", "source_size:"] {
+        assert_eq!(line(&md, k), line(&eml_md, k));
+    }
+    write(&path, &emlx(&message, 2));
+    let again = converted(&p, &path, &out);
+    assert!(
+        again
+            .written
+            .iter()
+            .all(|w| w.written == Written::Unchanged),
+        "{:?}",
+        again.written
+    );
+}
+
+/// Carry 2: a mail inside a ZIP that carries the outer mail's key is not derived; the outer
+/// mail's document stays the outer mail's.
+#[test]
+fn a_zip_member_with_the_outer_key_is_not_derived() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let copy = mail("loop@example.org", &[]);
+    let zip = zip_of(&[("copy.eml", &copy), ("b.txt", b"Beta.")]);
+    let path = write(
+        &dir.path().join("loop.eml"),
+        &mail_with_file("loop@example.org", "pack.zip", "application/zip", &zip),
+    );
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(
+        md.contains("The file."),
+        "the outer mail was replaced: {md}"
+    );
+    assert!(!md.contains("Hello Bert"), "{md}");
+    let zip_target = links(&md)
+        .into_iter()
+        .find(|l| l.starts_with("attachment/"))
+        .unwrap();
+    let zip_md = text(&out.join(format!("{zip_target}.md")));
+    assert!(!zip_md.contains("[[mail/"), "{zip_md}");
+    assert!(
+        zip_md.contains("is a mail with the key") && zip_md.contains("copy.eml"),
+        "{zip_md}"
+    );
+    assert_ne!(report.completeness, Completeness::Complete);
+    every_part_link_has_a_target(&out);
+}
+
+/// Carry 2: the chain reaches through a forward: a mail attached to a forward that carries the
+/// key of the outermost mail is not derived.
+#[test]
+fn a_mail_with_the_key_of_an_outer_mail_is_not_derived() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let copy = mail("top@example.org", &[]);
+    let middle = with_attached_mail("middle@example.org", "copy.eml", &copy);
+    let top = forwarding("top@example.org", &middle);
+    let path = write(&dir.path().join("top.eml"), &top);
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let md = mail_md(&out, &report.mail);
+    assert!(md.contains("See the forwarded mail."), "{md}");
+    let middle_target = links(&md)
+        .into_iter()
+        .find(|l| l.starts_with("mail/"))
+        .unwrap();
+    let middle_md = text(&out.join(format!("{middle_target}.md")));
+    assert!(
+        middle_md.contains("the key of a mail this mail lies in"),
+        "{middle_md}"
+    );
+    every_part_link_has_a_target(&out);
+}
+
+/// Carry 3: hidden ZIP members follow the request.
+#[test]
+fn hidden_zip_members_follow_the_request() {
+    let p = pipeline();
+    let zip = zip_of(&[(".secret/a.txt", b"Hidden notes."), ("b.txt", b"Beta.")]);
+    let message = mail_with_file("hidden@example.org", "pack.zip", "application/zip", &zip);
+    for include_hidden in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(&dir.path().join("hidden.eml"), &message);
+        let out = dir.path().join("out");
+        let req = Request {
+            include_hidden,
+            ..request()
+        };
+        convert_file(&p, &path, &req, &out).unwrap();
+        let all: String = snapshot(&out)
+            .into_iter()
+            .map(|(_, b)| String::from_utf8_lossy(&b).to_string())
+            .collect();
+        assert_eq!(all.contains("Hidden notes."), include_hidden, "{all}");
+        assert!(all.contains("Beta."));
+    }
+}
+
+/// Carry 4: every name the same bytes come under: twice in one mail (only the mail facts have
+/// the second), and once more inside a ZIP of the same mail.
+#[test]
+fn an_attachment_lists_every_name_it_came_under() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let same = "Same notes.";
+    let zip = zip_of(&[("d.txt", same.as_bytes())]);
+    let mut message = head("names@example.org", "Names", "");
+    message.push_str(&format!(
+        "Content-Type: multipart/mixed; boundary=\"n\"\r\n\
+         \r\n\
+         --n\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         Names.\r\n\
+         --n\r\n\
+         Content-Type: application/zip; name=\"pack.zip\"\r\n\
+         Content-Disposition: attachment; filename=\"pack.zip\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\
+         \r\n\
+         {}\
+         --n\r\n\
+         Content-Type: text/plain; name=\"b.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"b.txt\"\r\n\
+         \r\n\
+         {same}\r\n\
+         --n\r\n\
+         Content-Type: text/plain; name=\"a.txt\"\r\n\
+         Content-Disposition: attachment; filename=\"a.txt\"\r\n\
+         \r\n\
+         {same}\r\n\
+         --n--\r\n",
+        base64(&zip)
+    ));
+    let path = write(&dir.path().join("names.eml"), message.as_bytes());
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let docs: Vec<String> = snapshot(&out)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(ATTACHMENT_DIR))
+        .map(|(_, b)| String::from_utf8(b).unwrap())
+        .filter(|md| md.contains(same) && !md.contains("pack.zip"))
+        .collect();
+    assert_eq!(docs.len(), 1, "{docs:#?}");
+    assert_eq!(
+        line(&docs[0], "attachment_names:"),
+        "attachment_names: [\"a.txt\", \"b.txt\", \"d.txt\"]"
+    );
+    // Each path once in the report.
+    let mut paths: Vec<&str> = report.written.iter().map(|w| w.path.as_str()).collect();
+    let n = paths.len();
+    paths.dedup();
+    assert_eq!(paths.len(), n);
+}
+
+/// Carry 9: nothing deeper than the depth limit is derived, and every link keeps a target.
+#[test]
+fn convert_keeps_to_the_depth_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline_with(|l| l.max_container_depth = 1);
+    let deepest = mail("level2@example.org", &[("deep.txt", "Deep.")]);
+    let middle = forwarding("level1@example.org", &deepest);
+    let top = forwarding("level0@example.org", &middle);
+    let path = write(&dir.path().join("deep.eml"), &top);
+    let out = dir.path().join("out");
+    let report = converted(&p, &path, &out);
+    let mails = snapshot(&out)
+        .into_iter()
+        .filter(|(n, _)| n.starts_with(MAIL_DIR))
+        .count();
+    assert_eq!(mails, 2, "{:?}", report.written);
+    assert!(
+        !snapshot(&out)
+            .iter()
+            .any(|(_, b)| { String::from_utf8_lossy(b).contains("Deep.") })
+    );
+    every_part_link_has_a_target(&out);
+}
+
+/// Carry 1: a derived part that is not read still leaves a target for its link: a failed
+/// document at its key that names why, unless a document is there already.
+#[test]
+fn a_part_not_read_leaves_a_failed_document_at_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+        include_hidden: false,
+    };
+    let message = mail("stub@example.org", &[("notes.txt", "Q4 went well.")]);
+    let mut done = read_mail(&p, "stub.eml", message, &ctx, &request(), Some(&out));
+    let mut d = done.derived.remove(0);
+    let key = d.key.clone();
+    let sha = d.sha256.clone();
+    d.bytes = DerivedBytes::Memory(b"Other bytes.".to_vec());
+    let got = read_derived(&p, d, &[], &request(), &out);
+    assert_eq!(got.result.completeness, Completeness::Failed);
+    let message = got.result.message.clone().unwrap();
+    assert!(
+        message.contains("changed since its mail was read"),
+        "{message}"
+    );
+    let path = dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md"));
+    assert_eq!(got.result.main_file.as_deref(), Some(path.as_path()));
+    let md = text(&path);
+    assert!(md.contains("changed since its mail was read"), "{md}");
+    assert_eq!(
+        line(&md, "resource:"),
+        format!("resource: \"attachment:{sha}\"")
+    );
+    assert_eq!(
+        line(&md, "attachment_names:"),
+        "attachment_names: [\"notes.txt\"]"
+    );
+    let doc = got.result.document.as_ref().unwrap();
+    assert!(doc.losses.iter().any(|l| l.severity == Severity::Error));
+    // A document already at the key is kept.
+    let message = mail("stub2@example.org", &[("notes.txt", "Kept notes.")]);
+    let mut done = read_mail(&p, "stub2.eml", message, &ctx, &request(), Some(&out));
+    let good = done.derived.remove(0);
+    let mut bad = rezzer_mail::Derived {
+        bytes: DerivedBytes::Memory(b"Not these.".to_vec()),
+        ..clone_derived(&good)
+    };
+    bad.more_names.clear();
+    let key = good.key.clone();
+    assert!(
+        read_derived(&p, good, &[], &request(), &out)
+            .result
+            .message
+            .is_none()
+    );
+    let path = dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md"));
+    let before = text(&path);
+    let got = read_derived(&p, bad, &[], &request(), &out);
+    assert!(
+        got.result
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("is there already and is kept")),
+        "{:?}",
+        got.result.message
+    );
+    assert_eq!(text(&path), before);
+    // A forward past the depth limit: a failed mail document at its key.
+    let inner = mail("too-deep@example.org", &[]);
+    let mut done = read_mail(
+        &p,
+        "fwd.eml",
+        forwarding("holder@example.org", &inner),
+        &ctx,
+        &request(),
+        Some(&out),
+    );
+    let mut fwd = done.derived.remove(0);
+    assert_eq!(fwd.kind, DerivedKind::Forward);
+    fwd.depth = p.config().limits.max_container_depth + 1;
+    let fwd_key = fwd.key.clone();
+    let got = read_derived(&p, fwd, &[], &request(), &out);
+    assert_eq!(got.result.completeness, Completeness::Failed);
+    let md = text(&dir.path().join(MAIL_DIR).join(format!("{fwd_key}.md")));
+    assert!(md.contains("past the limit"), "{md}");
+}
+
+/// A copy of `d` (Derived is not Clone: its bytes may be a spill file).
+fn clone_derived(d: &rezzer_mail::Derived) -> rezzer_mail::Derived {
+    rezzer_mail::Derived {
+        kind: d.kind,
+        key: d.key.clone(),
+        name: d.name.clone(),
+        more_names: d.more_names.clone(),
+        mime: d.mime.clone(),
+        mail_format: d.mail_format,
+        sha256: d.sha256.clone(),
+        size: d.size,
+        bytes: match &d.bytes {
+            DerivedBytes::Memory(b) => DerivedBytes::Memory(b.clone()),
+            DerivedBytes::Spilled { .. } => unreachable!(),
+        },
+        depth: d.depth,
+        part: d.part.clone(),
+        chain: d.chain.clone(),
+    }
+}

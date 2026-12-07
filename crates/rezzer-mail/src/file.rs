@@ -1,0 +1,1346 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! One mail file given alone: the pipeline case of the mail design (spec section 6a).
+//!
+//! [`convert_file`] writes the mail of an `.eml`, `.emlx` or Maildir file (or every mail of an
+//! mbox file) and all its derived parts into an output folder, in the layout of a store run
+//! (`mail/<key>.md`, `attachment/<key>.md`), so a later run into another folder links to it
+//! by key. No state is kept between calls: the output and its links are the same whatever was
+//! converted before. [`read_inline`] reads the mail without an output folder, with its
+//! attachments and forwards as sections after the body, or the mail document alone.
+//!
+//! The folder of the mail comes from the layout above the file, when the layout shows one: the
+//! Maildir above `cur/` or `new/`, the Apple Mail `<name>.mbox` above `Messages/`. A partial
+//! `.emlx` in `Messages/` reads the bodies Apple Mail keeps in `Attachments/<stem>/<part>/`
+//! next to `Messages/`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::File;
+use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use mailstore::{
+    DirEntry, DirKind, MailboxPath, MailboxRole, MboxCaps, MboxEvent, Splitter, classify_dir,
+    mailbox_path, mailbox_role, partial_part_path, unquote,
+};
+use rezzer_limits::Budget;
+use rezzer_model::{
+    Block, Completeness, FormatId, Loss, LossReason, ReadOptions, ReadOutcome, Severity, Source,
+};
+use rezzer_pipeline::{EntryKind, Folder, Pipeline, Request, RunResult, WrittenFile};
+use rezzer_read_mail::{
+    DerivedKind, MessageContext, PartialError, PartialFiles, SourceFormat, message_key,
+    read_message,
+};
+
+use crate::{
+    ATTACHMENT_DIR, Derived, DerivedBytes, MAIL_DIR, MBOX_HEAD_BYTES, MailOut,
+    REFUSED_OUTPUT_NAMES, ZipAt, chain_with, clear_file_facts, failed, key_mismatch,
+    message_source, partial, read_derived_in, read_mail, reads_for, refused_output_message,
+    route_parts, sha256_hex, zip_members,
+};
+
+/// What [`convert_file`] did with one mail file.
+#[derive(Debug, Clone)]
+pub struct FileReport {
+    /// The key of the file's mail (of the first mail of an mbox file); empty when it has none
+    /// (the bytes hold no message, so nothing was written).
+    pub mail: String,
+    /// The keys of every mail of the file, in file order: one for an `.eml` or `.emlx`, one
+    /// per message of an mbox file (a later copy of a key is left out).
+    pub mails: Vec<String>,
+    /// Every file written or kept, relative to the output folder (`mail/<key>.md`,
+    /// `attachment/<key>.md`, their parts and assets), each once.
+    pub written: Vec<WrittenFile>,
+    /// The losses of all documents written, each document counted once.
+    pub losses: u64,
+    /// `Complete` when every document is complete; `Failed` when the mail itself (every mail of
+    /// an mbox) failed; else `Partial`.
+    pub completeness: Completeness,
+    /// The first reason a document failed or a part was not read, and what the file holds
+    /// besides its mails (an mbox's preamble, a message over the file limit).
+    pub message: Option<String>,
+}
+
+/// Why [`convert_file`] wrote nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailError {
+    /// The output folder is named `mail` or `attachment` ([`refused_output_message`]).
+    OutputName(String),
+    /// The file cannot be read as a mail: missing, a symlink, no regular file, over the file
+    /// limit, not a mail.
+    Source(String),
+    /// The output folder or the mail's document cannot be written.
+    Write(String),
+}
+
+impl fmt::Display for MailError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MailError::OutputName(m) | MailError::Source(m) | MailError::Write(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for MailError {}
+
+/// Converts the mail file `path` into the output folder `output`, as one mail of a store run:
+/// the mail into `mail/<key>.md` and every part it holds (attachments, forwards, the files of
+/// those) into `mail/` and `attachment/`, read one at a time until none is left, each key once.
+/// An mbox file writes each of its mails so. An output folder named `mail` or `attachment` (in
+/// any case) is refused before anything is made.
+///
+/// The file is opened read-only, never through a symlink. The folder and role come from the
+/// layout above the file ([`mailbox_role`] of the folder, `Unknown` without one); the account
+/// addresses from the request or the config only. An `.emlx` is read as framed by its count
+/// line: the property list after the message never reaches the document or its hash.
+pub fn convert_file(
+    p: &Pipeline,
+    path: &Path,
+    req: &Request,
+    output: &Path,
+) -> Result<FileReport, MailError> {
+    if let Some(name) = output.file_name().and_then(OsStr::to_str)
+        && REFUSED_OUTPUT_NAMES
+            .iter()
+            .any(|refused| name.eq_ignore_ascii_case(refused))
+    {
+        return Err(MailError::OutputName(refused_output_message(
+            &output.display().to_string(),
+        )));
+    }
+    let mut file = MailFile::open(p, path).map_err(MailError::Source)?;
+    let root = Folder::create(output).map_err(|e| {
+        MailError::Write(format!(
+            "cannot open the output folder {}: {e}",
+            output.display()
+        ))
+    })?;
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+        include_hidden: req.include_hidden,
+    };
+    let mut report = Report::default();
+    match file.format {
+        FormatId::Mbox => convert_mbox(p, &mut file, req, &out, &mut report)?,
+        _ => {
+            let bytes = file.bytes(p).map_err(MailError::Source)?;
+            let place = Layout::of(&file);
+            let addresses = p.account_addresses(req);
+            let reads = reads_for(p);
+            let files = place.partial_files(&file);
+            let mut ctx = MessageContext::alone(file.source_format(&place));
+            ctx.reads = &reads;
+            ctx.account_addresses = &addresses;
+            ctx.folders = place.folders.clone();
+            ctx.role = place.role();
+            ctx.partial = files.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
+            convert_mail(p, &file.name, bytes, &ctx, req, &out, &mut report)?;
+        }
+    }
+    Ok(report.finish())
+}
+
+/// Reads the mail file `path` without an output folder. With `merge_attachments` the mail's
+/// document holds each readable attachment after its body as a section `Attachment: <name>`
+/// (the attachment's body, its losses with the location prefix `attachment <name>: `, its
+/// assets with the id prefix `att<n>-`) and each forward as a section `Forwarded mail:
+/// <subject>`; without it the result is the mail's document alone. Paged as any read.
+///
+/// An mbox file of one mail reads as that mail; one of more answers that it is a mailbox to
+/// convert. A file that cannot be read as a mail gives a failed result without a document.
+pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: bool) -> RunResult {
+    let mut file = match MailFile::open(p, path) {
+        Ok(file) => file,
+        Err(message) => return failed(message, None),
+    };
+    let place = Layout::of(&file);
+    let files = place.partial_files(&file);
+    let addresses = p.account_addresses(req);
+    let reads = reads_for(p);
+    let (name, bytes, format, notes) = if file.format == FormatId::Mbox {
+        let max = p.config().limits.max_file_bytes;
+        let (spans, mut file_losses) = match mbox_spans(&mut file, max) {
+            Ok(found) => found,
+            Err(message) => return failed(message, None),
+        };
+        let shown = file.shown();
+        let mut spans = spans.into_iter();
+        let (Some(span), None) = (spans.next(), spans.next()) else {
+            let n = mbox_count(&mut file, max);
+            let message = if n == 0 {
+                format!("{shown} is an mbox mailbox without a mail that can be read")
+            } else {
+                format!(
+                    "{shown} is an mbox mailbox with {n} mails: convert it with rezzer convert \
+                     {shown} -o <dir>"
+                )
+            };
+            return failed(message, None);
+        };
+        let bytes = match span.message(&mut file) {
+            Ok(bytes) => bytes,
+            Err(message) => return failed(message, None),
+        };
+        let mut notes = span.notes;
+        notes.extend(file_losses.drain(..).map(|what| Loss {
+            location: "mbox".to_string(),
+            what,
+            why: LossReason::Damaged,
+            severity: Severity::Warning,
+        }));
+        (
+            MBOX_MESSAGE_NAME.to_string(),
+            bytes,
+            SourceFormat::Mbox,
+            notes,
+        )
+    } else {
+        match file.bytes(p) {
+            Ok(bytes) => {
+                let format = file.source_format(&place);
+                (file.name.clone(), bytes, format, Vec::new())
+            }
+            Err(message) => return failed(message, None),
+        }
+    };
+    let mut ctx = MessageContext::alone(format);
+    ctx.reads = &reads;
+    ctx.account_addresses = &addresses;
+    ctx.folders = place.folders.clone();
+    ctx.role = place.role();
+    ctx.partial = files.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
+    ctx.notes = notes;
+    if merge_attachments {
+        merged_read(p, &name, bytes, &ctx, req)
+    } else {
+        read_mail(p, &name, bytes, &ctx, req, None).result
+    }
+}
+
+/// The name a message of an mbox file is read under: only a detection hint, a mail document
+/// never shows it.
+const MBOX_MESSAGE_NAME: &str = "message.eml";
+
+/// A mail file, open for reading.
+struct MailFile {
+    /// The path as the caller gave it, for messages.
+    path: PathBuf,
+    /// The folder the file is in, as a real path when it can be made one (for the layout).
+    dir: Option<PathBuf>,
+    /// The file name, lossy where it is not UTF-8: the detection hint and the `.emlx` frame.
+    name: String,
+    file: File,
+    /// The format by content, the name as a hint.
+    format: FormatId,
+}
+
+impl MailFile {
+    /// Opens `path` read-only through a handle of its folder, never through a symlink, and
+    /// detects its format. Only `eml`, `emlx` and `mbox` are mail files.
+    fn open(p: &Pipeline, path: &Path) -> Result<MailFile, String> {
+        let shown = path.display();
+        let Some(file_name) = path.file_name() else {
+            return Err(format!("{shown} names no file"));
+        };
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let folder = match Folder::open(parent) {
+            Ok(Some(folder)) => folder,
+            Ok(None) => return Err(format!("cannot open {shown}: its folder is missing")),
+            Err(e) => return Err(format!("cannot open {shown}: {e}")),
+        };
+        let file = match folder.open_file(file_name) {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                return Err(format!("{shown} is a symlink or no regular file: not read"));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(format!("cannot open {shown}: it is missing"));
+            }
+            Err(e) => return Err(format!("cannot open {shown}: {e}")),
+        };
+        let name = file_name.to_string_lossy().into_owned();
+        let format = p
+            .detect_file(&file, &name)
+            .map_err(|e| format!("cannot read {shown}: {e}"))?
+            .0;
+        if !matches!(format, FormatId::Eml | FormatId::Emlx | FormatId::Mbox) {
+            return Err(format!(
+                "{shown} is not a mail file: it is detected as {}",
+                format_name(format)
+            ));
+        }
+        Ok(MailFile {
+            path: path.to_path_buf(),
+            dir: std::fs::canonicalize(parent).ok(),
+            name,
+            file,
+            format,
+        })
+    }
+
+    fn shown(&self) -> String {
+        self.path.display().to_string()
+    }
+
+    /// The whole file, at most the file limit.
+    fn bytes(&mut self, p: &Pipeline) -> Result<Vec<u8>, String> {
+        let max = p.config().limits.max_file_bytes;
+        let shown = self.shown();
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| {
+                (&self.file)
+                    .take(max.saturating_add(1))
+                    .read_to_end(&mut bytes)
+            })
+            .map_err(|e| format!("cannot read {shown}: {e}"))?;
+        if bytes.len() as u64 > max {
+            return Err(format!(
+                "{shown} is larger than the file limit of {max} bytes: not read"
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// The source format of the file's mail: `Emlx`, `Maildir` for a file in a Maildir,
+    /// else `Eml`.
+    fn source_format(&self, place: &Layout) -> SourceFormat {
+        match self.format {
+            FormatId::Emlx => SourceFormat::Emlx,
+            FormatId::Mbox => SourceFormat::Mbox,
+            _ if place.maildir => SourceFormat::Maildir,
+            _ => SourceFormat::Eml,
+        }
+    }
+}
+
+/// What the folders above a mail file show.
+#[derive(Default)]
+struct Layout {
+    /// The mailbox of the file (none, or one).
+    folders: Vec<MailboxPath>,
+    /// The file is in `cur/` or `new/` of a Maildir.
+    maildir: bool,
+    /// The folder that holds `Messages/` when the file is in one (Apple Mail).
+    messages_parent: Option<PathBuf>,
+}
+
+/// How many levels above `Messages/` the Apple Mail mailbox folder may lie: `<uuid>/Data/` and
+/// up to three digit folders (`Data/<d>/<d>/<d>/Messages/`), as Apple Mail V3 and later write.
+const APPLE_MAX_CLIMB: usize = 6;
+/// How many Apple Mail mailboxes may hold each other (`A.mbox/B.mbox/...`); a deeper nesting
+/// keeps the innermost levels. A bound on the folders listed, not a rule of Apple Mail.
+const APPLE_MAX_NESTING: usize = 16;
+
+impl Layout {
+    /// The layout above `file`, from the listings of its folders (never from a name alone):
+    /// - in `cur/` or `new/` of a folder [`classify_dir`] calls a Maildir: that mailbox, named
+    ///   by [`mailbox_path`] with the folder above it as the root (so `.Archive.2019` below a
+    ///   Maildir++ root is `Archive/2019`, the root itself `INBOX`);
+    /// - in `Messages/` below an Apple Mail mailbox (`<name>.mbox`, directly or through
+    ///   `<uuid>/Data/<d>/...`): that mailbox, below the mailboxes that hold it;
+    /// - else none. A folder that cannot be listed shows nothing.
+    fn of(file: &MailFile) -> Layout {
+        let Some(dir) = &file.dir else {
+            return Layout::default();
+        };
+        let leaf = dir.file_name().and_then(OsStr::to_str).unwrap_or("");
+        let mut layout = Layout::default();
+        if file.format != FormatId::Emlx && matches!(leaf, "cur" | "new") {
+            layout.maildir_above(dir);
+        } else if leaf == "Messages" {
+            layout.messages_parent = dir.parent().map(Path::to_path_buf);
+            layout.apple_above(dir);
+        }
+        layout
+    }
+
+    fn maildir_above(&mut self, dir: &Path) {
+        let Some(mailbox) = dir.parent() else {
+            return;
+        };
+        let Some((name, kind)) = classified(mailbox) else {
+            return;
+        };
+        if !matches!(kind, DirKind::Maildir | DirKind::MaildirRoot) {
+            return;
+        }
+        self.maildir = true;
+        let root = mailbox
+            .parent()
+            .and_then(classified)
+            .map_or(DirKind::Plain, |(_, kind)| kind);
+        if let Some(path) = mailbox_path(root, &[(name, kind)]).filter(|p| !p.0.is_empty()) {
+            self.folders = vec![path];
+        }
+    }
+
+    fn apple_above(&mut self, messages: &Path) {
+        let mut at = messages.parent();
+        let mut levels: Vec<(String, DirKind)> = Vec::new();
+        for _ in 0..APPLE_MAX_CLIMB {
+            let Some(dir) = at else {
+                return;
+            };
+            let Some((name, kind)) = classified(dir) else {
+                return;
+            };
+            if kind == DirKind::AppleMailbox {
+                levels.push((name, kind));
+                at = dir.parent();
+                break;
+            }
+            if !is_apple_storage(&name) {
+                return;
+            }
+            at = dir.parent();
+        }
+        if levels.is_empty() {
+            return;
+        }
+        let mut root = DirKind::Plain;
+        while let Some(dir) = at {
+            let Some((name, kind)) = classified(dir) else {
+                break;
+            };
+            if kind != DirKind::AppleMailbox || levels.len() >= APPLE_MAX_NESTING {
+                root = kind;
+                break;
+            }
+            levels.push((name, kind));
+            at = dir.parent();
+        }
+        levels.reverse();
+        if let Some(path) = mailbox_path(root, &levels).filter(|p| !p.0.is_empty()) {
+            self.folders = vec![path];
+        }
+    }
+
+    /// The role of the file's mailbox: [`mailbox_role`] of the folder the layout shows, else
+    /// `Unknown`.
+    fn role(&self) -> MailboxRole {
+        self.folders
+            .first()
+            .map_or(MailboxRole::Unknown, |path| mailbox_role(path, true))
+    }
+
+    /// The files of a partial `.emlx` in `Messages/`: `Attachments/<stem>/<part>/` in the
+    /// folder that holds `Messages/`. `None` for any other file (the reader then names each
+    /// part it lacks).
+    fn partial_files(&self, file: &MailFile) -> Option<AttachmentFiles> {
+        if file.format != FormatId::Emlx {
+            return None;
+        }
+        let stem = partial_stem(&file.name)?;
+        let base = Folder::open(self.messages_parent.as_deref()?)
+            .ok()
+            .flatten()?;
+        Some(AttachmentFiles {
+            base,
+            stem: stem.to_string(),
+        })
+    }
+}
+
+/// The name and [`classify_dir`] kind of the folder `dir`, from its listing; `None` when it
+/// cannot be listed or has no UTF-8 name.
+fn classified(dir: &Path) -> Option<(String, DirKind)> {
+    let name = dir.file_name()?.to_str()?.to_string();
+    let folder = Folder::open(dir).ok().flatten()?;
+    let entries: Vec<DirEntry> = folder
+        .entries()
+        .ok()?
+        .into_iter()
+        .filter_map(|(name, kind)| {
+            Some(DirEntry {
+                name: name.to_str()?.to_string(),
+                dir: kind == EntryKind::Dir,
+            })
+        })
+        .collect();
+    let kind = classify_dir(&name, &entries);
+    Some((name, kind))
+}
+
+/// A folder Apple Mail puts between a mailbox and its `Messages/`: `Data`, a digit folder or a
+/// UUID.
+fn is_apple_storage(name: &str) -> bool {
+    let uuid = name.len() == 36
+        && name.bytes().enumerate().all(|(i, b)| {
+            matches!(i, 8 | 13 | 18 | 23) == (b == b'-') && (b == b'-' || b.is_ascii_hexdigit())
+        });
+    name == "Data" || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())) || uuid
+}
+
+/// The suffix Apple Mail gives a message whose attachment bodies are stored outside it.
+const PARTIAL_SUFFIX: &str = ".partial.emlx";
+
+/// The stem of a partial `.emlx` file name (`4711` of `4711.partial.emlx`, ASCII case ignored),
+/// `None` for any other name.
+fn partial_stem(name: &str) -> Option<&str> {
+    let cut = name.len().checked_sub(PARTIAL_SUFFIX.len())?;
+    let (stem, suffix) = (name.get(..cut)?, name.get(cut..)?);
+    (suffix.eq_ignore_ascii_case(PARTIAL_SUFFIX) && !stem.is_empty()).then_some(stem)
+}
+
+/// The bodies Apple Mail keeps outside a partial `.emlx`: the one file in
+/// `Attachments/<stem>/<part>/` of the folder that holds `Messages/`, read through folder
+/// handles, never through a symlink.
+pub struct AttachmentFiles {
+    base: Folder,
+    stem: String,
+}
+
+impl PartialFiles for AttachmentFiles {
+    /// The part's file must be the only regular file in its folder (names that start with a
+    /// dot are not counted): with none or more than one, which bytes are the part is not known,
+    /// and the part is `Missing` with the count. Its size is checked before it is read, and it
+    /// is read through a reader bounded to `max_bytes + 1`.
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, PartialError> {
+        let Some(segments) = partial_part_path(&self.stem, part_id) else {
+            return Err(PartialError::Missing(format!(
+                "the part id {} cannot name a folder",
+                part_id.escape_debug()
+            )));
+        };
+        let shown = segments.join("/");
+        let mut folder: Option<Folder> = None;
+        for segment in &segments {
+            let opened = match &folder {
+                None => self.base.sub(segment, false),
+                Some(f) => f.sub(segment, false),
+            };
+            folder = Some(opened.map_err(|e| match e.kind() {
+                ErrorKind::NotFound => PartialError::Missing(format!("there is no folder {shown}")),
+                _ => PartialError::Unreadable(format!("cannot open {shown}: {e}")),
+            })?);
+        }
+        let folder = folder.ok_or_else(|| PartialError::Missing(format!("no folder {shown}")))?;
+        let entries = folder
+            .entries()
+            .map_err(|e| PartialError::Unreadable(format!("cannot list {shown}: {e}")))?;
+        let files: Vec<_> = entries
+            .into_iter()
+            .filter(|(name, kind)| {
+                *kind == EntryKind::File && !name.as_encoded_bytes().starts_with(b".")
+            })
+            .map(|(name, _)| name)
+            .collect();
+        let name = match files.as_slice() {
+            [one] => one,
+            [] => {
+                return Err(PartialError::Missing(format!(
+                    "there is no regular file in {shown}"
+                )));
+            }
+            more => {
+                return Err(PartialError::Missing(format!(
+                    "there are {} files in {shown}: which one holds the part is not known",
+                    more.len()
+                )));
+            }
+        };
+        let file = match folder.open_file(name) {
+            Ok(Some(file)) => file,
+            Ok(None) => {
+                return Err(PartialError::Missing(format!(
+                    "the file in {shown} is a symlink or no regular file"
+                )));
+            }
+            Err(e) => {
+                return Err(PartialError::Unreadable(format!(
+                    "cannot open the file in {shown}: {e}"
+                )));
+            }
+        };
+        let size = rezzer_pipeline::file_meta(&file)
+            .map_err(|e| PartialError::Unreadable(format!("cannot read the file in {shown}: {e}")))?
+            .size;
+        if size > max_bytes {
+            return Err(PartialError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| {
+                PartialError::Unreadable(format!("cannot read the file in {shown}: {e}"))
+            })?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(PartialError::TooLarge);
+        }
+        Ok(bytes)
+    }
+}
+
+/// The partial files of a forward: the files of the outer `.emlx` under the forward's part id
+/// and a dot before the forward's own part ids (`2.` and `1` is `2.1`), as the outer mail
+/// numbers the parts of a `message/rfc822` part.
+struct ForwardFiles<'a> {
+    files: &'a (dyn PartialFiles + Sync),
+    prefix: String,
+}
+
+impl PartialFiles for ForwardFiles<'_> {
+    fn part_bytes(&self, part_id: &str, max_bytes: u64) -> Result<Vec<u8>, PartialError> {
+        self.files
+            .part_bytes(&format!("{}{part_id}", self.prefix), max_bytes)
+    }
+}
+
+/// The prefix of the part ids of the forward `d` in the mail whose own prefix is `holder`
+/// (`Some("")` for the file's mail when it has partial files): `None` when the holder has no
+/// partial files or `d` is no `message/rfc822` part of it.
+fn forward_prefix(holder: Option<&str>, d: &Derived) -> Option<String> {
+    let id = d.part.as_deref()?;
+    let holder = holder?;
+    (d.kind == DerivedKind::Forward).then(|| format!("{holder}{id}."))
+}
+
+/// What one call of [`convert_file`] wrote, document by document.
+#[derive(Default)]
+struct Report {
+    mails: Vec<String>,
+    /// By root-relative path, in the order first written.
+    written: Vec<WrittenFile>,
+    /// Losses and completeness by document (`mail/<key>`, `attachment/<key>`): a part read
+    /// again counts once.
+    documents: Vec<(String, u64, Completeness)>,
+    /// Whether any mail of the file was read (not failed).
+    mail_read: bool,
+    /// Whether the file held any mail at all.
+    mail_seen: bool,
+    messages: Vec<String>,
+}
+
+impl Report {
+    /// Adds the result of the document `dir/key` (`key` empty for a mail without a key).
+    fn add(&mut self, dir: &str, key: &str, result: &RunResult) {
+        for w in &result.written {
+            let path = format!("{dir}/{}", w.path);
+            let file = WrittenFile {
+                path: path.clone(),
+                ..w.clone()
+            };
+            match self.written.iter_mut().find(|f| f.path == path) {
+                Some(old) => *old = file,
+                None => self.written.push(file),
+            }
+        }
+        let losses = result
+            .document
+            .as_ref()
+            .map_or(0, |d| d.losses.len() as u64);
+        let id = format!("{dir}/{key}");
+        match self.documents.iter_mut().find(|(d, _, _)| *d == id) {
+            Some(old) => *old = (id, losses, result.completeness),
+            None => self.documents.push((id, losses, result.completeness)),
+        }
+        if let Some(message) = &result.message {
+            self.messages.push(message.clone());
+        }
+    }
+
+    fn finish(self) -> FileReport {
+        let all_complete = self
+            .documents
+            .iter()
+            .all(|(_, _, c)| *c == Completeness::Complete);
+        let completeness = if !self.mail_read {
+            Completeness::Failed
+        } else if all_complete && self.messages.is_empty() {
+            Completeness::Complete
+        } else {
+            Completeness::Partial
+        };
+        let mut message = self.messages.into_iter();
+        let first = message.next();
+        let more = message.count();
+        let message = first.map(|m| match more {
+            0 => m,
+            1 => format!("{m} (and 1 more)"),
+            n => format!("{m} (and {n} more)"),
+        });
+        let message = match (message, self.mail_seen) {
+            (None, false) => Some("the file holds no mail".to_string()),
+            (m, _) => m,
+        };
+        FileReport {
+            mail: self.mails.first().cloned().unwrap_or_default(),
+            mails: self.mails,
+            written: self.written,
+            losses: self.documents.iter().map(|(_, n, _)| n).sum(),
+            completeness,
+            message,
+        }
+    }
+}
+
+/// Writes the mail `bytes` (named `name`, read with `ctx`) and every part it holds into `out`:
+/// forwards before attachments, so the names a later mail gives an attachment are known before
+/// it is written; a part met again under a name not written yet is written again with every
+/// name. A write error of the mail's own document stops with `MailError::Write`.
+fn convert_mail(
+    p: &Pipeline,
+    name: &str,
+    bytes: Vec<u8>,
+    ctx: &MessageContext<'_>,
+    req: &Request,
+    out: &MailOut<'_>,
+    report: &mut Report,
+) -> Result<(), MailError> {
+    report.mail_seen = true;
+    let mail = read_mail(p, name, bytes, ctx, req, Some(out));
+    if let Some(error) = &mail.result.write_error {
+        return Err(MailError::Write(error.clone()));
+    }
+    let key = mail
+        .facts
+        .as_ref()
+        .map(|f| f.key.clone())
+        .unwrap_or_default();
+    report.add(MAIL_DIR, &key, &mail.result);
+    if mail.result.completeness != Completeness::Failed {
+        report.mail_read = true;
+    }
+    if !key.is_empty() && !report.mails.contains(&key) {
+        report.mails.push(key);
+    }
+    // The names each attachment key has in the mails read so far, and the names its document
+    // was written with.
+    let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut written: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut mails_done: BTreeSet<String> = BTreeSet::new();
+    collect_names(&mut names, mail.facts.as_ref());
+    let holder = ctx.partial.map(|_| String::new());
+    let mut queue: Vec<(Derived, Option<String>)> = mail
+        .derived
+        .into_iter()
+        .map(|d| (d, holder.clone()))
+        .collect();
+    while !queue.is_empty() {
+        let at = queue
+            .iter()
+            .position(|(d, _)| d.kind == DerivedKind::Forward)
+            .unwrap_or(0);
+        let (d, holder) = queue.remove(at);
+        let prefix = forward_prefix(holder.as_deref(), &d);
+        let files = match (prefix.clone(), ctx.partial) {
+            (Some(prefix), Some(files)) => Some(ForwardFiles { files, prefix }),
+            _ => None,
+        };
+        let partial_files = files.as_ref().map(|f| f as &(dyn PartialFiles + Sync));
+        let (dir, key) = match d.kind {
+            DerivedKind::Forward => (MAIL_DIR, d.key.clone()),
+            DerivedKind::Attachment => (ATTACHMENT_DIR, d.key.clone()),
+        };
+        let all: Vec<String> = match d.kind {
+            DerivedKind::Forward => {
+                if !mails_done.insert(key.clone()) {
+                    continue;
+                }
+                Vec::new()
+            }
+            DerivedKind::Attachment => {
+                let mut all = names.get(&key).cloned().unwrap_or_default();
+                all.extend(d.name.iter().cloned());
+                all.extend(d.more_names.iter().cloned());
+                match written.get(&key) {
+                    Some(done) if all.is_subset(done) => continue,
+                    _ => {}
+                }
+                written.insert(key.clone(), all.clone());
+                all.into_iter().collect()
+            }
+        };
+        let done = read_derived_in(p, d, &all, req, out, partial_files);
+        report.add(dir, &key, &done.result);
+        if dir == MAIL_DIR {
+            let facts = done
+                .result
+                .document
+                .as_ref()
+                .and_then(|d| d.facets.mail.as_ref());
+            collect_names(&mut names, facts);
+        }
+        queue.extend(done.derived.into_iter().map(|d| (d, prefix.clone())));
+    }
+    Ok(())
+}
+
+/// Adds the name of each attachment of `facts` to the names of its key: a second name for the
+/// same bytes in one mail is only there, not in the derived parts.
+fn collect_names(
+    names: &mut HashMap<String, BTreeSet<String>>,
+    facts: Option<&rezzer_model::MailFacts>,
+) {
+    for a in facts.into_iter().flat_map(|f| f.attachments.iter()) {
+        if let (false, Some(name)) = (a.key.is_empty(), &a.name) {
+            names.entry(a.key.clone()).or_default().insert(name.clone());
+        }
+    }
+}
+
+/// One message of an mbox file: its span and what the splitter said about it.
+struct Span {
+    offset: u64,
+    len: u64,
+    sha256: String,
+    index: u64,
+    notes: Vec<Loss>,
+}
+
+impl Span {
+    /// The message: the span without its separator line, unquoted, checked against the hash
+    /// the splitter made.
+    fn message(&self, file: &mut MailFile) -> Result<Vec<u8>, String> {
+        let shown = file.shown();
+        let mut raw = Vec::new();
+        file.file
+            .seek(SeekFrom::Start(self.offset))
+            .and_then(|_| (&file.file).take(self.len).read_to_end(&mut raw))
+            .map_err(|e| format!("cannot read {shown}: {e}"))?;
+        let body = raw
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(raw.len(), |i| i + 1);
+        let message = unquote(&raw[body..]);
+        if sha256_hex(&message) != self.sha256 {
+            return Err(format!(
+                "message {} of {shown} changed while it was read: not read",
+                self.index + 1
+            ));
+        }
+        Ok(message)
+    }
+}
+
+/// The messages of the mbox `file` (each at most `max` bytes), and what else the file holds,
+/// one line each (no message is dropped without one). The spans are collected first and read
+/// after the walk: the splitter reads the file through the same handle.
+fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>), String> {
+    let shown = file.shown();
+    file.file
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let caps = MboxCaps {
+        max_message_bytes: max,
+        max_head_bytes: MBOX_HEAD_BYTES,
+    };
+    let mut spans = Vec::new();
+    let mut file_losses = Vec::new();
+    let mut pending: Vec<Loss> = Vec::new();
+    for event in Splitter::new(BufReader::new(&file.file), caps) {
+        let event = match event {
+            Ok(event) => event,
+            Err(e) => {
+                file_losses.push(format!("the rest of {shown} cannot be read: {e}"));
+                break;
+            }
+        };
+        match event {
+            MboxEvent::Message(entry) => spans.push(Span {
+                offset: entry.offset,
+                len: entry.len,
+                sha256: entry.sha256,
+                index: entry.index,
+                notes: std::mem::take(&mut pending),
+            }),
+            MboxEvent::TooLarge { index, len, .. } => {
+                pending.clear();
+                file_losses.push(format!(
+                    "message {} of {len} bytes is larger than the file limit of {max} bytes: \
+                     not read",
+                    index + 1
+                ));
+            }
+            MboxEvent::Preamble { len } => file_losses.push(format!(
+                "{len} bytes before the first separator line are no message: not read"
+            )),
+            MboxEvent::UndatedFrom {
+                index: Some(_),
+                line,
+            } => pending.push(Loss {
+                location: format!("mbox line {line}"),
+                what: "a line starting with From without a date is read as text of the \
+                       message"
+                    .to_string(),
+                why: LossReason::Uncertain,
+                severity: Severity::Info,
+            }),
+            // In the preamble: said with the preamble.
+            MboxEvent::UndatedFrom { index: None, .. } => {}
+            MboxEvent::PossibleSeparator {
+                index: Some(_),
+                line,
+            } => pending.push(Loss {
+                location: format!("mbox line {line}"),
+                what: "a line starting with From and ending in a date is read as text of the \
+                       message: it may start another message, so two messages may be merged"
+                    .to_string(),
+                why: LossReason::Uncertain,
+                severity: Severity::Warning,
+            }),
+            MboxEvent::PossibleSeparator { index: None, line } => file_losses.push(format!(
+                "line {line} before the first separator may start a message: not read"
+            )),
+        }
+    }
+    Ok((spans, file_losses))
+}
+
+/// How many messages the mbox `file` holds, over the file limit or not.
+fn mbox_count(file: &mut MailFile, max: u64) -> u64 {
+    if file.file.seek(SeekFrom::Start(0)).is_err() {
+        return 0;
+    }
+    let caps = MboxCaps {
+        max_message_bytes: max,
+        max_head_bytes: MBOX_HEAD_BYTES,
+    };
+    Splitter::new(BufReader::new(&file.file), caps)
+        .map_while(Result::ok)
+        .filter(|e| matches!(e, MboxEvent::Message(_) | MboxEvent::TooLarge { .. }))
+        .count() as u64
+}
+
+/// Writes every message of the mbox `file` as [`convert_mail`] writes a mail, each key once:
+/// a later message with the key of an earlier one is not written again, and the report says so.
+fn convert_mbox(
+    p: &Pipeline,
+    file: &mut MailFile,
+    req: &Request,
+    out: &MailOut<'_>,
+    report: &mut Report,
+) -> Result<(), MailError> {
+    let max = p.config().limits.max_file_bytes;
+    let (spans, file_losses) = mbox_spans(file, max).map_err(MailError::Source)?;
+    let addresses = p.account_addresses(req);
+    let reads = reads_for(p);
+    let mut keys: BTreeSet<String> = BTreeSet::new();
+    for span in spans {
+        let bytes = match span.message(file) {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                report.messages.push(message);
+                continue;
+            }
+        };
+        if let Some(key) = message_key(&bytes, MBOX_MESSAGE_NAME, SourceFormat::Mbox)
+            && !keys.insert(key.key.clone())
+        {
+            report.messages.push(format!(
+                "message {} has the key {} of an earlier message of the file: the first is \
+                 written",
+                span.index + 1,
+                key.key
+            ));
+            continue;
+        }
+        let mut ctx = MessageContext::alone(SourceFormat::Mbox);
+        ctx.reads = &reads;
+        ctx.account_addresses = &addresses;
+        ctx.notes = span.notes;
+        convert_mail(p, MBOX_MESSAGE_NAME, bytes, &ctx, req, out, report)?;
+    }
+    report.messages.extend(file_losses);
+    Ok(())
+}
+
+/// Reads the mail `bytes` inline as one document: the mail, then each part it holds as a
+/// section ([`merge_parts`]). The source is named by the mail's key, as [`read_mail`] names it.
+fn merged_read(
+    p: &Pipeline,
+    name: &str,
+    bytes: Vec<u8>,
+    ctx: &MessageContext<'_>,
+    req: &Request,
+) -> RunResult {
+    let opened = match p.open_bytes(name, bytes, None) {
+        Ok(opened) => opened,
+        Err(e) => return failed(e.to_string(), None),
+    };
+    let src = opened.source();
+    let key = rezzer_pipeline::contained(|| message_key(src.bytes(), &src.name, ctx.source_format))
+        .ok()
+        .flatten();
+    let expected = key.as_ref().map(|k| k.key.as_str());
+    let include_hidden = req.include_hidden;
+    let read = |src: &Source, opts: &ReadOptions, budget: &Budget| -> ReadOutcome {
+        let mut read = read_message(src, ctx, opts, budget);
+        let outcome = &mut read.outcome;
+        clear_file_facts(&mut outcome.document.source);
+        let got = outcome
+            .document
+            .facets
+            .mail
+            .as_ref()
+            .map(|m| m.key.as_str());
+        if let Some(what) = key_mismatch(expected, got) {
+            outcome.document.losses.push(Loss {
+                location: "document".into(),
+                what,
+                why: LossReason::Internal,
+                severity: Severity::Error,
+            });
+            outcome.completeness = Completeness::Failed;
+            return read.outcome;
+        }
+        if let Some(key) = &key {
+            message_source(&mut outcome.document.source, key);
+        }
+        let max = budget.limits().max_container_depth;
+        let parts = std::mem::take(&mut read.derived);
+        let above = chain_with(&[], expected);
+        let derived = route_parts(p, ctx.depth, max, &above, outcome, parts);
+        let merge = Merge {
+            p,
+            opts,
+            budget,
+            include_hidden,
+        };
+        let holder = ctx.partial.map(|files| (files, String::new()));
+        let mut n = 0;
+        merge.parts(outcome, derived, holder, &mut n);
+        read.outcome
+    };
+    p.run_with(opened, req, &read)
+}
+
+/// What an inline read of parts shares: the pipeline, the read's options and budget, and
+/// whether hidden ZIP members are listed as read.
+struct Merge<'a> {
+    p: &'a Pipeline,
+    opts: &'a ReadOptions,
+    budget: &'a Budget,
+    include_hidden: bool,
+}
+
+impl Merge<'_> {
+    /// Appends each of `derived` to `outcome` as a section after its body: an attachment the
+    /// registry has a reader for (a ZIP as its list of members), a forward as its mail with its
+    /// own parts merged the same way. `holder` is the partial files of the mail that holds
+    /// them, with that mail's part id prefix. `n` numbers the sections for the asset ids.
+    /// A part that is not read is a loss in the mail, never a silent gap.
+    fn parts(
+        &self,
+        outcome: &mut ReadOutcome,
+        derived: Vec<Derived>,
+        holder: Option<(&(dyn PartialFiles + Sync), String)>,
+        n: &mut usize,
+    ) {
+        let max = self.budget.limits().max_container_depth;
+        for d in derived {
+            *n += 1;
+            let tag = format!("att{n}-");
+            let name = d.name.clone().unwrap_or_else(|| d.key.clone());
+            let bytes = match d.bytes {
+                DerivedBytes::Memory(ref bytes) => bytes.clone(),
+                DerivedBytes::Spilled { .. } => {
+                    outcome.document.losses.push(warning(
+                        format!("attachment {}", name.escape_debug()),
+                        "its bytes are not in memory: not read inline".to_string(),
+                        LossReason::Limit,
+                    ));
+                    partial(&mut outcome.completeness);
+                    continue;
+                }
+            };
+            match d.kind {
+                DerivedKind::Attachment => self.attachment(outcome, &d, name, bytes, &tag),
+                DerivedKind::Forward if d.depth > max => {
+                    outcome.document.losses.push(warning(
+                        format!("forward {}", d.key),
+                        format!(
+                            "the forwarded mail lies {} levels deep, past the limit of {max}: \
+                             not read",
+                            d.depth
+                        ),
+                        LossReason::Limit,
+                    ));
+                    partial(&mut outcome.completeness);
+                }
+                DerivedKind::Forward => {
+                    let prefix = forward_prefix(holder.as_ref().map(|(_, p)| p.as_str()), &d);
+                    let files = match (&holder, prefix) {
+                        (Some((files, _)), Some(prefix)) => Some(ForwardFiles {
+                            files: *files,
+                            prefix,
+                        }),
+                        _ => None,
+                    };
+                    self.forward(outcome, &d, bytes, files.as_ref(), &tag, n);
+                }
+            }
+        }
+    }
+
+    fn attachment(
+        &self,
+        outcome: &mut ReadOutcome,
+        d: &Derived,
+        name: String,
+        bytes: Vec<u8>,
+        tag: &str,
+    ) {
+        let shown = format!("attachment {}", name.escape_debug());
+        let opened = match self.p.open_bytes(&name, bytes, Some(&d.mime)) {
+            Ok(opened) => opened,
+            Err(e) => {
+                outcome.document.losses.push(warning(
+                    shown,
+                    format!("not read: {e}"),
+                    LossReason::Limit,
+                ));
+                partial(&mut outcome.completeness);
+                return;
+            }
+        };
+        let src = opened.source();
+        let read = if src.format == FormatId::Zip {
+            let at = ZipAt {
+                depth: d.depth,
+                include_hidden: self.include_hidden,
+            };
+            let mut members = Vec::new();
+            let mut read = zip_members(self.p, src, at, &d.chain, self.budget, &mut members);
+            if !members.is_empty() {
+                read.document.losses.push(Loss {
+                    location: "members".to_string(),
+                    what: format!(
+                        "{} not read in an inline read: convert the mail with an output \
+                         folder to read them",
+                        if members.len() == 1 {
+                            "1 member is".to_string()
+                        } else {
+                            format!("{} members are", members.len())
+                        }
+                    ),
+                    why: LossReason::Limit,
+                    severity: Severity::Info,
+                });
+            }
+            read
+        } else if src.format == FormatId::Empty
+            || self.p.registry().for_format(src.format).is_none()
+        {
+            outcome.document.losses.push(Loss {
+                location: shown,
+                what: format!(
+                    "Rezzer has no reader for its format ({}): listed with the mail's parts, \
+                     not read",
+                    format_name(src.format)
+                ),
+                why: LossReason::Unsupported,
+                severity: Severity::Info,
+            });
+            return;
+        } else {
+            self.p.read_registered(src, self.opts, self.budget)
+        };
+        append_section(outcome, format!("Attachment: {name}"), &shown, tag, read);
+    }
+
+    fn forward(
+        &self,
+        outcome: &mut ReadOutcome,
+        d: &Derived,
+        bytes: Vec<u8>,
+        files: Option<&ForwardFiles<'_>>,
+        tag: &str,
+        n: &mut usize,
+    ) {
+        let format = d.mail_format.unwrap_or(SourceFormat::Eml);
+        let shown = format!("forward {}", d.key);
+        let opened = match self
+            .p
+            .open_bytes(&format!("{}.{}", d.key, format.name()), bytes, None)
+        {
+            Ok(opened) => opened,
+            Err(e) => {
+                outcome.document.losses.push(warning(
+                    shown,
+                    format!("not read: {e}"),
+                    LossReason::Limit,
+                ));
+                partial(&mut outcome.completeness);
+                return;
+            }
+        };
+        let reads = reads_for(self.p);
+        let mut ctx = MessageContext::alone(format);
+        ctx.reads = &reads;
+        ctx.depth = d.depth;
+        ctx.partial = files.map(|f| f as &(dyn PartialFiles + Sync));
+        let mut read = read_message(opened.source(), &ctx, self.opts, self.budget);
+        let parts = std::mem::take(&mut read.derived);
+        let max = self.budget.limits().max_container_depth;
+        let above = chain_with(&d.chain, Some(&d.key));
+        let nested = route_parts(self.p, d.depth, max, &above, &mut read.outcome, parts);
+        let holder = files.map(|f| (f as &(dyn PartialFiles + Sync), String::new()));
+        self.parts(&mut read.outcome, nested, holder, n);
+        let subject = read
+            .outcome
+            .document
+            .facets
+            .mail
+            .as_ref()
+            .and_then(|m| m.subject.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| d.key.clone());
+        let shown = format!("forwarded mail {subject}");
+        append_section(
+            outcome,
+            format!("Forwarded mail: {subject}"),
+            &shown,
+            tag,
+            read.outcome,
+        );
+    }
+}
+
+/// The format's name for a message: its model name, lowercase.
+fn format_name(format: FormatId) -> String {
+    format!("{format:?}").to_ascii_lowercase()
+}
+
+/// A Warning at `location`.
+fn warning(location: String, what: String, why: LossReason) -> Loss {
+    Loss {
+        location,
+        what,
+        why,
+        severity: Severity::Warning,
+    }
+}
+
+/// Appends the document of `part` to `outcome` as a section titled `title` after its body: its
+/// body blocks, its losses at `<shown>: <location>`, its assets and their bytes with the id
+/// prefix `tag` (also where its blocks name them). A part that is not complete makes the mail
+/// partial.
+fn append_section(
+    outcome: &mut ReadOutcome,
+    title: String,
+    shown: &str,
+    tag: &str,
+    part: ReadOutcome,
+) {
+    let ReadOutcome {
+        document,
+        completeness,
+        blobs,
+    } = part;
+    let mut blocks = document.body;
+    rename_media(&mut blocks, tag);
+    let doc = &mut outcome.document;
+    doc.body.push(Block::Section {
+        kind: rezzer_model::SectionKind::Part,
+        title: Some(title),
+        anchor: None,
+        blocks,
+    });
+    doc.losses.extend(document.losses.into_iter().map(|mut l| {
+        l.location = format!("{shown}: {}", l.location);
+        l
+    }));
+    doc.assets.extend(document.assets.into_iter().map(|mut a| {
+        a.id = format!("{tag}{}", a.id);
+        a
+    }));
+    outcome.blobs.extend(blobs.into_iter().map(|mut b| {
+        b.asset = format!("{tag}{}", b.asset);
+        b
+    }));
+    if completeness != Completeness::Complete {
+        partial(&mut outcome.completeness);
+    }
+}
+
+/// Puts `tag` before every asset id the blocks name (media blocks and pictures in table cells,
+/// at any depth).
+fn rename_media(blocks: &mut [Block], tag: &str) {
+    for block in blocks {
+        match block {
+            Block::Media { asset, .. } => *asset = format!("{tag}{asset}"),
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => rename_media(blocks, tag),
+            Block::List { items, .. } => {
+                for item in items {
+                    rename_media(item, tag);
+                }
+            }
+            Block::Table { rows, .. } => {
+                for cell in rows.iter_mut().flatten() {
+                    for media in &mut cell.media {
+                        media.asset = format!("{tag}{}", media.asset);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_stems() {
+        assert_eq!(partial_stem("4711.partial.emlx"), Some("4711"));
+        assert_eq!(partial_stem("4711.PARTIAL.EMLX"), Some("4711"));
+        assert_eq!(partial_stem(".partial.emlx"), None);
+        assert_eq!(partial_stem("4711.emlx"), None);
+        assert_eq!(partial_stem("ü.partial.emlx"), Some("ü"));
+    }
+
+    #[test]
+    fn apple_storage_names() {
+        for name in ["Data", "0", "12", "1A2B3C4D-0000-1111-2222-333344445555"] {
+            assert!(is_apple_storage(name), "{name}");
+        }
+        for name in ["", "Inbox", "1A2B3C4D00001111222233334444555566", "Data2"] {
+            assert!(!is_apple_storage(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn nested_media_get_the_tag() {
+        let media = |id: &str| Block::Media {
+            asset: id.to_string(),
+            alt: None,
+            anchor: None,
+        };
+        let mut blocks = vec![
+            media("a"),
+            Block::Section {
+                kind: rezzer_model::SectionKind::Part,
+                title: None,
+                anchor: None,
+                blocks: vec![Block::List {
+                    ordered: false,
+                    start: None,
+                    items: vec![vec![media("b")]],
+                    anchor: None,
+                }],
+            },
+        ];
+        rename_media(&mut blocks, "att1-");
+        let ids: Vec<String> = format!("{blocks:?}")
+            .split("asset: \"")
+            .skip(1)
+            .map(|s| s.split('"').next().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, vec!["att1-a", "att1-b"]);
+    }
+}
