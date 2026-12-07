@@ -105,18 +105,129 @@ pub(super) fn srcset_urls(value: &str) -> Vec<String> {
     }
 }
 
-/// The first token of the `role` attribute (ARIA reads a role list from the first token it
-/// knows; the decorative roles are taken only as the first, the safe side for a picture that
-/// may need vision).
+/// The non-abstract roles of WAI-ARIA 1.2 and the graphics roles (WAI-ARIA Graphics
+/// Module), sorted: a role list is read from its first token that is one of them.
+const ARIA_ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "blockquote",
+    "button",
+    "caption",
+    "cell",
+    "checkbox",
+    "code",
+    "columnheader",
+    "combobox",
+    "complementary",
+    "contentinfo",
+    "definition",
+    "deletion",
+    "dialog",
+    "directory",
+    "document",
+    "emphasis",
+    "feed",
+    "figure",
+    "form",
+    "generic",
+    "graphics-document",
+    "graphics-object",
+    "graphics-symbol",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "img",
+    "insertion",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "navigation",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "region",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "strong",
+    "subscript",
+    "superscript",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "textbox",
+    "time",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+    "treeitem",
+];
+
+/// The role of an element: the first token of its `role` attribute that is an ARIA role
+/// (WAI-ARIA 1.2, "role" attribute: unknown tokens are skipped).
 fn first_role(tree: &Tree, id: NodeId) -> Option<String> {
     tree.attr(id, "role")?
         .split_ascii_whitespace()
-        .next()
         .map(str::to_ascii_lowercase)
+        .find(|t| {
+            work::add(1);
+            ARIA_ROLES.binary_search(&t.as_str()).is_ok()
+        })
+}
+
+/// True when the `presentation` or `none` role of an element is ignored: it is named or
+/// described (a global ARIA property) or focusable (WAI-ARIA 1.2, "Presentational Roles
+/// Conflict Resolution"). The attribute counts when present, also empty: the safe side for
+/// a picture that may need vision.
+fn presentation_ignored(tree: &Tree, id: NodeId) -> bool {
+    [
+        "aria-label",
+        "aria-labelledby",
+        "aria-describedby",
+        "aria-description",
+        "aria-details",
+        "tabindex",
+    ]
+    .iter()
+    .any(|a| tree.attr(id, a).is_some())
 }
 
 /// The `source` elements of a `picture` before its first `img`: their `srcset` addresses.
-/// One pass over the children, the copied bytes counted.
+/// One pass over the children, the copied bytes counted. Every `img` of the `picture` gets
+/// this list, also a later `img` with a `source` before it: a `picture` has one `img` and a
+/// browser shows the first, so no source a browser uses is lost.
 fn picture_sources(tree: &Tree, picture: NodeId) -> Rc<[String]> {
     let mut out = Vec::new();
     for &c in tree.children(picture) {
@@ -179,7 +290,8 @@ impl Walker<'_> {
         if matches!(
             first_role(tree, id).as_deref(),
             Some("presentation" | "none")
-        ) {
+        ) && !presentation_ignored(tree, id)
+        {
             decorative_by.push("role");
         }
         if tree
@@ -221,14 +333,13 @@ impl Walker<'_> {
             Some(e) if e.ns == Ns::Html && e.local == "picture" => {}
             _ => return Rc::default(),
         }
-        if let Some((at, list)) = &self.picture_sources
-            && *at == parent
-        {
-            return Rc::clone(list);
-        }
-        let list = picture_sources(tree, parent);
-        self.picture_sources = Some((parent, Rc::clone(&list)));
-        list
+        // Kept for every `picture` met: a `picture` nested between the imgs of another
+        // does not make the outer list read again.
+        Rc::clone(
+            self.picture_sources
+                .entry(parent)
+                .or_insert_with(|| picture_sources(tree, parent)),
+        )
     }
 }
 

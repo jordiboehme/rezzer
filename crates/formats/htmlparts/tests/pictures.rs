@@ -204,6 +204,20 @@ fn decorative_reasons_are_kept_as_facts() {
         ("<img src=a.png role=\" presentation img\">", true),
         ("<img src=a.png role=\"img presentation\">", false),
         ("<img src=a.png role=\"NONE\">", true),
+        // An unknown first token is skipped: the first valid role decides (WAI-ARIA 1.2).
+        ("<img src=a.png role=\"foo presentation\">", true),
+        ("<img src=a.png role=\"foo img presentation\">", false),
+        ("<img src=a.png role=\"foo bar\">", false),
+        // A named picture or a focusable one is not presentational (conflict resolution).
+        (
+            "<img src=a.png role=presentation aria-label=\"Sales chart\">",
+            false,
+        ),
+        ("<img src=a.png role=none aria-labelledby=t>", false),
+        ("<img src=a.png role=none aria-describedby=t>", false),
+        ("<img src=a.png role=none tabindex=0>", false),
+        // Present counts, also empty: the safe side.
+        ("<img src=a.png role=none aria-label=\"\">", false),
     ] {
         let p = one(html);
         assert_eq!(p.decorative, decorative, "{html}");
@@ -269,6 +283,25 @@ fn the_sources_of_a_picture_are_held_once_for_all_its_imgs() {
         let ps = pics(&html);
         assert_eq!(ps.len(), n);
         assert!(ps.iter().all(|p| p.sources.len() == 1));
+        assert!(held_bytes(&ps) <= html.len(), "{n}: {}", held_bytes(&ps));
+    }
+}
+
+#[test]
+fn a_nested_picture_does_not_make_the_outer_sources_copied_again() {
+    let long = format!("https://e.example/{}", "a".repeat(100_000));
+    let page = |n: usize| {
+        format!(
+            "<picture><source srcset=\"{long} 1x\">{}</picture>",
+            "<img src=\"cid:x\"><picture><img src=\"cid:y\"></picture>".repeat(n)
+        )
+    };
+    for n in [50, 200] {
+        let html = page(n);
+        let ps = pics(&html);
+        assert_eq!(ps.len(), 2 * n);
+        // Every outer img shares the outer list; the inner pictures have none.
+        assert_eq!(ps.iter().filter(|p| p.sources.len() == 1).count(), n);
         assert!(held_bytes(&ps) <= html.len(), "{n}: {}", held_bytes(&ps));
     }
 }

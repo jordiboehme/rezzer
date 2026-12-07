@@ -306,6 +306,14 @@ pub struct Caps {
     /// page some MiB (50,000 links of 100 bytes: 5 MB); 16 MiB keeps those whole, three times
     /// over, and is the most a page can make the body hold in addresses.
     pub max_address_bytes: usize,
+    /// Bytes of all the captions one page gives its pictures' assets, added up in page
+    /// order. Each asset holds its own copy of its caption, so one long figure caption over
+    /// many distinct pictures would be held once per picture (1,600 pictures and a 1 MB caption:
+    /// 1.6 GB). Past the total a caption is left off its asset (the caption paragraph in the
+    /// text stays) and a loss counts them. Reason: real pages caption a picture with a sentence
+    /// or two; 16 MiB keeps thousands of long captions whole and, as
+    /// [`Caps::max_address_bytes`], is the most a page can make the assets hold.
+    pub max_caption_bytes: usize,
 }
 
 impl Default for Caps {
@@ -340,6 +348,7 @@ impl Default for Caps {
             max_internal_links: 1_000_000,
             max_link_bytes: 8 << 10,
             max_address_bytes: 16 << 20,
+            max_caption_bytes: 16 << 20,
         }
     }
 }

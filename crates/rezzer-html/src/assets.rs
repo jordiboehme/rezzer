@@ -22,6 +22,7 @@
 //! the unpacked limit. Remote and local addresses are not read here.
 
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use htmlparts::{Caps, HInline, HPicture};
 use rezzer_limits::Budget;
@@ -107,6 +108,38 @@ fn is_svg(b: &[u8]) -> bool {
             None => return false,
         }
     }
+}
+
+/// True when `src` is a `data:` URL. As URL parsing does, leading C0 controls and space
+/// are skipped and ASCII tab and newline are removed anywhere in the scheme
+/// (`da\tta:` is `data:`).
+pub(crate) fn is_data(src: &str) -> bool {
+    let mut want = b"data:".iter();
+    let mut next = want.next();
+    for b in src
+        .bytes()
+        .skip_while(|&b| b <= b' ')
+        .filter(|b| !matches!(b, b'\t' | b'\n' | b'\r'))
+    {
+        match next {
+            Some(w) if b.eq_ignore_ascii_case(w) => next = want.next(),
+            Some(_) => return false,
+            None => return true,
+        }
+    }
+    next.is_none()
+}
+
+/// True when `src` is a `cid:` address (white space and tab or newline skipped as for
+/// [`is_data`]).
+fn is_cid(src: &str) -> bool {
+    let head: String = src
+        .chars()
+        .skip_while(|&c| c <= ' ')
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(4)
+        .collect();
+    head.eq_ignore_ascii_case("cid:")
 }
 
 /// The text of a caption, white space folded.
@@ -212,10 +245,22 @@ pub(crate) struct Pictures<'a> {
     /// [`Pictures::noted`]), for the location of its loss.
     first_place: [Option<usize>; 6],
     /// What became of each address as written, with its note kind and stored form: an
-    /// address named many times is resolved, decoded and hashed once.
-    by_written: HashMap<String, (Outcome, &'static str, String)>,
-    /// The outcome of each resolved part address (two written forms may name one part).
-    by_address: HashMap<String, (Outcome, &'static str)>,
+    /// address named many times is resolved, decoded and hashed once. The key is the walk's
+    /// own `src`, moved here, not a copy. The stored form of a part address (it copies the
+    /// base) is kept only when it makes a note, charged to the page's address total; past
+    /// the total it is not kept, and the note stores no address either.
+    by_written: HashMap<String, (Outcome, &'static str, Rc<str>)>,
+    /// The outcome of each resolved part address (two written forms may name one part),
+    /// keyed by the SHA-256 of the address: a resolved address copies the base, and keeping
+    /// it for each distinct address would hold the base once per picture.
+    by_address: HashMap<[u8; 32], (Outcome, &'static str)>,
+    /// The text of each shared caption (keyed by its list, which the entry keeps alive so
+    /// the pointer is not reused): read once, whatever the number of its pictures.
+    caption_texts: HashMap<usize, (Rc<[HInline]>, String)>,
+    /// Bytes of the captions given to assets, against `Caps::max_caption_bytes`, and the
+    /// assets whose caption was left off past it.
+    caption_bytes: usize,
+    captions_over: u32,
     /// The asset of each part id.
     by_part: HashMap<String, Outcome>,
     /// The asset of each content.
@@ -265,6 +310,9 @@ impl<'a> Pictures<'a> {
             first_place: [None; 6],
             by_written: HashMap::new(),
             by_address: HashMap::new(),
+            caption_texts: HashMap::new(),
+            caption_bytes: 0,
+            captions_over: 0,
             by_part: HashMap::new(),
             by_hash: HashMap::new(),
             cut: Vec::new(),
@@ -282,13 +330,14 @@ impl<'a> Pictures<'a> {
     }
 
     /// Reads one picture's address. `resolve` gives an address resolved against the page's
-    /// base with no fragment (`None` when it cannot be resolved); it is called once per
-    /// written address, as the base is the same for the whole body. `None` for a picture with
+    /// base with no fragment (`None` when it cannot be resolved); it is called only when the
+    /// body has parts, as no other address can give bytes. `None` for a picture with
     /// no address and no `data:` URL the parser dropped.
     pub(crate) fn read(
         &mut self,
         p: &mut HPicture,
         resolve: impl FnOnce(&str) -> Option<String>,
+        keep: impl FnOnce(usize) -> bool,
     ) -> Option<Found> {
         let dropped = p.data_cut.as_ref().map(|c| format!("data:{}", c.mime));
         let Some(src) = p.src.take() else {
@@ -306,11 +355,16 @@ impl<'a> Pictures<'a> {
         };
         crate::work::add(1);
         let (outcome, kind, target) = match self.by_written.get(&src) {
-            Some(known) => known.clone(),
+            Some((o, k, t)) => (*o, *k, t.to_string()),
             None => {
-                let known = self.first(&src, p, resolve);
-                self.by_written.insert(src, known.clone());
-                known
+                let (o, k, t) = self.first(&src, p, resolve);
+                let t: Rc<str> = if k == "data" || t.is_empty() || keep(t.len()) {
+                    t.into()
+                } else {
+                    Rc::from("")
+                };
+                self.by_written.insert(src, (o, k, Rc::clone(&t)));
+                (o, k, t.to_string())
             }
         };
         self.count(outcome);
@@ -349,11 +403,14 @@ impl<'a> Pictures<'a> {
         p: &HPicture,
         resolve: impl FnOnce(&str) -> Option<String>,
     ) -> (Outcome, &'static str, String) {
-        // A browser strips the white space around an address (as the parser's data check does).
-        let bare = src.trim_start_matches(|c: char| c <= ' ');
-        if htmlparts::scheme(bare).as_deref() == Some("data") {
+        if is_data(src) {
             let target = htmlparts::stored_href(src);
             return (self.data(src, p), "data", target);
+        }
+        // With no parts only a `cid:` address says something (its part is missing); any
+        // other address has its bytes elsewhere: not resolved (resolving copies the base).
+        if self.resolver.is_none() && !is_cid(src) {
+            return (Outcome::Elsewhere, "", String::new());
         }
         if self.stopped.is_some() {
             return (Outcome::Unread, "", String::new());
@@ -368,14 +425,21 @@ impl<'a> Pictures<'a> {
             return (Outcome::Unread, "", String::new());
         }
         let resolved = resolve(src).unwrap_or_else(|| src.to_owned());
-        let target = htmlparts::stored_href(&resolved);
-        let (outcome, kind) = match self.by_address.get(&resolved) {
+        crate::work::add(resolved.len() as u64 / BYTES_PER_STEP);
+        let key: [u8; 32] = Sha256::digest(resolved.as_bytes()).into();
+        let (outcome, kind) = match self.by_address.get(&key) {
             Some(&found) => found,
             None => {
                 let found = self.part(src, &resolved, p);
-                self.by_address.insert(resolved, found);
+                self.by_address.insert(key, found);
                 found
             }
+        };
+        // The stored form is made only for a note; the caller charges it to the page total.
+        let target = if outcome == Outcome::Elsewhere {
+            String::new()
+        } else {
+            htmlparts::stored_href(&resolved)
         };
         (outcome, kind, target)
     }
@@ -535,13 +599,31 @@ impl<'a> Pictures<'a> {
         if a.alt.is_none() {
             a.alt.clone_from(&p.alt);
         }
-        // The caption is looked at once per asset: a shared caption is not read again at
-        // each of its pictures.
-        if let Some(c) = p.caption.as_deref()
-            && !self.captioned.get(i).copied().unwrap_or(true)
-        {
-            self.captioned[i] = true;
-            a.caption = Some(caption_text(c)).filter(|c| !c.is_empty());
+        // The first place with a caption that has text gives it; a shared caption is read
+        // once (`caption_texts`), and each asset's copy is charged to the page total.
+        let Some(c) = p.caption.as_ref() else {
+            return;
+        };
+        if self.captioned.get(i).copied().unwrap_or(true) {
+            return;
+        }
+        let key = c.as_ptr() as *const u8 as usize;
+        let text = &self
+            .caption_texts
+            .entry(key)
+            .or_insert_with(|| (Rc::clone(c), caption_text(c)))
+            .1;
+        if text.is_empty() {
+            return;
+        }
+        self.captioned[i] = true;
+        match self.caption_bytes.checked_add(text.len()) {
+            Some(t) if t <= self.caps.max_caption_bytes => {
+                crate::work::add(text.len() as u64 / BYTES_PER_STEP);
+                self.caption_bytes = t;
+                a.caption = Some(text.clone());
+            }
+            _ => self.captions_over = self.captions_over.saturating_add(1),
         }
     }
 
@@ -622,6 +704,17 @@ impl<'a> Pictures<'a> {
                     "{} pictures stored in the page (data: URL) are over the limit of {} \
                      bytes and were not decoded; their alt text is kept",
                     self.too_large, self.caps.max_data_url_bytes
+                ),
+                LossReason::Limit,
+            );
+        }
+        if self.captions_over > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "the picture captions reached the limit of {} bytes; {} pictures were \
+                     given no caption of their own, the caption stays in the text",
+                    self.caps.max_caption_bytes, self.captions_over
                 ),
                 LossReason::Limit,
             );

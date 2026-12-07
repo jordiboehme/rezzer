@@ -227,6 +227,9 @@ fn data_png_becomes_an_asset_that_needs_vision() {
         format!(" {url}"),
         format!("\n\t{url} "),
         url.replacen("data:", "DATA:", 1),
+        // URL parsing removes tab and newline anywhere, also inside the scheme.
+        url.replacen("data:", "da\tta:", 1),
+        url.replacen("data:", "d\nata:", 1),
     ] {
         let body = read(&format!("<img src=\"{src}\" alt=\"A\">"));
         assert_eq!(body.assets.len(), 1, "{src:?}: {:?}", body.losses);
@@ -920,5 +923,221 @@ fn equal_data_urls_are_decoded_and_hashed_once() {
     if rezzer_html::work_steps().is_some() {
         // One decode and hash is about 2 K steps; 190 more would be 380 K.
         assert!(many <= few + 190 * 200, "{few} vs {many}");
+    }
+}
+
+#[test]
+fn picture_sources_and_marks_count_against_the_total() {
+    // The sources of a `picture` element, under a small total.
+    let long = format!("https://e.example/{}", "a".repeat(2000));
+    let one = format!(
+        "<picture><source srcset=\"{long} 1x\"><img src=\"{}\"></picture>",
+        data_url("image/png", &png(16, 16))
+    );
+    let caps = Caps {
+        max_address_bytes: 3000,
+        ..Caps::default()
+    };
+    let html = one.repeat(3);
+    let body = run(&input(html.as_bytes(), &caps));
+    let stored: usize = body
+        .page
+        .pictures
+        .iter()
+        .flat_map(|n| n.sources.iter())
+        .map(String::len)
+        .sum();
+    assert!(stored <= 3000, "{stored}");
+    assert!(stored > 0);
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.what.contains("picture addresses"))
+    );
+
+    // The mark of a picture without asset is a second copy of its address.
+    let mut parts = Parts::default();
+    let address = format!("cid:{}", "m".repeat(1200));
+    parts.cut.insert(address.clone(), 99_000_000);
+    // Kept once for the place (1,204 bytes) and stored in the note: 2,408 of 3,000.
+    let caps = Caps {
+        max_address_bytes: 3000,
+        ..Caps::default()
+    };
+    let html = format!("<p><img src=\"{address}\" alt=\"Big\"></p>");
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(&parts);
+    let body = run(&i);
+    assert_eq!(body.page.pictures[0].target, address, "the note fits");
+    assert!(
+        matches!(
+            body.blocks.as_slice(),
+            [Block::Paragraph { inlines, .. }] if matches!(&inlines[..], [Inline::Text { text, .. }] if text == "Big")
+        ),
+        "the mark does not fit: {:?}",
+        body.blocks
+    );
+}
+
+#[test]
+fn a_part_with_known_bytes_joins_without_a_charge() {
+    let a = png(16, 16);
+    let parts = Parts::default()
+        .with("cid:a", "part-a", "image/png", a.clone())
+        .with("cid:b", "part-b", "image/png", png(32, 32))
+        .with("cid:c", "part-c", "image/png", a.clone());
+    let caps = Caps::default();
+    let html = "<p><img src=\"cid:a\"></p><p><img src=\"cid:b\"></p><p><img src=\"cid:c\"></p>";
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(&parts);
+    let limits = Limits {
+        max_unpacked_bytes: a.len() as u64,
+        ..Limits::default()
+    };
+    let body = read_body(&i, &mut BodyState::default(), &Budget::new(limits));
+    assert_eq!(body.assets.len(), 1);
+    assert_eq!(media(&body), vec!["pic1".to_owned(), "pic1".to_owned()]);
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("unpacked"))
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert!(l.what.contains("; 1 pictures"), "{}", l.what);
+    assert_eq!(
+        body.used_parts,
+        vec!["part-a".to_owned(), "part-c".to_owned()]
+    );
+}
+
+#[test]
+fn an_empty_caption_does_not_block_a_later_one() {
+    let icon = data_url("image/png", &png(16, 16));
+    let other = data_url("image/png", &png(32, 32));
+    let body = read(&format!(
+        "<figure><img src=\"{icon}\"><figcaption><img src=\"{other}\"> </figcaption></figure>\
+         <figure><img src=\"{icon}\"><figcaption>The icon</figcaption></figure>"
+    ));
+    let a = body.assets.iter().find(|a| a.id == "pic1").unwrap();
+    assert_eq!(a.caption.as_deref(), Some("The icon"));
+}
+
+/// A figure with `n` distinct pictures and one caption of about `len` bytes.
+fn figure_of(n: u32, len: usize) -> String {
+    let pics: String = (0..n)
+        .map(|k| format!("<img src=\"{}\">", data_url("image/png", &png(16 + k, 16))))
+        .collect();
+    format!(
+        "<figure><p>{pics}</p><figcaption>{}</figcaption></figure>",
+        "word ".repeat(len / 5)
+    )
+}
+
+#[test]
+fn asset_captions_count_against_a_page_total() {
+    let len = 10_000;
+    let caption = |b: &Body| {
+        b.assets
+            .iter()
+            .filter_map(|a| a.caption.as_ref())
+            .map(String::len)
+            .sum::<usize>()
+    };
+    let one_len = "word ".repeat(len / 5).trim().len();
+    // At the total two captions fit; one byte less, the second is left off and said.
+    for (cap, kept) in [(2 * one_len, 2), (2 * one_len - 1, 1)] {
+        let caps = Caps {
+            max_caption_bytes: cap,
+            ..Caps::default()
+        };
+        let html = figure_of(2, len);
+        let body = run(&input(html.as_bytes(), &caps));
+        assert_eq!(body.assets.len(), 2);
+        assert_eq!(caption(&body), kept * one_len, "{cap}");
+        let said = body
+            .losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit && l.what.contains("captions"));
+        assert_eq!(said, kept == 1, "{:?}", body.losses);
+    }
+    // Two sizes: the captions held stay under the total however many pictures.
+    for n in [20, 80] {
+        let caps = Caps {
+            max_caption_bytes: 50_000,
+            ..Caps::default()
+        };
+        let html = figure_of(n, len);
+        let body = run(&input(html.as_bytes(), &caps));
+        assert_eq!(body.assets.len(), n as usize);
+        assert!(caption(&body) <= 50_000, "{n}: {}", caption(&body));
+    }
+}
+
+#[test]
+fn a_shared_caption_is_read_once() {
+    // A caption of 20,000 inlines and about 40 KB: reading it costs a step per inline,
+    // copying it about one per 64 bytes.
+    let work = |n: u32| {
+        let pics: String = (0..n)
+            .map(|k| format!("<img src=\"{}\">", data_url("image/png", &png(16 + k, 16))))
+            .collect();
+        let html = format!(
+            "<figure><p>{pics}</p><figcaption>{}</figcaption></figure>",
+            "<b>w</b> ".repeat(20_000)
+        );
+        let before = rezzer_html::work_steps().unwrap_or(0);
+        let body = read(&html);
+        assert_eq!(body.assets.len(), n as usize);
+        assert!(body.assets.iter().all(|a| a.caption.is_some()));
+        rezzer_html::work_steps().unwrap_or(0) - before
+    };
+    let (few, many) = (work(10), work(100));
+    if rezzer_html::work_steps().is_some() {
+        // A copy is about 700 steps; a read per picture would add 20,000 more each.
+        assert!(many <= few + 90 * 2000, "{few} vs {many}");
+    }
+}
+
+#[test]
+fn shared_sources_are_stored_once_per_picture_element() {
+    // A nested picture between the imgs of the outer one: the outer list is made once.
+    let long = format!("https://e.example/{}", "a".repeat(100_000));
+    let work = |n: usize| {
+        let html = format!(
+            "<picture><source srcset=\"{long} 1x\">{}</picture>",
+            format!(
+                "<img src=\"{}\"><picture><source srcset=\"b.png\"><img src=\"{}\"></picture>",
+                data_url("image/png", &png(16, 16)),
+                data_url("image/png", &png(32, 32))
+            )
+            .repeat(n)
+        );
+        let before = rezzer_html::work_steps().unwrap_or(0);
+        read(&html);
+        rezzer_html::work_steps().unwrap_or(0) - before
+    };
+    let (few, many) = (work(10), work(100));
+    if rezzer_html::work_steps().is_some() {
+        // Making the stored list is about 1.6 K steps; again per img would add 140 K.
+        assert!(many <= few + 90 * 500, "{few} vs {many}");
+    }
+}
+
+#[test]
+fn pictures_that_cannot_give_bytes_are_not_resolved() {
+    // No resolver: a relative address on a long base gives no bytes; it is not resolved.
+    let base = format!("https://e.example/{}/", "b".repeat(8000));
+    let work = |n: usize| {
+        let html: String = (0..n).map(|k| format!("<img src=\"x{k}.png\">")).collect();
+        let caps = Caps::default();
+        let mut i = input(html.as_bytes(), &caps);
+        i.base = Some(&base);
+        let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+        run(&i);
+        htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0) - before
+    };
+    let (few, many) = (work(500), work(2000));
+    if htmlparts::work_steps().is_some() {
+        // Resolving copies the 8 KB base: 1,500 more would add 12 M steps.
+        assert!(many <= few + 1500 * 2000, "{few} vs {many}");
     }
 }

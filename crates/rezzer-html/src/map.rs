@@ -125,9 +125,9 @@ pub(crate) struct Mapper<'a> {
     /// `Caps::max_address_bytes`: the most bytes of link targets and cites the body stores.
     pub(crate) max_addresses: usize,
     /// Bytes of link targets and cites stored so far.
-    addresses: usize,
+    addresses: std::cell::Cell<usize>,
     /// The total was reached: no later address is stored.
-    addresses_full: bool,
+    addresses_full: std::cell::Cell<bool>,
     /// Link targets not stored because the total was reached; the link text is kept.
     pub(crate) targets_over_total: u32,
     /// Quote cites not stored because the total was reached.
@@ -156,7 +156,7 @@ pub(crate) struct Mapper<'a> {
     /// The `part-missing` entries of the pictures, one per address.
     pub(crate) picture_embedded: Vec<Embedded>,
     /// The last shared `picture` sources met and their stored forms.
-    sources_cache: Option<(Shared, Shared)>,
+    sources_cache: std::collections::HashMap<usize, (Shared, Shared)>,
 }
 
 impl<'a> Mapper<'a> {
@@ -193,8 +193,8 @@ impl<'a> Mapper<'a> {
             unknown_links: 0,
             unknown_cites: 0,
             max_addresses: htmlparts::Caps::default().max_address_bytes,
-            addresses: 0,
-            addresses_full: false,
+            addresses: std::cell::Cell::new(0),
+            addresses_full: std::cell::Cell::new(false),
             targets_over_total: 0,
             cites_over_total: 0,
             regions: Vec::new(),
@@ -206,7 +206,7 @@ impl<'a> Mapper<'a> {
             pictures_over_total: 0,
             media_after: Vec::new(),
             picture_embedded: Vec::new(),
-            sources_cache: None,
+            sources_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -230,14 +230,16 @@ impl<'a> Mapper<'a> {
     /// Adds an address of `len` bytes to the page's total of stored addresses; false (and
     /// nothing added) when it would pass `Caps::max_address_bytes`. Once that happens no later
     /// address is stored either, so what is kept is the addresses of the page up to a point.
-    fn store_address(&mut self, len: usize) -> bool {
-        if !self.addresses_full {
-            match self.addresses.checked_add(len) {
+    /// It takes `&self` (the total is in cells) so the picture reading can charge the
+    /// addresses it keeps while it also reads the base.
+    fn store_address(&self, len: usize) -> bool {
+        if !self.addresses_full.get() {
+            match self.addresses.get().checked_add(len) {
                 Some(t) if t <= self.max_addresses => {
-                    self.addresses = t;
+                    self.addresses.set(t);
                     return true;
                 }
-                _ => self.addresses_full = true,
+                _ => self.addresses_full.set(true),
             }
         }
         false
@@ -924,16 +926,20 @@ impl<'a> Mapper<'a> {
             return;
         };
         crate::work::add(1);
-        let found = pics.read(&mut p, |s| {
-            if self.base_unknown_for(s) {
-                return None;
-            }
-            let mut r = resolve_checked_with(self.base, s).ok()?;
-            if let Some(at) = r.find('#') {
-                r.truncate(at);
-            }
-            Some(r)
-        });
+        let found = pics.read(
+            &mut p,
+            |s| {
+                if self.base_unknown_for(s) {
+                    return None;
+                }
+                let mut r = resolve_checked_with(self.base, s).ok()?;
+                if let Some(at) = r.find('#') {
+                    r.truncate(at);
+                }
+                Some(r)
+            },
+            |n| self.store_address(n),
+        );
         let asset = match &found {
             Some(f) => match f.outcome {
                 Outcome::Asset(i) => pics.asset(i).map(|(id, alt)| {
@@ -1024,20 +1030,32 @@ impl<'a> Mapper<'a> {
     /// The stored forms of a `picture`'s shared sources are made once.
     fn picture_sources(&mut self, p: &HPicture) -> Vec<String> {
         let stored = |c: &String| {
-            if scheme(c.trim_start_matches(|ch: char| ch <= ' ')).as_deref() == Some("data") {
+            if crate::assets::is_data(c) {
                 stored_href(c)
             } else {
                 c.clone()
             }
         };
-        let shared = match &self.sources_cache {
-            Some((raw, done)) if std::rc::Rc::ptr_eq(raw, &p.sources) => std::rc::Rc::clone(done),
-            _ if p.sources.is_empty() => std::rc::Rc::default(),
-            _ => {
-                let done: std::rc::Rc<[String]> = p.sources.iter().map(stored).collect();
-                self.sources_cache =
-                    Some((std::rc::Rc::clone(&p.sources), std::rc::Rc::clone(&done)));
-                done
+        // Past the total nothing is stored: the shared list is not even made.
+        let shared = if p.sources.is_empty() || self.addresses_full.get() {
+            std::rc::Rc::default()
+        } else {
+            // Keyed by the `picture` element's list (its pointer; the map holds the list, so
+            // the pointer is not reused): made once per `picture`, whatever stands between
+            // its imgs.
+            let key = p.sources.as_ptr() as usize;
+            match self.sources_cache.get(&key) {
+                Some((_, done)) => std::rc::Rc::clone(done),
+                None => {
+                    let bytes: usize = p.sources.iter().map(String::len).sum();
+                    crate::work::add(p.sources.len() as u64 + bytes as u64 / 64);
+                    let done: Shared = p.sources.iter().map(stored).collect();
+                    self.sources_cache.insert(
+                        key,
+                        (std::rc::Rc::clone(&p.sources), std::rc::Rc::clone(&done)),
+                    );
+                    done
+                }
             }
         };
         let mut out = Vec::new();
@@ -1048,10 +1066,10 @@ impl<'a> Mapper<'a> {
                 self.pictures_over_total = self.pictures_over_total.saturating_add(1);
             }
         }
-        if self.addresses_full {
+        if self.addresses_full.get() {
             self.pictures_over_total = self
                 .pictures_over_total
-                .saturating_add(u32::try_from(shared.len()).unwrap_or(u32::MAX));
+                .saturating_add(u32::try_from(p.sources.len()).unwrap_or(u32::MAX));
             return out;
         }
         for c in shared.iter() {
