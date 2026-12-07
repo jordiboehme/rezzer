@@ -1110,8 +1110,8 @@ fn convert_mail(
 }
 
 /// The hash two copies of one mail are compared by in [`Run::mails`]: the bytes without the
-/// line ends they end in. An mbox message keeps the blank line before the next separator, a
-/// forwarded part does not; only the comparison uses this hash, never a document.
+/// line ends they end in. An mbox message may keep empty lines at its end (all but the one
+/// before the next separator), a forwarded part does not; only the comparison uses this hash, never a document.
 fn same_mail_hash(bytes: &[u8]) -> String {
     let end = bytes
         .iter()
@@ -1201,7 +1201,8 @@ fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>),
         match event {
             MboxEvent::Message(entry) => spans.push(Span {
                 offset: entry.offset,
-                len: entry.len,
+                // The empty line before the next separator is not the message's.
+                len: entry.len - entry.tail,
                 sha256: entry.sha256,
                 index: entry.index,
                 notes: std::mem::take(&mut pending),

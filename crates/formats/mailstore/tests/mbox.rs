@@ -118,9 +118,9 @@ fn agrees_with_mail_parser_on_dated_mboxes() {
     assert_eq!(ours.len(), theirs.len(), "a message was cut or merged");
     for (i, (e, t)) in ours.iter().zip(&theirs).enumerate() {
         assert_eq!(e.index, i as u64);
-        let unquoted = unquote(contents_of(span(&mbox, e.offset, e.len)));
-        assert_eq!(unquoted, t.contents(), "message {i}");
-        assert_eq!(e.sha256, hex(t.contents()), "message {i}");
+        let unquoted = unquote(contents_of(span(&mbox, e.offset, e.len - e.tail)));
+        assert_eq!(unquoted, without_tail(t.contents()), "message {i}");
+        assert_eq!(e.sha256, hex(without_tail(t.contents())), "message {i}");
         assert_eq!(e.separator.sender, t.from(), "message {i}");
     }
     // The quoting is undone, once.
@@ -606,7 +606,7 @@ fn pipermail_archive_gives_three_messages() {
     assert_eq!(evs.len(), 3, "{evs:?}");
     assert_eq!(theirs.len(), 3);
     for (e, t) in ours.iter().zip(&theirs) {
-        assert_eq!(e.sha256, hex(t.contents()));
+        assert_eq!(e.sha256, hex(without_tail(t.contents())));
         assert_eq!(e.separator.sender, "jdoe at example.com");
     }
 }
@@ -763,7 +763,7 @@ fn agrees_with_mail_parser_on_2000_generated_mboxes() {
             .collect();
         assert_eq!(ours.len(), theirs.len(), "case {case}");
         for (e, t) in ours.iter().zip(&theirs) {
-            assert_eq!(e.sha256, hex(t.contents()), "case {case}");
+            assert_eq!(e.sha256, hex(without_tail(t.contents())), "case {case}");
         }
         let spans: u64 = evs
             .iter()
@@ -776,4 +776,83 @@ fn agrees_with_mail_parser_on_2000_generated_mboxes() {
             .sum();
         assert_eq!(spans, mbox.len() as u64, "case {case}");
     }
+}
+
+/// The contents of a message as the splitter hashes them: without the one empty line at its
+/// end, which belongs to the separator after it or to the end of the file.
+fn without_tail(contents: &[u8]) -> &[u8] {
+    for blank in [&b"\r\n"[..], b"\n"] {
+        if let Some(rest) = contents.strip_suffix(blank)
+            && (rest.is_empty() || rest.ends_with(b"\n"))
+        {
+            return rest;
+        }
+    }
+    contents
+}
+
+#[test]
+fn the_empty_line_before_a_separator_belongs_to_it() {
+    let reply = format!("From mary@example.net Fri Nov 21 10:01:10 1997\n{REPLY}");
+    for a in [
+        format!("{HELLO_SEP}{HELLO}"),
+        crlf(&format!("{HELLO_SEP}{HELLO}")),
+    ] {
+        let blank = if a.ends_with("\r\n") { "\r\n" } else { "\n" };
+        let alone = events(a.as_bytes());
+        let alone = entries(&alone)[0].clone();
+        assert_eq!(alone.tail, 0);
+        // A message appended right after it, after an empty line (Python's mailbox writes it
+        // before each new message), and a file that ends in an empty line.
+        for shape in [
+            format!("{a}{reply}"),
+            format!("{a}{blank}{reply}"),
+            format!("{a}{blank}"),
+        ] {
+            let evs = events(shape.as_bytes());
+            let got = entries(&evs);
+            assert_eq!(got[0].sha256, alone.sha256, "{shape:?}");
+            assert_eq!(got[0].len - got[0].tail, alone.len, "{shape:?}");
+            let message = unquote(contents_of(span(
+                shape.as_bytes(),
+                got[0].offset,
+                got[0].len - got[0].tail,
+            )));
+            assert_eq!(got[0].sha256, hex(&message));
+        }
+    }
+    // Only one empty line is the separator's; one inside the message stays.
+    let two = format!("{HELLO_SEP}{HELLO}\n\n{reply}");
+    let evs = events(two.as_bytes());
+    let got = entries(&evs);
+    assert_eq!(got[0].tail, 1);
+    assert_eq!(got[0].sha256, hex(format!("{HELLO}\n").as_bytes()));
+    // The header block's closing empty line stays in the head.
+    let bare = format!("{HELLO_SEP}Subject: a\n\n{reply}");
+    let evs = events(bare.as_bytes());
+    let got = entries(&evs);
+    assert_eq!(got[0].head, b"Subject: a\n\n");
+    assert_eq!(got[0].sha256, hex(b"Subject: a\n"));
+}
+
+#[test]
+fn a_byte_order_mark_before_the_first_separator_is_skipped() {
+    let plain = format!("{HELLO_SEP}{HELLO}");
+    let marked = format!("\u{FEFF}{plain}");
+    let evs = events(marked.as_bytes());
+    assert!(
+        !evs.iter().any(|e| matches!(e, MboxEvent::Preamble { .. })),
+        "{evs:?}"
+    );
+    let got = entries(&evs);
+    let want = events(plain.as_bytes());
+    let want = entries(&want)[0].clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].offset, 0);
+    assert_eq!(got[0].len, want.len + 3);
+    assert_eq!(got[0].sha256, want.sha256);
+    assert_eq!(got[0].separator, want.separator);
+    // Only at the start of the file: later it is text of the message.
+    let later = format!("{plain}\u{FEFF}{HELLO_SEP}x\n");
+    assert_eq!(entries(&events(later.as_bytes())).len(), 1);
 }

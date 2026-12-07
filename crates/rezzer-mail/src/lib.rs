@@ -798,7 +798,8 @@ fn one_mbox_message(bytes: &[u8], max: u64) -> Option<Vec<u8>> {
     }
     let entry = one?;
     let start = usize::try_from(entry.offset).ok()?;
-    let end = start.checked_add(usize::try_from(entry.len).ok()?)?;
+    // The empty line before the end of the file is not the message's.
+    let end = start.checked_add(usize::try_from(entry.len - entry.tail).ok()?)?;
     let span = bytes.get(start..end)?;
     let body = span.iter().position(|b| *b == b'\n')? + 1;
     let message = unquote(&span[body..]);

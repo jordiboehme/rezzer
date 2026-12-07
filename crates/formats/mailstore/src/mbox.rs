@@ -11,7 +11,13 @@
 //! reported: [`MboxEvent::PossibleSeparator`] when it ends in a date (messages may have been
 //! merged), [`MboxEvent::UndatedFrom`] for prose. A wrong split is a wrong value, a merge that
 //! is said out loud is not. mail-parser's own iterator splits at every `From ` line; this is
-//! the one place where the two differ.
+//! where the two differ in the split.
+//!
+//! The one empty line right before a separator, or right before the end of the file, belongs to
+//! the separator, not to the message ([`MboxEntry::tail`]): writers put it either after each
+//! message or before each new one, so a message has the same contents and hash whether or not
+//! another one was appended after it. mail-parser keeps it in the contents. A UTF-8 byte order
+//! mark at the start of the file is part of the first line, so it is no preamble.
 //!
 //! Every byte of the file ends in exactly one [`MboxEvent::Preamble`], [`MboxEvent::Message`]
 //! or [`MboxEvent::TooLarge`] span; the spans follow each other and their lengths sum to the
@@ -36,6 +42,9 @@ use std::io::{self, BufRead, Read};
 pub const LINE_PIECE_BYTES: usize = 1000;
 
 const FROM: &[u8] = b"From ";
+
+/// The UTF-8 byte order mark, skipped before the first line of a file.
+const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// The limits of one split. There is no `Default` on purpose: the caller passes its own
 /// limits, so this crate needs neither `mimeparts` nor `rezzer-limits`.
@@ -290,15 +299,18 @@ pub struct MboxEntry {
     pub len: u64,
     /// Its separator line.
     pub separator: Separator,
-    /// SHA-256 in lowercase hex of the unquoted contents (what mail-parser's
-    /// `MessageIterator` gives as `contents()`, and what [`unquote`] gives for the span
-    /// after the separator line).
+    /// SHA-256 in lowercase hex of the unquoted contents: what [`unquote`] gives for the span
+    /// after the separator line without the [`MboxEntry::tail`] (mail-parser's
+    /// `MessageIterator` gives the same as `contents()`, with the tail).
     pub sha256: String,
     /// The unquoted header block, its closing empty line included, at most
     /// [`MboxCaps::max_head_bytes`].
     pub head: Vec<u8>,
     /// True when header bytes past [`MboxCaps::max_head_bytes`] were left out of `head`.
     pub head_cut: bool,
+    /// The bytes at the end of the span that belong to the next separator: the one empty line
+    /// right before it, or right before the end of the file; 0 when there is none.
+    pub tail: u64,
 }
 
 /// What the splitter met, in file order.
@@ -349,12 +361,21 @@ struct Current {
     head_cut: bool,
     in_head: bool,
     quote: Quote,
+    /// An empty line withheld from the contents: it belongs to the next separator when one
+    /// follows it, or to the end of the file; any other line gives it back first.
+    tail: Option<&'static [u8]>,
 }
 
 impl Current {
     /// Adds unquoted content bytes: counted, hashed and, in the header block, kept up to the
     /// cap.
     fn emit(&mut self, bytes: &[u8], caps: &MboxCaps) {
+        self.count(bytes, caps);
+        self.keep_head(bytes, caps);
+    }
+
+    /// Counts and hashes content bytes.
+    fn count(&mut self, bytes: &[u8], caps: &MboxCaps) {
         self.contents += bytes.len() as u64;
         if self.contents > caps.max_message_bytes {
             self.hasher = None;
@@ -364,6 +385,17 @@ impl Current {
         if let Some(hasher) = &mut self.hasher {
             hasher.update(bytes);
         }
+    }
+
+    /// Gives a withheld empty line back to the contents: another line follows it.
+    fn release_tail(&mut self, caps: &MboxCaps) {
+        if let Some(tail) = self.tail.take() {
+            self.count(tail, caps);
+        }
+    }
+
+    /// Keeps header block bytes in the head, up to the cap.
+    fn keep_head(&mut self, bytes: &[u8], caps: &MboxCaps) {
         if self.in_head {
             let cap = caps.max_head_bytes;
             let take = cap.saturating_sub(self.head.len()).min(bytes.len());
@@ -511,6 +543,7 @@ impl<R: BufRead> Splitter<R> {
                             .collect(),
                         head: m.head,
                         head_cut: m.head_cut,
+                        tail: m.tail.map_or(0, |t| t.len() as u64),
                     }),
                 })
             }
@@ -536,14 +569,22 @@ impl<R: BufRead> Splitter<R> {
             State::Preamble { len } => *len += piece.len() as u64,
             State::Message(m) => {
                 m.len += piece.len() as u64;
+                if line_start && is_empty_line(piece) {
+                    // Withheld until the next line tells whether it belongs to a separator.
+                    // The header block's closing empty line stays in the head.
+                    m.release_tail(caps);
+                    m.keep_head(piece, caps);
+                    m.in_head = false;
+                    m.quote = Quote::Off;
+                    m.tail = Some(if piece.len() == 1 { b"\n" } else { b"\r\n" });
+                    return;
+                }
+                m.release_tail(caps);
                 if line_start {
                     m.quote = Quote::Run(0);
                 }
                 let taken = m.quote_step(piece, caps);
                 m.emit(&piece[taken..], caps);
-                if line_start && m.in_head && is_empty_line(piece) {
-                    m.in_head = false;
-                }
             }
             State::Done => {}
         }
@@ -576,7 +617,13 @@ impl<R: BufRead> Splitter<R> {
             &mut self.after_empty_line,
             ends_line && is_empty_line(&self.piece),
         );
-        if !self.piece.starts_with(FROM) {
+        // A UTF-8 byte order mark at the start of the file is part of the first line.
+        let skip = if self.pos == 0 && self.piece.starts_with(BOM) {
+            BOM.len()
+        } else {
+            0
+        };
+        if !self.piece[skip..].starts_with(FROM) {
             self.feed(true);
             return Ok(None);
         }
@@ -584,7 +631,7 @@ impl<R: BufRead> Splitter<R> {
         // when nothing follows it.
         let complete = ends_line || n < LINE_PIECE_BYTES || self.reader.fill_buf()?.is_empty();
         let kind = if complete {
-            classify(&self.piece)
+            classify(&self.piece[skip..])
         } else {
             Line::Text
         };
@@ -612,6 +659,7 @@ impl<R: BufRead> Splitter<R> {
             head_cut: false,
             in_head: true,
             quote: Quote::Off,
+            tail: None,
         };
         self.next_index += 1;
         self.pos += n as u64;

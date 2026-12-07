@@ -2054,7 +2054,7 @@ impl<'f> MboxReader<'f> {
             Some(id) => id_key(&id).as_str().to_string(),
             None => {
                 // A content key needs the first body part: the message is read once more.
-                let bytes = mbox_message(self.file, entry.offset, entry.len)
+                let bytes = mbox_message(self.file, entry.offset, entry.len - entry.tail)
                     .map_err(|e| NotRead::io(&e))?;
                 if sha256_hex(&bytes) != entry.sha256 {
                     return Err(NotRead::io(&io::Error::other(
@@ -2263,12 +2263,13 @@ impl ContainerReader for MboxReader<'_> {
                 leaf: item.key.clone(),
                 // No byte position: a message keeps its source when others come or go.
                 source_rel: format!("{}/{}", self.rel, item.key),
-                size: entry.len,
+                // The empty line before the next separator is not the message's.
+                size: entry.len - entry.tail,
                 stamp: format!("m:{}{copies}", entry.sha256),
                 at: At::MboxRange {
                     mbox: self.number,
                     offset: entry.offset,
-                    len: entry.len,
+                    len: entry.len - entry.tail,
                 },
                 mail: Some(Box::new(item)),
             });

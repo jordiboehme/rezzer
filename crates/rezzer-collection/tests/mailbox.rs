@@ -1972,9 +1972,13 @@ fn mbox_message(id: &str, received: &str, body: &str) -> String {
     )
 }
 
-/// The message `mbox_message` makes, as a reader gets it: without its separator line.
+/// The message `mbox_message` makes, as a reader gets it: without its separator line and
+/// without the empty line at its end, which belongs to the next separator.
 fn contents(message: &str) -> &str {
-    &message[message.find('\n').unwrap() + 1..]
+    let all = &message[message.find('\n').unwrap() + 1..];
+    all.strip_suffix('\n')
+        .filter(|rest| rest.ends_with('\n'))
+        .unwrap_or(all)
 }
 
 /// Bytes the mbox splits of this thread read so far; `None` in a release build.
@@ -2224,6 +2228,42 @@ fn appended_mail_converts_only_the_new_message() {
     if let Some(n) = split {
         assert_eq!(n, 0, "an unchanged mbox is not split again");
     }
+}
+
+/// An append written as an empty line and the new message after a last message that ends in
+/// one newline (the shape of Python's `mailbox`): the empty line belongs to the new separator,
+/// so the old message keeps its bytes and only the new one is read.
+#[test]
+fn an_append_after_one_newline_reads_only_the_new_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..2)
+        .map(|n| {
+            let m = mbox_message(
+                &format!("py{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            );
+            // Ends in one newline, no empty line after it.
+            m.strip_suffix('\n').unwrap().to_string()
+        })
+        .collect();
+    put(&src, "Inbox", msgs[0].as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    put(
+        &src,
+        "Inbox",
+        format!("{}\n{}", msgs[0], msgs[1]).as_bytes(),
+    );
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 1, 0), "{r:?}");
+    assert!(
+        out.join(format!("mail/{}.md", key_of(contents(&msgs[1]))))
+            .exists()
+    );
 }
 
 #[test]
