@@ -713,3 +713,173 @@ fn byte_payload_is_kept_as_base64() {
     assert_eq!(s.codes[0].base64.as_deref(), Some(b64(&payload).as_str()));
     assert_eq!(s.codes[0].bytes, payload.len() as u64);
 }
+
+/// A PNG of the IHDR fields and the filtered rows `raw` (each row a filter byte and its
+/// samples), its data in stored deflate blocks: written by hand, so interlaced pictures can
+/// be made too.
+fn png_raw(w: u32, h: u32, depth: u8, color: u8, interlace: u8, raw: &[u8]) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, name: &[u8; 4], body: &[u8]) {
+        out.extend((body.len() as u32).to_be_bytes());
+        let mut c = name.to_vec();
+        c.extend(body);
+        out.extend(&c);
+        out.extend(crc32(&c).to_be_bytes());
+    }
+    let mut ihdr = w.to_be_bytes().to_vec();
+    ihdr.extend(h.to_be_bytes());
+    ihdr.extend([depth, color, 0, 0, interlace]);
+    let mut z = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (i, b) in blocks.iter().enumerate() {
+        z.push(u8::from(i + 1 == blocks.len()));
+        z.extend((b.len() as u16).to_le_bytes());
+        z.extend((!(b.len() as u16)).to_le_bytes());
+        z.extend(*b);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in raw {
+        a = (a + u32::from(x)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend(((b << 16) | a).to_be_bytes());
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut v, b"IHDR", &ihdr);
+    chunk(&mut v, b"IDAT", &z);
+    chunk(&mut v, b"IEND", &[]);
+    v
+}
+
+/// The Adam7 passes of an 8-bit gray picture, each row with filter 0.
+fn adam7_rows(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let passes = [
+        (0, 0, 8, 8),
+        (4, 0, 8, 8),
+        (0, 4, 4, 8),
+        (2, 0, 4, 4),
+        (0, 2, 2, 4),
+        (1, 0, 2, 2),
+        (0, 1, 1, 2),
+    ];
+    let mut out = Vec::new();
+    for (x0, y0, dx, dy) in passes {
+        if x0 >= w || y0 >= h {
+            continue;
+        }
+        for y in (y0..h).step_by(dy as usize) {
+            out.push(0);
+            for x in (x0..w).step_by(dx as usize) {
+                out.push(gray[(y * w + x) as usize]);
+            }
+        }
+    }
+    out
+}
+
+/// The PNG forms code generators write: 1-bit gray, a palette with and without
+/// transparency, 16-bit gray and interlaced 8-bit gray. Each reads the code.
+#[test]
+fn png_forms_of_code_generators_are_read() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let mut forms: Vec<(&str, Vec<u8>)> = Vec::new();
+    // 1-bit gray, rows packed from the most significant bit.
+    let row_bytes = w.div_ceil(8) as usize;
+    let mut packed = vec![0u8; row_bytes * h as usize];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            if gray[y * w as usize + x] != 0 {
+                packed[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Grayscale);
+    e.set_depth(png::BitDepth::One);
+    let mut wr = e.write_header().expect("header");
+    wr.write_image_data(&packed).expect("data");
+    wr.finish().expect("finish");
+    forms.push(("1-bit gray", out));
+    // A palette of black and white, with no transparency and with a transparent white (which
+    // is read on white).
+    let index: Vec<u8> = gray.iter().map(|&g| u8::from(g != 0)).collect();
+    for trns in [None, Some(vec![255u8, 0])] {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(png::ColorType::Indexed);
+        e.set_depth(png::BitDepth::Eight);
+        e.set_palette(vec![0u8, 0, 0, 255, 255, 255]);
+        let name = if let Some(t) = trns {
+            e.set_trns(t);
+            "palette with transparency"
+        } else {
+            "palette"
+        };
+        let mut wr = e.write_header().expect("header");
+        wr.write_image_data(&index).expect("data");
+        wr.finish().expect("finish");
+        forms.push((name, out));
+    }
+    // 16-bit gray, big-endian samples.
+    let wide: Vec<u8> = gray.iter().flat_map(|&g| [g, g]).collect();
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Grayscale);
+    e.set_depth(png::BitDepth::Sixteen);
+    let mut wr = e.write_header().expect("header");
+    wr.write_image_data(&wide).expect("data");
+    wr.finish().expect("finish");
+    forms.push(("16-bit gray", out));
+    // Interlaced (Adam7) 8-bit gray.
+    forms.push((
+        "interlaced",
+        png_raw(w, h, 8, 0, 1, &adam7_rows(&gray, w, h)),
+    ));
+    // The hand writer itself, not interlaced, as a check of the writer.
+    let plain: Vec<u8> = gray
+        .chunks(w as usize)
+        .flat_map(|r| std::iter::once(0).chain(r.iter().copied()))
+        .collect();
+    forms.push(("hand-written", png_raw(w, h, 8, 0, 0, &plain)));
+    for (name, png) in forms {
+        let s = scan(&png, "image/png", &barcodes::Limits::default());
+        assert_eq!(s.stop, None, "{name}");
+        assert_eq!(s.codes.len(), 1, "{name}");
+        assert_eq!(s.codes[0].text.as_deref(), Some(URL), "{name}");
+    }
+}
+
+/// A JPEG wider than the decoder's own default cap of 16,384 pixels is decoded: the pixel
+/// limit is the one bound.
+#[test]
+fn a_jpeg_wider_than_16384_is_decoded() {
+    let (w, h) = (16_392u32, 8u32);
+    let jpeg = jpeg_gray(&vec![255u8; (w * h) as usize], w, h);
+    let s = scan(&jpeg, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, None);
+    assert!(s.codes.is_empty());
+}
+
+/// Carry 2 for JPEG: a frame over the pixel limit is said at its picture without a decode.
+#[test]
+fn a_jpeg_frame_over_the_pixel_limit_is_said_without_decoding() {
+    let mut jpeg = qr_jpeg(URL);
+    let sof = jpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xc0])
+        .expect("frame");
+    jpeg[sof + 5..sof + 9].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+    let html = format!(
+        "<p><img src=\"{}\" alt=big></p>",
+        data_url("image/jpeg", &jpeg)
+    );
+    let before = steps();
+    let body = read(&html);
+    let after = steps();
+    assert_eq!(body.assets.len(), 1);
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 1");
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert!(losses[0].what.contains("4294836225"), "{:?}", losses[0]);
+    assert_eq!(after.1, before.1);
+}

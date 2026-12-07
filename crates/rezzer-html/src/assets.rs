@@ -1245,8 +1245,10 @@ impl<'a> Pictures<'a> {
     /// Scans the new asset at `i` for codes (only once per asset, as an asset is made once
     /// per content): what is read goes into the asset, why it did not run or end is returned
     /// for its loss. The budget is checked before each PNG or JPEG scan, so a cancel or the
-    /// time limit stops the scans between assets, and one scan never runs past the time the
-    /// read has left.
+    /// time limit stops the scans between assets. The scan's own time limit is capped at the
+    /// time the read has left; the barcode reader checks it between its decoder calls (one
+    /// call can run past it), and the pixel decode before it is bounded by the pixel limit,
+    /// not by the time.
     fn scan_codes(&mut self, i: usize, mime: &str, bytes: &[u8]) -> Option<ScanStop> {
         if let Some(kind) = codes::kind_not_scanned(mime) {
             return Some(ScanStop::NotScanned(kind));
