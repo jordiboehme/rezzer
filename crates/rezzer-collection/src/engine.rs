@@ -525,6 +525,25 @@ fn may_be_zip(file: &std::fs::File) -> io::Result<bool> {
     Ok(true)
 }
 
+/// The message of the mbox unit `item` at `span`, read by position, without its separator
+/// line and unquoted; it must have the hash of the walk's stamp. The error is the not-read
+/// reason.
+#[cfg(feature = "mail")]
+fn mbox_read(item: &UnitItem, span: &MboxSpan) -> Result<Vec<u8>, String> {
+    let bytes = crate::walk::mbox_message(&span.file, span.offset, span.len).map_err(|e| {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            changed("the file is shorter")
+        } else {
+            format!("could not be read: {}", reason(&e))
+        }
+    })?;
+    let walked = crate::walk::stamp_base(&item.stamp).strip_prefix("m:");
+    if walked != Some(hex(&Sha256::digest(&bytes)).as_str()) {
+        return Err(changed("the message changed"));
+    }
+    Ok(bytes)
+}
+
 /// Whether `file` starts like an mbox (with `From `), so only such a file is opened further to
 /// tell whether it is one.
 fn starts_like_mbox(file: &std::fs::File) -> io::Result<bool> {
@@ -790,12 +809,11 @@ struct Run<'a> {
     /// The container levels walked in this run with their stamps: a clean end stores each
     /// stamp in its level line, so the next run skips an unchanged container whole.
     containers: Vec<(String, String, u64)>,
-    /// The mbox files split in this run, open, by their number ([`At::MboxRange::mbox`]): the
-    /// feeder reads each message by position from the handle the walk split, never through
-    /// the path again. Empty without the `mail` feature.
-    /// `None` for one that gave no message to read, so its file is not held open.
+    /// The mbox files split in this run, by their number ([`At::MboxRange::mbox`]), closed:
+    /// the feeder opens one again when it has a message to read from it. Empty without the
+    /// `mail` feature.
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
-    mboxes: Vec<Option<std::fs::File>>,
+    mboxes: Vec<MboxFile>,
     /// The addresses of the mbox levels of this run, split or carried: their level lines say
     /// `format: mbox`, so the next run knows an unchanged one without opening it.
     mbox_levels: HashSet<String>,
@@ -951,6 +969,43 @@ struct Carried {
     not_read: u64,
 }
 
+/// An mbox file the walk split and closed: where it is and which file it was, so the feeder
+/// opens the same file again, from the source folder handles and never through a link.
+#[cfg_attr(not(feature = "mail"), allow(dead_code))]
+struct MboxFile {
+    dirs: Vec<OsString>,
+    name: OsString,
+    source_rel: String,
+    /// The stamp of the handle the walk split, taken before the split.
+    stamp: String,
+    /// The device and inode of that handle (Unix): a file put in its place is another file.
+    id: Option<(u64, u64)>,
+}
+
+/// The device and inode of an open file; `None` where the platform has none.
+#[cfg_attr(not(feature = "mail"), allow(dead_code))]
+fn file_id(file: &std::fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        file.metadata().ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// A message of an mbox for its worker: the open mbox, shared by the jobs of its messages, and
+/// the message's span; the worker reads it by position.
+#[cfg_attr(not(feature = "mail"), allow(dead_code))]
+struct MboxSpan {
+    file: std::sync::Arc<std::fs::File>,
+    offset: u64,
+    len: u64,
+}
+
 /// One unit for a worker: its walk item, its level's title and, for an archive member, the
 /// unpacked member.
 struct Job<'w> {
@@ -963,9 +1018,9 @@ struct Job<'w> {
     owned: Vec<String>,
     /// The walk's detection of this file, when it made one.
     detected: Option<(FormatId, Detection)>,
-    /// A message of an mbox, as the feeder read it from the open file: without its separator
-    /// line, unquoted and checked against the walk's hash.
-    message: Option<Vec<u8>>,
+    /// A message of an mbox: the worker reads it, unquotes it and checks it against the
+    /// walk's hash.
+    mbox: Option<MboxSpan>,
 }
 
 /// A unit read on its worker, its files synced.
@@ -1534,7 +1589,7 @@ impl Ctx<'_> {
             mut member,
             owned,
             detected,
-            message,
+            mbox,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1567,10 +1622,15 @@ impl Ctx<'_> {
                 }
                 Err(err) => return failed(e, err.to_string()),
             },
-            None => match message {
-                // A message of an mbox, read by the feeder: a mail by its place.
+            None => match mbox {
+                // A message of an mbox, read here by position: a mail by its place.
                 #[cfg(feature = "mail")]
-                Some(bytes) => {
+                Some(span) => {
+                    let bytes = match mbox_read(item, &span) {
+                        Ok(bytes) => bytes,
+                        Err(why) => return Done::NotRead(item, why),
+                    };
+                    drop(span);
                     match self
                         .pipeline
                         .open_bytes(crate::walk::MBOX_MESSAGE_NAME, bytes, None)
@@ -2344,9 +2404,9 @@ impl Run<'_> {
     /// Walks the mbox file `item` (a container of the folder walk) as a mailbox level at
     /// `place`: carried whole when its level line has its file stamp and nothing under it is to
     /// be read again (it is not opened), else opened from the source folder handles, never
-    /// through a link, and split ([`MboxReader`]). The open handle stays in the run for the
-    /// feeder. The stamp stored is the one of the open handle before the split, and only when
-    /// the split saw the whole file and it did not change meanwhile.
+    /// through a link, split ([`MboxReader`]) and closed. The run keeps its place and identity
+    /// ([`MboxFile`]) for the feeder. The stamp stored is the one of the open handle before the
+    /// split, and only when the split saw the whole file and it did not change meanwhile.
     #[cfg(feature = "mail")]
     fn walk_mbox(
         &mut self,
@@ -2415,7 +2475,6 @@ impl Run<'_> {
             level.parent.clone_from(&item.parent);
         }
         let whole = w.complete && w.unknown_levels.is_empty();
-        let feeds = !w.units.is_empty();
         walked.levels.extend(w.levels);
         walked.units.extend(w.units);
         walked.losses.extend(w.losses);
@@ -2424,8 +2483,13 @@ impl Run<'_> {
             self.containers
                 .push((item.address.clone(), container_stamp(&before, hidden), 0));
         }
-        // Held for the feeder only when it has a message to read from it.
-        self.mboxes.push(feeds.then_some(file));
+        self.mboxes.push(MboxFile {
+            dirs: dirs.clone(),
+            name: name.clone(),
+            source_rel: item.source_rel.clone(),
+            stamp: before,
+            id: file_id(&file),
+        });
     }
 
     /// Walks one archive: skipped as unchanged (its lines carried), or opened (from the source,
@@ -2903,6 +2967,8 @@ impl Run<'_> {
             stopped: false,
             open: Vec::new(),
             broken: HashMap::new(),
+            mbox: None,
+            mbox_broken: HashMap::new(),
         };
         pool::run(workers, &mut feed, &|job| ctx.read(job));
         let (error, stopped) = (feed.error.take(), feed.stopped);
@@ -3247,6 +3313,14 @@ struct Feeder<'r, 'a, 'w> {
     open: Vec<(usize, archive::Open)>,
     /// Archives that could not be opened again, with the reason their members get.
     broken: HashMap<usize, String>,
+    /// The mbox being fed, by number, opened again: its messages come in address order, so it
+    /// is opened at its first message to read and dropped when a unit of another source comes.
+    /// Its jobs share the handle.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mbox: Option<(usize, std::sync::Arc<std::fs::File>)>,
+    /// Mbox files that could not be opened again, with the reason their messages get.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mbox_broken: HashMap<usize, String>,
 }
 
 impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
@@ -3395,32 +3469,51 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         Ok(member)
     }
 
-    /// The message of the mbox unit `item` (the span `offset`, `len` of the mbox `mbox`), read
-    /// by position from the handle the walk split and unquoted; it must have the hash of the
-    /// walk's stamp. The error is the not-read reason.
+    /// The open mbox `mbox` for the jobs of its messages: the one being fed, or opened again
+    /// from the source folder handles (never through a link) and checked to be the file the
+    /// walk split, its stamp and, on Unix, its device and inode. The error is the not-read
+    /// reason of its messages; it is given to each of them without opening it again.
     #[cfg(feature = "mail")]
-    fn message(
-        &self,
-        item: &UnitItem,
-        mbox: usize,
-        offset: u64,
-        len: u64,
-    ) -> Result<Vec<u8>, String> {
-        let Some(Some(file)) = self.run.mboxes.get(mbox) else {
+    fn open_mbox(&mut self, mbox: usize) -> Result<std::sync::Arc<std::fs::File>, String> {
+        if let Some((n, file)) = &self.mbox
+            && *n == mbox
+        {
+            return Ok(file.clone());
+        }
+        self.mbox = None;
+        if let Some(why) = self.mbox_broken.get(&mbox) {
+            return Err(why.clone());
+        }
+        let opened = self.reopen_mbox(mbox);
+        match opened {
+            Ok(file) => {
+                let file = std::sync::Arc::new(file);
+                self.mbox = Some((mbox, file.clone()));
+                Ok(file)
+            }
+            Err(why) => {
+                self.mbox_broken.insert(mbox, why.clone());
+                Err(why)
+            }
+        }
+    }
+
+    #[cfg(feature = "mail")]
+    fn reopen_mbox(&self, mbox: usize) -> Result<std::fs::File, String> {
+        let ctx = self.run.ctx;
+        let Some(m) = self.run.mboxes.get(mbox) else {
             return Err("not a message of this run".to_string());
         };
-        let bytes = crate::walk::mbox_message(file, offset, len).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof {
-                changed("the file is shorter")
-            } else {
-                format!("could not be read: {}", reason(&e))
-            }
-        })?;
-        let walked = crate::walk::stamp_base(&item.stamp).strip_prefix("m:");
-        if walked != Some(hex(&Sha256::digest(&bytes)).as_str()) {
-            return Err(changed("the message changed"));
+        ctx.event(|| format!("open mbox {}", m.source_rel));
+        let dir = ctx.source_dir(&m.dirs)?;
+        let Some(folder) = dir.as_ref().or(ctx.src_root.as_ref()) else {
+            return Err("no source folder".to_string());
+        };
+        let file = ctx.open_checked(folder, &m.name, &m.stamp)?;
+        if m.id.is_some() && file_id(&file) != m.id {
+            return Err(changed("another file is in its place"));
         }
-        Ok(bytes)
+        Ok(file)
     }
 
     /// The next unit to read: none when the run stops or the list is done.
@@ -3487,7 +3580,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             member,
             owned,
             detected,
-            message: None,
+            mbox: None,
         }
     }
 
@@ -3517,14 +3610,14 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
             let item = self.next_item()?;
             #[cfg(feature = "mail")]
             if let At::MboxRange { mbox, offset, len } = item.at {
-                match self.message(item, mbox, offset, len) {
-                    Ok(bytes) => {
+                match self.open_mbox(mbox) {
+                    Ok(file) => {
                         let mut job = self.job(item, None);
-                        job.message = Some(bytes);
+                        job.mbox = Some(MboxSpan { file, offset, len });
                         return Some(job);
                     }
-                    // A message that cannot be read again (the file changed since the walk) is
-                    // a not-read line here, on the calling thread; the run goes on.
+                    // An mbox that is no longer the file the walk split: its messages are
+                    // not-read lines here, on the calling thread; the run goes on.
                     Err(why) => {
                         if self.journal_broken {
                             continue;
@@ -3536,6 +3629,11 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                         continue;
                     }
                 }
+            }
+            // A unit of another source: the mbox being fed is not needed any more.
+            #[cfg(feature = "mail")]
+            {
+                self.mbox = None;
             }
             let At::Member { archive, index } = item.at else {
                 return Some(self.job(item, None));

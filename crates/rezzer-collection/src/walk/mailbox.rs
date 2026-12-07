@@ -116,6 +116,28 @@ pub fn header_blocks_read() -> Option<u64> {
 thread_local! {
     static MBOX_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MESSAGES_HASHED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MESSAGE_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `n` bytes of mbox messages read on this thread.
+#[cfg_attr(not(debug_assertions), allow(unused_variables))]
+fn count_message_bytes(n: u64) {
+    #[cfg(debug_assertions)]
+    MESSAGE_BYTES.with(|c| c.set(c.get().saturating_add(n)));
+}
+
+/// The bytes of mbox messages read on this thread so far (a message read again after the
+/// split, by a worker or for a content key); `None` in a release build. A test reads it on the
+/// calling thread before and after a run: the feeder there reads no message.
+pub fn mbox_message_bytes_read() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MESSAGE_BYTES.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 /// Counts `n` bytes of an mbox file split on this thread.
@@ -1935,10 +1957,19 @@ pub(super) fn mbox_file_segment(name: &str) -> String {
 /// separator line and unquoted ([`mailstore::unquote`]). Read by position from the open
 /// handle; a span the file no longer holds whole is an `UnexpectedEof` error.
 pub(crate) fn mbox_message(file: &std::fs::File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
-    let mut reader = file;
-    reader.seek(SeekFrom::Start(offset))?;
-    let mut raw = Vec::with_capacity(usize::try_from(len).unwrap_or(0).min(64 << 20));
-    reader.take(len).read_to_end(&mut raw)?;
+    let want = usize::try_from(len).map_err(|_| io::Error::other("the message is too large"))?;
+    let mut raw = vec![0u8; want];
+    let mut got = 0;
+    while got < want {
+        match read_at(file, &mut raw[got..], offset + got as u64) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    raw.truncate(got);
+    count_message_bytes(raw.len() as u64);
     if raw.len() as u64 != len {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -1950,6 +1981,18 @@ pub(crate) fn mbox_message(file: &std::fs::File, offset: u64, len: u64) -> io::R
         .position(|b| *b == b'\n')
         .map_or(raw.len(), |i| i + 1);
     Ok(mailstore::unquote(&raw[body..]))
+}
+
+/// Reads at `offset` without moving the file's position, so workers share one handle.
+#[cfg(unix)]
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(file, buf, offset)
+}
+
+/// Reads at `offset`; Windows moves the file's position, which no read here relies on.
+#[cfg(windows)]
+fn read_at(file: &std::fs::File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(file, buf, offset)
 }
 
 /// A message of an mbox found by the split, with its notes.

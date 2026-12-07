@@ -2495,3 +2495,224 @@ fn a_deleted_document_of_an_unchanged_mbox_is_written_back() {
     assert!(not_read_lines(&r.run_dir).is_empty());
     assert_eq!(units_under(&r.run_dir, "src/Inbox").len(), 3);
 }
+
+/// The open descriptors of this process (a test runs in its own process under nextest).
+#[cfg(unix)]
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/dev/fd").map_or(0, Iterator::count)
+}
+
+/// Many mbox files: each is closed after its split and opened again only to feed its
+/// messages, so the open handles stay bounded by the workers, not by the number of files.
+#[cfg(unix)]
+#[test]
+fn many_mbox_files_hold_few_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let n = 300;
+    for i in 0..n {
+        put(
+            &src,
+            &format!("Box{i:03}"),
+            mbox_message(
+                &format!("many{i:03}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                "body",
+            )
+            .as_bytes(),
+        );
+    }
+    let workers = 2;
+    let mut opts = convert_opts(&src, &out);
+    opts.workers = workers;
+    let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = most.clone();
+    opts.hooks.before_read = Some(Arc::new(move |_: &str| {
+        seen.fetch_max(open_descriptors(), std::sync::atomic::Ordering::SeqCst);
+    }));
+    let base = open_descriptors();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (n, 0, 0), "{r:?}");
+    let most = most.load(std::sync::atomic::Ordering::SeqCst);
+    // The feeder's handle and one per job in the pool (running, queued, waiting), plus the
+    // files a read and the journal have open meanwhile.
+    let bound = 2 * workers + 2 + 16;
+    assert!(
+        most <= base + bound,
+        "{most} descriptors open, {base} before the run"
+    );
+}
+
+/// An mbox is opened to feed only when it has a message to read: a touched one whose
+/// messages are all unchanged is split again but not opened again.
+#[test]
+fn an_mbox_without_messages_to_read_is_not_opened_to_feed() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message("touch@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "one");
+    put(&src, "Inbox", a.as_bytes());
+    let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mut opts = convert_opts(&src, &out);
+    let seen = events.clone();
+    opts.hooks.events = Some(Arc::new(move |what: &str| {
+        seen.lock().unwrap().push(what.to_string());
+    }));
+    let opened = |events: &Arc<std::sync::Mutex<Vec<String>>>| {
+        let mut all = events.lock().unwrap();
+        let n = all.iter().filter(|e| *e == "open mbox Inbox").count();
+        all.clear();
+        n
+    };
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert_eq!(opened(&events), 1, "opened once to feed its message");
+    let file = std::fs::File::options()
+        .write(true)
+        .open(src.join("Inbox"))
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    drop(file);
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (0, 1, 0), "{r:?}");
+    if let Some(n) = split {
+        assert!(n > 0, "a touched mbox is split again");
+    }
+    assert_eq!(opened(&events), 0, "nothing to read: not opened to feed");
+}
+
+/// The feeder puts no message bytes into the queue: a worker reads its message.
+#[test]
+fn the_feeder_reads_no_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let all: String = (0..4)
+        .map(|n| {
+            mbox_message(
+                &format!("queue{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    put(&src, "Inbox", all.as_bytes());
+    let before = rezzer_collection::mbox_message_bytes_read();
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    let after = rezzer_collection::mbox_message_bytes_read();
+    assert_eq!(counts(&r), (4, 0, 0), "{r:?}");
+    if let (Some(before), Some(after)) = (before, after) {
+        assert_eq!(after - before, 0, "the calling thread read no message");
+    }
+}
+
+/// Two messages of equal length swap places in the file after the feeder opened it: their
+/// reads fail the hash check and are not-read lines, no document gets the other's text, and
+/// the next run reads them.
+#[test]
+fn a_message_changed_after_the_split_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let msgs: Vec<String> = (0..6)
+        .map(|n| {
+            mbox_message(
+                &format!("swap{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}"),
+            )
+        })
+        .collect();
+    let path = src.join("Inbox");
+    put(&src, "Inbox", msgs.concat().as_bytes());
+    let mut swapped = msgs.clone();
+    swapped.swap(4, 5);
+    let swapped = swapped.concat();
+    let mut opts = convert_opts(&src, &out);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = done.clone();
+    let target = path.clone();
+    opts.hooks.before_read = Some(Arc::new(move |_: &str| {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            // In place: the same file, the same length.
+            use std::io::Write;
+            let mut f = std::fs::File::options().write(true).open(&target).unwrap();
+            f.write_all(swapped.as_bytes()).unwrap();
+        }
+    }));
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (4, 0, 0), "{r:?}");
+    let lines = not_read_lines(&r.run_dir);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|(_, why)| why.contains("the message changed")),
+        "{lines:?}"
+    );
+    for (n, m) in msgs.iter().enumerate() {
+        let doc = out.join(format!("mail/{}.md", key_of(contents(m))));
+        if let Ok(text) = std::fs::read_to_string(&doc) {
+            for other in (0..6).filter(|o| *o != n) {
+                assert!(!text.contains(&format!("body {other}")), "{n}: {text}");
+            }
+        }
+    }
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (2, 4, 0), "{r:?}");
+    assert!(not_read_lines(&r.run_dir).is_empty());
+}
+
+/// An mbox replaced by another file between the split and the feed (same bytes, size and
+/// time, another inode, as a compaction leaves it): its messages are not-read lines, the run
+/// goes on, and the next run reads them.
+#[cfg(unix)]
+#[test]
+fn an_mbox_replaced_after_the_split_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let mbox = |name: &str, count: usize| -> String {
+        (0..count)
+            .map(|n| {
+                mbox_message(
+                    &format!("{name}{n}@example.org"),
+                    "Mon, 1 Jan 2024 08:00:00 +0000",
+                    &format!("body {n}"),
+                )
+            })
+            .collect()
+    };
+    put(&src, "A", mbox("a", 10).as_bytes());
+    let b = mbox("b", 3);
+    put(&src, "B", b.as_bytes());
+    let mut opts = convert_opts(&src, &out);
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let once = done.clone();
+    let (target, spare) = (src.join("B"), dir.path().join("B.new"));
+    opts.hooks.before_read = Some(Arc::new(move |_: &str| {
+        if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let time = std::fs::metadata(&target).unwrap().modified().unwrap();
+            std::fs::write(&spare, b.as_bytes()).unwrap();
+            let f = std::fs::File::options().write(true).open(&spare).unwrap();
+            f.set_modified(time).unwrap();
+            drop(f);
+            std::fs::rename(&spare, &target).unwrap();
+        }
+    }));
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (10, 0, 0), "{r:?}");
+    let lines = not_read_lines(&r.run_dir);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .all(|(at, why)| at.starts_with("src/B/") && why.contains("changed")),
+        "{lines:?}"
+    );
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (3, 10, 0), "{r:?}");
+    assert!(not_read_lines(&r.run_dir).is_empty());
+}

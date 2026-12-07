@@ -45,7 +45,7 @@ pub(crate) use mailbox::{MBOX_MESSAGE_NAME, mbox_message};
 #[cfg(feature = "mail")]
 pub use mailbox::{
     MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,
-    messages_hashed,
+    mbox_message_bytes_read, messages_hashed,
 };
 pub(crate) use zip::encrypted_why;
 pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
