@@ -460,6 +460,11 @@ impl Pipeline {
     /// The main file is `<place.main_name>.md`, the bundle names come from [`folder_stem`] of
     /// `place.main_name`, and `place.owned` is as in `run_into_owning`. The cache is neither
     /// read nor written. A caller that collects data from inside `read` uses a `Mutex`.
+    ///
+    /// `read` gets every source, also an empty one; [`Pipeline::read_registered`] gives the
+    /// pipeline's answer for it. A `place.main_name` (or a part of an owned path) that
+    /// [`main_name`] would change is refused before anything is written: it is empty, a dot
+    /// name, `index` or `log`, too long, or holds a separator or a control character.
     pub fn run_into_with(
         &self,
         opened: Opened,
@@ -469,6 +474,16 @@ impl Pipeline {
         place: Place,
         read: ReadFn<'_>,
     ) -> RunResult {
+        let plain = |name: &str| main_name(name) == name;
+        let bad = std::iter::once(place.main_name.as_str())
+            .chain(place.owned.iter().flat_map(|path| path.split('/')))
+            .find(|name| !plain(name));
+        if let Some(bad) = bad {
+            return RunResult::failed(format!(
+                "{} is not a usable output name: it is empty, a dot name, reserved, too long or holds a separator or a control character",
+                one_line(bad)
+            ));
+        }
         self.run_source(
             &opened,
             req,
@@ -483,10 +498,15 @@ impl Pipeline {
     }
 
     /// [`Pipeline::run_into_with`] without an output folder: the pages are returned inline.
+    /// `req.output_dir` is ignored: nothing is written.
     pub fn run_with(&self, opened: Opened, req: &Request, read: ReadFn<'_>) -> RunResult {
+        let req = Request {
+            output_dir: None,
+            ..req.clone()
+        };
         self.run_source(
             &opened,
-            req,
+            &req,
             Target {
                 read: Some(read),
                 ..Target::default()

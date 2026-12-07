@@ -3967,5 +3967,79 @@ fn read_registered_matches_run_path() {
         geometry: false,
     };
     let empty = pipeline.read_registered(src, &opts, &budget);
+    // A non-empty source of a format without a reader gets the unsupported answer, as a run does.
+    let bin = b"\x00\x01\x02\xffnot a known format\x00\x03".to_vec();
+    let by_run = pipeline.run_bytes("x.bin", bin.clone(), None, &req);
+    let opened = pipeline.open_bytes("x.bin", bin, None).unwrap();
+    let unsupported = pipeline.read_registered(opened.source(), &opts, &budget);
+    assert_eq!(unsupported.completeness, Completeness::Partial);
+    assert_eq!(by_run.completeness, Completeness::Partial);
+    assert_eq!(
+        paragraphs(&unsupported.document),
+        paragraphs(&by_run.document.unwrap())
+    );
+    assert!(!paragraphs(&unsupported.document).is_empty());
     assert_eq!(paragraphs(&empty.document), [rezzer_pipeline::EMPTY_TEXT]);
+}
+
+#[test]
+fn run_into_with_refuses_main_names_that_are_not_plain_file_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let read = stub_read("x");
+    let long = "a".repeat(300);
+    for bad in [
+        "", ".", "..", "../x", "a/b", "/abs", "a\0b", "index", "log", &long,
+    ] {
+        let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+        let place = Place {
+            main_name: bad.to_string(),
+            owned: Vec::new(),
+        };
+        let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+        assert_eq!(res.completeness, Completeness::Failed, "{bad:?}");
+        assert!(!res.held, "{bad:?}");
+        assert!(res.written.is_empty() && res.main_file.is_none(), "{bad:?}");
+        let message = res.message.unwrap();
+        assert!(message.contains("not a usable output name"), "{message}");
+    }
+    // An owned path with such a part is refused too; a plain one is fine.
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let place = Place {
+        main_name: "ok".to_string(),
+        owned: vec!["ok.md".to_string(), "../x.md".to_string()],
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(res.completeness, Completeness::Failed);
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let place = Place {
+        main_name: "ok".to_string(),
+        owned: vec!["ok.md".to_string(), "ok.assets/mail-2-2.png".to_string()],
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(
+        res.completeness,
+        Completeness::Complete,
+        "{:?}",
+        res.message
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn run_with_writes_nothing_even_with_an_output_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let req = Request {
+        output_dir: Some(dir.path().to_path_buf()),
+        ..request()
+    };
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let read = stub_read("inline");
+    let res = pipeline.run_with(opened, &req, &read);
+    assert_eq!(res.completeness, Completeness::Complete);
+    assert!(res.main_file.is_none() && res.written.is_empty());
+    assert!(!res.markdown_pages.is_empty());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
