@@ -274,23 +274,10 @@ fn shared(f: &WalkFacts) -> WalkFacts {
 #[test]
 fn a_region_keeps_the_structure_of_its_element() {
     // (page, regions the read with regions opens). A table part or list item with a
-    // landmark role inside its table or list stays a cell or item: no region.
+    // landmark role inside its table or list stays a cell or item: no region. The five
+    // probe shapes of the review have tests of their own below.
     let cases = [
-        ("<ul role=navigation><li>A</li><li>B</li></ul>", 1),
-        (
-            "<table role=main><tr><th>H</th><th>I</th></tr><tr><td>1</td><td>2</td></tr></table>",
-            1,
-        ),
-        (
-            "<table><tr><th>H</th><th>I</th></tr><tr><td role=main>1</td><td>2</td></tr></table>",
-            0,
-        ),
-        (
-            "<ol><li>one</li><li role=navigation>two</li><li>three</li></ol>",
-            0,
-        ),
         ("<ul><div><li role=main>a</li></div><li>b</li></ul>", 0),
-        ("<h1 role=banner>Title</h1><p>Text</p>", 1),
         ("<p role=navigation>Text <b>bold</b></p><p>after</p>", 1),
         ("<pre role=main>code\n  line</pre>", 1),
         ("<dl role=navigation><dt>T</dt><dd>D</dd></dl>", 1),
@@ -394,6 +381,94 @@ fn a_region_keeps_the_structure_of_its_element() {
         assert_eq!(unwrap(on.blocks), off.blocks, "{page}");
         assert_eq!(shared(&on.facts), shared(&off.facts), "{page}");
     }
+}
+
+/// The regions read equals the read without regions apart from the wrapping.
+fn same_read(page: &str) {
+    let off = walked(page, false);
+    let on = walked(page, true);
+    assert_eq!(unwrap(on.blocks), off.blocks, "{page}");
+    assert_eq!(shared(&on.facts), shared(&off.facts), "{page}");
+}
+
+/// A probe shape of the review: the regions it opens, and the read without regions apart
+/// from the wrapping.
+fn probe(page: &str, want: usize) {
+    assert_eq!(regions(&walked(page, true).blocks), want, "{page}");
+    same_read(page);
+}
+
+#[test]
+fn a_navigation_list_stays_a_list() {
+    probe("<ul role=navigation><li>A</li><li>B</li></ul>", 1);
+}
+
+#[test]
+fn a_main_table_stays_a_table() {
+    probe(
+        "<table role=main><tr><th>H</th><th>I</th></tr><tr><td>1</td><td>2</td></tr></table>",
+        1,
+    );
+}
+
+#[test]
+fn a_main_cell_stays_in_its_column() {
+    probe(
+        "<table><tr><th>H</th><th>I</th></tr><tr><td role=main>1</td><td>2</td></tr></table>",
+        0,
+    );
+}
+
+#[test]
+fn a_navigation_item_stays_an_item() {
+    probe(
+        "<ol><li>one</li><li role=navigation>two</li><li>three</li></ol>",
+        0,
+    );
+}
+
+#[test]
+fn a_banner_heading_stays_a_heading() {
+    probe("<h1 role=banner>Title</h1><p>Text</p>", 1);
+}
+
+#[test]
+fn a_region_at_the_depth_cap_keeps_the_read() {
+    // Some of these depths put the nav at the cap with its content flat below it.
+    let body = "<nav><p>a</p><ul><li>b</li><li>c</li></ul><p>d</p></nav>";
+    let in_cell =
+        format!("<table><tr><td>{body}</td><td>y</td></tr><tr><td>c</td><td>d</td></tr></table>");
+    let mut seen = (false, false);
+    for depth in 246..=260 {
+        let open = "<div>".repeat(depth);
+        same_read(&format!("{open}{body}"));
+        same_read(&format!("{open}{in_cell}"));
+        let w = walked(&format!("{open}{body}"), true);
+        seen.0 |= regions(&w.blocks) == 1;
+        seen.1 |= w.facts.landmarks_in_place == 1;
+    }
+    // The range spans the cap: the nav opens a region above it and is read in place below.
+    assert_eq!(seen, (true, true));
+}
+
+#[test]
+fn a_region_in_a_cell_keeps_marked_values() {
+    // A data table: the value is the cell's sort key.
+    same_read(
+        "<table><tr><th>K</th><th>V</th></tr><tr><td>a</td>\
+         <td><nav><data value=5>five</data></nav></td></tr>\
+         <tr><td>b</td><td><data value=7>seven</data></td></tr></table>",
+    );
+    // A layout table inside a region inside a cell of a layout table: the value is written.
+    same_read(
+        "<table><tr><td><nav><table><tr><td><data value=5>five</data></td></tr>\
+         <tr><td>x</td></tr></table></nav></td><td>y</td></tr>\
+         <tr><td>c</td><td>d</td></tr></table>",
+    );
+    same_read(
+        "<table><tr><td><nav><data value=5>five</data><h2>H</h2></nav></td><td>y</td></tr>\
+         <tr><td>c</td><td><data value=6>six</data></td></tr></table>",
+    );
 }
 
 #[test]

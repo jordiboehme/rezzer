@@ -526,6 +526,8 @@ pub(crate) fn hidden_by_own_cues(tree: &Tree, id: NodeId) -> bool {
     while let Some(n) = at {
         work::add(1);
         if let Some(e) = tree.element(n) {
+            // An inline style is read in time linear in its bytes: counted so.
+            work::add(tree.attr(n, "style").map_or(0, |v| v.len() as u64));
             let html = e.ns == Ns::Html;
             let read = !(html && matches!(e.local.as_str(), "html" | "body" | "noscript"));
             if read
