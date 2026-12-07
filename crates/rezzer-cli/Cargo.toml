@@ -10,14 +10,14 @@ publish = false
 [features]
 default = ["mail"]
 # A mail file given by path is read into the mail layout.
-mail = ["dep:rezzer-mail", "rezzer-mcp/mail"]
+mail = ["dep:rezzer-mail", "rezzer-mcp/mail", "rezzer-collection/mail"]
 
 [dependencies]
 rezzer-model = { path = "../rezzer-model" }
 rezzer-limits = { path = "../rezzer-limits" }
 rezzer-mail = { path = "../rezzer-mail", optional = true }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
-rezzer-collection = { path = "../rezzer-collection" }
+rezzer-collection = { path = "../rezzer-collection", default-features = false }
 rezzer-render = { path = "../rezzer-render" }
 rezzer-derez = { path = "../rezzer-derez" }
 clap = { workspace = true, features = ["derive"] }

@@ -22,8 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 
-use rezzer_mail::MAIL_DIR;
-use rezzer_pipeline::{Folder, WriteMode, Written};
+use rezzer_pipeline::{Folder, MAIL_DIR, WriteMode, Written};
 use rezzer_render::{
     ChildRef, LevelFacts, NotReadLine, format_name, not_read_file, not_read_row,
     render_level_overview, render_not_read,

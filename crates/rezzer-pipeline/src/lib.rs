@@ -1346,6 +1346,30 @@ fn generated_at(req: &Request) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
+/// The folder under the output root that holds one document per mail, `mail/<key>.md`.
+pub const MAIL_DIR: &str = "mail";
+/// The folder under the output root that holds one document per attachment,
+/// `attachment/<key>.md`.
+pub const ATTACHMENT_DIR: &str = "attachment";
+/// Output folder names that are refused: the import of an output folder strips a leading
+/// permalink segment equal to the folder's name, so an output folder named like one of the
+/// folders inside it would lose that segment.
+pub const REFUSED_OUTPUT_NAMES: [&str; 2] = [MAIL_DIR, ATTACHMENT_DIR];
+
+/// The one message that refuses the output folder `name` (as the caller shows it, a path or
+/// a name) because it is named `mail` or `attachment`. One line: control characters in `name`
+/// become spaces.
+pub fn refused_output_message(name: &str) -> String {
+    let shown: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!(
+        "the output folder {shown} cannot be named mail or attachment: those names are kept \
+         for the mails and attachments inside it; give another output folder"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

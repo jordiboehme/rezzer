@@ -13,9 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 
-use rezzer_mail::{ATTACHMENT_DIR, MAIL_DIR};
 use rezzer_pipeline::{
-    folder_stem, has_bundle_suffix, main_name, parts_folder, with_name_hash, with_name_hash_bytes,
+    ATTACHMENT_DIR, MAIL_DIR, folder_stem, has_bundle_suffix, main_name, parts_folder,
+    with_name_hash, with_name_hash_bytes,
 };
 use unicode_normalization::UnicodeNormalization;
 

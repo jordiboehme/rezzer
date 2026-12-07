@@ -52,29 +52,10 @@ use rezzer_read_mail::{
 use sha2::{Digest, Sha256};
 use zipguard::{Caps, EntryInfo, Listed, SeekArchive, ZipError, listable_members};
 
-/// The folder under the output root that holds one document per mail, `mail/<key>.md`.
-pub const MAIL_DIR: &str = "mail";
-/// The folder under the output root that holds one document per attachment,
-/// `attachment/<key>.md`.
-pub const ATTACHMENT_DIR: &str = "attachment";
-/// Output folder names that are refused: the import of an output folder strips a leading
-/// permalink segment equal to the folder's name, so an output folder named like one of the
-/// folders inside it would lose that segment.
-pub const REFUSED_OUTPUT_NAMES: [&str; 2] = [MAIL_DIR, ATTACHMENT_DIR];
-
-/// The one message that refuses the output folder `name` (as the caller shows it, a path or
-/// a name) because it is named `mail` or `attachment`. One line: control characters in `name`
-/// become spaces.
-pub fn refused_output_message(name: &str) -> String {
-    let shown: String = name
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    format!(
-        "the output folder {shown} cannot be named mail or attachment: those names are kept \
-         for the mails and attachments inside it; give another output folder"
-    )
-}
+/// The mail layout's folder names and the refusal of an output folder named like them live in
+/// the pipeline, so a build without mail (a folder run of other files) refuses the same names
+/// with the same words.
+pub use rezzer_pipeline::{ATTACHMENT_DIR, MAIL_DIR, REFUSED_OUTPUT_NAMES, refused_output_message};
 
 /// Where a mail and its derived parts are written: `root` holds `mail/` and `attachment/`;
 /// a temporary file is made in `tmp` when given, else in the folder it writes.

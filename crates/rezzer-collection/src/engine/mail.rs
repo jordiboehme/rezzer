@@ -11,15 +11,27 @@
 //! document of its own; none of them gets a journal line of its own. The line keeps the mail's
 //! own facts in a [`MailLine`].
 //!
+//! A read that is not journalled (cut, held, a write error, a panic, a failed append) removes
+//! only the mail's own new files: an attachment or forward may already be named by the line of
+//! another mail read at the same time.
+//!
 //! A mail line never sets `Entry::encrypted`: an S/MIME or PGP body is never opened with a
 //! password, so a run with `--password` has no reason to read the mail again.
 
-use rezzer_mail::{MAIL_DIR, MailOut, reads_for, write_mail};
-use rezzer_model::{Completeness, FormatId, MailAddress, MailFacts, Registry};
-use rezzer_pipeline::{Opened, Written};
-use rezzer_read_mail::{MessageContext, SourceFormat};
+use std::ffi::OsStr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{Ctx, Done, ReadUnit, completeness_name, folders_of, reader_of, remove_created};
+use rezzer_mail::{MailOut, MailWritten, reads_for, write_mail};
+use rezzer_model::{Completeness, FormatId, MailAddress, MailFacts, Registry};
+use rezzer_pipeline::{
+    ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Opened, Written, WrittenFile, folder_stem,
+    parts_folder,
+};
+use rezzer_read_mail::{MessageContext, SourceFormat, message_key};
+
+use super::{
+    Ctx, Done, ReadUnit, completeness_name, failed, folders_of, reader_of, remove_created,
+};
 use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
 use crate::walk::UnitItem;
 
@@ -96,11 +108,72 @@ fn addresses<'a>(list: impl Iterator<Item = &'a MailAddress>) -> impl Iterator<I
         .map(|a| a.to_lowercase())
 }
 
+/// The files of `written` that this mail's read made new and that are its own: the mail's
+/// document `mail/<key>.md`, its JSON and the files of its bundle (`<stem>.parts/`,
+/// `<stem>.assets/`). Only these are removed again when the read is not journalled: an
+/// attachment or a forward is shared, and another line may name it already (a file no line
+/// names is left for the removal of files without a line).
+fn own_created(key: Option<&str>, written: &[WrittenFile]) -> Vec<WrittenFile> {
+    let Some(key) = key else {
+        return Vec::new();
+    };
+    written
+        .iter()
+        .filter(|w| w.written == Written::Created && is_own(key, &w.path))
+        .cloned()
+        .collect()
+}
+
+/// Whether the root-relative `path` is the document of the mail `key` or a file of its bundle.
+fn is_own(key: &str, path: &str) -> bool {
+    let stem = folder_stem(key);
+    let bundles = [parts_folder(&stem), format!("{stem}.assets")];
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        [dir, name] => {
+            *dir == MAIL_DIR && (*name == format!("{key}.md") || *name == format!("{key}.json"))
+        }
+        [dir, bundle, _] => *dir == MAIL_DIR && bundles.iter().any(|b| b == bundle),
+        _ => false,
+    }
+}
+
+/// The mail's own files on disk under `root` (see [`own_created`]), as files made by a read
+/// that stopped before it said what it wrote.
+fn own_on_disk(root: &Folder, key: &str) -> Vec<WrittenFile> {
+    let Ok(mail) = root.sub(MAIL_DIR, false) else {
+        return Vec::new();
+    };
+    let made = |path: String| WrittenFile {
+        path,
+        sha256: String::new(),
+        written: Written::Created,
+    };
+    let mut found = Vec::new();
+    for name in [format!("{key}.md"), format!("{key}.json")] {
+        if let Ok(Some(EntryKind::File)) = mail.kind(OsStr::new(&name)) {
+            found.push(made(format!("{MAIL_DIR}/{name}")));
+        }
+    }
+    let stem = folder_stem(key);
+    for bundle in [parts_folder(&stem), format!("{stem}.assets")] {
+        let Ok(folder) = mail.sub(&bundle, false) else {
+            continue;
+        };
+        for (name, kind) in folder.entries().unwrap_or_default() {
+            if let (EntryKind::File, Some(name)) = (kind, name.to_str()) {
+                found.push(made(format!("{MAIL_DIR}/{bundle}/{name}")));
+            }
+        }
+    }
+    found
+}
+
 impl Ctx<'_> {
     /// Reads the mail unit `item` (opened as `opened`, its line begun in `e`) into the mail
     /// layout under the output root and makes its files durable; the calling thread journals
     /// it. As for any unit: a write error stops the run, a held path is a not-read line, a cut
-    /// read is read again on resume.
+    /// read is read again on resume, a panic gives a failed line. Each of these removes only the
+    /// mail's own new files ([`own_created`]).
     pub(super) fn mail_unit<'w>(
         &self,
         item: &'w UnitItem,
@@ -112,6 +185,14 @@ impl Ctx<'_> {
         e.sha256 = Some(source.sha256.clone());
         e.format = Some(source.format);
         e.reader = reader_of(p.registry(), source.format);
+        let key = message_key(source.bytes(), &source.name, SourceFormat::Eml).map(|k| k.key);
+        let main_existed = key.as_ref().is_some_and(|k| {
+            self.out_root
+                .sub(MAIL_DIR, false)
+                .ok()
+                .and_then(|f| f.kind(OsStr::new(&format!("{k}.md"))).ok().flatten())
+                .is_some()
+        });
         let reads = reads_for(p);
         let addresses = p.account_addresses(&self.request);
         let mut ctx = MessageContext::alone(SourceFormat::Eml);
@@ -122,30 +203,54 @@ impl Ctx<'_> {
             tmp: Some(&self.tmp),
             include_hidden: self.opts.include_hidden,
         };
-        let done = write_mail(
-            p,
-            &source.name,
-            source.bytes().to_vec(),
-            &ctx,
-            &self.request,
-            &out,
-        );
-        if let Some(hook) = &self.opts.hooks.after_run_into {
-            hook(&item.address);
+        let after = self.opts.hooks.after_run_into.clone();
+        let mut slot: Option<MailWritten> = None;
+        let guarded = catch_unwind(AssertUnwindSafe(|| {
+            slot = Some(write_mail(
+                p,
+                &source.name,
+                source.bytes().to_vec(),
+                &ctx,
+                &self.request,
+                &out,
+            ));
+            if let Some(hook) = &after {
+                hook(&item.address);
+            }
+        }));
+        let key = key.as_deref();
+        let done = match (guarded, slot) {
+            (Ok(()), Some(done)) => done,
+            (_, slot) => {
+                // The read stopped with a panic: its own new files go, the line says why.
+                let made = match &slot {
+                    Some(done) => own_created(key, &done.report.written),
+                    None if !main_existed => {
+                        key.map_or_else(Vec::new, |k| own_on_disk(&self.out_root, k))
+                    }
+                    None => Vec::new(),
+                };
+                remove_created(&self.out_root, &made);
+                return failed(e, "the read stopped with an internal error".to_string());
+            }
+        };
+        let mut report = done.report;
+        if let Some(hook) = &self.opts.hooks.mail_written {
+            hook(&item.address, self.out_root.path(), &mut report.written);
         }
         // Read right when the read ended: a unit that finished before a cancel is kept.
         let cut = self.request.cancel.is_cancelled();
-        let report = done.report;
+        let own = own_created(key, &report.written);
         if let Some(error) = done.write_error {
-            remove_created(&self.out_root, &report.written);
+            remove_created(&self.out_root, &own);
             return self.stop(error);
         }
         if let Some(why) = done.held {
-            remove_created(&self.out_root, &report.written);
+            remove_created(&self.out_root, &own);
             return Done::NotRead(item, why);
         }
         if cut {
-            remove_created(&self.out_root, &report.written);
+            remove_created(&self.out_root, &own);
             return Done::Cut;
         }
         let written: Vec<(String, String)> = report
@@ -158,10 +263,17 @@ impl Ctx<'_> {
         if !refused.is_empty() {
             completeness = Completeness::Failed;
             e.why = Some(format!(
-                "an output path of the mail {} is not inside {MAIL_DIR}/ or {}/",
-                item.address,
-                rezzer_mail::ATTACHMENT_DIR
+                "an output path of the mail {} is not inside {MAIL_DIR}/ or {ATTACHMENT_DIR}/",
+                item.address
             ));
+            // A refused file is in no line: it goes again (never a path outside the root).
+            let refused_files: Vec<WrittenFile> = report
+                .written
+                .iter()
+                .filter(|w| w.written == Written::Created && refused.contains(&w.path))
+                .cloned()
+                .collect();
+            remove_created(&self.out_root, &refused_files);
         }
         let facts = done.document.as_ref().and_then(|d| d.facets.mail.as_ref());
         // The mail's own document first, so it is the line's main output.
@@ -174,7 +286,7 @@ impl Ctx<'_> {
         }
         let folders = folders_of(outputs.iter().map(|o| o.path.as_str()));
         if let Err(error) = self.sync_unit(&self.out_root, &folders) {
-            remove_created(&self.out_root, &report.written);
+            remove_created(&self.out_root, &own);
             return self.stop(error);
         }
         self.event(|| format!("synced {}", item.address));
@@ -190,17 +302,133 @@ impl Ctx<'_> {
         e.time_cut = done.time_cut;
         e.outputs = outputs;
         e.completeness = Some(completeness_name(completeness).to_string());
-        let created = report
-            .written
-            .into_iter()
-            .filter(|w| w.written == Written::Created)
-            .collect();
         Done::Read(Box::new(ReadUnit {
             entry: e,
             completeness,
             out: None,
             at_root: true,
-            created,
+            created: own,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rezzer_model::{MailAttachment, MailRef};
+
+    fn address(n: usize) -> MailAddress {
+        MailAddress {
+            name: None,
+            address: Some(format!("Person{n}@Example.org")),
+            group: None,
+        }
+    }
+
+    #[test]
+    fn address_lists_are_capped_and_lowercased() {
+        let max = mimeparts::Caps::default().max_list_items;
+        let facts = MailFacts {
+            key: "k".to_string(),
+            from: (0..max + 1).map(address).collect(),
+            to: (0..max).map(address).collect(),
+            cc: vec![address(max), address(0)],
+            in_reply_to: vec![
+                MailRef {
+                    id: "a@x".to_string(),
+                    key: "ka".to_string(),
+                },
+                MailRef {
+                    id: "b@x".to_string(),
+                    key: "kb".to_string(),
+                },
+            ],
+            attachments: vec![
+                MailAttachment {
+                    key: "a1".to_string(),
+                    mime: "text/plain".to_string(),
+                    ..MailAttachment::default()
+                },
+                MailAttachment {
+                    key: "a1".to_string(),
+                    name: Some("later.txt".to_string()),
+                    mime: "text/plain".to_string(),
+                    ..MailAttachment::default()
+                },
+                MailAttachment {
+                    key: String::new(),
+                    name: Some("unread.bin".to_string()),
+                    ..MailAttachment::default()
+                },
+            ],
+            ..MailFacts::default()
+        };
+        let line = mail_line(&facts);
+        assert_eq!(line.from.len(), max);
+        assert_eq!(line.to.len(), max);
+        assert_eq!(line.to[0], "person0@example.org");
+        assert!(!line.to.contains(&format!("person{max}@example.org")));
+        assert_eq!(line.from[max - 1], format!("person{}@example.org", max - 1));
+        assert_eq!(line.replies_to.as_deref(), Some("ka"));
+        assert_eq!(
+            line.attachments,
+            [LineAttachment {
+                key: "a1".to_string(),
+                name: Some("later.txt".to_string()),
+                mime: "text/plain".to_string(),
+            }]
+        );
+        assert_eq!((line.thread, line.utc_seconds), (None, None));
+    }
+
+    #[test]
+    fn only_a_mail_line_in_its_level_folder_is_an_old_layout() {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        let line = |outputs: &[&str]| Entry {
+            v: Entry::VERSION,
+            kind: crate::journal::JournalKind::Unit,
+            address: "src/a.eml".to_string(),
+            parent: "src".to_string(),
+            source: "a.eml".to_string(),
+            size: 1,
+            stamp: "f:1:1".to_string(),
+            sha256: None,
+            reader: None,
+            settings: String::new(),
+            format: Some(FormatId::Eml),
+            title: None,
+            date: None,
+            losses: 0,
+            completeness: None,
+            outputs: outputs
+                .iter()
+                .map(|p| crate::journal::Output {
+                    path: p.to_string(),
+                    sha256: String::new(),
+                })
+                .collect(),
+            what: None,
+            why: None,
+            time_cut: false,
+            encrypted: false,
+            settled: false,
+            pending: Vec::new(),
+            mail: None,
+        };
+        assert!(old_layout(&line(&["src/a.eml.md"]), &registry));
+        // A failed mail unit without facts: outputs under mail/ only, or none.
+        assert!(!old_layout(&line(&["mail/k.md"]), &registry));
+        assert!(!old_layout(&line(&[]), &registry));
+        // A mail line is never old.
+        let mut with_mail = line(&["src/a.eml.md"]);
+        with_mail.mail = Some(MailLine::default());
+        assert!(!old_layout(&with_mail, &registry));
+        // A build without the mail reader keeps the old line.
+        assert!(!old_layout(&line(&["src/a.eml.md"]), &Registry::new()));
+        // Another format is never a mail.
+        let mut text = line(&["src/a.eml.md"]);
+        text.format = Some(FormatId::Text);
+        assert!(!old_layout(&text, &registry));
     }
 }

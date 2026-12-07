@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+default = ["mail"]
+# Mail files in folder runs are mail units, written into the mail layout. Without it a folder
+# run links no mail crate and reads a mail file as any other file.
+mail = ["dep:rezzer-mail", "dep:rezzer-read-mail", "dep:mimeparts"]
+
 [dependencies]
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }
@@ -13,9 +19,9 @@ rezzer-model = { path = "../rezzer-model" }
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-enrich = { path = "../rezzer-enrich" }
 rezzer-limits = { path = "../rezzer-limits" }
-rezzer-mail = { path = "../rezzer-mail" }
-rezzer-read-mail = { path = "../readers/rezzer-read-mail" }
-mimeparts = { path = "../formats/mimeparts" }
+rezzer-mail = { path = "../rezzer-mail", optional = true }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail", optional = true }
+mimeparts = { path = "../formats/mimeparts", optional = true }
 zipguard = { path = "../formats/zipguard" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

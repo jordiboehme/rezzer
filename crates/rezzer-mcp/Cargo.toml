@@ -9,10 +9,10 @@ publish = false
 [features]
 default = ["mail"]
 # A mail file given by path is read into the mail layout.
-mail = ["dep:rezzer-mail"]
+mail = ["dep:rezzer-mail", "rezzer-collection/mail"]
 
 [dependencies]
-rezzer-collection = { path = "../rezzer-collection" }
+rezzer-collection = { path = "../rezzer-collection", default-features = false }
 rezzer-detect = { path = "../rezzer-detect" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }

@@ -20,9 +20,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 use rezzer_limits::Clock;
-use rezzer_mail::{ATTACHMENT_DIR, MAIL_DIR};
 use rezzer_model::FormatId;
-use rezzer_pipeline::{Folder, WriteMode, is_plain_component};
+use rezzer_pipeline::{ATTACHMENT_DIR, Folder, MAIL_DIR, WriteMode, is_plain_component};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ConvertError;
@@ -191,8 +190,7 @@ pub struct LineAttachment {
 ///
 /// Any other unit writes into its level folder `parent`: a plain relative path, journalled as
 /// `<parent>/<path>`. A mail unit (`mail`) writes under the output root: exactly the folders
-/// `mail/` and `attachment/` (`rezzer_mail::MAIL_DIR`, `ATTACHMENT_DIR`, as written, in this
-/// case) and a plain path inside one, journalled as it is. A refused path is not journalled;
+/// `mail/` and `attachment/` (`MAIL_DIR`, `ATTACHMENT_DIR`, as written, in this case) and a plain path inside one, journalled as it is. A refused path is not journalled;
 /// the read that wrote it fails.
 pub fn unit_outputs(
     parent: &str,

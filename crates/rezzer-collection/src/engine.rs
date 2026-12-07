@@ -35,11 +35,10 @@ use std::time::Instant;
 
 use rezzer_detect::{IN_MEMORY_MAX, OpenError};
 use rezzer_limits::Clock;
-use rezzer_mail::{REFUSED_OUTPUT_NAMES, refused_output_message};
 use rezzer_model::{Completeness, Detection, FormatId, LossReason, Registry};
 use rezzer_pipeline::{
-    EntryKind, Folder, Pipeline, Request, Written, WrittenFile, file_meta, folder_stem,
-    is_plain_component, parts_folder,
+    EntryKind, Folder, Pipeline, REFUSED_OUTPUT_NAMES, Request, Written, WrittenFile, file_meta,
+    folder_stem, is_plain_component, parts_folder, refused_output_message,
 };
 use rezzer_render::{Link, UnitMeta};
 use sha2::{Digest, Sha256};
@@ -65,6 +64,7 @@ use crate::walk::{
 use archive::{Archive, Member, OpenFail, Origin, Payload, Top, Unpacked};
 
 mod archive;
+#[cfg(feature = "mail")]
 mod mail;
 mod removal;
 
@@ -143,7 +143,15 @@ pub struct TestHooks {
     /// Called with the key of each journal line the run is about to append for a unit, level
     /// or walk loss: `Some(error)` makes that append fail with it, as a full disk would.
     pub journal_error: Option<ErrorHook>,
+    /// Called with a mail unit's address, the output root and the files its read wrote (paths
+    /// relative to the root), right after the read: a test can add a file the read did not
+    /// write, as a read that wrote elsewhere would.
+    pub mail_written: Option<MailWrittenHook>,
 }
+
+/// A test hook that sees, and may change, the files a mail unit's read wrote.
+#[doc(hidden)]
+pub type MailWrittenHook = Arc<dyn Fn(&str, &Path, &mut Vec<WrittenFile>) + Send + Sync>;
 
 /// The options of one run.
 pub struct ConvertOptions {
@@ -619,7 +627,7 @@ fn unchanged(
 /// Whether the unit line `e` is read again although its source and the settings stayed: the
 /// reader of its format changed, a time stop cut its read, or a password stopped its read and
 /// the request has a password (`password`), which may be the right one now, or it is a mail
-/// that an older Rezzer read into its level folder (see `mail::old_layout`). The fingerprint
+/// that an older Rezzer read into its level folder (see [`old_layout`]). The fingerprint
 /// says only whether a password is given, so a wrong one would else stay until the run
 /// folder is deleted. A wrong password given again reads the unit again on every run: the
 /// cost of storing nothing made from a password.
@@ -627,7 +635,19 @@ fn read_again(e: &Entry, registry: &Registry, password: bool) -> bool {
     e.time_cut
         || (e.encrypted && password)
         || e.format.and_then(|f| reader_of(registry, f)) != e.reader
-        || mail::old_layout(e, registry)
+        || old_layout(e, registry)
+}
+
+/// Whether `e` is a mail line an older Rezzer wrote into its level folder (see
+/// `mail::old_layout`); never without the `mail` feature.
+#[cfg(feature = "mail")]
+fn old_layout(e: &Entry, registry: &Registry) -> bool {
+    mail::old_layout(e, registry)
+}
+
+#[cfg(not(feature = "mail"))]
+fn old_layout(_: &Entry, _: &Registry) -> bool {
+    false
 }
 
 /// Whether the journal's line for `item` settled it as not read (see `Done::Settled`) at this
@@ -1363,6 +1383,7 @@ impl Ctx<'_> {
                 Err(why) => return Done::NotRead(item, why),
             },
         };
+        #[cfg(feature = "mail")]
         if mail::is_mail_unit(self.pipeline.registry(), opened.source().format) {
             return self.mail_unit(item, e, &opened);
         }
