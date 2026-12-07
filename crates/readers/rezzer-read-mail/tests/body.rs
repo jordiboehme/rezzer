@@ -424,17 +424,22 @@ Ann
 ",
     );
     let r = read(&mail);
+    // The quoted lines keep their depth through the unflow and become quote blocks; a line
+    // whose depth changes is not joined (RFC 3676 section 4.5).
     assert_eq!(
-        text(&r),
-        "This is one long line that the sender wrapped at a soft break, and ends here.
-From a stuffed line.
-
->> quoted text that is flowed too.
-> one level\x20
->> two levels.
-Fixed line.
---\x20
-Ann"
+        outline(&r),
+        vec![
+            "T headers",
+            "P This is one long line that the sender wrapped at a soft break, and ends here. \
+             / From a stuffed line.",
+            "Q",
+            "  Q",
+            "    P quoted text that is flowed too.",
+            "  P one level\x20",
+            "  Q",
+            "    P two levels.",
+            "P Fixed line. / --\x20 / Ann",
+        ]
     );
 }
 
@@ -701,12 +706,8 @@ Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes
 ",
     );
     assert_eq!(
-        paragraphs(&read(&quoted)),
-        vec![vec![
-            "> soft".to_string(),
-            "> -- ".to_string(),
-            "> Bo".to_string()
-        ]]
+        outline(&read(&quoted)),
+        vec!["T headers", "Q", "  P soft / --\x20 / Bo"]
     );
 }
 
@@ -877,4 +878,384 @@ fn blank_lines_reach_the_time_check() {
     let cut = losses_at(&r, "body/1");
     assert_eq!(cut.len(), 1, "{:?}", r.outcome.document.losses);
     assert!(cut[0].what.contains("time"), "{}", cut[0].what);
+}
+
+// Task 10b-2: quoted history, inline pictures, title.
+
+/// The lines of a paragraph's inlines (hard line breaks split them).
+fn lines_of(inlines: &[Inline]) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for inline in inlines {
+        match inline {
+            Inline::LineBreak => lines.push(String::new()),
+            other => lines
+                .last_mut()
+                .expect("a line")
+                .push_str(&plain_text(std::slice::from_ref(other))),
+        }
+    }
+    lines
+}
+
+fn walk(blocks: &[Block], level: usize, out: &mut Vec<String>) {
+    for b in blocks {
+        let pad = "  ".repeat(level);
+        match b {
+            Block::Paragraph { inlines, .. } => {
+                out.push(format!("{pad}P {}", lines_of(inlines).join(" / ")));
+            }
+            Block::Quote { blocks, cite, .. } => {
+                out.push(match cite {
+                    Some(c) => format!("{pad}Q {c}"),
+                    None => format!("{pad}Q"),
+                });
+                walk(blocks, level + 1, out);
+            }
+            Block::Media { asset, .. } => out.push(format!("{pad}M {asset}")),
+            Block::Table { role, .. } => {
+                out.push(format!("{pad}T {}", role.as_deref().unwrap_or_default()));
+            }
+            _ => out.push(format!("{pad}?")),
+        }
+    }
+}
+
+/// The body as an outline: `P a / b` for a paragraph (its lines joined by ` / `), `Q` or
+/// `Q <cite>` for a quote, `M <asset>` for a picture, `T <role>` for a table; two spaces of
+/// indent per quote level.
+fn outline(read: &MailRead) -> Vec<String> {
+    let mut out = Vec::new();
+    walk(body(read), 0, &mut out);
+    out
+}
+
+/// The cite the mail with Message-ID `id` gets: `mail/<key>`.
+fn cite_of(id: &str) -> String {
+    let normalized = mailstore::normalize_id(id).expect("a usable id");
+    format!("mail/{}", mailstore::id_key(&normalized).as_str())
+}
+
+/// A reply with In-Reply-To `<p1@example.com>` (when `in_reply_to`) and the body `body`.
+fn reply(in_reply_to: bool, body: &str) -> Vec<u8> {
+    let parent = if in_reply_to {
+        "In-Reply-To: <p1@example.com>\n"
+    } else {
+        ""
+    };
+    crlf(&format!(
+        "From: Bo Example <bo@example.net>
+To: ann@example.com
+Subject: Re: Plan
+Message-ID: <r1@example.net>
+{parent}Content-Type: text/plain; charset=utf-8
+
+{body}"
+    ))
+}
+
+#[test]
+fn inline_answers_keep_their_order() {
+    let r = read(&reply(
+        true,
+        "On Mon, 7 Dec 2026, Ann Example wrote:
+> Can you come on Monday?
+
+Yes, Monday works.
+
+> And bring the slides?
+
+I will.
+",
+    ));
+    let cite = cite_of("<p1@example.com>");
+    assert_eq!(
+        outline(&r),
+        vec![
+            "T headers".to_string(),
+            "P On Mon, 7 Dec 2026, Ann Example wrote:".to_string(),
+            format!("Q {cite}"),
+            "  P Can you come on Monday?".to_string(),
+            "P Yes, Monday works.".to_string(),
+            format!("Q {cite}"),
+            "  P And bring the slides?".to_string(),
+            "P I will.".to_string(),
+        ]
+    );
+}
+
+/// Two depth-1 quotes with an answer between, the first holding a depth-2 quote.
+const TWO_QUOTES: &str = "> First point.
+>> Older point.
+> Still first.
+
+My answer.
+
+> Second point.
+";
+
+#[test]
+fn every_top_level_quote_names_the_parent() {
+    let r = read(&reply(true, TWO_QUOTES));
+    let cite = cite_of("<p1@example.com>");
+    assert_eq!(
+        outline(&r),
+        vec![
+            "T headers".to_string(),
+            format!("Q {cite}"),
+            "  P First point.".to_string(),
+            "  Q".to_string(),
+            "    P Older point.".to_string(),
+            "  P Still first.".to_string(),
+            "P My answer.".to_string(),
+            format!("Q {cite}"),
+            "  P Second point.".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn no_in_reply_to_gives_no_cite() {
+    let r = read(&reply(false, TWO_QUOTES));
+    assert_eq!(
+        outline(&r),
+        vec![
+            "T headers",
+            "Q",
+            "  P First point.",
+            "  Q",
+            "    P Older point.",
+            "  P Still first.",
+            "P My answer.",
+            "Q",
+            "  P Second point.",
+        ]
+    );
+}
+
+/// Text, an inline PNG and text in a `multipart/mixed`.
+fn pictured() -> Vec<u8> {
+    crlf(
+        "From: a@example.com
+Subject: Picture
+Content-Type: multipart/mixed; boundary=\"MIX\"
+
+--MIX
+Content-Type: text/plain; charset=utf-8
+
+Before the picture.
+--MIX
+Content-Type: image/png; name=\"chart.png\"
+Content-Disposition: inline; filename=\"chart.png\"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgo=
+--MIX
+Content-Type: text/plain; charset=utf-8
+
+After the picture.
+--MIX--
+",
+    )
+}
+
+#[test]
+fn inline_picture_is_a_vision_asset_in_place() {
+    let png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let r = read(&pictured());
+    let shape = outline(&r);
+    assert_eq!(
+        shape[..4],
+        [
+            "T headers",
+            "P Before the picture.",
+            "M mail-2",
+            "P After the picture."
+        ],
+        "{shape:?}"
+    );
+    let assets = &r.outcome.document.assets;
+    assert_eq!(assets.len(), 1, "{assets:?}");
+    let a = &assets[0];
+    assert_eq!(a.id, "mail-2");
+    assert!(a.needs_vision);
+    assert_eq!(a.caption.as_deref(), Some("chart.png"));
+    assert_eq!(a.mime, "image/png");
+    assert_eq!(
+        a.sha256,
+        rezzer_model::text::hex(&{
+            use sha2::Digest;
+            sha2::Sha256::digest(&png)
+        })
+    );
+    // Without `extract_assets` the bytes stay out of the read.
+    assert!(r.outcome.blobs.is_empty());
+    let extracted = read_message(
+        &source(&pictured()),
+        &MessageContext::alone(SourceFormat::Eml),
+        &ReadOptions {
+            extract_assets: true,
+            ..ReadOptions::default()
+        },
+        &Budget::new(Limits::default()),
+    );
+    let blobs = &extracted.outcome.blobs;
+    assert_eq!(blobs.len(), 1);
+    assert_eq!((blobs[0].asset.as_str(), &blobs[0].bytes), ("mail-2", &png));
+}
+
+/// A mail without a Subject whose body is `body`.
+fn subjectless(body: &str) -> Vec<u8> {
+    crlf(&format!(
+        "From: a@example.com
+To: b@example.net
+
+{body}
+"
+    ))
+}
+
+fn title(read: &MailRead) -> Option<&str> {
+    read.outcome.document.properties.title.as_deref()
+}
+
+#[test]
+fn subjectless_mail_titles_from_the_body() {
+    let r = read(&subjectless(
+        "Hello Bo, the meeting moved
+to Tuesday.
+
+See you there.",
+    ));
+    assert_eq!(title(&r), Some("Hello Bo, the meeting moved to Tuesday."));
+    // A subject wins.
+    assert_eq!(title(&read(&headed())), Some("Plan A | Plan B"));
+}
+
+#[test]
+fn title_cut_moves_both_ways() {
+    let base = "word ".repeat(15);
+    let eighty = format!("{base}words");
+    assert_eq!(eighty.chars().count(), 80);
+    assert_eq!(title(&read(&subjectless(&eighty))), Some(eighty.as_str()));
+    // One character more: the last word no longer fits and is left out.
+    let eighty_one = format!("{base}worded");
+    assert_eq!(eighty_one.chars().count(), 81);
+    assert_eq!(
+        title(&read(&subjectless(&eighty_one))),
+        Some(base.trim_end())
+    );
+    // A first block with no word boundary in its first 80 characters is cut at 80.
+    let one_word = "x".repeat(100);
+    assert_eq!(
+        title(&read(&subjectless(&one_word))),
+        Some("x".repeat(80).as_str())
+    );
+}
+
+/// Carry from Task 7: the text under a forward marker is the forwarded mail, not the parent
+/// In-Reply-To names, so its quote gets no cite (Gmail's shape, then Apple Mail's).
+#[test]
+fn quote_after_a_forward_marker_names_no_parent() {
+    let gmail = read(&reply(
+        true,
+        "> Can you send me the offer?
+
+Here it is.
+
+---------- Forwarded message ---------
+From: Cy Example <cy@example.org>
+Date: Mon, 7 Dec 2026 at 10:00
+Subject: Offer
+To: Bo Example <bo@example.net>
+
+The offer is attached.
+",
+    ));
+    let cite = cite_of("<p1@example.com>");
+    assert_eq!(
+        outline(&gmail),
+        vec![
+            "T headers".to_string(),
+            format!("Q {cite}"),
+            "  P Can you send me the offer?".to_string(),
+            "P Here it is.".to_string(),
+            "P ---------- Forwarded message ---------".to_string(),
+            "P From: Cy Example <cy@example.org> / Date: Mon, 7 Dec 2026 at 10:00 / \
+             Subject: Offer / To: Bo Example <bo@example.net>"
+                .to_string(),
+            "Q".to_string(),
+            "  P The offer is attached.".to_string(),
+        ]
+    );
+    let apple = read(&reply(
+        true,
+        "See below.
+
+Begin forwarded message:
+
+> From: Cy Example <cy@example.org>
+> Subject: Offer
+>
+> The offer is attached.
+",
+    ));
+    assert_eq!(
+        outline(&apple),
+        vec![
+            "T headers",
+            "P See below.",
+            "P Begin forwarded message:",
+            "Q",
+            "  P From: Cy Example <cy@example.org> / Subject: Offer",
+            "  P The offer is attached.",
+        ]
+    );
+}
+
+#[test]
+fn quote_nesting_is_cut_at_the_depth_limit() {
+    let mail = reply(false, ">>>> deep\n");
+    let under = |max_depth| {
+        read_under(
+            &mail,
+            &MessageContext::alone(SourceFormat::Eml),
+            Limits {
+                max_depth,
+                ..Limits::default()
+            },
+        )
+    };
+    let whole = under(4);
+    assert_eq!(
+        outline(&whole),
+        vec![
+            "T headers",
+            "Q",
+            "  Q",
+            "    Q",
+            "      Q",
+            "        P deep"
+        ]
+    );
+    assert!(losses_at(&whole, "body/1").is_empty());
+    // One level less: the text stays, at the deepest level allowed, with a named loss.
+    let cut = under(3);
+    assert_eq!(
+        outline(&cut),
+        vec!["T headers", "Q", "  Q", "    Q", "      P deep"]
+    );
+    let loss = losses_at(&cut, "body/1");
+    assert_eq!(loss.len(), 1, "{:?}", cut.outcome.document.losses);
+    assert_eq!(loss[0].why, LossReason::Limit);
+    // Two quote runs past the limit in one part: still one loss for the part.
+    let twice = read_under(
+        &reply(false, ">>>> a\n\nanswer\n\n>>>> b\n"),
+        &MessageContext::alone(SourceFormat::Eml),
+        Limits {
+            max_depth: 3,
+            ..Limits::default()
+        },
+    );
+    let loss = losses_at(&twice, "body/1");
+    assert_eq!(loss.len(), 1, "{:?}", twice.outcome.document.losses);
 }

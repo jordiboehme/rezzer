@@ -454,8 +454,8 @@ fn encrypted_loss(location: &str) -> Loss {
 /// other part that has its bytes and that `ctx.reads` says Rezzer has a reader for (a
 /// calendar, a vCard, a delivery report). `ctx.reads` decides only for those other parts.
 /// One exception: a picture shown in the body (`MediaBody`) is `inline`, not an attachment,
-/// even with a file name: it is derived only when `ctx.reads` says so (Task 10b-2 places such
-/// pictures in the body). Never derived: body text, encrypted parts and parts that may be,
+/// even with a file name: it is derived only when `ctx.reads` says so (`crate::body` places
+/// such pictures in the body as assets that need vision, and this table lists them). Never derived: body text, encrypted parts and parts that may be,
 /// detached signatures (listed, as spec section 5 lists them), and parts without bytes (cut
 /// or in an unknown transfer encoding; their problem is the loss). A part without bytes has no size,
 /// hash or key: nothing is written in place of a value that is not known.
@@ -573,7 +573,7 @@ fn kind(part: &Part, encrypted: &[(String, Kind)]) -> Kind {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     rezzer_model::text::hex(&Sha256::digest(bytes))
 }
 

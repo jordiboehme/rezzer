@@ -79,7 +79,7 @@ pub(crate) fn key_caps() -> Caps {
 pub(crate) fn read(
     src: &Source,
     ctx: &MessageContext<'_>,
-    _opts: &ReadOptions,
+    opts: &ReadOptions,
     budget: &Budget,
 ) -> MailRead {
     let mut info = source_info(src);
@@ -107,13 +107,31 @@ pub(crate) fn read(
     body::header_losses(&message, &mut losses);
     doc.body = body::head(&mail, ctx, budget, &mut losses);
     let parts = parts::read_parts(&message, ctx, budget, &mut losses);
-    doc.body.extend(body::read(&message, budget, &mut losses));
+    // The quotes name the mail the `replies_to` link names: the first In-Reply-To id.
+    let cite = mail
+        .in_reply_to
+        .first()
+        .filter(|r| !r.key.is_empty())
+        .map(|r| format!("mail/{}", r.key));
+    let body = body::read(
+        &message,
+        cite.as_deref(),
+        opts.extract_assets,
+        budget,
+        &mut losses,
+    );
+    doc.body.extend(body.blocks);
+    doc.assets = body.assets;
     mail.attachments = parts.attachments;
     mail.forwards = parts.forwards;
     doc.facets.links = links(&mail);
     doc.facets.links.extend(parts.links);
     doc.body.extend(parts.table);
-    doc.properties.title = mail.subject.clone();
+    doc.properties.title = mail
+        .subject
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or(body.title);
     doc.properties.description = Some(description(&mail));
     doc.facets.mail = Some(mail);
     doc.losses = losses;
@@ -128,6 +146,7 @@ pub(crate) fn read(
         Completeness::Complete
     };
     let mut read = outcome(doc, completeness);
+    read.outcome.blobs = body.blobs;
     read.derived = parts.derived;
     read
 }

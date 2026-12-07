@@ -3,22 +3,37 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The body of a mail: the header table, the copies note, the choice of the body parts, their
-//! charsets and `format=flowed` (RFC 3676), and the losses of header fields with bytes that
-//! are not text.
+//! charsets and `format=flowed` (RFC 3676), the quoted history, the inline pictures, the title
+//! of a mail without a subject, and the losses of header fields with bytes that are not text.
 //!
 //! The body is chosen among the parts of the mail itself (`in_message == None`): the parts
 //! [`is_body_text`] says are shown, in part order. Which parts those are is decided there
 //! only. Until the HTML reader is in this build an HTML body part is never shown: beside a
 //! text version of a `multipart/alternative` it is one Info loss, as the only body (or beside
 //! text it is no version of) a Warning, and the parts table lists it.
+//!
+//! The text of each shown part is split by [`mailstore::segments`] and mapped in place: text
+//! to paragraphs, a run of quoted lines to one [`Block::Quote`] (nested by depth), a reply
+//! header to a paragraph before its quote. A line `segments` does not mark as quoted stays
+//! text: a block that only might be a quote is never made one. Every outermost quote names the
+//! mail In-Reply-To gives (`cite: mail/<key>`), unless a forward marker line stands before it
+//! (the text under it is the forwarded mail, not the parent).
+//!
+//! A picture shown in the body (`MediaBody`, an image part of the mail itself) is an asset
+//! that needs vision, with a [`Block::Media`] at its place in the part order; the parts table
+//! lists it too, as `inline`.
 
-use mimeparts::{Mailbox, Message, Part, Problem};
-use rezzer_limits::Budget;
-use rezzer_model::{Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity};
+use mailstore::Segment;
+use mimeparts::{Mailbox, Message, Part, PartRole, Problem};
+use rezzer_limits::{Budget, DepthGuard};
+use rezzer_model::{
+    Asset, Blob, Block, Cell, Inline, Loss, LossReason, MailAddress, MailFacts, Severity,
+    plain_text,
+};
 
 use crate::MessageContext;
 use crate::envelope::loss;
-use crate::parts::{holder, is_body_part, is_body_text, is_html};
+use crate::parts::{holder, is_body_part, is_body_text, is_html, sha256_hex};
 
 /// The loss of an HTML version next to the text that is read (plan, "Branch base").
 pub(crate) const HTML_VERSION: &str = "HTML version not read: the HTML reader is not in this build";
@@ -64,6 +79,35 @@ const ROW_ELEMENTS: u64 = 3;
 /// read in far less time than the limit's resolution, while one paragraph of millions of lines
 /// is still checked as it is read.
 const CHECK_LINES: usize = 1000;
+
+/// The most characters of a title made from the body start. 80: the line length RFC 5322
+/// section 2.1.1 recommends (78) plus slack, the length a subject line is written to, so a
+/// title from the body is as long as a typical subject.
+pub(crate) const TITLE_CHARS: usize = 80;
+
+/// Model elements a picture costs: its [`Block::Media`] and its [`Asset`].
+const PICTURE_ELEMENTS: u64 = 2;
+
+/// Model elements a quote level costs: its [`Block::Quote`].
+const QUOTE_ELEMENTS: u64 = 1;
+
+/// Words of a forward marker line, lowercase: the line the clients write above a mail
+/// forwarded inline (Gmail `---------- Forwarded message ---------`, Thunderbird `--------
+/// Forwarded Message --------`, Apple Mail `Begin forwarded message:`, and their German,
+/// French, Spanish, Italian and Dutch forms, the languages of the reply headers). Matched
+/// anywhere in a line of the writer's text, case folded: a false match only takes the cite
+/// from the quotes after it (a gap), while a missed marker would name the wrong mail.
+/// `-----Original Message-----` is no marker: Outlook writes it above a reply.
+const FORWARD_MARKERS: [&str; 8] = [
+    "forwarded message",
+    "weitergeleitete nachricht",
+    "weitergeleiteten nachricht",
+    "message transféré",
+    "message réexpédié",
+    "mensaje reenviado",
+    "messaggio inoltrato",
+    "doorgestuurd bericht",
+];
 
 /// The header table (role `headers`) and the copies note: the blocks that open the body. A
 /// row the element budget refuses ends the table: one Warning loss at `headers` names the
@@ -250,41 +294,86 @@ pub(crate) fn header_losses(message: &Message, losses: &mut Vec<Loss>) {
     }
 }
 
-/// The body text of the mail as blocks, with the losses of the body choice, the charsets and
-/// the limits.
-pub(crate) fn read(message: &Message, budget: &Budget, losses: &mut Vec<Loss>) -> Vec<Block> {
-    let mut blocks = Vec::new();
+/// What the body gives the document.
+pub(crate) struct BodyRead {
+    /// The body blocks, after the header table and the copies note.
+    pub blocks: Vec<Block>,
+    /// The inline pictures, in body order.
+    pub assets: Vec<Asset>,
+    /// Their bytes, when the read extracts assets.
+    pub blobs: Vec<Blob>,
+    /// The title from the body start ([`title`]); the subject wins over it.
+    pub title: Option<String>,
+}
+
+/// Whether `part` is a picture shown in the body: an image part of the mail itself that
+/// `mimeparts` puts in a body list (`MediaBody`), with its bytes. One without bytes stays in
+/// the parts table with its loss.
+fn is_inline_picture(part: &Part) -> bool {
+    part.in_message.is_none()
+        && part.role == PartRole::MediaBody
+        && part.multipart.as_deref() != Some("multipart/encrypted")
+        && part.media_type.starts_with("image/")
+        && part.bytes().is_some()
+}
+
+/// The body of the mail: the text parts and the inline pictures in part order, with the losses
+/// of the body choice, the charsets and the limits. `cite` is the target every outermost quote
+/// names (`mail/<key>` of In-Reply-To), `extract` whether picture bytes go to the blobs.
+pub(crate) fn read(
+    message: &Message,
+    cite: Option<&str>,
+    extract: bool,
+    budget: &Budget,
+    losses: &mut Vec<Loss>,
+) -> BodyRead {
     let mut shown: Vec<&Part> = Vec::new();
+    let mut placed: Vec<&Part> = Vec::new();
     let mut html: Vec<&Part> = Vec::new();
     let mut missing: Vec<&Part> = Vec::new();
-    for part in message.parts.iter().filter(|p| is_body_part(p)) {
-        if is_body_text(part) {
-            shown.push(part);
-        } else if is_html(part) && part.bytes().is_some() {
-            html.push(part);
-        } else {
-            missing.push(part);
+    for part in &message.parts {
+        if is_body_part(part) {
+            if is_body_text(part) {
+                shown.push(part);
+                placed.push(part);
+            } else if is_html(part) && part.bytes().is_some() {
+                html.push(part);
+            } else {
+                missing.push(part);
+            }
+        } else if is_inline_picture(part) {
+            placed.push(part);
         }
     }
-    let mut stopped = false;
-    let mut lines_read = 0usize;
-    for part in &shown {
+    let mut w = Writer {
+        budget,
+        cite,
+        extract,
+        lines_read: 0,
+        forwarded: false,
+        flattened: false,
+        out: BodyRead {
+            blocks: Vec::new(),
+            assets: Vec::new(),
+            blobs: Vec::new(),
+            title: None,
+        },
+        losses,
+    };
+    for part in placed {
         let Some(bytes) = part.bytes() else {
             continue;
         };
-        if stopped {
+        let read_on = if is_body_text(part) {
+            w.text(part, bytes)
+        } else {
+            w.picture(part, bytes)
+        };
+        if !read_on {
             break;
         }
-        let text = part_text(part, bytes, losses);
-        stopped = !push_paragraphs(
-            &text,
-            &part.id,
-            budget,
-            &mut lines_read,
-            &mut blocks,
-            losses,
-        );
     }
+    let losses = w.losses;
     if shown.is_empty() {
         if !html.is_empty() {
             losses.push(html_loss(HTML_BODY, Severity::Warning));
@@ -310,7 +399,252 @@ pub(crate) fn read(message: &Message, budget: &Budget, losses: &mut Vec<Loss>) -
             losses.push(html_loss(HTML_BODY, Severity::Warning));
         }
     }
-    blocks
+    w.out
+}
+
+/// Writes the body: the state that lasts across the parts.
+struct Writer<'a, 'b> {
+    budget: &'b Budget,
+    cite: Option<&'a str>,
+    extract: bool,
+    /// The lines read so far in the whole body ([`push_paragraphs`]).
+    lines_read: usize,
+    /// A forward marker line stood in the writer's text: later quotes name no parent.
+    forwarded: bool,
+    /// The depth limit flattened a deeper quote of the part being read (one loss per part).
+    flattened: bool,
+    out: BodyRead,
+    losses: &'a mut Vec<Loss>,
+}
+
+/// The open quote of a run of quoted segments: one block list per level, the outermost first,
+/// each level holding its depth guard.
+struct OpenQuote<'b> {
+    levels: Vec<(Vec<Block>, DepthGuard<'b>)>,
+}
+
+impl<'a, 'b> Writer<'a, 'b> {
+    /// Reads one text part in place. Returns false when a limit stopped the read.
+    fn text(&mut self, part: &Part, bytes: &[u8]) -> bool {
+        let text = part_text(part, bytes, self.losses);
+        // `segments` is one linear pass over the text, not checked inside: the time is checked
+        // before it, and every line again as its paragraphs are built.
+        if self.budget.check_time().is_err() {
+            self.losses.push(cut_loss("time", &part.id));
+            return false;
+        }
+        self.flattened = false;
+        let mut open: Option<OpenQuote<'b>> = None;
+        for segment in mailstore::segments(&text) {
+            let read_on = match segment {
+                // A blank line between quoted lines keeps the quote open: it only parts its
+                // paragraphs.
+                Segment::Text(t) if open.is_some() && t.trim().is_empty() => true,
+                Segment::Text(t) => {
+                    self.close(&mut open);
+                    let first = self.out.blocks.len();
+                    let read_on = self.paragraphs(&t, &part.id, None);
+                    if self.out.title.is_none() {
+                        self.out.title = self.out.blocks.get(first).and_then(title);
+                    }
+                    if !self.forwarded {
+                        self.forwarded = t.lines().any(is_forward_marker);
+                    }
+                    read_on
+                }
+                Segment::ReplyHeader(h) => {
+                    self.close(&mut open);
+                    self.paragraphs(&h, &part.id, None)
+                }
+                Segment::Quoted { depth, text } => self.quoted(&mut open, depth, &text, &part.id),
+            };
+            if !read_on {
+                self.close(&mut open);
+                return false;
+            }
+        }
+        self.close(&mut open);
+        true
+    }
+
+    /// The paragraphs of `text` added to the innermost level of `open`, or to the body.
+    fn paragraphs(&mut self, text: &str, part: &str, open: Option<&mut OpenQuote<'b>>) -> bool {
+        let blocks = match open.and_then(|q| q.levels.last_mut()) {
+            Some((level, _)) => level,
+            None => &mut self.out.blocks,
+        };
+        push_paragraphs(
+            text,
+            part,
+            self.budget,
+            &mut self.lines_read,
+            blocks,
+            self.losses,
+        )
+    }
+
+    /// Quoted lines of `depth` into the open quote: the levels deeper than `depth` are closed,
+    /// the missing ones opened (a jump from 1 to 3 opens two). A level the depth limit refuses
+    /// is not opened: the lines stay at the deepest level open, with one loss per part.
+    fn quoted(
+        &mut self,
+        open: &mut Option<OpenQuote<'b>>,
+        depth: u32,
+        text: &str,
+        part: &str,
+    ) -> bool {
+        let depth = usize::try_from(depth).unwrap_or(usize::MAX);
+        let quote = open.get_or_insert_with(|| OpenQuote { levels: Vec::new() });
+        while quote.levels.len() > depth {
+            close_level(quote);
+        }
+        while quote.levels.len() < depth {
+            let guard = match self.budget.enter() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    if !self.flattened {
+                        self.flattened = true;
+                        let kept = match quote.levels.len() {
+                            0 => "as text".to_string(),
+                            n => format!("at quote level {n}"),
+                        };
+                        self.losses.push(loss(
+                            &format!("body/{part}"),
+                            format!(
+                                "quotes in part {part} are nested deeper than the depth limit \
+                                 allows: the deeper quoted lines are kept {kept}"
+                            ),
+                            LossReason::Limit,
+                            Severity::Info,
+                        ));
+                    }
+                    break;
+                }
+            };
+            if self.budget.add_elements(QUOTE_ELEMENTS).is_err() {
+                self.losses.push(cut_loss("element", part));
+                return false;
+            }
+            quote.levels.push((Vec::new(), guard));
+        }
+        if quote.levels.is_empty() {
+            // Not even the first level is allowed: the lines stay text of the body.
+            *open = None;
+            return self.paragraphs(text, part, None);
+        }
+        self.paragraphs(text, part, open.as_mut())
+    }
+
+    /// Closes the open quote: its outermost level becomes one quote block of the body, which
+    /// names the parent unless a forward marker stood before it.
+    fn close(&mut self, open: &mut Option<OpenQuote<'b>>) {
+        let Some(mut quote) = open.take() else {
+            return;
+        };
+        while quote.levels.len() > 1 {
+            close_level(&mut quote);
+        }
+        if let Some((blocks, _guard)) = quote.levels.pop() {
+            self.out.blocks.push(Block::Quote {
+                blocks,
+                cite: self.cite.filter(|_| !self.forwarded).map(str::to_string),
+                anchor: None,
+            });
+        }
+    }
+
+    /// One inline picture in place: an asset that needs vision and its media block. Returns
+    /// false when the element limit stopped the read.
+    fn picture(&mut self, part: &Part, bytes: &[u8]) -> bool {
+        if self.budget.add_elements(PICTURE_ELEMENTS).is_err() {
+            self.losses.push(cut_loss("element", &part.id));
+            return false;
+        }
+        let id = format!("mail-{}", part.id);
+        self.out.assets.push(Asset {
+            id: id.clone(),
+            path: None,
+            sha256: sha256_hex(bytes),
+            mime: part.media_type.clone(),
+            caption: part.filename.clone(),
+            alt: None,
+            needs_vision: true,
+            codes: Vec::new(),
+            code_unread: false,
+            shows: None,
+        });
+        self.out.blocks.push(Block::Media {
+            asset: id.clone(),
+            alt: None,
+            anchor: None,
+        });
+        if self.extract {
+            self.out.blobs.push(Blob {
+                asset: id,
+                bytes: bytes.to_vec(),
+            });
+        }
+        true
+    }
+}
+
+/// Closes the innermost level of `quote` into a quote block of the level around it.
+fn close_level(quote: &mut OpenQuote<'_>) {
+    if let Some((blocks, _guard)) = quote.levels.pop()
+        && let Some((outer, _)) = quote.levels.last_mut()
+    {
+        outer.push(Block::Quote {
+            blocks,
+            cite: None,
+            anchor: None,
+        });
+    }
+}
+
+/// `line` is a forward marker line ([`FORWARD_MARKERS`]).
+fn is_forward_marker(line: &str) -> bool {
+    let line = line.to_lowercase();
+    FORWARD_MARKERS.iter().any(|m| line.contains(m))
+}
+
+/// The title a paragraph gives: its lines joined, runs of white space as one space, cut to
+/// [`TITLE_CHARS`] characters at the last word boundary (a first word longer than that is cut
+/// inside it). `None` for a block that is not a paragraph.
+fn title(block: &Block) -> Option<String> {
+    let Block::Paragraph { inlines, .. } = block else {
+        return None;
+    };
+    let mut text = String::new();
+    for inline in inlines {
+        match inline {
+            Inline::LineBreak => text.push(' '),
+            other => text.push_str(&plain_text(std::slice::from_ref(other))),
+        }
+    }
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut = match text.char_indices().nth(TITLE_CHARS) {
+        None => text.as_str(),
+        // The next character starts a new word: the first TITLE_CHARS end at a boundary.
+        Some((end, ' ')) => &text[..end],
+        Some((end, _)) => {
+            let head = &text[..end];
+            head.rfind(' ').map_or(head, |at| &head[..at])
+        }
+    };
+    (!cut.is_empty()).then(|| cut.to_string())
+}
+
+/// The loss of a body read stopped by `limit` in `part`.
+fn cut_loss(limit: &str, part: &str) -> Loss {
+    loss(
+        &format!("body/{part}"),
+        format!(
+            "the body text is cut by the {limit} limit in part {part}: the rest of the body is \
+             not read"
+        ),
+        LossReason::Limit,
+        Severity::Warning,
+    )
 }
 
 fn html_loss(what: &str, severity: Severity) -> Loss {
@@ -553,15 +887,7 @@ fn push_paragraphs(
     match stop {
         None => true,
         Some(limit) => {
-            losses.push(loss(
-                &format!("body/{part}"),
-                format!(
-                    "the body text is cut by the {limit} limit in part {part}: the rest of the \
-                     body is not read"
-                ),
-                LossReason::Limit,
-                Severity::Warning,
-            ));
+            losses.push(cut_loss(limit, part));
             false
         }
     }
