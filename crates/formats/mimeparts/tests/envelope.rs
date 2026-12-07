@@ -1352,9 +1352,42 @@ Inner.
     // Blank or whitespace only: nothing.
     assert_eq!(outside(&mail("", "", "")), vec![]);
     assert_eq!(outside(&mail(" \n\t\n", "  \n", "\n \n")), vec![]);
+    // The usual note for readers without MIME (RFC 2046 section 5.1.1) is no structure.
+    assert_eq!(
+        outside(&mail(
+            "This is a multi-part message in MIME format.\n",
+            "",
+            ""
+        )),
+        vec![]
+    );
+    // A preamble that looks like damaged structure: a delimiter-like line, or a header field
+    // at its start.
+    for preamble in [
+        "Note.\n--outr\nContent-Type: text/plain\n\nlost\n",
+        "\nContent-Type: text/plain\n\nlost\n",
+    ] {
+        assert_eq!(
+            outside(&mail(preamble, "", "")),
+            vec![Problem::TextOutside {
+                part: None,
+                place: "preamble"
+            }],
+            "{preamble:?}"
+        );
+    }
+    // A header-like line later in a note is not at its start: no problem.
+    assert_eq!(
+        outside(&mail(
+            "Read this with a MIME reader.\nNote: thanks\n",
+            "",
+            ""
+        )),
+        vec![]
+    );
     // Text before the first delimiter and after the close delimiters.
     let named = outside(&mail(
-        "This is a multi-part message in MIME format.\n",
+        "--garbled\n",
         "--outX\nContent-Type: text/plain\n\nlost part\n",
         "trailing words\n",
     ));

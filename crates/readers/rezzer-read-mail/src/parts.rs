@@ -24,7 +24,9 @@ use crate::envelope::{forward_key, header_loss, loss};
 use crate::{DerivedKind, DerivedPart, MAIL_MIME_DEPTH, MessageContext};
 
 /// The loss of text a multipart holds outside its parts (its preamble or epilogue, RFC 2046
-/// section 5.1.1), named by `mimeparts` only when it is more than white space.
+/// section 5.1.1), named by `mimeparts` for an epilogue that is more than white space and
+/// for a preamble that looks like damaged structure (never the usual note for readers without
+/// MIME).
 pub(crate) const OUTSIDE: &str = "text outside the parts was not read";
 
 /// The type cell of a part whose header block was cut: the `Content-Type` may lie past the

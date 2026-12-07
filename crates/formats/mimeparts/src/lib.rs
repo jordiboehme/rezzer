@@ -186,8 +186,10 @@ pub enum Problem {
         field: String,
         label: String,
     },
-    /// A multipart holds text outside its parts that is not only white space: before its
-    /// first delimiter (`place` is `preamble`) or after its close delimiter (`epilogue`).
+    /// A multipart holds text outside its parts: after its close delimiter (`place` is
+    /// `epilogue`) text that is not only white space, before its first delimiter
+    /// (`preamble`) text that looks like damaged structure (a line starting with `--`, or a
+    /// header field as its first line); a plain note for readers without MIME is not named.
     /// RFC 2046 section 5.1.1 says such text is to be ignored, so it is in no part; a garbled
     /// delimiter can leave a whole part there. `part` names the multipart: `None` for the
     /// message's own, else its id (the id of the `message/rfc822` part for the multipart of a
@@ -543,6 +545,26 @@ struct Walk<'c> {
     total_cut: Option<(String, u64, u64, Vec<String>)>,
 }
 
+/// Whether a preamble looks like damaged structure rather than a note for readers without
+/// MIME (RFC 2046 section 5.1.1, for example "This is a multi-part message in MIME format."):
+/// a line that starts with `--` (a delimiter of some kind), or a header field (`Name: value`,
+/// the name of RFC 5322 section 2.2 characters) as its first line that is not blank.
+fn looks_like_structure(text: &[u8]) -> bool {
+    let mut lines = text.split(|&b| b == b'\n');
+    if lines.clone().any(|line| line.starts_with(b"--")) {
+        return true;
+    }
+    lines
+        .find(|line| line.iter().any(|b| !b.is_ascii_whitespace()))
+        .is_some_and(|line| {
+            let name_len = line
+                .iter()
+                .take_while(|&&b| (33..=126).contains(&b) && b != b':')
+                .count();
+            name_len > 0 && line.get(name_len) == Some(&b':')
+        })
+}
+
 /// The starts of the lines of `hay` (its start and each byte after a `\n`) where `needle`
 /// begins, as a delimiter must (RFC 2046 section 5.1.1). Each line start compares at most
 /// `needle.len()` bytes, which lie inside that line or the next, so the scan reads each byte
@@ -669,7 +691,12 @@ impl Walk<'_> {
                 None => return,
             }
         };
-        if text.iter().any(|b| !b.is_ascii_whitespace()) {
+        let named = if place == "preamble" {
+            looks_like_structure(text)
+        } else {
+            text.iter().any(|b| !b.is_ascii_whitespace())
+        };
+        if named {
             self.problems.push(Problem::TextOutside {
                 part: (!prefix.is_empty()).then(|| prefix.to_string()),
                 place,

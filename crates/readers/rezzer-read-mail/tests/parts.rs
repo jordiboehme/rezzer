@@ -1312,3 +1312,38 @@ Inner words.
         assert!(outside.is_empty(), "{blank:?}: {outside:?}");
     }
 }
+
+#[test]
+fn a_preamble_is_a_loss_only_when_it_looks_like_structure() {
+    let mail = |preamble: &str| {
+        crlf(&format!(
+            "From: a@example.com
+Subject: preamble
+Message-ID: <preamble@example.com>
+Content-Type: multipart/mixed; boundary=\"b\"
+
+{preamble}--b
+Content-Type: text/plain
+
+Words.
+--b--
+"
+        ))
+    };
+    let outside = |r: &MailRead| -> Vec<Loss> {
+        r.outcome
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what == OUTSIDE)
+            .cloned()
+            .collect()
+    };
+    let r = read(&mail("This is a multi-part message in MIME format.\n"));
+    assert_eq!(outside(&r), vec![], "the usual note is no loss");
+    let r = read(&mail("--bx\nContent-Type: application/pdf\n\nlost\n"));
+    let losses = outside(&r);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].location, "body");
+    assert_eq!(losses[0].severity, Severity::Info);
+}
