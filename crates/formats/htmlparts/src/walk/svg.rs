@@ -10,9 +10,13 @@
 //! - The text drawn in the picture (`text`, `tspan`, `textPath`) is kept, its `a` links as
 //!   links, for the adapter's "Text in the picture: ..." paragraph. Titles, descriptions,
 //!   styles, scripts and `foreignObject` content are not drawn text
-//! - The picture's bytes: the subtree serialised as a standalone SVG file (see [`Clean`] for
-//!   what is left out). Bytes of every serialised picture of a page are added up against
-//!   `Caps::max_svg_bytes`; past it a picture keeps its facts and text, not its bytes
+//! - The picture's bytes: the subtree serialised as a standalone SVG file by an allowlist
+//!   ([`serialise`]): only SVG elements and attributes from fixed lists are written, so no
+//!   script, event handler, outside address or style code reaches the file; what is left
+//!   out is counted ([`Clean`]). Bytes of every serialised picture of a page are added up
+//!   against `Caps::max_svg_bytes`; past it a picture keeps its facts and text, not its bytes.
+//!   SVG files the page carries (`data:` URLs, parts) go through the same serialiser
+//!   ([`crate::clean_svg`])
 //! - An `svg` that draws only one raster `image` is that picture (its address read as an
 //!   `img` `src`); other `image` elements are pictures of their own after the drawing, their
 //!   addresses left out of its bytes
@@ -31,12 +35,13 @@ use super::{Mode, Walker};
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
 
-/// Elements that draw nothing themselves: a drawing that holds only these and one `image`
-/// is that image.
-fn draws_nothing(local: &str) -> bool {
+/// Elements that draw a shape or text where they stand (`use` only when its reference is kept,
+/// `image` only when its address is kept). A drawing with none of these outside the
+/// containers that are not drawn ([`not_drawn`]) draws nothing.
+fn draws(local: &str) -> bool {
     matches!(
         local,
-        "svg" | "g" | "a" | "title" | "desc" | "metadata" | "defs" | "clipPath" | "mask" | "style"
+        "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" | "rect" | "text"
     )
 }
 
@@ -44,16 +49,199 @@ fn draws_nothing(local: &str) -> bool {
 fn not_drawn(local: &str) -> bool {
     matches!(
         local,
-        "defs" | "clipPath" | "mask" | "metadata" | "symbol" | "marker" | "pattern"
+        "defs" | "clipPath" | "mask" | "metadata" | "symbol" | "marker" | "pattern" | "filter"
     )
 }
 
-/// SVG animation elements: one that animates an address or a handler can run a script.
-fn animation(local: &str) -> bool {
+/// True for an element that hides itself and its content by an attribute
+/// (`display="none"`, `visibility="hidden"` or `"collapse"`). Style sheets are not read.
+fn invisible(tree: &Tree, n: NodeId) -> bool {
+    let is = |a: &str, v: &[&str]| {
+        tree.attr(n, a)
+            .is_some_and(|x| v.iter().any(|w| x.trim().eq_ignore_ascii_case(w)))
+    };
+    is("display", &["none"]) || is("visibility", &["hidden", "collapse"])
+}
+
+/// The SVG elements the serialiser writes (review ruling of B7c): drawing, structure, text,
+/// gradients, patterns, markers, clips, masks, filter primitives and the animation of
+/// geometry. Every other element (scripts, `style`, `foreignObject`, fonts, `handler`,
+/// `listener`, unknown names) is left out with its content. Names are case sensitive, as SVG
+/// names are.
+fn listed_element(local: &str) -> bool {
     matches!(
         local,
-        "set" | "animate" | "animateMotion" | "animateTransform" | "animateColor" | "discard"
+        // Drawing.
+        "circle" | "ellipse" | "line" | "path" | "polygon" | "polyline" | "rect" | "image"
+            | "use"
+            // Structure.
+            | "svg" | "g" | "defs" | "symbol" | "title" | "desc" | "switch" | "a"
+            // Text.
+            | "text" | "tspan" | "textPath"
+            // Paint servers, markers, clips and masks.
+            | "linearGradient" | "radialGradient" | "stop" | "pattern" | "marker"
+            | "clipPath" | "mask"
+            // Filters.
+            | "filter" | "feBlend" | "feColorMatrix" | "feComponentTransfer" | "feComposite"
+            | "feConvolveMatrix" | "feDiffuseLighting" | "feDisplacementMap"
+            | "feDistantLight" | "feDropShadow" | "feFlood" | "feFuncA" | "feFuncB"
+            | "feFuncG" | "feFuncR" | "feGaussianBlur" | "feImage" | "feMerge"
+            | "feMergeNode" | "feMorphology" | "feOffset" | "fePointLight"
+            | "feSpecularLighting" | "feSpotLight" | "feTile" | "feTurbulence"
+            // Animation of geometry (their target is checked, [`animated`]).
+            | "set" | "animate" | "animateTransform" | "animateMotion" | "mpath"
     )
+}
+
+/// Elements that carry or start code: counted with the scripts when left out.
+fn script_element(local: &str) -> bool {
+    ["script", "handler", "listener"]
+        .iter()
+        .any(|w| local.eq_ignore_ascii_case(w))
+}
+
+/// Geometry and paint attributes an animation may change: the only values of
+/// `attributeName` kept (an animation of anything else, such as `style`, `class` or an
+/// address, is left out).
+fn animated(name: &str) -> bool {
+    matches!(
+        name,
+        "x" | "y"
+            | "x1"
+            | "y1"
+            | "x2"
+            | "y2"
+            | "cx"
+            | "cy"
+            | "r"
+            | "rx"
+            | "ry"
+            | "fx"
+            | "fy"
+            | "fr"
+            | "width"
+            | "height"
+            | "d"
+            | "points"
+            | "transform"
+            | "gradientTransform"
+            | "patternTransform"
+            | "viewBox"
+            | "offset"
+            | "dx"
+            | "dy"
+            | "rotate"
+            | "startOffset"
+            | "pathLength"
+            | "opacity"
+            | "fill"
+            | "fill-opacity"
+            | "fill-rule"
+            | "stroke"
+            | "stroke-width"
+            | "stroke-opacity"
+            | "stroke-dasharray"
+            | "stroke-dashoffset"
+            | "stroke-linecap"
+            | "stroke-linejoin"
+            | "stop-color"
+            | "stop-opacity"
+            | "flood-color"
+            | "flood-opacity"
+            | "lighting-color"
+            | "color"
+            | "display"
+            | "visibility"
+            | "font-size"
+            | "stdDeviation"
+    )
+}
+
+/// The attributes the serialiser writes (without a prefix; `xlink:href`, `xml:space` and
+/// `xml:lang` are the only prefixed ones): geometry, presentation, paint servers, markers,
+/// clips, masks, filters and animation timing. Not `style`, `class`, event handlers,
+/// `xml:base` or any other name.
+fn listed_attr(name: &str) -> bool {
+    animated(name)
+        || matches!(
+            name,
+            "id" | "lang" | "href" | "preserveAspectRatio" | "version" | "pathLength"
+                | "lengthAdjust" | "textLength" | "method" | "spacing" | "side" | "path"
+                // Paint servers, markers, clips, masks.
+                | "gradientUnits" | "spreadMethod" | "patternUnits" | "patternContentUnits"
+                | "markerUnits" | "markerWidth" | "markerHeight" | "refX" | "refY" | "orient"
+                | "clipPathUnits" | "maskUnits" | "maskContentUnits" | "clip-path"
+                | "clip-rule" | "mask" | "marker-start" | "marker-mid" | "marker-end"
+                // Presentation.
+                | "stroke-miterlimit" | "overflow" | "font-family" | "font-weight"
+                | "font-style" | "font-variant" | "font-stretch" | "text-anchor"
+                | "dominant-baseline" | "alignment-baseline" | "baseline-shift"
+                | "letter-spacing" | "word-spacing" | "text-decoration" | "writing-mode"
+                | "direction" | "unicode-bidi" | "paint-order" | "vector-effect"
+                | "shape-rendering" | "text-rendering" | "image-rendering"
+                | "color-interpolation" | "color-interpolation-filters" | "transform-origin"
+                | "clip" | "isolation" | "mix-blend-mode"
+                // Filters.
+                | "filter" | "filterUnits" | "primitiveUnits" | "in" | "in2" | "result"
+                | "mode" | "type" | "values" | "operator" | "k1" | "k2" | "k3" | "k4"
+                | "order" | "kernelMatrix" | "divisor" | "bias" | "targetX" | "targetY"
+                | "edgeMode" | "preserveAlpha" | "surfaceScale" | "diffuseConstant"
+                | "specularConstant" | "specularExponent" | "kernelUnitLength" | "scale"
+                | "xChannelSelector" | "yChannelSelector" | "radius" | "baseFrequency"
+                | "numOctaves" | "seed" | "stitchTiles" | "azimuth" | "elevation" | "z"
+                | "pointsAtX" | "pointsAtY" | "pointsAtZ" | "limitingConeAngle"
+                | "tableValues" | "slope" | "intercept" | "amplitude" | "exponent"
+                // Animation.
+                | "attributeName" | "attributeType" | "from" | "to" | "by" | "begin"
+                | "dur" | "end" | "min" | "max" | "restart" | "repeatCount" | "repeatDur"
+                | "calcMode" | "keyTimes" | "keySplines" | "keyPoints" | "additive"
+                | "accumulate" | "origin"
+        )
+}
+
+/// True when every `url(...)` in a value names a place in the same file (`url(#id)`); also
+/// true for a value with none. A value with a CSS escape is never kept: an escape can spell
+/// `url`.
+fn urls_in_file(value: &str) -> bool {
+    if value.contains('\\') {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(i) = rest.find("url(") {
+        rest = &rest[i + 4..];
+        let end = rest.find(')').unwrap_or(rest.len());
+        let inner =
+            rest[..end].trim_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'');
+        if !inner.starts_with('#') {
+            return false;
+        }
+        rest = &rest[end..];
+    }
+    true
+}
+
+/// True for a `data:` URL of a raster picture type, which a picture file may hold.
+fn raster_data(value: &str) -> bool {
+    if clean_scheme(value).as_deref() != Some("data") {
+        return false;
+    }
+    let after = value
+        .trim_start()
+        .get(5..)
+        .unwrap_or("")
+        .trim_start()
+        .to_ascii_lowercase();
+    [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/avif",
+        "image/bmp",
+    ]
+    .iter()
+    .any(|t| after.starts_with(t) && after[t.len()..].starts_with([';', ',']))
 }
 
 /// The scheme of an address as a URL parser reads it: leading controls and spaces skipped,
@@ -124,32 +312,6 @@ fn unsafe_css(css: &str) -> bool {
     .any(|w| s.contains(w))
 }
 
-/// True for a name the serialiser may write: an XML name of ASCII letters, digits, `-`, `_`
-/// and `.`, starting with a letter or `_`.
-fn safe_name(n: &str) -> bool {
-    let b = n.as_bytes();
-    b.first()
-        .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-        && b.iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-}
-
-/// True for an attribute naming an address (`href`, `xlink:href`).
-fn href_name(n: &str) -> bool {
-    n == "href" || n.ends_with(":href")
-}
-
-/// The address an element names (`href`, else `xlink:href` or another prefixed `href`).
-fn href_of(tree: &Tree, id: NodeId) -> Option<&str> {
-    tree.attr(id, "href").or_else(|| {
-        tree.element(id)?
-            .attrs
-            .iter()
-            .find(|(n, _)| n.ends_with(":href"))
-            .map(|(_, v)| v.as_str())
-    })
-}
-
 fn escape(out: &mut String, s: &str, attr: bool) {
     for c in s.chars() {
         match c {
@@ -166,16 +328,267 @@ fn escape(out: &mut String, s: &str, attr: bool) {
 
 /// What the serialiser left out, for the losses.
 #[derive(Default)]
-pub(super) struct Clean {
+pub(crate) struct Clean {
     /// Scripts, event handlers, script addresses, animations of an address or a handler,
-    /// and style code that loads other files or may run code.
-    pub(super) scripts: u32,
-    /// In-page `use` references to shapes outside the `svg`, and `data:` references of a
-    /// `use` or other element (no `image`, no `a`): left out of the bytes.
-    pub(super) refs_out: u32,
-    /// An element that draws was kept: a shape, text, or a `use` whose reference was kept,
-    /// outside `defs` and the other containers that are not drawn where they stand.
-    pub(super) drawn: bool,
+    /// and style code that may run code or load another file.
+    pub(crate) scripts: u32,
+    /// In-page `use` references to shapes outside the `svg`, `data:` references of a `use`,
+    /// and (in a file the page carries) addresses of pictures outside it: left out.
+    pub(crate) refs_out: u32,
+    /// Other elements and attributes not on the lists (style sheets, `style` and `class`
+    /// attributes, `url()` values naming other files, unknown names, `xml:base`).
+    pub(crate) left_out: u32,
+    /// An element that draws was kept (see [`draws`]).
+    pub(crate) drawn: bool,
+}
+
+/// What the serialiser is writing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// An `svg` in the page: its `image` elements are pictures of their own, its links are
+    /// read as links in the drawn text, its outside `use` addresses are listed, its
+    /// `foreignObject` content is read in place.
+    Page,
+    /// An SVG file the page carries: nothing of it is read elsewhere, so whatever is left out
+    /// is counted; a raster `data:` picture in it is kept.
+    File,
+}
+
+/// The ids of the elements under `root`.
+pub(crate) fn ids_under(tree: &Tree, root: NodeId) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(n) = stack.pop() {
+        work::add(1);
+        if let Some(v) = tree.attr(n, "id").filter(|v| !v.is_empty()) {
+            ids.insert(v.to_owned());
+        }
+        stack.extend(tree.children(n).iter().copied());
+    }
+    ids
+}
+
+/// The address an element names (`href`, else `xlink:href` or another prefixed `href`).
+fn href_of(tree: &Tree, id: NodeId) -> Option<&str> {
+    let e = tree.element(id)?;
+    e.attrs
+        .iter()
+        .find(|(n, _)| n == "href")
+        .or_else(|| e.attrs.iter().find(|(n, _)| n.ends_with(":href")))
+        .map(|(_, v)| v.as_str())
+}
+
+/// The name of the address attribute the first pass reads on an element (`href`, else the
+/// first prefixed `href`).
+fn href_attr(tree: &Tree, id: NodeId) -> Option<&str> {
+    let e = tree.element(id)?;
+    e.attrs
+        .iter()
+        .find(|(n, _)| n == "href")
+        .or_else(|| e.attrs.iter().find(|(n, _)| n.ends_with(":href")))
+        .map(|(n, _)| n.as_str())
+}
+
+/// Writes the subtree at `root` as a standalone SVG file by the allowlist: SVG elements of
+/// [`listed_element`] and attributes of [`listed_attr`] only, values with `url()` only
+/// when they name a place in the file, addresses only as `#id` of an element in the file
+/// (`ids`) or a raster `data:` picture of a file's `image`. What is left out is counted in
+/// `clean`; outside `use` addresses of a page's svg go into `refs`. `None` inside past
+/// `room` bytes; `None` outside when `tick` stopped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn serialise(
+    tree: &Tree,
+    root: NodeId,
+    ids: &HashSet<String>,
+    room: usize,
+    source: Source,
+    refs: &mut Vec<String>,
+    clean: &mut Clean,
+    tick: &mut dyn FnMut() -> bool,
+) -> Option<Option<String>> {
+    enum S<'t> {
+        /// A node, and whether it stands in a container that is not drawn in place.
+        Enter(NodeId, bool),
+        Exit(&'t str),
+    }
+    let file = source == Source::File;
+    let mut out = String::new();
+    let mut stack = vec![S::Enter(root, false)];
+    while let Some(s) = stack.pop() {
+        if out.len() > room {
+            return Some(None);
+        }
+        let (n, in_defs) = match s {
+            S::Exit(name) => {
+                out.push_str("</");
+                out.push_str(name);
+                out.push('>');
+                continue;
+            }
+            S::Enter(n, d) => (n, d),
+        };
+        if n != root && !tick() {
+            return None;
+        }
+        work::add(1);
+        let e = match tree.kind(n) {
+            NodeKind::Text(t) => {
+                work::add(t.len() as u64 / 64);
+                escape(&mut out, t, false);
+                continue;
+            }
+            NodeKind::Element(e) => e,
+            // Comments and processing instructions are not written.
+            _ => continue,
+        };
+        let local = e.local.as_str();
+        if script_element(local) {
+            clean.scripts = clean.scripts.saturating_add(1);
+            continue;
+        }
+        if e.ns == Ns::Svg && local == "foreignObject" {
+            // HTML: read in place for a page's svg; a file's is not read anywhere.
+            clean.left_out = clean.left_out.saturating_add(u32::from(file));
+            continue;
+        }
+        if e.ns == Ns::Svg && local == "image" && !file {
+            // A raster image of a page's svg is a picture of its own.
+            continue;
+        }
+        if e.ns != Ns::Svg || !listed_element(local) {
+            // A style sheet that may run code counts with the scripts; it is read from its
+            // own text only (an element inside it is no style sheet).
+            let code = e.ns == Ns::Svg && local == "style" && unsafe_css(&own_text(tree, n));
+            if code {
+                clean.scripts = clean.scripts.saturating_add(1);
+            } else {
+                clean.left_out = clean.left_out.saturating_add(1);
+            }
+            continue;
+        }
+        if matches!(local, "set" | "animate" | "animateTransform") {
+            let target = tree.attr(n, "attributeName").map(str::trim).unwrap_or("");
+            let last = target.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
+            if last == "href" || last.starts_with("on") {
+                clean.scripts = clean.scripts.saturating_add(1);
+                continue;
+            }
+            if !animated(target) {
+                let code = ["to", "from", "by", "values"]
+                    .iter()
+                    .any(|a| tree.attr(n, a).is_some_and(unsafe_css));
+                if code {
+                    clean.scripts = clean.scripts.saturating_add(1);
+                } else {
+                    clean.left_out = clean.left_out.saturating_add(1);
+                }
+                continue;
+            }
+        }
+        out.push('<');
+        out.push_str(local);
+        if n == root {
+            out.push_str(" xmlns=\"");
+            out.push_str(SVG_NS);
+            out.push_str("\" xmlns:xlink=\"");
+            out.push_str(XLINK_NS);
+            out.push('"');
+        }
+        // A page's link is read by the first pass, which counts its one script address.
+        let link_href = (!file && local == "a")
+            .then(|| href_attr(tree, n))
+            .flatten();
+        // A `use` or `image` draws only when its address is kept.
+        let mut kept_ref = false;
+        for (name, value) in &e.attrs {
+            work::add(1 + (name.len() + value.len()) as u64 / 64);
+            let last = name.rsplit(':').next().unwrap_or("");
+            if last.to_ascii_lowercase().starts_with("on") {
+                clean.scripts = clean.scripts.saturating_add(1);
+                continue;
+            }
+            // `xmlns`, `xmlns:x`, and `:xmlns` (the HTML parser's form of `xmlns`).
+            if last == "xmlns" || name.starts_with("xmlns:") {
+                // The file's own namespaces are written on its root.
+                continue;
+            }
+            let href = name == "href" || name == "xlink:href";
+            let listed = match name.split_once(':') {
+                Some(_) => href || matches!(name.as_str(), "xml:space" | "xml:lang"),
+                None => listed_attr(name),
+            };
+            if script_scheme(value) {
+                if link_href != Some(name.as_str()) {
+                    clean.scripts = clean.scripts.saturating_add(1);
+                }
+                continue;
+            }
+            if !listed || (!href && !urls_in_file(value)) {
+                if unsafe_css(value) {
+                    clean.scripts = clean.scripts.saturating_add(1);
+                } else {
+                    clean.left_out = clean.left_out.saturating_add(1);
+                }
+                continue;
+            }
+            if href {
+                let v = value.trim();
+                let place = v.strip_prefix('#');
+                let keep = match (local, place) {
+                    (_, Some(id)) => local != "image" && ids.contains(id),
+                    ("image" | "feImage", None) => file && raster_data(v),
+                    _ => false,
+                };
+                if !keep {
+                    match (local, place) {
+                        // Links of a page's svg are read as links; its images are pictures.
+                        ("a", _) if !file => {}
+                        ("a", _) => clean.left_out = clean.left_out.saturating_add(1),
+                        (_, Some(_)) => clean.refs_out = clean.refs_out.saturating_add(1),
+                        (_, None) if clean_scheme(v).as_deref() == Some("data") || file => {
+                            clean.refs_out = clean.refs_out.saturating_add(1);
+                        }
+                        (_, None) => {
+                            if !v.is_empty() {
+                                refs.push(v.to_owned());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                kept_ref = true;
+            }
+            out.push(' ');
+            out.push_str(name);
+            out.push_str("=\"");
+            escape(&mut out, value, true);
+            out.push('"');
+        }
+        out.push('>');
+        let defs = in_defs || not_drawn(local) || invisible(tree, n);
+        if !defs && (draws(local) || (matches!(local, "use" | "image") && kept_ref)) {
+            clean.drawn = true;
+        }
+        stack.push(S::Exit(local));
+        stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c, defs)));
+    }
+    if out.len() > room {
+        return Some(None);
+    }
+    work::add(out.len() as u64 / 64);
+    Some(Some(out))
+}
+
+/// The text children of an element (a style sheet's own text).
+fn own_text(tree: &Tree, n: NodeId) -> String {
+    let mut out = String::new();
+    for &c in tree.children(n) {
+        work::add(1);
+        if let NodeKind::Text(t) = tree.kind(c) {
+            out.push_str(t);
+        }
+    }
+    out
 }
 
 /// What the first pass over an `svg` finds.
@@ -186,7 +599,9 @@ struct Facts {
     title: Option<String>,
     desc: Option<String>,
     inlines: Vec<HInline>,
+    /// Every `image`, and how many stand outside the containers that are not drawn.
     images: Vec<NodeId>,
+    loose_images: usize,
     foreign: Vec<NodeId>,
     drawn: bool,
     /// Links with a script address: their text stays plain, the link is dropped.
@@ -243,17 +658,38 @@ impl Walker<'_> {
             empty: false,
             refs: Vec::new(),
         };
-        // One raster image and nothing drawn: the picture is that image.
-        let single = (!f.drawn && f.images.len() == 1)
-            .then(|| href_of(tree, f.images[0]).map(str::to_owned))
-            .flatten();
+        // One raster image and nothing else drawn: the picture is that image.
+        let single_image = (!f.drawn && f.images.len() == 1 && f.loose_images == 1)
+            .then(|| f.images[0])
+            .filter(|&i| href_of(tree, i).is_some_and(|h| !h.trim().is_empty()));
+        // The bytes are written also for that image's svg, so what they leave out is
+        // counted; then they are not kept.
+        let room = self.max_svg_bytes.saturating_sub(self.svg_bytes);
+        let mut clean = Clean::default();
+        let written = serialise(
+            tree,
+            id,
+            &f.id_set,
+            if single_image.is_some() {
+                usize::MAX
+            } else {
+                room
+            },
+            Source::Page,
+            &mut facts.refs,
+            &mut clean,
+            tick,
+        )?;
+        self.svg_scripts = self.svg_scripts.saturating_add(clean.scripts);
+        self.svg_refs_out = self.svg_refs_out.saturating_add(clean.refs_out);
+        self.svg_left_out = self.svg_left_out.saturating_add(clean.left_out);
+        let single = single_image.and_then(|i| href_of(tree, i).map(str::to_owned));
         let images = if single.is_some() {
             Vec::new()
         } else {
-            let mut clean = Clean::default();
-            match self.serialise(id, &f.id_set, &mut facts.refs, &mut clean, tick)? {
-                // A picture that draws nothing the page holds (empty, or only references to
-                // shapes outside it) is no picture to look at: no bytes.
+            match written {
+                // A picture that draws nothing the page holds (empty, only images, or only
+                // references to shapes outside it) is no picture to look at: no bytes.
                 Some(_) if !clean.drawn => facts.empty = true,
                 Some(m) => {
                     self.svg_bytes = self.svg_bytes.saturating_add(m.len());
@@ -261,8 +697,6 @@ impl Walker<'_> {
                 }
                 None => facts.over_total = true,
             }
-            self.svg_scripts = self.svg_scripts.saturating_add(clean.scripts);
-            self.svg_refs_out = self.svg_refs_out.saturating_add(clean.refs_out);
             f.images
         };
         let decorative = !decorative_by.is_empty();
@@ -281,26 +715,31 @@ impl Walker<'_> {
         self.top()
             .inl
             .literal_item(HInline::Picture(Box::new(p)), marks);
-        // The other raster images: pictures of their own after the drawing.
+        // The other raster images: pictures of their own after the drawing. An image whose
+        // `data:` URL the parser dropped for its size is a picture with that noted.
         for img in images {
-            let Some(src) = href_of(tree, img).filter(|h| !h.trim().is_empty()) else {
+            let src = href_of(tree, img)
+                .filter(|h| !h.trim().is_empty())
+                .map(str::to_owned);
+            let data_cut = tree
+                .data_url_cut(img, "href")
+                .or_else(|| tree.data_url_cut(img, "xlink:href"))
+                .cloned();
+            if src.is_none() && data_cut.is_none() {
                 continue;
-            };
+            }
             let alt = tree
                 .attr(img, "aria-label")
                 .map(collapse)
                 .filter(|a| !a.is_empty());
             let p = HPicture {
-                src: Some(src.to_owned()),
+                src,
                 alt,
                 decorative,
                 decorative_by: decorative_by.clone(),
                 width: tree.attr(img, "width").map(str::to_owned),
                 height: tree.attr(img, "height").map(str::to_owned),
-                data_cut: tree
-                    .data_url_cut(img, "href")
-                    .or_else(|| tree.data_url_cut(img, "xlink:href"))
-                    .cloned(),
+                data_cut,
                 ..HPicture::default()
             };
             self.top()
@@ -311,7 +750,10 @@ impl Walker<'_> {
     }
 
     /// The first pass: ids, title, description, drawn text with its links, images,
-    /// `foreignObject` elements, and whether anything besides images is drawn.
+    /// `foreignObject` elements, and whether anything besides images is drawn. Text inside
+    /// the containers that are not drawn ([`not_drawn`]) or under an element hidden by an
+    /// attribute ([`invisible`]) is not drawn text. Text drawn only through a `use` is not
+    /// read (a later step).
     fn svg_facts(&mut self, root: NodeId, tick: &mut dyn FnMut() -> bool) -> Option<Facts> {
         let tree = self.tree;
         let hidden = self.hidden;
@@ -339,7 +781,7 @@ impl Walker<'_> {
             work::add(1);
             match tree.kind(n) {
                 NodeKind::Text(t) => {
-                    if in_text && !hidden.is_hidden(n) {
+                    if in_text && !in_defs && !hidden.is_hidden(n) {
                         text.push_str(t);
                     }
                 }
@@ -350,7 +792,7 @@ impl Walker<'_> {
                     }
                     let local = e.local.as_str();
                     let svg = e.ns == Ns::Svg;
-                    if local == "script" || (svg && local == "style") {
+                    if script_element(local) || (svg && local == "style") {
                         continue;
                     }
                     if svg && local == "foreignObject" {
@@ -372,10 +814,11 @@ impl Walker<'_> {
                         }
                         continue;
                     }
-                    let defs = in_defs || (svg && not_drawn(local));
-                    if svg && local == "image" && !defs {
+                    let defs = in_defs || (svg && (not_drawn(local) || invisible(tree, n)));
+                    if svg && local == "image" {
                         f.images.push(n);
-                    } else if svg && !defs && !draws_nothing(local) {
+                        f.loose_images += usize::from(!defs);
+                    } else if svg && !defs && (draws(local) || local == "use") {
                         f.drawn = true;
                     }
                     let is_text = in_text || (svg && local == "text");
@@ -421,172 +864,6 @@ impl Walker<'_> {
         }
         push_run(&mut f.inlines, &collapse(&text));
         Some(f)
-    }
-
-    /// The second pass: the subtree as a standalone SVG file, without what can run code or
-    /// load other files ([`Clean`]); external `use` addresses go into `refs`. `None` inside
-    /// when the page's total of SVG bytes would be passed; `None` outside when `tick`
-    /// stopped the walk.
-    fn serialise(
-        &mut self,
-        root: NodeId,
-        ids: &HashSet<String>,
-        refs: &mut Vec<String>,
-        clean: &mut Clean,
-        tick: &mut dyn FnMut() -> bool,
-    ) -> Option<Option<String>> {
-        enum S<'t> {
-            /// A node, and whether it stands in a container that is not drawn in place.
-            Enter(NodeId, bool),
-            Exit(&'t str),
-        }
-        let tree = self.tree;
-        let room = self.max_svg_bytes.saturating_sub(self.svg_bytes);
-        let mut out = String::new();
-        let mut stack = vec![S::Enter(root, false)];
-        while let Some(s) = stack.pop() {
-            if out.len() > room {
-                return Some(None);
-            }
-            let n = match s {
-                S::Exit(name) => {
-                    out.push_str("</");
-                    out.push_str(name);
-                    out.push('>');
-                    continue;
-                }
-                S::Enter(n, d) => (n, d),
-            };
-            let (n, in_defs) = n;
-            if n != root && !tick() {
-                return None;
-            }
-            work::add(1);
-            let e = match tree.kind(n) {
-                NodeKind::Text(t) => {
-                    work::add(t.len() as u64 / 64);
-                    escape(&mut out, t, false);
-                    continue;
-                }
-                NodeKind::Element(e) => e,
-                _ => continue,
-            };
-            let local = e.local.as_str();
-            if local == "script" {
-                clean.scripts = clean.scripts.saturating_add(1);
-                continue;
-            }
-            if e.ns != Ns::Svg {
-                // Not SVG (HTML in a title, or another vocabulary): its text only.
-                stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c, in_defs)));
-                continue;
-            }
-            if local == "foreignObject" || !safe_name(local) {
-                // HTML is read in place; a name XML cannot hold is left out.
-                continue;
-            }
-            if animation(local)
-                && tree.attr(n, "attributeName").is_some_and(|a| {
-                    let a = a.trim().to_ascii_lowercase();
-                    let a = a.rsplit(':').next().unwrap_or("");
-                    a == "href" || a.starts_with("on")
-                })
-            {
-                clean.scripts = clean.scripts.saturating_add(1);
-                continue;
-            }
-            if local == "style" && unsafe_css(&super::table::node_text(tree, n)) {
-                clean.scripts = clean.scripts.saturating_add(1);
-                continue;
-            }
-            out.push('<');
-            out.push_str(local);
-            if n == root {
-                out.push_str(" xmlns=\"");
-                out.push_str(SVG_NS);
-                out.push_str("\" xmlns:xlink=\"");
-                out.push_str(XLINK_NS);
-                out.push('"');
-            }
-            // A `use` draws only when its reference is kept.
-            let mut kept_ref = false;
-            for (name, value) in &e.attrs {
-                work::add(1 + (name.len() + value.len()) as u64 / 64);
-                let lower = name.to_ascii_lowercase();
-                if lower.starts_with("on") {
-                    clean.scripts = clean.scripts.saturating_add(1);
-                    continue;
-                }
-                if lower == "xmlns" || lower.starts_with("xmlns:") {
-                    continue;
-                }
-                let attr_ok = match name.split_once(':') {
-                    Some((p, l)) => matches!(p, "xlink" | "xml") && safe_name(l),
-                    None => safe_name(name),
-                };
-                if !attr_ok {
-                    continue;
-                }
-                if script_scheme(value) {
-                    // A link's script address is counted with its link (the first pass).
-                    if !(local == "a" && href_name(&lower)) {
-                        clean.scripts = clean.scripts.saturating_add(1);
-                    }
-                    continue;
-                }
-                if lower == "style" && unsafe_css(value) {
-                    clean.scripts = clean.scripts.saturating_add(1);
-                    continue;
-                }
-                if href_name(&lower) {
-                    match local {
-                        // A raster image is a picture of its own.
-                        "image" => continue,
-                        "a" => {
-                            // A `data:` link is listed with the links, not kept.
-                            if clean_scheme(value).as_deref() == Some("data") {
-                                continue;
-                            }
-                        }
-                        _ => {
-                            let v = value.trim();
-                            if let Some(target) = v.strip_prefix('#') {
-                                if !ids.contains(target) {
-                                    clean.refs_out = clean.refs_out.saturating_add(1);
-                                    continue;
-                                }
-                                kept_ref = true;
-                            } else if clean_scheme(v).as_deref() == Some("data") {
-                                clean.refs_out = clean.refs_out.saturating_add(1);
-                                continue;
-                            } else {
-                                if !v.is_empty() {
-                                    refs.push(v.to_owned());
-                                }
-                                continue;
-                            }
-                        }
-                    }
-                }
-                out.push(' ');
-                out.push_str(name);
-                out.push_str("=\"");
-                escape(&mut out, value, true);
-                out.push('"');
-            }
-            out.push('>');
-            let defs = in_defs || not_drawn(local);
-            if !defs && !draws_nothing(local) && (local != "use" || kept_ref) {
-                clean.drawn = true;
-            }
-            stack.push(S::Exit(local));
-            stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c, defs)));
-        }
-        if out.len() > room {
-            return Some(None);
-        }
-        work::add(out.len() as u64 / 64);
-        Some(Some(out))
     }
 }
 
@@ -640,6 +917,86 @@ fn inline_text(list: &[HInline]) -> String {
             }
             out.push_str(t);
         }
+    }
+    out
+}
+
+/// An SVG file the page carries (a `data:` URL or a part), cleaned by the allowlist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SvgFile {
+    /// The file as Rezzer writes it; `None` when it does not parse, draws nothing, or the
+    /// read was stopped.
+    pub markup: Option<String>,
+    /// The bytes are not well-formed XML with an `svg` root in the SVG namespace (a browser
+    /// draws such a file in no picture either).
+    pub unreadable: bool,
+    /// The file draws nothing (see [`SvgFacts::empty`]).
+    pub empty: bool,
+    /// `tick` stopped the read.
+    pub stopped: bool,
+    /// What was left out, as for an inline SVG ([`crate::WalkFacts::svg_scripts`] and the
+    /// fields after it).
+    pub scripts: u32,
+    pub refs_out: u32,
+    pub left_out: u32,
+}
+
+/// Reads SVG bytes (UTF-8, an optional byte order mark) with the XML parser under `caps` and
+/// writes them again by the same allowlist as an inline SVG, so the asset holds no script,
+/// event handler, outside address or style code. Raster `data:` pictures inside are kept;
+/// what else is left out is counted.
+pub fn clean_svg(bytes: &[u8], caps: &crate::Caps, tick: &mut dyn FnMut() -> bool) -> SvgFile {
+    let mut out = SvgFile::default();
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        out.unreadable = true;
+        return out;
+    };
+    let run = crate::xml::parse_xml(text, caps, tick);
+    if run.parsed.stopped {
+        out.stopped = true;
+        return out;
+    }
+    if run.errors.is_some() || run.prefix_hit.is_some() || !run.parsed.facts.cut.is_empty() {
+        out.unreadable = true;
+        return out;
+    }
+    let tree = &run.parsed.tree;
+    let root = tree
+        .children(tree.document())
+        .iter()
+        .copied()
+        .find(|&c| tree.element(c).is_some());
+    let Some(root) = root.filter(|&r| {
+        tree.element(r)
+            .is_some_and(|e| e.ns == Ns::Svg && e.local == "svg")
+    }) else {
+        out.unreadable = true;
+        return out;
+    };
+    let ids = ids_under(tree, root);
+    let mut clean = Clean::default();
+    let mut refs = Vec::new();
+    let Some(written) = serialise(
+        tree,
+        root,
+        &ids,
+        usize::MAX,
+        Source::File,
+        &mut refs,
+        &mut clean,
+        tick,
+    ) else {
+        out.stopped = true;
+        return out;
+    };
+    out.scripts = clean.scripts;
+    out.refs_out = clean.refs_out;
+    out.left_out = clean.left_out;
+    if clean.drawn {
+        out.markup = written;
+    } else {
+        out.empty = true;
     }
     out
 }

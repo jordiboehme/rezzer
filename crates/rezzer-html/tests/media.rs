@@ -154,7 +154,15 @@ fn mediawiki_formula_keeps_latex_and_drops_the_fallback_picture() {
     assert!(b.embedded.is_empty(), "{:?}", b.embedded);
     assert!(b.assets.is_empty());
     assert!(losses_with(&b, "remote").is_empty(), "{:?}", b.losses);
-    assert!(losses_with(&b, "formula").is_empty(), "{:?}", b.losses);
+    // The fallback picture is left out and counted (ruling of fix round 1); the formula itself
+    // gives its TeX, so no other formula loss.
+    let formula: Vec<_> = losses_with(&b, "formula");
+    assert_eq!(formula.len(), 1, "{:?}", b.losses);
+    assert!(
+        formula[0].what.contains("fallback pictures"),
+        "{:?}",
+        formula[0]
+    );
 }
 
 #[test]
@@ -257,7 +265,7 @@ fn svg_serializer_leaves_out_every_kind_of_script_and_outside_reference() {
          <style>rect { fill: url(javascript:TOKSTYLE) }</style>\
          <rect style=\"background: u\\72l(TOKESCAPE)\" width=\"2\"/>\
          <rect style=\"fill: url('vbscript:TOKSATTR')\" width=\"3\"/>\
-         <rect class='x\" onclick=\"TOKQUOTE' width=\"4\"/>\
+         <rect id='x\" onclick=\"TOKQUOTE' width=\"4\"/>\
          <text>&lt;script&gt;TOKTEXT</text></svg></p>",
     );
     assert_eq!(b.assets.len(), 1, "{:?}", b.assets);
@@ -538,5 +546,235 @@ fn a_script_address_is_found_behind_controls_and_case_only() {
     let svg = blob_text(&b, &b.assets[0].id);
     assert!(!svg.contains("TOKA"), "{svg}");
     assert!(!json(&b).contains("TOKA"));
-    assert!(svg.contains("java script:x"), "{svg}");
+    // The address with a space is no script address: a link in the drawn text.
+    assert!(
+        paragraph_inlines(&b)
+            .iter()
+            .any(|i| matches!(i, Inline::Link { inlines, .. } if plain_text(inlines) == "t")),
+        "{:?}",
+        b.blocks
+    );
+}
+
+#[test]
+fn a_picture_after_the_paragraph_of_a_formula_is_no_fallback() {
+    // The formula's parent is a paragraph, not a wrapper: the picture after it is a picture.
+    let b = read(
+        "<p>We use <math alttext=\"x^2\"><msup><mi>x</mi><mn>2</mn></msup></math> here.</p>\
+         <img src=\"https://p.example/plot.png\" alt=\"x^2\"><p>end</p>",
+    );
+    assert_eq!(b.page.pictures.len(), 1, "{:?}", b.page.pictures);
+    assert_eq!(b.page.pictures[0].target, "https://p.example/plot.png");
+    // A wrapper that holds only the formula: the picture after it is the fallback.
+    let b = read(
+        "<p>We use <span><math alttext=\"x^2\"><mi>x</mi></math></span>\
+         <img src=\"https://p.example/f.png\" alt=\"x^2\"> here.</p>",
+    );
+    assert!(b.page.pictures.is_empty(), "{:?}", b.page.pictures);
+    // A wrapper with other text is no wrapper.
+    let b = read(
+        "<p><span>We use <math alttext=\"x^2\"><mi>x</mi></math></span>\
+         <img src=\"https://p.example/f.png\" alt=\"x^2\"> here.</p>",
+    );
+    assert_eq!(b.page.pictures.len(), 1, "{:?}", b.page.pictures);
+}
+
+#[test]
+fn a_fallback_picture_right_after_the_formula_is_dropped_and_counted() {
+    let b = read(
+        "<p>So <math alttext=\"y^2\"><mi>y</mi></math><img src=\"https://p.example/y.png\" \
+         alt=\"y^2\"> holds.</p>",
+    );
+    assert!(b.page.pictures.is_empty(), "{:?}", b.page.pictures);
+    assert_eq!(plain_text(&paragraph_inlines(&b)), "So y^2 holds.");
+    counted_loss(&b, "fallback pictures", 1);
+}
+
+fn counted_loss(b: &Body, word: &str, n: u32) {
+    let l = one_loss(b, word, LossReason::NotImplemented);
+    assert!(l.what.starts_with(&format!("{n} ")), "{}", l.what);
+}
+
+#[test]
+fn altimg_is_the_fallback_with_tex_and_a_picture_without() {
+    let b = read(
+        "<p>A <math altimg=\"https://p.example/q.png\"><mi>q</mi></math> and \
+         <math altimg=\"https://p.example/y.png\" alttext=\"y^2\"><mi>y</mi></math></p>",
+    );
+    // Without TeX: the code span, then the picture.
+    let inl = paragraph_inlines(&b);
+    let code = inl
+        .iter()
+        .position(|i| *i == Inline::Code { text: "q".into() })
+        .expect("code span");
+    assert!(
+        matches!(&inl[code + 1], Inline::Image { target, .. } if target == "https://p.example/q.png"),
+        "{inl:?}"
+    );
+    assert_eq!(b.page.pictures.len(), 1, "{:?}", b.page.pictures);
+    // With TeX: dropped and counted.
+    assert!(inl.contains(&Inline::Math {
+        latex: "y^2".into()
+    }));
+    counted_loss(&b, "fallback pictures", 1);
+}
+
+#[test]
+fn links_inside_a_formula_are_counted() {
+    let b = read(
+        "<p>A <math><mtext><a href=\"https://l.example/\">linked</a></mtext></math> B \
+         <math href=\"https://l2.example/\"><mi>z</mi></math></p>",
+    );
+    counted_loss(&b, "links inside formulas", 2);
+}
+
+/// The drawn text of the only svg, after its prefix.
+fn drawn_text(b: &Body) -> String {
+    b.blocks
+        .iter()
+        .find_map(|x| match x {
+            Block::Paragraph { inlines, .. } => plain_text(inlines)
+                .strip_prefix("Text in the picture: ")
+                .map(str::to_owned),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn text_that_is_not_drawn_is_not_text_in_the_picture() {
+    let b = read(
+        "<p><svg><defs><text>HIDDENDEFS</text></defs><clipPath id=\"c\"><text>CLIPTEXT</text>\
+         </clipPath><rect width=\"1\"/><text display=\"none\">DISPNONE</text>\
+         <g visibility=\"hidden\"><text>VISHIDDEN</text></g><text>VISIBLE</text></svg></p>",
+    );
+    assert_eq!(drawn_text(&b), "VISIBLE");
+    // The other way: shown text in a group and with display inline is drawn text.
+    let b = read(
+        "<p><svg><g><text display=\"inline\">ONE</text></g><text visibility=\"visible\">TWO</text>\
+         </svg></p>",
+    );
+    assert_eq!(drawn_text(&b), "ONE TWO");
+}
+
+#[test]
+fn an_svg_of_only_raster_images_is_no_asset_and_a_cut_image_is_a_picture() {
+    let b = read(
+        "<p><svg><image href=\"https://img.example/a.png\"/><image href=\"https://img.example/b.png\"/>\
+         </svg></p>",
+    );
+    assert!(b.assets.is_empty(), "{:?}", b.assets);
+    assert_eq!(b.page.pictures.len(), 2, "{:?}", b.page.pictures);
+    counted_loss(&b, "draw nothing", 1);
+    // A data image over the cap: a picture with its cut, beside the drawing.
+    let caps = Caps {
+        max_data_url_bytes: 1000,
+        ..Caps::default()
+    };
+    let b = read_with(
+        &format!(
+            "<p><svg><rect width=\"1\"/><image href=\"data:image/png;base64,{}\"/></svg></p>",
+            "A".repeat(5000)
+        ),
+        &caps,
+    );
+    assert_eq!(b.assets.len(), 1);
+    assert!(!blob_text(&b, &b.assets[0].id).contains("<image"));
+    assert!(
+        b.page
+            .pictures
+            .iter()
+            .any(|p| p.target.starts_with("data:image/png")),
+        "{:?}",
+        b.page.pictures
+    );
+}
+
+#[test]
+fn an_image_in_a_pattern_is_a_picture_of_its_own() {
+    let b = read(
+        "<p><svg><defs><pattern id=\"p\"><image href=\"https://img.example/tile.png\"/></pattern>\
+         </defs><rect fill=\"url(#p)\" width=\"1\"/></svg></p>",
+    );
+    assert!(
+        b.page
+            .pictures
+            .iter()
+            .any(|p| p.target == "https://img.example/tile.png"),
+        "{:?}",
+        b.page.pictures
+    );
+}
+
+#[test]
+fn a_link_to_an_id_in_the_same_svg_lands() {
+    let b = read(
+        "<h1>T</h1><p><svg><a href=\"#r\"><rect id=\"r\" width=\"1\"/><text>go</text></a></svg></p>",
+    );
+    assert!(losses_with(&b, "do not exist").is_empty(), "{:?}", b.losses);
+    let blocks = serde_json::to_string(&b.blocks).unwrap();
+    assert!(blocks.contains("id:r"), "{blocks}");
+    assert!(
+        paragraph_inlines(&b)
+            .iter()
+            .any(|i| matches!(i, Inline::Link { inlines, .. } if plain_text(inlines) == "go")),
+        "{:?}",
+        b.blocks
+    );
+}
+
+#[test]
+fn a_drawing_of_only_defs_is_empty_and_source_namespaces_are_not_written() {
+    let b = read("<p><svg><defs><circle id=\"c\" r=\"1\"/></defs></svg></p>");
+    assert!(b.assets.is_empty(), "{:?}", b.assets);
+    counted_loss(&b, "draw nothing", 1);
+    let b = read("<p><svg xmlns=\"evil\"><rect width=\"1\" xmlns:x=\"evil2\"/></svg></p>");
+    let svg = blob_text(&b, &b.assets[0].id);
+    assert!(!svg.contains("evil"), "{svg}");
+    // The file writes its own namespaces: the page's are no loss.
+    assert!(
+        losses_with(&b, "may look different").is_empty(),
+        "{:?}",
+        b.losses
+    );
+}
+
+#[test]
+fn a_caption_track_the_page_carries_needs_no_vision() {
+    let vtt = b"WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n";
+    let b = read(&format!(
+        "<video src=\"a.mp4\"><track src=\"data:text/vtt;base64,{}\"></video>",
+        b64(vtt)
+    ));
+    let a = b
+        .assets
+        .iter()
+        .find(|a| a.mime == "text/vtt")
+        .expect("track");
+    assert!(!a.needs_vision);
+}
+
+#[test]
+fn an_object_that_gives_no_picture_reads_its_fallback_in_place() {
+    let b = read(
+        "<p><object type=\"image/png\" data=\"javascript:TOKOBJ()\">The <a \
+         href=\"https://l.example/chart\">chart</a></object></p>",
+    );
+    assert!(b.assets.is_empty());
+    assert!(
+        paragraph_inlines(&b)
+            .iter()
+            .any(|i| matches!(i, Inline::Link { .. })),
+        "{:?}",
+        b.blocks
+    );
+    assert!(!json(&b).contains("TOKOBJ"));
+    // An object that is a picture: links and pictures in its fallback are counted.
+    let b = read(&format!(
+        "<p><object type=\"image/png\" data=\"{}\">The <a href=\"https://l.example/c\">chart</a>\
+         <img src=\"https://l.example/c.png\"></object></p>",
+        png_url(4, 4)
+    ));
+    assert_eq!(b.assets.len(), 1);
+    counted_loss(&b, "fallback of object", 2);
 }

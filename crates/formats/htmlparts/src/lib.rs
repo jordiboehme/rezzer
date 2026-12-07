@@ -72,8 +72,8 @@ pub use url::{
 };
 pub use walk::{
     ControlMap, ControlRef, HBlock, HCell, HInline, HPicture, HTable, Listed, MAX_REL_WORD_BYTES,
-    MAX_REL_WORDS, SvgFacts, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked,
-    shows_nothing, walk,
+    MAX_REL_WORDS, SvgFacts, SvgFile, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions,
+    Walked, clean_svg, shows_nothing, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;

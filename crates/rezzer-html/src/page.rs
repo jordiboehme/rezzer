@@ -215,6 +215,19 @@ pub(crate) fn scan(
                 }
                 _ => {}
             },
+            // A link of an inline SVG picture (read as a link in its drawn text): `href`,
+            // else a prefixed `href`, as the walk reads it.
+            NodeKind::Element(e) if e.ns == Ns::Svg && e.local == "a" => {
+                let href = tree.attr(id, "href").or_else(|| {
+                    e.attrs
+                        .iter()
+                        .find(|(n, _)| n.ends_with(":href"))
+                        .map(|(_, v)| v.as_str())
+                });
+                if let Some(href) = href {
+                    hrefs.push(href);
+                }
+            }
             // Text the depth cap lifted out of a document `style`: its rules are not read
             // (B8b), and they apply to the whole page, so the loss names them.
             NodeKind::Text(_) => {

@@ -435,6 +435,10 @@ pub(crate) enum Outcome {
     Unusable,
     /// Bytes whose own header gives a size of 0: a picture that cannot be drawn.
     Broken,
+    /// SVG bytes that do not parse as an SVG file: never written, as they may hold a script.
+    SvgUnreadable,
+    /// SVG bytes that draw nothing once cleaned.
+    SvgEmpty,
 }
 
 /// Why an address was not resolved.
@@ -447,7 +451,7 @@ pub(crate) enum Unresolved {
 }
 
 /// The kinds of losses located at their first picture.
-const LOSS_KINDS: usize = 8;
+const LOSS_KINDS: usize = 9;
 
 /// The index of an outcome's loss in [`Pictures::first_place`]; `None` for an outcome that
 /// gives no loss of its own.
@@ -461,7 +465,9 @@ fn loss_kind(o: Outcome) -> Option<usize> {
         Outcome::Unread => 5,
         Outcome::Remote => 6,
         Outcome::Local => 7,
+        Outcome::SvgUnreadable => 8,
         Outcome::Asset(_)
+        | Outcome::SvgEmpty
         | Outcome::Missing
         | Outcome::Elsewhere
         | Outcome::Spacer
@@ -599,6 +605,13 @@ pub(crate) struct Pictures<'a> {
     unusable: u32,
     /// Pictures whose header gives a size of 0.
     broken: u32,
+    /// SVG files the page carries: those that do not parse and those that draw nothing, and
+    /// what the cleaning left out of the others (as for inline SVG).
+    svg_unreadable: u32,
+    svg_empty: u32,
+    pub(crate) svg_scripts: u32,
+    pub(crate) svg_refs_out: u32,
+    pub(crate) svg_left_out: u32,
 }
 
 impl<'a> Pictures<'a> {
@@ -650,6 +663,11 @@ impl<'a> Pictures<'a> {
             no_base: 0,
             unusable: 0,
             broken: 0,
+            svg_unreadable: 0,
+            svg_empty: 0,
+            svg_scripts: 0,
+            svg_refs_out: 0,
+            svg_left_out: 0,
         }
     }
 
@@ -739,14 +757,14 @@ impl<'a> Pictures<'a> {
     pub(crate) fn svg(&mut self, markup: String, p: &HPicture) -> Outcome {
         let bytes = markup.into_bytes();
         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
-        let outcome = match self.check(&bytes) {
+        let outcome = match self.check(&bytes, false) {
             Err(o) => o,
-            Ok((_, sha)) if self.by_hash.contains_key(&sha) => {
+            Ok((_, sha, _)) if self.by_hash.contains_key(&sha) => {
                 let i = self.by_hash[&sha];
                 self.join(i, p);
                 Outcome::Asset(i)
             }
-            Ok((mime, sha)) => {
+            Ok((mime, sha, _)) => {
                 if self.unpack(bytes.len()) {
                     let blob = self.extract.then_some(bytes);
                     self.add(mime, sha, p, blob)
@@ -986,6 +1004,8 @@ impl<'a> Pictures<'a> {
             Outcome::NoBase => &mut self.no_base,
             Outcome::Unusable => &mut self.unusable,
             Outcome::Broken => &mut self.broken,
+            Outcome::SvgUnreadable => &mut self.svg_unreadable,
+            Outcome::SvgEmpty => &mut self.svg_empty,
             Outcome::Asset(_) | Outcome::Missing | Outcome::Elsewhere => return,
         };
         *n = n.saturating_add(1);
@@ -1006,10 +1026,11 @@ impl<'a> Pictures<'a> {
             Err(_) => return Outcome::Malformed,
         };
         crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
-        let (mime, sha) = match self.check(&bytes) {
+        let (mime, sha, cleaned) = match self.check(&bytes, true) {
             Ok(found) => found,
             Err(o) => return o,
         };
+        let bytes = cleaned.unwrap_or(bytes);
         // Equal bytes are an asset already: charged once, also past the limit.
         if let Some(&i) = self.by_hash.get(&sha) {
             return Outcome::Asset(i);
@@ -1046,11 +1067,11 @@ impl<'a> Pictures<'a> {
         if let Some(&o) = self.by_part.get(&part.id) {
             return (o, "part");
         }
-        let bytes = part.bytes;
-        let outcome = match self.check(bytes) {
+        let outcome = match self.check(part.bytes, true) {
             Err(o) => o,
-            Ok((_, sha)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, None),
-            Ok((mime, sha)) => {
+            Ok((_, sha, _)) if self.by_hash.contains_key(&sha) => self.add("", sha, p, None),
+            Ok((mime, sha, cleaned)) => {
+                let bytes = cleaned.as_deref().unwrap_or(part.bytes);
                 // The blob is a copy of the part: charged when it is made.
                 if self.extract && !self.unpack(bytes.len()) {
                     Outcome::Unpacked
@@ -1087,11 +1108,23 @@ impl<'a> Pictures<'a> {
     }
 
     /// The type of picture bytes and their hash; the outcome when they are no picture or a
-    /// spacer.
-    fn check(&mut self, bytes: &[u8]) -> Result<(&'static str, String), Outcome> {
+    /// spacer. With `clean`, SVG bytes are read and written again by the allowlist
+    /// ([`htmlparts::clean_svg`]): the cleaned bytes are returned and hashed, as only they
+    /// may become an asset.
+    #[allow(clippy::type_complexity)]
+    fn check(
+        &mut self,
+        bytes: &[u8],
+        clean: bool,
+    ) -> Result<(&'static str, String, Option<Vec<u8>>), Outcome> {
         let Some(mime) = picture_type(bytes) else {
             return Err(Outcome::NotPicture);
         };
+        if clean && mime == "image/svg+xml" {
+            let cleaned = self.clean_svg(bytes)?;
+            let sha = sha256(&cleaned);
+            return Ok((mime, sha, Some(cleaned)));
+        }
         // Before hashing and before any unpacked charge: a spacer is never an asset, and a
         // picture of no size is broken.
         if is_spacer(bytes, mime) {
@@ -1100,7 +1133,36 @@ impl<'a> Pictures<'a> {
         if zero_size(bytes, mime) {
             return Err(Outcome::Broken);
         }
-        Ok((mime, sha256(bytes)))
+        Ok((mime, sha256(bytes), None))
+    }
+
+    /// SVG bytes cleaned by the allowlist, what was left out counted; the outcome when they
+    /// do not parse, draw nothing, or the time ran out while reading them.
+    fn clean_svg(&mut self, bytes: &[u8]) -> Result<Vec<u8>, Outcome> {
+        let budget = self.budget;
+        let mut hit = None;
+        let mut tick = || match budget.check_time() {
+            Ok(()) => true,
+            Err(h) => {
+                hit = Some(h.limit);
+                false
+            }
+        };
+        let file = htmlparts::clean_svg(bytes, self.caps, &mut tick);
+        self.svg_scripts = self.svg_scripts.saturating_add(file.scripts);
+        self.svg_refs_out = self.svg_refs_out.saturating_add(file.refs_out);
+        self.svg_left_out = self.svg_left_out.saturating_add(file.left_out);
+        if file.stopped {
+            self.stopped = Some(hit.unwrap_or("time"));
+            return Err(Outcome::Unread);
+        }
+        if file.unreadable {
+            return Err(Outcome::SvgUnreadable);
+        }
+        match file.markup {
+            Some(m) => Ok(m.into_bytes()),
+            None => Err(Outcome::SvgEmpty),
+        }
     }
 
     /// The asset of checked bytes: an earlier asset with the same bytes, else a new one with
@@ -1239,6 +1301,30 @@ impl<'a> Pictures<'a> {
                     self.malformed
                 ),
                 LossReason::Damaged,
+            );
+        }
+        if self.svg_unreadable > 0 {
+            l.info(
+                &self.place(8),
+                format!(
+                    "{} SVG pictures do not parse as an SVG file (well-formed XML, an svg root \
+                     in the SVG namespace, UTF-8); they were not extracted, as an SVG file is \
+                     written only once it is cleaned of scripts; their alt text is kept",
+                    self.svg_unreadable
+                ),
+                LossReason::Damaged,
+            );
+        }
+        if self.svg_empty > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} SVG pictures stored in the page or its parts draw nothing Rezzer keeps \
+                     (no shape or text outside definitions); no asset was made, their alt text \
+                     is kept",
+                    self.svg_empty
+                ),
+                LossReason::NotImplemented,
             );
         }
         if self.too_large > 0 {

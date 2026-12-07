@@ -17,7 +17,12 @@
 //!   element that wraps the `math` (MediaWiki's hidden wrapper), is the formula's picture: it
 //!   is not read as a picture, its address is the formula's `fallback`. Equal text is the
 //!   positive evidence; only those two places are looked at, so the work per formula is
-//!   constant
+//!   constant. A wrapper holds nothing but the `math` (white space aside) and is hidden, a
+//!   `span` or a `div`: the picture after a paragraph that holds a formula is a picture
+//! - `altimg` (spec 12.4): with TeX it is the formula's fallback (when no `img` is); without
+//!   TeX it is a picture after the formula's characters, read as an `img` `src`
+//! - Links inside a formula (an `a`, a MathML `href`) are counted, their text stays in the
+//!   characters
 //! - Ids on the formula and inside it mark its place, so in-page links to them land
 
 use crate::{NodeId, NodeKind, Ns, work};
@@ -104,6 +109,9 @@ impl Walker<'_> {
                     if let Some(v) = tree.attr(n, "id").filter(|v| !v.is_empty()) {
                         f.ids.push(v.to_owned());
                     }
+                    if tree.attr(n, "href").is_some_and(|h| !h.trim().is_empty()) {
+                        self.math_links = self.math_links.saturating_add(1);
+                    }
                     let annotation = e.ns == Ns::MathMl
                         && matches!(e.local.as_str(), "annotation" | "annotation-xml");
                     if annotation {
@@ -137,7 +145,16 @@ impl Walker<'_> {
         let display = tree
             .attr(id, "display")
             .is_some_and(|d| d.trim().eq_ignore_ascii_case("block"));
-        let fallback = raw.as_deref().and_then(|r| self.fallback_of(id, r));
+        let altimg = tree
+            .attr(id, "altimg")
+            .filter(|a| !a.trim().is_empty())
+            .map(str::to_owned);
+        let fallback = raw
+            .as_deref()
+            .and_then(|r| self.fallback_of(id, r))
+            .or_else(|| raw.as_ref().and(altimg.clone()));
+        // Without TeX the `altimg` is a picture after the characters.
+        let picture = if raw.is_none() { altimg } else { None };
         let text = collapse(&f.text);
         for v in f.ids {
             self.top().inl.push(HInline::Id(v));
@@ -171,6 +188,10 @@ impl Walker<'_> {
                 );
             }
         }
+        if let Some(src) = picture {
+            let alt = tree.attr(id, "alttext").map(str::to_owned);
+            self.picture_at(id, Some(src), Vec::new(), "altimg", alt);
+        }
         true
     }
 
@@ -180,7 +201,12 @@ impl Walker<'_> {
         let tree = self.tree;
         let mut places = vec![self.next_element(math)];
         if let Some(p) = tree.parent(math)
-            && tree.element(p).is_some()
+            && let Some(e) = tree.element(p)
+            && (matches!(e.local.as_str(), "span" | "div") || self.hidden.is_hidden(p))
+            && tree.children(p).iter().all(|&c| {
+                work::add(1);
+                c == math || matches!(tree.kind(c), NodeKind::Text(t) if t.trim_ascii().is_empty())
+            })
         {
             places.push(self.next_element(p));
         }

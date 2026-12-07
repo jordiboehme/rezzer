@@ -329,6 +329,45 @@ pub(crate) fn base_dropped(
     }
 }
 
+/// What the SVG serialiser left out of the inline SVG pictures and the SVG files the page
+/// carries, added up (one loss per kind).
+pub(crate) fn svg(scripts: u32, refs_out: u32, left_out: u32, l: &mut Losses) {
+    if scripts > 0 {
+        l.info(
+            crate::assets::PICTURES,
+            format!(
+                "{scripts} scripts, event handlers, script addresses and style code that \
+                 imports other style sheets or may run code were left out of the SVG \
+                 pictures; they are not run"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if refs_out > 0 {
+        l.info(
+            crate::assets::PICTURES,
+            format!(
+                "{refs_out} references to shapes outside the picture, to pictures at other \
+                 addresses or to data: addresses were left out of the SVG pictures; what they \
+                 show is missing there"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if left_out > 0 {
+        l.info(
+            crate::assets::PICTURES,
+            format!(
+                "{left_out} parts of the SVG pictures that Rezzer does not write into a picture \
+                 file (style sheets, style and class attributes, url() values naming other \
+                 files, unknown elements and attributes) were left out; the drawing may look \
+                 different"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+}
+
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
 /// [`WalkFacts`] does not compile here until it has its loss.
 pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
@@ -350,9 +389,33 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         empty_mains: _,
         pictures_in_code,
         foreign_parts,
-        svg_scripts,
-        svg_refs_out,
+        // Said with the SVG files the page carries ([`svg`]), from lib.rs.
+        svg_scripts: _,
+        svg_refs_out: _,
+        svg_left_out: _,
+        math_links,
+        object_fallback_parts,
     } = facts;
+    if *math_links > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{math_links} links inside formulas were left out; their text is kept in the \
+                 formula"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if *object_fallback_parts > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{object_fallback_parts} links and pictures in the fallback of object pictures \
+                 were not read; the fallback text is the picture's alt text"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
     if *foreign_parts > 0 {
         l.info(
             BODY,
@@ -361,28 +424,6 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
                  limit lifted them out) and were left out"
             ),
             LossReason::Limit,
-        );
-    }
-    if *svg_scripts > 0 {
-        l.info(
-            crate::assets::PICTURES,
-            format!(
-                "{svg_scripts} scripts, event handlers, script addresses and style code that \
-                 imports other style sheets or may run code were left out of the inline SVG \
-                 pictures; they are not run"
-            ),
-            LossReason::NotImplemented,
-        );
-    }
-    if *svg_refs_out > 0 {
-        l.info(
-            crate::assets::PICTURES,
-            format!(
-                "{svg_refs_out} references to shapes outside the picture or to data: \
-                 addresses were left out of the inline SVG pictures; what they show is missing \
-                 there"
-            ),
-            LossReason::NotImplemented,
         );
     }
     if *pictures_in_code > 0 {
@@ -531,6 +572,9 @@ mod tests {
             foreign_parts: 1,
             svg_scripts: 1,
             svg_refs_out: 1,
+            svg_left_out: 1,
+            math_links: 1,
+            object_fallback_parts: 1,
         }
     }
 
@@ -546,6 +590,7 @@ mod tests {
         let full = all_set();
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
+        // The three SVG counts are said by `svg` with the files' counts.
         assert_eq!(all.len(), 15, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
@@ -562,8 +607,11 @@ mod tests {
         assert_eq!(one(|w| w.raw_markup = 1), 1);
         assert_eq!(one(|w| w.not_read = 1), 1);
         assert_eq!(one(|w| w.foreign_parts = 1), 1);
-        assert_eq!(one(|w| w.svg_scripts = 1), 1);
-        assert_eq!(one(|w| w.svg_refs_out = 1), 1);
+        assert_eq!(one(|w| w.svg_scripts = 1), 0);
+        assert_eq!(one(|w| w.svg_refs_out = 1), 0);
+        assert_eq!(one(|w| w.svg_left_out = 1), 0);
+        assert_eq!(one(|w| w.math_links = 1), 1);
+        assert_eq!(one(|w| w.object_fallback_parts = 1), 1);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

@@ -384,9 +384,40 @@ impl Walker<'_> {
         if !image_object(tree, id) {
             return false;
         }
+        // An address that can give no picture (a script or another scheme that names no
+        // file): no picture, so the fallback is read in place as for any object.
         let data = tree.attr(id, "data").map(str::to_owned);
+        if data.as_deref().is_some_and(|d| {
+            !matches!(
+                super::svg::clean_scheme(d).as_deref(),
+                None | Some("http" | "https" | "file" | "data" | "cid")
+            )
+        }) {
+            return false;
+        }
         let fallback = collapse(&super::table::node_text(tree, id));
         let fallback = (!fallback.is_empty()).then_some(fallback);
+        // The fallback is the alt text: its links and pictures are not read, counted.
+        let mut stack: Vec<NodeId> = tree.children(id).to_vec();
+        while let Some(n) = stack.pop() {
+            crate::work::add(1);
+            if let Some(e) = tree.element(n) {
+                let part = match e.local.as_str() {
+                    "a" | "area" => tree.attr(n, "href").is_some(),
+                    "img" | "picture" | "svg" | "object" | "video" | "audio" | "embed" => true,
+                    _ => false,
+                };
+                if part {
+                    self.object_fallback_parts = self.object_fallback_parts.saturating_add(1);
+                }
+                if !matches!(
+                    e.local.as_str(),
+                    "picture" | "svg" | "object" | "video" | "audio"
+                ) {
+                    stack.extend(tree.children(n).iter().copied());
+                }
+            }
+        }
         self.picture_at(id, data, Vec::new(), "data", fallback);
         true
     }

@@ -382,7 +382,15 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         );
     }
 
+    let (mut svg_scripts, mut svg_refs_out, mut svg_left_out) = (
+        walked.facts.svg_scripts,
+        walked.facts.svg_refs_out,
+        walked.facts.svg_left_out,
+    );
     if let Some(pics) = mapper.pics.take() {
+        svg_scripts = svg_scripts.saturating_add(pics.svg_scripts);
+        svg_refs_out = svg_refs_out.saturating_add(pics.svg_refs_out);
+        svg_left_out = svg_left_out.saturating_add(pics.svg_left_out);
         pics.losses(
             &mut l,
             assets::ListingNote {
@@ -402,6 +410,18 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.pictures = std::mem::take(&mut mapper.notes);
     out.page.picture_sources = std::mem::take(&mut mapper.picture_lists);
     out.embedded = std::mem::take(&mut mapper.picture_embedded);
+    losses::svg(svg_scripts, svg_refs_out, svg_left_out, &mut l);
+    if mapper.formula_fallbacks > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} fallback pictures of formulas with TeX (an img with the TeX as alt text, or \
+                 an altimg) were left out; the TeX is kept",
+                mapper.formula_fallbacks
+            ),
+            LossReason::NotImplemented,
+        );
+    }
     if mapper.formulas_without_tex > 0 {
         l.info(
             losses::BODY,

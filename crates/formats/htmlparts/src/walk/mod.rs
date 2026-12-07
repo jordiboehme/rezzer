@@ -52,6 +52,7 @@ use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{CellShape, Chunks, TableMarks};
 pub use media::{HPicture, Listed, SvgFacts};
 use rope::Inls;
+pub use svg::{SvgFile, clean_svg};
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
 
@@ -190,6 +191,16 @@ pub struct WalkFacts {
     /// References inside inline SVG pictures left out of their bytes: `use` of a shape
     /// outside the picture, and `data:` references.
     pub svg_refs_out: u32,
+    /// Other elements and attributes left out of the inline SVG pictures' bytes because they
+    /// are not on the serialiser's lists (style sheets, `style` and `class` attributes,
+    /// `url()` values naming other files, unknown names, `xml:base`).
+    pub svg_left_out: u32,
+    /// Links inside formulas (an `a` or a MathML `href`): their text is kept in the formula's
+    /// characters, the link is not.
+    pub math_links: u32,
+    /// Links and pictures in the fallback of an `object` that is a picture: its fallback is
+    /// the picture's alt text, they are not read.
+    pub object_fallback_parts: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
     /// Table descriptions and picture captions (`aria-describedby` text) left out because the
@@ -737,6 +748,11 @@ struct Walker<'a> {
     svg_scripts: u32,
     svg_refs_out: u32,
     foreign_parts: u32,
+    /// [`WalkFacts::svg_left_out`], [`WalkFacts::math_links`],
+    /// [`WalkFacts::object_fallback_parts`].
+    svg_left_out: u32,
+    math_links: u32,
+    object_fallback_parts: u32,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -874,6 +890,9 @@ pub fn walk(
         svg_scripts: 0,
         svg_refs_out: 0,
         foreign_parts: 0,
+        svg_left_out: 0,
+        math_links: 0,
+        object_fallback_parts: 0,
         stopped: false,
     };
     let mut stopped = false;
@@ -1081,6 +1100,9 @@ pub fn walk(
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
             svg_refs_out: w.svg_refs_out,
+            svg_left_out: w.svg_left_out,
+            math_links: w.math_links,
+            object_fallback_parts: w.object_fallback_parts,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,

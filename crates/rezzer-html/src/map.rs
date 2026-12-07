@@ -182,6 +182,9 @@ pub(crate) struct Mapper<'a> {
     pub(crate) picture_lists: Vec<Vec<String>>,
     /// Formulas the page gives no TeX for: their characters are written as code.
     pub(crate) formulas_without_tex: u32,
+    /// Formulas with TeX whose fallback picture (an `img` with the TeX as alt text, or an
+    /// `altimg`) was left out.
+    pub(crate) formula_fallbacks: u32,
     /// Inline SVG pictures not serialised: the page's SVG total was reached.
     pub(crate) svg_over_total: u32,
     /// Inline SVG pictures that draw nothing the page holds: no asset.
@@ -256,6 +259,7 @@ impl<'a> Mapper<'a> {
             sources_cache: std::collections::HashMap::new(),
             picture_lists: Vec::new(),
             formulas_without_tex: 0,
+            formula_fallbacks: 0,
             svg_over_total: 0,
             svg_empty: 0,
             media_before: (0, 0),
@@ -682,8 +686,16 @@ impl<'a> Mapper<'a> {
                 });
             }
             HBlock::Table(t) => self.table(t, out, marks),
-            HBlock::Math { latex, text, .. } => match latex.filter(|l| !l.is_empty()) {
+            HBlock::Math {
+                latex,
+                text,
+                fallback,
+                ..
+            } => match latex.filter(|l| !l.is_empty()) {
                 Some(latex) => {
+                    if fallback.is_some() {
+                        self.formula_fallbacks = self.formula_fallbacks.saturating_add(1);
+                    }
                     if self.charge_text(latex.len()) && self.charge() {
                         out.push(Block::Math {
                             latex,
@@ -1049,10 +1061,18 @@ impl<'a> Mapper<'a> {
                         out.push(Inline::AnchorMark { anchor });
                     }
                 }
-                HInline::Math { latex, text, .. } => {
+                HInline::Math {
+                    latex,
+                    text,
+                    fallback,
+                    ..
+                } => {
                     self.gap = Gap::None;
                     match latex.filter(|l| !l.is_empty()) {
                         Some(latex) => {
+                            if fallback.is_some() {
+                                self.formula_fallbacks = self.formula_fallbacks.saturating_add(1);
+                            }
                             if self.charge_text(latex.len()) && self.charge() {
                                 out.push(Inline::Math { latex });
                             }

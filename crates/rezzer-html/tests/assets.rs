@@ -321,7 +321,7 @@ fn type_comes_from_the_bytes() {
     assert_eq!(one_asset(&body).mime, "image/jpeg");
     // SVG, percent-encoded.
     let body = read(
-        "<img src=\"data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E\">",
+        "<img src=\"data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%3E%3Crect%20width%3D%221%22/%3E%3C/svg%3E\">",
     );
     assert_eq!(one_asset(&body).mime, "image/svg+xml");
     // Bytes that are no picture type Rezzer knows: no asset, said, the picture marked.
@@ -349,7 +349,9 @@ fn type_comes_from_the_bytes() {
         (b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0", "image/bmp"),
         (b"\0\0\x01\0\x01\0\x10\x10", "image/x-icon"),
         (
-            b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- c --><svg/>",
+            // An SVG file must also parse and draw to be an asset (B7c fix round 1).
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- c --><svg \
+              xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"1\"/></svg>",
             "image/svg+xml",
         ),
     ];
