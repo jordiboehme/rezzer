@@ -291,6 +291,11 @@ pub struct Part {
     /// The id of the nearest `message/rfc822` part this part is inside; `None` for the parts
     /// of the message itself (a `message/rfc822` part included).
     pub in_message: Option<String>,
+    /// The type (`multipart/mixed`, `multipart/encrypted`, lowercase, without parameters) of
+    /// the multipart the part is a direct child of; `None` for a body that is in no multipart
+    /// (a message's own single part, the single part of a nested message). Multiparts are not
+    /// listed, so this is how a reader knows, for example, that a part is encrypted (RFC 1847).
+    pub multipart: Option<String>,
     bytes: Option<Vec<u8>>,
 }
 
@@ -382,6 +387,7 @@ pub fn parse(bytes: &[u8], caps: &Caps) -> Result<Message, MimeError> {
         parts: Vec::new(),
         problems: Vec::new(),
         unterminated: false,
+        multipart: None,
         total_cut: None,
     };
     if root_cut {
@@ -516,6 +522,8 @@ struct Walk<'c> {
     parts: Vec<Part>,
     problems: Vec<Problem>,
     unterminated: bool,
+    /// The type of the multipart whose children are being visited.
+    multipart: Option<String>,
     /// The first part whose header block the total header cap cut, its offset, how many
     /// blocks it cut, and the first [`MAX_LISTED_CUTS`] ids.
     total_cut: Option<(String, u64, u64, Vec<String>)>,
@@ -571,9 +579,15 @@ impl Walk<'_> {
         if part.flags().contains(PartFlags::UNTERMINATED) {
             self.unterminated = true;
         }
+        let multipart = part.content_type().map(|ct| match ct.subtype() {
+            Some(subtype) => format!("{}/{}", ct.ctype(), subtype).to_ascii_lowercase(),
+            None => ct.ctype().to_ascii_lowercase(),
+        });
+        let outer = std::mem::replace(&mut self.multipart, multipart);
         for (index, child) in part.children().enumerate() {
             self.visit(child, child_id(prefix, index + 1), depth, false, in_message);
         }
+        self.multipart = outer;
     }
 
     fn visit(
@@ -607,7 +621,10 @@ impl Walk<'_> {
                     self.container(root, &id, depth.saturating_add(2), Some(&id));
                 } else {
                     let child = child_id(&id, 1);
+                    // The body of a nested message is in no multipart.
+                    let outer = self.multipart.take();
                     self.visit(root, child, depth.saturating_add(1), true, Some(&id));
+                    self.multipart = outer;
                 }
             }
             _ => self.leaf(part, id, depth, in_message),
@@ -716,6 +733,7 @@ impl Walk<'_> {
             filename,
             headers: header_fields(&part),
             in_message: in_message.map(str::to_string),
+            multipart: self.multipart.clone(),
             bytes,
         });
     }

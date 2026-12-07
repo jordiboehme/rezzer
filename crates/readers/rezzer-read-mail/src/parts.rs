@@ -64,12 +64,15 @@ fn is_forward(part: &Part) -> bool {
 }
 
 /// Whether `part` is shown as body text: a text or HTML part in the body lists of its
-/// message (RFC 8621 section 4.1.4, as `mimeparts` gives them). Such a part is never in the
-/// parts table and never derived; every other part of the scope is listed. The body choice
-/// (Task 10b-1) picks among these parts only, so no part is both or neither.
+/// message (RFC 8621 section 4.1.4, as `mimeparts` gives them) that has its bytes. Such a part
+/// is never in the parts table and never derived; every other part of the scope is listed. A
+/// body part without bytes (cut by a cap, or a header block cut so that its type is not known)
+/// shows nothing, so it is listed with its loss. The body choice (Task 10b-1) picks among
+/// these parts only, so no part is both or neither.
 pub(crate) fn is_body_text(part: &Part) -> bool {
     in_scope(part)
         && !is_forward(part)
+        && part.bytes().is_some()
         && matches!(
             part.role,
             PartRole::TextBody | PartRole::HtmlBody | PartRole::Copied
@@ -95,7 +98,15 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 
 /// The losses of the problems the parse names, one per problem, in problem order: the
 /// problems of the mail's own header block through [`header_loss`], those of its parts here.
-/// A problem of a part inside a forward is the forward's own read's (none here).
+///
+/// Per-part problems name one part and say nothing about any other: `DepthCut`,
+/// `PartTooLarge`, `BadTransferEncoding`, `HeaderTooLarge`, `SearchCut` (each multipart the
+/// spent budget leaves closed has its own), `Malformed` and `UnknownCharset`. One of a part
+/// inside a forward is the forward's own read's (none here): the forward is read again from
+/// its bytes, which that problem does not touch. Whole-parse problems are always reported:
+/// `PartsCut`, `Unterminated`, `ListCut`, and `HeadersTotalCut`, whose `part` names only the
+/// first block of a cut that runs on in document order, past the end of a forward into the
+/// mail's own parts.
 ///
 /// A mail whose body is one part (no multipart) has that part as `1` at depth 0, and its
 /// header block is the mail's own: `mimeparts` names damage found there (`no_blank_line`)
@@ -110,12 +121,13 @@ pub(crate) fn problem_losses(message: &Message, caps: &Caps) -> Vec<Loss> {
         .problems
         .iter()
         .filter_map(|problem| {
-            if problem_part(problem).is_some_and(|id| inside_forward(id, &forwards)) {
+            let per_part = !matches!(problem, Problem::HeadersTotalCut { .. });
+            if per_part && problem_part(problem).is_some_and(|id| inside_forward(id, &forwards)) {
                 return None;
             }
             let top = single.then(|| as_top_block(problem)).flatten();
             let problem = top.as_ref().unwrap_or(problem);
-            Some(header_loss(problem, caps).unwrap_or_else(|| part_loss(problem, caps)))
+            Some(header_loss(problem, caps).unwrap_or_else(|| part_loss(problem, caps, &forwards)))
         })
         .collect()
 }
@@ -160,7 +172,7 @@ fn as_top_block(problem: &Problem) -> Option<Problem> {
 /// The loss of a problem that is not one of the mail's own header block. Cuts and damage
 /// are Info; a part over the size limit, a header block over its cap and a multipart without
 /// its end are Warnings (a whole part, or the fields that say what it is, are missing).
-fn part_loss(problem: &Problem, caps: &Caps) -> Loss {
+fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
     let at = |part: &str| format!("part/{part}");
     match problem {
         Problem::DepthCut { part } => loss(
@@ -223,8 +235,14 @@ fn part_loss(problem: &Problem, caps: &Caps) -> Loss {
             LossReason::Limit,
             Severity::Info,
         ),
-        Problem::HeadersTotalCut { part, parts, .. } => loss(
-            &at(part),
+        Problem::HeadersTotalCut {
+            part, parts, ids, ..
+        } => loss(
+            // The first cut block of the mail itself; `ids` lists only the first
+            // `MAX_LISTED_CUTS`, so without one there the cut is named for the parts.
+            &ids.iter()
+                .find(|id| !inside_forward(id, forwards))
+                .map_or_else(|| "parts".to_string(), |id| at(id)),
             format!(
                 "the header bytes of the mail are over the limit of {} bytes: from part \
                  {part} on, {parts} header blocks are not read whole and their parts are not \
@@ -267,6 +285,7 @@ fn part_loss(problem: &Problem, caps: &Caps) -> Loss {
 enum Kind {
     Forward,
     Encrypted,
+    MaybeEncrypted,
     Signature,
     Inline,
     Attachment,
@@ -279,6 +298,7 @@ impl Kind {
         match self {
             Kind::Forward => "forward",
             Kind::Encrypted => "encrypted",
+            Kind::MaybeEncrypted => "may be encrypted",
             Kind::Signature => "signature",
             Kind::Inline => "inline",
             Kind::Attachment => "attachment",
@@ -295,72 +315,87 @@ const SIGNATURE_TYPES: [&str; 3] = [
     "application/x-pkcs7-signature",
 ];
 
-/// Whether `part` is S/MIME enveloped (encrypted) data, RFC 8551 section 3.2.2 (and
-/// `authEnveloped-data` of RFC 8551 section 3.4, compared without case).
-fn is_smime_encrypted(part: &Part) -> bool {
-    matches!(
+/// The `smime-type` values of RFC 8551 section 3.2.2 that say the data is encrypted
+/// (`authEnveloped-data` of section 3.4 too), compared without case.
+const SMIME_ENCRYPTED: [&str; 2] = ["enveloped-data", "authenveloped-data"];
+
+/// The `smime-type` values of RFC 8551 section 3.2.2 that say the data is not encrypted.
+const SMIME_PLAIN: [&str; 3] = ["signed-data", "certs-only", "compressed-data"];
+
+/// Whether `part` is surely encrypted, may be encrypted, or neither: an S/MIME part
+/// (`application/pkcs7-mime` or its older `x-` form) is encrypted when its `smime-type` says
+/// so, plain when it names one of the other kinds, and may be encrypted without a
+/// `smime-type` or with one RFC 8551 does not define (RFC 8551 section 3.2.2 makes it
+/// optional for older senders, so the type alone does not tell).
+fn smime(part: &Part) -> Option<Kind> {
+    if !matches!(
         part.media_type.as_str(),
         "application/pkcs7-mime" | "application/x-pkcs7-mime"
-    ) && part.params.iter().any(|(name, value)| {
-        name == "smime-type"
-            && (value.eq_ignore_ascii_case("enveloped-data")
-                || value.eq_ignore_ascii_case("authenveloped-data"))
-    })
+    ) {
+        return None;
+    }
+    let smime_type = part
+        .params
+        .iter()
+        .find(|(name, _)| name == "smime-type")
+        .map(|(_, value)| value.as_str());
+    let is =
+        |list: &[&str]| smime_type.is_some_and(|v| list.iter().any(|t| v.eq_ignore_ascii_case(t)));
+    if is(&SMIME_ENCRYPTED) {
+        Some(Kind::Encrypted)
+    } else if is(&SMIME_PLAIN) {
+        None
+    } else {
+        Some(Kind::MaybeEncrypted)
+    }
 }
 
-/// The id of the part after `id` in the same multipart (`2.1` gives `2.2`).
-fn next_sibling(id: &str) -> Option<String> {
-    let (prefix, last) = match id.rsplit_once('.') {
-        Some((prefix, last)) => (Some(prefix), last),
-        None => (None, id),
-    };
-    let next = last.parse::<u64>().ok()?.checked_add(1)?;
-    Some(match prefix {
-        Some(prefix) => format!("{prefix}.{next}"),
-        None => next.to_string(),
-    })
+/// The id of the multipart that holds part `id` (`2.1` gives `2`); `None` for the mail's own
+/// multipart.
+fn holder(id: &str) -> Option<&str> {
+    id.rsplit_once('.').map(|(prefix, _)| prefix)
 }
 
-/// The encrypted parts of the mail itself, and one loss per encrypted container.
+/// The encrypted parts of the mail itself and those that may be, with one loss per
+/// encrypted container.
 ///
-/// A `multipart/encrypted` (RFC 1847) is not listed itself (`mimeparts` lists leaves only):
-/// with PGP (RFC 3156) its first part is the `application/pgp-encrypted` control part and the
-/// second holds the ciphertext; a top-level one with another protocol is found by the mail's
-/// own `Content-Type`, and all its parts are encrypted. An S/MIME part is encrypted when its
-/// `smime-type` says enveloped data. A `multipart/signed` is not encrypted: it is read.
-fn encrypted_parts(message: &Message, losses: &mut Vec<Loss>) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
+/// Every part of a `multipart/encrypted` (RFC 1847, whatever its protocol: PGP of RFC 3156 or
+/// another) is encrypted, and the container gets one Encrypted loss, at `body` for the mail's
+/// own multipart, else at `part/<id of the multipart>`. An S/MIME part ([`smime`]) gets an
+/// Encrypted loss when it is surely encrypted, an Uncertain one when it may be. A
+/// `multipart/signed` is not encrypted: it is read.
+fn encrypted_parts(message: &Message, losses: &mut Vec<Loss>) -> Vec<(String, Kind)> {
+    let mut found: Vec<(String, Kind)> = Vec::new();
+    let mut containers: Vec<Option<&str>> = Vec::new();
     for part in message.parts.iter().filter(|p| in_scope(p)) {
-        if is_smime_encrypted(part) {
-            ids.push(part.id.clone());
-            losses.push(encrypted_loss(&format!("part/{}", part.id)));
-        } else if part.media_type == "application/pgp-encrypted" {
-            ids.push(part.id.clone());
-            let payload = next_sibling(&part.id)
-                .filter(|next| message.parts.iter().any(|p| &p.id == next && in_scope(p)));
-            let at = payload.clone().unwrap_or_else(|| part.id.clone());
-            losses.push(encrypted_loss(&format!("part/{at}")));
-            ids.extend(payload);
+        if part.multipart.as_deref() == Some("multipart/encrypted") {
+            found.push((part.id.clone(), Kind::Encrypted));
+            let container = holder(&part.id);
+            if !containers.contains(&container) {
+                containers.push(container);
+                let at = container.map_or_else(|| "body".to_string(), |id| format!("part/{id}"));
+                losses.push(encrypted_loss(&at));
+            }
+        } else if let Some(kind) = smime(part) {
+            found.push((part.id.clone(), kind));
+            let at = format!("part/{}", part.id);
+            losses.push(if kind == Kind::Encrypted {
+                encrypted_loss(&at)
+            } else {
+                loss(
+                    &at,
+                    MAYBE_ENCRYPTED.to_string(),
+                    LossReason::Uncertain,
+                    Severity::Warning,
+                )
+            });
         }
     }
-    let top_encrypted = message.header("Content-Type").is_some_and(|value| {
-        value
-            .trim_start()
-            .to_ascii_lowercase()
-            .starts_with("multipart/encrypted")
-    });
-    let top_parts = || {
-        message
-            .parts
-            .iter()
-            .filter(|p| in_scope(p) && !p.id.contains('.'))
-    };
-    if top_encrypted && !top_parts().any(|p| ids.contains(&p.id)) {
-        ids.extend(top_parts().map(|p| p.id.clone()));
-        losses.push(encrypted_loss("body"));
-    }
-    ids
+    found
 }
+
+/// The loss of an S/MIME part that may be encrypted.
+pub(crate) const MAYBE_ENCRYPTED: &str = "may be encrypted, not decrypted";
 
 fn encrypted_loss(location: &str) -> Loss {
     loss(
@@ -377,11 +412,16 @@ fn encrypted_loss(location: &str) -> Loss {
 ///
 /// Derived (read as documents of their own): every forward that has its bytes and is within
 /// the container depth (`ctx.depth` against `Limits::max_container_depth`); every attachment
-/// (a part with a file name or an `attachment` disposition) that has its bytes; and every
+/// (a part with a file name or an `attachment` disposition) that has its bytes, whether or not
+/// Rezzer has a reader for it (the spec: each attachment is a document, one that says it
+/// is not read when no reader fits, so every `has_attachment` link has its target); and every
 /// other part that has its bytes and that `ctx.reads` says Rezzer has a reader for (a
-/// calendar, a vCard, a delivery report). Never derived: body text, encrypted parts, detached
-/// signatures (listed, as spec section 5 lists them), and parts without bytes (cut or in an
-/// unknown transfer encoding; their problem is the loss). A part without bytes has no size,
+/// calendar, a vCard, a delivery report). `ctx.reads` decides only for those other parts.
+/// One exception: a picture shown in the body (`MediaBody`) is `inline`, not an attachment,
+/// even with a file name: it is derived only when `ctx.reads` says so (Task 10b-2 places such
+/// pictures in the body). Never derived: body text, encrypted parts and parts that may be,
+/// detached signatures (listed, as spec section 5 lists them), and parts without bytes (cut
+/// or in an unknown transfer encoding; their problem is the loss). A part without bytes has no size,
 /// hash or key: nothing is written in place of a value that is not known.
 pub(crate) fn read_parts(
     message: &Message,
@@ -430,7 +470,7 @@ pub(crate) fn read_parts(
                 Severity::Warning,
             )),
             Kind::Forward => forward(part, bytes, &mut out, losses),
-            Kind::Encrypted | Kind::Signature => {}
+            Kind::Encrypted | Kind::MaybeEncrypted | Kind::Signature => {}
             Kind::Attachment => attachment(part, bytes, &mut out),
             Kind::Inline | Kind::NotShown | Kind::Other => {
                 if (ctx.reads)(bytes, &part.media_type) {
@@ -471,11 +511,11 @@ fn row<'a>(cells: impl IntoIterator<Item = &'a str>) -> Vec<Cell> {
         .collect()
 }
 
-fn kind(part: &Part, encrypted: &[String]) -> Kind {
+fn kind(part: &Part, encrypted: &[(String, Kind)]) -> Kind {
     if is_forward(part) {
         Kind::Forward
-    } else if encrypted.contains(&part.id) {
-        Kind::Encrypted
+    } else if let Some((_, kind)) = encrypted.iter().find(|(id, _)| *id == part.id) {
+        *kind
     } else if SIGNATURE_TYPES.contains(&part.media_type.as_str()) {
         Kind::Signature
     } else if part.role == PartRole::MediaBody {
@@ -582,10 +622,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_sibling_counts_the_last_segment() {
-        assert_eq!(next_sibling("1").as_deref(), Some("2"));
-        assert_eq!(next_sibling("2.1").as_deref(), Some("2.2"));
-        assert_eq!(next_sibling("x"), None);
+    fn holder_drops_the_last_segment() {
+        assert_eq!(holder("1"), None);
+        assert_eq!(holder("2.1"), Some("2"));
+        assert_eq!(holder("2.3.1"), Some("2.3"));
     }
 
     #[test]
@@ -647,7 +687,7 @@ mod tests {
                 label: "x".into(),
             },
         ] {
-            let loss = part_loss(&problem, &caps);
+            let loss = part_loss(&problem, &caps, &[]);
             let warning = matches!(
                 problem,
                 Problem::PartTooLarge { .. }

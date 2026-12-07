@@ -1259,3 +1259,55 @@ Deepest text.
     );
     assert_eq!(part(&mail, "2.2").filename.as_deref(), Some("inner.pdf"));
 }
+
+#[test]
+fn parts_name_the_multipart_they_are_in() {
+    let mail = message(
+        r#"From: a@example.com
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: text/plain
+
+See below.
+--outer
+Content-Type: multipart/encrypted; boundary="enc"; protocol="application/x-other"
+
+--enc
+Content-Type: application/x-other
+
+control
+--enc
+Content-Type: application/octet-stream
+
+cipher
+--enc--
+--outer
+Content-Type: message/rfc822
+
+From: c@example.net
+Subject: Single
+
+Single part.
+--outer--
+"#,
+        &Caps::default(),
+    );
+    let parents: Vec<(&str, Option<&str>)> = mail
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.multipart.as_deref()))
+        .collect();
+    assert_eq!(
+        parents,
+        vec![
+            ("1", Some("multipart/mixed")),
+            ("2.1", Some("multipart/encrypted")),
+            ("2.2", Some("multipart/encrypted")),
+            ("3", Some("multipart/mixed")),
+            ("3.1", None),
+        ]
+    );
+    let single = message("From: a@example.com\n\nText.\n", &Caps::default());
+    assert_eq!(single.parts[0].multipart, None);
+}

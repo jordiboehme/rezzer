@@ -17,8 +17,9 @@
 mod envelope;
 mod parts;
 
-/// The deepest nesting of MIME containers read below a mail's own body (the `max_depth` of
-/// the mail's [`mimeparts::Caps`]). 10: the `mimeparts` default of 4 holds a mixed plus
+/// The deepest nesting of MIME containers read in a mail, the mail's own multipart counted
+/// (the `max_depth` of the mail's [`mimeparts::Caps`]: a mail of 10 nested multiparts is read
+/// whole, one of 11 is cut). 10: the `mimeparts` default of 4 holds a mixed plus
 /// alternative plus related tree, and each `message/rfc822` adds 2 (the forward part and the
 /// multipart of the forwarded mail), so 4 + 2 x 3 lets every forward level the default
 /// `Limits::max_container_depth` (3) allows fit. A deeper hostile mail costs a boundary search

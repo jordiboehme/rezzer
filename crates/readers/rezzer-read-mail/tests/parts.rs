@@ -619,13 +619,38 @@ fn depth_losses(read: &MailRead) -> Vec<&Loss> {
 }
 
 #[test]
-fn ordinary_forward_is_not_cut_by_depth() {
+fn mail_mime_depth_holds_every_forward_level() {
     assert!(
         MAIL_MIME_DEPTH >= 4 + 2 * Limits::default().max_container_depth,
         "every forward level the container depth allows fits"
     );
+}
+
+/// The caps the reader parses a mail with under the default limits.
+fn read_caps() -> mimeparts::Caps {
+    mimeparts::Caps {
+        max_depth: MAIL_MIME_DEPTH,
+        max_part_bytes: Limits::default().max_file_bytes,
+        ..mimeparts::Caps::default()
+    }
+}
+
+/// The `DepthCut` problems of the parse the reader makes. The read itself does not show a
+/// cut inside a forward (the forward's own read does), so the parse is checked directly.
+fn depth_cuts(mail: &[u8]) -> Vec<mimeparts::Problem> {
+    mimeparts::parse(mail, &read_caps())
+        .expect("a mail")
+        .problems
+        .into_iter()
+        .filter(|p| matches!(p, mimeparts::Problem::DepthCut { .. }))
+        .collect()
+}
+
+#[test]
+fn ordinary_forward_is_not_cut_by_depth() {
     // mixed, alternative, a forwarded mixed plus alternative mail.
     let one = crlf(&forwards_nested(1));
+    assert_eq!(depth_cuts(&one), vec![]);
     let r = read(&one);
     assert!(
         depth_losses(&r).is_empty(),
@@ -643,6 +668,7 @@ fn ordinary_forward_is_not_cut_by_depth() {
             .any(|p| matches!(p, mimeparts::Problem::DepthCut { .. })),
         "the mimeparts default would cut it"
     );
+    assert_eq!(depth_cuts(&deep), vec![], "the read caps hold it");
     let r = read(&deep);
     assert!(
         depth_losses(&r).is_empty(),
@@ -1041,4 +1067,152 @@ abc
     // A part without bytes is listed without a size and not derived.
     assert!(r.derived.is_empty());
     assert_eq!(parts_table(&r)[1][3], "");
+}
+
+/// A header field of `bytes` bytes, under the 256 KiB block cap.
+fn pad(bytes: usize) -> String {
+    format!("X-Pad: {}", "p".repeat(bytes))
+}
+
+#[test]
+fn headers_cut_from_inside_a_forward_on_are_named_for_the_mail_itself() {
+    // The forward's 20 parts each have 250 KB of header: the 4 MiB cap of all header bytes
+    // is passed at its 17th part, and the cut runs on into the mail's own part 3.
+    let mut inner = String::new();
+    for i in 0..20 {
+        inner.push_str(&format!(
+            "--in\n{}\nContent-Type: text/plain\n\nInner {i}.\n",
+            pad(250_000)
+        ));
+    }
+    let mail = crlf(&format!(
+        "From: a@example.com
+Subject: big headers
+Message-ID: <big@example.com>
+Content-Type: multipart/mixed; boundary=\"out\"
+
+--out
+Content-Type: text/plain
+
+Outer words.
+--out
+Content-Type: message/rfc822
+
+From: b@example.net
+Subject: inner
+Message-ID: <inner-big@example.net>
+Content-Type: multipart/mixed; boundary=\"in\"
+
+{inner}--in--
+--out
+{}
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename=\"after.bin\"
+
+after
+--out--
+",
+        pad(250_000)
+    ));
+    let problems = mimeparts::parse(&mail, &read_caps())
+        .expect("a mail")
+        .problems;
+    let cut = problems
+        .iter()
+        .find_map(|p| match p {
+            mimeparts::Problem::HeadersTotalCut { part, ids, .. } => Some((part, ids)),
+            _ => None,
+        })
+        .expect("the total header cap cuts");
+    assert!(
+        cut.0.starts_with("2."),
+        "the cut starts in the forward: {cut:?}"
+    );
+    assert!(cut.1.contains(&"3".to_string()), "{cut:?}");
+    let r = read(&mail);
+    assert!(listed(&r).contains(&"3".to_string()), "{:?}", listed(&r));
+    assert!(
+        r.derived.iter().all(|d| d.part != "3"),
+        "part 3 has no bytes"
+    );
+    let losses = losses_at(&r, "part/3");
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert_ne!(r.outcome.completeness, Completeness::Complete);
+}
+
+#[test]
+fn nested_encryption_of_another_protocol_is_a_named_loss() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: secret inside
+Message-ID: <nested-enc@example.com>
+Content-Type: multipart/mixed; boundary=\"o\"
+
+--o
+Content-Type: text/plain
+
+Read the part below.
+--o
+Content-Type: multipart/encrypted; boundary=\"e\"; protocol=\"application/x-other\"
+
+--e
+Content-Type: application/x-other
+
+control
+--e
+Content-Type: application/octet-stream; name=\"secret.bin\"
+Content-Disposition: attachment; filename=\"secret.bin\"
+
+cipher
+--e--
+--o--
+",
+    );
+    let r = read(&mail);
+    let losses = losses_with(&r, LossReason::Encrypted);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].location, "part/2");
+    assert_eq!(losses[0].severity, Severity::Warning);
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert_eq!(listed(&r), vec!["2.1", "2.2"]);
+    assert!(parts_table(&r)[1..].iter().all(|row| row[4] == "encrypted"));
+}
+
+#[test]
+fn pkcs7_mime_without_smime_type_may_be_encrypted() {
+    let mail = |smime_type: &str| {
+        crlf(&format!(
+            "From: a@example.com
+Subject: opaque
+Message-ID: <opaque@example.com>
+Content-Type: multipart/mixed; boundary=\"o\"
+
+--o
+Content-Type: text/plain
+
+See the part.
+--o
+Content-Type: application/pkcs7-mime; name=smime.p7m{smime_type}
+Content-Disposition: attachment; filename=smime.p7m
+Content-Transfer-Encoding: base64
+
+MIIBHgYJKoZIhvcNAQcDoIIBDzCCAQsCAQAxgcAwgb0CAQAwJjASMRAwDgYDVQQDEwdDYXJ0
+--o--
+"
+        ))
+    };
+    let r = read(&mail(""));
+    let losses = losses_with(&r, LossReason::Uncertain);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].what, "may be encrypted, not decrypted");
+    assert_eq!(losses[0].location, "part/2");
+    assert!(losses_with(&r, LossReason::Encrypted).is_empty());
+    assert!(r.derived.is_empty(), "{:?}", r.derived);
+    assert_ne!(r.outcome.completeness, Completeness::Complete);
+    // Signed data is not encrypted: no loss, derived as the attachment it is.
+    let r = read(&mail("; smime-type=signed-data"));
+    assert!(losses_with(&r, LossReason::Uncertain).is_empty());
+    assert!(losses_with(&r, LossReason::Encrypted).is_empty());
+    assert_eq!(r.derived.len(), 1);
 }
