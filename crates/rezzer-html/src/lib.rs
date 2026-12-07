@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod chrome;
 mod finish;
 mod links;
 mod losses;
@@ -265,11 +266,13 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
 
     // Form controls are read before the walk; until then no control is known.
     let controls = ControlMap::default();
+    // Regions are read only when the chrome moves: with it off the page reads as it did.
+    let regions = input.chrome == Chrome::Move;
     let walked = htmlparts::walk(
         tree,
         &hidden,
         &controls,
-        &WalkOptions::default(),
+        &WalkOptions { regions },
         caps,
         if late { &mut cancel_only } else { &mut tick },
     );
@@ -279,6 +282,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.note_stop(s);
     }
     losses::walk(&walked.facts, &mut l);
+    let chrome_plan = regions.then(|| chrome::plan(&walked.blocks, &walked.facts));
 
     // The ids the page's in-page links point at: only these get anchors.
     let mut targets = IdTargets::new(
@@ -291,6 +295,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     mapper.anchor_prefix = input.anchor_prefix.to_string();
     mapper.max_addresses = caps.max_address_bytes;
     mapper.unknown_base = scan.unknown_base.take();
+    if let Some(p) = &chrome_plan {
+        mapper.region_nest = p.nest();
+        mapper.region_place = *p == chrome::Plan::Move;
+    }
     // A scan stopped by the time has not looked at every in-page link: no link target is read.
     let scan_stopped = scan.links_stopped;
     if scan_stopped {
@@ -360,6 +368,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
     out.page.tables = std::mem::take(&mut mapper.tables);
     let title_links = mapper.title_links;
+    let found = std::mem::take(&mut mapper.regions);
     let cites_dropped = mapper.cites_dropped;
     let scan_base_dropped = scan.base_dropped.take();
     let (link_stop, links_unread, cites_unread) =
@@ -411,8 +420,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         });
     }
 
-    // The chrome move goes here, before the final pass.
-    let _ = input.chrome;
+    // The chrome move, before the final pass: the anchors and the in-page links follow the
+    // order the reader sees.
+    if let Some(p) = &chrome_plan {
+        out.page.landmarks = chrome::apply(&mut blocks, &found, p, &mut l);
+    }
     let plan = finish::Plan {
         max_internal: caps.max_internal_links,
         want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),

@@ -13,7 +13,8 @@
 //! - an id in or on a heading: that heading's slug
 //! - an id after a heading or a chrome section title: the nearest one before it in output
 //!   order. Ids with no content between them and the next heading (`<a name="x"></a><h2>`,
-//!   `<section id="x"><h2>`) name that heading
+//!   `<section id="x"><h2>`) name that heading; a chrome section's title is never named this
+//!   way (it stands where the chrome was put, not where the id stands in the page)
 //! - an id before any heading, `#`, `#top` (no element with that id), an empty `href` and a
 //!   text fragment (`#:~:text=`): the first heading; with no heading at all the link text
 //!   stays as text, with no loss
@@ -168,6 +169,16 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
     // comes before it.
     let mut waiting: Vec<String> = Vec::new();
     each_block(blocks, &mut |block| {
+        // A chrome section (a title and no anchor yet) stands where the chrome was put, not
+        // where the page shows it: an id waiting before it does not name it.
+        let chrome = matches!(
+            block,
+            Block::Section {
+                title: Some(_),
+                anchor: None,
+                ..
+            }
+        );
         let slug = match block {
             Block::Heading {
                 inlines, anchor, ..
@@ -202,8 +213,13 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
         };
         if let Some(s) = &slug {
             places.first.get_or_insert_with(|| s.clone());
+            let named = if chrome {
+                current.clone()
+            } else {
+                Some(s.clone())
+            };
             for a in waiting.drain(..) {
-                places.at.insert(a, Some(s.clone()));
+                places.at.insert(a, named.clone());
             }
             current = Some(s.clone());
         } else if content {

@@ -16,6 +16,7 @@
 //! | `Figure` | its blocks, then the caption as `Paragraph { role: "caption" }` |
 //! | `Aside` | `Callout { kind: Note, title: "Sidebar" }` |
 //! | `Table` | `Table`, the caption as plain text |
+//! | `Region` | `Section` with the anchor `region:<n>` (see [`crate::chrome`]), its own id inside |
 //!
 //! Ids: only an id an in-page link points at becomes an anchor (see [`crate::links`]): a
 //! block's id is its anchor, a heading's id a mark at the start of its text (its anchor is its
@@ -37,8 +38,9 @@ use htmlparts::{
     Base, HBlock, HCell, HInline, HTable, needs_base, resolve_checked_with, scheme, stored_href,
 };
 use rezzer_limits::Budget;
-use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, TableNote, plain_text};
+use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, SectionKind, TableNote, plain_text};
 
+use crate::chrome::{self, Found};
 use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
 
 /// Levels of nested blocks (a list in a quote in a list) the model gets; deeper blocks are
@@ -121,6 +123,14 @@ pub(crate) struct Mapper<'a> {
     pub(crate) targets_over_total: u32,
     /// Quote cites not stored because the total was reached.
     pub(crate) cites_over_total: u32,
+    /// The regions mapped so far, in page order: the `n` of each `region:<n>` section.
+    pub(crate) regions: Vec<Found>,
+    /// Levels of sections the chrome step puts around a region other than the main one (2
+    /// when it moves the chrome, 1 when it wraps it in place): the region's blocks are mapped
+    /// that much deeper, so the nesting stays within [`MAX_NEST`].
+    pub(crate) region_nest: usize,
+    /// The chrome step adds a `place` paragraph to each region it moves: charged here.
+    pub(crate) region_place: bool,
 }
 
 impl<'a> Mapper<'a> {
@@ -161,6 +171,9 @@ impl<'a> Mapper<'a> {
             addresses_full: false,
             targets_over_total: 0,
             cites_over_total: 0,
+            regions: Vec::new(),
+            region_nest: 0,
+            region_place: false,
         }
     }
 
@@ -515,9 +528,31 @@ impl<'a> Mapper<'a> {
                     });
                 }
             }
-            // Regions are moved or wrapped by a later step; until then the content stays where
-            // it is.
-            HBlock::Region { blocks, .. } => self.into(blocks, depth, out),
+            // A region becomes a section the chrome step moves, wraps or unwraps; it carries the
+            // number of its note. Its own id (an aside's) goes inside, so it stays with it.
+            HBlock::Region {
+                kind,
+                label,
+                blocks,
+                ..
+            } => {
+                let main = kind == htmlparts::LandmarkKind::Main;
+                if !self.charge() || (!main && self.region_place && !self.charge()) {
+                    return;
+                }
+                let n = self.regions.len();
+                self.regions.push(Found { kind, label });
+                let nest = if main { 0 } else { self.region_nest };
+                let mut inner = Vec::new();
+                self.into(blocks, depth + nest, &mut inner);
+                self.place(&mut inner, 0, std::mem::take(marks));
+                out.push(Block::Section {
+                    kind: SectionKind::Other,
+                    title: None,
+                    anchor: Some(chrome::marker(n)),
+                    blocks: inner,
+                });
+            }
             HBlock::Table(t) => self.table(t, out, marks),
         }
     }
