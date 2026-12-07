@@ -97,6 +97,9 @@ enum Outcome {
     /// A file in a shared folder that another run's journal names, or that may not move while
     /// another run works or cannot be read: it stays, but the line that named it goes.
     Shared,
+    /// A file in a shared folder whose bytes are not the ones its record names (another writer
+    /// replaced it): it is not the file the record is about, so it stays and the record goes.
+    Changed,
 }
 
 impl Outcome {
@@ -378,6 +381,14 @@ impl Run<'_> {
             gone.insert(address.clone(), g);
         }
         let paths = removals(&gone, &self.entries);
+        // The hash each record gives a file: a shared file moves only while it still has it.
+        let mut shas: BTreeMap<String, String> = BTreeMap::new();
+        for o in gone.values().flat_map(|e| &e.outputs) {
+            if !o.sha256.is_empty() {
+                shas.entry(o.path.clone())
+                    .or_insert_with(|| o.sha256.clone());
+            }
+        }
         drop(gone);
         if !paths.is_empty() {
             for e in dropped.values().filter(|e| unit_keyed(e)) {
@@ -401,7 +412,7 @@ impl Run<'_> {
         // What the other runs of the output root say, read once and only when a file in a
         // shared folder is to go.
         let mut others: Option<Others> = None;
-        let outcomes = self.move_all(state, seen, &paths, &mut others)?;
+        let outcomes = self.move_all(state, seen, &paths, &shas, &mut others)?;
         let stays = |path: &str| outcomes.get(path).is_some_and(Outcome::stays);
         let shared: Vec<&str> = outcomes
             .iter()
@@ -460,7 +471,7 @@ impl Run<'_> {
                 if !root.pending.iter().any(|o| o.path == *path) {
                     root.pending.push(Output {
                         path: (*path).to_string(),
-                        sha256: String::new(),
+                        sha256: shas.get(*path).cloned().unwrap_or_default(),
                     });
                 }
             }
@@ -655,6 +666,7 @@ impl Run<'_> {
         state: &Folder,
         seen: &Seen,
         paths: &'p [String],
+        shas: &BTreeMap<String, String>,
         others: &mut Option<Others>,
     ) -> Result<BTreeMap<&'p str, Outcome>, String> {
         let blind = self.ctx.opts.hooks.no_file_identity;
@@ -675,6 +687,14 @@ impl Run<'_> {
                         if shared && others.get_or_insert_with(|| self.others()).keeps(path) =>
                     {
                         Outcome::Shared
+                    }
+                    Ok(Ok(_))
+                        if shared
+                            && shas.get(path.as_str()).is_some_and(|sha| {
+                                file_sha(out_root, dirs, name).is_ok_and(|now| now != *sha)
+                            }) =>
+                    {
+                        Outcome::Changed
                     }
                     Ok(Ok((file, folder))) => {
                         candidates.push(Candidate { path, file, folder });
@@ -810,6 +830,34 @@ impl Run<'_> {
         move_aside(&from, name, &to).map_err(shown)?;
         Ok(())
     }
+}
+
+/// The SHA-256 (lower case hex) of the file `name` in the folder `dirs` of `root`, read never
+/// through a link. The work is the file's bytes, read only for a shared file about to move.
+fn file_sha(root: &Folder, dirs: &[&str], name: &str) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let folder = open_dirs(root, dirs)?;
+    let file = folder
+        .as_ref()
+        .unwrap_or(root)
+        .open_file(OsStr::new(name))?
+        .ok_or_else(|| io::Error::other(NOT_A_FILE))?;
+    let mut hasher = Sha256::new();
+    let mut reader = io::BufReader::new(file);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// The identities of an output that may move and of its folder.

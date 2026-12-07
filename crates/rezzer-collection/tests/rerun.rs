@@ -1688,6 +1688,79 @@ mod shared {
         (attachment, there, r.summary, pending)
     }
 
+    /// A recorded left file that was replaced by a different file of the same name before the
+    /// removal step (another writer, a single-file conversion) is not the file the record is
+    /// about: it stays, and the record is dropped.
+    #[test]
+    fn a_recorded_file_that_changed_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let src = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
+        std::fs::write(src.join("z.txt"), "zulu\n").unwrap();
+        let p = mail_pipeline(Config::default());
+        let probe = dir.path().join("probe");
+        let r = convert(&p, &opts(&src, &probe)).unwrap();
+        let (attachment, _) = mail_outputs(&r.run_dir);
+        let target = out.join(&attachment);
+        let hooks = TestHooks {
+            after_run_into: Some(Arc::new(|address: &str| {
+                if address == "src1/m.eml" {
+                    panic!("the read stops here");
+                }
+            })),
+            // The mail is read before z.txt (address order, one worker): its attachment is on
+            // disk and recorded by then.
+            before_read: Some(Arc::new(move |address: &str| {
+                if address == "src1/z.txt" {
+                    std::fs::write(&target, "another file\n").unwrap();
+                }
+            })),
+            ..TestHooks::default()
+        };
+        let r = convert(
+            &p,
+            &ConvertOptions {
+                hooks,
+                ..opts(&src, &out)
+            },
+        )
+        .unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!(
+            std::fs::read_to_string(out.join(&attachment)).unwrap(),
+            "another file\n"
+        );
+        assert!(!r.run_dir.join(".rezzer/removed").join(&attachment).exists());
+        assert!(root_pending(&r.run_dir, "src1").is_empty());
+    }
+
+    /// A file held back while another run worked is recorded with its hash; when it changed
+    /// before a later run, it stays and the record goes. The unchanged one moves.
+    #[test]
+    fn a_held_file_that_changed_stays() {
+        let (_dir, out, src1, attachment, doc) = two_runs(("other.txt", "Other notes."));
+        let lock = hold_lock(&out.join("src2"));
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.summary.shared_kept, 2);
+        let line = &entries(&r.run_dir)["src1"];
+        assert!(
+            line.pending.iter().all(|o| o.sha256.len() == 64),
+            "{line:?}"
+        );
+        std::fs::write(out.join(&attachment), "another file\n").unwrap();
+        drop(lock);
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!(
+            std::fs::read_to_string(out.join(&attachment)).unwrap(),
+            "another file\n"
+        );
+        assert!(!out.join(&doc).exists());
+        assert!(r.run_dir.join(".rezzer/removed").join(&doc).is_file());
+        assert!(root_pending(&r.run_dir, "src1").is_empty());
+    }
+
     #[test]
     fn a_shared_file_a_failed_read_leaves_is_recorded_and_moved() {
         let (attachment, there, summary, pending) = left_case(false);

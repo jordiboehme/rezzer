@@ -186,28 +186,59 @@ pub struct RunLock {
     state: PathBuf,
 }
 
+/// How many times [`RunLock::acquire`] tries the lock before it says `Locked`. Besides a run,
+/// only the probe of another run's removal step ([`lock_held`]) holds a lock, and only for the
+/// open, lock and close of one file (microseconds). A few tries make a run that starts in that
+/// moment wait instead of fail; a run that holds the lock still refuses at once in human terms.
+const LOCK_TRIES: u32 = 6;
+
+/// The wait between two tries of [`RunLock::acquire`]. With [`LOCK_TRIES`] the waits add up to
+/// 5 x 15 ms = 75 ms: far longer than a probe holds the lock, and under the 100 ms a refused
+/// start may take before it says so (ruling of the mail plan, Task 16-2).
+const LOCK_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(15);
+
 impl RunLock {
     /// Takes the lock, or fails with [`ConvertError::Locked`] naming the run folder when
-    /// another run (this process or another one) holds it.
+    /// another run (this process or another one) holds it after [`LOCK_TRIES`] tries,
+    /// [`LOCK_RETRY_WAIT`] apart.
     pub fn acquire(state: &Folder) -> Result<RunLock, ConvertError> {
+        Self::acquire_with(state, |_| std::thread::sleep(LOCK_RETRY_WAIT))
+    }
+
+    /// As [`RunLock::acquire`], calling `wait` with the number of the try that failed between
+    /// two tries (a test counts the waits instead of timing them).
+    fn acquire_with(state: &Folder, mut wait: impl FnMut(u32)) -> Result<RunLock, ConvertError> {
         let file = state
             .open_append(LOCK_FILE)
             .map_err(|e| ConvertError::State(format!("{LOCK_FILE}: {e}")))?;
-        match file.try_lock() {
-            Ok(()) => Ok(RunLock {
-                _file: file,
-                state: state.path().to_path_buf(),
-            }),
-            Err(TryLockError::WouldBlock) => Err(ConvertError::Locked {
-                run: state
-                    .path()
-                    .parent()
-                    .map_or_else(|| state.path().to_path_buf(), PathBuf::from),
-            }),
-            Err(TryLockError::Error(e)) => Err(ConvertError::State(format!(
-                "{LOCK_FILE}: {e}; the file system of the output folder may not support \
-                 locks, and without locks two runs (or two hosts) are not kept apart"
-            ))),
+        let mut tried = 1;
+        loop {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(RunLock {
+                        _file: file,
+                        state: state.path().to_path_buf(),
+                    });
+                }
+                Err(TryLockError::WouldBlock) if tried < LOCK_TRIES => {
+                    wait(tried);
+                    tried += 1;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(ConvertError::Locked {
+                        run: state
+                            .path()
+                            .parent()
+                            .map_or_else(|| state.path().to_path_buf(), PathBuf::from),
+                    });
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(ConvertError::State(format!(
+                        "{LOCK_FILE}: {e}; the file system of the output folder may not support \
+                         locks, and without locks two runs (or two hosts) are not kept apart"
+                    )));
+                }
+            }
         }
     }
 
@@ -236,8 +267,9 @@ impl RunLock {
 /// Whether a run holds the lock of the state folder `state` now: the only sign that a run is
 /// working there (its `run.json` says `running` also after a crash). `false` when there is no
 /// lock file. The probe takes the lock for a moment when it is free, so a run that starts in that
-/// moment is refused as locked and can be started again. A lock that is no regular file cannot
-/// be told: an error.
+/// moment waits (see [`LOCK_TRIES`]). The probe takes the lock shared, so two probes of one
+/// free folder do not see each other as a run. A lock that is no regular file cannot be told:
+/// an error.
 pub(crate) fn lock_held(state: &Folder) -> io::Result<bool> {
     let file = match state.open_file(LOCK_FILE.as_ref()) {
         Ok(Some(file)) => file,
@@ -245,7 +277,7 @@ pub(crate) fn lock_held(state: &Folder) -> io::Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(TryLockError::WouldBlock) => Ok(true),
         Err(TryLockError::Error(e)) => Err(e),
@@ -385,4 +417,57 @@ pub fn settings_fingerprint(pipeline: &Pipeline, req: &Request) -> Result<String
     }
     let digest = Sha256::digest(input.as_bytes());
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> (tempfile::TempDir, Folder) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder::create(dir.path()).unwrap();
+        let state = root.sub(STATE_DIR, true).unwrap();
+        (dir, state)
+    }
+
+    /// Two probes of one free run folder at the same time do not see each other as a run:
+    /// a probe takes the lock shared. A run that holds it is still seen.
+    #[test]
+    fn a_probe_does_not_see_another_probe_as_a_run() {
+        let (_dir, state) = state();
+        assert!(!lock_held(&state).unwrap(), "no lock file: not held");
+        drop(RunLock::acquire(&state).unwrap());
+        // Another probe in progress: the lock file held shared.
+        let other = state.open_file(LOCK_FILE.as_ref()).unwrap().unwrap();
+        other.try_lock_shared().unwrap();
+        assert!(!lock_held(&state).unwrap());
+        drop(other);
+        let run = RunLock::acquire(&state).unwrap();
+        assert!(lock_held(&state).unwrap());
+        drop(run);
+        assert!(!lock_held(&state).unwrap());
+    }
+
+    /// The retries of `acquire` wait for a holder that lets go between two tries, and give up
+    /// after the last one. The waits are counted, not timed.
+    #[test]
+    fn acquire_retries_a_bounded_number_of_times() {
+        let (_dir, state) = state();
+        let held = std::cell::RefCell::new(Some(RunLock::acquire(&state).unwrap()));
+        let mut waits = 0;
+        let got = RunLock::acquire_with(&state, |_| {
+            waits += 1;
+            if waits == 2 {
+                held.borrow_mut().take();
+            }
+        });
+        assert!(got.is_ok());
+        assert_eq!(waits, 2);
+        drop(got);
+        let _held = RunLock::acquire(&state).unwrap();
+        let mut waits = 0;
+        let got = RunLock::acquire_with(&state, |_| waits += 1);
+        assert!(matches!(got, Err(ConvertError::Locked { .. })));
+        assert_eq!(waits, LOCK_TRIES - 1);
+    }
 }
