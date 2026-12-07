@@ -26,7 +26,9 @@ use rezzer_model::{
     AttachmentFacts, Completeness, FormatId, MailFacts, ReadOptions, ReadOutcome, Source,
     SourceInfo,
 };
-use rezzer_pipeline::{Folder, Pipeline, Place, Request, RunResult};
+use rezzer_pipeline::{
+    EntryKind, Folder, Pipeline, Place, Request, RunResult, folder_stem, main_name, parts_folder,
+};
 use rezzer_read_mail::{DerivedKind, DerivedPart, MessageContext, message_key, read_message};
 
 /// The folder under the output root that holds one document per mail, `mail/<key>.md`.
@@ -141,7 +143,10 @@ pub fn read_mail(
     };
     let mut result = match (out, &key) {
         (Some(out), Some(key)) => match out.root.sub(MAIL_DIR, true) {
-            Ok(folder) => p.run_into_with(opened, req, &folder, out.tmp, place(key), &read),
+            Ok(folder) => {
+                let place = place(&folder, key);
+                p.run_into_with(opened, req, &folder, out.tmp, place, &read)
+            }
             Err(e) => {
                 let message = format!(
                     "cannot open {}: {e}",
@@ -249,7 +254,8 @@ pub fn read_derived(
         document.facets.attachment = Some(facet.clone());
         outcome
     };
-    done(p.run_into_with(opened, req, &folder, out.tmp, place(&d.key), &read))
+    let place = place(&folder, &d.key);
+    done(p.run_into_with(opened, req, &folder, out.tmp, place, &read))
 }
 
 /// `MessageContext::reads` for every caller: whether the registry has a reader for the format
@@ -274,13 +280,33 @@ pub fn reads_for(p: &Pipeline) -> impl Fn(&[u8], &str) -> bool + Sync + '_ {
     }
 }
 
-/// Where a document named by `key` is written: `<key>.md`, and the paths of that name it
-/// owns whatever source wrote them (the main file and its JSON). Part files are not listed:
-/// their names come from the rendering, so they are not known before it.
-fn place(key: &str) -> Place {
+/// Where a document named by `key` is written into `folder`: `<key>.md`, and the paths of
+/// that name it owns whatever source wrote them: the main file, its JSON and the part files
+/// already in its parts folder (`<stem>.parts/`, the stem of [`folder_stem`]). A document
+/// at a key is this mail or attachment, so Rezzer's output there for another source of it
+/// (another file of the same mail) is replaced, not refused. A file Rezzer did not write stays
+/// refused, owned or not. Only plain `.md` names are listed (a name `run_into_with` would
+/// refuse would stop the whole read); a parts folder that cannot be listed owns nothing, and
+/// the read then says which path is in the way.
+fn place(folder: &Folder, key: &str) -> Place {
+    let mut owned = vec![format!("{key}.md"), format!("{key}.json")];
+    let parts = parts_folder(&folder_stem(key));
+    if let Ok(sub) = folder.sub(&parts, false)
+        && let Ok(entries) = sub.entries()
+    {
+        let mut found: Vec<String> = entries
+            .into_iter()
+            .filter(|(_, kind)| *kind == EntryKind::File)
+            .filter_map(|(name, _)| name.to_str().map(str::to_string))
+            .filter(|name| name.ends_with(".md") && main_name(name) == *name)
+            .map(|name| format!("{parts}/{name}"))
+            .collect();
+        found.sort();
+        owned.extend(found);
+    }
     Place {
         main_name: key.to_string(),
-        owned: vec![format!("{key}.md"), format!("{key}.json")],
+        owned,
     }
 }
 

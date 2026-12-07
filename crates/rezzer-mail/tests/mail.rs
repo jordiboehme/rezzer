@@ -293,3 +293,98 @@ fn refusal_message_names_the_folder() {
     let odd = refused_output_message("mail\nx");
     assert!(!odd.contains('\n'), "{odd}");
 }
+
+/// A mail of `lines` paragraphs, long enough to be split at the smallest part size.
+fn long_mail(lines: usize) -> Vec<u8> {
+    let body: String = (0..lines)
+        .map(|i| format!("Line {i} of a long note about the quarter.\r\n\r\n"))
+        .collect();
+    String::from_utf8(mail("long@example.org", &[]))
+        .unwrap()
+        .replace("Hello Bert, the notes are attached.\r\n", &body)
+        .into_bytes()
+}
+
+#[test]
+fn parts_of_the_same_mail_from_another_source_are_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let bytes = long_mail(2000);
+    let req = Request {
+        part_size: Some(2500),
+        ..request()
+    };
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let first = read_mail(&p, "a.eml", bytes.clone(), &ctx, &req, Some(&out));
+    assert_eq!(first.result.message, None);
+    assert!(!first.result.parts.is_empty(), "the mail is not split");
+    // The same mail from another source: other bytes (a header a store adds), one key.
+    let mut other = b"X-Status: RO\r\n".to_vec();
+    other.extend_from_slice(&bytes);
+    let second = read_mail(&p, "b.eml", other, &ctx, &req, Some(&out));
+    assert_eq!(
+        second.facts.as_ref().unwrap().key,
+        first.facts.as_ref().unwrap().key
+    );
+    assert_eq!(second.result.message, None);
+    assert!(!second.result.held);
+    let key = &second.facts.as_ref().unwrap().key;
+    let mut written: Vec<String> = second
+        .result
+        .written
+        .iter()
+        .map(|w| w.path.clone())
+        .collect();
+    written.sort();
+    let mail_dir = dir.path().join(MAIL_DIR);
+    let mut on_disk: Vec<String> = snapshot(&mail_dir).into_iter().map(|(p, _)| p).collect();
+    on_disk.sort();
+    assert_eq!(on_disk, written);
+    assert!(written.contains(&format!("{key}.md")));
+}
+
+/// Known limit, kept as evidence: the pipeline removes stale parts only when they were written
+/// for the same source (`files::remove_stale` with `Stale::Parts`), not when the caller owns
+/// them, so the parts of another source of the same mail that the new read does not write
+/// stay behind. Task 16-1 (or a pipeline change) must remove them.
+#[test]
+#[ignore = "pipeline limit: stale parts of another source of the same key are not removed"]
+fn fewer_parts_from_another_source_leave_no_stale_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let req = Request {
+        part_size: Some(2500),
+        ..request()
+    };
+    let reads = reads_for(&p);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.reads = &reads;
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let first = read_mail(&p, "a.eml", long_mail(4000), &ctx, &req, Some(&out));
+    let second = read_mail(&p, "b.eml", long_mail(2000), &ctx, &req, Some(&out));
+    assert_eq!(second.result.message, None);
+    assert!(first.result.parts.len() > second.result.parts.len());
+    let mut written: Vec<String> = second
+        .result
+        .written
+        .iter()
+        .map(|w| w.path.clone())
+        .collect();
+    written.sort();
+    let on_disk: Vec<String> = snapshot(&dir.path().join(MAIL_DIR))
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    assert_eq!(on_disk, written);
+}
