@@ -96,8 +96,9 @@ pub struct MessageContext<'a> {
     pub account_addresses: &'a [String],
     /// How many copies of the message the run met; `None` for one copy.
     pub copies: Option<MailCopies>,
-    /// The parts a partial `.emlx` keeps outside the file.
-    pub partial: Option<&'a dyn PartialFiles>,
+    /// The parts a partial `.emlx` keeps outside the file. `Sync`, so a caller can hand the
+    /// context to a read that runs inside the pipeline (its read function is `Sync`).
+    pub partial: Option<&'a (dyn PartialFiles + Sync)>,
     /// 0 for a mail of its own, n for a mail forwarded n levels deep.
     pub depth: u32,
     /// Info losses the caller found about the message (for example an mbox separator line
@@ -178,6 +179,15 @@ pub fn read_message(
     budget: &Budget,
 ) -> MailRead {
     envelope::read(src, ctx, opts, budget)
+}
+
+/// The key [`read_message`] gives the message in `bytes` in [`rezzer_model::MailFacts::key`]
+/// (`name` and `source_format` as in the read's [`Source`] and [`MessageContext`]), known
+/// before the read: the name of the mail's document (`mail/<key>`). An `.emlx` is framed as
+/// the read frames it. `None` when the bytes hold no message, so the read gives no key either.
+/// The key is made with fixed caps, as the read makes it, so no limit changes it.
+pub fn message_key(bytes: &[u8], name: &str, source_format: SourceFormat) -> Option<String> {
+    envelope::message_key(bytes, name, source_format)
 }
 
 /// The reader of a mail file given alone (`.eml`, `.emlx`): [`read_message`] with

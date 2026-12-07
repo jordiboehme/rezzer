@@ -1,0 +1,18 @@
+[package]
+name = "rezzer-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Writes a mail and its attachments into the mail and attachment folders"
+
+[dependencies]
+rezzer-pipeline = { path = "../rezzer-pipeline" }
+rezzer-model = { path = "../rezzer-model" }
+rezzer-limits = { path = "../rezzer-limits" }
+rezzer-read-mail = { path = "../readers/rezzer-read-mail" }
+
+[dev-dependencies]
+rezzer-read-text = { path = "../readers/rezzer-read-text" }
+tempfile.workspace = true

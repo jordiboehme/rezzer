@@ -3120,6 +3120,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rezzer-mail"
+version = "0.1.1"
+dependencies = [
+ "rezzer-limits",
+ "rezzer-model",
+ "rezzer-pipeline",
+ "rezzer-read-mail",
+ "rezzer-read-text",
+ "tempfile",
+]
+
+[[package]]
 name = "rezzer-mcp"
 version = "0.1.1"
 dependencies = [

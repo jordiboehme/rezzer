@@ -176,11 +176,21 @@ fn framed<'a>(
     ctx: &MessageContext<'_>,
     losses: &mut Vec<Loss>,
 ) -> Result<&'a [u8], ()> {
-    let bytes = src.bytes();
-    if ctx.source_format != crate::SourceFormat::Emlx {
+    frame(src.bytes(), &src.name, ctx.source_format, losses)
+}
+
+/// [`framed`] on the bytes and name of a file: also what [`message_key`] frames, so the key
+/// it gives is made from the same bytes as the read's.
+fn frame<'a>(
+    bytes: &'a [u8],
+    name: &str,
+    source_format: crate::SourceFormat,
+    losses: &mut Vec<Loss>,
+) -> Result<&'a [u8], ()> {
+    if source_format != crate::SourceFormat::Emlx {
         return Ok(bytes);
     }
-    let (what, cut) = match mailstore::parse_emlx(bytes, &src.name) {
+    let (what, cut) = match mailstore::parse_emlx(bytes, name) {
         Ok(emlx) if emlx.message.is_empty() => {
             ("emlx: the byte count line says 0 bytes".to_string(), false)
         }
@@ -520,6 +530,20 @@ pub(crate) fn forward_key(bytes: &[u8]) -> Option<(Option<String>, MailKey)> {
         None => own_content_key(&message, bytes, &fixed, &mut Vec::new()),
     };
     Some((normalized.and(env.message_id.clone()), key))
+}
+
+/// The key [`read`] gives the message in `bytes` (a file named `name` in `source_format`) in
+/// `MailFacts::key`, without reading it: the bytes are framed as the read frames them and the
+/// key is made as for a forward ([`forward_key`]: the id key of the normalized Message-ID,
+/// else the content key). `None` when the bytes frame no message or hold no mail: the read
+/// gives no key then either.
+pub(crate) fn message_key(
+    bytes: &[u8],
+    name: &str,
+    source_format: crate::SourceFormat,
+) -> Option<String> {
+    let framed = frame(bytes, name, source_format, &mut Vec::new()).ok()?;
+    forward_key(framed).map(|(_, key)| key.as_str().to_string())
 }
 
 /// The four header fields of a content key and the bytes after them.
