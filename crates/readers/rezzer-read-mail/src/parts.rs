@@ -23,6 +23,14 @@ use sha2::{Digest, Sha256};
 use crate::envelope::{forward_key, header_loss, loss};
 use crate::{DerivedKind, DerivedPart, MAIL_MIME_DEPTH, MessageContext};
 
+/// The loss of text a multipart holds outside its parts (its preamble or epilogue, RFC 2046
+/// section 5.1.1), named by `mimeparts` only when it is more than white space.
+pub(crate) const OUTSIDE: &str = "text outside the parts was not read";
+
+/// The type cell of a part whose header block was cut: the `Content-Type` may lie past the
+/// cut, so the type `mimeparts` gives (the RFC 2045 default for an absent field) says nothing.
+const UNKNOWN_TYPE: &str = "unknown (header cut)";
+
 /// The loss of an encrypted part or body.
 pub(crate) const ENCRYPTED: &str = "encrypted body (S/MIME or PGP), not decrypted";
 
@@ -67,12 +75,14 @@ fn is_forward(part: &Part) -> bool {
 /// message (RFC 8621 section 4.1.4, as `mimeparts` gives them) that has its bytes. Such a part
 /// is never in the parts table and never derived; every other part of the scope is listed. A
 /// body part without bytes (cut by a cap, or a header block cut so that its type is not known)
-/// shows nothing, so it is listed with its loss. The body choice (Task 10b-1) picks among
-/// these parts only, so no part is both or neither.
+/// shows nothing, so it is listed with its loss. A part of a `multipart/encrypted` is
+/// ciphertext, never body text, whatever its type: it is listed as encrypted. The body choice
+/// (Task 10b-1) picks among these parts only, so no part is both or neither.
 pub(crate) fn is_body_text(part: &Part) -> bool {
     in_scope(part)
         && !is_forward(part)
         && part.bytes().is_some()
+        && part.multipart.as_deref() != Some("multipart/encrypted")
         && matches!(
             part.role,
             PartRole::TextBody | PartRole::HtmlBody | PartRole::Copied
@@ -101,7 +111,11 @@ fn inside_forward(id: &str, forwards: &[&str]) -> bool {
 ///
 /// Per-part problems name one part and say nothing about any other: `DepthCut`,
 /// `PartTooLarge`, `BadTransferEncoding`, `HeaderTooLarge`, `SearchCut` (each multipart the
-/// spent budget leaves closed has its own), `Malformed` and `UnknownCharset`. One of a part
+/// spent budget leaves closed has its own), `Malformed`, `UnknownCharset` and `TextOutside`
+/// (it names the multipart whose preamble or epilogue holds the text: the multipart of a
+/// forward is named by the forward's own id, so text a garbled delimiter leaves after a
+/// forward is reported here, while text in a multipart deeper inside a forward is the
+/// forward's own read's). One of a part
 /// inside a forward is the forward's own read's (none here): the forward is read again from
 /// its bytes, which that problem does not touch. Whole-parse problems are always reported:
 /// `PartsCut`, `Unterminated`, `ListCut`, and `HeadersTotalCut`, whose `part` names only the
@@ -143,6 +157,7 @@ fn problem_part(problem: &Problem) -> Option<&str> {
         | Problem::HeadersTotalCut { part, .. }
         | Problem::Malformed { part, .. }
         | Problem::UnknownCharset { part, .. } => Some(part),
+        Problem::TextOutside { part, .. } => part.as_deref(),
         Problem::PartsCut { .. } | Problem::Unterminated | Problem::ListCut { .. } => None,
     }
 }
@@ -264,6 +279,12 @@ fn part_loss(problem: &Problem, caps: &Caps, forwards: &[&str]) -> Loss {
                 "part {part}: {field} names the charset {label}, which cannot be decoded: its \
                  text is read with replacement characters or kept as written"
             ),
+            LossReason::Damaged,
+            Severity::Info,
+        ),
+        Problem::TextOutside { part, .. } => loss(
+            &part.as_deref().map_or_else(|| "body".to_string(), at),
+            OUTSIDE.to_string(),
             LossReason::Damaged,
             Severity::Info,
         ),
@@ -448,7 +469,11 @@ pub(crate) fn read_parts(
         } else {
             rows.push(row([
                 part.id.as_str(),
-                part.media_type.as_str(),
+                if part.header_cut {
+                    UNKNOWN_TYPE
+                } else {
+                    part.media_type.as_str()
+                },
                 part.filename.as_deref().unwrap_or_default(),
                 &size.map(|s| s.to_string()).unwrap_or_default(),
                 kind.name(),
@@ -685,6 +710,10 @@ mod tests {
                 part: "2".into(),
                 field: "Content-Type".into(),
                 label: "x".into(),
+            },
+            Problem::TextOutside {
+                part: Some("2".into()),
+                place: "epilogue",
             },
         ] {
             let loss = part_loss(&problem, &caps, &[]);

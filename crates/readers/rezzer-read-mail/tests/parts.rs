@@ -1131,6 +1131,10 @@ after
     assert!(cut.1.contains(&"3".to_string()), "{cut:?}");
     let r = read(&mail);
     assert!(listed(&r).contains(&"3".to_string()), "{:?}", listed(&r));
+    // Its Content-Type lay past the cut: the type is not known, never the default text/plain.
+    let table = parts_table(&r);
+    let row = table.iter().find(|row| row[0] == "3").expect("a row");
+    assert_eq!(row[1], "unknown (header cut)", "{row:?}");
     assert!(
         r.derived.iter().all(|d| d.part != "3"),
         "part 3 has no bytes"
@@ -1215,4 +1219,96 @@ MIIBHgYJKoZIhvcNAQcDoIIBDzCCAQsCAQAxgcAwgb0CAQAwJjASMRAwDgYDVQQDEwdDYXJ0
     assert!(losses_with(&r, LossReason::Uncertain).is_empty());
     assert!(losses_with(&r, LossReason::Encrypted).is_empty());
     assert_eq!(r.derived.len(), 1);
+}
+
+#[test]
+fn a_text_part_of_an_encrypted_multipart_is_not_body_text() {
+    let mail = crlf(
+        "From: a@example.com
+Subject: secret text
+Message-ID: <enc-text@example.com>
+Content-Type: multipart/encrypted; boundary=\"e\"; protocol=\"application/pgp-encrypted\"
+
+--e
+Content-Type: application/pgp-encrypted
+
+Version: 1
+--e
+Content-Type: text/plain
+
+-----BEGIN PGP MESSAGE-----
+
+hIwDY32hYGCE8MkBA/wOu7d45aUxF4Q0RKJprD3v5Z9K1YcRJ2fve87lMlDlx4Oj
+-----END PGP MESSAGE-----
+--e--
+",
+    );
+    let r = read(&mail);
+    assert_eq!(
+        listed(&r),
+        vec!["1", "2"],
+        "the ciphertext is listed, not body text"
+    );
+    assert!(parts_table(&r)[1..].iter().all(|row| row[4] == "encrypted"));
+    let losses = losses_with(&r, LossReason::Encrypted);
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].location, "body");
+    assert!(r.derived.is_empty());
+}
+
+/// The loss of text outside the parts of a multipart.
+const OUTSIDE: &str = "text outside the parts was not read";
+
+#[test]
+fn text_outside_the_parts_is_an_info_loss() {
+    // The forward's multipart is closed; the outer delimiter after it is garbled, so the
+    // outer part that follows lands in the forward's epilogue.
+    let mail = |after_inner: &str| {
+        crlf(&format!(
+            "From: a@example.com
+Subject: garbled
+Message-ID: <garbled@example.com>
+Content-Type: multipart/mixed; boundary=\"out\"
+
+--out
+Content-Type: text/plain
+
+Outer words.
+--out
+Content-Type: message/rfc822
+
+From: b@example.net
+Subject: inner
+Message-ID: <garbled-inner@example.net>
+Content-Type: multipart/mixed; boundary=\"in\"
+
+--in
+Content-Type: text/plain
+
+Inner words.
+--in--
+{after_inner}
+--out--
+"
+        ))
+    };
+    let r = read(&mail(
+        "--outX\nContent-Type: application/octet-stream\n\nthe lost part",
+    ));
+    let losses = losses_at(&r, "part/2");
+    assert_eq!(losses.len(), 1, "{:?}", r.outcome.document.losses);
+    assert_eq!(losses[0].what, OUTSIDE);
+    assert_eq!(losses[0].severity, Severity::Info);
+    // Blank or white space only: no loss.
+    for blank in ["", "   ", " \t "] {
+        let r = read(&mail(blank));
+        let outside: Vec<_> = r
+            .outcome
+            .document
+            .losses
+            .iter()
+            .filter(|l| l.what == OUTSIDE)
+            .collect();
+        assert!(outside.is_empty(), "{blank:?}: {outside:?}");
+    }
 }

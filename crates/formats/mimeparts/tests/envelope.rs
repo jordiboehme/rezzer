@@ -1311,3 +1311,102 @@ Single part.
     let single = message("From: a@example.com\n\nText.\n", &Caps::default());
     assert_eq!(single.parts[0].multipart, None);
 }
+
+#[test]
+fn text_outside_the_parts_is_named() {
+    let mail = |preamble: &str, inner_epilogue: &str, epilogue: &str| {
+        message(
+            &format!(
+                "From: a@example.com
+Content-Type: multipart/mixed; boundary=\"outer\"
+
+{preamble}--outer
+Content-Type: text/plain
+
+Text.
+--outer
+Content-Type: message/rfc822
+
+From: c@example.net
+Content-Type: multipart/mixed; boundary=\"inner\"
+
+--inner
+Content-Type: text/plain
+
+Inner.
+--inner--
+{inner_epilogue}
+--outer--
+{epilogue}"
+            ),
+            &Caps::default(),
+        )
+    };
+    let outside = |m: &Message| -> Vec<Problem> {
+        m.problems
+            .iter()
+            .filter(|p| matches!(p, Problem::TextOutside { .. }))
+            .cloned()
+            .collect()
+    };
+    // Blank or whitespace only: nothing.
+    assert_eq!(outside(&mail("", "", "")), vec![]);
+    assert_eq!(outside(&mail(" \n\t\n", "  \n", "\n \n")), vec![]);
+    // Text before the first delimiter and after the close delimiters.
+    let named = outside(&mail(
+        "This is a multi-part message in MIME format.\n",
+        "--outX\nContent-Type: text/plain\n\nlost part\n",
+        "trailing words\n",
+    ));
+    assert_eq!(
+        named,
+        vec![
+            Problem::TextOutside {
+                part: None,
+                place: "preamble"
+            },
+            Problem::TextOutside {
+                part: Some("2".into()),
+                place: "epilogue"
+            },
+            Problem::TextOutside {
+                part: None,
+                place: "epilogue"
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_part_whose_header_block_was_cut_says_so() {
+    let caps = Caps {
+        max_header_bytes: 200,
+        ..Caps::default()
+    };
+    let mail = message(
+        &format!(
+            "From: a@example.com
+Content-Type: multipart/mixed; boundary=\"b\"
+
+--b
+Content-Type: text/plain
+
+Text.
+--b
+X-Pad: {}
+Content-Type: application/octet-stream
+
+data
+--b--
+",
+            "p".repeat(300)
+        ),
+        &caps,
+    );
+    let cut: Vec<(&str, bool)> = mail
+        .parts
+        .iter()
+        .map(|p| (p.id.as_str(), p.header_cut))
+        .collect();
+    assert_eq!(cut, vec![("1", false), ("2", true)]);
+}

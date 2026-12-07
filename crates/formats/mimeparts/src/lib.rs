@@ -186,6 +186,16 @@ pub enum Problem {
         field: String,
         label: String,
     },
+    /// A multipart holds text outside its parts that is not only white space: before its
+    /// first delimiter (`place` is `preamble`) or after its close delimiter (`epilogue`).
+    /// RFC 2046 section 5.1.1 says such text is to be ignored, so it is in no part; a garbled
+    /// delimiter can leave a whole part there. `part` names the multipart: `None` for the
+    /// message's own, else its id (the id of the `message/rfc822` part for the multipart of a
+    /// nested message).
+    TextOutside {
+        part: Option<String>,
+        place: &'static str,
+    },
 }
 
 /// A parsed message: its top header fields, its leaf parts in document order, and what was
@@ -296,6 +306,10 @@ pub struct Part {
     /// (a message's own single part, the single part of a nested message). Multiparts are not
     /// listed, so this is how a reader knows, for example, that a part is encrypted (RFC 1847).
     pub multipart: Option<String>,
+    /// True when the part's header block was cut by a cap ([`Problem::HeaderTooLarge`] or
+    /// [`Problem::HeadersTotalCut`]): the fields past the cut are not read, so `media_type`
+    /// is only the RFC 2045 default and says nothing, and the part has no bytes.
+    pub header_cut: bool,
     bytes: Option<Vec<u8>>,
 }
 
@@ -529,6 +543,31 @@ struct Walk<'c> {
     total_cut: Option<(String, u64, u64, Vec<String>)>,
 }
 
+/// The starts of the lines of `hay` (its start and each byte after a `\n`) where `needle`
+/// begins, as a delimiter must (RFC 2046 section 5.1.1). Each line start compares at most
+/// `needle.len()` bytes, which lie inside that line or the next, so the scan reads each byte
+/// at most twice whatever the boundary's length.
+fn line_starts<'a>(hay: &'a [u8], needle: &'a [u8]) -> impl Iterator<Item = usize> + 'a {
+    std::iter::once(0)
+        .chain(
+            hay.iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'\n')
+                .map(|(i, _)| i + 1),
+        )
+        .filter(move |&i| hay.get(i..).is_some_and(|rest| rest.starts_with(needle)))
+}
+
+/// The first line of `hay` that starts with `needle`.
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    line_starts(hay, needle).next()
+}
+
+/// The last line of `hay` that starts with `needle`.
+fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    line_starts(hay, needle).last()
+}
+
 fn child_id(prefix: &str, index: usize) -> String {
     if prefix.is_empty() {
         index.to_string()
@@ -583,11 +622,59 @@ impl Walk<'_> {
             Some(subtype) => format!("{}/{}", ct.ctype(), subtype).to_ascii_lowercase(),
             None => ct.ctype().to_ascii_lowercase(),
         });
+        self.outside_text(&part, prefix, "preamble");
         let outer = std::mem::replace(&mut self.multipart, multipart);
         for (index, child) in part.children().enumerate() {
             self.visit(child, child_id(prefix, index + 1), depth, false, in_message);
         }
         self.multipart = outer;
+        self.outside_text(&part, prefix, "epilogue");
+    }
+
+    /// Names the preamble or the epilogue of the multipart `part` (id `prefix`, empty for the
+    /// message's own) when it holds more than white space. The preamble runs from the body's
+    /// start to the first delimiter, the epilogue from the close delimiter to the part's end;
+    /// a multipart without children or without its close delimiter is named by its own
+    /// problems instead. Each byte is scanned once: the regions of a multipart lie between
+    /// its children, never inside them.
+    fn outside_text(&mut self, part: &MessagePart<'_>, prefix: &str, place: &'static str) {
+        let Some(boundary) = part.boundary() else {
+            return;
+        };
+        let (Some(first), Some(last)) = (part.children().next(), part.children().last()) else {
+            return;
+        };
+        let at = |offset: u32| usize::try_from(offset).unwrap_or(usize::MAX);
+        let delimiter = format!("--{boundary}");
+        let text = if place == "preamble" {
+            let Some(region) = self
+                .bytes
+                .get(at(part.offset_body())..at(first.offset_header()))
+            else {
+                return;
+            };
+            work::add(region.len() as u64);
+            match rfind(region, delimiter.as_bytes()) {
+                Some(end) => &region[..end],
+                None => return,
+            }
+        } else {
+            let Some(region) = self.bytes.get(at(last.offset_end())..at(part.offset_end())) else {
+                return;
+            };
+            work::add(region.len() as u64);
+            let close = format!("{delimiter}--");
+            match find(region, close.as_bytes()) {
+                Some(start) => &region[start + close.len()..],
+                None => return,
+            }
+        };
+        if text.iter().any(|b| !b.is_ascii_whitespace()) {
+            self.problems.push(Problem::TextOutside {
+                part: (!prefix.is_empty()).then(|| prefix.to_string()),
+                place,
+            });
+        }
     }
 
     fn visit(
@@ -734,6 +821,7 @@ impl Walk<'_> {
             headers: header_fields(&part),
             in_message: in_message.map(str::to_string),
             multipart: self.multipart.clone(),
+            header_cut: flags.contains(PartFlags::HEADER_LIMIT),
             bytes,
         });
     }
