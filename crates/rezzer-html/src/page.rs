@@ -5,7 +5,7 @@
 //! Page facts and what `read_body` gathers from the tree before the hidden check: the base
 //! address, the in-page link targets, the style sheet text and the doctype.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use htmlparts::{Caps, NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
 use rezzer_model::text::percent_decode;
@@ -129,8 +129,9 @@ pub(crate) struct Scan {
     /// as written and percent-decoded.
     pub(crate) keep: BTreeSet<String>,
     /// The values in `keep` that some element in the tree has as its id, or an `a` as its
-    /// name: a link to one of them that lands nowhere was cut by a limit, not broken.
-    pub(crate) present: BTreeSet<String>,
+    /// name, with the first such element: a link to one of them that lands nowhere points at
+    /// content the read left out, it is not broken.
+    pub(crate) present: BTreeMap<String, htmlparts::NodeId>,
     /// The text of the document's `style` elements, joined: one sheet for the document scope.
     pub(crate) style: String,
     /// `style` elements whose rules are not applied: a `media` attribute that could not be
@@ -147,7 +148,7 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
     let mut first_base: Option<Option<String>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
-    let mut named: BTreeSet<&str> = BTreeSet::new();
+    let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
     let mut stack: Vec<htmlparts::NodeId> = tree
         .children(tree.document())
         .iter()
@@ -166,13 +167,13 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
             }
             NodeKind::Element(e) => {
                 if let Some(v) = tree.attr(id, "id").filter(|v| !v.is_empty()) {
-                    named.insert(v);
+                    named.entry(v).or_insert(id);
                 }
                 if e.ns == Ns::Html
                     && e.local == "a"
                     && let Some(v) = tree.attr(id, "name").filter(|v| !v.is_empty())
                 {
-                    named.insert(v);
+                    named.entry(v).or_insert(id);
                 }
             }
             _ => {}
@@ -230,8 +231,7 @@ pub(crate) fn scan(tree: &Tree, input_base: Option<&str>, caps: &Caps) -> Scan {
     out.present = out
         .keep
         .iter()
-        .filter(|f| named.contains(f.as_str()))
-        .cloned()
+        .filter_map(|f| named.get(f.as_str()).map(|&n| (f.clone(), n)))
         .collect();
     out
 }

@@ -372,6 +372,7 @@ fn javascript_and_data_hrefs_are_stored_short() {
         .find(|l| l.what.contains("script addresses"))
         .expect("the script links are counted");
     assert!(script.what.starts_with("3 links"), "{}", script.what);
+    assert!(script.what.contains("livescript:"), "{}", script.what);
     assert_eq!(script.why, LossReason::NotImplemented);
     assert_eq!(script.severity, Severity::Info);
     let debug = format!("{body:?}");
@@ -632,4 +633,49 @@ fn data_links_are_numbered_across_bodies() {
     let second = read_body(&input(page, &caps), &mut state, &budget);
     assert_eq!(first.embedded[0].name, "data link 1");
     assert_eq!(second.embedded[0].name, "data link 2");
+}
+
+fn left_out_losses(body: &Body) -> Vec<&rezzer_model::Loss> {
+    body.losses
+        .iter()
+        .filter(|l| l.what.contains("in-page links point at"))
+        .collect()
+}
+
+#[test]
+fn a_target_not_read_yet_says_so() {
+    let page = "<h1>T</h1><svg><g id=\"s\"></g></svg>\
+                <select><option id=\"o\">o</option></select>\
+                <p><a href=\"#s\">l</a> <a href=\"#o\">m</a></p>";
+    let body = read(page);
+    let left = left_out_losses(&body);
+    assert_eq!(left.len(), 1, "{:?}", body.losses);
+    assert_eq!(
+        left[0].what,
+        "2 in-page links point at content not read yet (svg, math, select, textarea); their \
+         text is kept"
+    );
+    assert_eq!(
+        (left[0].why, left[0].severity),
+        (LossReason::NotImplemented, Severity::Info)
+    );
+    assert!(!body.losses.iter().any(|l| l.what.contains("a limit")));
+}
+
+#[test]
+fn a_hidden_target_says_hidden() {
+    let page = "<h1>T</h1><div hidden><p id=\"x\">x</p></div><p><a href=\"#x\">l</a></p>";
+    let body = read(page);
+    let left = left_out_losses(&body);
+    assert_eq!(left.len(), 1, "{:?}", body.losses);
+    assert_eq!(
+        left[0].what,
+        "1 in-page links point at hidden content, which is left out; their text is kept"
+    );
+    assert_eq!(
+        (left[0].why, left[0].severity),
+        (LossReason::Unsupported, Severity::Info)
+    );
+    assert!(!body.losses.iter().any(|l| l.what.contains("a limit")));
+    assert!(links(&body.blocks).is_empty());
 }

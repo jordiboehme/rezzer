@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 
+use htmlparts::NodeId;
 use rezzer_model::{Anchor, Block, Inline, plain_text};
 
 use crate::links::{IdTargets, NAMED_BROKEN, element_part, named};
@@ -33,9 +34,12 @@ pub(crate) struct LinkFacts {
     pub(crate) broken: u32,
     /// The first [`NAMED_BROKEN`] different broken fragments, as the loss names them.
     pub(crate) first: Vec<String>,
-    /// In-page links whose target is in the page but not in the output, because a limit
-    /// stopped the read before it or dropped it: written as text, never counted as broken.
-    pub(crate) left_out: u32,
+    /// In-page links whose target was claimed but whose mark the element limit dropped:
+    /// written as text, never counted as broken.
+    pub(crate) left_limit: u32,
+    /// In-page links whose target is in the tree but the read never reached, by that element
+    /// (the caller tells why: hidden, not read yet, a limit): written as text, never broken.
+    pub(crate) left_at: BTreeMap<NodeId, u32>,
 }
 
 /// The next thing a frame gives.
@@ -230,16 +234,19 @@ impl Resolver<'_> {
             return match self.places.at.get(&anchor.0) {
                 Some(Some(slug)) => Some(slug.clone()),
                 Some(None) => self.places.first.clone(),
-                // Claimed, but a limit dropped its mark.
+                // Claimed, but the element limit dropped its mark.
                 None => {
-                    facts.left_out = facts.left_out.saturating_add(1);
+                    facts.left_limit = facts.left_limit.saturating_add(1);
                     None
                 }
             };
         }
-        if !element.is_empty() && self.targets.exists(element) {
+        if !element.is_empty()
+            && let Some(node) = self.targets.node_of(element)
+        {
             // In the page, but the read never reached it.
-            facts.left_out = facts.left_out.saturating_add(1);
+            let n = facts.left_at.entry(node).or_insert(0);
+            *n = n.saturating_add(1);
             return None;
         }
         let directive = element.len() != fragment.len();
@@ -324,7 +331,8 @@ mod tests {
     #[test]
     fn a_claimed_id_whose_mark_was_dropped_is_left_out_not_broken() {
         let wanted: std::collections::BTreeSet<String> = ["x".to_string()].into();
-        let mut targets = IdTargets::new(wanted.clone(), wanted, "");
+        let present = [("x".to_string(), NodeId(0))].into();
+        let mut targets = IdTargets::new(wanted, present, "");
         // Claimed by the mapping, but the element limit stopped it before the mark was
         // written: no block holds `id:x`.
         assert!(targets.claim("x").is_some());
@@ -343,7 +351,8 @@ mod tests {
             }]),
         ];
         let facts = finish(&mut blocks, &targets, &mut BodyState::default(), "");
-        assert_eq!((facts.broken, facts.left_out), (0, 1));
+        assert_eq!((facts.broken, facts.left_limit), (0, 1));
+        assert!(facts.left_at.is_empty());
         assert_eq!(blocks[1], Block::paragraph(vec![Inline::plain("l")]));
     }
 }

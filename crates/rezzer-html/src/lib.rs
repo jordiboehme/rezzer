@@ -313,8 +313,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         l.info(
             losses::LINKS,
             format!(
-                "{script_links} links point at script addresses (javascript:, vbscript:); their \
-                 text is kept, the script is not run"
+                "{script_links} links point at script addresses (javascript:, vbscript:, \
+                 livescript:); their text is kept, the script is not run"
             ),
             LossReason::NotImplemented,
         );
@@ -344,16 +344,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Damaged,
         );
     }
-    if facts.left_out > 0 {
-        l.info(
-            losses::LINKS,
-            format!(
-                "{} in-page links point at content a limit left out; their text is kept",
-                facts.left_out
-            ),
-            LossReason::Limit,
-        );
-    }
+    links::left_out_losses(&facts, tree, &hidden, &mut l);
     out.blocks = blocks;
     done(out, l)
 }

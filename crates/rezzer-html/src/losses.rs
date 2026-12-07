@@ -33,6 +33,8 @@ pub(crate) struct Losses {
     prefix: String,
     list: Vec<Loss>,
     cut: bool,
+    /// A limit or a stop cut shown content (a Limit Warning was written).
+    limit_cut: bool,
     /// What stopped the read (`time` or `cancelled`), once it stopped.
     stop: Option<&'static str>,
     stop_told: bool,
@@ -77,6 +79,7 @@ impl Losses {
     /// A Warning with its own reason for shown content that is lost.
     pub(crate) fn cut_for(&mut self, place: &str, what: String, why: LossReason) {
         self.cut = true;
+        self.limit_cut |= why == LossReason::Limit;
         self.push(place, what, why, Severity::Warning);
     }
 
@@ -109,6 +112,11 @@ impl Losses {
             Some("cancelled") => "the read was cancelled",
             _ => "the read reached its time limit",
         }
+    }
+
+    /// True once a limit or a stop cut shown content.
+    pub(crate) fn limit_cut(&self) -> bool {
+        self.limit_cut
     }
 
     #[cfg(test)]

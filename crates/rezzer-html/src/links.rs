@@ -15,8 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rezzer_model::Anchor;
+use htmlparts::{NodeId, Ns, Tree};
 use rezzer_model::text::percent_decode;
+use rezzer_model::{Anchor, LossReason};
 
 /// The most bytes of an id kept in its anchor; a longer id is cut at a character boundary
 /// and numbered (`~1`, `~2`), so two long ids with the same start stay apart. Reason: a page
@@ -37,8 +38,8 @@ pub(crate) const NAMED_BROKEN: usize = 5;
 /// counts as in-page too: every stored address drops user information, so it would be stored
 /// as exactly the page's address plus a fragment, and calling it external would list the
 /// page as a link to elsewhere. `without_userinfo` strips only inside the authority, so an
-/// `@` in a path or query never makes another address match. The scan of the tree (which ids stay shown) and the mapping
-/// (which links are in-page) both ask this, so they always agree.
+/// `@` in a path or query never makes another address match. The scan of the tree (which ids
+/// stay shown) and the mapping (which links are in-page) both ask this, so they always agree.
 pub(crate) fn page_fragment<'a>(resolved: &'a str, base: Option<&str>) -> Option<&'a str> {
     let same = htmlparts::same_document(resolved, base)
         || base.is_some_and(|b| {
@@ -78,7 +79,7 @@ pub(crate) struct IdTargets {
     /// The element parts of the in-page link fragments, as written and percent-decoded.
     wanted: BTreeSet<String>,
     /// The values of `wanted` that name an element in the tree (an id, or the name of an `a`).
-    present: BTreeSet<String>,
+    present: BTreeMap<String, NodeId>,
     /// `anchor_prefix`, after `id:`.
     prefix: String,
     /// Id as written -> its anchor, for the first element with that id.
@@ -91,7 +92,11 @@ pub(crate) struct IdTargets {
 }
 
 impl IdTargets {
-    pub(crate) fn new(wanted: BTreeSet<String>, present: BTreeSet<String>, prefix: &str) -> Self {
+    pub(crate) fn new(
+        wanted: BTreeSet<String>,
+        present: BTreeMap<String, NodeId>,
+        prefix: &str,
+    ) -> Self {
         IdTargets {
             wanted,
             present,
@@ -127,11 +132,15 @@ impl IdTargets {
         Some(anchor)
     }
 
-    /// True when the element part of a fragment names an element in the tree, as written or
+    /// The first element in the tree the element part of a fragment names, as written or
     /// percent-decoded, whether or not the read reached it.
-    pub(crate) fn exists(&self, element: &str) -> bool {
-        self.present.contains(element)
-            || (element.contains('%') && self.present.contains(&percent_decode(element)))
+    pub(crate) fn node_of(&self, element: &str) -> Option<NodeId> {
+        self.present.get(element).copied().or_else(|| {
+            element
+                .contains('%')
+                .then(|| self.present.get(&percent_decode(element)).copied())
+                .flatten()
+        })
     }
 
     /// The anchor an element part of a fragment names: by the id as written, else
@@ -143,6 +152,101 @@ impl IdTargets {
                 .then(|| self.by_id.get(&percent_decode(element)))
                 .flatten()
         })
+    }
+}
+
+/// Why the read left out an element that a link points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cause {
+    /// A limit or a stop cut the content.
+    Limit,
+    /// The element is hidden, or not content (it is inside such an element).
+    Hidden,
+    /// The element is in `svg`, `math`, `select` or `textarea`, which are not read yet.
+    NotRead,
+    /// None of these is known.
+    Unknown,
+}
+
+/// True when `node` or an element around it is one the walk does not read yet (`svg`, `math`,
+/// `select`, `textarea`). `memo` keeps the answer for every node on a path it walked, so each
+/// node is looked at once however many links ask.
+fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bool {
+    let mut path = Vec::new();
+    let mut at = Some(node);
+    let mut answer = false;
+    while let Some(n) = at {
+        crate::work::add(1);
+        if let Some(&known) = memo.get(&n) {
+            answer = known;
+            break;
+        }
+        path.push(n);
+        let unread = tree.element(n).is_some_and(|e| match e.ns {
+            Ns::Svg | Ns::MathMl => true,
+            Ns::Html => matches!(e.local.as_str(), "svg" | "math" | "select" | "textarea"),
+            Ns::Other(_) => false,
+        });
+        if unread {
+            answer = true;
+            break;
+        }
+        at = tree.parent(n);
+    }
+    for n in path {
+        memo.insert(n, answer);
+    }
+    answer
+}
+
+/// The losses of the in-page links whose target the read left out: one Info loss per cause,
+/// each naming it. A target is hidden when the hidden check left it out; not read yet when it
+/// is inside `svg`, `math`, `select` or `textarea`; cut by a limit when a limit or stop cut the
+/// read (and always when the element limit dropped a target the mapping had claimed); else the
+/// cause is not known and the loss says only that the read left it out.
+pub(crate) fn left_out_losses(
+    facts: &crate::finish::LinkFacts,
+    tree: &Tree,
+    hidden: &htmlparts::Hidden,
+    l: &mut crate::losses::Losses,
+) {
+    let mut counts: BTreeMap<Cause, u32> = BTreeMap::new();
+    let mut add = |c: Cause, n: u32| {
+        let e = counts.entry(c).or_insert(0);
+        *e = e.saturating_add(n);
+    };
+    if facts.left_limit > 0 {
+        add(Cause::Limit, facts.left_limit);
+    }
+    let mut memo = BTreeMap::new();
+    let limited = l.limit_cut();
+    for (&node, &n) in &facts.left_at {
+        let cause = if hidden.is_hidden(node) {
+            Cause::Hidden
+        } else if in_unread(tree, node, &mut memo) {
+            Cause::NotRead
+        } else if limited {
+            Cause::Limit
+        } else {
+            Cause::Unknown
+        };
+        add(cause, n);
+    }
+    for (cause, n) in counts {
+        let (what, why) = match cause {
+            Cause::Limit => ("content a limit left out", LossReason::Limit),
+            Cause::Hidden => ("hidden content, which is left out", LossReason::Unsupported),
+            Cause::NotRead => (
+                "content not read yet (svg, math, select, textarea)",
+                LossReason::NotImplemented,
+            ),
+            Cause::Unknown => ("content the read left out", LossReason::Uncertain),
+        };
+        l.info(
+            crate::losses::LINKS,
+            format!("{n} in-page links point at {what}; their text is kept"),
+            why,
+        );
     }
 }
 
@@ -163,7 +267,8 @@ mod tests {
 
     fn targets(ids: &[&str]) -> IdTargets {
         let all: BTreeSet<String> = ids.iter().map(|s| s.to_string()).collect();
-        IdTargets::new(all.clone(), all, "")
+        let present = all.iter().map(|s| (s.clone(), NodeId(0))).collect();
+        IdTargets::new(all, present, "")
     }
 
     #[test]
