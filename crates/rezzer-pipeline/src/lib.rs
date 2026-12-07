@@ -43,6 +43,7 @@ pub use files::{
 pub use folder::{
     EntryKind, Folder, Meta, WriteMode, Written, file_meta, is_plain_component, same_but_generated,
 };
+pub use panics::contained;
 pub use rezzer_limits::{CancelToken, Clock, check_part_size};
 pub use rezzer_render::{NoteLevel, OutputSection, TableStyle};
 
@@ -500,6 +501,38 @@ impl Pipeline {
         place: Place,
         read: ReadFn<'_>,
     ) -> RunResult {
+        self.run_into_place(opened, req, out, tmp, place, read, None)
+    }
+
+    /// [`Pipeline::run_into_with`], where `check` sees the read and enriched document before
+    /// anything is rendered or written. `Err(message)` writes nothing: the result is failed,
+    /// with that message and the document. For a caller that names the output before the read
+    /// and must make sure the read agrees with that name (a mail written at its key).
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_into_checked(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+        check: CheckFn<'_>,
+    ) -> RunResult {
+        self.run_into_place(opened, req, out, tmp, place, read, Some(check))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_into_place(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+        check: Option<CheckFn<'_>>,
+    ) -> RunResult {
         let plain = |name: &str| main_name(name) == name;
         let bad = std::iter::once(place.main_name.as_str())
             .chain(place.owned.iter().flat_map(|path| path.split('/')))
@@ -519,6 +552,7 @@ impl Pipeline {
                 owned: place.owned,
                 main: Some(place.main_name),
                 read: Some(read),
+                check,
             },
         )
     }
@@ -656,6 +690,7 @@ impl Pipeline {
             owned,
             main: main_leaf,
             read: custom,
+            check,
         } = target;
         // A run into a handle reads as if `output_dir` were set.
         let writes = req.output_dir.is_some() || handle.is_some();
@@ -689,6 +724,24 @@ impl Pipeline {
                 custom,
             ),
         };
+        // The caller's check: a refused document is not rendered or written.
+        if let Some(check) = check
+            && let Err(message) = check(&document)
+        {
+            return RunResult {
+                completeness: Completeness::Failed,
+                document: Some(document),
+                markdown_pages: Vec::new(),
+                json: None,
+                message: Some(message),
+                parts: Vec::new(),
+                main_file: None,
+                written: Vec::new(),
+                time_cut,
+                write_error: None,
+                held: false,
+            };
+        }
         // Sheet selection is a render option over the full read: the names come from it.
         let sheets = if req.sheets.is_empty() {
             None
@@ -1086,6 +1139,9 @@ struct Target<'a> {
     main: Option<String>,
     /// The caller's read in place of the registry's reader.
     read: Option<ReadFn<'a>>,
+    /// The caller's check of the document before anything is written
+    /// ([`Pipeline::run_into_checked`]).
+    check: Option<CheckFn<'a>>,
 }
 
 /// Where [`Pipeline::run_into_with`] writes: the main file is `<main_name>.md`, `owned` as in
@@ -1099,6 +1155,10 @@ pub struct Place {
 /// A caller's read function, run in place of the registry's reader. `Sync`, so data it
 /// collects goes into a `Mutex`.
 pub type ReadFn<'a> = &'a (dyn Fn(&Source, &ReadOptions, &Budget) -> ReadOutcome + Sync);
+
+/// A caller's check of a read's document before it is written ([`Pipeline::run_into_checked`]):
+/// `Err(message)` writes nothing.
+pub type CheckFn<'a> = &'a (dyn Fn(&Document) -> Result<(), String> + Sync);
 
 /// The stem of the names a run writes: of the unit's leaf, else of the source's name.
 fn stem_of(src: &Source, unit: Option<&UnitMeta>, main: Option<&str>) -> String {

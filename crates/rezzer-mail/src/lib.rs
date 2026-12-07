@@ -18,18 +18,19 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, PoisonError};
 
 use rezzer_limits::Budget;
 use rezzer_model::{
-    AttachmentFacts, Completeness, FormatId, MailFacts, ReadOptions, ReadOutcome, Source,
-    SourceInfo,
+    AttachmentFacts, Completeness, Document, FormatId, Loss, LossReason, MailFacts, ReadOptions,
+    ReadOutcome, Severity, Source, SourceInfo,
 };
 use rezzer_pipeline::{
     EntryKind, Folder, Pipeline, Place, Request, RunResult, folder_stem, main_name, parts_folder,
 };
-use rezzer_read_mail::{DerivedKind, DerivedPart, MessageContext, message_key, read_message};
+use rezzer_read_mail::{
+    DerivedKind, DerivedPart, MessageContext, MessageKey, message_key, read_message,
+};
 
 /// The folder under the output root that holds one document per mail, `mail/<key>.md`.
 pub const MAIL_DIR: &str = "mail";
@@ -107,14 +108,19 @@ pub struct DerivedDone {
     pub derived: Vec<Derived>,
 }
 
-/// Reads one mail (`bytes`, named `name`: the detection hint and the source's name) with the
-/// facts `ctx` gives, and writes it to `<out.root>/mail/<key>.md` when `out` is given, else
-/// returns the pages inline. The key is known before the read ([`message_key`]): the file at
-/// `mail/<key>.md` is this mail whatever source wrote it, so it is replaced, not refused,
-/// when another source of the same mail wrote it.
+/// Reads one mail (`bytes`, named `name`: the detection hint, and for an `.emlx` how it is
+/// framed) with the facts `ctx` gives, and writes it to `<out.root>/mail/<key>.md` when `out`
+/// is given, else returns the pages inline. The key is known before the read ([`message_key`]):
+/// the file at `mail/<key>.md` is this mail whatever source wrote it, so it is replaced, not
+/// refused, when another source of the same mail wrote it.
+///
+/// The document depends on the message only, not on the file it came in: its source name is
+/// the key (the title falls back to it, and the split counts it), and its source hash and size
+/// are those of the message bytes (for an `.emlx` without the count line and the property list).
 ///
 /// Bytes that hold no message have no key: they are read inline (the result says why the
-/// mail could not be read) and nothing is written.
+/// mail could not be read) and nothing is written. A read whose key is not the key made before
+/// it is a bug: it fails with an Internal loss, nothing is written and no part is derived.
 pub fn read_mail(
     p: &Pipeline,
     name: &str,
@@ -123,29 +129,56 @@ pub fn read_mail(
     req: &Request,
     out: Option<&MailOut<'_>>,
 ) -> MailDone {
-    // The key is made from hostile bytes outside the pipeline's guard: a panic there gives no
-    // key, and the read below (inside the guard) says what went wrong.
-    let key = catch_unwind(AssertUnwindSafe(|| {
-        message_key(&bytes, name, ctx.source_format)
-    }))
-    .ok()
-    .flatten();
+    // Opened first: the size limit is checked before the bytes are parsed for the key.
     let opened = match p.open_bytes(name, bytes, None) {
         Ok(opened) => opened,
         Err(e) => return mail_failed(e.to_string(), None),
     };
+    // The key is made outside the read, inside the pipeline's guard: a panic gives no key,
+    // and the read (in the guard too) says what went wrong.
+    let src = opened.source();
+    let key: Option<MessageKey> =
+        rezzer_pipeline::contained(|| message_key(src.bytes(), &src.name, ctx.source_format))
+            .ok()
+            .flatten();
+    let expected = key.as_ref().map(|k| k.key.as_str());
     let found: Mutex<Vec<DerivedPart>> = Mutex::new(Vec::new());
     let read = |src: &Source, opts: &ReadOptions, budget: &Budget| -> ReadOutcome {
         let mut read = read_message(src, ctx, opts, budget);
-        clear_file_facts(&mut read.outcome.document.source);
+        let outcome = &mut read.outcome;
+        clear_file_facts(&mut outcome.document.source);
+        let got = outcome
+            .document
+            .facets
+            .mail
+            .as_ref()
+            .map(|m| m.key.as_str());
+        if let Some(what) = key_mismatch(expected, got) {
+            outcome.document.losses.push(Loss {
+                location: "document".into(),
+                what,
+                why: LossReason::Internal,
+                severity: Severity::Error,
+            });
+            outcome.completeness = Completeness::Failed;
+            return read.outcome;
+        }
+        if let Some(key) = &key {
+            message_source(&mut outcome.document.source, key);
+        }
         *found.lock().unwrap_or_else(PoisonError::into_inner) = read.derived;
         read.outcome
+    };
+    // Nothing is written when the read's key is not the key the file is named by.
+    let check = |document: &Document| -> Result<(), String> {
+        let got = document.facets.mail.as_ref().map(|m| m.key.as_str());
+        key_mismatch(expected, got).map_or(Ok(()), Err)
     };
     let mut result = match (out, &key) {
         (Some(out), Some(key)) => match out.root.sub(MAIL_DIR, true) {
             Ok(folder) => {
-                let place = place(&folder, key);
-                p.run_into_with(opened, req, &folder, out.tmp, place, &read)
+                let place = place(&folder, &key.key);
+                p.run_into_checked(opened, req, &folder, out.tmp, place, &read, &check)
             }
             Err(e) => {
                 let message = format!(
@@ -158,7 +191,11 @@ pub fn read_mail(
         _ => p.run_with(opened, req, &read),
     };
     let facts = result.document.as_ref().and_then(|d| d.facets.mail.clone());
-    if out.is_some() && key.is_none() && result.message.is_none() {
+    let mismatch = key_mismatch(expected, facts.as_ref().map(|m| m.key.as_str()));
+    if let Some(what) = &mismatch {
+        result.completeness = Completeness::Failed;
+        result.message.get_or_insert_with(|| what.clone());
+    } else if out.is_some() && key.is_none() && result.message.is_none() {
         result.message = Some("the mail has no key, so it was not written".to_string());
     }
     let depth = ctx.depth.saturating_add(1);
@@ -182,6 +219,32 @@ pub fn read_mail(
         facts,
         derived,
     }
+}
+
+/// Why the key `got` that a read gives is not the key `expected` made before it, or `None`
+/// when they agree. A read without a key (it failed) agrees with any expected key: its failed
+/// document is written at the expected key and says why. A key the read finds where none was
+/// made before it is a mismatch too.
+fn key_mismatch(expected: Option<&str>, got: Option<&str>) -> Option<String> {
+    match (expected, got) {
+        (Some(expected), Some(got)) if expected != got => Some(format!(
+            "the mail's key {got} is not the key {expected} made before the read: a fault in \
+             Rezzer, so the mail is not written"
+        )),
+        (None, Some(got)) => Some(format!(
+            "the mail's key {got} could not be made before the read: a fault in Rezzer, so \
+             the mail is not written"
+        )),
+        _ => None,
+    }
+}
+
+/// The source of a mail document as the message alone gives it: named by its key, with the
+/// hash and size of the message bytes (not of the file around them).
+fn message_source(source: &mut SourceInfo, key: &MessageKey) {
+    source.name = key.key.clone();
+    source.sha256 = key.sha256.clone();
+    source.size = key.size;
 }
 
 /// Reads the derived part `d` and writes it to `<out.root>/attachment/<key>.md`. `names` are
@@ -251,6 +314,11 @@ pub fn read_derived(
         let document = &mut outcome.document;
         clear_file_facts(&mut document.source);
         document.source.path = Some(format!("attachment:{}", d.sha256));
+        // An attached mail read by the mail reader names its own resource (`mid:...`); the
+        // attachment's document keeps the attachment's.
+        if let Some(mail) = &mut document.facets.mail {
+            mail.resource = None;
+        }
         document.facets.attachment = Some(facet.clone());
         outcome
     };
@@ -365,5 +433,65 @@ fn failed(message: String, write_error: Option<String>) -> RunResult {
         time_cut: false,
         write_error,
         held: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rezzer_model::{Confidence, Detection};
+
+    /// A read gets a source with every file fact set (as a file on disk gives it): the mail
+    /// document keeps none of them, nor the file's name, hash or size.
+    #[test]
+    fn file_facts_are_cleared() {
+        let mut source = SourceInfo {
+            path: Some("/mail/INBOX/cur/123456.eml".into()),
+            name: "123456.eml".into(),
+            sha256: "f".repeat(64),
+            size: 999,
+            format: FormatId::Eml,
+            detection: Detection {
+                confidence: Confidence::Certain,
+                evidence: "test".into(),
+            },
+            modified: Some("2026-12-01T10:00:00Z".into()),
+            created: Some("2026-12-01T09:00:00Z".into()),
+            downloaded_from: Some("https://example.org/a.eml".into()),
+            file_tags: vec!["Red".into()],
+            encoding: None,
+            reader: None,
+        };
+        clear_file_facts(&mut source);
+        let key = MessageKey {
+            key: "0123456789abcdef01234567".into(),
+            sha256: "a".repeat(64),
+            size: 42,
+        };
+        message_source(&mut source, &key);
+        assert_eq!(source.path, None);
+        assert_eq!(source.modified, None);
+        assert_eq!(source.created, None);
+        assert_eq!(source.downloaded_from, None);
+        assert!(source.file_tags.is_empty());
+        assert_eq!(source.name, key.key);
+        assert_eq!(
+            (source.sha256.as_str(), source.size),
+            (key.sha256.as_str(), 42)
+        );
+    }
+
+    #[test]
+    fn a_key_mismatch_is_named() {
+        assert_eq!(key_mismatch(Some("a"), Some("a")), None);
+        assert_eq!(key_mismatch(Some("a"), None), None);
+        assert_eq!(key_mismatch(None, None), None);
+        let other = key_mismatch(Some("a"), Some("b")).unwrap();
+        assert!(
+            other.contains("b") && other.contains("not written"),
+            "{other}"
+        );
+        let late = key_mismatch(None, Some("b")).unwrap();
+        assert!(late.contains("could not be made before the read"), "{late}");
     }
 }

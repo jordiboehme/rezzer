@@ -113,6 +113,9 @@ fn mail_goes_to_mail_key_md() {
         head.contains(&"resource: \"mid:q4@example.org\""),
         "{head:#?}"
     );
+    // Bytes in memory have no file facts, so this frontmatter check is a guard on the output
+    // only; the unit test `file_facts_are_cleared` in lib.rs gives the read a source with every
+    // file fact set and can fail.
     for key in [
         "file_created:",
         "file_modified:",
@@ -387,4 +390,208 @@ fn fewer_parts_from_another_source_leave_no_stale_part() {
         .map(|(p, _)| p)
         .collect();
     assert_eq!(on_disk, written);
+}
+
+/// Reads `bytes` named `name` in `format` into `root`.
+fn read_as(
+    p: &Pipeline,
+    name: &str,
+    format: SourceFormat,
+    bytes: Vec<u8>,
+    root: &Folder,
+    req: &Request,
+) -> MailDone {
+    let reads = reads_for(p);
+    let mut ctx = MessageContext::alone(format);
+    ctx.reads = &reads;
+    let out = MailOut { root, tmp: None };
+    read_mail(p, name, bytes, &ctx, req, Some(&out))
+}
+
+/// A name of 180 characters.
+fn long_name() -> String {
+    format!(
+        "{}.eml",
+        "very-long-file-name-".repeat(9).trim_end_matches('-')
+    )
+}
+
+/// A mail with no subject and no body text: only a binary attachment.
+fn bare_mail() -> Vec<u8> {
+    "From: anne@example.org\r\n\
+     Message-ID: <bare@example.org>\r\n\
+     MIME-Version: 1.0\r\n\
+     Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+     \r\n\
+     --b\r\n\
+     Content-Type: application/octet-stream; name=\"data.bin\"\r\n\
+     Content-Disposition: attachment; filename=\"data.bin\"\r\n\
+     Content-Transfer-Encoding: base64\r\n\
+     \r\n\
+     AAECAwQFBgcICQ==\r\n\
+     --b--\r\n"
+        .as_bytes()
+        .to_vec()
+}
+
+#[test]
+fn the_file_name_never_reaches_a_mail_document() {
+    let p = pipeline();
+    let long = long_name();
+    let mut outputs = Vec::new();
+    for name in ["123456.eml", long.as_str()] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder::create(dir.path()).unwrap();
+        let done = read_as(&p, name, SourceFormat::Eml, bare_mail(), &root, &request());
+        assert_eq!(done.result.message, None);
+        let files = snapshot(dir.path());
+        assert_eq!(files.len(), 1);
+        let md = String::from_utf8(files[0].1.clone()).unwrap();
+        assert!(!md.contains("123456"), "{md}");
+        assert!(!md.contains("very-long"), "{md}");
+        outputs.push(files);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+#[test]
+fn a_split_mail_does_not_depend_on_its_file_name() {
+    let p = pipeline();
+    let req = Request {
+        part_size: Some(2500),
+        ..request()
+    };
+    let long = long_name();
+    let mut outputs = Vec::new();
+    for name in ["a.eml", long.as_str()] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Folder::create(dir.path()).unwrap();
+        let done = read_as(&p, name, SourceFormat::Eml, long_mail(2000), &root, &req);
+        assert_eq!(done.result.message, None);
+        assert!(!done.result.parts.is_empty(), "the mail is not split");
+        outputs.push(snapshot(dir.path()));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+#[test]
+fn an_attached_mail_keeps_the_attachment_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let p = pipeline();
+    let inner = "From: carl@example.org\r\n\
+                 Subject: Inner\r\n\
+                 Message-ID: <inner@example.org>\r\n\
+                 \r\n\
+                 Inner body.\r\n";
+    let outer = format!(
+        "From: anne@example.org\r\n\
+         Subject: Outer\r\n\
+         Message-ID: <outer@example.org>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\
+         \r\n\
+         --b\r\n\
+         Content-Type: text/plain\r\n\
+         \r\n\
+         See attached.\r\n\
+         --b\r\n\
+         Content-Type: application/octet-stream; name=\"old.eml\"\r\n\
+         Content-Disposition: attachment; filename=\"old.eml\"\r\n\
+         \r\n\
+         {inner}\r\n\
+         --b--\r\n"
+    );
+    let mut done = read(&p, outer.into_bytes(), &root);
+    assert_eq!(done.derived.len(), 1);
+    let d = done.derived.remove(0);
+    assert_eq!(d.kind, DerivedKind::Attachment);
+    let (key, sha) = (d.key.clone(), d.sha256.clone());
+    let out = MailOut {
+        root: &root,
+        tmp: None,
+    };
+    let got = read_derived(&p, d, &[], &request(), &out);
+    assert_eq!(got.result.message, None);
+    let md = text(&dir.path().join(ATTACHMENT_DIR).join(format!("{key}.md")));
+    let head = frontmatter(&md);
+    // The inner mail is read by the mail reader, but its document is the attachment's.
+    assert!(head.contains(&"format: eml"), "{head:#?}");
+    let resource = format!("resource: \"attachment:{sha}\"");
+    assert!(head.contains(&resource.as_str()), "{head:#?}");
+    assert!(!md.contains("mid:inner@example.org"), "{md}");
+}
+
+/// An `.emlx` file of `message` with the given Apple Mail flags in its property list.
+fn emlx(message: &[u8], flags: u64) -> Vec<u8> {
+    let mut file = format!("{}\n", message.len()).into_bytes();
+    file.extend_from_slice(message);
+    file.extend_from_slice(
+        format!(
+            "<?xml version=\"1.0\"?>\n<plist version=\"1.0\"><dict><key>flags</key>\
+             <integer>{flags}</integer></dict></plist>\n"
+        )
+        .as_bytes(),
+    );
+    file
+}
+
+/// The frontmatter line that starts with `key`.
+fn line<'a>(md: &'a str, key: &str) -> &'a str {
+    frontmatter(md)
+        .into_iter()
+        .find(|l| l.starts_with(key))
+        .unwrap_or_else(|| panic!("no {key} in {md}"))
+}
+
+#[test]
+fn source_hash_and_size_are_the_message_bytes() {
+    let p = pipeline();
+    let message = mail("flags@example.org", &[]);
+    let eml_dir = tempfile::tempdir().unwrap();
+    let eml_root = Folder::create(eml_dir.path()).unwrap();
+    let eml = read_as(
+        &p,
+        "flags.eml",
+        SourceFormat::Eml,
+        message.clone(),
+        &eml_root,
+        &request(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let root = Folder::create(dir.path()).unwrap();
+    let first = read_as(
+        &p,
+        "4711.emlx",
+        SourceFormat::Emlx,
+        emlx(&message, 8590195713),
+        &root,
+        &request(),
+    );
+    assert_eq!(first.result.message, None);
+    let key = &first.facts.as_ref().unwrap().key;
+    assert_eq!(key, &eml.facts.as_ref().unwrap().key);
+    let eml_md = text(&eml_dir.path().join(MAIL_DIR).join(format!("{key}.md")));
+    let path = dir.path().join(MAIL_DIR).join(format!("{key}.md"));
+    let emlx_md = text(&path);
+    for key in ["source_sha256:", "source_size:"] {
+        assert_eq!(line(&eml_md, key), line(&emlx_md, key));
+    }
+    assert_eq!(
+        line(&emlx_md, "source_size:"),
+        format!("source_size: {}", message.len())
+    );
+    // Only the flags changed: the mail did not.
+    let second = read_as(
+        &p,
+        "4711.emlx",
+        SourceFormat::Emlx,
+        emlx(&message, 8590195715),
+        &root,
+        &request(),
+    );
+    assert_eq!(second.result.message, None);
+    let written: Vec<Written> = second.result.written.iter().map(|w| w.written).collect();
+    assert_eq!(written, vec![Written::Unchanged]);
+    assert_eq!(text(&path), emlx_md);
 }

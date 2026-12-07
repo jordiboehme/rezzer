@@ -93,15 +93,74 @@ fn message_key_is_the_key_the_read_gives() {
         (WITHOUT_ID.as_bytes().to_vec(), "c.mbox", SourceFormat::Mbox),
     ];
     for (bytes, name, format) in cases {
-        let key = message_key(&bytes, name, format);
+        let key = message_key(&bytes, name, format).map(|k| k.key);
         assert!(key.is_some(), "{name}");
         assert_eq!(key, read_key(&bytes, name, format), "{name}");
     }
-    // The emlx framing is applied: the plist does not change the key.
-    assert_eq!(
-        message_key(&emlx(WITHOUT_ID), "1.emlx", SourceFormat::Emlx),
-        message_key(WITHOUT_ID.as_bytes(), "b.eml", SourceFormat::Eml)
-    );
+    // The emlx framing is applied: the plist changes neither the key nor the hash and size,
+    // which are those of the message bytes.
+    let framed = message_key(&emlx(WITHOUT_ID), "1.emlx", SourceFormat::Emlx).unwrap();
+    let plain = message_key(WITHOUT_ID.as_bytes(), "b.eml", SourceFormat::Eml).unwrap();
+    assert_eq!(framed, plain);
+    assert_eq!(plain.size, WITHOUT_ID.len() as u64);
+    assert_eq!(plain.sha256.len(), 64);
+}
+
+/// The paths where the key is made in another way: an id that is empty or no id (the content
+/// key), an unknown transfer encoding (the raw key), an emlx count line that is too short or
+/// bad, and an mbox `From ` line. Each gives the same key on both sides, or none on both.
+#[test]
+fn every_key_path_agrees_with_the_read() {
+    let short = "From: a@example.org\r\nSubject: S\r\n\r\nBody text here.\r\n";
+    let cases: Vec<(&str, String, SourceFormat)> = vec![
+        (
+            "empty id",
+            "From: a@example.org\r\nSubject: S\r\nMessage-ID: <>\r\n\r\nBody.\r\n".into(),
+            SourceFormat::Eml,
+        ),
+        (
+            "junk id",
+            "From: a@example.org\r\nSubject: S\r\nMessage-ID: no id here\r\n\r\nBody.\r\n"
+                .into(),
+            SourceFormat::Eml,
+        ),
+        (
+            "unknown transfer encoding",
+            "From: a@example.org\r\nSubject: S\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/plain\r\nContent-Transfer-Encoding: x-weird\r\n\r\nBody.\r\n"
+                .into(),
+            SourceFormat::Eml,
+        ),
+        (
+            "multipart unknown transfer encoding",
+            "From: a@example.org\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\n\
+             Content-Type: text/plain\r\nContent-Transfer-Encoding: x-weird\r\n\r\nB\r\n--b--\r\n"
+                .into(),
+            SourceFormat::Eml,
+        ),
+        (
+            "bad emlx count",
+            "abc\nFrom: a@example.org\r\nSubject: S\r\n\r\nBody.\r\n".into(),
+            SourceFormat::Emlx,
+        ),
+        (
+            "emlx count too short",
+            format!("{}\n{short}trailing junk", short.len() - 5),
+            SourceFormat::Emlx,
+        ),
+        (
+            "mbox from line",
+            "From a@example.org Mon Dec  7 09:30:00 2026\nFrom: a@example.org\nSubject: S\n\nBody.\n"
+                .into(),
+            SourceFormat::Mbox,
+        ),
+    ];
+    for (what, text, format) in cases {
+        let bytes = text.into_bytes();
+        let key = message_key(&bytes, "x.eml", format).map(|k| k.key);
+        assert_eq!(key, read_key(&bytes, "x.eml", format), "{what}");
+    }
 }
 
 #[test]

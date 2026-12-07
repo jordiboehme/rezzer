@@ -4043,3 +4043,43 @@ fn run_with_writes_nothing_even_with_an_output_dir() {
     assert!(!res.markdown_pages.is_empty());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn run_into_checked_writes_nothing_when_the_check_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let place = |n: &str| Place {
+        main_name: n.to_string(),
+        owned: Vec::new(),
+    };
+    let read = stub_read("the subject");
+    let refuse =
+        |doc: &Document| -> Result<(), String> { Err(format!("refused: {}", doc.source.name)) };
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let res =
+        pipeline.run_into_checked(opened, &request(), &out, None, place("m1"), &read, &refuse);
+    assert_eq!(res.message.as_deref(), Some("refused: mail.eml"));
+    assert_eq!(res.completeness, Completeness::Failed);
+    assert!(res.document.is_some());
+    assert!(res.written.is_empty() && res.main_file.is_none());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A check that agrees writes as run_into_with does.
+    let agree = |_: &Document| -> Result<(), String> { Ok(()) };
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let res = pipeline.run_into_checked(opened, &request(), &out, None, place("m1"), &read, &agree);
+    assert_eq!(res.message, None);
+    assert!(dir.path().join("m1.md").exists());
+}
+
+/// The pipeline's guard contains a panic and gives its message, without printing it.
+#[test]
+fn contained_gives_the_panic_message() {
+    let got: Result<(), String> = rezzer_pipeline::contained(|| panic!("boom"));
+    assert!(got.unwrap_err().starts_with("boom"));
+    assert_eq!(rezzer_pipeline::contained(|| 7), Ok(7));
+}

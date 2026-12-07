@@ -181,12 +181,25 @@ pub fn read_message(
     envelope::read(src, ctx, opts, budget)
 }
 
+/// The key of a message, known before its read, with the bytes it is made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageKey {
+    /// The key [`read_message`] gives in [`rezzer_model::MailFacts::key`].
+    pub key: String,
+    /// The SHA-256 of the message bytes (for an `.emlx` the counted range, without the count
+    /// line and the property list), lowercase hex.
+    pub sha256: String,
+    /// The size of the message bytes.
+    pub size: u64,
+}
+
 /// The key [`read_message`] gives the message in `bytes` in [`rezzer_model::MailFacts::key`]
 /// (`name` and `source_format` as in the read's [`Source`] and [`MessageContext`]), known
 /// before the read: the name of the mail's document (`mail/<key>`). An `.emlx` is framed as
-/// the read frames it. `None` when the bytes hold no message, so the read gives no key either.
-/// The key is made with fixed caps, as the read makes it, so no limit changes it.
-pub fn message_key(bytes: &[u8], name: &str, source_format: SourceFormat) -> Option<String> {
+/// the read frames it; the hash and size are those of the framed message. `None` when the
+/// bytes hold no message, so the read gives no key either. The key is made with fixed caps,
+/// as the read makes it, so no limit changes it.
+pub fn message_key(bytes: &[u8], name: &str, source_format: SourceFormat) -> Option<MessageKey> {
     envelope::message_key(bytes, name, source_format)
 }
 

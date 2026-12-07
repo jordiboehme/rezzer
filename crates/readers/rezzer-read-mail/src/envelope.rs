@@ -533,17 +533,22 @@ pub(crate) fn forward_key(bytes: &[u8]) -> Option<(Option<String>, MailKey)> {
 }
 
 /// The key [`read`] gives the message in `bytes` (a file named `name` in `source_format`) in
-/// `MailFacts::key`, without reading it: the bytes are framed as the read frames them and the
-/// key is made as for a forward ([`forward_key`]: the id key of the normalized Message-ID,
-/// else the content key). `None` when the bytes frame no message or hold no mail: the read
-/// gives no key then either.
+/// `MailFacts::key`, without reading it, with the hash and size of the message bytes: the bytes
+/// are framed as the read frames them and the key is made as for a forward ([`forward_key`]:
+/// the id key of the normalized Message-ID, else the content key). `None` when the bytes frame
+/// no message or hold no mail: the read gives no key then either.
 pub(crate) fn message_key(
     bytes: &[u8],
     name: &str,
     source_format: crate::SourceFormat,
-) -> Option<String> {
+) -> Option<crate::MessageKey> {
     let framed = frame(bytes, name, source_format, &mut Vec::new()).ok()?;
-    forward_key(framed).map(|(_, key)| key.as_str().to_string())
+    let (_, key) = forward_key(framed)?;
+    Some(crate::MessageKey {
+        key: key.as_str().to_string(),
+        sha256: crate::parts::sha256_hex(framed),
+        size: framed.len() as u64,
+    })
 }
 
 /// The four header fields of a content key and the bytes after them.
@@ -765,6 +770,25 @@ mod tests {
         let mut losses = Vec::new();
         let key = own_content_key(&message, NESTED.as_bytes(), caps, &mut losses);
         (key, losses.len())
+    }
+
+    /// `message_key` parses with `key_caps` and the read with `parts::caps`: the Message-ID
+    /// (and so the key) is the same on both sides only while the header caps agree. A change of
+    /// the `mimeparts` defaults (which `parts::caps` takes) must show here, for any limits.
+    #[test]
+    fn the_read_and_the_key_parse_headers_alike() {
+        let small = Limits {
+            max_file_bytes: 1 << 10,
+            ..Limits::default()
+        };
+        for limits in [Limits::default(), small] {
+            let read = crate::parts::caps(&limits);
+            let key = key_caps();
+            assert_eq!(read.max_header_bytes, key.max_header_bytes);
+            assert_eq!(read.max_total_header_bytes, key.max_total_header_bytes);
+            assert_eq!(read.max_list_items, key.max_list_items);
+            assert_eq!(read.min_search_bytes, key.min_search_bytes);
+        }
     }
 
     #[test]
