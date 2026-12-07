@@ -496,8 +496,8 @@ fn unflow(text: &str, delsp: bool) -> String {
 /// Adds the paragraphs of `text` (split at blank lines, lines kept apart by hard line breaks)
 /// within the element and text limits and the time. Each line is charged as it is read (its
 /// elements, and the paragraph's text up to it), so a refused line ends the read at once and
-/// the lines before it are kept; the time is checked every [`CHECK_LINES`] lines (`count`
-/// counts the lines of the whole body). Returns false when a limit stopped the read, with a
+/// the lines before it are kept; the time is checked every [`CHECK_LINES`] lines, blank ones
+/// included (`count` counts the lines of the whole body). Returns false when a limit stopped the read, with a
 /// Warning loss at `body/<part id>`.
 fn push_paragraphs(
     text: &str,
@@ -525,15 +525,17 @@ fn push_paragraphs(
     let mut paragraph_bytes = 0usize;
     let mut stop: Option<&str> = None;
     for line in text.split('\n') {
-        if line.trim().is_empty() {
-            flush(&mut lines, blocks);
-            paragraph_bytes = 0;
-            continue;
-        }
+        // Every line is a work step, a blank one too, so a part of only blank lines reaches
+        // the time check.
         *count += 1;
         if count.is_multiple_of(CHECK_LINES) && budget.check_time().is_err() {
             stop = Some("time");
             break;
+        }
+        if line.trim().is_empty() {
+            flush(&mut lines, blocks);
+            paragraph_bytes = 0;
+            continue;
         }
         if budget.add_elements(LINE_ELEMENTS).is_err() {
             stop = Some("element");

@@ -836,3 +836,45 @@ Hi +AOk-
         r.outcome.document.losses
     );
 }
+
+// Fix round 2.
+
+#[test]
+fn labelled_charset_wins_over_a_byte_order_mark() {
+    for (label, latin) in [("iso-8859-1", true), ("shift_jis", false)] {
+        let mut mail = crlf(&format!(
+            "From: a@example.com
+Subject: Mark
+Content-Type: text/plain; charset={label}
+
+"
+        ));
+        mail.extend_from_slice(b"\xff\xfeA\x00B\x00\r\n");
+        let r = read(&mail);
+        let body = text(&r);
+        assert_ne!(body, "AB", "{label}: never read as UTF-16");
+        if latin {
+            assert_eq!(body, "\u{ff}\u{fe}A\u{0}B\u{0}");
+        } else {
+            assert_eq!(losses_at(&r, "part/1").len(), 1, "{label}");
+        }
+    }
+}
+
+#[test]
+fn blank_lines_reach_the_time_check() {
+    let mut mail = b"From: a@example.com\r\nSubject: Blank\r\n\r\n".to_vec();
+    mail.extend(std::iter::repeat_n(b"\r\n".as_slice(), 5000).flatten());
+    let cancel = rezzer_limits::CancelToken::default();
+    cancel.cancel();
+    let budget = Budget::with_cancel(Limits::default(), cancel);
+    let r = read_message(
+        &source(&mail),
+        &MessageContext::alone(SourceFormat::Eml),
+        &ReadOptions::default(),
+        &budget,
+    );
+    let cut = losses_at(&r, "body/1");
+    assert_eq!(cut.len(), 1, "{:?}", r.outcome.document.losses);
+    assert!(cut[0].what.contains("time"), "{}", cut[0].what);
+}

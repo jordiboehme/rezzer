@@ -385,12 +385,34 @@ fn parser(caps: &Caps) -> MessageParser {
 /// and the others). Returns the text and whether a byte sequence was not valid in the charset
 /// (it became U+FFFD); `None` for a label mail-parser does not know, or one WHATWG maps to the
 /// replacement encoding (ISO-2022-KR, HZ-GB-2312: decoded, the text would be one U+FFFD).
+///
+/// The labelled charset is always the one used: a byte order mark never switches it (a
+/// Shift_JIS part that starts with `FF FE` is not read as UTF-16), since a read in a charset
+/// the part does not name would be a wrong value. Only the charset's own mark is dropped.
+/// mail-parser's multi-byte decoders sniff a mark (encoding_rs `decode`), so those charsets
+/// are decoded here with encoding_rs `decode_with_bom_removal`; its own decoders (UTF-8,
+/// UTF-7, UTF-16, the single-byte tables) never switch.
 pub fn decode_charset(label: &str, bytes: &[u8]) -> Option<(String, bool)> {
-    let charset = mail_parser::Charset::from_label(label.trim().as_bytes())?;
-    if charset == mail_parser::Charset::Replacement {
-        return None;
-    }
-    let (text, malformed) = charset.decode_checked(bytes);
+    use mail_parser::Charset;
+    let charset = Charset::from_label(label.trim().as_bytes())?;
+    let multi_byte = match charset {
+        Charset::Replacement => return None,
+        Charset::ShiftJis => encoding_rs::SHIFT_JIS,
+        Charset::Big5 => encoding_rs::BIG5,
+        Charset::EucJp => encoding_rs::EUC_JP,
+        Charset::EucKr => encoding_rs::EUC_KR,
+        Charset::Gb18030 => encoding_rs::GB18030,
+        Charset::Gbk => encoding_rs::GBK,
+        Charset::Iso2022Jp => encoding_rs::ISO_2022_JP,
+        Charset::Ibm866 => encoding_rs::IBM866,
+        Charset::XMacCyrillic => encoding_rs::X_MAC_CYRILLIC,
+        Charset::XUserDefined => encoding_rs::X_USER_DEFINED,
+        _ => {
+            let (text, malformed) = charset.decode_checked(bytes);
+            return Some((text.into_owned(), malformed));
+        }
+    };
+    let (text, malformed) = multi_byte.decode_with_bom_removal(bytes);
     Some((text.into_owned(), malformed))
 }
 

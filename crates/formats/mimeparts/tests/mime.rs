@@ -602,3 +602,19 @@ fn decode_charset_knows_the_full_encoding_set() {
     assert_eq!(mimeparts::decode_charset("x-unknown-9", b"a"), None);
     assert_eq!(mimeparts::decode_charset("iso-2022-kr", b"a"), None);
 }
+
+#[test]
+fn decode_charset_keeps_the_labelled_charset_over_a_bom() {
+    // Latin-1 over bytes that start like a UTF-16LE byte order mark: Latin-1 text.
+    let (text, _) = mimeparts::decode_charset("iso-8859-1", b"\xff\xfeA\x00").expect("known");
+    assert_eq!(text, "\u{ff}\u{fe}A\u{0}");
+    // Shift_JIS over the same mark: read as Shift_JIS, never as UTF-16 ("A").
+    let (text, malformed) =
+        mimeparts::decode_charset("shift_jis", b"\xff\xfeA\x00").expect("known");
+    assert_ne!(text, "A");
+    assert!(text.ends_with("A\u{0}"), "{text:?}");
+    assert!(malformed);
+    // GBK over a UTF-8 mark: the bytes are GBK, not UTF-8 ("ab").
+    let (text, _) = mimeparts::decode_charset("gbk", b"\xef\xbb\xbfab").expect("known");
+    assert_ne!(text, "ab");
+}
