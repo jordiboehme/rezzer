@@ -4,8 +4,8 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rezzer_limits::Budget;
@@ -14,8 +14,8 @@ use rezzer_model::{
     ReadOutcome, Reader, Registry, Source, source_info,
 };
 use rezzer_pipeline::{
-    CacheOs, Config, Folder, NoteLevel, OutputKind, OutputSection, Pipeline, Request, TableStyle,
-    Written, WrittenFile,
+    CacheOs, Config, Folder, NoteLevel, OutputKind, OutputSection, Pipeline, Place, Request,
+    TableStyle, Written, WrittenFile, folder_stem,
 };
 
 const AT: &str = "2026-10-19T08:30:00Z";
@@ -3781,4 +3781,191 @@ fn an_owned_path_of_another_source_is_replaced_and_any_other_is_held() {
     // A file Rezzer did not write is never replaced, owned or not.
     std::fs::write(dir.path().join("a.txt.md"), "my notes\n").unwrap();
     assert!(write("two", "third\n", vec!["a.txt.md".to_string()]).held);
+}
+
+/// A read that answers with one paragraph and, when asked to extract, one picture.
+fn stub_read(text: &'static str) -> impl Fn(&Source, &ReadOptions, &Budget) -> ReadOutcome + Sync {
+    move |src, opts, _budget| {
+        let mut doc = Document::new(source_info(src));
+        doc.body.push(Block::Paragraph {
+            inlines: vec![Inline::Text {
+                text: text.to_string(),
+                emphasis: false,
+                strong: false,
+                strike: false,
+            }],
+            role: None,
+            anchor: None,
+        });
+        let mut blobs = Vec::new();
+        if opts.extract_assets {
+            doc.assets.push(Asset {
+                id: "mail-2-2".to_string(),
+                path: None,
+                sha256: "0".repeat(64),
+                mime: "image/png".to_string(),
+                caption: None,
+                alt: None,
+                needs_vision: true,
+                codes: Vec::new(),
+                code_unread: false,
+                shows: None,
+            });
+            blobs.push(Blob {
+                asset: "mail-2-2".to_string(),
+                bytes: PNG.to_vec(),
+            });
+        }
+        ReadOutcome {
+            blobs,
+            document: doc,
+            completeness: Completeness::Complete,
+        }
+    }
+}
+
+#[test]
+fn run_into_with_names_the_main_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let opened = pipeline
+        .open_bytes("mail.eml", b"From: a\n\nbody\n".to_vec(), None)
+        .unwrap();
+    let name = "0123456789abcdef01234567";
+    let place = Place {
+        main_name: name.to_string(),
+        owned: Vec::new(),
+    };
+    let read = stub_read("the subject");
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(res.message, None);
+    assert_eq!(res.completeness, Completeness::Complete);
+    let main = dir.path().join(format!("{name}.md"));
+    assert_eq!(res.main_file.as_deref(), Some(main.as_path()));
+    let md = std::fs::read_to_string(&main).unwrap();
+    assert!(md.contains("the subject"), "{md}");
+    let assets = dir.path().join(format!("{}.assets", folder_stem(name)));
+    assert!(assets.join("mail-2-2.png").exists(), "{assets:?}");
+    assert!(
+        md.contains(&format!("{}.assets/", folder_stem(name))),
+        "{md}"
+    );
+}
+
+#[test]
+fn run_into_with_uses_the_given_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let (registry, calls) = counting(false);
+    let pipeline = Pipeline::new(config(None), registry);
+    let opened = pipeline
+        .open_bytes("a.txt", b"registry text\n".to_vec(), None)
+        .unwrap();
+    let place = Place {
+        main_name: "m1".to_string(),
+        owned: Vec::new(),
+    };
+    let seen = Mutex::new(Vec::new());
+    let inner = stub_read("stub title");
+    let read = |src: &Source, opts: &ReadOptions, budget: &Budget| {
+        seen.lock().unwrap().push(src.name.clone());
+        inner(src, opts, budget)
+    };
+    let res = pipeline.run_into_with(opened, &request(), &out, None, place, &read);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(*seen.lock().unwrap(), ["a.txt"]);
+    let md = std::fs::read_to_string(dir.path().join("m1.md")).unwrap();
+    assert!(md.contains("stub title"), "{md}");
+    assert!(!md.contains("registry text"), "{md}");
+    assert_eq!(res.completeness, Completeness::Complete);
+}
+
+#[test]
+fn a_panicking_read_fails_the_unit_not_the_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Folder::open(dir.path()).unwrap().unwrap();
+    let pipeline = Pipeline::new(config(None), Registry::new());
+    let req = request();
+    let boom = |_: &Source, _: &ReadOptions, _: &Budget| -> ReadOutcome { panic!("boom in read") };
+    let place = |n: &str| Place {
+        main_name: n.to_string(),
+        owned: Vec::new(),
+    };
+    let opened = pipeline.open_bytes("a.txt", b"x\n".to_vec(), None).unwrap();
+    let res = pipeline.run_into_with(opened, &req, &out, None, place("bad"), &boom);
+    assert_eq!(res.completeness, Completeness::Failed);
+    let message = res.message.expect("a message");
+    assert!(message.contains("boom in read"), "{message}");
+    let doc = res.document.expect("the failed document");
+    assert!(doc.losses.iter().any(|l| l.why == LossReason::Internal));
+    // The next unit of the same pipeline runs.
+    let opened = pipeline.open_bytes("b.txt", b"y\n".to_vec(), None).unwrap();
+    let ok = stub_read("fine");
+    let res = pipeline.run_into_with(opened, &req, &out, None, place("good"), &ok);
+    assert_eq!(res.completeness, Completeness::Complete);
+    assert!(dir.path().join("good.md").exists());
+}
+
+#[test]
+fn run_with_never_touches_the_cache() {
+    let cache = tempfile::tempdir().unwrap();
+    let (registry, calls) = counting(false);
+    let pipeline = Pipeline::new(config(Some(cache.path())), registry);
+    let req = request();
+    let first = pipeline.run_bytes("a.txt", b"registry text\n".to_vec(), None, &req);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    let before = std::fs::read(&cache_files(cache.path())[0]).unwrap();
+    // The same bytes and name: a cache read would answer with the registry's document.
+    let opened = pipeline
+        .open_bytes("a.txt", b"registry text\n".to_vec(), None)
+        .unwrap();
+    let read = stub_read("stub only");
+    let res = pipeline.run_with(opened, &req, &read);
+    assert_eq!(paragraphs(&res.document.unwrap()), ["stub only"]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // No new entry, and the old one is as it was.
+    assert_eq!(cache_files(cache.path()).len(), 1);
+    assert_eq!(
+        std::fs::read(&cache_files(cache.path())[0]).unwrap(),
+        before
+    );
+    assert_eq!(paragraphs(&first.document.unwrap()), ["registry text\n"]);
+    // A different source never gets a cache entry from a run_with.
+    let opened = pipeline
+        .open_bytes("other.txt", b"other\n".to_vec(), None)
+        .unwrap();
+    pipeline.run_with(opened, &req, &read);
+    assert_eq!(cache_files(cache.path()).len(), 1);
+}
+
+#[test]
+fn read_registered_matches_run_path() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/web-text/csv-datahub-co2-fossil-global.csv");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_csv::CsvReader));
+    let pipeline = Pipeline::new(config(None), registry);
+    let req = request();
+    let by_run = pipeline.run_bytes("t.csv", bytes.clone(), None, &req);
+    let opened = pipeline.open_bytes("t.csv", bytes, None).unwrap();
+    let by_with = pipeline.run_with(opened, &req, &|src, opts, budget| {
+        pipeline.read_registered(src, opts, budget)
+    });
+    assert_eq!(by_with.completeness, by_run.completeness);
+    assert_eq!(by_with.markdown_pages, by_run.markdown_pages);
+    assert!(!by_run.markdown_pages.is_empty());
+    // An unsupported format gets the unsupported answer and an empty file its own.
+    let opened = pipeline.open_bytes("e.bin", Vec::new(), None).unwrap();
+    let src = opened.source();
+    let budget = Budget::new(Config::default().limits);
+    let opts = ReadOptions {
+        extract_assets: false,
+        password: None,
+        geometry: false,
+    };
+    let empty = pipeline.read_registered(src, &opts, &budget);
+    assert_eq!(paragraphs(&empty.document), [rezzer_pipeline::EMPTY_TEXT]);
 }

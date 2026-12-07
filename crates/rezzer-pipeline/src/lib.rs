@@ -28,7 +28,7 @@ use rezzer_detect::OpenError;
 use rezzer_limits::Budget;
 use rezzer_model::{
     Blob, Block, Completeness, Confidence, Detection, Document, FormatId, Inline, Loss, LossReason,
-    ReadOptions, ReaderInfo, Registry, Severity, Source, source_info,
+    ReadOptions, ReadOutcome, ReaderInfo, Registry, Severity, Source, source_info,
 };
 use rezzer_render::{RenderOptions, UnitMeta};
 
@@ -450,8 +450,75 @@ impl Pipeline {
                 out: Some((out, tmp)),
                 unit,
                 owned,
+                ..Target::default()
             },
         )
+    }
+
+    /// [`Pipeline::run_into_owning`] with `read` in place of the registry's reader: the same
+    /// budget, panic guard, enrichment, rendering, split and writing, and the same time cut.
+    /// The main file is `<place.main_name>.md`, the bundle names come from [`folder_stem`] of
+    /// `place.main_name`, and `place.owned` is as in `run_into_owning`. The cache is neither
+    /// read nor written. A caller that collects data from inside `read` uses a `Mutex`.
+    pub fn run_into_with(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        place: Place,
+        read: ReadFn<'_>,
+    ) -> RunResult {
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                out: Some((out, tmp)),
+                unit: None,
+                owned: place.owned,
+                main: Some(place.main_name),
+                read: Some(read),
+            },
+        )
+    }
+
+    /// [`Pipeline::run_into_with`] without an output folder: the pages are returned inline.
+    pub fn run_with(&self, opened: Opened, req: &Request, read: ReadFn<'_>) -> RunResult {
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                read: Some(read),
+                ..Target::default()
+            },
+        )
+    }
+
+    /// What a run calls when it has no reader of its own: the reader for `src.format`, the
+    /// answer for an empty file or the unsupported answer.
+    pub fn read_registered(
+        &self,
+        src: &Source,
+        opts: &ReadOptions,
+        budget: &Budget,
+    ) -> ReadOutcome {
+        if src.format == FormatId::Empty {
+            let mut document = Document::new(source_info(src));
+            document.body.push(paragraph(EMPTY_TEXT));
+            return ReadOutcome {
+                document,
+                completeness: Completeness::Complete,
+                blobs: Vec::new(),
+            };
+        }
+        match self.registry.for_format(src.format) {
+            Some(reader) => reader.read(src, opts, budget),
+            None => ReadOutcome {
+                document: unsupported(src),
+                completeness: Completeness::Partial,
+                blobs: Vec::new(),
+            },
+        }
     }
 
     /// Reads bytes already in memory (an upload, a data: URI). `name` and `mime` (the type
@@ -541,6 +608,8 @@ impl Pipeline {
             out: handle,
             unit,
             owned,
+            main: main_leaf,
+            read: custom,
         } = target;
         // A run into a handle reads as if `output_dir` were set.
         let writes = req.output_dir.is_some() || handle.is_some();
@@ -566,7 +635,13 @@ impl Pipeline {
                     false,
                 )
             }
-            None => self.document(src, req, writes, &stem_of(src, unit.as_ref())),
+            None => self.document(
+                src,
+                req,
+                writes,
+                &stem_of(src, unit.as_ref(), main_leaf.as_deref()),
+                custom,
+            ),
         };
         // Sheet selection is a render option over the full read: the names come from it.
         let sheets = if req.sheets.is_empty() {
@@ -593,11 +668,13 @@ impl Pipeline {
             parts: None,
         };
         let page_tokens = self.config.limits.page_tokens;
-        let stem = stem_of(src, unit.as_ref());
+        let stem = stem_of(src, unit.as_ref(), main_leaf.as_deref());
         let names = writes.then(|| {
             (
-                unit.as_ref()
-                    .map_or_else(|| main_name(&src.name), |u| u.leaf.clone()),
+                main_leaf.clone().unwrap_or_else(|| {
+                    unit.as_ref()
+                        .map_or_else(|| main_name(&src.name), |u| u.leaf.clone())
+                }),
                 parts_folder(&stem),
             )
         });
@@ -818,7 +895,14 @@ impl Pipeline {
     /// The enriched document, from the cache or freshly read.
     /// With an output directory the pictures are planned, not written yet (see
     /// [`files::plan_assets`]).
-    fn document(&self, src: &Source, req: &Request, writes: bool, stem: &str) -> DocumentResult {
+    fn document(
+        &self,
+        src: &Source,
+        req: &Request,
+        writes: bool,
+        stem: &str,
+        custom: Option<ReadFn<'_>>,
+    ) -> DocumentResult {
         let reader = self
             .registry
             .for_format(src.format)
@@ -826,7 +910,7 @@ impl Pipeline {
         let cache = self
             .cache
             .as_ref()
-            .filter(|_| req.password.is_none() && !writes && !req.geometry);
+            .filter(|_| req.password.is_none() && !writes && !req.geometry && custom.is_none());
         let key = cache.map(|_| cache::key(src, reader, &self.config));
         if let (Some(cache), Some(key)) = (cache, &key)
             && let Some((mut document, completeness)) = cache.get(key, src)
@@ -842,7 +926,7 @@ impl Pipeline {
             return (document, completeness, None, Vec::new(), false);
         }
         let (mut document, mut completeness, message, cacheable, blobs, time_cut) =
-            self.read(src, req, writes);
+            self.read(src, req, writes, custom);
         let enriched =
             panics::contained(|| rezzer_enrich::enrich(&mut document, &self.config.enrich));
         if let Err(panic) = enriched {
@@ -876,29 +960,13 @@ impl Pipeline {
     /// Reads `src`. The fourth value says whether the result may be cached: not when a time
     /// stop cut the read short (the time limit, a reader's own share of it or a timeout of
     /// one call), because a time cut depends on the machine's load.
-    fn read(&self, src: &Source, req: &Request, writes: bool) -> ReadResult {
-        if src.format == FormatId::Empty {
-            let mut document = Document::new(source_info(src));
-            document.body.push(paragraph(EMPTY_TEXT));
-            return (
-                document,
-                Completeness::Complete,
-                None,
-                true,
-                Vec::new(),
-                false,
-            );
-        }
-        let Some(reader) = self.registry.for_format(src.format) else {
-            return (
-                unsupported(src),
-                Completeness::Partial,
-                None,
-                true,
-                Vec::new(),
-                false,
-            );
-        };
+    fn read(
+        &self,
+        src: &Source,
+        req: &Request,
+        writes: bool,
+        custom: Option<ReadFn<'_>>,
+    ) -> ReadResult {
         let budget = Budget::with_clock(
             self.config.limits.clone(),
             req.cancel.clone(),
@@ -909,7 +977,16 @@ impl Pipeline {
             password: req.password.clone(),
             geometry: req.geometry,
         };
-        match panics::contained(|| reader.read(src, &opts, &budget)) {
+        // The registry's reader, named in a panic message; none for a caller's function.
+        let reader = match custom {
+            Some(_) => None,
+            None => self.registry.for_format(src.format),
+        };
+        let read = || match custom {
+            Some(read) => read(src, &opts, &budget),
+            None => self.read_registered(src, &opts, &budget),
+        };
+        match panics::contained(read) {
             Ok(outcome) => (
                 outcome.document,
                 outcome.completeness,
@@ -920,14 +997,14 @@ impl Pipeline {
             ),
             Err(panic) => {
                 let message = format!(
-                    "the {} reader stopped with an internal error: {}",
-                    reader.id(),
+                    "the {}reader stopped with an internal error: {}",
+                    reader.map_or_else(String::new, |r| format!("{} ", r.id())),
                     one_line(&panic)
                 );
                 let mut info = source_info(src);
-                info.reader = Some(ReaderInfo {
-                    id: reader.id().to_string(),
-                    version: reader.version().to_string(),
+                info.reader = reader.map(|r| ReaderInfo {
+                    id: r.id().to_string(),
+                    version: r.version().to_string(),
                 });
                 let mut document = Document::new(info);
                 document.losses.push(Loss {
@@ -958,11 +1035,28 @@ struct Target<'a> {
     unit: Option<UnitMeta>,
     /// Paths in `out` the caller knows are Rezzer's (see [`Pipeline::run_into_owning`]).
     owned: Vec<String>,
+    /// The main file's name without `.md`, instead of the unit's leaf or the source's name
+    /// ([`Pipeline::run_into_with`]).
+    main: Option<String>,
+    /// The caller's read in place of the registry's reader.
+    read: Option<ReadFn<'a>>,
 }
 
+/// Where [`Pipeline::run_into_with`] writes: the main file is `<main_name>.md`, `owned` as in
+/// [`Pipeline::run_into_owning`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Place {
+    pub main_name: String,
+    pub owned: Vec<String>,
+}
+
+/// A caller's read function, run in place of the registry's reader. `Sync`, so data it
+/// collects goes into a `Mutex`.
+pub type ReadFn<'a> = &'a (dyn Fn(&Source, &ReadOptions, &Budget) -> ReadOutcome + Sync);
+
 /// The stem of the names a run writes: of the unit's leaf, else of the source's name.
-fn stem_of(src: &Source, unit: Option<&UnitMeta>) -> String {
-    folder_stem(unit.map_or(src.name.as_str(), |u| u.leaf.as_str()))
+fn stem_of(src: &Source, unit: Option<&UnitMeta>, main: Option<&str>) -> String {
+    folder_stem(main.unwrap_or_else(|| unit.map_or(src.name.as_str(), |u| u.leaf.as_str())))
 }
 
 /// What a read gives: the document, its completeness, a failure message, whether the result
