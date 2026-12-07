@@ -818,9 +818,9 @@ fn at_or_under(key: &str, level: &str) -> bool {
 }
 
 /// The journal keys of the walk losses `losses`, in order: `<level>//<name>`, and `#2`, `#3`
-/// for a second and third loss of one name (the walk gives at most one, but a key is never
-/// shared).
-fn loss_keys(losses: &[WalkLoss]) -> Vec<String> {
+/// for a second and third loss of one name (two folders of a mailbox can hold one name), never
+/// a key in `reserved` (the carried lines' keys) and never one key twice.
+fn loss_keys(losses: &[WalkLoss], reserved: &HashSet<&str>) -> Vec<String> {
     let mut keys: HashSet<String> = HashSet::new();
     let mut out = Vec::with_capacity(losses.len());
     for loss in losses {
@@ -835,7 +835,7 @@ fn loss_keys(losses: &[WalkLoss]) -> Vec<String> {
         let base = format!("{}//{name}", loss.parent);
         let mut key = base.clone();
         let mut n = 2;
-        while !keys.insert(key.clone()) {
+        while reserved.contains(key.as_str()) || !keys.insert(key.clone()) {
             key = format!("{base}#{n}");
             n += 1;
         }
@@ -850,8 +850,18 @@ struct MailboxLines {
     units: Vec<String>,
     /// Their output leaves.
     leaves: Vec<String>,
-    /// The journal keys of its walk losses in its message folders.
-    losses: Vec<String>,
+    /// Its walk loss lines in its message folders.
+    losses: Vec<OldLoss>,
+}
+
+/// A walk loss line of the journal, as an unchanged mailbox carries it.
+struct OldLoss {
+    /// Its journal key.
+    key: String,
+    /// Its source, below the run root.
+    source: String,
+    /// What was not read (its kind: file, folder, symbolic link).
+    what: String,
 }
 
 /// The journal's lines by the address of their level, for [`Run::mailbox_unchanged`]: one pass
@@ -2022,7 +2032,7 @@ impl Run<'_> {
         let mut walked;
         let mut mailbox_carried = Carried::default();
         // The loss lines of carried mailboxes, carried unless this walk names them again.
-        let mut box_losses: Vec<String> = Vec::new();
+        let mut box_losses: Vec<OldLoss> = Vec::new();
         let mut found: Vec<Archive> = Vec::new();
         match (&ctx.src_root, &ctx.top) {
             (Some(root), _) => {
@@ -2230,11 +2240,17 @@ impl Run<'_> {
         walked.unknown_levels.sort();
         // A carried mailbox's losses of its listing were named again by this walk, which
         // listed it: those lines are this walk's, the others (from reading its messages) are
-        // carried.
-        let fresh: HashSet<String> = loss_keys(&walked.losses).into_iter().collect();
-        for k in box_losses {
-            if !fresh.contains(&k) {
-                carried.keys.push(k);
+        // carried with their keys. A loss is the same when its source and kind are: a key
+        // depends on the order of the losses of one name, which differs between a walked and a
+        // carried run. The writer gives this walk's losses keys the carried lines do not hold.
+        let fresh: HashSet<(&str, &str)> = walked
+            .losses
+            .iter()
+            .map(|l| (l.source_rel.as_str(), l.what.as_str()))
+            .collect();
+        for old in box_losses {
+            if !fresh.contains(&(old.source.as_str(), old.what.as_str())) {
+                carried.keys.push(old.key);
                 carried.not_read += 1;
             }
         }
@@ -2549,7 +2565,11 @@ impl Run<'_> {
                     got.leaves.push(leaf.to_string());
                     got.units.push((*k).to_string());
                 }
-                MessageLine::Loss => got.losses.push((*k).to_string()),
+                MessageLine::Loss => got.losses.push(OldLoss {
+                    key: (*k).to_string(),
+                    source: e.source.clone(),
+                    what: e.what.clone().unwrap_or_default(),
+                }),
                 MessageLine::NotRead => return None,
             }
         }
@@ -2628,7 +2648,8 @@ impl Run<'_> {
             }
             self.record(e)?;
         }
-        let keys = loss_keys(&walked.losses);
+        let reserved: HashSet<&str> = carried.keys.iter().map(String::as_str).collect();
+        let keys = loss_keys(&walked.losses, &reserved);
         for (loss, key) in walked.losses.iter().zip(&keys) {
             let key = key.clone();
             let mut e = ctx.entry(

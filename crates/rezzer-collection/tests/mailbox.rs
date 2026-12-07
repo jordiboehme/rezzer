@@ -1878,3 +1878,84 @@ fn a_mailbox_frame_note_reads_as_the_file_note() {
         "{doc}"
     );
 }
+
+// Fix round 2 of Task 17a-2.
+
+/// The not-read lines of the journal's final state as (source, why), sorted.
+fn not_read_sources(run_dir: &Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = final_lines(run_dir)
+        .into_values()
+        .filter(|e| e.kind == rezzer_collection::JournalKind::NotRead)
+        .map(|e| (e.source, e.why.unwrap_or_default()))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_read_loss_stays_with_a_carried_mailbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    put(
+        &src,
+        "Box.mbox/Messages/1.emlx",
+        &emlx(&mail(Some("fine@example.org"), "fine"), 1),
+    );
+    put(&src, "Box.mbox/Messages/2.emlx", b"no count line\n");
+    let opts = convert_opts(&src, &out);
+    let mut first = Vec::new();
+    for run in 1..=3 {
+        let r = convert(&mail_pipeline(), &opts).unwrap();
+        let expect = if run == 1 { (1, 0, 0) } else { (0, 1, 0) };
+        assert_eq!(counts(&r), expect, "run {run}: {r:?}");
+        // Info.plist and the message without a count line.
+        assert_eq!(r.summary.not_read, 2, "run {run}: {r:?}");
+        let lines = not_read_sources(&r.run_dir);
+        assert!(
+            lines
+                .iter()
+                .any(|(s, why)| s == "Box.mbox/Messages/2.emlx" && why.contains("no byte count")),
+            "run {run}: {lines:?}"
+        );
+        if run == 1 {
+            first = lines;
+        } else {
+            assert_eq!(lines, first, "run {run}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn losses_of_one_name_in_two_folders_stay_once_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    apple_mailbox(&src, "Box.mbox");
+    let one = format!("Box.mbox/{ACCOUNT_A}/Data/Messages");
+    let two = format!("Box.mbox/{ACCOUNT_B}/Data/Messages");
+    put(
+        &src,
+        &format!("{one}/1.emlx"),
+        &emlx(&mail(Some("one@example.org"), "one"), 1),
+    );
+    // A link and a message without a count line, both named 3.emlx.
+    std::os::unix::fs::symlink("/nonexistent", src.join(&one).join("3.emlx")).unwrap();
+    put(&src, &format!("{two}/3.emlx"), b"no count line\n");
+    let opts = convert_opts(&src, &out);
+    for run in 1..=3 {
+        let r = convert(&mail_pipeline(), &opts).unwrap();
+        assert_eq!(r.summary.not_read, 3, "run {run}: {r:?}");
+        let lines: Vec<(String, String)> = not_read_sources(&r.run_dir)
+            .into_iter()
+            .filter(|(s, _)| s.ends_with("3.emlx"))
+            .collect();
+        assert_eq!(lines.len(), 2, "run {run}: {lines:?}");
+        assert_eq!(lines[0].0, format!("{one}/3.emlx"), "run {run}: {lines:?}");
+        assert!(lines[0].1.contains("symbolic link"), "run {run}: {lines:?}");
+        assert_eq!(lines[1].0, format!("{two}/3.emlx"), "run {run}: {lines:?}");
+        assert!(lines[1].1.contains("no byte count"), "run {run}: {lines:?}");
+    }
+}
