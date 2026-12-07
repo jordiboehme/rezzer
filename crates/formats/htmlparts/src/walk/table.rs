@@ -331,7 +331,7 @@ impl Descriptions {
 }
 
 /// The text of an element, white space folded; scripts and styles left out.
-fn node_text(tree: &Tree, id: NodeId) -> String {
+pub(super) fn node_text(tree: &Tree, id: NodeId) -> String {
     let mut out = String::new();
     let mut stack = vec![id];
     while let Some(n) = stack.pop() {
@@ -1081,6 +1081,21 @@ fn push_block(cell: &mut CellText, inls: &mut Inls, b: HBlock, flat: &mut Flat) 
         HBlock::Heading { inlines, id, .. } | HBlock::Paragraph { inlines, id, .. } => {
             let mut part = ids_of(id);
             part.extend(inlines);
+            push_part(cell, inls, part, flat);
+        }
+        HBlock::Math {
+            latex,
+            text,
+            display,
+            fallback,
+        } => {
+            // A display formula in a cell stands in its line.
+            let part = vec![HInline::Math {
+                latex,
+                text,
+                display,
+                fallback,
+            }];
             push_part(cell, inls, part, flat);
         }
         HBlock::List {

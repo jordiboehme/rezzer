@@ -102,6 +102,63 @@ pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
     is_svg(b).then_some("image/svg+xml")
 }
 
+/// The type of an audio, video or caption file by its own signature (spec 12.5); `None` for
+/// anything else, so bytes of no such type give no asset. `kind` is the element (`audio` or
+/// `video`): it tells the audio and video forms of one container apart (WebM, Ogg, MP4),
+/// which the signature alone does not. A caption track (`track`) is WebVTT only.
+pub(crate) fn media_type(b: &[u8], kind: &str, track: bool) -> Option<&'static str> {
+    let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
+    if track {
+        return (at(0, b"WEBVTT") || at(0, b"\xef\xbb\xbfWEBVTT")).then_some("text/vtt");
+    }
+    let audio = kind == "audio";
+    if at(4, b"ftyp") {
+        return match b.get(8..12) {
+            // AVIF is a picture in the same box format.
+            Some(b"avif" | b"avis") => None,
+            Some(b"M4A " | b"M4B ") => Some("audio/mp4"),
+            Some(b"qt  ") => Some("video/quicktime"),
+            Some(_) if audio => Some("audio/mp4"),
+            Some(_) => Some("video/mp4"),
+            None => None,
+        };
+    }
+    if at(0, &[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some(if audio { "audio/webm" } else { "video/webm" });
+    }
+    if at(0, b"OggS") {
+        return Some(if audio { "audio/ogg" } else { "video/ogg" });
+    }
+    if at(0, b"fLaC") {
+        return Some("audio/flac");
+    }
+    if at(0, b"RIFF") && at(8, b"WAVE") {
+        return Some("audio/wav");
+    }
+    if at(0, b"ID3") {
+        return Some("audio/mpeg");
+    }
+    // An MPEG audio frame: 11 sync bits; layer bits 00 are AAC in ADTS.
+    match (b.first(), b.get(1)) {
+        (Some(0xff), Some(&x)) if x & 0xe0 == 0xe0 && x & 0x06 == 0 => Some("audio/aac"),
+        (Some(0xff), Some(&x)) if x & 0xe0 == 0xe0 => Some("audio/mpeg"),
+        _ => None,
+    }
+}
+
+/// What became of one media address (see [`Pictures::media`]).
+pub(crate) enum MediaFound {
+    /// An asset: its id, and the address in its stored form.
+    Asset(String, String),
+    Remote(String),
+    Local(String),
+    /// An address that cannot be used (a scheme other than http, https or file, such as
+    /// `blob:`, a script address, login details in its path, an unknown base).
+    Unusable,
+    /// Bytes the page carries that gave no asset, with why.
+    Unread(String, &'static str),
+}
+
 /// The width and height a PNG, GIF, WebP or BMP gives in its own header; `None` for any
 /// other type and for a header too short to give them (no evidence).
 pub(crate) fn pixel_size(b: &[u8], mime: &str) -> Option<(u64, u64)> {
@@ -298,6 +355,9 @@ fn caption_text(list: &[HInline]) -> String {
             match i {
                 HInline::Text { text, .. } => out.push_str(text),
                 HInline::Break => out.push(' '),
+                HInline::Math { latex, text, .. } => {
+                    out.push_str(latex.as_deref().unwrap_or(text));
+                }
                 HInline::Link { inlines, .. } => {
                     // The rest of this list after the link's text.
                     stack.push(&items[k + 1..]);
@@ -313,7 +373,7 @@ fn caption_text(list: &[HInline]) -> String {
 
 /// An address no part has: remote or local, with its stored form. `resolved` is the address
 /// resolved against the page's base (the address itself, cleaned, when there is none).
-fn elsewhere(src: &str, resolved: &str) -> (Outcome, &'static str, String) {
+pub(crate) fn elsewhere(src: &str, resolved: &str) -> (Outcome, &'static str, String) {
     let remote = || (Outcome::Remote, "remote", htmlparts::stored_href(resolved));
     // A local address is kept as written: resolved against a `file:` base it would hold a
     // path on the machine that saved the page.
@@ -414,7 +474,7 @@ fn loss_kind(o: Outcome) -> Option<usize> {
 
 /// The remote and local addresses the caller listed, for the losses.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Listed {
+pub(crate) struct ListingNote {
     pub(crate) remote: u32,
     pub(crate) local: u32,
     /// The page's address total left later remote (local) addresses out of the list.
@@ -672,6 +732,169 @@ impl<'a> Pictures<'a> {
             missing: self.missing.take(),
             list,
         })
+    }
+
+    /// The serialised bytes of an inline SVG picture: an SVG asset (one per content) under
+    /// the unpacked limit.
+    pub(crate) fn svg(&mut self, markup: String, p: &HPicture) -> Outcome {
+        let bytes = markup.into_bytes();
+        crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+        let outcome = match self.check(&bytes) {
+            Err(o) => o,
+            Ok((_, sha)) if self.by_hash.contains_key(&sha) => {
+                let i = self.by_hash[&sha];
+                self.join(i, p);
+                Outcome::Asset(i)
+            }
+            Ok((mime, sha)) => {
+                if self.unpack(bytes.len()) {
+                    let blob = self.extract.then_some(bytes);
+                    self.add(mime, sha, p, blob)
+                } else {
+                    Outcome::Unpacked
+                }
+            }
+        };
+        self.count(outcome);
+        outcome
+    }
+
+    /// An address an inline SVG names outside the page (`use`): remote or local, counted as a
+    /// picture of that kind; the stored form to list the first time it is met.
+    pub(crate) fn reference(
+        &mut self,
+        written: &str,
+        resolved: Result<String, Unresolved>,
+    ) -> Option<(bool, String)> {
+        crate::work::add(1);
+        let (outcome, _, target) = match resolved {
+            Ok(r) => elsewhere(written, &r),
+            Err(Unresolved::NoBase) => (Outcome::NoBase, "", String::new()),
+            Err(Unresolved::Unusable) => (Outcome::Unusable, "", String::new()),
+        };
+        self.count(outcome);
+        if !matches!(outcome, Outcome::Remote | Outcome::Local) || target.is_empty() {
+            return None;
+        }
+        let key: [u8; 32] = Sha256::digest(target.as_bytes()).into();
+        self.listed
+            .insert(key)
+            .then_some((outcome == Outcome::Remote, target))
+    }
+
+    /// One address of an `audio` or `video` element (`track` for a caption track): a `data:`
+    /// URL or a part of a known media type is an asset (`{prefix}media{n}`, needing vision
+    /// unless it is a caption track); a remote or local address is given to list; others
+    /// cannot be used. Resolving reads the clock as for pictures.
+    pub(crate) fn media(
+        &mut self,
+        src: &str,
+        resolve: impl FnOnce(&str) -> Result<String, Unresolved>,
+        kind: &str,
+        track: bool,
+    ) -> MediaFound {
+        crate::work::add(1);
+        if is_data(src) {
+            let target = htmlparts::stored_href(src);
+            return match htmlparts::decode_data_url(src, self.caps.max_data_url_bytes) {
+                Ok(bytes) => self.media_bytes(&bytes, kind, track, target),
+                Err(htmlparts::DataUrlError::TooLarge { .. }) => {
+                    MediaFound::Unread(target, "over the size limit of data: URLs")
+                }
+                Err(_) => MediaFound::Unread(target, "does not decode"),
+            };
+        }
+        if self.stopped.is_some() {
+            return MediaFound::Unread(String::new(), "not read, the read was stopped");
+        }
+        self.resolved = self.resolved.saturating_add(1);
+        if (self.resolved - 1).is_multiple_of(crate::map::LINK_TIME_EVERY)
+            && let Err(hit) = self.budget.check_time()
+        {
+            self.stopped = Some(hit.limit);
+            return MediaFound::Unread(String::new(), "not read, the read was stopped");
+        }
+        let resolved = resolve(src);
+        if let Ok(r) = &resolved {
+            crate::work::add(r.len() as u64 / BYTES_PER_STEP);
+        }
+        if self.resolver.is_some() || is_cid(src) {
+            let r = match &resolved {
+                Ok(r) => r.split('#').next().unwrap_or(r),
+                Err(_) => src,
+            };
+            let cid = htmlparts::scheme(r).as_deref() == Some("cid");
+            let got = match self.resolver {
+                Some(res) => res.resolve(src, r),
+                None => Err(PartMiss::NotFound),
+            };
+            match got {
+                Ok(part) => {
+                    let target = htmlparts::stored_href(r);
+                    let found = self.media_bytes(part.bytes, kind, track, target);
+                    if matches!(found, MediaFound::Asset(..)) {
+                        self.used.insert(part.id.clone());
+                    }
+                    return found;
+                }
+                Err(PartMiss::Cut { .. }) => {
+                    return MediaFound::Unread(
+                        htmlparts::stored_href(r),
+                        "over the part size limit",
+                    );
+                }
+                Err(PartMiss::NotFound) if cid => {
+                    return MediaFound::Unread(htmlparts::stored_href(r), "part missing");
+                }
+                Err(PartMiss::NotFound) => {}
+            }
+        }
+        match resolved {
+            Ok(r) => match elsewhere(src, &r) {
+                (Outcome::Remote, _, t) if !t.is_empty() => MediaFound::Remote(t),
+                (Outcome::Local, _, t) if !t.is_empty() => MediaFound::Local(t),
+                _ => MediaFound::Unusable,
+            },
+            Err(_) => MediaFound::Unusable,
+        }
+    }
+
+    /// Media bytes the page carries: an asset when their type is known, one per content.
+    fn media_bytes(&mut self, bytes: &[u8], kind: &str, track: bool, target: String) -> MediaFound {
+        let Some(mime) = media_type(bytes, kind, track) else {
+            return MediaFound::Unread(target, "not a media file of a type Rezzer knows");
+        };
+        let sha = sha256(bytes);
+        if let Some(&i) = self.by_hash.get(&sha) {
+            return MediaFound::Asset(self.assets[i].id.clone(), target);
+        }
+        if !self.unpack(bytes.len()) {
+            return MediaFound::Unread(target, "over the limit of unpacked bytes");
+        }
+        self.next = self.next.saturating_add(1);
+        let id = format!("{}media{}", self.prefix, self.next);
+        self.assets.push(Asset {
+            id: id.clone(),
+            path: None,
+            sha256: sha.clone(),
+            mime: mime.into(),
+            caption: None,
+            alt: None,
+            needs_vision: !track,
+            codes: Vec::new(),
+            code_unread: false,
+            shows: None,
+        });
+        if self.extract {
+            crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+            self.blobs.push(Blob {
+                asset: id.clone(),
+                bytes: bytes.to_vec(),
+            });
+        }
+        self.captioned.push(false);
+        self.by_hash.insert(sha, self.assets.len() - 1);
+        MediaFound::Asset(id, target)
     }
 
     /// Notes that the place of a picture with this outcome is note `n` (1-based) of the
@@ -956,7 +1179,7 @@ impl<'a> Pictures<'a> {
     }
 
     /// The losses of the pictures that gave no asset.
-    pub(crate) fn losses(&self, l: &mut Losses, listed: Listed) {
+    pub(crate) fn losses(&self, l: &mut Losses, listed: ListingNote) {
         if let Some(limit) = self.stopped
             && self.unread > 0
         {

@@ -1,0 +1,241 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Formulas (spec 12.4): a `math` element is read as one formula where it stands.
+//!
+//! - The TeX: the text of an `annotation` whose `encoding` is `application/x-tex`, else an
+//!   `alttext` that looks like TeX ([`looks_like_tex`]). MediaWiki's `{\displaystyle ...}` and
+//!   `{\textstyle ...}` wrappers are removed when their braces hold the whole formula
+//! - The characters: the text of the formula with `annotation` and `annotation-xml` left out,
+//!   white space folded; the adapter writes them as code when there is no TeX
+//! - Display: `display="block"`. A display formula in flow is an [`HBlock::Math`]; in a place
+//!   that holds one line (a heading, a caption, a table cell) it is an inline formula; in
+//!   preformatted text it is its TeX (else its characters) as text
+//! - The fallback picture (Rezzer's call 33): an `img` whose `alt` equals the TeX as written
+//!   (trimmed) and that is the next element after the `math`, or the next element after the
+//!   element that wraps the `math` (MediaWiki's hidden wrapper), is the formula's picture: it
+//!   is not read as a picture, its address is the formula's `fallback`. Equal text is the
+//!   positive evidence; only those two places are looked at, so the work per formula is
+//!   constant
+//! - Ids on the formula and inside it mark its place, so in-page links to them land
+
+use crate::{NodeId, NodeKind, Ns, work};
+
+use super::inline::{HInline, collapse};
+use super::{HBlock, Mode, Walker};
+
+/// True when an `alttext` looks like TeX: a control word (`\frac`), or a superscript,
+/// subscript or group mark (`^`, `_`, `{`). Plain words (`x squared`) and plain sums
+/// (`x+y`) are text for a screen reader, not TeX, so they give no TeX.
+pub(crate) fn looks_like_tex(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.iter().any(|c| matches!(c, b'^' | b'_' | b'{'))
+        || b.windows(2)
+            .any(|w| w[0] == b'\\' && w[1].is_ascii_alphabetic())
+}
+
+/// The TeX without a MediaWiki `{\displaystyle ...}` or `{\textstyle ...}` wrapper. The
+/// wrapper is removed only when its opening brace closes at the very end (so
+/// `{\displaystyle a}{b}` keeps both groups); an escaped brace (`\{`) does not count.
+pub(crate) fn strip_style_wrapper(tex: &str) -> String {
+    let t = tex.trim();
+    for word in ["{\\displaystyle", "{\\textstyle"] {
+        let Some(rest) = t.strip_prefix(word) else {
+            continue;
+        };
+        // A control word ends at the first non-letter.
+        if rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        if closes_at_end(t) {
+            return rest[..rest.len() - 1].trim().to_owned();
+        }
+    }
+    t.to_owned()
+}
+
+/// True when the brace that opens `s` (its first byte) is closed by its last byte.
+fn closes_at_end(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut depth = 0u32;
+    let mut i = 0;
+    while i < b.len() {
+        work::add(1);
+        match b[i] {
+            b'\\' => i += 1,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return i == b.len() - 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// What one pass over a `math` element finds.
+#[derive(Default)]
+struct Found {
+    ids: Vec<String>,
+    text: String,
+    tex: Option<String>,
+}
+
+impl Walker<'_> {
+    /// A `math` element where it stands; its subtree is read here, a tick per node. False when
+    /// `tick` stopped the walk.
+    pub(super) fn math(&mut self, id: NodeId, tick: &mut dyn FnMut() -> bool) -> bool {
+        let tree = self.tree;
+        let mut f = Found::default();
+        let mut stack = vec![id];
+        while let Some(n) = stack.pop() {
+            if n != id && !tick() {
+                return false;
+            }
+            work::add(1);
+            match tree.kind(n) {
+                NodeKind::Text(t) => f.text.push_str(t),
+                NodeKind::Element(e) => {
+                    if let Some(v) = tree.attr(n, "id").filter(|v| !v.is_empty()) {
+                        f.ids.push(v.to_owned());
+                    }
+                    let annotation = e.ns == Ns::MathMl
+                        && matches!(e.local.as_str(), "annotation" | "annotation-xml");
+                    if annotation {
+                        if f.tex.is_none()
+                            && e.local == "annotation"
+                            && tree
+                                .attr(n, "encoding")
+                                .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-tex"))
+                        {
+                            f.tex = Some(raw_text(tree, n));
+                        }
+                        continue;
+                    }
+                    stack.extend(tree.children(n).iter().rev().copied());
+                }
+                _ => {}
+            }
+        }
+        let alttext = tree
+            .attr(id, "alttext")
+            .map(str::trim)
+            .filter(|a| !a.is_empty() && looks_like_tex(a));
+        let raw = f
+            .tex
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .or(alttext)
+            .map(str::to_owned);
+        let latex = raw.as_deref().map(strip_style_wrapper);
+        let display = tree
+            .attr(id, "display")
+            .is_some_and(|d| d.trim().eq_ignore_ascii_case("block"));
+        let fallback = raw.as_deref().and_then(|r| self.fallback_of(id, r));
+        let text = collapse(&f.text);
+        for v in f.ids {
+            self.top().inl.push(HInline::Id(v));
+        }
+        match self.mode() {
+            Mode::Code => {
+                let t = latex.clone().unwrap_or(text);
+                self.code_text(&t);
+            }
+            Mode::Flow if display && self.open_cells == 0 => {
+                // The text and ids before it end their paragraph: the formula stands after
+                // them.
+                self.flush_end();
+                self.top().emit(HBlock::Math {
+                    latex,
+                    text,
+                    display,
+                    fallback,
+                });
+            }
+            _ => {
+                let marks = self.inl_state.marks.marks();
+                self.top().inl.literal_item(
+                    HInline::Math {
+                        latex,
+                        text,
+                        display,
+                        fallback,
+                    },
+                    marks,
+                );
+            }
+        }
+        true
+    }
+
+    /// The fallback picture of a formula whose TeX as written is `raw` (see the module): its
+    /// address as written, else an empty address. The picture is left out of the walk.
+    fn fallback_of(&mut self, math: NodeId, raw: &str) -> Option<String> {
+        let tree = self.tree;
+        let mut places = vec![self.next_element(math)];
+        if let Some(p) = tree.parent(math)
+            && tree.element(p).is_some()
+        {
+            places.push(self.next_element(p));
+        }
+        for img in places.into_iter().flatten() {
+            let Some(e) = tree.element(img) else {
+                continue;
+            };
+            if e.ns != Ns::Html || e.local != "img" {
+                continue;
+            }
+            if tree.attr(img, "alt").map(str::trim) == Some(raw) {
+                self.fallbacks.insert(img);
+                return Some(tree.attr(img, "src").unwrap_or_default().to_owned());
+            }
+        }
+        None
+    }
+}
+
+/// The text of an element as written (an `annotation`: its text children only, as MathML
+/// gives it).
+fn raw_text(tree: &crate::Tree, n: NodeId) -> String {
+    let mut out = String::new();
+    for &c in tree.children(n) {
+        work::add(1);
+        if let NodeKind::Text(t) = tree.kind(c) {
+            out.push_str(t);
+        }
+    }
+    out
+}
+
+impl Walker<'_> {
+    /// The next element after `n` among its siblings, white space text between skipped;
+    /// `None` when other text or nothing comes first. Adjacent text is one node, so at most
+    /// one node is skipped. The place of each child is read once per parent
+    /// ([`Walker::sibling_at`]), so a paragraph of many formulas costs linear work.
+    fn next_element(&mut self, n: NodeId) -> Option<NodeId> {
+        let tree = self.tree;
+        let p = tree.parent(n)?;
+        if self.indexed.insert(p) {
+            for (i, &c) in tree.children(p).iter().enumerate() {
+                work::add(1);
+                self.sibling_at.insert(c, i);
+            }
+        }
+        let at = *self.sibling_at.get(&n)?;
+        for &c in &tree.children(p)[at + 1..] {
+            work::add(1);
+            match tree.kind(c) {
+                NodeKind::Text(t) if t.trim_ascii().is_empty() => {}
+                NodeKind::Element(_) => return Some(c),
+                _ => return None,
+            }
+        }
+        None
+    }
+}

@@ -71,7 +71,7 @@ pub use url::{
     stored_written_href_with, without_userinfo,
 };
 pub use walk::{
-    ControlMap, ControlRef, HBlock, HCell, HInline, HPicture, HTable, MAX_REL_WORD_BYTES,
+    ControlMap, ControlRef, HBlock, HCell, HInline, HPicture, HTable, Listed, MAX_REL_WORD_BYTES,
     MAX_REL_WORDS, SvgFacts, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked,
     shows_nothing, walk,
 };
@@ -316,6 +316,15 @@ pub struct Caps {
     /// or two; 16 MiB keeps thousands of long captions whole and, as
     /// [`Caps::max_address_bytes`], is the most a page can make the assets hold.
     pub max_caption_bytes: usize,
+    /// Bytes of all the inline SVG pictures one page serialises into assets, added up in page
+    /// order. Past the total a picture keeps its alt text, caption and drawn text, not its
+    /// bytes, and a loss counts it. Reason: a serialised picture is at most a few times the
+    /// markup it comes from (escaping `<` and `&` in text), and the markup is bounded by
+    /// `Limits::max_markup_bytes`; without a total a page of many large inline drawings would
+    /// hold their copies besides the tree. Real pages inline icons and charts of a few KiB to
+    /// some hundred KiB; 16 MiB keeps hundreds of charts whole and, as
+    /// [`Caps::max_caption_bytes`], is the most a page can make the assets hold of it.
+    pub max_svg_bytes: usize,
 }
 
 impl Default for Caps {
@@ -351,6 +360,7 @@ impl Default for Caps {
             max_link_bytes: 8 << 10,
             max_address_bytes: 16 << 20,
             max_caption_bytes: 16 << 20,
+            max_svg_bytes: 16 << 20,
         }
     }
 }

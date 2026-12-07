@@ -317,6 +317,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         mapper.link_stop = Some(stop.get().unwrap_or("time"));
     }
     let mut blocks = mapper.blocks(walked.blocks);
+    mapper.media(walked.listed);
     if mapper.stopped {
         l.cut(
             losses::BODY,
@@ -378,7 +379,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     if let Some(pics) = mapper.pics.take() {
         pics.losses(
             &mut l,
-            assets::Listed {
+            assets::ListingNote {
                 remote: mapper.remote_listed,
                 local: mapper.local_listed,
                 remote_cut: mapper.listing_cut.0,
@@ -395,6 +396,60 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     out.page.pictures = std::mem::take(&mut mapper.notes);
     out.page.picture_sources = std::mem::take(&mut mapper.picture_lists);
     out.embedded = std::mem::take(&mut mapper.picture_embedded);
+    if mapper.formulas_without_tex > 0 {
+        l.info(
+            losses::BODY,
+            format!(
+                "{} formulas give no TeX and their MathML structure is not converted; their \
+                 characters are kept as code",
+                mapper.formulas_without_tex
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if mapper.svg_over_total > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} inline SVG pictures went past the limit of {} SVG bytes per page; they \
+                 were not extracted, their alt text and drawn text are kept",
+                mapper.svg_over_total, caps.max_svg_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if mapper.videos > 0 || mapper.audios > 0 {
+        let mut what = vec![format!(
+            "the page has {} video and {} audio elements; they are listed, not played",
+            mapper.videos, mapper.audios
+        )];
+        if mapper.media_unusable > 0 {
+            what.push(format!(
+                "{} media addresses cannot be used (blob:, script and other schemes) and are \
+                 not listed",
+                mapper.media_unusable
+            ));
+        }
+        if mapper.media_unread > 0 {
+            what.push(format!(
+                "{} media files were not read or not extracted (the reason is in the list)",
+                mapper.media_unread
+            ));
+        }
+        if mapper.media_over_total > 0 {
+            what.push(format!(
+                "{} media addresses were not listed: the addresses the page stores reached the \
+                 limit of {} bytes",
+                mapper.media_over_total, caps.max_address_bytes
+            ));
+        }
+        what.push(
+            "their fallback content, which a browser shows only when it cannot play them, is \
+             not read"
+                .to_string(),
+        );
+        l.info(losses::BODY, what.join("; "), LossReason::NotImplemented);
+    }
     if mapper.pictures_over_total > 0 {
         l.info(
             assets::PICTURES,

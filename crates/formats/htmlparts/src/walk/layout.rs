@@ -232,7 +232,7 @@ pub(super) fn resolve(blocks: &mut [HBlock]) -> u32 {
                 fix(caption);
                 stack.extend(blocks.iter_mut());
             }
-            HBlock::Code { .. } | HBlock::Rule | HBlock::Table(_) => {}
+            HBlock::Code { .. } | HBlock::Rule | HBlock::Table(_) | HBlock::Math { .. } => {}
         }
     }
     taken
@@ -386,6 +386,10 @@ impl Chunks {
                     HBlock::Code { text, .. } => {
                         out.push(' ');
                         out.push_str(text);
+                    }
+                    HBlock::Math { latex, text, .. } => {
+                        out.push(' ');
+                        out.push_str(latex.as_deref().unwrap_or(text));
                     }
                     HBlock::Rule | HBlock::Table(_) => {}
                 }

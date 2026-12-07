@@ -15,8 +15,9 @@
 //! a paragraph splits it in place. Unknown and custom elements give their content, inline as
 //! a browser shows them.
 //!
-//! Not read here yet, and never shown as text: `svg` and `math` (pictures and formulas,
-//! B7c), `select` and `textarea` (form values, C2a), each counted in
+//! `math` is a formula, `svg` a picture with its drawn text, `audio` and `video` are listed
+//! with their poster as a picture (the `math`, `svg` and `media` modules). Not read here yet,
+//! and never shown as text: `select` and `textarea` (form values, C2a), each counted in
 //! [`WalkFacts::not_read`]; `iframe` content (raw markup a browser never shows); and shadow
 //! trees. `noframes` content in a frameset page is raw text: text without markup is shown,
 //! text with markup is left out and counted in [`WalkFacts::raw_markup`] until it is read
@@ -40,14 +41,16 @@ use crate::{Caps, Hidden, LandmarkKind, Landmarks, NodeId, NodeKind, Ns, Tree, w
 
 mod inline;
 mod layout;
+mod math;
 mod media;
 mod rope;
+mod svg;
 mod table;
 
 pub use inline::{HInline, MAX_REL_WORD_BYTES, MAX_REL_WORDS};
 use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{CellShape, Chunks, TableMarks};
-pub use media::{HPicture, SvgFacts};
+pub use media::{HPicture, Listed, SvgFacts};
 use rope::Inls;
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
@@ -125,6 +128,18 @@ pub enum HBlock {
         id: Option<String>,
     },
     Table(HTable),
+    /// A display formula (`math display="block"`) in flow. `latex` is the TeX the page gives
+    /// (an `annotation` of type `application/x-tex`, else an `alttext` that looks like TeX), with
+    /// MediaWiki's `{\displaystyle ...}` and `{\textstyle ...}` wrappers removed; `text` the
+    /// characters of the formula (annotations left out), white space folded; `fallback` the
+    /// address of the picture of the formula the page shows instead (its `alt` equals the TeX),
+    /// as written, which is then not a picture.
+    Math {
+        latex: Option<String>,
+        text: String,
+        display: bool,
+        fallback: Option<String>,
+    },
 }
 
 /// A form control, by its number in the forms read before the walk.
@@ -146,6 +161,9 @@ pub struct WalkOptions {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Walked {
     pub blocks: Vec<HBlock>,
+    /// Things the page holds that are listed, not read as text (audio and video), in page
+    /// order.
+    pub listed: Vec<Listed>,
     pub facts: WalkFacts,
 }
 
@@ -159,9 +177,19 @@ pub struct WalkFacts {
     /// Runs of `noframes` text in a frameset page that hold markup (a `<` or a `&`): left out,
     /// never shown with their tags, until they are read again as HTML.
     pub raw_markup: u32,
-    /// Shown `svg`, `math`, `select` and `textarea` elements left out because later parts of
-    /// the walk read them (pictures and formulas, form controls).
+    /// Shown `select` and `textarea` elements left out because a later part of the walk
+    /// reads them (form controls).
     pub not_read: u32,
+    /// Parts of an `svg` or `math` element that stand outside it (the depth cap lifted them
+    /// out, or the page put them there): never shown as text, left out.
+    pub foreign_parts: u32,
+    /// Scripts, event handlers, script addresses, animations of an address or a handler,
+    /// and style code that can load other files or run code, left out of the serialised
+    /// inline SVG pictures.
+    pub svg_scripts: u32,
+    /// References inside inline SVG pictures left out of their bytes: `use` of a shape
+    /// outside the picture, and `data:` references.
+    pub svg_refs_out: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
     /// Table descriptions and picture captions (`aria-describedby` text) left out because the
@@ -695,6 +723,20 @@ struct Walker<'a> {
     pictures_in_code: u32,
     /// The sources of each `picture` element met, read at its first `img`.
     picture_sources: std::collections::HashMap<NodeId, Rc<[String]>>,
+    /// The fallback pictures of formulas met so far: not read as pictures.
+    fallbacks: std::collections::HashSet<NodeId>,
+    /// Parents whose children's places are in `sibling_at`.
+    indexed: std::collections::HashSet<NodeId>,
+    sibling_at: std::collections::HashMap<NodeId, usize>,
+    /// [`Walked::listed`].
+    listed: Vec<Listed>,
+    /// Bytes of the inline SVG pictures serialised so far, and `Caps::max_svg_bytes`.
+    svg_bytes: usize,
+    max_svg_bytes: usize,
+    /// [`WalkFacts::svg_scripts`], [`WalkFacts::svg_refs_out`], [`WalkFacts::foreign_parts`].
+    svg_scripts: u32,
+    svg_refs_out: u32,
+    foreign_parts: u32,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -823,6 +865,15 @@ pub fn walk(
         carried: Vec::new(),
         pictures_in_code: 0,
         picture_sources: std::collections::HashMap::new(),
+        fallbacks: std::collections::HashSet::new(),
+        indexed: std::collections::HashSet::new(),
+        sibling_at: std::collections::HashMap::new(),
+        listed: Vec::new(),
+        svg_bytes: 0,
+        max_svg_bytes: caps.max_svg_bytes,
+        svg_scripts: 0,
+        svg_refs_out: 0,
+        foreign_parts: 0,
         stopped: false,
     };
     let mut stopped = false;
@@ -858,7 +909,13 @@ pub fn walk(
         let vdepth = flat.filter(|_| tree.lifted_parents.contains(&id));
         match tree.kind(id) {
             NodeKind::Text(t) => {
-                if !hidden.is_hidden(id) && w.inl_state.skip == 0 {
+                // Text the depth cap lifted out of an svg or math part: that part is counted
+                // (`foreign_parts`), its text never shown.
+                let foreign = tree
+                    .lifted_from(id)
+                    .and_then(|p| tree.element(p))
+                    .is_some_and(|e| e.ns == Ns::Svg || e.ns == Ns::MathMl);
+                if !hidden.is_hidden(id) && w.inl_state.skip == 0 && !foreign {
                     w.text(id, t);
                 }
             }
@@ -881,11 +938,35 @@ pub fn walk(
                     let before = w.flat_framers.last().copied().unwrap_or(0);
                     w.flat_framers.push(before + u32::from(framer));
                 }
-                if e.ns == Ns::Svg || e.ns == Ns::MathMl || (e.ns == Ns::Html && not_read(&e.local))
-                {
-                    // Pictures and formulas (B7c) and form controls (C2a) are read by later
-                    // parts of the walk; until then they are counted, never silent. Each of
-                    // these tasks removes its part of this skip and of the count.
+                if e.ns == Ns::Svg || e.ns == Ns::MathMl {
+                    let root = (e.ns == Ns::Svg && e.local == "svg")
+                        || (e.ns == Ns::MathMl && e.local == "math");
+                    if !root {
+                        // A part of an svg or math outside it: never shown as text.
+                        w.foreign_parts = w.foreign_parts.saturating_add(1);
+                        continue;
+                    }
+                    w.apply_pending();
+                    if e.ns == Ns::MathMl {
+                        if !w.math(id, &mut *tick) {
+                            stopped = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    let Some(foreign) = w.svg(id, &mut *tick) else {
+                        stopped = true;
+                        break;
+                    };
+                    // `foreignObject` content is HTML, read in place after the picture.
+                    for f in foreign.into_iter().rev() {
+                        stack.extend(tree.children(f).iter().rev().map(|&c| Step::Enter(c)));
+                    }
+                    continue;
+                }
+                if e.ns == Ns::Html && not_read(&e.local) {
+                    // Form controls are read by a later part of the walk (C2a); until then
+                    // they are counted, never silent.
                     w.not_read = w.not_read.saturating_add(1);
                     continue;
                 }
@@ -922,8 +1003,17 @@ pub fn walk(
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
                 }
+                let mut skip_children = false;
                 if local == "img" || (local == "input" && image_input(tree, id)) {
-                    w.picture(id);
+                    // A formula's fallback picture is not a picture of its own.
+                    if !w.fallbacks.contains(&id) {
+                        w.picture(id);
+                    }
+                } else if local == "video" || local == "audio" {
+                    w.media(id, if local == "video" { "video" } else { "audio" });
+                    skip_children = true;
+                } else if local == "object" && w.object_picture(id) {
+                    skip_children = true;
                 }
                 if region {
                     // The region around the element ends after the element's own end.
@@ -956,7 +1046,9 @@ pub fn walk(
                     w.flat = Some(id);
                     stack.push(Step::Exit(Close::EndFlat));
                 }
-                stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
+                if !skip_children {
+                    stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
+                }
             }
             NodeKind::Document | NodeKind::Doctype { .. } | NodeKind::ProcessingInstruction => {}
         }
@@ -980,11 +1072,15 @@ pub fn walk(
     w.inls.build_in(&mut root);
     Walked {
         blocks: root,
+        listed: std::mem::take(&mut w.listed),
         facts: WalkFacts {
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
             raw_markup: w.raw_markup,
             not_read: w.not_read,
+            foreign_parts: w.foreign_parts,
+            svg_scripts: w.svg_scripts,
+            svg_refs_out: w.svg_refs_out,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,

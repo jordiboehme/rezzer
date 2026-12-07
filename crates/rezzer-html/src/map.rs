@@ -35,8 +35,8 @@
 //! caption.
 
 use htmlparts::{
-    Base, HBlock, HCell, HInline, HPicture, HTable, needs_base, resolve_checked_with, scheme,
-    stored_href,
+    Base, HBlock, HCell, HInline, HPicture, HTable, Listed, SvgFacts, needs_base,
+    resolve_checked_with, scheme, stored_href,
 };
 use rezzer_limits::Budget;
 use rezzer_model::{
@@ -44,7 +44,7 @@ use rezzer_model::{
     TableNote, plain_text,
 };
 
-use crate::assets::{Outcome, Pictures, Unresolved};
+use crate::assets::{MediaFound, Outcome, Pictures, Unresolved};
 
 use crate::chrome::{self, Found};
 use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
@@ -154,7 +154,7 @@ pub(crate) struct Mapper<'a> {
     /// and whether its element was charged with the mark (so the media block is written
     /// whatever the element limit: no mark without its target): written after the block (or
     /// into its cell).
-    media_after: Vec<(String, Option<String>, bool, bool)>,
+    media_after: Vec<After>,
     /// The alt text of the last picture that left the line (an asset, a spacer, a tracking
     /// pixel), while a link's text is mapped: a link left with nothing to show gets it.
     removed_alt: Option<Option<String>>,
@@ -180,6 +180,18 @@ pub(crate) struct Mapper<'a> {
     /// The stored source lists of the `picture` elements (`Page::picture_sources`): each
     /// once, the notes of its imgs refer to it.
     pub(crate) picture_lists: Vec<Vec<String>>,
+    /// Formulas the page gives no TeX for: their characters are written as code.
+    pub(crate) formulas_without_tex: u32,
+    /// Inline SVG pictures not serialised: the page's SVG total was reached.
+    pub(crate) svg_over_total: u32,
+    /// Audio and video elements listed, by kind.
+    pub(crate) videos: u32,
+    pub(crate) audios: u32,
+    /// Media addresses that cannot be used, not listed for the address total, and media the
+    /// page carries that gave no asset.
+    pub(crate) media_unusable: u32,
+    pub(crate) media_over_total: u32,
+    pub(crate) media_unread: u32,
 }
 
 impl<'a> Mapper<'a> {
@@ -238,6 +250,13 @@ impl<'a> Mapper<'a> {
             picture_embedded: Vec::new(),
             sources_cache: std::collections::HashMap::new(),
             picture_lists: Vec::new(),
+            formulas_without_tex: 0,
+            svg_over_total: 0,
+            videos: 0,
+            audios: 0,
+            media_unusable: 0,
+            media_over_total: 0,
+            media_unread: 0,
         }
     }
 
@@ -453,7 +472,7 @@ impl<'a> Mapper<'a> {
             | HBlock::Aside { id, .. }
             | HBlock::Region { id, .. } => id.take(),
             HBlock::Table(t) => t.id.take(),
-            HBlock::Rule => None,
+            HBlock::Rule | HBlock::Math { .. } => None,
         };
         // Claimed before the content, so the first element with an id in page order gets it.
         let mut marks: Vec<Anchor> = id
@@ -656,6 +675,25 @@ impl<'a> Mapper<'a> {
                 });
             }
             HBlock::Table(t) => self.table(t, out, marks),
+            HBlock::Math { latex, text, .. } => match latex.filter(|l| !l.is_empty()) {
+                Some(latex) => {
+                    if self.charge_text(latex.len()) && self.charge() {
+                        out.push(Block::Math {
+                            latex,
+                            source_kind: "mathml".into(),
+                            anchor: None,
+                        });
+                    }
+                }
+                // No TeX: the characters as code, counted.
+                None if !text.is_empty() => {
+                    self.formulas_without_tex = self.formulas_without_tex.saturating_add(1);
+                    if self.charge_text(text.len()) && self.charge() && self.charge() {
+                        out.push(Block::paragraph(vec![Inline::Code { text }]));
+                    }
+                }
+                None => {}
+            },
         }
     }
 
@@ -753,15 +791,25 @@ impl<'a> Mapper<'a> {
                     break;
                 }
                 self.in_cell = true;
-                let line = self.line(inlines);
+                let mut line = self.line(inlines);
                 self.in_cell = false;
+                let mut media = Vec::new();
+                for a in std::mem::take(&mut self.media_after) {
+                    if let Some(asset) = a.asset {
+                        media.push(CellMedia { asset, alt: a.alt });
+                    }
+                    // The drawn text of a picture: on its own line in the cell.
+                    if !a.text.is_empty() {
+                        if !line.is_empty() {
+                            line.push(Inline::LineBreak);
+                        }
+                        line.extend(a.text);
+                    }
+                }
                 let mut cell = Cell::new(line);
                 cell.row_span = row_span.max(1);
                 cell.col_span = col_span.max(1);
-                cell.media = std::mem::take(&mut self.media_after)
-                    .into_iter()
-                    .map(|(asset, alt, _, _)| CellMedia { asset, alt })
-                    .collect();
+                cell.media = media;
                 cells.push(cell);
             }
             model_rows.push(cells);
@@ -818,13 +866,13 @@ impl<'a> Mapper<'a> {
         tidy(&mut out);
         // A line that shows nothing but pictures: they stand alone, as media blocks in its
         // place, and their marks go.
-        if self.media_after[first..].iter().any(|m| m.2) && !shows(&out) {
+        if self.media_after[first..].iter().any(|m| m.marked) && !shows(&out) {
             let marked: std::collections::HashSet<String> = self.media_after[first..]
                 .iter_mut()
-                .filter(|m| m.2)
-                .map(|m| {
-                    m.2 = false;
-                    m.0.clone()
+                .filter(|m| m.marked)
+                .filter_map(|m| {
+                    m.marked = false;
+                    m.asset.clone()
                 })
                 .collect();
             out.retain(
@@ -994,6 +1042,24 @@ impl<'a> Mapper<'a> {
                         out.push(Inline::AnchorMark { anchor });
                     }
                 }
+                HInline::Math { latex, text, .. } => {
+                    self.gap = Gap::None;
+                    match latex.filter(|l| !l.is_empty()) {
+                        Some(latex) => {
+                            if self.charge_text(latex.len()) && self.charge() {
+                                out.push(Inline::Math { latex });
+                            }
+                        }
+                        // No TeX: the characters as code, counted.
+                        None if !text.is_empty() => {
+                            self.formulas_without_tex = self.formulas_without_tex.saturating_add(1);
+                            if self.charge_text(text.len()) && self.charge() {
+                                out.push(Inline::Code { text });
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 HInline::Picture(p) => {
                     let before = out.len();
                     self.picture(*p, &mut out);
@@ -1015,14 +1081,23 @@ impl<'a> Mapper<'a> {
 
     /// Writes the pictures waiting after a block as media blocks.
     fn media_out(&mut self, out: &mut Vec<Block>) {
-        for (asset, alt, marked, paid) in std::mem::take(&mut self.media_after) {
-            if !paid && !self.charge() {
-                continue;
+        for a in std::mem::take(&mut self.media_after) {
+            if let Some(asset) = a.asset
+                && (a.paid || self.charge())
+            {
+                // The mark in the text names the media block: the first of the asset.
+                let anchor = (a.marked && self.anchored.insert(asset.clone()))
+                    .then(|| Anchor(asset.clone()));
+                out.push(Block::Media {
+                    asset,
+                    alt: a.alt,
+                    anchor,
+                });
             }
-            // The mark in the text names the media block: the first of the asset.
-            let anchor =
-                (marked && self.anchored.insert(asset.clone())).then(|| Anchor(asset.clone()));
-            out.push(Block::Media { asset, alt, anchor });
+            // The drawn text of a picture (charged when it was made).
+            if !a.text.is_empty() {
+                out.push(Block::paragraph(a.text));
+            }
         }
     }
 
@@ -1032,6 +1107,10 @@ impl<'a> Mapper<'a> {
     /// address). A spacer and a tracking pixel give nothing; a picture with no address that
     /// can be read keeps its alt text.
     fn picture(&mut self, mut p: HPicture, out: &mut Vec<Inline>) {
+        if let Some(svg) = p.svg.take() {
+            self.svg_picture(p, svg, out);
+            return;
+        }
         let Some(mut pics) = self.pics.take() else {
             return;
         };
@@ -1138,7 +1217,13 @@ impl<'a> Mapper<'a> {
                 });
                 self.removed_alt = Some(p.alt.clone());
             }
-            self.media_after.push((id, alt, marked, marked));
+            self.media_after.push(After {
+                asset: Some(id),
+                alt,
+                marked,
+                paid: marked,
+                text: Vec::new(),
+            });
             return;
         }
         let alt = p.alt.unwrap_or_default();
@@ -1155,6 +1240,206 @@ impl<'a> Mapper<'a> {
             }
             if !alt.is_empty() && self.charge_text(alt.len()) && self.charge() {
                 out.push(Inline::plain(alt));
+            }
+        }
+    }
+
+    /// An inline SVG picture: its serialised bytes an SVG asset (or, when it draws one raster
+    /// image, that image's address as an `img`), the addresses its `use` elements name listed,
+    /// and its drawn text as a paragraph after it.
+    fn svg_picture(&mut self, mut p: HPicture, svg: SvgFacts, out: &mut Vec<Inline>) {
+        // The drawn text, mapped where the picture stands (its links counted as links).
+        let text = if svg.inlines.is_empty() {
+            Vec::new()
+        } else {
+            let gap = self.gap;
+            let removed = self.removed_alt.take();
+            let mapped = self.inlines(svg.inlines, 0);
+            self.gap = gap;
+            self.removed_alt = removed;
+            let lead = "Text in the picture: ";
+            if shows(&mapped) && self.charge_text(lead.len()) && self.charge() && self.charge() {
+                let mut t = vec![Inline::plain(lead)];
+                t.extend(mapped);
+                tidy(&mut t);
+                t
+            } else {
+                Vec::new()
+            }
+        };
+        for r in svg.refs {
+            self.svg_ref(&r);
+        }
+        if p.src.is_some() {
+            // The picture is its one raster image.
+            self.picture(p, out);
+        } else if let Some(markup) = svg.markup {
+            self.svg_asset(&mut p, markup, out);
+        } else {
+            if svg.over_total {
+                self.svg_over_total = self.svg_over_total.saturating_add(1);
+            }
+            self.alt_text(p.alt, out);
+        }
+        if !text.is_empty() {
+            self.media_after.push(After {
+                asset: None,
+                alt: None,
+                marked: false,
+                paid: true,
+                text,
+            });
+        }
+    }
+
+    /// The serialised SVG as an asset, with its note and its place as for any asset.
+    fn svg_asset(&mut self, p: &mut HPicture, markup: String, out: &mut Vec<Inline>) {
+        let Some(mut pics) = self.pics.take() else {
+            return;
+        };
+        crate::work::add(1);
+        let outcome = pics.svg(markup, p);
+        let asset = match outcome {
+            Outcome::Asset(i) => pics.asset(i).map(|(id, alt)| {
+                let differs = p.alt.as_deref() != alt;
+                (id.to_string(), p.alt.clone().filter(|_| differs))
+            }),
+            _ => None,
+        };
+        self.pics = Some(pics);
+        if !self.charge() {
+            return;
+        }
+        self.notes.push(PictureNote {
+            target: String::new(),
+            alt: p.alt.clone(),
+            width: p.width.take(),
+            height: p.height.take(),
+            kind: "svg".into(),
+            sources: Vec::new(),
+            source_list: None,
+            decorative: p.decorative_by.iter().map(|r| (*r).to_string()).collect(),
+            dropped: None,
+        });
+        if let Some(pics) = self.pics.as_mut() {
+            pics.noted(outcome, self.notes.len());
+        }
+        let Some((id, alt)) = asset else {
+            // No asset (the unpacked limit): the alt text stays.
+            self.alt_text(p.alt.take(), out);
+            return;
+        };
+        let marked = !self.in_title && !self.in_cell && self.charge() && self.charge();
+        if marked {
+            out.push(Inline::AnchorMark {
+                anchor: Anchor(id.clone()),
+            });
+            self.removed_alt = Some(p.alt.clone());
+        }
+        self.media_after.push(After {
+            asset: Some(id),
+            alt,
+            marked,
+            paid: marked,
+            text: Vec::new(),
+        });
+    }
+
+    /// An address an inline SVG's `use` names outside the page: listed once as a remote or
+    /// local picture, counted as one.
+    fn svg_ref(&mut self, written: &str) {
+        let Some(mut pics) = self.pics.take() else {
+            return;
+        };
+        let base_unknown = self.base_unknown_for(written);
+        let resolved = if base_unknown {
+            Err(Unresolved::NoBase)
+        } else {
+            resolve_checked_with(self.base, written).map_err(|_| Unresolved::Unusable)
+        };
+        let listed = pics.reference(written, resolved);
+        self.pics = Some(pics);
+        if let Some((remote, address)) = listed {
+            self.list_address(remote, address);
+        }
+    }
+
+    /// Lists the addresses of the page's audio and video elements (spec 12.5): each address as
+    /// an `Embedded` entry of the element's kind, named `<kind> <n>`, its detail the address's
+    /// role (`src`, `source`, `track`) and what became of it (`remote`, `local`, `asset <id>`
+    /// or why the bytes the page carries gave no asset). Each entry is stored within the
+    /// page's total of addresses, charged as a listed entry ([`LISTED_ENTRY_COST`]).
+    pub(crate) fn media(&mut self, listed: Vec<Listed>) {
+        for l in listed {
+            let Listed::Media {
+                kind,
+                src,
+                sources,
+                tracks,
+                ..
+            } = l;
+            let n = if kind == "video" {
+                self.videos = self.videos.saturating_add(1);
+                self.videos
+            } else {
+                self.audios = self.audios.saturating_add(1);
+                self.audios
+            };
+            let roles = src
+                .into_iter()
+                .map(|a| ("src", a))
+                .chain(sources.into_iter().map(|a| ("source", a)))
+                .chain(tracks.into_iter().map(|a| ("track", a)));
+            for (role, address) in roles {
+                if self.stopped {
+                    return;
+                }
+                let Some(mut pics) = self.pics.take() else {
+                    return;
+                };
+                let base = self.base;
+                let base_unknown = self.base_unknown_for(&address);
+                let found = pics.media(
+                    &address,
+                    |s| {
+                        if base_unknown {
+                            return Err(Unresolved::NoBase);
+                        }
+                        resolve_checked_with(base, s).map_err(|_| Unresolved::Unusable)
+                    },
+                    kind,
+                    role == "track",
+                );
+                self.pics = Some(pics);
+                let (target, how) = match found {
+                    MediaFound::Asset(id, t) => (t, format!("asset {id}")),
+                    MediaFound::Remote(t) => (t, "remote".to_string()),
+                    MediaFound::Local(t) => (t, "local".to_string()),
+                    MediaFound::Unusable => {
+                        self.media_unusable = self.media_unusable.saturating_add(1);
+                        continue;
+                    }
+                    MediaFound::Unread(t, why) => {
+                        self.media_unread = self.media_unread.saturating_add(1);
+                        (t, why.to_string())
+                    }
+                };
+                let detail = format!("{role}, {how}");
+                let cost = target.len() + LISTED_ENTRY_COST + detail.len() + STORED_ADDRESS_COST;
+                if !self.store_address(cost) {
+                    self.media_over_total = self.media_over_total.saturating_add(1);
+                    continue;
+                }
+                if !self.charge() {
+                    return;
+                }
+                self.picture_embedded.push(Embedded {
+                    kind: kind.into(),
+                    name: format!("{kind} {n}"),
+                    detail: Some(detail),
+                    target: (!target.is_empty()).then_some(target),
+                    text: None,
+                });
             }
         }
     }
@@ -1258,6 +1543,19 @@ impl<'a> Mapper<'a> {
             .insert(key, (std::rc::Rc::clone(&p.sources), at));
         (out, at)
     }
+}
+
+/// What stands after the block being mapped: a picture's media block (by asset id, with the
+/// words of its place when those differ from the asset's alt text, whether a mark in the text
+/// points at it, and whether its element was charged with the mark, so the media block is
+/// written whatever the element limit: no mark without its target), and the text drawn in an
+/// inline SVG picture, already charged, as a paragraph after it.
+struct After {
+    asset: Option<String>,
+    alt: Option<String>,
+    marked: bool,
+    paid: bool,
+    text: Vec<Inline>,
 }
 
 /// A candidate address in its stored form: a `data:` URL reduced to its type and size.

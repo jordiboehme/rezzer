@@ -65,6 +65,14 @@ pub enum HInline {
     Picture(Box<super::HPicture>),
     /// An element id (or an `a name`) starts here.
     Id(String),
+    /// A formula in the line (see [`super::HBlock::Math`] for the fields). `display` is true
+    /// for a display formula in a place that holds only a line (a heading, a caption, a cell).
+    Math {
+        latex: Option<String>,
+        text: String,
+        display: bool,
+        fallback: Option<String>,
+    },
 }
 
 /// The marks of a run of text.
@@ -353,7 +361,7 @@ impl Inl {
                 self.space = false;
             }
             HInline::Id(_) => self.items.push(item),
-            HInline::Link { .. } | HInline::Picture(_) => {
+            HInline::Link { .. } | HInline::Picture(_) | HInline::Math { .. } => {
                 self.items.push(item);
                 self.started = true;
             }
@@ -492,6 +500,7 @@ pub(super) fn text_of(items: &[HInline]) -> String {
                 }
             }
             HInline::Break => out.push(' '),
+            HInline::Math { latex, text, .. } => out.push_str(latex.as_deref().unwrap_or(text)),
             HInline::Id(_) | HInline::Picture(_) => {}
         }
     }
@@ -561,7 +570,9 @@ fn shifted(content: &[HInline], map: fn(char) -> Option<char>) -> Option<Vec<HIn
             // A marked `data` value in a table cell is not raised: a data table drops it,
             // and the visible text decides the form as without it.
             HInline::Link { .. } if super::layout::is_mark(i) => out.push(i.clone()),
-            HInline::Break | HInline::Link { .. } | HInline::Picture(_) => return None,
+            HInline::Break | HInline::Link { .. } | HInline::Picture(_) | HInline::Math { .. } => {
+                return None;
+            }
         }
     }
     Some(out)

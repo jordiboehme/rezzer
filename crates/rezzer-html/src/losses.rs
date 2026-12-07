@@ -349,7 +349,41 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         // Said by the chrome step (`crate::chrome::plan`), with the main regions.
         empty_mains: _,
         pictures_in_code,
+        foreign_parts,
+        svg_scripts,
+        svg_refs_out,
     } = facts;
+    if *foreign_parts > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{foreign_parts} parts of svg or math elements stood outside them (the depth \
+                 limit lifted them out) and were left out"
+            ),
+            LossReason::Limit,
+        );
+    }
+    if *svg_scripts > 0 {
+        l.info(
+            crate::assets::PICTURES,
+            format!(
+                "{svg_scripts} scripts, event handlers, script addresses and style code that \
+                 loads other files were left out of the inline SVG pictures; they are not run"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if *svg_refs_out > 0 {
+        l.info(
+            crate::assets::PICTURES,
+            format!(
+                "{svg_refs_out} references to shapes outside the picture or to data: \
+                 addresses were left out of the inline SVG pictures; what they show is missing \
+                 there"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
     if *pictures_in_code > 0 {
         l.info(
             BODY,
@@ -383,10 +417,7 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
     if *not_read > 0 {
         l.info(
             BODY,
-            format!(
-                "{not_read} svg, math, select and textarea elements were not read yet \
-                 (pictures, formulas and form controls)"
-            ),
+            format!("{not_read} select and textarea elements were not read yet (form controls)"),
             LossReason::NotImplemented,
         );
     }
@@ -496,6 +527,9 @@ mod tests {
             mains_in_place: 1,
             empty_mains: 1,
             pictures_in_code: 1,
+            foreign_parts: 1,
+            svg_scripts: 1,
+            svg_refs_out: 1,
         }
     }
 
@@ -511,7 +545,7 @@ mod tests {
         let full = all_set();
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
-        assert_eq!(all.len(), 12, "{all:#?}");
+        assert_eq!(all.len(), 15, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -526,6 +560,9 @@ mod tests {
         assert_eq!(one(|w| w.hidden = 1), 1);
         assert_eq!(one(|w| w.raw_markup = 1), 1);
         assert_eq!(one(|w| w.not_read = 1), 1);
+        assert_eq!(one(|w| w.foreign_parts = 1), 1);
+        assert_eq!(one(|w| w.svg_scripts = 1), 1);
+        assert_eq!(one(|w| w.svg_refs_out = 1), 1);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

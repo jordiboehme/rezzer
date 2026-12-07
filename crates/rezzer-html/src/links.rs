@@ -392,14 +392,14 @@ enum Cause {
     Limit,
     /// The element is hidden, or not content (it is inside such an element).
     Hidden,
-    /// The element is in `svg`, `math`, `select` or `textarea`, which are not read yet.
+    /// The element is in `select` or `textarea`, which are not read yet.
     NotRead,
     /// None of these is known.
     Unknown,
 }
 
-/// True when `node` or an element around it is one the walk does not read yet (`svg`, `math`,
-/// `select`, `textarea`). `memo` keeps the answer for every node on a path it walked, so each
+/// True when `node` or an element around it is one the walk does not read yet (`select`,
+/// `textarea`). `memo` keeps the answer for every node on a path it walked, so each
 /// node is looked at once however many links ask.
 fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bool {
     let mut path = Vec::new();
@@ -412,11 +412,9 @@ fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bo
             break;
         }
         path.push(n);
-        let unread = tree.element(n).is_some_and(|e| match e.ns {
-            Ns::Svg | Ns::MathMl => true,
-            Ns::Html => matches!(e.local.as_str(), "svg" | "math" | "select" | "textarea"),
-            Ns::Other(_) => false,
-        });
+        let unread = tree
+            .element(n)
+            .is_some_and(|e| e.ns == Ns::Html && matches!(e.local.as_str(), "select" | "textarea"));
         if unread {
             answer = true;
             break;
@@ -431,7 +429,7 @@ fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bo
 
 /// The losses of the in-page links whose target the read left out: one Info loss per cause,
 /// each naming it. A target is hidden when the hidden check left it out; not read yet when it
-/// is inside `svg`, `math`, `select` or `textarea`; cut by a limit when a limit or stop cut the
+/// is inside `select` or `textarea`; cut by a limit when a limit or stop cut the
 /// read (and always when the element limit dropped a target the mapping had claimed); else the
 /// cause is not known and the loss says only that the read left it out.
 pub(crate) fn left_out_losses(
@@ -467,7 +465,7 @@ pub(crate) fn left_out_losses(
             Cause::Limit => ("content a limit left out", LossReason::Limit),
             Cause::Hidden => ("hidden content, which is left out", LossReason::Unsupported),
             Cause::NotRead => (
-                "content not read yet (svg, math, select, textarea)",
+                "content not read yet (select, textarea)",
                 LossReason::NotImplemented,
             ),
             Cause::Unknown => ("content the read left out", LossReason::Uncertain),

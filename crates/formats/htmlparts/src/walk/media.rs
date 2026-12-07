@@ -28,13 +28,41 @@ use crate::{NodeId, NodeKind, Ns, Tree, work};
 use super::inline::{HInline, collapse};
 use super::{HBlock, Walker};
 
-/// What an inline SVG says about itself (filled by the SVG reading, spec 12.3).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What an inline SVG says about itself (spec 12.3, see the `svg` module).
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SvgFacts {
+    /// The text of its first `title` child.
     pub title: Option<String>,
+    /// The text of its first `desc` child.
     pub desc: Option<String>,
-    /// The text drawn in the picture.
+    /// The text drawn in the picture, white space folded.
     pub text: Option<String>,
+    /// The drawn text with its `a` links, in order (plain text runs and links).
+    pub inlines: Vec<HInline>,
+    /// The picture as a standalone SVG file; `None` when the page's total of SVG bytes
+    /// (`Caps::max_svg_bytes`) was reached ([`SvgFacts::over_total`]) or when the picture is
+    /// its one raster image (then [`HPicture::src`] is that image's address).
+    pub markup: Option<String>,
+    pub over_total: bool,
+    /// Addresses of other files its `use` elements name, as written: left out of the
+    /// markup.
+    pub refs: Vec<String>,
+}
+
+/// What the page holds that is listed, not read as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listed {
+    /// An `audio` or `video` element (spec 12.5): its `src`, the `src` of its `source`
+    /// children and of its `track` children, as written, and its `poster` (also read as a
+    /// picture where the element stands). Its other content is fallback a browser shows
+    /// only when it cannot play the media: not read.
+    Media {
+        kind: &'static str,
+        src: Option<String>,
+        sources: Vec<String>,
+        tracks: Vec<String>,
+        poster: Option<String>,
+    },
 }
 
 /// A picture where it stands in the text. Addresses are as written, not resolved.
@@ -254,23 +282,145 @@ fn picture_sources(tree: &Tree, picture: NodeId) -> Rc<[String]> {
     out.into()
 }
 
+/// Why a picture is decoration, in the page's terms (spec 12.1, B7a): `alt` when its `alt`
+/// is empty and it has no name of its own (`named`), `role` for `presentation` or `none`
+/// not overridden ([`presentation_ignored`]), `aria-hidden` for `aria-hidden="true"` on the
+/// picture itself.
+pub(super) fn decorative_by(
+    tree: &Tree,
+    id: NodeId,
+    empty_alt: bool,
+    named: bool,
+) -> Vec<&'static str> {
+    let mut by = Vec::new();
+    if empty_alt && !named {
+        by.push("alt");
+    }
+    if matches!(
+        first_role(tree, id).as_deref(),
+        Some("presentation" | "none")
+    ) && !presentation_ignored(tree, id)
+    {
+        by.push("role");
+    }
+    if tree
+        .attr(id, "aria-hidden")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    {
+        by.push("aria-hidden");
+    }
+    by
+}
+
+/// True when an `object` shows a picture: its `type` is an image type, or it has no `type`
+/// and its `data` is a `data:` URL of an image type (a browser reads such an object as the
+/// picture; with any other type it is a frame or plug-in, listed by B8a).
+fn image_object(tree: &Tree, id: NodeId) -> bool {
+    let data = tree.attr(id, "data").map(str::trim).unwrap_or_default();
+    if data.is_empty() {
+        return false;
+    }
+    let image = |t: &str| {
+        t.trim()
+            .get(..6)
+            .is_some_and(|h| h.eq_ignore_ascii_case("image/"))
+    };
+    match tree.attr(id, "type") {
+        Some(t) => image(t),
+        None => {
+            super::svg::clean_scheme(data).as_deref() == Some("data")
+                && data.split_once(':').is_some_and(|(_, rest)| image(rest))
+        }
+    }
+}
+
 impl Walker<'_> {
+    /// An `audio` or `video` element: listed, its `poster` a picture where it stands. Its
+    /// `source` and `track` children are read here; its other content is fallback, not
+    /// read.
+    pub(super) fn media(&mut self, id: NodeId, local: &'static str) {
+        let tree = self.tree;
+        let addr = |n: NodeId| {
+            tree.attr(n, "src")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let mut sources = Vec::new();
+        let mut tracks = Vec::new();
+        for &c in tree.children(id) {
+            work::add(1);
+            match tree.element(c) {
+                Some(e) if e.ns == Ns::Html && e.local == "source" => sources.extend(addr(c)),
+                Some(e) if e.ns == Ns::Html && e.local == "track" => tracks.extend(addr(c)),
+                _ => {}
+            }
+        }
+        let poster = tree
+            .attr(id, "poster")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        self.listed.push(Listed::Media {
+            kind: local,
+            src: addr(id),
+            sources,
+            tracks,
+            poster: poster.clone(),
+        });
+        if poster.is_some() || tree.data_url_cut(id, "poster").is_some() {
+            self.picture_at(id, poster, Vec::new(), "poster", None);
+        }
+    }
+
+    /// An `object` that shows a picture ([`image_object`]): the picture where it stands, its
+    /// fallback content its alt text when it has no `aria-label` or `title`. False when the
+    /// object shows no picture: its content is then read in place as fallback.
+    pub(super) fn object_picture(&mut self, id: NodeId) -> bool {
+        let tree = self.tree;
+        if !image_object(tree, id) {
+            return false;
+        }
+        let data = tree.attr(id, "data").map(str::to_owned);
+        let fallback = collapse(&super::table::node_text(tree, id));
+        let fallback = (!fallback.is_empty()).then_some(fallback);
+        self.picture_at(id, data, Vec::new(), "data", fallback);
+        true
+    }
+
     /// An `img` (or an `input type=image`, a picture that is a button) where it stands: a
     /// picture in the text, or counted in preformatted text,
     /// which holds text only.
     pub(super) fn picture(&mut self, id: NodeId) {
+        let srcset = self
+            .tree
+            .attr(id, "srcset")
+            .map(srcset_urls)
+            .unwrap_or_default();
+        let src = self.tree.attr(id, "src").map(str::to_owned);
+        self.picture_at(id, src, srcset, "src", None);
+    }
+
+    /// A picture where `id` stands: its address `src` (else the first `srcset` candidate),
+    /// read from the attribute `attr` (a `data:` URL the parser dropped there is noted), its
+    /// alt text from `alt`, `aria-label`, `title`, else `fallback`; its other facts as for an
+    /// `img`. A picture inside preformatted text is counted and left out.
+    pub(super) fn picture_at(
+        &mut self,
+        id: NodeId,
+        src: Option<String>,
+        srcset: Vec<String>,
+        attr: &str,
+        fallback: Option<String>,
+    ) {
         if self.mode() == super::Mode::Code {
             self.pictures_in_code = self.pictures_in_code.saturating_add(1);
             return;
         }
         let tree = self.tree;
-        let srcset = tree.attr(id, "srcset").map(srcset_urls).unwrap_or_default();
-        let src = tree
-            .attr(id, "src")
-            .map(str::to_owned)
-            .or_else(|| srcset.first().cloned());
-        let data_cut = if tree.attr(id, "src").is_none() {
-            tree.data_url_cut(id, "src").cloned()
+        let src = src.or_else(|| srcset.first().cloned());
+        let data_cut = if tree.attr(id, attr).is_none() {
+            tree.data_url_cut(id, attr).cloned()
         } else {
             None
         };
@@ -283,6 +433,7 @@ impl Walker<'_> {
         .into_iter()
         .flatten()
         .map(collapse)
+        .chain(fallback)
         .find(|a| !a.is_empty());
         // An empty `alt` says the picture is decoration, unless the picture has a name of
         // its own (`aria-label`, `aria-labelledby`; present counts, the safe side for a
@@ -291,27 +442,15 @@ impl Walker<'_> {
             tree.attr(id, "aria-label").is_some() || tree.attr(id, "aria-labelledby").is_some();
         let empty_alt = alt_attr.is_some_and(|a| collapse(a).is_empty());
         let alt = alt.filter(|_| !empty_alt || named);
-        let mut decorative_by = Vec::new();
-        if alt_attr.is_some_and(str::is_empty) && !named {
-            decorative_by.push("alt");
-        }
-        if matches!(
-            first_role(tree, id).as_deref(),
-            Some("presentation" | "none")
-        ) && !presentation_ignored(tree, id)
-        {
-            decorative_by.push("role");
-        }
-        if tree
-            .attr(id, "aria-hidden")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
-        {
-            decorative_by.push("aria-hidden");
-        }
+        let decorative_by = decorative_by(tree, id, alt_attr.is_some_and(str::is_empty), named);
         let caption = self
             .described(id)
             .map(|t| Rc::from(vec![super::inline::plain(&t)]));
-        let sources = self.sources_of(id);
+        let sources = if attr == "src" {
+            self.sources_of(id)
+        } else {
+            Rc::default()
+        };
         let p = HPicture {
             src,
             srcset,

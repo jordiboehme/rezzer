@@ -657,7 +657,6 @@ fn walk_counts_become_named_losses() {
         (LossReason::Unsupported, "Secret passage"),
         (LossReason::Uncertain, "page layout"),
         (LossReason::NotImplemented, "inside table cells"),
-        (LossReason::NotImplemented, "svg"),
         (LossReason::Uncertain, "position elements"),
         (LossReason::Uncertain, "hiding rules"),
         (LossReason::Damaged, "internal subset"),
@@ -668,6 +667,8 @@ fn walk_counts_become_named_losses() {
     }
     assert!(!body.cut, "{:#?}", body.losses);
     assert!(texts(&body.blocks).contains(&"Shown".to_string()));
+    // The svg is read as a picture (B7c), no longer counted as not read.
+    assert!(body.assets.iter().any(|a| a.mime == "image/svg+xml"));
 }
 
 #[test]

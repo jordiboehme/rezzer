@@ -644,6 +644,7 @@ fn left_out_losses(body: &Body) -> Vec<&rezzer_model::Loss> {
 
 #[test]
 fn a_target_not_read_yet_says_so() {
+    // A target inside an svg lands since svg is read (B7c); one in a select is not read yet.
     let page = "<h1>T</h1><svg><g id=\"s\"></g></svg>\
                 <select><option id=\"o\">o</option></select>\
                 <p><a href=\"#s\">l</a> <a href=\"#o\">m</a></p>";
@@ -652,8 +653,7 @@ fn a_target_not_read_yet_says_so() {
     assert_eq!(left.len(), 1, "{:?}", body.losses);
     assert_eq!(
         left[0].what,
-        "2 in-page links point at content not read yet (svg, math, select, textarea); their \
-         text is kept"
+        "1 in-page links point at content not read yet (select, textarea); their text is kept"
     );
     assert_eq!(
         (left[0].why, left[0].severity),

@@ -237,7 +237,8 @@ impl Inls {
                 HBlock::Heading { .. }
                 | HBlock::Paragraph { .. }
                 | HBlock::Code { .. }
-                | HBlock::Rule => {}
+                | HBlock::Rule
+                | HBlock::Math { .. } => {}
             }
         }
     }

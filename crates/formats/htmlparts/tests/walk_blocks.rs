@@ -620,36 +620,45 @@ fn walk_is_the_same_for_the_same_tree() {
 
 #[test]
 fn content_later_tasks_read_is_not_shown_as_text() {
-    // svg and math (B7c), iframe content (raw markup), form values (C2): not read here, and
-    // never shown as text, so an SVG script or a LaTeX annotation does not leak.
-    let dump = texts(&blocks(
+    // iframe content (raw markup) and form values (C2): not read here. svg and math are read
+    // as a picture and a formula (B7c): their text, styles and TeX are facts of those, never
+    // text runs, and an SVG script is nowhere.
+    let b = blocks(
         "<p>Before</p><svg><script>SVGSCRIPT</script><style>.a{}</style><text>SVGTEXT</text></svg>\
          <math><mi>x</mi><annotation encoding=\"application/x-tex\">LATEX</annotation></math>\
          <iframe><p>FRAMEMARKUP</p></iframe><select><option>OPTION</option></select>\
          <textarea>TYPED</textarea><p>After</p>",
-    ));
-    for s in [
-        "SVGSCRIPT",
-        "SVGTEXT",
-        "LATEX",
-        "FRAMEMARKUP",
-        "OPTION",
-        "TYPED",
-        ".a",
-    ] {
+    );
+    let dump = texts(&b);
+    for s in ["SVGSCRIPT", "FRAMEMARKUP", "OPTION", "TYPED"] {
         assert!(!dump.contains(s), "{s} in {dump}");
     }
-    assert!(dump.contains("Before") && dump.contains("After"), "{dump}");
+    let mut runs = String::new();
+    for x in &b {
+        if let HBlock::Paragraph { inlines, .. } = x {
+            for i in inlines {
+                if let HInline::Text { text, .. } = i {
+                    runs.push_str(text);
+                    runs.push('|');
+                }
+            }
+        }
+    }
+    for s in ["SVGTEXT", "LATEX", ".a"] {
+        assert!(!runs.contains(s), "{s} in {runs}");
+    }
+    assert!(runs.contains("Before") && runs.contains("After"), "{runs}");
 }
 
 #[test]
 fn content_later_tasks_read_is_counted() {
-    // Each svg, math, select and textarea left out here is counted, so nothing is silent.
+    // Each select and textarea left out here is counted, so nothing is silent; svg and math
+    // are read (B7c), so they are no longer counted.
     let w = walked(
         "<svg><text>a</text></svg><p>x<math><mi>y</mi></math></p><select><option>o</option>\
          </select><textarea>t</textarea><div hidden><svg></svg></div>",
     );
-    assert_eq!(w.facts.not_read, 4);
+    assert_eq!(w.facts.not_read, 2);
 }
 
 #[test]
