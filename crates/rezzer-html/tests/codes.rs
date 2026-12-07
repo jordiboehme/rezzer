@@ -7,13 +7,14 @@
 //! other kinds said as not scanned, each at its picture's place.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use barcodes::Symbology;
 use barcodes::encode::{self, Options};
 use htmlparts::Caps;
-use rezzer_html::codes::{ScanStop, scan};
+use rezzer_html::codes::{ScanClock, ScanStop, scan, scan_with};
 use rezzer_html::{Body, BodyInput, BodyState, Chrome, PartMiss, PartRef, PartResolver, read_body};
-use rezzer_limits::{Budget, CancelToken, Limits};
+use rezzer_limits::{Budget, CancelToken, Clock, Limits};
 use rezzer_model::{Loss, LossReason, Severity};
 
 const URL: &str = "https://example.org/q/7Kd2";
@@ -407,9 +408,11 @@ fn gif_gets_the_not_scanned_loss() {
 // ---------------------------------------------------------------------------------------------
 // The carries' tests.
 
-/// Carry 5: one loss per asset at its own picture, never one per reference.
+/// Carry 5 and the ruling of fix round 1: a fact about a kind is one loss for the kind,
+/// with the count and the picture numbers, at the first picture of that kind; never one
+/// per reference.
 #[test]
-fn not_scanned_losses_are_one_per_asset_at_its_picture() {
+fn not_scanned_losses_are_one_per_kind_with_the_pictures() {
     let a = data_url("image/gif", &gif(40, 40, 0));
     let b = data_url("image/gif", &gif(40, 40, 9));
     let png = data_url("image/png", &qr_png(URL));
@@ -419,11 +422,38 @@ fn not_scanned_losses_are_one_per_asset_at_its_picture() {
     );
     let body = read(&html);
     assert_eq!(body.assets.len(), 3);
-    let places: Vec<&str> = code_losses(&body)
-        .iter()
-        .map(|l| l.location.as_str())
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 2");
+    assert!(losses[0].what.contains("2 GIF pictures"), "{:?}", losses[0]);
+    assert!(losses[0].what.contains("pictures 2, 4"), "{:?}", losses[0]);
+}
+
+/// Thirty inline SVG icons give one loss that names thirty pictures, the first ten by
+/// number.
+#[test]
+fn many_svg_icons_give_one_loss() {
+    let icons: String = (1..=30)
+        .map(|i| {
+            format!(
+                "<p><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\">\
+                 <rect width=\"{i}\" height=\"10\"/></svg></p>"
+            )
+        })
         .collect();
-    assert_eq!(places, vec!["picture 2", "picture 4"], "{:?}", body.losses);
+    let body = read(&icons);
+    assert_eq!(body.assets.len(), 30, "{:?}", body.losses);
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    let l = losses[0];
+    assert_eq!(l.location, "picture 1");
+    assert!(l.what.contains("30 SVG pictures"), "{l:?}");
+    assert!(
+        l.what
+            .contains("pictures 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 20 more"),
+        "{l:?}"
+    );
+    assert_eq!(l.why, LossReason::Unsupported);
 }
 
 /// Carry 5 in a mail body: the location keeps the body's prefix.
@@ -699,19 +729,30 @@ fn media_assets_get_no_code_loss() {
     assert!(code_losses(&body).is_empty(), "{:?}", body.losses);
 }
 
-/// A code whose payload is no text keeps its bytes as base64.
+/// A code whose payload is no text keeps its bytes as base64, padding included: fixed
+/// strings (RFC 4648 alphabet), not a second writer.
 #[test]
 fn byte_payload_is_kept_as_base64() {
-    let payload: Vec<u8> = vec![0x00, 0xff, 0x80, 0x01, 0x7f, 0xc3, 0x28, 0x10, 0x02];
-    let (gray, w, h) = encode::bytes(Symbology::QrCode, &payload, &Options::default())
-        .expect("encode")
-        .gray(4, 4, 0);
-    let png = png_of(png::ColorType::Grayscale, &gray, w, h);
-    let s = scan(&png, "image/png", &barcodes::Limits::default());
-    assert_eq!(s.codes.len(), 1, "{:?}", s.stop);
-    assert_eq!(s.codes[0].text, None);
-    assert_eq!(s.codes[0].base64.as_deref(), Some(b64(&payload).as_str()));
-    assert_eq!(s.codes[0].bytes, payload.len() as u64);
+    for (payload, expected) in [
+        // Control bytes are no text.
+        (vec![0x00u8], "AA=="),
+        (vec![0x00, 0x01], "AAE="),
+        (vec![0x00, 0xff, 0x80], "AP+A"),
+        (
+            vec![0x00, 0xff, 0x80, 0x01, 0x7f, 0xc3, 0x28, 0x10, 0x02],
+            "AP+AAX/DKBAC",
+        ),
+    ] {
+        let (gray, w, h) = encode::bytes(Symbology::QrCode, &payload, &Options::default())
+            .expect("encode")
+            .gray(4, 4, 0);
+        let png = png_of(png::ColorType::Grayscale, &gray, w, h);
+        let s = scan(&png, "image/png", &barcodes::Limits::default());
+        assert_eq!(s.codes.len(), 1, "{payload:?}: {:?}", s.stop);
+        assert_eq!(s.codes[0].text, None, "{payload:?}");
+        assert_eq!(s.codes[0].base64.as_deref(), Some(expected), "{payload:?}");
+        assert_eq!(s.codes[0].bytes, payload.len() as u64);
+    }
 }
 
 /// A PNG of the IHDR fields and the filtered rows `raw` (each row a filter byte and its
@@ -882,4 +923,561 @@ fn a_jpeg_frame_over_the_pixel_limit_is_said_without_decoding() {
     assert_eq!(losses[0].why, LossReason::Limit);
     assert!(losses[0].what.contains("4294836225"), "{:?}", losses[0]);
     assert_eq!(after.1, before.1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1.
+
+/// A JPEG of flat 8 by 8 blocks of one level per component and block, baseline (DC and end
+/// of block each), all components interleaved without subsampling, with an Adobe marker of
+/// `transform` when given (0: CMYK, 2: YCCK).
+fn jpeg_planes(planes: &[&[u8]], w: u32, h: u32, adobe: Option<u8>) -> Vec<u8> {
+    assert!(w.is_multiple_of(8) && h.is_multiple_of(8));
+    let n = planes.len() as u8;
+    let mut v = vec![0xff, 0xd8];
+    if let Some(t) = adobe {
+        v.extend([0xff, 0xee, 0, 14]);
+        v.extend(b"Adobe");
+        v.extend([0, 100, 0, 0, 0, 0, t]);
+    }
+    v.extend([0xff, 0xdb, 0, 67, 0, 8]);
+    v.extend([1u8; 63]);
+    v.extend([0xff, 0xc0]);
+    v.extend((8 + 3 * u16::from(n)).to_be_bytes());
+    v.push(8);
+    v.extend((h as u16).to_be_bytes());
+    v.extend((w as u16).to_be_bytes());
+    v.push(n);
+    for c in 0..n {
+        v.extend([c + 1, 0x11, 0]);
+    }
+    let dc_bits = [0u8, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0];
+    v.extend([0xff, 0xc4, 0, 31, 0x00]);
+    v.extend(dc_bits);
+    v.extend(0u8..12);
+    v.extend([0xff, 0xc4, 0, 20, 0x10, 1]);
+    v.extend([0u8; 15]);
+    v.push(0x00);
+    v.extend([0xff, 0xda]);
+    v.extend((6 + 2 * u16::from(n)).to_be_bytes());
+    v.push(n);
+    for c in 0..n {
+        v.extend([c + 1, 0x00]);
+    }
+    v.extend([0, 63, 0]);
+    let dc: [(u32, u32); 12] = [
+        (0b00, 2),
+        (0b010, 3),
+        (0b011, 3),
+        (0b100, 3),
+        (0b101, 3),
+        (0b110, 3),
+        (0b1110, 4),
+        (0b11110, 5),
+        (0b111110, 6),
+        (0b1111110, 7),
+        (0b11111110, 8),
+        (0b111111110, 9),
+    ];
+    let mut bits = Bits::default();
+    let mut prev = vec![0i32; planes.len()];
+    for by in 0..h / 8 {
+        for bx in 0..w / 8 {
+            for (c, plane) in planes.iter().enumerate() {
+                let level = i32::from(plane[(by * 8 * w + bx * 8) as usize]) - 128;
+                let diff = level - prev[c];
+                prev[c] = level;
+                let cat = 32 - diff.unsigned_abs().leading_zeros();
+                let (code, len) = dc[cat as usize];
+                bits.put(code, len);
+                if cat > 0 {
+                    let value = if diff >= 0 {
+                        diff as u32
+                    } else {
+                        (diff + (1 << cat) - 1) as u32
+                    };
+                    bits.put(value, cat);
+                }
+                bits.put(0, 1);
+            }
+        }
+    }
+    bits.flush();
+    v.extend(bits.out);
+    v.extend([0xff, 0xd9]);
+    v
+}
+
+/// A progressive gray JPEG of `w` by `h` with one DC scan whose only code, category 0, is
+/// one bit: `data` entropy bytes (the full picture needs one bit a block), then an end
+/// marker. The smallest data a whole picture can have.
+fn jpeg_dc_floor(w: u32, h: u32, data: usize) -> Vec<u8> {
+    let mut v = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, 8];
+    v.extend([1u8; 63]);
+    v.extend([0xff, 0xc2, 0, 11, 8]);
+    v.extend((h as u16).to_be_bytes());
+    v.extend((w as u16).to_be_bytes());
+    v.extend([1, 1, 0x11, 0]);
+    v.extend([0xff, 0xc4, 0, 20, 0x00, 1]);
+    v.extend([0u8; 15]);
+    v.push(0);
+    v.extend([0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 0, 0]);
+    v.extend(vec![0u8; data]);
+    v.extend([0xff, 0xd9]);
+    v
+}
+
+/// The blocks of a gray picture of `w` by `h`.
+fn blocks(w: u32, h: u32) -> usize {
+    (w.div_ceil(8) * h.div_ceil(8)) as usize
+}
+
+/// Finding 1, JPEG data floor: one bit a block at the least (T.81: each block of a DC scan
+/// is at least one Huffman code of one bit or more). At the floor it decodes; one byte under
+/// it is refused before any pixel is decoded.
+#[test]
+fn jpeg_data_floor_both_ways() {
+    let (w, h) = (512, 512);
+    let floor = blocks(w, h) / 8;
+    let at = scan(
+        &jpeg_dc_floor(w, h, floor),
+        "image/jpeg",
+        &barcodes::Limits::default(),
+    );
+    assert_eq!(at.stop, None);
+    let before = steps();
+    let under = scan(
+        &jpeg_dc_floor(w, h, floor - 1),
+        "image/jpeg",
+        &barcodes::Limits::default(),
+    );
+    let after = steps();
+    assert_eq!(under.stop, Some(ScanStop::Damaged));
+    assert_eq!(after.1, before.1, "no decoder call");
+    assert!(after.0 - before.0 < 100, "{} steps", after.0 - before.0);
+}
+
+/// Finding 1: a JPEG of 150 bytes that says 10,000 by 10,000 is refused before the decode
+/// (the floor is 195,313 entropy bytes), as is one of four components.
+#[test]
+fn a_tiny_jpeg_of_a_huge_frame_is_refused_before_decoding() {
+    for (name, bytes) in [
+        ("gray", jpeg_dc_floor(10_000, 10_000, 8)),
+        ("baseline", {
+            let mut j = jpeg_gray(&[255u8; 64], 8, 8);
+            let sof = j.windows(2).position(|w| w == [0xff, 0xc0]).expect("frame");
+            j[sof + 5..sof + 9].copy_from_slice(&[0x27, 0x10, 0x27, 0x10]);
+            j
+        }),
+    ] {
+        let before = steps();
+        let s = scan(&bytes, "image/jpeg", &barcodes::Limits::default());
+        let after = steps();
+        assert_eq!(s.stop, Some(ScanStop::Damaged), "{name}");
+        assert_eq!(after.1, before.1, "{name}");
+        assert!(after.0 - before.0 < 100, "{name}: {}", after.0 - before.0);
+        assert!(s.held < 4096, "{name}: {}", s.held);
+    }
+}
+
+/// Finding 1, PNG data floor: deflate gives at most 258 bytes for a length and distance pair
+/// of two one-bit codes (RFC 1951 3.2.5 and 3.2.7), so the image data holds at least the
+/// raw size / 1032 bytes. A real picture packed as tight as the encoder can decodes; the same
+/// header with less data than the floor is refused before any decode.
+#[test]
+fn png_data_floor_both_ways() {
+    let (w, h) = (2000u32, 2000u32);
+    let white = vec![255u8; (w * h) as usize];
+    let mut tight = Vec::new();
+    let mut e = png::Encoder::new(&mut tight, w, h);
+    e.set_color(png::ColorType::Grayscale);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_compression(png::Compression::High);
+    let mut wr = e.write_header().expect("header");
+    wr.write_image_data(&white).expect("data");
+    wr.finish().expect("finish");
+    let s = scan(&tight, "image/png", &barcodes::Limits::default());
+    assert_eq!(s.stop, None, "{} bytes", tight.len());
+    // Image data one byte under the floor, (2000 * 2000) / 1032 = 3876 bytes: a valid zlib
+    // stream of one stored block (11 bytes of framing) whose rows decode until they end.
+    let floor = (u64::from(w) * u64::from(h)).div_ceil(1032) as usize;
+    let raw = vec![0u8; floor - 1 - 11];
+    let cut = png_raw(w, h, 8, 0, 0, &raw);
+    let before = steps();
+    let s = scan(&cut, "image/png", &barcodes::Limits::default());
+    let after = steps();
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert_eq!(after.1, before.1);
+    assert!(after.0 - before.0 < 100, "{}", after.0 - before.0);
+    assert_eq!(s.held, 0);
+}
+
+/// Finding 1: the gray buffer of a PNG grows with the rows that arrive: a 10,000 by 1,000
+/// header over data for less than one row holds about one row, not ten million bytes.
+#[test]
+fn png_gray_buffer_grows_with_the_rows() {
+    let (w, h) = (10_000u32, 1_000u32);
+    // Stored deflate data of a row and a half: past the floor (9,690 bytes).
+    let raw = vec![0u8; 15_000];
+    let png = png_raw(w, h, 8, 0, 0, &raw);
+    let s = scan(&png, "image/png", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert!(
+        s.held >= u64::from(w) && s.held <= 2 * u64::from(w),
+        "{}",
+        s.held
+    );
+}
+
+/// Finding 1: the memory room, a quarter of `max_memory_bytes` as in the PDF reader. A
+/// picture whose decode and scan need more is not decoded; at exactly its need it is.
+#[test]
+fn memory_room_both_ways() {
+    let png = qr_png(URL);
+    let need = match scan_with(&png, "image/png", &barcodes::Limits::default(), 0, &|| {
+        false
+    })
+    .stop
+    {
+        Some(ScanStop::OverRoom { need, room: 0 }) => need,
+        other => panic!("{other:?}"),
+    };
+    let s = scan_with(
+        &png,
+        "image/png",
+        &barcodes::Limits::default(),
+        need,
+        &|| false,
+    );
+    assert_eq!(s.stop, None);
+    assert_eq!(s.codes.len(), 1);
+    let s = scan_with(
+        &png,
+        "image/png",
+        &barcodes::Limits::default(),
+        need - 1,
+        &|| false,
+    );
+    assert_eq!(
+        s.stop,
+        Some(ScanStop::OverRoom {
+            need,
+            room: need - 1
+        })
+    );
+    assert!(s.codes.is_empty());
+    // Through a read with 1 MiB of memory: a room of 256 KiB, a Limit loss at the picture.
+    let html = format!("<p><img src=\"{}\" alt=q></p>", data_url("image/png", &png));
+    let limits = Limits {
+        max_memory_bytes: 1 << 20,
+        ..Limits::default()
+    };
+    let body = read_with(&html, None, true, &Budget::new(limits));
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 1");
+    assert_eq!(losses[0].why, LossReason::Limit);
+    assert!(losses[0].what.contains("262144"), "{:?}", losses[0]);
+}
+
+/// Finding 2: the scan time of a read, as the PDF reader has it: a quarter of the read's time
+/// in all, ending an eighth before its end, at most min(10 s, max_time / 12) a picture, and
+/// never more than what is left.
+#[test]
+fn scan_clock_follows_the_read() {
+    let s = Duration::from_secs;
+    let c = ScanClock::new(s(120), s(0));
+    assert_eq!(c.next(s(0)), Ok(s(10)));
+    // Near the end of the quarter, the time left bounds the picture.
+    assert_eq!(c.next(s(25)), Ok(s(5)));
+    assert_eq!(c.next(s(30)), Err("scan time"));
+    // Past the read's own limit it is the read's time.
+    assert_eq!(c.next(s(121)), Err("time"));
+    // A short read: 12 s gives 1 s a picture and 3 s in all.
+    let c = ScanClock::new(s(12), s(0));
+    assert_eq!(c.next(s(0)), Ok(s(1)));
+    assert_eq!(
+        c.next(Duration::from_millis(2500)),
+        Ok(Duration::from_millis(500))
+    );
+    assert_eq!(c.next(s(3)), Err("scan time"));
+    // Scans that start late end an eighth before the read's end: at 100 s of 120, 5 s.
+    let c = ScanClock::new(s(120), s(100));
+    assert_eq!(c.next(s(104)), Ok(s(1)));
+    assert_eq!(c.next(s(105)), Err("scan time"));
+    // A read with no time left scans nothing.
+    let c = ScanClock::new(s(0), Duration::from_nanos(1));
+    assert_eq!(c.next(Duration::from_nanos(1)), Err("time"));
+}
+
+/// Finding 2: when the scan time runs out, the pictures after it get one loss with their
+/// count, the read is not cut, and the rest of the page is read. A step clock moves at each
+/// reading, so the run-out depends on the work, not on the machine.
+#[test]
+fn used_up_scan_time_is_one_loss_with_a_count() {
+    let pics: String = (0..20)
+        .map(|i| {
+            format!(
+                "<p><img src=\"{}\" alt=q{i}></p>",
+                data_url("image/png", &qr_png(&format!("https://example.org/q/{i}")))
+            )
+        })
+        .collect();
+    let html = format!("{pics}<p>after the pictures</p>");
+    // A first read on a clock that never runs out counts the readings of the whole read,
+    // every picture scanned. The second gives the read that many seconds, a second a reading:
+    // the read itself never runs out, while the scans end an eighth before its end.
+    let dry = Clock::steps(Duration::from_nanos(1));
+    let all = read_with(
+        &html,
+        None,
+        true,
+        &Budget::with_clock(Limits::default(), CancelToken::default(), dry.clone()),
+    );
+    assert!(all.assets.iter().all(|a| a.codes.len() == 1));
+    let limits = Limits {
+        max_time: Duration::from_secs(dry.reads()),
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(
+        limits,
+        CancelToken::default(),
+        Clock::steps(Duration::from_secs(1)),
+    );
+    let body = read_with(&html, None, true, &budget);
+    assert_eq!(body.assets.len(), 20, "{:?}", body.losses);
+    let scanned = body.assets.iter().filter(|a| !a.codes.is_empty()).count();
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    let l = losses[0];
+    let unscanned = 20 - scanned;
+    assert!(scanned > 0 && unscanned > 0, "{scanned}");
+    assert!(
+        l.what
+            .contains(&format!("{unscanned} pictures were not scanned")),
+        "{l:?}"
+    );
+    assert!(l.what.contains("time for barcode scans"), "{l:?}");
+    assert_eq!(l.location, format!("picture {}", scanned + 1));
+    assert_eq!(l.why, LossReason::Limit);
+    assert!(!body.cut, "{:?}", body.losses);
+    assert!(budget.time_stopped());
+}
+
+/// Finding 2: a cancel reaches a running scan through the stop the decoder asks for.
+#[test]
+fn a_cancel_stops_a_running_scan() {
+    let s = scan_with(
+        &qr_png(URL),
+        "image/png",
+        &barcodes::Limits::default(),
+        u64::MAX,
+        &|| true,
+    );
+    assert_eq!(s.stop, Some(ScanStop::Stopped("cancelled")));
+    assert!(s.codes.is_empty());
+}
+
+/// Finding 4: a cancel before nineteen scans is one loss that names nineteen pictures.
+#[test]
+fn a_cancel_before_many_scans_is_one_loss() {
+    let token = CancelToken::default();
+    let mut parts = Parts::default();
+    for i in 0..20 {
+        parts = parts.with(
+            &format!("cid:p{i}"),
+            &format!("part-{i}"),
+            qr_png(&format!("https://example.org/c/{i}")),
+        );
+    }
+    parts.cancel_at = Some(("cid:p1".into(), token.clone()));
+    let html: String = (0..20)
+        .map(|i| format!("<p><img src=\"cid:p{i}\" alt=p{i}></p>"))
+        .collect();
+    let budget = Budget::with_cancel(Limits::default(), token);
+    let body = read_with(&html, Some(&parts), true, &budget);
+    assert_eq!(body.assets.len(), 20, "{:?}", body.losses);
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 2");
+    assert!(
+        losses[0].what.contains("cancelled before 19 pictures"),
+        "{:?}",
+        losses[0]
+    );
+}
+
+/// Finding 2: a read with no time scans nothing and says so at the first picture.
+#[test]
+fn a_read_with_no_time_left_scans_nothing() {
+    let html = format!(
+        "<p><img src=\"{}\" alt=q></p>",
+        data_url("image/png", &qr_png(URL))
+    );
+    let limits = Limits {
+        max_time: Duration::ZERO,
+        ..Limits::default()
+    };
+    let budget = Budget::with_clock(
+        limits,
+        CancelToken::default(),
+        Clock::steps(Duration::from_millis(1)),
+    );
+    let body = read_with(&html, None, true, &budget);
+    assert_eq!(body.assets.len(), 1, "{:?}", body.losses);
+    assert!(body.assets[0].codes.is_empty());
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 1");
+    assert!(
+        losses[0].what.contains("reached its time limit"),
+        "{:?}",
+        losses[0]
+    );
+}
+
+/// Finding 5: a scan out of time is a Time stop that keeps what it found; zero time ends it
+/// before the first decoder call.
+#[test]
+fn a_scan_out_of_time_is_a_time_stop() {
+    let limits = barcodes::Limits {
+        time: Duration::ZERO,
+        ..barcodes::Limits::default()
+    };
+    let s = scan(&qr_png(URL), "image/png", &limits);
+    assert_eq!(s.stop, Some(ScanStop::Time));
+    assert!(s.codes.is_empty());
+}
+
+/// Finding 3: a whole JPEG without its end marker is decoded (strictly) and read; one cut
+/// short without it is damaged; a thumbnail in an APP1 segment with its own end marker does
+/// not make a cut picture whole.
+#[test]
+fn jpeg_without_end_marker() {
+    let jpeg = qr_jpeg(URL);
+    let whole = jpeg[..jpeg.len() - 2].to_vec();
+    let s = scan(&whole, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, None);
+    assert_eq!(s.codes.len(), 1);
+    assert_eq!(s.codes[0].text.as_deref(), Some(URL));
+    let cut = jpeg[..jpeg.len() * 3 / 4].to_vec();
+    let s = scan(&cut, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    // A thumbnail (a whole small JPEG) inside APP1, then the cut picture.
+    let thumb = jpeg_gray(&[255u8; 64], 8, 8);
+    let mut app1 = vec![0xff, 0xe1];
+    app1.extend(((2 + 6 + thumb.len()) as u16).to_be_bytes());
+    app1.extend(b"Exif\0\0");
+    app1.extend(&thumb);
+    let mut with_thumb = vec![0xff, 0xd8];
+    with_thumb.extend(&app1);
+    with_thumb.extend(&cut[2..]);
+    let s = scan(&with_thumb, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+}
+
+/// Finding 5: CMYK (Adobe transform 0) and YCCK (transform 2) JPEGs are read through RGB.
+/// Adobe files store ink inverted (255 is no ink), as the decoder reads them.
+#[test]
+fn cmyk_and_ycck_jpegs_are_read() {
+    let (gray, w, h) = qr_gray(URL, 8);
+    let flat = |v: u8| vec![v; gray.len()];
+    let (c, m, y) = (flat(255), flat(255), flat(255));
+    let cmyk = jpeg_planes(&[&c, &m, &y, &gray], w, h, Some(0));
+    let (cb, cr, k) = (flat(128), flat(128), flat(255));
+    let ycck = jpeg_planes(&[&gray, &cb, &cr, &k], w, h, Some(2));
+    for (name, j) in [("cmyk", cmyk), ("ycck", ycck)] {
+        let s = scan(&j, "image/jpeg", &barcodes::Limits::default());
+        assert_eq!(s.stop, None, "{name}");
+        assert_eq!(s.codes.len(), 1, "{name}");
+        assert_eq!(s.codes[0].text.as_deref(), Some(URL), "{name}");
+    }
+}
+
+/// Finding 5: gray with alpha on a transparent background, and a red code on white (luma
+/// weights), are read.
+#[test]
+fn gray_alpha_and_red_pngs_are_read() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let ga: Vec<u8> = gray
+        .iter()
+        .flat_map(|&g| if g == 0 { [0, 255] } else { [0, 0] })
+        .collect();
+    let red: Vec<u8> = gray
+        .iter()
+        .flat_map(|&g| if g == 0 { [255, 0, 0] } else { [255, 255, 255] })
+        .collect();
+    for (name, png) in [
+        (
+            "gray alpha",
+            png_of(png::ColorType::GrayscaleAlpha, &ga, w, h),
+        ),
+        ("red", png_of(png::ColorType::Rgb, &red, w, h)),
+    ] {
+        let s = scan(&png, "image/png", &barcodes::Limits::default());
+        assert_eq!(s.stop, None, "{name}");
+        assert_eq!(s.codes.len(), 1, "{name}");
+    }
+}
+
+/// Minor 6: valid JPEGs of a kind the decoder does not read are not scanned, said as their
+/// kind, never as damaged.
+#[test]
+fn jpeg_kinds_the_decoder_does_not_read_are_unsupported() {
+    let jpeg = qr_jpeg(URL);
+    let sof = jpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xc0])
+        .expect("frame");
+    for (name, marker, precision) in [
+        ("lossless JPEG", 0xc3u8, 8u8),
+        ("arithmetic-coded JPEG", 0xc9, 8),
+        ("hierarchical JPEG", 0xc5, 8),
+        ("12-bit JPEG", 0xc1, 12),
+    ] {
+        let mut j = jpeg.clone();
+        j[sof + 1] = marker;
+        j[sof + 4] = precision;
+        let s = scan(&j, "image/jpeg", &barcodes::Limits::default());
+        assert_eq!(s.stop, Some(ScanStop::NotScanned(name)), "{name}");
+    }
+    let html = format!(
+        "<p><img src=\"{}\" alt=q></p>",
+        data_url("image/jpeg", &{
+            let mut j = jpeg.clone();
+            j[sof + 1] = 0xc3;
+            j
+        })
+    );
+    let body = read(&html);
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].why, LossReason::Unsupported);
+    assert!(losses[0].what.contains("lossless JPEG"), "{:?}", losses[0]);
+}
+
+/// Minor 7: an animated PNG is scanned in its first frame only, and that is said.
+#[test]
+fn later_frames_of_an_animated_png_are_named() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let white = vec![255u8; gray.len()];
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, w, h);
+    e.set_color(png::ColorType::Grayscale);
+    e.set_depth(png::BitDepth::Eight);
+    e.set_animated(2, 0).expect("animated");
+    let mut wr = e.write_header().expect("header");
+    wr.write_image_data(&white).expect("frame 1");
+    wr.write_image_data(&gray).expect("frame 2");
+    wr.finish().expect("finish");
+    let s = scan(&out, "image/png", &barcodes::Limits::default());
+    assert!(s.codes.is_empty());
+    assert!(s.first_frame_only);
+    let html = format!("<p><img src=\"{}\" alt=a></p>", data_url("image/png", &out));
+    let body = read(&html);
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 1");
+    assert_eq!(losses[0].why, LossReason::Unsupported);
+    assert!(losses[0].what.contains("first frame"), "{:?}", losses[0]);
 }
