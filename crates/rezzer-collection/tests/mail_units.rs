@@ -891,3 +891,48 @@ fn a_cut_mail_leaves_the_mail_folder() {
     assert!(files_under(&output, "mail").is_empty());
     assert!(output.join("mail").is_dir());
 }
+
+/// Mails read from files with dates in other offsets list in the order of their instants
+/// (`mimeparts` turns each date into UTC seconds), a mail without a date last.
+#[test]
+fn a_mailbox_lists_its_mails_by_instant() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let output = dir.path().join("out");
+    let dated = |id: &str, date: Option<&str>| {
+        let date = date.map_or_else(String::new, |d| format!("Date: {d}\r\n"));
+        format!(
+            "From: anne@example.org\r\nTo: bert@example.org\r\nSubject: Note\r\n{date}\
+             Message-ID: <{id}>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nA note.\r\n"
+        )
+    };
+    // 09:00 UTC, 08:30 UTC, no date, 08:00 UTC.
+    for (name, id, date) in [
+        (
+            "a.eml",
+            "a@example.org",
+            Some("Mon, 1 Jan 2024 09:00:00 +0000"),
+        ),
+        (
+            "b.eml",
+            "b@example.org",
+            Some("Mon, 1 Jan 2024 07:30:00 -0100"),
+        ),
+        ("c.eml", "c@example.org", None),
+        (
+            "d.eml",
+            "d@example.org",
+            Some("Mon, 1 Jan 2024 10:00:00 +0200"),
+        ),
+    ] {
+        std::fs::write(src.join(name), dated(id, date)).unwrap();
+    }
+    let r = convert(&mail_pipeline(), &mail_opts(&src, &output, None)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+    let nav = rezzer_collection::Nav::open(&output, &rezzer_limits::Limits::default()).unwrap();
+    let page = nav.list(Some("src"), 1).unwrap();
+    let order: Vec<&str> = page.items.iter().map(|i| i.address.as_str()).collect();
+    assert_eq!(order, ["src/d.eml", "src/b.eml", "src/a.eml", "src/c.eml"]);
+}

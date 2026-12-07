@@ -233,6 +233,25 @@ impl RunLock {
     }
 }
 
+/// Whether a run holds the lock of the state folder `state` now: the only sign that a run is
+/// working there (its `run.json` says `running` also after a crash). `false` when there is no
+/// lock file. The probe takes the lock for a moment when it is free, so a run that starts in that
+/// moment is refused as locked and can be started again. A lock that is no regular file cannot
+/// be told: an error.
+pub(crate) fn lock_held(state: &Folder) -> io::Result<bool> {
+    let file = match state.open_file(LOCK_FILE.as_ref()) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Err(io::Error::other("the lock is not a regular file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Removes everything inside `folder`, bottom up, never following a symlink.
 fn empty(folder: &Folder, depth: usize) -> io::Result<()> {
     use rezzer_pipeline::EntryKind;

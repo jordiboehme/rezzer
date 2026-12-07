@@ -615,6 +615,7 @@ fn unchanged(
     settings: &str,
     registry: &Registry,
     password: bool,
+    out_root: &Folder,
 ) -> bool {
     let Some(e) = entry else {
         return false;
@@ -623,6 +624,34 @@ fn unchanged(
         && e.stamp == item.stamp
         && e.settings == settings
         && !read_again(e, registry, password)
+        && outputs_there(out_root, e)
+}
+
+/// Whether no output the line `e` names is known to be gone from `out_root`. A unit whose
+/// output is gone (moved or deleted by mistake: its folder or the name is not there) is read
+/// again, so the file is written back. Where the output cannot be looked at (a folder on the
+/// way is a link, or cannot be opened) or is something else now, nothing is known and the
+/// unit stays as it is: a read would not write there either, and the removal step says so.
+/// The work is one look per output of each unchanged unit.
+fn outputs_there(out_root: &Folder, e: &Entry) -> bool {
+    e.outputs.iter().all(|o| {
+        let parts: Vec<&str> = o.path.split('/').collect();
+        let Some((name, dirs)) = parts.split_last() else {
+            return true;
+        };
+        let mut folder: Option<Folder> = None;
+        for d in dirs {
+            match folder.as_ref().unwrap_or(out_root).sub(d, false) {
+                Ok(next) => folder = Some(next),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
+                Err(_) => return true,
+            }
+        }
+        !matches!(
+            folder.as_ref().unwrap_or(out_root).kind(OsStr::new(name)),
+            Ok(None)
+        )
+    })
 }
 
 /// Whether the unit line `e` is read again although its source and the settings stayed: the
@@ -744,6 +773,9 @@ struct Run<'a> {
     /// The detections the walk made of files that are no archive, by source path, with the
     /// stamp of the file they were made of: each read takes its own, so a file is detected once.
     detected: HashMap<String, (String, (FormatId, Detection))>,
+    /// The files in the shared folders this run kept and counted in `shared_kept`: the end of a
+    /// run may run the removal twice, and a file counts once.
+    shared_counted: BTreeSet<String>,
 }
 
 /// What the walk of a run gave, for the end of the run.
@@ -831,10 +863,15 @@ enum Done<'w> {
     /// that are not to stay (a cut, held, failed or panicked read, a refused path). The calling
     /// thread removes each one that no line names: none appended in this run, and no old line
     /// of another unit (a forward or attachment of another mail may be the same file).
+    /// `left` are the other files the read made new under the output root (attachments and
+    /// forwards, which another mail may share): they stay, and the calling thread records them
+    /// in the pending outputs of the run root's line, so the removal step of a run moves them
+    /// when no line of any journal names them (never a file no journal records).
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
     Unclaimed {
         address: String,
         created: Vec<WrittenFile>,
+        left: Vec<WrittenFile>,
         then: Box<Done<'w>>,
     },
     /// Writing or syncing the output failed: the run stops with this message. Not journalled;
@@ -1166,6 +1203,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         containers: Vec::new(),
         spills: 0,
         detected: HashMap::new(),
+        shared_counted: BTreeSet::new(),
     };
     let ended = r.work();
     let clean = matches!(ended, Ok(false));
@@ -2450,6 +2488,7 @@ impl Run<'_> {
                 &ctx.settings,
                 registry,
                 ctx.request.password.is_some(),
+                &ctx.out_root,
             ) {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
@@ -2652,7 +2691,7 @@ impl Run<'_> {
         }
         if let (Some(seen), Some(dropped)) = (&seen, dropped) {
             let keys: Vec<String> = dropped.keys().cloned().collect();
-            self.remove(state, seen, &mut journal, dropped, true, &mut notes)?;
+            self.remove(state, seen, &mut journal, dropped, &mut notes)?;
             // What stayed in place is counted and listed; when that is not what the pages
             // expected, they are written again, and the pages they no longer name move.
             let stayed: BTreeMap<String, Entry> = keys
@@ -2671,7 +2710,7 @@ impl Run<'_> {
                     &mut notes,
                 )?;
                 let mut more = Vec::new();
-                self.remove(state, seen, &mut journal, BTreeMap::new(), false, &mut more)?;
+                self.remove(state, seen, &mut journal, BTreeMap::new(), &mut more)?;
                 for note in more {
                     if !notes.contains(&note) {
                         notes.push(note);
@@ -2823,7 +2862,10 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
     /// Removes the files of `created` (made under the output root by the read of the unit
     /// `address`) that no line names: no line appended in this run and no old line of another
     /// unit. The line of `address` itself does not count: it is being replaced.
-    fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) {
+    ///
+    /// Gives the files it meant to remove that are still there (a removal that failed), for
+    /// [`Feeder::record_left`].
+    fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) -> Vec<WrittenFile> {
         let named = |path: &str| {
             self.run
                 .entries
@@ -2835,7 +2877,55 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             .filter(|w| !named(&w.path))
             .cloned()
             .collect();
-        remove_created_at_root(&self.run.ctx.out_root, &free);
+        let root = &self.run.ctx.out_root;
+        remove_created_at_root(root, &free);
+        free.into_iter()
+            .filter(|w| {
+                let parts: Vec<&str> = w.path.split('/').collect();
+                let Some((name, dirs)) = parts.split_last() else {
+                    return false;
+                };
+                let mut there = false;
+                in_folder(root, dirs, |folder| {
+                    there = folder.kind(OsStr::new(name)).ok().flatten().is_some();
+                });
+                there
+            })
+            .collect()
+    }
+
+    /// Records the files `left` in the shared folders, that a mail read made and that no line
+    /// of this run may name, in the pending outputs of the run root's line: the removal step
+    /// then moves each one that no line of any journal names (see the removal module). Nothing
+    /// is recorded after a journal write failed; the files then stay on disk, which is safe.
+    fn record_left(&mut self, left: &[WrittenFile]) {
+        let shared = |path: &str| {
+            let top = path.split('/').next().unwrap_or_default();
+            path.contains('/') && (top == MAIL_DIR || top == ATTACHMENT_DIR)
+        };
+        if self.journal_broken || left.is_empty() {
+            return;
+        }
+        let Some(mut root) = self.run.entries.get(&self.run.leaf).cloned() else {
+            return;
+        };
+        let mut added = false;
+        for w in left.iter().filter(|w| shared(&w.path)) {
+            if root.named_paths().any(|p| p == w.path) {
+                continue;
+            }
+            root.pending.push(Output {
+                path: w.path.clone(),
+                sha256: w.sha256.clone(),
+            });
+            added = true;
+        }
+        if !added {
+            return;
+        }
+        root.pending.sort_by(|a, b| a.path.cmp(&b.path));
+        let recorded = self.run.record(root);
+        self.journal(recorded);
     }
 
     /// Unpacks the member `index` of archive `number` for the unit `item`.
@@ -3111,9 +3201,11 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
             Done::Unclaimed {
                 address,
                 created,
+                mut left,
                 then,
             } => {
-                self.remove_unclaimed(&address, &created);
+                left.extend(self.remove_unclaimed(&address, &created));
+                self.record_left(&left);
                 self.take(*then);
             }
             Done::Cut | Done::Skipped => self.stopped = true,

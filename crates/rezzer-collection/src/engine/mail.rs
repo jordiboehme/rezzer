@@ -113,8 +113,7 @@ fn addresses<'a>(list: impl Iterator<Item = &'a MailAddress>) -> impl Iterator<I
 /// `<stem>.assets/`). Only these can be removed again when the read is not journalled, and
 /// only when no line names them (the calling thread checks, see `Done::Unclaimed`): an
 /// attachment or a forward is shared, and even the mail's own document may be a forward
-/// another mail's line names. A file no line names is left for the removal of files without
-/// a line.
+/// another mail's line names. The others are left and recorded (see [`left_created`]).
 fn own_created(key: Option<&str>, written: &[WrittenFile]) -> Vec<WrittenFile> {
     let Some(key) = key else {
         return Vec::new();
@@ -122,6 +121,17 @@ fn own_created(key: Option<&str>, written: &[WrittenFile]) -> Vec<WrittenFile> {
     written
         .iter()
         .filter(|w| w.written == Written::Created && is_own(key, &w.path))
+        .cloned()
+        .collect()
+}
+
+/// The files of `written` that this mail's read made new and that are not its own (see
+/// [`own_created`]): attachments and forwards, which may be shared. When the read is not
+/// journalled they stay, and the run records them for the removal step.
+fn left_created(key: Option<&str>, written: &[WrittenFile]) -> Vec<WrittenFile> {
+    written
+        .iter()
+        .filter(|w| w.written == Written::Created && !key.is_some_and(|k| is_own(k, &w.path)))
         .cloned()
         .collect()
 }
@@ -225,16 +235,20 @@ impl Ctx<'_> {
             (Ok(()), Some(done)) => done,
             (_, slot) => {
                 // The read stopped with a panic: its own new files go, the line says why.
-                let made = match &slot {
-                    Some(done) => own_created(key, &done.report.written),
-                    None if !main_existed => {
-                        key.map_or_else(Vec::new, |k| own_on_disk(&self.out_root, k))
-                    }
-                    None => Vec::new(),
+                let (made, left) = match &slot {
+                    Some(done) => (
+                        own_created(key, &done.report.written),
+                        left_created(key, &done.report.written),
+                    ),
+                    None if !main_existed => (
+                        key.map_or_else(Vec::new, |k| own_on_disk(&self.out_root, k)),
+                        Vec::new(),
+                    ),
+                    None => (Vec::new(), Vec::new()),
                 };
                 let address = item.address.clone();
                 let then = failed(e, "the read stopped with an internal error".to_string());
-                return unclaimed(address, made, then);
+                return unclaimed(address, made, left, then);
             }
         };
         let mut report = done.report;
@@ -244,15 +258,16 @@ impl Ctx<'_> {
         // Read right when the read ended: a unit that finished before a cancel is kept.
         let cut = self.request.cancel.is_cancelled();
         let own = own_created(key, &report.written);
+        let left = left_created(key, &report.written);
         let address = item.address.clone();
         if let Some(error) = done.write_error {
-            return unclaimed(address, own, self.stop(error));
+            return unclaimed(address, own, left, self.stop(error));
         }
         if let Some(why) = done.held {
-            return unclaimed(address, own, Done::NotRead(item, why));
+            return unclaimed(address, own, left, Done::NotRead(item, why));
         }
         if cut {
-            return unclaimed(address, own, Done::Cut);
+            return unclaimed(address, own, left, Done::Cut);
         }
         let written: Vec<(String, String)> = report
             .written
@@ -288,7 +303,7 @@ impl Ctx<'_> {
         if let Err(error) = self.sync_unit(&self.out_root, &folders) {
             let mut made = own;
             made.extend(refused_files);
-            return unclaimed(address, made, self.stop(error));
+            return unclaimed(address, made, left, self.stop(error));
         }
         self.event(|| format!("synced {}", item.address));
         if let Some(document) = &done.document {
@@ -310,23 +325,30 @@ impl Ctx<'_> {
             at_root: true,
             created: own,
         }));
+        // The line names every other file the read made: nothing is left.
         if refused_files.is_empty() {
             read
         } else {
-            unclaimed(address, refused_files, read)
+            unclaimed(address, refused_files, Vec::new(), read)
         }
     }
 }
 
-/// `then`, with the files `created` the calling thread removes unless a line names them (see
-/// `Done::Unclaimed`).
-fn unclaimed(address: String, created: Vec<WrittenFile>, then: Done<'_>) -> Done<'_> {
-    if created.is_empty() {
+/// `then`, with the files `created` the calling thread removes unless a line names them, and
+/// the files `left` it records for the removal step (see `Done::Unclaimed`).
+fn unclaimed<'w>(
+    address: String,
+    created: Vec<WrittenFile>,
+    left: Vec<WrittenFile>,
+    then: Done<'w>,
+) -> Done<'w> {
+    if created.is_empty() && left.is_empty() {
         return then;
     }
     Done::Unclaimed {
         address,
         created,
+        left,
         then: Box::new(then),
     }
 }

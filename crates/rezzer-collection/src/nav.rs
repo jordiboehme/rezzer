@@ -330,11 +330,18 @@ pub(crate) struct RunInfo {
     pub(crate) file: Result<RunFile, String>,
     /// The run folder (or its state folder) is a link: refused, never followed.
     pub(crate) link: bool,
+    /// A state folder without `run.json` (a first run that has not stored it yet, or one that
+    /// stopped before): no run for navigation, but its lock may be held.
+    pub(crate) fresh: bool,
 }
 
+/// Why a fresh run (see [`RunInfo::fresh`]) has no run file to read.
+const NO_RUN_FILE: &str = "it has no run.json yet";
+
 /// The runs of the output root `root`, by name in byte order: the plain-named subfolders whose
-/// state folder holds `run.json` (its content or why it cannot be read), and the links that
-/// lead to one (refused, never followed). A state folder without `run.json` is no run here.
+/// state folder holds `run.json` (its content or why it cannot be read), the links that lead to
+/// one (refused, never followed), and the subfolders with a state folder but no `run.json`
+/// (marked `fresh`; navigation leaves them out).
 /// Navigation and the removal step of a run both find the other runs with this, so they agree
 /// on what a run is. Fails only when `root` cannot be listed.
 pub(crate) fn runs_in_root(root: &Folder) -> io::Result<Vec<RunInfo>> {
@@ -351,6 +358,7 @@ pub(crate) fn runs_in_root(root: &Folder) -> io::Result<Vec<RunInfo>> {
         let link = |name: String| RunInfo {
             file: Err(LINK_WHY.to_string()),
             link: true,
+            fresh: false,
             name,
         };
         if kind != EntryKind::Dir {
@@ -378,12 +386,19 @@ pub(crate) fn runs_in_root(root: &Folder) -> io::Result<Vec<RunInfo>> {
         match RunFile::load(&state) {
             Ok(Some(file)) => runs.push(RunInfo {
                 link: false,
+                fresh: false,
                 name,
                 file: Ok(file),
             }),
-            Ok(None) => {}
+            Ok(None) => runs.push(RunInfo {
+                link: false,
+                fresh: true,
+                name,
+                file: Err(NO_RUN_FILE.to_string()),
+            }),
             Err(e) => runs.push(RunInfo {
                 link: false,
+                fresh: false,
                 name,
                 file: Err(e.to_string()),
             }),
@@ -610,7 +625,8 @@ impl Nav {
         let root = Folder::open(output)
             .map_err(|e| out_err(e.to_string()))?
             .ok_or_else(|| out_err("it does not exist".to_string()))?;
-        let runs = runs_in_root(&root).map_err(|e| out_err(e.to_string()))?;
+        let mut runs = runs_in_root(&root).map_err(|e| out_err(e.to_string()))?;
+        runs.retain(|r| !r.fresh);
         if runs.is_empty() {
             return Err(NavError::NoRuns {
                 path: output.to_path_buf(),
@@ -1100,6 +1116,8 @@ impl Nav {
                     None => self.view(self.run(a.split('/').next().unwrap_or_default(), &a)?)?,
                 };
                 // Every child, so the mails can be put in date order before the page is cut.
+                // The journal is read in full for every call anyway; this adds one sort of the
+                // children of the level, bounded by the lines read.
                 let (mut children, total) = child_page(&view.entries, &a, usize::MAX, 1);
                 let pages = page_count(total as usize, PAGE_ITEMS);
                 if page == 0 || page > pages {
@@ -1246,7 +1264,7 @@ impl Nav {
 /// (the sort is stable), then the mails by their instant (`utc_seconds`, so dates with other
 /// offsets compare as instants) and address, the mails without a date last by address.
 fn date_order(e: &Entry) -> (u8, i64, &str) {
-    match e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) {
+    match &e.mail {
         None => (0, 0, ""),
         Some(m) => match m.utc_seconds {
             Some(at) => (1, at, e.address.as_str()),
