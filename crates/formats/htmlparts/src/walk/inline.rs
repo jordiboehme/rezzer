@@ -52,10 +52,13 @@ pub enum HInline {
     },
     /// A line break inside a block.
     Break,
-    /// `href` is the attribute as written, not resolved; `title` is the `title` attribute.
+    /// `href` is the attribute as written, not resolved; `title` is the `title` attribute;
+    /// `rel` holds the words of the `rel` attribute, lowercased, each once, in order (at most
+    /// [`MAX_REL_WORDS`]).
     Link {
         href: String,
         title: Option<String>,
+        rel: Vec<String>,
         inlines: Vec<HInline>,
     },
     /// An element id (or an `a name`) starts here.
@@ -143,6 +146,25 @@ impl MarkCount {
     }
 }
 
+/// The most `rel` words kept per link. Reason: real links carry up to five (`nofollow noopener
+/// noreferrer ugc`); 16 is three times that and bounds what a hostile page copies per link.
+pub const MAX_REL_WORDS: usize = 16;
+
+/// The words of a `rel` attribute: lowercased, each once, in order, at most [`MAX_REL_WORDS`].
+fn rel_words(rel: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in rel.unwrap_or("").split_ascii_whitespace() {
+        if out.len() == MAX_REL_WORDS {
+            break;
+        }
+        let w = w.to_ascii_lowercase();
+        if !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
 /// What an open inline element does with its content.
 #[derive(Debug)]
 pub(super) enum OpenKind {
@@ -150,6 +172,7 @@ pub(super) enum OpenKind {
     Link {
         href: String,
         title: Option<String>,
+        rel: Vec<String>,
     },
     Sub,
     Sup,
@@ -657,6 +680,7 @@ impl Walker<'_> {
                 Some(href) => OpenKind::Link {
                     href: href.to_owned(),
                     title: attr("title").map(collapse).filter(|t| !t.is_empty()),
+                    rel: rel_words(attr("rel")),
                 },
                 None => return false,
             },
@@ -946,13 +970,14 @@ impl Walker<'_> {
         }
         let kind = &open.kind;
         match kind {
-            OpenKind::Link { href, title } => {
+            OpenKind::Link { href, title, rel } => {
                 let content = self.frames[last].inl.items.split_off(start);
                 let inl = &mut self.frames[last].inl;
                 if content.iter().any(|i| !matches!(i, HInline::Id(_))) {
                     inl.push(HInline::Link {
                         href: href.clone(),
                         title: title.clone(),
+                        rel: rel.clone(),
                         inlines: content,
                     });
                 } else {

@@ -35,9 +35,9 @@
 
 use htmlparts::{HBlock, HCell, HInline, HTable, resolve, scheme, stored_href};
 use rezzer_limits::Budget;
-use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, plain_text};
+use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, TableNote, plain_text};
 
-use crate::links::{IdTargets, page_fragment};
+use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
 
 /// Levels of nested blocks (a list in a quote in a list) the model gets; deeper blocks are
 /// written in the block at this level, after what it holds before them, so their text stays
@@ -68,6 +68,10 @@ pub(crate) struct Mapper<'a> {
     pub(crate) script_links: u32,
     /// The stored form of each `data:` link, kept as text, in page order.
     pub(crate) data_links: Vec<String>,
+    /// The link list and the counts of every link met.
+    pub(crate) book: LinkBook,
+    /// The notes of the tables that have facts to note, in page order.
+    pub(crate) tables: Vec<TableNote>,
 }
 
 impl<'a> Mapper<'a> {
@@ -75,6 +79,7 @@ impl<'a> Mapper<'a> {
         budget: &'a Budget,
         base: Option<&'a str>,
         targets: &'a mut IdTargets,
+        book: LinkBook,
     ) -> Self {
         Mapper {
             budget,
@@ -87,6 +92,8 @@ impl<'a> Mapper<'a> {
             targets,
             script_links: 0,
             data_links: Vec::new(),
+            book,
+            tables: Vec::new(),
         }
     }
 
@@ -125,6 +132,27 @@ impl<'a> Mapper<'a> {
                 .collect();
             out.insert(at.min(out.len()), Block::paragraph(inlines));
         }
+    }
+
+    /// Notes one link in the link list and the counts. `mapped` is its text.
+    fn see(
+        &mut self,
+        kind: Kind,
+        href: &str,
+        resolved: &str,
+        rel: &[String],
+        fragment: Option<&str>,
+        mapped: &[Inline],
+    ) {
+        let text = plain_text(mapped);
+        self.book.add(&Seen {
+            kind,
+            href,
+            resolved,
+            text: &text,
+            rel,
+            fragment,
+        });
     }
 
     /// Charges one model element; false (and stopped) once the budget is out.
@@ -197,8 +225,18 @@ impl<'a> Mapper<'a> {
             .into_iter()
             .collect();
         let start = out.len();
+        let noted = self.tables.len();
         self.block_content(h, depth, out, &mut marks);
         self.place(out, start, marks);
+        // The note of a table that got an anchor (a link points at its id) names it.
+        if self.tables.len() == noted + 1
+            && let Some(Block::Table { anchor, .. }) = out
+                .get(start..)
+                .and_then(|r| r.iter().find(|b| matches!(b, Block::Table { .. })))
+            && let Some(note) = self.tables.last_mut()
+        {
+            note.anchor = anchor.clone();
+        }
     }
 
     /// The model blocks of one walk block; ids its titles held are added to `marks`.
@@ -403,6 +441,9 @@ impl<'a> Mapper<'a> {
             caption,
             header_rows,
             rows,
+            header_column,
+            sort_keys,
+            description,
             ..
         } = t;
         if !self.charge() {
@@ -432,9 +473,23 @@ impl<'a> Mapper<'a> {
                 break;
             }
         }
+        let header_rows = header_rows.min(model_rows.len());
+        let sort_keys: Vec<(String, u64)> = sort_keys
+            .into_iter()
+            .map(|(col, n)| (column_heading(&model_rows, header_rows, col), n))
+            .collect();
+        if header_column || !sort_keys.is_empty() || description.is_some() {
+            self.tables.push(TableNote {
+                anchor: None,
+                header_column,
+                sort_keys,
+                layout: None,
+                description,
+            });
+        }
         out.push(Block::Table {
             caption,
-            header_rows: header_rows.min(model_rows.len()),
+            header_rows,
             role: None,
             rows: model_rows,
             alignments: Vec::new(),
@@ -498,6 +553,7 @@ impl<'a> Mapper<'a> {
                 HInline::Link {
                     href,
                     title,
+                    rel,
                     inlines,
                 } => {
                     if depth + 1 >= MAX_NEST {
@@ -512,12 +568,16 @@ impl<'a> Mapper<'a> {
                     match scheme(&resolved).as_deref() {
                         Some("javascript" | "vbscript" | "livescript") => {
                             self.script_links = self.script_links.saturating_add(1);
-                            out.extend(self.inlines(inlines, depth));
+                            let mapped = self.inlines(inlines, depth);
+                            self.see(Kind::Special, &href, &resolved, &rel, None, &mapped);
+                            out.extend(mapped);
                             continue;
                         }
                         Some("data") => {
                             self.data_links.push(stored_href(&resolved));
-                            out.extend(self.inlines(inlines, depth));
+                            let mapped = self.inlines(inlines, depth);
+                            self.see(Kind::Special, &href, &resolved, &rel, None, &mapped);
+                            out.extend(mapped);
                             continue;
                         }
                         _ => {}
@@ -527,7 +587,6 @@ impl<'a> Mapper<'a> {
                         Some(f) => (format!("#{f}"), true),
                         None => (stored_href(&resolved), false),
                     };
-                    drop(resolved);
                     if self.budget.charge_text(target.len()).is_err() {
                         // The target is dropped, the link text is kept.
                         self.targets_cut = self.targets_cut.saturating_add(1);
@@ -539,6 +598,13 @@ impl<'a> Mapper<'a> {
                         continue;
                     }
                     let inlines = self.inlines(inlines, depth + 1);
+                    let (kind, fragment) = if internal {
+                        (Kind::InPage, target.strip_prefix('#'))
+                    } else {
+                        (Kind::Other, None)
+                    };
+                    self.see(kind, &href, &resolved, &rel, fragment, &inlines);
+                    drop(resolved);
                     out.push(Inline::Link {
                         target,
                         title: title.map(|t| clean(&t)).filter(|t| !t.is_empty()),
@@ -558,6 +624,29 @@ impl<'a> Mapper<'a> {
         }
         out
     }
+}
+
+/// The heading of grid column `col` (0-based) of a table: the text of the cell of its last
+/// header row that covers the column. `column N` (1-based) when the table has no header row,
+/// when a header cell spans rows (the cells below it shift, and this does not place them), when
+/// no cell covers the column or its text is empty: a name that may be wrong is worse than a
+/// number.
+fn column_heading(rows: &[Vec<Cell>], header_rows: usize, col: usize) -> String {
+    let fallback = || format!("column {}", col + 1);
+    if header_rows == 0 || rows[..header_rows].iter().flatten().any(|c| c.row_span > 1) {
+        return fallback();
+    }
+    let mut at = 0usize;
+    for cell in &rows[header_rows - 1] {
+        let end = at.saturating_add(cell.col_span.max(1) as usize);
+        if (at..end).contains(&col) {
+            let text = plain_text(&cell.inlines);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            return if text.is_empty() { fallback() } else { text };
+        }
+        at = end;
+    }
+    fallback()
 }
 
 /// The anchor slot of a block; `None` for a section and a heading, whose anchors are given by
@@ -762,12 +851,22 @@ mod tests {
     fn nesting_is_kept_up_to_the_cap_and_flat_past_it() {
         let budget = Budget::new(rezzer_limits::Limits::default());
         let mut targets = IdTargets::default();
-        let mut m = Mapper::new(&budget, None, &mut targets);
+        let mut m = Mapper::new(
+            &budget,
+            None,
+            &mut targets,
+            LinkBook::new(&htmlparts::Caps::default(), None),
+        );
         let out = m.blocks(nested(MAX_NEST - 1));
         assert_eq!(depth(&out), MAX_NEST - 1);
         assert_eq!(m.flattened, 0);
         let mut targets = IdTargets::default();
-        let mut m = Mapper::new(&budget, None, &mut targets);
+        let mut m = Mapper::new(
+            &budget,
+            None,
+            &mut targets,
+            LinkBook::new(&htmlparts::Caps::default(), None),
+        );
         let out = m.blocks(nested(MAX_NEST + 5));
         assert_eq!(depth(&out), MAX_NEST - 1);
         assert!(m.flattened > 0);

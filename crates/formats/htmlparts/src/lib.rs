@@ -66,7 +66,8 @@ pub use url::{
     scheme, stored_href, without_userinfo,
 };
 pub use walk::{
-    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, WalkFacts, WalkOptions, Walked, walk,
+    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORDS, WalkFacts, WalkOptions,
+    Walked, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;
@@ -274,6 +275,21 @@ pub struct Caps {
     /// own clamp (65,534), which browsers apply. It is a span clamp, not a table size: a table
     /// of 70,000 rows is kept whole.
     pub max_row_span: u32,
+    /// Entries in the page's link list. Reason: the spec's own cap (11.3). Real pages have a
+    /// few hundred to a few thousand links (a long Wikipedia article about 3,000, an index or
+    /// a sitemap page some tens of thousands); 100,000 keeps those whole and bounds the facet
+    /// to some ten MiB. Links over it are counted, not listed, and a loss says so.
+    pub max_links: usize,
+    /// In-page links the reader checks against the ids of the page. Reason: each check is a
+    /// map lookup, linear in the links; 1,000,000 equals [`Caps::max_nodes`], so a page cannot
+    /// hold more `a` elements than that, and the cap only ends a flood the node cap would
+    /// also stop. Links over it are counted unchecked, written as text, and a loss says so.
+    pub max_internal_links: usize,
+    /// Bytes of one address (written or resolved) in the link list. Reason: browsers stop at
+    /// 2 KiB to 64 KiB; 8 KiB keeps every real address, and a hostile page cannot copy a
+    /// megabyte per link into 100,000 entries. A longer address is not cut (a cut address is
+    /// a wrong address): the link is counted with the unlisted ones.
+    pub max_link_bytes: usize,
 }
 
 impl Default for Caps {
@@ -304,6 +320,9 @@ impl Default for Caps {
             max_css_checks: 2048,
             max_col_span: 1_000,
             max_row_span: 65_534,
+            max_links: 100_000,
+            max_internal_links: 1_000_000,
+            max_link_bytes: 8 << 10,
         }
     }
 }

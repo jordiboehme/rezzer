@@ -636,7 +636,8 @@ pub struct PageLink {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub struct LinkStats {
-    /// Links to the same page or the same site.
+    /// Links to the same page or the same site (the host of the page's address), and relative
+    /// addresses of a page with no address.
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub internal: u64,
     /// Links to other sites.
@@ -648,10 +649,11 @@ pub struct LinkStats {
     /// The first few broken links, as written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken_first: Vec<String>,
-    /// Link counts by scheme, as (scheme, count), most used first.
+    /// Link counts by scheme, as (scheme, count), sorted by scheme name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by_scheme: Vec<(String, u64)>,
-    /// The hosts linked most, as (host, count), most used first.
+    /// The external hosts linked most, as (host, count), most used first, equal counts by host
+    /// name; at most ten.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top_hosts: Vec<(String, u64)>,
 }

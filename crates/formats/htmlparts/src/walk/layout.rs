@@ -37,6 +37,7 @@ pub(super) fn value_mark(text: HInline) -> HInline {
     HInline::Link {
         href: VALUE_HREF.to_owned(),
         title: None,
+        rel: Vec::new(),
         inlines: vec![text],
     }
 }
@@ -72,6 +73,7 @@ fn rebuild(items: Vec<HInline>, keep: bool) -> (Vec<HInline>, u32) {
             HInline::Link {
                 href,
                 title,
+                rel,
                 inlines,
             } => {
                 if href == VALUE_HREF && title.is_none() {
@@ -94,6 +96,7 @@ fn rebuild(items: Vec<HInline>, keep: bool) -> (Vec<HInline>, u32) {
                     out.push(HInline::Link {
                         href,
                         title,
+                        rel,
                         inlines,
                     });
                 }

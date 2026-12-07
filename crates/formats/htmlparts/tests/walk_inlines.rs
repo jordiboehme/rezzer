@@ -72,6 +72,7 @@ fn link(href: &str, inlines: Vec<HInline>) -> HInline {
     HInline::Link {
         href: href.to_owned(),
         title: None,
+        rel: Vec::new(),
         inlines,
     }
 }
@@ -149,6 +150,7 @@ fn links_keep_the_raw_href_and_the_title() {
             HInline::Link {
                 href: "../x?a=1#f".into(),
                 title: Some("The doc".into()),
+                rel: vec![],
                 inlines: vec![plain("the "), strong("doc")]
             },
             plain(".")
@@ -639,4 +641,37 @@ fn rtc_text_is_a_reading_of_its_own() {
         inlines("<p><ruby>base<rtc>annot</rtc></ruby> <ruby>b<rtc><rt>x</rt></rtc></ruby></p>"),
         vec![plain("base(annot) b(x)")]
     );
+}
+
+#[test]
+fn rel_words_are_lowercased_once_and_capped() {
+    let got = inlines("<p><a href=u rel=\"NoFollow ugc nofollow\">x</a></p>");
+    assert_eq!(
+        got,
+        vec![HInline::Link {
+            href: "u".into(),
+            title: None,
+            rel: vec!["nofollow".into(), "ugc".into()],
+            inlines: vec![plain("x")],
+        }]
+    );
+    let many: String = (0..20).map(|i| format!("w{i} ")).collect();
+    let at = htmlparts::MAX_REL_WORDS;
+    let HInline::Link { rel, .. } = &inlines(&format!("<p><a href=u rel=\"{many}\">x</a></p>"))[0]
+    else {
+        panic!("a link");
+    };
+    assert_eq!(rel.len(), at);
+    let few: String = (0..at).map(|i| format!("w{i} ")).collect();
+    let HInline::Link { rel, .. } = &inlines(&format!("<p><a href=u rel=\"{few}\">x</a></p>"))[0]
+    else {
+        panic!("a link");
+    };
+    assert_eq!(rel.len(), at);
+    let fewer: String = (0..at - 1).map(|i| format!("w{i} ")).collect();
+    let HInline::Link { rel, .. } = &inlines(&format!("<p><a href=u rel=\"{fewer}\">x</a></p>"))[0]
+    else {
+        panic!("a link");
+    };
+    assert_eq!(rel.len(), at - 1);
 }

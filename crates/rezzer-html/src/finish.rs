@@ -19,7 +19,7 @@
 //!   stays as text, with no loss
 //! - a fragment that names no element: the link text stays as text, counted as broken
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use htmlparts::NodeId;
 use rezzer_model::{Anchor, Block, Inline, plain_text};
@@ -40,6 +40,22 @@ pub(crate) struct LinkFacts {
     /// In-page links whose target is in the tree but the read never reached, by that element
     /// (the caller tells why: hidden, not read yet, a limit): written as text, never broken.
     pub(crate) left_at: BTreeMap<NodeId, u32>,
+    /// In-page links past the check cap: counted, never looked up, written as text.
+    pub(crate) unchecked: u32,
+    /// In-page links looked up so far (the ones that count against the cap).
+    checked: usize,
+    /// For each fragment the link list asked for (see [`Plan::want`]): the slug of the
+    /// heading its links land on. A fragment whose links stay text is not here.
+    pub(crate) landed: BTreeMap<String, String>,
+}
+
+/// What the caller asks of the final pass besides the anchors.
+#[derive(Debug, Default)]
+pub(crate) struct Plan {
+    /// The most in-page links looked up; the rest are left unchecked.
+    pub(crate) max_internal: usize,
+    /// The fragments of the in-page links in the link list, whose landing the pass reports.
+    pub(crate) want: BTreeSet<String>,
 }
 
 /// The next thing a frame gives.
@@ -221,6 +237,7 @@ fn slugs(blocks: &mut [Block], state: &mut BodyState, ids: &str) -> Places {
 struct Resolver<'a> {
     targets: &'a IdTargets,
     places: &'a Places,
+    plan: &'a Plan,
 }
 
 impl Resolver<'_> {
@@ -282,8 +299,21 @@ impl Resolver<'_> {
             {
                 self.rewrite(inlines, facts);
                 if *internal && let Some(fragment) = target.strip_prefix('#') {
+                    if facts.checked >= self.plan.max_internal {
+                        facts.unchecked = facts.unchecked.saturating_add(1);
+                        list.append(inlines);
+                        continue;
+                    }
+                    facts.checked += 1;
                     match self.land(fragment, facts) {
-                        Some(slug) => *target = format!("#{slug}"),
+                        Some(slug) => {
+                            if self.plan.want.contains(fragment)
+                                && !facts.landed.contains_key(fragment)
+                            {
+                                facts.landed.insert(fragment.to_string(), slug.clone());
+                            }
+                            *target = format!("#{slug}");
+                        }
                         None => {
                             list.append(inlines);
                             continue;
@@ -310,12 +340,14 @@ pub(crate) fn finish(
     targets: &IdTargets,
     state: &mut BodyState,
     anchor_prefix: &str,
+    plan: &Plan,
 ) -> LinkFacts {
     let ids = format!("id:{anchor_prefix}");
     let places = slugs(blocks, state, &ids);
     let resolver = Resolver {
         targets,
         places: &places,
+        plan,
     };
     let mut facts = LinkFacts::default();
     each_block(blocks, &mut |block| {
@@ -350,7 +382,16 @@ mod tests {
                 inlines: vec![Inline::plain("l")],
             }]),
         ];
-        let facts = finish(&mut blocks, &targets, &mut BodyState::default(), "");
+        let facts = finish(
+            &mut blocks,
+            &targets,
+            &mut BodyState::default(),
+            "",
+            &Plan {
+                max_internal: usize::MAX,
+                ..Plan::default()
+            },
+        );
         assert_eq!((facts.broken, facts.left_limit), (0, 1));
         assert!(facts.left_at.is_empty());
         assert_eq!(blocks[1], Block::paragraph(vec![Inline::plain("l")]));

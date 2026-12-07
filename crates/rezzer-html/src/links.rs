@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use htmlparts::{NodeId, Ns, Tree};
 use rezzer_model::text::percent_decode;
-use rezzer_model::{Anchor, LossReason};
+use rezzer_model::{Anchor, LinkStats, LossReason, PageLink};
 
 /// The most bytes of an id kept in its anchor; a longer id is cut at a character boundary
 /// and numbered (`~1`, `~2`), so two long ids with the same start stay apart. Reason: a page
@@ -50,6 +50,192 @@ pub(crate) fn page_fragment<'a>(resolved: &'a str, base: Option<&str>) -> Option
                 )
         });
     same.then(|| htmlparts::fragment(resolved).unwrap_or(""))
+}
+
+/// The most bytes of link text kept in a link list entry; a longer text is cut at a character
+/// boundary and ends with `...`. Reason: the list says where a link goes and what it is
+/// called, not the whole text behind it (the body keeps that); real link texts are a few
+/// words, 200 bytes is a long sentence, and 100,000 entries then hold at most 20 MB of text.
+pub(crate) const MAX_LINK_TEXT_BYTES: usize = 200;
+
+/// The hosts the statistics name. Reason: the spec's own number (11.3): enough to see where a
+/// page points, short enough for one line in the Overview.
+pub(crate) const TOP_HOSTS: usize = 10;
+
+/// The link text of a list entry: white space collapsed, cut past [`MAX_LINK_TEXT_BYTES`].
+pub(crate) fn list_text(text: &str) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.len() <= MAX_LINK_TEXT_BYTES {
+        return t;
+    }
+    let cut = t.floor_char_boundary(MAX_LINK_TEXT_BYTES);
+    format!("{}...", &t[..cut])
+}
+
+/// The address of an `href` as written, in its stored form: user information removed (also
+/// from a scheme-relative `//user:pw@host` address and from one written with backslashes,
+/// which a browser reads as slashes), a script address reduced to its scheme, a `data:`
+/// address to its type and size.
+pub(crate) fn written_href(href: &str) -> String {
+    let stored = htmlparts::stored_href(href);
+    let end = stored.find(['?', '#']).unwrap_or(stored.len());
+    let (head, tail) = stored.split_at(end);
+    if !head.contains('@') {
+        return stored;
+    }
+    let slashed = head.replace('\\', "/");
+    let relative = slashed.starts_with("//");
+    let probe = if relative {
+        format!("https:{slashed}")
+    } else {
+        slashed
+    };
+    let stripped = htmlparts::without_userinfo(&probe);
+    if stripped == probe {
+        return stored;
+    }
+    let stripped = if relative {
+        &stripped["https:".len()..]
+    } else {
+        &stripped
+    };
+    format!("{stripped}{tail}")
+}
+
+/// What kind of link the mapping saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// To the page itself (a fragment of it).
+    InPage,
+    /// A script address or a `data:` address, kept as text.
+    Special,
+    /// Any other.
+    Other,
+}
+
+/// One link as the mapping saw it.
+pub(crate) struct Seen<'a> {
+    pub(crate) kind: Kind,
+    /// The `href` as written.
+    pub(crate) href: &'a str,
+    /// The address resolved against the page's base, before the user information is removed.
+    pub(crate) resolved: &'a str,
+    pub(crate) text: &'a str,
+    pub(crate) rel: &'a [String],
+    /// The fragment of an in-page link.
+    pub(crate) fragment: Option<&'a str>,
+}
+
+/// The link list and the statistics, built as the mapping meets the links.
+pub(crate) struct LinkBook {
+    max_links: usize,
+    max_bytes: usize,
+    max_internal: usize,
+    /// In-page links met so far.
+    in_page: usize,
+    base_host: Option<String>,
+    pub(crate) list: Vec<PageLink>,
+    /// The fragment of each in-page entry of `list`, by its index.
+    pub(crate) fragments: Vec<(usize, String)>,
+    /// Links that are not in the list: over the entry cap or with an address over the byte cap.
+    pub(crate) unlisted: u64,
+    internal: u64,
+    external: u64,
+    schemes: BTreeMap<String, u64>,
+    hosts: BTreeMap<String, u64>,
+}
+
+impl LinkBook {
+    pub(crate) fn new(caps: &htmlparts::Caps, base: Option<&str>) -> Self {
+        LinkBook {
+            max_links: caps.max_links,
+            max_bytes: caps.max_link_bytes,
+            max_internal: caps.max_internal_links,
+            in_page: 0,
+            base_host: base.and_then(htmlparts::host),
+            list: Vec::new(),
+            fragments: Vec::new(),
+            unlisted: 0,
+            internal: 0,
+            external: 0,
+            schemes: BTreeMap::new(),
+            hosts: BTreeMap::new(),
+        }
+    }
+
+    /// Counts one link and lists it when the caps allow. Every link counts once.
+    pub(crate) fn add(&mut self, l: &Seen<'_>) {
+        crate::work::add(1);
+        let scheme = htmlparts::scheme(l.resolved);
+        if let Some(s) = &scheme {
+            let n = self.schemes.entry(s.clone()).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+        match l.kind {
+            Kind::Special => {}
+            Kind::InPage => {
+                self.internal = self.internal.saturating_add(1);
+                self.in_page = self.in_page.saturating_add(1);
+            }
+            Kind::Other => {
+                let host = htmlparts::host(l.resolved);
+                match (&scheme, host) {
+                    // No scheme: a relative address on a page with no base, the same site.
+                    (None, _) => self.internal = self.internal.saturating_add(1),
+                    (Some(_), Some(h)) if Some(&h) == self.base_host.as_ref() => {
+                        self.internal = self.internal.saturating_add(1);
+                    }
+                    (Some(_), Some(h)) => {
+                        self.external = self.external.saturating_add(1);
+                        let n = self.hosts.entry(h).or_insert(0);
+                        *n = n.saturating_add(1);
+                    }
+                    // `mailto:`, `tel:` and the like: counted by scheme only.
+                    (Some(_), None) => {}
+                }
+            }
+        }
+        let target = htmlparts::stored_href(l.resolved);
+        let href = written_href(l.href);
+        if self.list.len() >= self.max_links
+            || href.len() > self.max_bytes
+            || target.len() > self.max_bytes
+        {
+            self.unlisted = self.unlisted.saturating_add(1);
+            return;
+        }
+        // A link past the check cap was not looked up: it has no place, whatever its fragment
+        // gave for the links before it.
+        if let (Kind::InPage, Some(f)) = (l.kind, l.fragment)
+            && self.in_page <= self.max_internal
+        {
+            self.fragments.push((self.list.len(), f.to_string()));
+        }
+        self.list.push(PageLink {
+            href,
+            target,
+            text: list_text(l.text),
+            rel: l.rel.to_vec(),
+            anchor: None,
+        });
+    }
+
+    /// The statistics; `broken` and `first` come from the final pass, which decides what is
+    /// broken.
+    pub(crate) fn stats(&self, broken: u64, first: &[String]) -> LinkStats {
+        let mut hosts: Vec<(String, u64)> =
+            self.hosts.iter().map(|(h, n)| (h.clone(), *n)).collect();
+        hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hosts.truncate(TOP_HOSTS);
+        LinkStats {
+            internal: self.internal,
+            external: self.external,
+            broken,
+            broken_first: first.to_vec(),
+            by_scheme: self.schemes.iter().map(|(s, n)| (s.clone(), *n)).collect(),
+            top_hosts: hosts,
+        }
+    }
 }
 
 /// The part of a fragment that names an element: the text before a fragment directive
@@ -318,6 +504,33 @@ mod tests {
         assert_eq!(t.find("a%20b").unwrap().0, "id:a b");
         assert_eq!(t.find("c%20d").unwrap().0, "id:c%20d");
         assert_eq!(t.find("zz"), None);
+    }
+
+    #[test]
+    fn link_text_is_cut_at_the_limit_both_ways() {
+        let at = "a".repeat(MAX_LINK_TEXT_BYTES);
+        assert_eq!(list_text(&at), at);
+        let over = "a".repeat(MAX_LINK_TEXT_BYTES + 1);
+        assert_eq!(list_text(&over), format!("{at}..."));
+        assert_eq!(list_text(" a \n b "), "a b");
+        let wide = format!("{}é", "a".repeat(MAX_LINK_TEXT_BYTES - 1));
+        assert_eq!(
+            list_text(&wide),
+            format!("{}...", "a".repeat(MAX_LINK_TEXT_BYTES - 1))
+        );
+    }
+
+    #[test]
+    fn written_hrefs_lose_their_user_information() {
+        assert_eq!(
+            written_href("https://u:p@h.org/x?a=b@c"),
+            "https://h.org/x?a=b@c"
+        );
+        assert_eq!(written_href("//u:p@h.org/x"), "//h.org/x");
+        assert_eq!(written_href("https:\\\\u:p@h.org\\x"), "https://h.org/x");
+        assert_eq!(written_href("mailto:a@b.org"), "mailto:a@b.org");
+        assert_eq!(written_href("/a/b@c"), "/a/b@c");
+        assert_eq!(written_href("javascript:alert(1)"), "javascript:");
     }
 
     #[test]

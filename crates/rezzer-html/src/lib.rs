@@ -258,7 +258,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         std::mem::take(&mut scan.present),
         input.anchor_prefix,
     );
-    let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets);
+    let book = links::LinkBook::new(caps, scan.base.as_deref());
+    let mut mapper = map::Mapper::new(budget, scan.base.as_deref(), &mut targets, book);
     let mut blocks = mapper.blocks(walked.blocks);
     if mapper.stopped {
         l.cut(
@@ -308,6 +309,8 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
 
     let script_links = mapper.script_links;
     let data_links = std::mem::take(&mut mapper.data_links);
+    let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
+    out.page.tables = std::mem::take(&mut mapper.tables);
     drop(mapper);
     if script_links > 0 {
         l.info(
@@ -332,7 +335,39 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
 
     // The chrome move goes here, before the final pass.
     let _ = input.chrome;
-    let facts = finish(&mut blocks, &targets, state, input.anchor_prefix);
+    let plan = finish::Plan {
+        max_internal: caps.max_internal_links,
+        want: book.fragments.iter().map(|(_, f)| f.clone()).collect(),
+    };
+    let facts = finish(&mut blocks, &targets, state, input.anchor_prefix, &plan);
+    for (at, fragment) in std::mem::take(&mut book.fragments) {
+        if let Some(slug) = facts.landed.get(&fragment) {
+            book.list[at].anchor = Some(rezzer_model::Anchor(format!("h:{slug}")));
+        }
+    }
+    out.page.link_stats = book.stats(u64::from(facts.broken), &facts.first);
+    out.page.more_links = book.unlisted;
+    if book.unlisted > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} links are not in the link list (it holds at most {} entries and addresses                  of at most {} bytes); the link statistics count them",
+                book.unlisted, caps.max_links, caps.max_link_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
+    if facts.unchecked > 0 {
+        l.info(
+            losses::LINKS,
+            format!(
+                "{} in-page links were not checked, past the limit of {} checked; their text is                  kept and they are counted as internal",
+                facts.unchecked, caps.max_internal_links
+            ),
+            LossReason::Limit,
+        );
+    }
+    out.page.link_list = std::mem::take(&mut book.list);
     if facts.broken > 0 {
         l.info(
             losses::LINKS,
