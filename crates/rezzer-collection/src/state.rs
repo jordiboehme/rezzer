@@ -57,6 +57,11 @@ pub struct Summary {
     pub partial: u64,
     pub failed: u64,
     pub seconds: u64,
+    /// Files under `mail/` or `attachment/` of the output root that this run would have moved
+    /// but kept, because another run's journal still names them or another run is working
+    /// (see the removal step). A run file written before this count reads it as 0.
+    #[serde(default)]
+    pub shared_kept: u64,
 }
 
 /// What the source of a run is.

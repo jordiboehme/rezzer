@@ -427,3 +427,50 @@ fn the_limits_keys_in_the_fingerprint_input_are_sorted() {
     sorted.sort();
     assert_eq!(keys, sorted);
 }
+
+/// A run file written before `shared_kept` was counted still loads, with the count 0.
+#[test]
+fn old_run_json_without_shared_kept_loads() {
+    let (_dir, state) = state();
+    let old = r#"{
+  "v": 1,
+  "source": "/src",
+  "source_kind": "folder",
+  "settings": "abc",
+  "status": "done",
+  "last": {
+    "units": 3,
+    "read": 2,
+    "unchanged": 1,
+    "removed": 0,
+    "not_read": 0,
+    "partial": 0,
+    "failed": 0,
+    "seconds": 4
+  },
+  "journal_lines": 7
+}
+"#;
+    std::fs::write(state.path().join("run.json"), old).unwrap();
+    let run = RunFile::load(&state).unwrap().unwrap();
+    let last = run.last.unwrap();
+    assert_eq!((last.units, last.seconds, last.shared_kept), (3, 4, 0));
+    // A count written now reads back.
+    let mut newer = RunFile::load(&state).unwrap().unwrap();
+    newer.last = Some(Summary {
+        shared_kept: 2,
+        ..last
+    });
+    newer.store(&state).unwrap();
+    let text = std::fs::read_to_string(state.path().join("run.json")).unwrap();
+    assert!(text.contains("\"shared_kept\": 2"), "{text}");
+    assert_eq!(
+        RunFile::load(&state)
+            .unwrap()
+            .unwrap()
+            .last
+            .unwrap()
+            .shared_kept,
+        2
+    );
+}

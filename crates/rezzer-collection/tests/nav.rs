@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rezzer_collection::{
-    Entry, JournalKind, Nav, NavError, Output, RunFile, RunStatus, SourceKind, Target, rewrite,
+    Entry, JournalKind, MailLine, Nav, NavError, Output, RunFile, RunStatus, SourceKind, Target,
+    rewrite,
 };
 use rezzer_limits::Limits;
 use rezzer_pipeline::Folder;
@@ -928,4 +929,146 @@ fn a_run_folder_made_after_open_is_still_not_the_shared_tree() {
     let err = nav.read("a/s3", 1).unwrap_err();
     assert!(matches!(err, NavError::Unreadable { .. }), "{err}");
     assert!(!err.to_string().contains("INSIDE"), "{err}");
+}
+
+/// A mail line of `key` in `parent`, dated `utc` (seconds), with its document when `own`.
+fn mail_unit(address: &str, parent: &str, key: &str, utc: Option<i64>, own: bool) -> Entry {
+    let doc = format!("mail/{key}.md");
+    let paths: Vec<&str> = if own { vec![doc.as_str()] } else { Vec::new() };
+    let mut e = unit(address, parent, &paths);
+    e.mail = Some(MailLine {
+        key: key.to_string(),
+        utc_seconds: utc,
+        ..MailLine::default()
+    });
+    e
+}
+
+/// A copy of a mail that was not read (no outputs, `same_as` the read copy) lists in its own
+/// mailbox and reads the read copy's document.
+#[test]
+fn copy_line_reads_through_same_as() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    let mut copy = mail_unit("a/Sent/m1", "a/Sent", "k1", None, false);
+    copy.mail.as_mut().unwrap().same_as = Some("a/Inbox/m1".to_string());
+    let mut lost = mail_unit("a/Sent/m2", "a/Sent", "k2", None, false);
+    lost.mail.as_mut().unwrap().same_as = Some("a/Inbox/gone".to_string());
+    let mut chain = mail_unit("a/Sent/m3", "a/Sent", "k1", None, false);
+    chain.mail.as_mut().unwrap().same_as = Some("a/Sent/m1".to_string());
+    make_run(
+        out,
+        "a",
+        RunStatus::Done,
+        vec![
+            level("a", ""),
+            level("a/Inbox", "a"),
+            level("a/Sent", "a"),
+            mail_unit("a/Inbox/m1", "a/Inbox", "k1", None, true),
+            copy,
+            lost,
+            chain,
+        ],
+        &[("mail/k1.md", "# The mail\n")],
+    );
+    let nav = nav(out);
+    let sent = nav.list(Some("a/Sent"), 1).unwrap();
+    let listed: Vec<(&str, &str)> = sent
+        .items
+        .iter()
+        .map(|i| (i.address.as_str(), i.kind.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("a/Sent/m1", "unit"),
+            ("a/Sent/m2", "unit"),
+            ("a/Sent/m3", "unit")
+        ]
+    );
+    assert_eq!(
+        nav.resolve(Some("a/Sent/m1")).unwrap(),
+        Target::Unit("a/Sent/m1".into())
+    );
+    assert_eq!(nav.read("a/Sent/m1", 1).unwrap().markdown, "# The mail\n");
+    assert_eq!(nav.read("a/Inbox/m1", 1).unwrap().markdown, "# The mail\n");
+    // A copy whose read copy is not in the journal says so; a copy of a copy is not followed.
+    for address in ["a/Sent/m2", "a/Sent/m3"] {
+        let err = nav.read(address, 1).unwrap_err();
+        assert!(
+            matches!(err, NavError::Unreadable { .. }),
+            "{address}: {err}"
+        );
+        assert!(err.to_string().contains("same_as"), "{address}: {err}");
+    }
+}
+
+/// The mails of a mailbox list by their instant (dates with other offsets compare as
+/// instants), a mail without a date last; levels and other files keep address order before
+/// them. The order holds across pages.
+#[test]
+fn mailbox_list_is_in_date_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    // 2024-01-01T10:00:00+02:00 is 08:00 UTC, 09:00:00+00:00 is 09:00 UTC and
+    // 07:30:00-01:00 is 08:30 UTC.
+    let eight = 1_704_096_000;
+    let mut list = vec![
+        level("a", ""),
+        level("a/box", "a"),
+        level("a/box/zsub", "a/box"),
+        unit("a/box/notes.txt", "a/box", &["a/box/notes.txt.md"]),
+        mail_unit("a/box/m-a", "a/box", "ka", Some(eight + 3600), true),
+        mail_unit("a/box/m-b", "a/box", "kb", Some(eight + 1800), true),
+        mail_unit("a/box/m-c", "a/box", "kc", None, true),
+        mail_unit("a/box/m-d", "a/box", "kd", Some(eight), true),
+        mail_unit("a/box/m-e", "a/box", "ke", Some(eight), true),
+    ];
+    // Enough dated mails after them for a second page.
+    for i in 0..100 {
+        list.push(mail_unit(
+            &format!("a/box/n{i:03}"),
+            "a/box",
+            &format!("n{i}"),
+            Some(eight + 7200 + i64::from(i)),
+            true,
+        ));
+    }
+    make_run(out, "a", RunStatus::Done, list, &[]);
+    let nav = nav(out);
+    let p1 = nav.list(Some("a/box"), 1).unwrap();
+    assert_eq!((p1.total, p1.pages), (107, 2));
+    let first: Vec<&str> = p1
+        .items
+        .iter()
+        .take(7)
+        .map(|i| i.address.as_str())
+        .collect();
+    assert_eq!(
+        first,
+        [
+            "a/box/notes.txt",
+            "a/box/zsub",
+            "a/box/m-d",
+            "a/box/m-e",
+            "a/box/m-b",
+            "a/box/m-a",
+            "a/box/n000",
+        ]
+    );
+    let p2 = nav.list(Some("a/box"), 2).unwrap();
+    let rest: Vec<&str> = p2.items.iter().map(|i| i.address.as_str()).collect();
+    assert_eq!(p1.items[99].address, "a/box/n093");
+    assert_eq!(
+        rest,
+        [
+            "a/box/n094",
+            "a/box/n095",
+            "a/box/n096",
+            "a/box/n097",
+            "a/box/n098",
+            "a/box/n099",
+            "a/box/m-c",
+        ]
+    );
 }

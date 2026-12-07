@@ -224,6 +224,16 @@ pub fn unit_outputs(
 impl Entry {
     /// The version written into new entries.
     pub const VERSION: u32 = ENTRY_VERSION;
+
+    /// Every output path the line names: its outputs and its pending outputs. A file a line
+    /// names this way is still claimed by it; this is the one test of that, for the clean-up
+    /// of a failed read and for the removal step across runs.
+    pub(crate) fn named_paths(&self) -> impl Iterator<Item = &str> {
+        self.outputs
+            .iter()
+            .chain(&self.pending)
+            .map(|o| o.path.as_str())
+    }
 }
 
 fn line_of(e: &Entry) -> io::Result<Vec<u8>> {

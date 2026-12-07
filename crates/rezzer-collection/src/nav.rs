@@ -13,7 +13,8 @@
 //!
 //! Children come from the journal's `parent` field, not from a folder scan, so a level can
 //! list documents that live elsewhere (mail documents in `mail/`). The order is by address
-//! bytes.
+//! bytes, but a list puts the mails of a level after its other children, by date. A copy of a
+//! mail that was not read (`same_as`) lists in its own level and reads the read copy's document.
 //!
 //! The output folder and its journal may have been changed by someone else. A journal entry
 //! whose address, parent or outputs are not plain paths is skipped and counted, never
@@ -37,11 +38,11 @@ use rezzer_pipeline::{EntryKind, Folder, is_plain_component, parts_folder};
 use rezzer_render::render_level_overview;
 use serde::Serialize;
 
-use crate::journal::{Entry, JournalKind, load_bounded};
+use crate::journal::{BoundedLoad, Entry, JournalKind, load_bounded};
 use crate::overview::{
     OVERVIEW_FILE, PAGE_ITEMS, child_page, facts, is_removed_marker, not_read_pages,
 };
-use crate::state::{RunFile, RunStatus, STATE_DIR};
+use crate::state::{RUN_FILE, RunFile, RunStatus, STATE_DIR};
 
 /// What is said wherever a journal was not read to its end.
 pub const JOURNAL_CUT_WHY: &str = "the journal has more entries than the limit; they were not read";
@@ -322,12 +323,100 @@ fn cell(text: &str) -> String {
     text.replace(['\n', '\r'], " ").replace('|', "\\|")
 }
 
-struct RunInfo {
-    name: String,
+/// A run folder of an output root, as [`runs_in_root`] found it.
+pub(crate) struct RunInfo {
+    pub(crate) name: String,
     /// `Err` holds why `run.json` could not be read.
-    file: Result<RunFile, String>,
+    pub(crate) file: Result<RunFile, String>,
     /// The run folder (or its state folder) is a link: refused, never followed.
-    link: bool,
+    pub(crate) link: bool,
+}
+
+/// The runs of the output root `root`, by name in byte order: the plain-named subfolders whose
+/// state folder holds `run.json` (its content or why it cannot be read), and the links that
+/// lead to one (refused, never followed). A state folder without `run.json` is no run here.
+/// Navigation and the removal step of a run both find the other runs with this, so they agree
+/// on what a run is. Fails only when `root` cannot be listed.
+pub(crate) fn runs_in_root(root: &Folder) -> io::Result<Vec<RunInfo>> {
+    let mut names: Vec<(String, EntryKind)> = root
+        .entries()?
+        .into_iter()
+        .filter(|(_, kind)| *kind != EntryKind::File)
+        .filter_map(|(name, kind)| name.into_string().ok().map(|n| (n, kind)))
+        .filter(|(name, _)| plain(name))
+        .collect();
+    names.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    let mut runs = Vec::new();
+    for (name, kind) in names {
+        let link = |name: String| RunInfo {
+            file: Err(LINK_WHY.to_string()),
+            link: true,
+            name,
+        };
+        if kind != EntryKind::Dir {
+            // A link: never followed. It is listed as refused when it leads to a run.
+            if root
+                .path()
+                .join(&name)
+                .join(STATE_DIR)
+                .join(RUN_FILE)
+                .exists()
+            {
+                runs.push(link(name));
+            }
+            continue;
+        }
+        let Ok(folder) = root.sub(&name, false) else {
+            continue;
+        };
+        let Ok(state) = folder.sub(STATE_DIR, false) else {
+            if folder.kind(OsStr::new(STATE_DIR)).ok().flatten() == Some(EntryKind::Other) {
+                runs.push(link(name));
+            }
+            continue;
+        };
+        match RunFile::load(&state) {
+            Ok(Some(file)) => runs.push(RunInfo {
+                link: false,
+                name,
+                file: Ok(file),
+            }),
+            Ok(None) => {}
+            Err(e) => runs.push(RunInfo {
+                link: false,
+                name,
+                file: Err(e.to_string()),
+            }),
+        }
+    }
+    Ok(runs)
+}
+
+/// How many journal lines of `run` are read: as many as its run file says the journal may hold
+/// (a run may journal more lines than `max_container_entries`: each archive has its own entry
+/// limit on top of the folder walk's, and a run appends to the old lines), and at least
+/// `floor` (`max_container_entries`), the bound of a run file that does not say (one made by
+/// hand, or by a run that never got to store it). A line past it is not the run's.
+fn max_lines(run: &RunInfo, floor: u64) -> u64 {
+    let said = run.file.as_ref().ok().and_then(|f| f.journal_lines);
+    said.unwrap_or(0).max(floor)
+}
+
+/// Reads the journal of the run `run` of the output root `root`, up to [`max_lines`] with
+/// `floor`, a line longer than [`JOURNAL_LINE_MAX`] ending the read. Never through a link. The
+/// lines read are the counted work of the caller. The one reader of another run's journal:
+/// navigation and the removal step both use it.
+pub(crate) fn load_run_journal(
+    root: &Folder,
+    run: &RunInfo,
+    floor: u64,
+) -> io::Result<BoundedLoad> {
+    if run.link {
+        return Err(io::Error::other(LINK_WHY));
+    }
+    let state = root.sub(&run.name, false)?.sub(STATE_DIR, false)?;
+    load_bounded(&state, max_lines(run, floor), JOURNAL_LINE_MAX)
+        .map_err(|e| io::Error::other(e.to_string()))
 }
 
 /// Said in a counted overview of a finished run whose overview file cannot be used.
@@ -521,52 +610,7 @@ impl Nav {
         let root = Folder::open(output)
             .map_err(|e| out_err(e.to_string()))?
             .ok_or_else(|| out_err("it does not exist".to_string()))?;
-        let mut names: Vec<(String, EntryKind)> = root
-            .entries()
-            .map_err(|e| out_err(e.to_string()))?
-            .into_iter()
-            .filter(|(_, kind)| *kind != EntryKind::File)
-            .filter_map(|(name, kind)| name.into_string().ok().map(|n| (n, kind)))
-            .filter(|(name, _)| plain(name))
-            .collect();
-        names.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        let mut runs = Vec::new();
-        for (name, kind) in names {
-            let link = |name: String| RunInfo {
-                file: Err(LINK_WHY.to_string()),
-                link: true,
-                name,
-            };
-            if kind != EntryKind::Dir {
-                // A link: never followed. It is listed as refused when it leads to a run.
-                if output.join(&name).join(STATE_DIR).join("run.json").exists() {
-                    runs.push(link(name));
-                }
-                continue;
-            }
-            let Ok(folder) = root.sub(&name, false) else {
-                continue;
-            };
-            let Ok(state) = folder.sub(STATE_DIR, false) else {
-                if folder.kind(OsStr::new(STATE_DIR)).ok().flatten() == Some(EntryKind::Other) {
-                    runs.push(link(name));
-                }
-                continue;
-            };
-            match RunFile::load(&state) {
-                Ok(Some(file)) => runs.push(RunInfo {
-                    link: false,
-                    name,
-                    file: Ok(file),
-                }),
-                Ok(None) => {}
-                Err(e) => runs.push(RunInfo {
-                    link: false,
-                    name,
-                    file: Err(e.to_string()),
-                }),
-            }
-        }
+        let runs = runs_in_root(&root).map_err(|e| out_err(e.to_string()))?;
         if runs.is_empty() {
             return Err(NavError::NoRuns {
                 path: output.to_path_buf(),
@@ -635,30 +679,13 @@ impl Nav {
         })
     }
 
-    /// How many journal lines of `run` are read: as many as its run file says the journal may
-    /// hold (a run may journal more lines than `max_container_entries`: each archive has its
-    /// own entry limit on top of the folder walk's, and a run appends to the old lines), and at
-    /// least `max_container_entries`, the bound of a run file that does not say (one made by
-    /// hand, or by a run that never got to store it).
-    fn max_lines(&self, run: &RunInfo) -> u64 {
-        let said = run.file.as_ref().ok().and_then(|f| f.journal_lines);
-        said.unwrap_or(0).max(self.max_entries)
-    }
-
     /// Reads the journal of `run` once, bounded, and drops the entries that are not safe.
     fn view(&self, run: &RunInfo) -> Result<View, NavError> {
         let run_err = |why: String| NavError::Run {
             run: run.name.clone(),
             why,
         };
-        let folder = self
-            .root
-            .sub(&run.name, false)
-            .map_err(|e| run_err(e.to_string()))?;
-        let state = folder
-            .sub(STATE_DIR, false)
-            .map_err(|e| run_err(e.to_string()))?;
-        let loaded = load_bounded(&state, self.max_lines(run), JOURNAL_LINE_MAX)
+        let loaded = load_run_journal(&self.root, run, self.max_entries)
             .map_err(|e| run_err(e.to_string()))?;
         self.read.fetch_add(loaded.lines_read, Ordering::Relaxed);
         let mut skipped = 0;
@@ -1072,13 +1099,17 @@ impl Nav {
                     Some(v) => v,
                     None => self.view(self.run(a.split('/').next().unwrap_or_default(), &a)?)?,
                 };
-                let (children, total) = child_page(&view.entries, &a, PAGE_ITEMS, page.max(1));
+                // Every child, so the mails can be put in date order before the page is cut.
+                let (mut children, total) = child_page(&view.entries, &a, usize::MAX, 1);
                 let pages = page_count(total as usize, PAGE_ITEMS);
                 if page == 0 || page > pages {
                     return Err(bad_page(&a, pages));
                 }
+                children.sort_by_key(|(e, _)| date_order(e));
                 let items = children
                     .into_iter()
+                    .skip((page - 1) * PAGE_ITEMS)
+                    .take(PAGE_ITEMS)
                     .map(|(e, c)| ListItem {
                         address: e.address.clone(),
                         kind: c.kind.to_string(),
@@ -1170,7 +1201,7 @@ impl Nav {
         let view = self.view(run)?;
         let path = match self.resolve_in(&view, address)? {
             Target::Unit(a) => {
-                let entry = &view.entries[&a];
+                let entry = copy_of(&view, &a)?;
                 match main_output(entry) {
                     Some(path) => path.to_string(),
                     None => {
@@ -1208,6 +1239,50 @@ impl Nav {
         }
         let text = self.read_text(address, &path, parts[0], &runs)?;
         self.paged(address, page, &text, view.cut)
+    }
+}
+
+/// Where a child of a level goes in its list: levels and other files first, in address order
+/// (the sort is stable), then the mails by their instant (`utc_seconds`, so dates with other
+/// offsets compare as instants) and address, the mails without a date last by address.
+fn date_order(e: &Entry) -> (u8, i64, &str) {
+    match e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) {
+        None => (0, 0, ""),
+        Some(m) => match m.utc_seconds {
+            Some(at) => (1, at, e.address.as_str()),
+            None => (2, 0, e.address.as_str()),
+        },
+    }
+}
+
+/// The line whose main output `read` gives for the unit `address`: its own, or for a copy of a
+/// mail that was not read (`same_as`, no outputs) the line of the copy that was read. One step
+/// only: a `same_as` that names a line missing from the journal, a line that is no unit, or
+/// another copy is an error naming it.
+fn copy_of<'v>(view: &'v View, address: &str) -> Result<&'v Entry, NavError> {
+    let entry = &view.entries[address];
+    let Some(primary) = entry.mail.as_ref().and_then(|m| m.same_as.as_deref()) else {
+        return Ok(entry);
+    };
+    match view.entries.get(primary) {
+        Some(p)
+            if p.kind == JournalKind::Unit
+                && !is_removed_marker(p)
+                && p.mail.as_ref().is_none_or(|m| m.same_as.is_none()) =>
+        {
+            Ok(p)
+        }
+        _ => Err(NavError::Unreadable {
+            address: address.to_string(),
+            why: format!(
+                "it is a copy of the mail at {primary:?} (same_as), which is not a read mail in the journal{}",
+                if view.cut {
+                    format!(" ({JOURNAL_CUT_WHY})")
+                } else {
+                    String::new()
+                }
+            ),
+        }),
     }
 }
 

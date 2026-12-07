@@ -10,6 +10,15 @@
 //! stops naming an output always names it in `pending`, in the same append, so the journal
 //! never loses track of an output, whatever way a run ends.
 //!
+//! The shared folders `mail/` and `attachment/` of the output root hold the files of the mails
+//! of every run in the root (folder plan Q16). A run moves a file there only when no other line
+//! of its own journal and no line of another run's journal names it (that run's journal read as
+//! navigation reads it, within its bound), and no other run is working or cannot be read: else
+//! the file stays, the line that named it still goes, and the file is counted in
+//! `Summary::shared_kept`. After the removals, a file there that no line of any journal names
+//! (an orphan: left by a cut read or a crash) is moved the same way and counted as removed.
+//! Only a build with mail units (the `mail` feature) touches the shared folders.
+//!
 //! Whether an output is still kept is asked of the file system, never of a name rule: an
 //! output to remove whose file identity (device, inode) is the identity of an output a line
 //! keeps is the same file (a case-only rename on a case-insensitive file system) and stays.
@@ -20,15 +29,23 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::io;
 
-use rezzer_pipeline::{EntryKind, Folder, Meta, is_plain_component};
+use rezzer_pipeline::{ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Meta, is_plain_component};
 
 use super::{Run, Seen, sub_made};
 use crate::journal::{Entry, Journal, JournalKind, Output, removals};
+use crate::nav::{load_run_journal, runs_in_root};
 // Why a unit whose source is gone has a not-read line: written before its outputs move, so a
 // crash after a move never leaves a unit line that a file with the old stamp would match. A
 // level whose overview could not move keeps its line with this reason too.
 use crate::overview::{REMOVED_WHY, is_removed_marker, removed_why};
-use crate::state::STATE_DIR;
+use crate::state::{RunStatus, STATE_DIR};
+
+/// Whether the removal step moves files in the shared folders: only a build with mail units
+/// writes there. Without it a path there is not this run's, as any path outside its folder.
+const SHARED_RULE: bool = cfg!(feature = "mail");
+
+/// The shared folders of the output root, as written.
+const SHARED_DIRS: [&str; 2] = [MAIL_DIR, ATTACHMENT_DIR];
 
 /// The folder in `.rezzer/` that removed outputs are moved into, by their output path.
 pub(super) const REMOVED_DIR: &str = "removed";
@@ -71,6 +88,9 @@ enum Outcome {
     Wait,
     /// It stays, with its line, for this reason; the run says so and the next run tries again.
     Stayed(String),
+    /// A file in a shared folder that another run's journal names, or that may not move while
+    /// another run works or cannot be read: it stays, but the line that named it goes.
+    Shared,
 }
 
 impl Outcome {
@@ -141,6 +161,45 @@ fn movable(parts: &[&str], leaf: &str) -> bool {
         && parts.iter().all(|p| is_plain_component(OsStr::new(p)))
         && parts[0] == leaf
         && !parts[1].eq_ignore_ascii_case(STATE_DIR)
+}
+
+/// Whether the output path `parts` lies in a shared folder of the output root (`mail/` or
+/// `attachment/`, as written) and may be moved by any run there: plain segments only, never a
+/// state folder (in any case), and not the run folder `leaf` itself in another case. Never true
+/// without the `mail` feature.
+fn shared_path(parts: &[&str], leaf: &str) -> bool {
+    SHARED_RULE
+        && parts.len() >= 2
+        && SHARED_DIRS.contains(&parts[0])
+        && !parts[0].eq_ignore_ascii_case(leaf)
+        && parts.iter().all(|p| is_plain_component(OsStr::new(p)))
+        && !parts.iter().any(|p| p.eq_ignore_ascii_case(STATE_DIR))
+}
+
+/// What the other runs of the output root say about the shared folders.
+#[derive(Debug, Default)]
+struct Others {
+    /// The shared paths that a line of another run's journal names (its outputs and pending
+    /// outputs, see [`Entry::named_paths`]); a removed-file line names nothing here, its run
+    /// wants those files gone too.
+    named: HashSet<String>,
+    /// Why no file in a shared folder may move now: another run is working, or cannot be read
+    /// so what it names is not known.
+    hold: Option<String>,
+}
+
+impl Others {
+    fn held(why: String) -> Others {
+        Others {
+            named: HashSet::new(),
+            hold: Some(why),
+        }
+    }
+
+    /// Whether the shared file `path` stays.
+    fn keeps(&self, path: &str) -> bool {
+        self.hold.is_some() || self.named.contains(path)
+    }
 }
 
 /// The longest start of `text` that has at most `max` bytes and ends on a character boundary.
@@ -273,6 +332,10 @@ impl Run<'_> {
     /// that stayed keeps a not-read line naming them. Counts the units whose outputs are all
     /// away now (once: their line goes) and adds the run's notes.
     ///
+    /// A file in a shared folder goes only as the module docs say; one that stays is counted
+    /// in `shared_kept` and its line goes all the same. With `scan`, the orphans in the shared
+    /// folders are moved after that (see [`Run::orphans`]).
+    ///
     /// Crash safety: each dropped unit first gets its not-read line (synced). The moves are
     /// synced (both folders) before the caller compacts. A crash leaves either a line and the
     /// file in place, or a line and the file in `removed/`; the next run finds it gone and
@@ -283,6 +346,7 @@ impl Run<'_> {
         seen: &Seen,
         journal: &mut Journal,
         dropped: BTreeMap<String, Entry>,
+        scan: bool,
         notes: &mut Vec<String>,
     ) -> Result<(), String> {
         let journal_error = |e: io::Error| format!("cannot write the journal: {e}");
@@ -319,8 +383,24 @@ impl Run<'_> {
             }
             journal.finish().map_err(journal_error)?;
         }
-        let outcomes = self.move_all(state, seen, &paths)?;
+        // What the other runs of the output root say, read once and only when a file in a
+        // shared folder is to go.
+        let mut others: Option<Others> = None;
+        let outcomes = self.move_all(state, seen, &paths, &mut others)?;
         let stays = |path: &str| outcomes.get(path).is_some_and(Outcome::stays);
+        let held = outcomes.values().filter(|o| **o == Outcome::Shared).count() as u64;
+        self.summary.shared_kept += held;
+        if let Some(why) = others
+            .as_ref()
+            .and_then(|o| o.hold.as_ref())
+            .filter(|_| held > 0)
+        {
+            notes.push(format!(
+                "{held} files in the shared folders {MAIL_DIR}/ and {ATTACHMENT_DIR}/ that no line \
+                 of this run names any more stay in place, because {why}; a later run moves the \
+                 ones that no journal names"
+            ));
+        }
 
         // The lines that stay keep only the pending outputs that stayed.
         let mut stale = Vec::new();
@@ -419,7 +499,151 @@ impl Run<'_> {
                  this run does not read hidden files (use --include-hidden to read them)"
             ));
         }
+        if scan {
+            self.orphans(state, seen, &mut others, notes)?;
+        }
         Ok(())
+    }
+
+    /// Moves the orphans: the regular files in the shared folders that no line of this run (as
+    /// it stands after the removals) and no line of another run names. They move like removed
+    /// outputs and count as removed; while another run works or cannot be read they all stay,
+    /// and the run says so. The scan is work bounded
+    /// by the entries of the two folders: past `max_container_entries` entries or
+    /// `max_walk_depth` levels nothing is moved and the run says so.
+    fn orphans(
+        &mut self,
+        state: &Folder,
+        seen: &Seen,
+        others: &mut Option<Others>,
+        notes: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if !SHARED_RULE {
+            return Ok(());
+        }
+        let limits = &self.ctx.pipeline.config().limits;
+        let files = match shared_files(
+            &self.ctx.out_root,
+            &self.leaf,
+            limits.max_container_entries,
+            limits.max_walk_depth,
+        ) {
+            Ok(files) => files,
+            Err(why) => {
+                notes.push(format!(
+                    "the shared folders {MAIL_DIR}/ and {ATTACHMENT_DIR}/ were not searched for \
+                     files that no journal names: {why}"
+                ));
+                return Ok(());
+            }
+        };
+        let named: HashSet<&str> = self.entries.values().flat_map(Entry::named_paths).collect();
+        let orphans: Vec<String> = files
+            .into_iter()
+            .filter(|p| !named.contains(p.as_str()))
+            .collect();
+        drop(named);
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let known = others.get_or_insert_with(|| self.others());
+        if let Some(why) = &known.hold {
+            // Without the other runs' journals an orphan cannot be told from a file another
+            // run names, so none is counted as kept: the run only says it did not look.
+            notes.push(format!(
+                "files in the shared folders {MAIL_DIR}/ and {ATTACHMENT_DIR}/ that no journal \
+                 names were not moved, because {why}; a later run moves them"
+            ));
+            return Ok(());
+        }
+        let orphans: Vec<String> = orphans
+            .into_iter()
+            .filter(|p| !known.named.contains(p))
+            .collect();
+        let outcomes = self.move_all(state, seen, &orphans, others)?;
+        let mut stayed = Vec::new();
+        for (path, outcome) in &outcomes {
+            match outcome {
+                Outcome::Moved => self.summary.removed += 1,
+                Outcome::Stayed(why) => stayed.push(format!("{path} ({why})")),
+                _ => {}
+            }
+        }
+        if !stayed.is_empty() {
+            notes.push(format!(
+                "{} files in the shared folders that no journal names could not be moved to \
+                 {STATE_DIR}/{REMOVED_DIR}; they stay in place, and the next run tries again: {}",
+                stayed.len(),
+                capped(&stayed)
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reads what the other runs of the output root say about the shared folders: their run
+    /// files first (a run that is working, is a link, cannot be read or has the name of a shared
+    /// folder holds every shared file), then their journals, each as navigation reads it (up to
+    /// the lines its run file allows, at least `max_container_entries`). The lines read are
+    /// counted work: each journal gives the event `journal <run> <lines read>`.
+    fn others(&self) -> Others {
+        let root = &self.ctx.out_root;
+        let floor = self.ctx.pipeline.config().limits.max_container_entries;
+        let runs = match runs_in_root(root) {
+            Ok(runs) => runs,
+            Err(e) => {
+                return Others::held(format!("the output folder could not be listed ({e})"));
+            }
+        };
+        let runs: Vec<_> = runs.iter().filter(|r| r.name != self.leaf).collect();
+        for r in &runs {
+            if SHARED_DIRS.iter().any(|d| r.name.eq_ignore_ascii_case(d)) {
+                return Others::held(format!(
+                    "the run folder {} has the name of a shared folder",
+                    r.name
+                ));
+            }
+            let why = match &r.file {
+                _ if r.link => Some("is a link".to_string()),
+                Err(why) => Some(format!("cannot be read ({why})")),
+                Ok(f) if f.status == RunStatus::Running => Some("is running".to_string()),
+                Ok(_) => None,
+            };
+            if let Some(why) = why {
+                return Others::held(format!("the run {} {why}", r.name));
+            }
+        }
+        let mut named = HashSet::new();
+        for r in runs {
+            let loaded = match load_run_journal(root, r, floor) {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    return Others::held(format!(
+                        "the journal of the run {} cannot be read ({e})",
+                        r.name
+                    ));
+                }
+            };
+            self.ctx
+                .event(|| format!("journal {} {}", r.name, loaded.lines_read));
+            if loaded.lines_too_long > 0 {
+                return Others::held(format!(
+                    "the journal of the run {} has a line longer than Rezzer reads",
+                    r.name
+                ));
+            }
+            for e in loaded.loaded.entries.values() {
+                if is_removed_marker(e) {
+                    continue;
+                }
+                for path in e.named_paths() {
+                    let parts: Vec<&str> = path.split('/').collect();
+                    if shared_path(&parts, &self.leaf) {
+                        named.insert(path.to_string());
+                    }
+                }
+            }
+        }
+        Others { named, hold: None }
     }
 
     /// Moves every output of `paths` that may go, syncs the folders of the moves, removes the
@@ -429,6 +653,7 @@ impl Run<'_> {
         state: &Folder,
         seen: &Seen,
         paths: &'p [String],
+        others: &mut Option<Others>,
     ) -> Result<BTreeMap<&'p str, Outcome>, String> {
         let blind = self.ctx.opts.hooks.no_file_identity;
         let out_root = &self.ctx.out_root;
@@ -436,13 +661,19 @@ impl Run<'_> {
         let mut candidates = Vec::new();
         for path in paths {
             let parts: Vec<&str> = path.split('/').collect();
-            let outcome = if !movable(&parts, &self.leaf) {
+            let shared = shared_path(&parts, &self.leaf);
+            let outcome = if !shared && !movable(&parts, &self.leaf) {
                 Outcome::NotOurs
             } else if seen.unknown_at(path) {
                 Outcome::Wait
             } else {
                 let (name, dirs) = parts.split_last().expect("a movable path has a folder");
                 match look(out_root, dirs, name, blind) {
+                    Ok(Ok(_))
+                        if shared && others.get_or_insert_with(|| self.others()).keeps(path) =>
+                    {
+                        Outcome::Shared
+                    }
                     Ok(Ok((file, folder))) => {
                         candidates.push(Candidate { path, file, folder });
                         continue;
@@ -457,11 +688,17 @@ impl Run<'_> {
             return Ok(outcomes);
         }
         let folders: HashSet<(u64, u64)> = candidates.iter().map(|c| c.folder).collect();
+        // The files another run names are kept too: one of them may be an output to remove
+        // under another name (letter case) on this file system.
+        let elsewhere = others
+            .iter()
+            .flat_map(|o| o.named.iter().map(String::as_str));
         let kept = kept_identities(
             out_root,
             self.entries
                 .values()
-                .flat_map(|e| e.outputs.iter().map(|o| o.path.as_str())),
+                .flat_map(|e| e.outputs.iter().map(|o| o.path.as_str()))
+                .chain(elsewhere),
             &folders,
             blind,
         );
@@ -573,6 +810,65 @@ impl Run<'_> {
     }
 }
 
+/// The regular files in the shared folders of `root` as output paths (`mail/...`), sorted.
+/// Never through a link (a link there is left alone), never into a state folder, and not in
+/// the run folder `leaf` should it carry a shared folder's name in another case. An error says
+/// why the folders were not searched: one could not be read, or they hold more than
+/// `max_entries` entries or nest deeper than `max_depth` levels.
+fn shared_files(
+    root: &Folder,
+    leaf: &str,
+    max_entries: u64,
+    max_depth: u32,
+) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut entries: u64 = 0;
+    for top in SHARED_DIRS {
+        if top.eq_ignore_ascii_case(leaf) {
+            continue;
+        }
+        let folder = match root.sub(top, false) {
+            Ok(folder) => folder,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{top}/ cannot be opened ({e})")),
+        };
+        let mut stack = vec![(folder, top.to_string(), 0u32)];
+        while let Some((folder, path, depth)) = stack.pop() {
+            let list = folder
+                .entries()
+                .map_err(|e| format!("{path}/ cannot be listed ({e})"))?;
+            for (name, kind) in list {
+                entries += 1;
+                if entries > max_entries {
+                    return Err(format!(
+                        "they hold more than {max_entries} entries (max_container_entries)"
+                    ));
+                }
+                let Some(name) = name.to_str().filter(|n| is_plain_component(OsStr::new(n))) else {
+                    continue;
+                };
+                match kind {
+                    EntryKind::File => found.push(format!("{path}/{name}")),
+                    EntryKind::Dir if !name.eq_ignore_ascii_case(STATE_DIR) => {
+                        if depth + 1 > max_depth {
+                            return Err(format!(
+                                "they nest deeper than {max_depth} levels (max_walk_depth)"
+                            ));
+                        }
+                        let sub = folder
+                            .sub(name, false)
+                            .map_err(|e| format!("{path}/{name}/ cannot be opened ({e})"))?;
+                        stack.push((sub, format!("{path}/{name}"), depth + 1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// The identities of an output that may move and of its folder.
 type Ids = ((u64, u64), (u64, u64));
 
@@ -631,6 +927,28 @@ mod tests {
         ] {
             assert!(!ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn shared_paths_are_plain_paths_in_mail_or_attachment() {
+        let ok = |p: &str| shared_path(&p.split('/').collect::<Vec<_>>(), "src");
+        assert_eq!(ok("mail/k1.md"), SHARED_RULE);
+        assert_eq!(ok("attachment/k.assets/p.png"), SHARED_RULE);
+        for bad in [
+            "mail",
+            "Mail/k1.md",
+            "ATTACHMENT/k.md",
+            "mailbox/k.md",
+            "src/a.txt.md",
+            "mail/../x.md",
+            "mail//k.md",
+            "mail/.rezzer/run.json",
+            "attachment/x/.REZZER/y.md",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+        // A run folder named like a shared folder in another case is that run's, not shared.
+        assert!(!shared_path(&["mail", "k.md"], "Mail"));
     }
 
     #[test]

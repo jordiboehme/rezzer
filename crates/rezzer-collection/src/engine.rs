@@ -109,9 +109,10 @@ pub struct TestHooks {
     /// `synced <address>` once a unit's outputs are all synced (on the worker that read it) and
     /// `append <address>` after each journal line of a unit, `remove <output path>` after each
     /// move into `.rezzer/removed/`, `compact` right before the end's compaction,
-    /// `hash <run leaf>` right before a ZIP source is hashed and `classify <path>` when the
-    /// walk looks at a file or archive member (its path under the run), so a test sees their
-    /// order.
+    /// `hash <run leaf>` right before a ZIP source is hashed, `classify <path>` when the
+    /// walk looks at a file or archive member (its path under the run) and
+    /// `journal <run> <lines read>` after the removal step read another run's journal, so a
+    /// test sees their order.
     pub events: Option<Hook>,
     /// Called with the planned run leaf after the plan and before the lock, so a test can
     /// change the output in between.
@@ -2651,7 +2652,7 @@ impl Run<'_> {
         }
         if let (Some(seen), Some(dropped)) = (&seen, dropped) {
             let keys: Vec<String> = dropped.keys().cloned().collect();
-            self.remove(state, seen, &mut journal, dropped, &mut notes)?;
+            self.remove(state, seen, &mut journal, dropped, true, &mut notes)?;
             // What stayed in place is counted and listed; when that is not what the pages
             // expected, they are written again, and the pages they no longer name move.
             let stayed: BTreeMap<String, Entry> = keys
@@ -2670,7 +2671,7 @@ impl Run<'_> {
                     &mut notes,
                 )?;
                 let mut more = Vec::new();
-                self.remove(state, seen, &mut journal, BTreeMap::new(), &mut more)?;
+                self.remove(state, seen, &mut journal, BTreeMap::new(), false, &mut more)?;
                 for note in more {
                     if !notes.contains(&note) {
                         notes.push(note);
@@ -2824,9 +2825,10 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
     /// unit. The line of `address` itself does not count: it is being replaced.
     fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) {
         let named = |path: &str| {
-            self.run.entries.values().any(|e| {
-                e.address != address && e.outputs.iter().chain(&e.pending).any(|o| o.path == path)
-            })
+            self.run
+                .entries
+                .values()
+                .any(|e| e.address != address && e.named_paths().any(|p| p == path))
         };
         let free: Vec<WrittenFile> = created
             .iter()

@@ -312,15 +312,17 @@ fn a_removal_never_moves_a_path_outside_the_run_folder() {
     let (dir, src, out) = tree();
     let (p, _reads) = counting_pipeline("1");
     let r = convert(&p, &opts(&src, &out)).unwrap();
-    std::fs::create_dir_all(out.join("mail")).unwrap();
-    std::fs::write(out.join("mail/k1.md"), "mail").unwrap();
+    // `mailbox/` is no shared folder of the output root (those are `mail/` and `attachment/`,
+    // see `shared` below): it is outside the run folder like any other.
+    std::fs::create_dir_all(out.join("mailbox")).unwrap();
+    std::fs::write(out.join("mailbox/k1.md"), "mail").unwrap();
     std::fs::write(out.join("escape.md"), "escape").unwrap();
     std::fs::write(dir.path().join("far.md"), "far").unwrap();
     hand_made(
         &r.run_dir,
         "src/k1.txt",
         &[
-            "mail/k1.md",
+            "mailbox/k1.md",
             "src/../escape.md",
             "src/../../far.md",
             "src/.rezzer/run.json",
@@ -334,7 +336,7 @@ fn a_removal_never_moves_a_path_outside_the_run_folder() {
     assert_eq!(r.status, RunStatus::Done);
     assert_eq!(r.summary.removed, 1);
     assert_eq!(
-        std::fs::read_to_string(out.join("mail/k1.md")).unwrap(),
+        std::fs::read_to_string(out.join("mailbox/k1.md")).unwrap(),
         "mail"
     );
     assert_eq!(
@@ -1054,4 +1056,345 @@ fn an_old_picture_that_cannot_move_keeps_its_line_and_is_named_every_run() {
     assert!(r.run_dir.join(".rezzer/removed").join(&picture).is_file());
     assert!(entries(&r.run_dir)["src/sub/b.txt"].pending.is_empty());
     all_tracked(&r.run_dir);
+}
+
+/// Files under the shared folders `mail/` and `attachment/` of the output root, which every run
+/// in the root writes into (folder plan Q16): a run moves one only when no other line of its
+/// own journal and no line of another run's journal names it, and no other run is working.
+#[cfg(feature = "mail")]
+mod shared {
+    use super::*;
+    use rezzer_model::Registry;
+    use rezzer_pipeline::Pipeline;
+
+    /// A pipeline that reads text and mail, without a cache.
+    fn mail_pipeline(config: Config) -> Pipeline {
+        let mut registry = Registry::new();
+        registry.register(Box::new(rezzer_read_text::TextReader));
+        registry.register(Box::new(rezzer_read_mail::MailReader));
+        Pipeline::new(
+            Config {
+                cache: false,
+                ..config
+            },
+            registry,
+        )
+    }
+
+    /// A mail `id` with one text attachment `(name, text)`.
+    fn mail(id: &str, attachment: (&str, &str)) -> String {
+        let (name, body) = attachment;
+        format!(
+            "From: Anne <anne@example.org>\r\nTo: bert@example.org\r\nSubject: Plans\r\n\
+             Date: Mon, 1 Jan 2024 10:00:00 +0200\r\nMessage-ID: <{id}>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nThe plans are attached.\r\n\
+             --b1\r\nContent-Type: text/plain; charset=utf-8; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{body}\r\n--b1--\r\n"
+        )
+    }
+
+    /// The source folder `name` in `dir` holding `m.eml` with `text`.
+    fn source(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let src = dir.join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("m.eml"), text).unwrap();
+        src
+    }
+
+    /// The `attachment/` and `mail/` documents of the mail line of `run`.
+    fn mail_outputs(run: &Path) -> (String, String) {
+        let lines = entries(run);
+        let line = lines
+            .values()
+            .find(|e| e.mail.is_some())
+            .expect("a mail line");
+        let find = |top: &str| {
+            line.outputs
+                .iter()
+                .map(|o| o.path.clone())
+                .find(|p| p.starts_with(top) && p.ends_with(".md"))
+                .unwrap_or_else(|| panic!("no {top} output in {:?}", line.outputs))
+        };
+        (find("attachment/"), find("mail/"))
+    }
+
+    const MAIL_ONE: &str = "one@example.org";
+    const SHARED: (&str, &str) = ("shared.txt", "The same notes.");
+
+    /// Runs `src1` (a mail with the attachment [`SHARED`]) and `src2` (another mail with the
+    /// attachment `b`) into one output root, then takes the mail out of `src1`. Gives the
+    /// folder, the output root, `src1`, and src1's attachment and mail document paths.
+    fn two_runs(b: (&str, &str)) -> (tempfile::TempDir, PathBuf, PathBuf, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let src1 = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
+        let src2 = source(dir.path(), "src2", &mail("two@example.org", b));
+        let p = mail_pipeline(Config::default());
+        let r1 = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r1.status, RunStatus::Done, "{:?}", r1.message);
+        let r2 = convert(&p, &opts(&src2, &out)).unwrap();
+        assert_eq!(r2.status, RunStatus::Done, "{:?}", r2.message);
+        let (attachment, doc) = mail_outputs(&r1.run_dir);
+        std::fs::remove_file(src1.join("m.eml")).unwrap();
+        (dir, out, src1, attachment, doc)
+    }
+
+    fn set_status(run: &Path, from: &str, to: &str) {
+        let path = run.join(".rezzer/run.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let from = format!("\"status\": \"{from}\"");
+        assert!(text.contains(&from), "{text}");
+        let to = format!("\"status\": \"{to}\"");
+        std::fs::write(&path, text.replace(&from, &to)).unwrap();
+    }
+
+    #[test]
+    fn shared_file_named_by_another_run_is_kept() {
+        let (_dir, out, src1, attachment, doc) = two_runs(("same.txt", "The same notes."));
+        let (_, other) = mail_outputs(&out.join("src2"));
+        assert!(
+            entries(&out.join("src2"))
+                .values()
+                .any(|e| e.outputs.iter().any(|o| o.path == attachment))
+        );
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!(r.summary.shared_kept, 1);
+        assert_eq!(r.summary.removed, 1);
+        // The attachment run B names stays; the mail's own document moved.
+        let removed = r.run_dir.join(".rezzer/removed");
+        assert!(out.join(&attachment).is_file());
+        assert!(!removed.join(&attachment).exists());
+        assert!(!out.join(&doc).exists());
+        assert!(removed.join(&doc).is_file());
+        assert!(out.join(&other).is_file());
+        // The line is gone, and no line is left naming the kept file.
+        let lines = entries(&r.run_dir);
+        assert!(!lines.contains_key("src1/m.eml"), "{lines:#?}");
+        assert!(
+            lines.values().all(|e| e
+                .outputs
+                .iter()
+                .chain(&e.pending)
+                .all(|o| o.path != attachment)),
+            "{lines:#?}"
+        );
+        let state = Folder::open(&r.run_dir.join(".rezzer")).unwrap().unwrap();
+        let last = rezzer_collection::RunFile::load(&state)
+            .unwrap()
+            .unwrap()
+            .last
+            .unwrap();
+        assert_eq!(last.shared_kept, 1);
+        // The next run has nothing to keep or move.
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!((r.summary.shared_kept, r.summary.removed), (0, 0));
+        assert!(out.join(&attachment).is_file());
+    }
+
+    #[test]
+    fn shared_file_named_by_nobody_is_moved() {
+        let (_dir, out, src1, attachment, doc) = two_runs(("other.txt", "Other notes."));
+        let (other_attachment, other_doc) = mail_outputs(&out.join("src2"));
+        assert_ne!(other_attachment, attachment);
+        let r = convert(&mail_pipeline(Config::default()), &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!((r.summary.shared_kept, r.summary.removed), (0, 1));
+        assert_eq!(r.message, None);
+        let removed = r.run_dir.join(".rezzer/removed");
+        for path in [&attachment, &doc] {
+            assert!(!out.join(path).exists(), "{path}");
+            assert!(removed.join(path).is_file(), "{path}");
+        }
+        // Run B's files and the shared folders themselves stay.
+        assert!(out.join(&other_attachment).is_file());
+        assert!(out.join(&other_doc).is_file());
+        assert!(out.join("mail").is_dir() && out.join("attachment").is_dir());
+    }
+
+    #[test]
+    fn shared_file_is_kept_while_another_run_is_running() {
+        let (_dir, out, src1, attachment, doc) = two_runs(("other.txt", "Other notes."));
+        set_status(&out.join("src2"), "done", "running");
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!((r.summary.shared_kept, r.summary.removed), (2, 1));
+        for path in [&attachment, &doc] {
+            assert!(out.join(path).is_file(), "{path}");
+        }
+        let message = r.message.unwrap_or_default();
+        assert!(
+            message.contains("src2") && message.contains("running"),
+            "{message}"
+        );
+        assert!(!entries(&r.run_dir).contains_key("src1/m.eml"));
+        // Once the other run is done, the files nobody names go as orphans.
+        set_status(&out.join("src2"), "running", "done");
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!((r.summary.shared_kept, r.summary.removed), (0, 2));
+        let removed = r.run_dir.join(".rezzer/removed");
+        for path in [&attachment, &doc] {
+            assert!(!out.join(path).exists(), "{path}");
+            assert!(removed.join(path).is_file(), "{path}");
+        }
+    }
+
+    /// Run A's mail, then a hand-made run B whose journal has [`FLOOR`] lines that name
+    /// nothing of A's and then one that names A's attachment, with `journal_lines` in its run
+    /// file. Gives whether A's re-run kept the attachment and the journal events.
+    fn bound_case(journal_lines: u64) -> (bool, Vec<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let src = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
+        let mut config = Config::default();
+        config.limits.max_container_entries = FLOOR;
+        let p = mail_pipeline(config);
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        let (attachment, _) = mail_outputs(&r.run_dir);
+        std::fs::create_dir_all(out.join("b/.rezzer")).unwrap();
+        let state = Folder::open(&out.join("b/.rezzer")).unwrap().unwrap();
+        rezzer_collection::RunFile {
+            v: rezzer_collection::RunFile::VERSION,
+            source: "/b".to_string(),
+            source_kind: rezzer_collection::SourceKind::Folder,
+            source_sha256: None,
+            settings: "s".to_string(),
+            status: RunStatus::Done,
+            message: None,
+            last: None,
+            journal_lines: Some(journal_lines),
+        }
+        .store(&state)
+        .unwrap();
+        let mut text = String::new();
+        let model = entries(&r.run_dir)["src1/m.eml"].clone();
+        for i in 0..=FLOOR {
+            let mut e = model.clone();
+            e.parent = "b".to_string();
+            e.address = format!("b/{i}");
+            e.mail = None;
+            e.outputs = if i == FLOOR {
+                vec![Output {
+                    path: attachment.clone(),
+                    sha256: "0".repeat(64),
+                }]
+            } else {
+                Vec::new()
+            };
+            text.push_str(&serde_json::to_string(&e).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(out.join("b/.rezzer/journal.jsonl"), text).unwrap();
+        std::fs::remove_file(src.join("m.eml")).unwrap();
+        let (hooks, events) = recording();
+        let r = convert(
+            &p,
+            &ConvertOptions {
+                hooks,
+                ..opts(&src, &out)
+            },
+        )
+        .unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        let kept = out.join(&attachment).is_file();
+        assert_eq!(r.summary.shared_kept, u64::from(kept));
+        let journals = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.starts_with("journal "))
+            .cloned()
+            .collect();
+        (kept, journals)
+    }
+
+    /// The bound of another run's journal is at least `max_container_entries`, so it is small
+    /// in [`bound_case`].
+    const FLOOR: u64 = 6;
+
+    /// Another run's journal is read up to the lines its run file allows (at least
+    /// `max_container_entries`), as navigation reads it: a line past that bound is not that
+    /// run's and names nothing; within it, the line keeps the file. The lines read are counted.
+    #[test]
+    fn other_journals_are_read_within_their_bound() {
+        // The bound is the floor of 6 lines: the seventh line, which names the file, is not read.
+        let (kept, journals) = bound_case(1);
+        assert!(!kept);
+        assert_eq!(journals, ["journal b 6"]);
+        // A run file that allows 7 lines: the seventh is read and keeps the file.
+        let (kept, journals) = bound_case(FLOOR + 1);
+        assert!(kept);
+        assert_eq!(journals, ["journal b 7"]);
+    }
+
+    /// A file under `attachment/` or `mail/` that no line names (left by a cut read or a crash)
+    /// is an orphan: it moves into the run's `removed/` and counts as removed. A link there is
+    /// never moved, and the files the lines name stay.
+    #[test]
+    fn orphan_under_mail_is_moved() {
+        let (_dir, out, src1, attachment, doc) = two_runs(("same.txt", "The same notes."));
+        std::fs::write(src1.join("m.eml"), mail(MAIL_ONE, SHARED)).unwrap();
+        std::fs::write(out.join("attachment/stray.md"), "stray").unwrap();
+        std::fs::create_dir_all(out.join("mail/stray.assets")).unwrap();
+        std::fs::write(out.join("mail/stray.assets/p.png"), "png").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            out.join("attachment/stray.md"),
+            out.join("attachment/link.md"),
+        )
+        .unwrap();
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert_eq!((r.summary.removed, r.summary.shared_kept), (2, 0));
+        let removed = r.run_dir.join(".rezzer/removed");
+        assert_eq!(
+            std::fs::read_to_string(removed.join("attachment/stray.md")).unwrap(),
+            "stray"
+        );
+        assert!(removed.join("mail/stray.assets/p.png").is_file());
+        assert!(!out.join("attachment/stray.md").exists());
+        // The emptied folder under mail/ is gone; mail/ itself stays.
+        assert!(!out.join("mail/stray.assets").exists());
+        assert!(out.join("mail").is_dir());
+        #[cfg(unix)]
+        assert!(std::fs::symlink_metadata(out.join("attachment/link.md")).is_ok());
+        // The files the lines name stay.
+        let (other_attachment, other_doc) = mail_outputs(&out.join("src2"));
+        for path in [&attachment, &doc, &other_attachment, &other_doc] {
+            assert!(out.join(path).is_file(), "{path}");
+        }
+        // Nothing more on the next run.
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!((r.summary.removed, r.summary.shared_kept), (0, 0));
+    }
+
+    #[test]
+    fn orphan_is_kept_while_another_run_is_running() {
+        let (_dir, out, src1, _, _) = two_runs(("other.txt", "Other notes."));
+        std::fs::write(src1.join("m.eml"), mail(MAIL_ONE, SHARED)).unwrap();
+        std::fs::write(out.join("attachment/stray.md"), "stray").unwrap();
+        set_status(&out.join("src2"), "done", "running");
+        let p = mail_pipeline(Config::default());
+        let r = convert(&p, &opts(&src1, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        // Without run B's journal the stray file cannot be told from one B names: it is not
+        // counted as kept, the run says it did not move such files.
+        assert_eq!((r.summary.removed, r.summary.shared_kept), (0, 0));
+        let message = r.message.unwrap_or_default();
+        assert!(
+            message.contains("src2") && message.contains("running"),
+            "{message}"
+        );
+        assert!(out.join("attachment/stray.md").is_file());
+        assert!(
+            !r.run_dir
+                .join(".rezzer/removed/attachment/stray.md")
+                .exists()
+        );
+    }
 }
