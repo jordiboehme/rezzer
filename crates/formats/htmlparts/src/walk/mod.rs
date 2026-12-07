@@ -40,12 +40,14 @@ use crate::{Caps, Hidden, LandmarkKind, Landmarks, NodeId, NodeKind, Ns, Tree, w
 
 mod inline;
 mod layout;
+mod media;
 mod rope;
 mod table;
 
 pub use inline::{HInline, MAX_REL_WORD_BYTES, MAX_REL_WORDS};
 use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{CellShape, Chunks, TableMarks};
+pub use media::{HPicture, SvgFacts};
 use rope::Inls;
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
@@ -162,8 +164,8 @@ pub struct WalkFacts {
     pub not_read: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
-    /// Table descriptions (`aria-describedby` text) left out because the descriptions of the
-    /// page already copied as much text as the page holds.
+    /// Table descriptions and picture captions (`aria-describedby` text) left out because the
+    /// descriptions of the page already copied as much text as the page holds.
     pub descriptions_left_out: u32,
     /// Tables whose cell spans overlap (a table model error of the HTML standard): their
     /// header column and sort keys are not read.
@@ -206,6 +208,9 @@ pub struct WalkFacts {
     /// show nothing ([`shows_nothing`]). A main region holding only ids stays a region. A page shell
     /// whose script fills the main content shows one.
     pub empty_mains: u32,
+    /// Pictures inside preformatted text (`pre`, `listing`, `xmp`), which holds text only:
+    /// left out.
+    pub pictures_in_code: u32,
 }
 
 /// HTML elements that break the line: each closes the open paragraph where it starts and
@@ -678,6 +683,8 @@ struct Walker<'a> {
     /// Ids of the elements around a region's element whose only content it is, taken for the
     /// region about to open ([`Walker::carry_wrapper_ids`]).
     carried: Vec<HInline>,
+    /// [`WalkFacts::pictures_in_code`].
+    pictures_in_code: u32,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -804,6 +811,7 @@ pub fn walk(
         mains_in_place: 0,
         empty_mains: 0,
         carried: Vec::new(),
+        pictures_in_code: 0,
         stopped: false,
     };
     let mut stopped = false;
@@ -903,6 +911,9 @@ pub fn walk(
                 if !(flow && keeps_id(local)) {
                     w.id_marks(id, local);
                 }
+                if local == "img" {
+                    w.picture(id);
+                }
                 if region {
                     // The region around the element ends after the element's own end.
                     stack.push(Step::Exit(Close::Frame));
@@ -973,6 +984,7 @@ pub fn walk(
             landmarks_in_place: w.landmarks_in_place,
             mains_in_place: w.mains_in_place,
             empty_mains: w.empty_mains,
+            pictures_in_code: w.pictures_in_code,
         },
     }
 }
@@ -2000,6 +2012,8 @@ impl Walker<'_> {
             }
             Kind::Figure { id, caption } => {
                 let caption = caption.unwrap_or_default();
+                let mut blocks = blocks;
+                media::caption_pictures(&mut blocks, &caption);
                 if !blocks.is_empty() || !caption.is_empty() {
                     parent.emit(HBlock::Figure {
                         blocks,

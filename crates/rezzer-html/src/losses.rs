@@ -15,9 +15,9 @@
 //!   that can drop or move text or elements (nodes, depth, work and the list gates) counts
 //!   as a cut: the reader cannot know the text was hidden. A cap that drops only attributes
 //!   keeps every text, so it is Info and no cut. `data_url_bytes` is one of them: the sink
-//!   drops only the attribute, the element stays in the tree and goes through the hidden check;
-//!   no picture is read yet, so nothing shown is lost. When pictures are read, a shown picture
-//!   whose address was dropped is the cut, at the picture.
+//!   drops only the attribute, the element stays in the tree and goes through the hidden check.
+//!   A shown picture whose address was dropped stays marked in the text with its type and alt
+//!   text, and its note says so: the text is whole, so this is no cut either.
 //! - The caps of the style sheet scan and of the hidden check, and the elements whose hiding
 //!   was not checked, can only leave content shown that a browser would hide; they never drop
 //!   text, so they are Info and no cut.
@@ -348,7 +348,17 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         mains_in_place,
         // Said by the chrome step (`crate::chrome::plan`), with the main regions.
         empty_mains: _,
+        pictures_in_code,
     } = facts;
+    if *pictures_in_code > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{pictures_in_code} pictures inside preformatted text were left out; the text                  around them is kept"
+            ),
+            LossReason::NotImplemented,
+        );
+    }
     if *hidden > 0 {
         let what = match hidden_first {
             Some(first) => format!(
@@ -386,8 +396,9 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         l.info(
             TABLES,
             format!(
-                "{descriptions_left_out} table descriptions were left out: the descriptions \
-                 already copied as much text as the page holds"
+                "{descriptions_left_out} table descriptions and picture captions \
+                 (aria-describedby text) were left out: the descriptions already copied as \
+                 much text as the page holds"
             ),
             LossReason::Limit,
         );
@@ -483,6 +494,7 @@ mod tests {
             landmarks_in_place: 1,
             mains_in_place: 1,
             empty_mains: 1,
+            pictures_in_code: 1,
         }
     }
 
@@ -498,7 +510,7 @@ mod tests {
         let full = all_set();
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
-        assert_eq!(all.len(), 11, "{all:#?}");
+        assert_eq!(all.len(), 12, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -521,6 +533,7 @@ mod tests {
         assert_eq!(one(|w| w.table_facts_left_out = 1), 1);
         assert_eq!(one(|w| w.landmarks_in_place = 1), 1);
         assert_eq!(one(|w| w.mains_in_place = 1), 1);
+        assert_eq!(one(|w| w.pictures_in_code = 1), 1);
         // An empty main is said by the chrome step, which reads it with the main regions.
         assert_eq!(one(|w| w.empty_mains = 1), 0);
         // The first hidden text is named.

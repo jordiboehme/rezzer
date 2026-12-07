@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod assets;
 mod chrome;
 mod finish;
 mod links;
@@ -295,6 +296,14 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     mapper.anchor_prefix = input.anchor_prefix.to_string();
     mapper.max_addresses = caps.max_address_bytes;
     mapper.unknown_base = scan.unknown_base.take();
+    mapper.pics = Some(assets::Pictures::new(
+        input.resolver,
+        caps,
+        budget,
+        input.asset_prefix,
+        input.extract_assets,
+        state.pictures,
+    ));
     if let Some(p) = &chrome_plan {
         mapper.region_nest = p.nest();
         mapper.region_place = *p == chrome::Plan::Move;
@@ -366,6 +375,25 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         );
     }
 
+    if let Some(pics) = mapper.pics.take() {
+        pics.losses(&mut l);
+        state.pictures = pics.next;
+        out.assets = pics.assets;
+        out.blobs = pics.blobs;
+        out.embedded = pics.embedded;
+        out.used_parts = pics.used.into_iter().collect();
+    }
+    out.page.pictures = std::mem::take(&mut mapper.notes);
+    if mapper.pictures_over_total > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} picture addresses were not stored: the addresses the page stores reached                  the limit of {} bytes; the pictures keep their alt text",
+                mapper.pictures_over_total, caps.max_address_bytes
+            ),
+            LossReason::Limit,
+        );
+    }
     let script_links = mapper.script_links;
     let data_links = std::mem::take(&mut mapper.data_links);
     let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));

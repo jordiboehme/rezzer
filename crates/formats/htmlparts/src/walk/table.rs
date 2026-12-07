@@ -359,32 +359,43 @@ impl Walker<'_> {
         {
             parts.push(s);
         }
-        if let Some(refs) = tree.attr(table, "aria-describedby") {
-            let d = self.descriptions();
-            let mut seen = BTreeSet::new();
-            let mut cut = false;
-            for r in refs.split_ascii_whitespace() {
-                work::add(1);
-                if !seen.insert(r) {
-                    continue;
-                }
-                let Some(n) = d.page.get(r) else {
-                    continue;
-                };
-                let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n));
-                if text.is_empty() {
-                    continue;
-                }
-                if text.len() > d.budget {
-                    cut = true;
-                    continue;
-                }
-                d.budget -= text.len();
-                parts.push(text.clone());
+        if let Some(d) = self.described(table) {
+            parts.push(d);
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// The text of each element the `aria-describedby` of `node` names (each once, missing
+    /// and empty ones skipped), joined with spaces; within what the descriptions of the page
+    /// may still copy (see [`Descriptions`]).
+    pub(super) fn described(&mut self, node: NodeId) -> Option<String> {
+        let tree = self.tree;
+        let refs = tree.attr(node, "aria-describedby")?;
+        let d = self.descriptions();
+        let mut parts: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut cut = false;
+        for r in refs.split_ascii_whitespace() {
+            work::add(1);
+            if !seen.insert(r) {
+                continue;
             }
-            if cut {
-                d.left_out = d.left_out.saturating_add(1);
+            let Some(n) = d.page.get(r) else {
+                continue;
+            };
+            let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n));
+            if text.is_empty() {
+                continue;
             }
+            if text.len() > d.budget {
+                cut = true;
+                continue;
+            }
+            d.budget -= text.len();
+            parts.push(text.clone());
+        }
+        if cut {
+            d.left_out = d.left_out.saturating_add(1);
         }
         (!parts.is_empty()).then(|| parts.join(" "))
     }

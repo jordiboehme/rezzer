@@ -40,6 +40,8 @@ const MANIFESTS: [(&str, &str, &[&str]); 4] = [
             "png",
             "zune-jpeg",
             "serde_json",
+            // SHA-256 of picture bytes: one asset per content (spec R44).
+            "sha2",
         ],
     ),
     (

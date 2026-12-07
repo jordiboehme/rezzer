@@ -49,6 +49,7 @@ fn text(inlines: &[HInline]) -> String {
             HInline::Break => out.push('|'),
             HInline::Link { inlines, .. } => out.push_str(&text(inlines)),
             HInline::Id(v) => out.push_str(&format!("#{v}")),
+            HInline::Picture(_) => out.push_str("[picture]"),
         }
     }
     out

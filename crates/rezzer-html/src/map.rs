@@ -35,10 +35,16 @@
 //! caption.
 
 use htmlparts::{
-    Base, HBlock, HCell, HInline, HTable, needs_base, resolve_checked_with, scheme, stored_href,
+    Base, HBlock, HCell, HInline, HPicture, HTable, needs_base, resolve_checked_with, scheme,
+    stored_href,
 };
 use rezzer_limits::Budget;
-use rezzer_model::{Anchor, Block, CalloutKind, Cell, Inline, SectionKind, TableNote, plain_text};
+use rezzer_model::{
+    Anchor, Block, CalloutKind, Cell, CellMedia, Inline, PictureNote, SectionKind, TableNote,
+    plain_text,
+};
+
+use crate::assets::{Outcome, Pictures};
 
 use crate::chrome::{self, Found};
 use crate::links::{IdTargets, Kind, LinkBook, Seen, page_fragment};
@@ -134,6 +140,16 @@ pub(crate) struct Mapper<'a> {
     /// Levels of sections the chrome step may put around top-level content that is in no
     /// region (2 when it moves the chrome: the trailing section, then the run's own).
     pub(crate) loose_nest: usize,
+    /// The pictures whose bytes the page carries; `None` reads no picture.
+    pub(crate) pics: Option<Pictures<'a>>,
+    /// The notes of the pictures, in page order.
+    pub(crate) notes: Vec<PictureNote>,
+    /// Picture addresses not stored because the page's total was reached.
+    pub(crate) pictures_over_total: u32,
+    /// The pictures of the block being mapped, by asset id with the words of their place
+    /// when those differ from the asset's alt text: written after the block (or into its
+    /// cell).
+    media_after: Vec<(String, Option<String>)>,
 }
 
 impl<'a> Mapper<'a> {
@@ -178,6 +194,10 @@ impl<'a> Mapper<'a> {
             region_nest: 0,
             region_place: false,
             loose_nest: 0,
+            pics: None,
+            notes: Vec::new(),
+            pictures_over_total: 0,
+            media_after: Vec::new(),
         }
     }
 
@@ -397,6 +417,9 @@ impl<'a> Mapper<'a> {
         let noted = self.tables.len();
         let is_table = matches!(h, HBlock::Table(_));
         self.block_content(h, depth, out, &mut marks);
+        // Pictures of the block's own text stand after it; a block that showed only pictures
+        // gives only them, so its ids land on the first.
+        self.media_out(out);
         self.place(out, start, marks);
         // The note of a table names it: the anchor a link gave it, else `table:<n>` (n counts
         // the data tables of the body from 1), which the table block gets too.
@@ -655,6 +678,8 @@ impl<'a> Mapper<'a> {
             return;
         }
         let caption = caption.and_then(|c| self.title(c, marks));
+        // Pictures of the caption stand after the table, not in its first cell.
+        let caption_media = std::mem::take(&mut self.media_after);
         let mut model_rows: Vec<Vec<Cell>> = Vec::with_capacity(rows.len());
         for row in rows {
             let mut cells = Vec::with_capacity(row.len());
@@ -671,6 +696,10 @@ impl<'a> Mapper<'a> {
                 let mut cell = Cell::new(self.line(inlines));
                 cell.row_span = row_span.max(1);
                 cell.col_span = col_span.max(1);
+                cell.media = std::mem::take(&mut self.media_after)
+                    .into_iter()
+                    .map(|(asset, alt)| CellMedia { asset, alt })
+                    .collect();
                 cells.push(cell);
             }
             model_rows.push(cells);
@@ -678,6 +707,7 @@ impl<'a> Mapper<'a> {
                 break;
             }
         }
+        self.media_after = caption_media;
         let header_rows = header_rows.min(model_rows.len());
         let sort_keys: Vec<(String, u64)> = sort_keys
             .into_iter()
@@ -857,9 +887,106 @@ impl<'a> Mapper<'a> {
                         out.push(Inline::AnchorMark { anchor });
                     }
                 }
+                HInline::Picture(p) => self.picture(*p, &mut out),
             }
         }
         out
+    }
+
+    /// Writes the pictures waiting after a block as media blocks.
+    fn media_out(&mut self, out: &mut Vec<Block>) {
+        for (asset, alt) in std::mem::take(&mut self.media_after) {
+            if !self.charge() {
+                return;
+            }
+            out.push(Block::Media {
+                asset,
+                alt,
+                anchor: None,
+            });
+        }
+    }
+
+    /// One picture: its note, and its asset after the block (see [`Mapper::media_out`]), or a
+    /// mark with its address and alt text in the text when it gave no asset. Pictures whose
+    /// bytes the page does not carry (remote and local addresses) are not read here.
+    fn picture(&mut self, mut p: HPicture, out: &mut Vec<Inline>) {
+        let Some(mut pics) = self.pics.take() else {
+            return;
+        };
+        crate::work::add(1);
+        let resolved = p
+            .src
+            .as_deref()
+            .filter(|s| scheme(s).as_deref() != Some("data") && !self.base_unknown_for(s))
+            .and_then(|s| resolve_checked_with(self.base, s).ok())
+            .map(|mut r| {
+                if let Some(at) = r.find('#') {
+                    r.truncate(at);
+                }
+                r
+            });
+        let found = pics.read(&mut p, resolved);
+        let asset = match &found {
+            Some(f) => match f.outcome {
+                Outcome::Asset(i) => pics.asset(i).map(|(id, alt)| {
+                    let differs = p.alt.as_deref() != alt;
+                    (id.to_string(), p.alt.clone().filter(|_| differs))
+                }),
+                _ => None,
+            },
+            None => None,
+        };
+        self.pics = Some(pics);
+        let Some(found) = found.filter(|f| f.outcome != Outcome::Elsewhere) else {
+            return;
+        };
+        // A `data:` form is no address the page stores (its payload is not kept).
+        let target = if found.data || self.store_address(found.target.len()) {
+            found.target
+        } else {
+            self.pictures_over_total = self.pictures_over_total.saturating_add(1);
+            String::new()
+        };
+        if !self.charge() {
+            return;
+        }
+        let sources = p
+            .srcset
+            .iter()
+            .chain(&p.sources)
+            .map(|c| {
+                if scheme(c).as_deref() == Some("data") {
+                    stored_href(c)
+                } else {
+                    c.clone()
+                }
+            })
+            .collect();
+        self.notes.push(PictureNote {
+            target: target.clone(),
+            alt: p.alt.clone(),
+            width: p.width.take(),
+            height: p.height.take(),
+            kind: found.kind.into(),
+            sources,
+        });
+        if let Some(media) = asset {
+            self.media_after.push(media);
+            return;
+        }
+        let alt = p.alt.unwrap_or_default();
+        if !target.is_empty() {
+            if self.charge_text(alt.len()) && self.charge() {
+                out.push(Inline::Image {
+                    target,
+                    alt,
+                    title: None,
+                });
+            }
+        } else if !alt.is_empty() && self.charge_text(alt.len()) && self.charge() {
+            out.push(Inline::plain(alt));
+        }
     }
 }
 

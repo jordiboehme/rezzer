@@ -112,6 +112,52 @@ pub struct Tree {
     /// Text runs that start with a line break the depth cap put there, not one of the page's
     /// own.
     pub(crate) cap_newlines: BTreeSet<NodeId>,
+    /// Attributes holding a `data:` URL that the parser dropped for
+    /// `Caps::max_data_url_bytes`, by element: the attribute's name and what is known of it.
+    pub(crate) data_cuts: BTreeMap<NodeId, Vec<(String, DataCut)>>,
+}
+
+/// A `data:` URL the parser dropped for its size (see [`Tree::data_url_cut`]): its type and
+/// its size as written. Its payload is not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataCut {
+    /// The media type's essence in lower case (`image/png`), from a header of at most
+    /// [`DataCut::MAX_HEADER`] bytes; empty when the header is longer or names no type.
+    pub mime: String,
+    /// The attribute value's size in bytes, as written.
+    pub bytes: u64,
+}
+
+impl DataCut {
+    /// Bytes of a dropped URL looked at for its type. Reason: a media type with its
+    /// parameters is well under this (the longest registered type names are under 128 bytes);
+    /// the rest of the value is payload, which is not read.
+    pub const MAX_HEADER: usize = 256;
+
+    /// What is kept of a `data:` URL value that is dropped: the type from its header.
+    pub(crate) fn of(value: &str) -> DataCut {
+        let v = value.trim_start_matches(|c: char| c <= ' ');
+        let head_end = v.len().min(5 + Self::MAX_HEADER);
+        let mut end = head_end;
+        while !v.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mime = v[..end]
+            .find(',')
+            .and_then(|comma| crate::url::data_url(&v[..=comma]))
+            .map(|d| {
+                d.mime
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        DataCut {
+            mime,
+            bytes: value.len() as u64,
+        }
+    }
 }
 
 impl Tree {
@@ -128,6 +174,7 @@ impl Tree {
             slot_lost: BTreeSet::new(),
             cap_breaks: BTreeMap::new(),
             cap_newlines: BTreeSet::new(),
+            data_cuts: BTreeMap::new(),
         }
     }
 
@@ -194,6 +241,16 @@ impl Tree {
     /// of [`Tree::cap_break`] (its own text starts after it).
     pub fn cap_newline(&self, id: NodeId) -> bool {
         self.cap_newlines.contains(&id)
+    }
+
+    /// The `data:` URL of the attribute `name` of the element, when the parser dropped it
+    /// for `Caps::max_data_url_bytes`: the element stays, the value is gone.
+    pub fn data_url_cut(&self, id: NodeId, name: &str) -> Option<&DataCut> {
+        self.data_cuts
+            .get(&id)?
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, c)| c)
     }
 
     /// The number of nodes in the arena, the document included.

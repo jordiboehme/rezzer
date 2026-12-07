@@ -16,7 +16,7 @@ use html5ever::tendril::StrTendril;
 use html5ever::{Attribute, LocalName, Namespace, QualName, local_name, ns};
 
 use crate::parse::ParseFacts;
-use crate::tree::{Element, NodeId, NodeKind, Ns, Tree};
+use crate::tree::{DataCut, Element, NodeId, NodeKind, Ns, Tree};
 use crate::{Caps, probe, record, record_at, work};
 
 /// Steps the depth pass in `finish` may take per node: one visit in the walk, one when the
@@ -247,11 +247,13 @@ impl Sink {
 
     /// The attributes that pass the caps, in source order; `existing` attributes are
     /// already on the element and count toward `max_attrs`.
+    /// A `data:` URL over its cap is dropped too; its name and type go into `cuts`.
     fn keep_attrs(
         &self,
         inner: &mut Inner,
         attrs: &[Attribute],
         existing: usize,
+        cuts: &mut Vec<(String, DataCut)>,
     ) -> Vec<(String, String)> {
         let total = existing + attrs.len();
         let mut out = Vec::with_capacity(attrs.len().min(self.max_attrs.saturating_sub(existing)));
@@ -267,13 +269,19 @@ impl Sink {
                 );
                 continue;
             }
-            let (cap, max) = if may_hold_data_url(&a.name.local) && is_data_url(&a.value) {
+            let data = may_hold_data_url(&a.name.local) && is_data_url(&a.value);
+            let (cap, max) = if data {
                 ("data_url_bytes", self.max_data_url_bytes)
             } else {
                 ("attr_bytes", self.max_attr_bytes)
             };
             if a.value.len() > max {
                 record(&mut inner.facts.cut, cap, a.value.len() as u64, max as u64);
+                if data {
+                    // The header is read, at most `DataCut::MAX_HEADER` bytes.
+                    self.step(1);
+                    cuts.push((attr_name(&a.name), DataCut::of(&a.value)));
+                }
                 continue;
             }
             if existing + out.len() >= self.max_attrs {
@@ -435,7 +443,8 @@ impl TreeSink for Sink {
                 contents: template.then(Dead::fragment),
             }));
         }
-        let attrs = self.keep_attrs(&mut inner, &attrs, 0);
+        let mut cuts = Vec::new();
+        let attrs = self.keep_attrs(&mut inner, &attrs, 0, &mut cuts);
         let element = Element {
             ns: map_ns(&name.ns),
             local: name.local.to_string(),
@@ -451,6 +460,9 @@ impl TreeSink for Sink {
                 integration_point,
             }),
         );
+        if !cuts.is_empty() {
+            inner.tree.data_cuts.insert(id, cuts);
+        }
         if template {
             let contents = inner.push(NodeKind::Document, None);
             inner.tree.node_mut(contents).parent = Some(id);
@@ -655,9 +667,13 @@ impl TreeSink for Sink {
                 !existing.iter().any(|(n, _)| *n == name)
             })
             .collect();
-        let added = self.keep_attrs(&mut inner, &missing, count);
+        let mut cuts = Vec::new();
+        let added = self.keep_attrs(&mut inner, &missing, count, &mut cuts);
         if let Some(e) = inner.tree.element_mut(*id) {
             e.attrs.extend(added);
+        }
+        if !cuts.is_empty() {
+            inner.tree.data_cuts.entry(*id).or_default().extend(cuts);
         }
     }
 

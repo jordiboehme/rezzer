@@ -61,6 +61,8 @@ pub enum HInline {
         rel: Vec<String>,
         inlines: Vec<HInline>,
     },
+    /// A picture where it stands (boxed: it holds many facts, text runs are the common item).
+    Picture(Box<super::HPicture>),
     /// An element id (or an `a name`) starts here.
     Id(String),
 }
@@ -351,7 +353,7 @@ impl Inl {
                 self.space = false;
             }
             HInline::Id(_) => self.items.push(item),
-            HInline::Link { .. } => {
+            HInline::Link { .. } | HInline::Picture(_) => {
                 self.items.push(item);
                 self.started = true;
             }
@@ -490,7 +492,7 @@ pub(super) fn text_of(items: &[HInline]) -> String {
                 }
             }
             HInline::Break => out.push(' '),
-            HInline::Id(_) => {}
+            HInline::Id(_) | HInline::Picture(_) => {}
         }
     }
     out
@@ -559,7 +561,7 @@ fn shifted(content: &[HInline], map: fn(char) -> Option<char>) -> Option<Vec<HIn
             // A marked `data` value in a table cell is not raised: a data table drops it,
             // and the visible text decides the form as without it.
             HInline::Link { .. } if super::layout::is_mark(i) => out.push(i.clone()),
-            HInline::Break | HInline::Link { .. } => return None,
+            HInline::Break | HInline::Link { .. } | HInline::Picture(_) => return None,
         }
     }
     Some(out)

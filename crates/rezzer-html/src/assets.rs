@@ -1,0 +1,529 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Pictures whose bytes the page carries (spec 12.2): `data:` URLs and the parts of an archive
+//! or mail (`cid:`, `Content-Location`) become assets.
+//!
+//! - A `data:` URL is decoded under `Caps::max_data_url_bytes` (its size is known before
+//!   decoding); a part comes from the caller's [`PartResolver`], by the address as written
+//!   and as resolved against the base (its fragment stripped), and its id is reported used
+//! - The type is read from the bytes (PNG, JPEG, GIF, WebP, AVIF, JPEG XL, SVG, BMP, ICO),
+//!   never from the declared type: bytes of no such type give no asset
+//! - One asset per content (spec R44): the outcome of an address is kept, so an address named
+//!   many times is resolved, decoded and hashed once; a part is one asset by its id; and
+//!   bytes equal to those of an earlier asset (by SHA-256) are that asset. The bytes of each
+//!   decode and of each blob are charged to the budget's unpacked bytes
+//! - Ids are `{asset_prefix}pic{n}`, `n` counting on across the bodies of one document
+//! - A picture needs vision unless it is decorative (spec 12.1)
+//!
+//! What gives no asset is said: a part over the part cap (Limit), a `cid:` part that is not
+//! there (`part-missing`), bytes that are no picture, a `data:` URL that does not decode, and
+//! the unpacked limit. Remote and local addresses are not read here.
+
+use std::collections::{BTreeSet, HashMap};
+
+use htmlparts::{Caps, HInline, HPicture};
+use rezzer_limits::Budget;
+use rezzer_model::{Asset, Blob, Embedded, LossReason};
+use sha2::{Digest, Sha256};
+
+use crate::losses::Losses;
+use crate::{PartMiss, PartResolver};
+
+/// Where losses about pictures are.
+pub(crate) const PICTURES: &str = "pictures";
+
+/// Addresses named one by one in a loss; the rest are counted. Reason: a loss is a line for
+/// the reader; a page of a thousand missing parts says the first few and the count.
+const MAX_NAMED: usize = 8;
+
+/// Bytes of an SVG file looked at for its root element. Reason: a declaration, a doctype and
+/// a few comments come before `<svg` in real files, well within this; a file that hides its
+/// root further is not taken for SVG (no asset, said), which is the safe side.
+const SVG_PROBE: usize = 4096;
+
+/// How many bytes count as one step of work for hashing, decoding and copying: these run at
+/// some bytes per nanosecond, while a step is a few nanoseconds of tree work.
+const BYTES_PER_STEP: u64 = 64;
+
+/// The picture type of the bytes, by their own signature; `None` for anything else.
+pub(crate) fn picture_type(b: &[u8]) -> Option<&'static str> {
+    let at = |i: usize, sig: &[u8]| b.get(i..i + sig.len()) == Some(sig);
+    if at(0, b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if at(0, &[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if at(0, b"GIF87a") || at(0, b"GIF89a") {
+        return Some("image/gif");
+    }
+    if at(0, b"RIFF") && at(8, b"WEBP") {
+        return Some("image/webp");
+    }
+    if at(4, b"ftyp") && (at(8, b"avif") || at(8, b"avis")) {
+        return Some("image/avif");
+    }
+    if at(0, &[0xff, 0x0a]) || at(0, b"\0\0\0\x0cJXL \r\n\x87\n") {
+        return Some("image/jxl");
+    }
+    // A BMP file header is 14 bytes with two reserved fields of zero; "BM" alone is too weak.
+    if at(0, b"BM") && b.len() >= 14 && at(6, &[0, 0, 0, 0]) {
+        return Some("image/bmp");
+    }
+    // An icon directory: reserved 0, type 1, at least one image.
+    if at(0, &[0, 0, 1, 0]) && b.len() >= 6 && (b[4] != 0 || b[5] != 0) {
+        return Some("image/x-icon");
+    }
+    is_svg(b).then_some("image/svg+xml")
+}
+
+/// True when the bytes start (after a byte order mark, white space, an XML declaration,
+/// comments and a doctype) with an `svg` element, within [`SVG_PROBE`] bytes.
+fn is_svg(b: &[u8]) -> bool {
+    let b = &b[..b.len().min(SVG_PROBE)];
+    let mut s = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
+    loop {
+        s = s.trim_ascii_start();
+        let skip_to = |s: &[u8], end: &[u8]| -> Option<usize> {
+            s.windows(end.len())
+                .position(|w| w == end)
+                .map(|p| p + end.len())
+        };
+        let next = if s.starts_with(b"<?") {
+            skip_to(s, b"?>")
+        } else if s.starts_with(b"<!--") {
+            skip_to(s, b"-->")
+        } else if s.starts_with(b"<!") {
+            skip_to(s, b">")
+        } else {
+            return s.starts_with(b"<svg")
+                && s.get(4)
+                    .is_none_or(|c| c.is_ascii_whitespace() || matches!(c, b'>' | b'/'));
+        };
+        match next {
+            Some(n) => s = &s[n..],
+            None => return false,
+        }
+    }
+}
+
+/// The text of a caption, white space folded.
+fn caption_text(list: &[HInline]) -> String {
+    let mut out = String::new();
+    let mut stack: Vec<&[HInline]> = vec![list];
+    while let Some(items) = stack.pop() {
+        for (k, i) in items.iter().enumerate() {
+            crate::work::add(1);
+            match i {
+                HInline::Text { text, .. } => out.push_str(text),
+                HInline::Break => out.push(' '),
+                HInline::Link { inlines, .. } => {
+                    // The rest of this list after the link's text.
+                    stack.push(&items[k + 1..]);
+                    stack.push(inlines);
+                    break;
+                }
+                HInline::Id(_) | HInline::Picture(_) => {}
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+    rezzer_model::text::hex(&Sha256::digest(bytes))
+}
+
+/// What became of an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The asset at this index of [`Pictures::assets`].
+    Asset(usize),
+    /// A part over the part cap.
+    Cut,
+    /// A `cid:` part that is not there.
+    Missing,
+    /// Bytes of no picture type.
+    NotPicture,
+    /// A `data:` URL that does not decode.
+    Malformed,
+    /// A `data:` URL over `Caps::max_data_url_bytes`.
+    TooLarge,
+    /// The unpacked limit was reached before it.
+    Unpacked,
+    /// Not a picture Rezzer has the bytes of (remote, local): not read here.
+    Elsewhere,
+}
+
+/// One picture as found: what became of it, the kind of its note, and its address in the
+/// stored form (a `data:` URL reduced to its type and size).
+pub(crate) struct Found {
+    pub(crate) outcome: Outcome,
+    /// The `PictureNote.kind`: `data`, `part` or `part-missing`; empty for
+    /// [`Outcome::Elsewhere`].
+    pub(crate) kind: &'static str,
+    /// The address in its stored form, for the note and the mark in the text.
+    pub(crate) target: String,
+    /// True when the target is a `data:` form: no address the page stores.
+    pub(crate) data: bool,
+}
+
+/// The pictures of one body.
+pub(crate) struct Pictures<'a> {
+    resolver: Option<&'a dyn PartResolver>,
+    caps: &'a Caps,
+    budget: &'a Budget,
+    prefix: String,
+    extract: bool,
+    /// The last picture number given (`BodyState::pictures`).
+    pub(crate) next: u32,
+    pub(crate) assets: Vec<Asset>,
+    pub(crate) blobs: Vec<Blob>,
+    pub(crate) embedded: Vec<Embedded>,
+    pub(crate) used: BTreeSet<String>,
+    /// The outcome of each address met: a `data:` URL as written, else the resolved address.
+    by_address: HashMap<String, (Outcome, &'static str)>,
+    /// The asset of each part id.
+    by_part: HashMap<String, Outcome>,
+    /// The asset of each content.
+    by_hash: HashMap<String, usize>,
+    /// Parts over the part cap: the first few addresses with their size, and the count.
+    cut: Vec<(String, u64)>,
+    cut_count: u32,
+    not_pictures: u32,
+    malformed: u32,
+    too_large: u32,
+    /// The unpacked limit that stopped extraction, and the pictures left out after it.
+    unpacked: Option<u64>,
+    unpacked_left: u32,
+}
+
+impl<'a> Pictures<'a> {
+    pub(crate) fn new(
+        resolver: Option<&'a dyn PartResolver>,
+        caps: &'a Caps,
+        budget: &'a Budget,
+        prefix: &str,
+        extract: bool,
+        next: u32,
+    ) -> Self {
+        Pictures {
+            resolver,
+            caps,
+            budget,
+            prefix: prefix.to_string(),
+            extract,
+            next,
+            assets: Vec::new(),
+            blobs: Vec::new(),
+            embedded: Vec::new(),
+            used: BTreeSet::new(),
+            by_address: HashMap::new(),
+            by_part: HashMap::new(),
+            by_hash: HashMap::new(),
+            cut: Vec::new(),
+            cut_count: 0,
+            not_pictures: 0,
+            malformed: 0,
+            too_large: 0,
+            unpacked: None,
+            unpacked_left: 0,
+        }
+    }
+
+    /// Reads one picture's address: `resolved` is its address resolved against the page's
+    /// base (`None` when it cannot be resolved), with no fragment. `None` for a picture with no
+    /// address and no `data:` URL the parser dropped.
+    pub(crate) fn read(&mut self, p: &mut HPicture, resolved: Option<String>) -> Option<Found> {
+        if let Some(cut) = &p.data_cut {
+            // Dropped by the parser for its size (said with the parse caps): the picture stays
+            // marked with its type.
+            return Some(Found {
+                outcome: Outcome::TooLarge,
+                kind: "data",
+                target: format!("data:{}", cut.mime),
+                data: true,
+            });
+        }
+        let src = p.src.take()?;
+        let data = htmlparts::scheme(&src).as_deref() == Some("data");
+        if data {
+            let target = htmlparts::stored_href(&src);
+            crate::work::add(1);
+            let outcome = match self.by_address.get(&src) {
+                Some(&(o, _)) => o,
+                None => {
+                    let o = self.data(&src, p);
+                    self.by_address.insert(src, (o, "data"));
+                    o
+                }
+            };
+            self.joined(outcome, p);
+            return Some(Found {
+                outcome,
+                kind: "data",
+                target,
+                data: true,
+            });
+        }
+        let resolved = resolved.unwrap_or_else(|| src.clone());
+        let target = htmlparts::stored_href(&resolved);
+        crate::work::add(1);
+        let (outcome, kind) = match self.by_address.get(&resolved) {
+            Some(&found) => found,
+            None => {
+                let found = self.part(&src, &resolved, p);
+                self.by_address.insert(resolved, found);
+                found
+            }
+        };
+        self.joined(outcome, p);
+        Some(Found {
+            outcome,
+            kind,
+            target,
+            data: false,
+        })
+    }
+
+    fn joined(&mut self, outcome: Outcome, p: &HPicture) {
+        if let Outcome::Asset(i) = outcome {
+            self.join(i, p);
+        }
+    }
+
+    /// A `data:` URL met for the first time. Its decoded bytes are charged as unpacked, and
+    /// they are the blob.
+    fn data(&mut self, src: &str, p: &HPicture) -> Outcome {
+        let bytes = match htmlparts::decode_data_url(src, self.caps.max_data_url_bytes) {
+            Ok(b) => b,
+            Err(htmlparts::DataUrlError::TooLarge { .. }) => {
+                self.too_large = self.too_large.saturating_add(1);
+                return Outcome::TooLarge;
+            }
+            Err(_) => {
+                self.malformed = self.malformed.saturating_add(1);
+                return Outcome::Malformed;
+            }
+        };
+        crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+        if !self.unpack(bytes.len()) {
+            return Outcome::Unpacked;
+        }
+        let (mime, sha) = match self.check(&bytes) {
+            Ok(found) => found,
+            Err(o) => return o,
+        };
+        let blob = self.extract.then_some(bytes);
+        self.add(mime, sha, p, blob)
+    }
+
+    /// A part address met for the first time.
+    fn part(&mut self, written: &str, resolved: &str, p: &HPicture) -> (Outcome, &'static str) {
+        let cid = htmlparts::scheme(resolved).as_deref() == Some("cid");
+        let got = match self.resolver {
+            Some(r) => r.resolve(written, resolved),
+            None => Err(PartMiss::NotFound),
+        };
+        let part = match got {
+            Ok(part) => part,
+            Err(PartMiss::Cut { size }) => {
+                self.cut_count = self.cut_count.saturating_add(1);
+                if self.cut.len() < MAX_NAMED {
+                    self.cut.push((htmlparts::stored_href(resolved), size));
+                }
+                return (Outcome::Cut, "part");
+            }
+            Err(PartMiss::NotFound) if cid => {
+                self.embedded.push(Embedded {
+                    kind: "part-missing".into(),
+                    name: format!("missing part {}", self.embedded.len() + 1),
+                    detail: None,
+                    target: Some(htmlparts::stored_href(resolved)),
+                    text: None,
+                });
+                return (Outcome::Missing, "part-missing");
+            }
+            Err(PartMiss::NotFound) => return (Outcome::Elsewhere, ""),
+        };
+        if let Some(&o) = self.by_part.get(&part.id) {
+            return (o, "part");
+        }
+        let bytes = part.bytes;
+        let outcome = match self.check(bytes) {
+            Err(o) => o,
+            Ok((mime, sha)) => {
+                // The blob is a copy of the part: charged when it is made.
+                if self.extract && !self.by_hash.contains_key(&sha) && !self.unpack(bytes.len()) {
+                    Outcome::Unpacked
+                } else {
+                    let blob = (self.extract && !self.by_hash.contains_key(&sha)).then(|| {
+                        crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+                        bytes.to_vec()
+                    });
+                    self.add(mime, sha, p, blob)
+                }
+            }
+        };
+        if let Outcome::Asset(_) = outcome {
+            self.used.insert(part.id.clone());
+        }
+        self.by_part.insert(part.id, outcome);
+        (outcome, "part")
+    }
+
+    /// Charges `n` unpacked bytes; false once the limit is reached (said once).
+    fn unpack(&mut self, n: usize) -> bool {
+        if self.unpacked.is_some() {
+            self.unpacked_left = self.unpacked_left.saturating_add(1);
+            return false;
+        }
+        match self.budget.add_unpacked(n as u64) {
+            Ok(()) => true,
+            Err(hit) => {
+                self.unpacked = Some(hit.max);
+                self.unpacked_left = 1;
+                false
+            }
+        }
+    }
+
+    /// The type of picture bytes and their hash; the outcome when they are no picture.
+    fn check(&mut self, bytes: &[u8]) -> Result<(&'static str, String), Outcome> {
+        let Some(mime) = picture_type(bytes) else {
+            self.not_pictures = self.not_pictures.saturating_add(1);
+            return Err(Outcome::NotPicture);
+        };
+        Ok((mime, sha256(bytes)))
+    }
+
+    /// The asset of checked bytes: an earlier asset with the same bytes, else a new one with
+    /// its blob.
+    fn add(&mut self, mime: &str, sha: String, p: &HPicture, blob: Option<Vec<u8>>) -> Outcome {
+        if let Some(&i) = self.by_hash.get(&sha) {
+            return Outcome::Asset(i);
+        }
+        self.next = self.next.saturating_add(1);
+        let id = format!("{}pic{}", self.prefix, self.next);
+        self.assets.push(Asset {
+            id: id.clone(),
+            path: None,
+            sha256: sha.clone(),
+            mime: mime.into(),
+            caption: None,
+            alt: None,
+            needs_vision: false,
+            codes: Vec::new(),
+            code_unread: false,
+            shows: None,
+        });
+        if let Some(bytes) = blob {
+            self.blobs.push(Blob { asset: id, bytes });
+        }
+        let i = self.assets.len() - 1;
+        self.by_hash.insert(sha, i);
+        self.join(i, p);
+        Outcome::Asset(i)
+    }
+
+    /// A place of the asset: it needs vision when one place is not decorative; its alt text
+    /// and caption are the first a place gives.
+    pub(crate) fn join(&mut self, i: usize, p: &HPicture) {
+        let Some(a) = self.assets.get_mut(i) else {
+            return;
+        };
+        a.needs_vision |= !p.decorative;
+        if a.alt.is_none() {
+            a.alt.clone_from(&p.alt);
+        }
+        if a.caption.is_none() {
+            a.caption = p
+                .caption
+                .as_deref()
+                .map(caption_text)
+                .filter(|c| !c.is_empty());
+        }
+    }
+
+    /// The id and alt text of the asset at `i`.
+    pub(crate) fn asset(&self, i: usize) -> Option<(&str, Option<&str>)> {
+        self.assets
+            .get(i)
+            .map(|a| (a.id.as_str(), a.alt.as_deref()))
+    }
+
+    /// The losses of the pictures that gave no asset.
+    pub(crate) fn losses(&self, l: &mut Losses) {
+        if self.cut_count > 0 {
+            let named: Vec<String> = self
+                .cut
+                .iter()
+                .map(|(a, size)| format!("{a} ({size} bytes)"))
+                .collect();
+            let more = self.cut_count as usize - self.cut.len();
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures name parts over the part size limit; they were not \
+                     extracted, their alt text is kept: {}{tail}",
+                    self.cut_count,
+                    named.join(", ")
+                ),
+                LossReason::Limit,
+            );
+        }
+        if self.not_pictures > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures hold bytes that are not a picture of a type Rezzer reads (PNG, \
+                     JPEG, GIF, WebP, AVIF, JPEG XL, SVG, BMP, ICO); they were not extracted, \
+                     their alt text is kept",
+                    self.not_pictures
+                ),
+                LossReason::Unsupported,
+            );
+        }
+        if self.malformed > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures stored in the page (data: URL) do not decode; their alt text \
+                     is kept",
+                    self.malformed
+                ),
+                LossReason::Damaged,
+            );
+        }
+        if self.too_large > 0 {
+            l.info(
+                PICTURES,
+                format!(
+                    "{} pictures stored in the page (data: URL) are over the limit of {} \
+                     bytes and were not decoded; their alt text is kept",
+                    self.too_large, self.caps.max_data_url_bytes
+                ),
+                LossReason::Limit,
+            );
+        }
+        if let Some(max) = self.unpacked {
+            l.info(
+                PICTURES,
+                format!(
+                    "the pictures reached the limit of {max} unpacked bytes; {} pictures \
+                     were not extracted, their alt text is kept",
+                    self.unpacked_left
+                ),
+                LossReason::Limit,
+            );
+        }
+    }
+}

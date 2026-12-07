@@ -63,7 +63,7 @@ pub use parse::{
 pub use probe::{Probe, parser_steps, probe, xml_parser_steps};
 pub use prolog::{PROLOG_BYTES, Prolog, prolog, wants_xml};
 pub use provenance::{Provenance, SingleFile, provenance};
-pub use tree::{Element, NodeId, NodeKind, Ns, Tree};
+pub use tree::{DataCut, Element, NodeId, NodeKind, Ns, Tree};
 pub use url::{
     Base, DataUrl, DataUrlError, Unusable, data_url, decode_data_url, fragment, host, host_invalid,
     login_in_relative_path, login_in_relative_path_with, needs_base, resolve, resolve_checked,
@@ -71,8 +71,9 @@ pub use url::{
     stored_written_href_with, without_userinfo,
 };
 pub use walk::{
-    ControlMap, ControlRef, HBlock, HCell, HInline, HTable, MAX_REL_WORD_BYTES, MAX_REL_WORDS,
-    WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked, shows_nothing, walk,
+    ControlMap, ControlRef, HBlock, HCell, HInline, HPicture, HTable, MAX_REL_WORD_BYTES,
+    MAX_REL_WORDS, SvgFacts, WRAPPER_DEPTH, WRAPPER_SIBLINGS, WalkFacts, WalkOptions, Walked,
+    shows_nothing, walk,
 };
 pub use work::work_steps;
 pub use xml::xml_token_work_bound;

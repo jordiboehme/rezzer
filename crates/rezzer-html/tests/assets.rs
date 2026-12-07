@@ -1,0 +1,656 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Pictures from `data:` URLs and from parts (`cid:`, `Content-Location`) become assets: the
+//! type from the bytes, one asset per part and per content, the blob bytes charged, safe ids
+//! numbered across bodies, and every picture that gives no asset said.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+
+use htmlparts::Caps;
+use rezzer_html::{Body, BodyInput, BodyState, Chrome, PartMiss, PartRef, PartResolver, read_body};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{Asset, Block, Inline, LossReason, Severity};
+use sha2::{Digest, Sha256};
+
+/// A PNG of `w` by `h` pixels: signature, header chunk and end chunk (the sniff and the
+/// header size read only these).
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut v = b"\x89PNG\r\n\x1a\n".to_vec();
+    v.extend(13u32.to_be_bytes());
+    v.extend(b"IHDR");
+    v.extend(w.to_be_bytes());
+    v.extend(h.to_be_bytes());
+    v.extend([8, 6, 0, 0, 0]);
+    v.extend([0, 0, 0, 0]);
+    v.extend(0u32.to_be_bytes());
+    v.extend(b"IEND");
+    v.extend([0xae, 0x42, 0x60, 0x82]);
+    v
+}
+
+fn jpeg() -> Vec<u8> {
+    let mut v = vec![0xff, 0xd8, 0xff, 0xe0, 0, 16];
+    v.extend(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+    v.extend([0xff, 0xd9]);
+    v
+}
+
+fn b64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for k in 0..4 {
+            if k <= c.len() {
+                out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{mime};base64,{}", b64(bytes))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Parts by written or resolved address; counts the calls.
+#[derive(Default)]
+struct Parts {
+    by_address: BTreeMap<String, (String, String, Vec<u8>)>,
+    cut: BTreeMap<String, u64>,
+    calls: Cell<u64>,
+    asked: RefCell<Vec<(String, String)>>,
+}
+
+impl Parts {
+    fn with(mut self, address: &str, id: &str, mime: &str, bytes: Vec<u8>) -> Self {
+        self.by_address
+            .insert(address.into(), (id.into(), mime.into(), bytes));
+        self
+    }
+}
+
+impl PartResolver for Parts {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        self.calls.set(self.calls.get() + 1);
+        if self.asked.borrow().len() < 16 {
+            self.asked
+                .borrow_mut()
+                .push((written.to_owned(), resolved.to_owned()));
+        }
+        if let Some(size) = self.cut.get(written).or_else(|| self.cut.get(resolved)) {
+            return Err(PartMiss::Cut { size: *size });
+        }
+        let (id, mime, bytes) = self
+            .by_address
+            .get(written)
+            .or_else(|| self.by_address.get(resolved))
+            .ok_or(PartMiss::NotFound)?;
+        Ok(PartRef {
+            id: id.clone(),
+            media_type: mime.clone(),
+            charset: None,
+            bytes,
+        })
+    }
+}
+
+fn input<'a>(bytes: &'a [u8], caps: &'a Caps) -> BodyInput<'a> {
+    BodyInput {
+        bytes,
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base: None,
+        resolver: None,
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: true,
+        caps,
+    }
+}
+
+fn run(i: &BodyInput<'_>) -> Body {
+    read_body(
+        i,
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    )
+}
+
+fn read(html: &str) -> Body {
+    let caps = Caps::default();
+    run(&input(html.as_bytes(), &caps))
+}
+
+fn read_parts(html: &str, parts: &Parts) -> Body {
+    let caps = Caps::default();
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(parts);
+    run(&i)
+}
+
+/// Every block, sections, quotes and callouts looked into.
+fn all_blocks(bs: &[Block]) -> Vec<&Block> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Block> = bs.iter().rev().collect();
+    while let Some(b) = stack.pop() {
+        out.push(b);
+        match b {
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter().rev()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The asset ids of the media blocks, in order.
+fn media(body: &Body) -> Vec<String> {
+    all_blocks(&body.blocks)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Media { asset, .. } => Some(asset.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn one_asset(body: &Body) -> &Asset {
+    assert_eq!(body.assets.len(), 1, "{:?}", body.assets);
+    &body.assets[0]
+}
+
+#[test]
+fn data_png_becomes_an_asset_that_needs_vision() {
+    let bytes = png(16, 16);
+    let body = read(&format!(
+        "<p>Before</p><p><img src=\"{}\" alt=\"Sales chart\" width=\"16\"></p>",
+        data_url("image/png", &bytes)
+    ));
+    let a = one_asset(&body);
+    assert_eq!(a.id, "pic1");
+    assert_eq!(a.mime, "image/png");
+    assert!(a.needs_vision);
+    assert_eq!(a.alt.as_deref(), Some("Sales chart"));
+    assert_eq!(a.sha256, hex(&bytes));
+    assert_eq!(body.blobs.len(), 1);
+    assert_eq!(
+        (body.blobs[0].asset.as_str(), &body.blobs[0].bytes),
+        ("pic1", &bytes)
+    );
+    // The picture stands alone: a media block in its place.
+    assert!(matches!(
+        body.blocks.as_slice(),
+        [Block::Paragraph { .. }, Block::Media { asset, .. }] if asset == "pic1"
+    ));
+    let notes = &body.page.pictures;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, "data");
+    assert_eq!(
+        notes[0].target,
+        format!("data:image/png;{} bytes", bytes.len())
+    );
+    assert_eq!(notes[0].alt.as_deref(), Some("Sales chart"));
+    assert_eq!(notes[0].width.as_deref(), Some("16"));
+    assert!(!body.cut);
+
+    // Without extraction the asset is listed, its bytes are not kept.
+    let caps = Caps::default();
+    let html = format!("<img src=\"{}\">", data_url("image/png", &bytes));
+    let mut i = input(html.as_bytes(), &caps);
+    i.extract_assets = false;
+    let body = run(&i);
+    assert_eq!(one_asset(&body).sha256, hex(&bytes));
+    assert!(body.blobs.is_empty());
+}
+
+#[test]
+fn decorative_picture_does_not_need_vision() {
+    let bytes = png(16, 16);
+    let body = read(&format!(
+        "<img src=\"{}\" alt=\"\">",
+        data_url("image/png", &bytes)
+    ));
+    assert!(!one_asset(&body).needs_vision);
+    assert_eq!(one_asset(&body).alt, None);
+    let body = read(&format!(
+        "<img src=\"{}\" role=\"presentation\" alt=\"Rule\">",
+        data_url("image/png", &bytes)
+    ));
+    assert!(!one_asset(&body).needs_vision);
+}
+
+#[test]
+fn data_url_over_the_cap_is_not_decoded() {
+    let bytes = png(16, 16);
+    let url = data_url("image/png", &bytes);
+    let caps = Caps {
+        max_data_url_bytes: url.len() - 1,
+        ..Caps::default()
+    };
+    let html = format!("<p><img src=\"{url}\" alt=\"Sales chart\"></p>");
+    let body = run(&input(html.as_bytes(), &caps));
+    assert!(body.assets.is_empty());
+    assert!(body.blobs.is_empty());
+    assert!(!body.cut, "the element is kept: Info, not a cut");
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit && l.severity == Severity::Info),
+        "{:?}",
+        body.losses
+    );
+    // The picture is marked where it stands, with its alt text; its payload is not stored.
+    let [Block::Paragraph { inlines, .. }] = body.blocks.as_slice() else {
+        panic!("{:?}", body.blocks)
+    };
+    assert!(matches!(
+        inlines.as_slice(),
+        [Inline::Image { target, alt, .. }] if target == "data:image/png" && alt == "Sales chart"
+    ));
+    let notes = &body.page.pictures;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(
+        (notes[0].kind.as_str(), notes[0].target.as_str()),
+        ("data", "data:image/png")
+    );
+    assert_eq!(notes[0].alt.as_deref(), Some("Sales chart"));
+
+    // At the cap it is decoded.
+    let caps = Caps {
+        max_data_url_bytes: url.len(),
+        ..Caps::default()
+    };
+    let html = format!("<img src=\"{url}\">");
+    assert_eq!(run(&input(html.as_bytes(), &caps)).assets.len(), 1);
+}
+
+#[test]
+fn data_picture_payload_is_never_stored_as_text() {
+    let bytes = png(16, 16);
+    let payload = b64(&bytes);
+    let body = read(&format!(
+        "<p>x <a href=\"/y\"><img src=\"{0}\" srcset=\"{0} 2x\" alt=\"A\"></a></p>",
+        data_url("image/png", &bytes)
+    ));
+    let json = serde_json::to_string(&(&body.blocks, &body.page, &body.embedded)).unwrap();
+    assert!(!json.contains(&payload), "{json}");
+    assert_eq!(
+        body.page.pictures[0].sources,
+        vec![format!("data:image/png;{} bytes", bytes.len())]
+    );
+}
+
+#[test]
+fn type_comes_from_the_bytes() {
+    // Declared PNG, the bytes are a JPEG.
+    let body = read(&format!("<img src=\"{}\">", data_url("image/png", &jpeg())));
+    assert_eq!(one_asset(&body).mime, "image/jpeg");
+    // SVG, percent-encoded.
+    let body = read(
+        "<img src=\"data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E\">",
+    );
+    assert_eq!(one_asset(&body).mime, "image/svg+xml");
+    // Bytes that are no picture type Rezzer knows: no asset, said, the picture marked.
+    let body = read(&format!(
+        "<p><img src=\"{}\" alt=\"Logo\"></p>",
+        data_url("image/png", b"hello, not a picture")
+    ));
+    assert!(body.assets.is_empty());
+    assert!(
+        body.losses.iter().any(|l| l.what.contains("not a picture")),
+        "{:?}",
+        body.losses
+    );
+    assert!(matches!(
+        body.blocks.as_slice(),
+        [Block::Paragraph { inlines, .. }] if matches!(&inlines[..], [Inline::Image { alt, .. }] if alt == "Logo")
+    ));
+    // Each listed type.
+    let cases: [(&[u8], &str); 8] = [
+        (b"GIF89a\x01\0\x01\0\0\0\0", "image/gif"),
+        (b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
+        (b"\0\0\0\x1cftypavif\0\0\0\0", "image/avif"),
+        (b"\xff\x0a\x00\x00", "image/jxl"),
+        (b"\0\0\0\x0cJXL \r\n\x87\n", "image/jxl"),
+        (b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0", "image/bmp"),
+        (b"\0\0\x01\0\x01\0\x10\x10", "image/x-icon"),
+        (
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- c --><svg/>",
+            "image/svg+xml",
+        ),
+    ];
+    for (bytes, mime) in cases {
+        let body = read(&format!("<img src=\"{}\">", data_url("image/png", bytes)));
+        assert_eq!(one_asset(&body).mime, mime, "{bytes:?}");
+    }
+}
+
+#[test]
+fn cid_picture_resolves_and_is_reported_used() {
+    let bytes = png(16, 16);
+    let parts = Parts::default().with(
+        "cid:abc@x",
+        "part-2",
+        "application/octet-stream",
+        bytes.clone(),
+    );
+    let body = read_parts("<p><img src=\"cid:abc@x\" alt=\"Logo\"></p>", &parts);
+    let a = one_asset(&body);
+    assert_eq!(a.mime, "image/png", "the type comes from the bytes");
+    assert_eq!(a.sha256, hex(&bytes));
+    assert_eq!(body.blobs[0].bytes, bytes);
+    assert_eq!(body.used_parts, vec!["part-2".to_owned()]);
+    assert_eq!(media(&body), vec!["pic1".to_owned()]);
+    assert_eq!(body.page.pictures[0].kind, "part");
+    assert_eq!(body.page.pictures[0].target, "cid:abc@x");
+}
+
+#[test]
+fn content_location_picture_resolves() {
+    let bytes = png(16, 16);
+    let parts = Parts::default().with(
+        "https://example.com/page/img/a.png",
+        "part-3",
+        "image/png",
+        bytes.clone(),
+    );
+    let caps = Caps::default();
+    let html = "<p><img src=\"img/a.png#view\"></p>";
+    let mut i = input(html.as_bytes(), &caps);
+    i.base = Some("https://example.com/page/index.html");
+    i.resolver = Some(&parts);
+    let body = run(&i);
+    assert_eq!(one_asset(&body).sha256, hex(&bytes));
+    assert_eq!(body.used_parts, vec!["part-3".to_owned()]);
+    // Resolved against the base, its fragment stripped.
+    assert_eq!(
+        parts.asked.borrow()[0],
+        (
+            "img/a.png#view".to_owned(),
+            "https://example.com/page/img/a.png".to_owned()
+        )
+    );
+}
+
+#[test]
+fn cut_part_gives_a_limit_loss_at_the_picture() {
+    let mut parts = Parts::default();
+    parts.cut.insert("cid:big".into(), 99_000_000);
+    let body = read_parts(
+        "<p>Text</p><p><img src=\"cid:big\" alt=\"Big\"></p>",
+        &parts,
+    );
+    assert!(body.assets.is_empty());
+    assert!(body.used_parts.is_empty());
+    assert!(!body.cut);
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.why == LossReason::Limit && l.what.contains("cid:big"))
+        .unwrap_or_else(|| panic!("{:?}", body.losses));
+    assert_eq!(l.severity, Severity::Info);
+    assert!(l.what.contains("99000000 bytes"), "{}", l.what);
+    assert_eq!(l.location, "pictures");
+    // The picture stays marked with its alt text.
+    assert!(matches!(
+        &body.blocks[1],
+        Block::Paragraph { inlines, .. } if matches!(&inlines[..], [Inline::Image { target, alt, .. }] if target == "cid:big" && alt == "Big")
+    ));
+    assert_eq!(body.page.pictures[0].kind, "part");
+}
+
+#[test]
+fn missing_cid_is_part_missing() {
+    let parts = Parts::default();
+    let body = read_parts(
+        "<p><img src=\"cid:gone\" alt=\"Gone\"><img src=\"cid:gone\"></p>",
+        &parts,
+    );
+    assert!(body.assets.is_empty());
+    let missing: Vec<_> = body
+        .embedded
+        .iter()
+        .filter(|e| e.kind == "part-missing")
+        .collect();
+    assert_eq!(
+        missing.len(),
+        1,
+        "one entry per address: {:?}",
+        body.embedded
+    );
+    assert_eq!(missing[0].target.as_deref(), Some("cid:gone"));
+    assert_eq!(body.page.pictures.len(), 2);
+    assert!(body.page.pictures.iter().all(|n| n.kind == "part-missing"));
+    // Without a resolver a cid: address names no part either.
+    let body = read("<img src=\"cid:gone\">");
+    assert_eq!(body.page.pictures[0].kind, "part-missing");
+}
+
+#[test]
+fn unused_inline_part_is_not_in_used_parts() {
+    let parts = Parts::default()
+        .with("cid:a", "part-a", "image/png", png(16, 16))
+        .with("cid:b", "part-b", "image/png", png(32, 32))
+        .with("cid:c", "part-c", "image/png", png(48, 48));
+    // b is never named, c only by a hidden picture.
+    let body = read_parts(
+        "<p><img src=\"cid:a\"></p><div hidden><img src=\"cid:c\"></div>",
+        &parts,
+    );
+    assert_eq!(body.used_parts, vec!["part-a".to_owned()]);
+    assert_eq!(body.assets.len(), 1);
+    assert_eq!(parts.calls.get(), 1, "the hidden picture asks for nothing");
+}
+
+/// The work of reading a page that names one part `n` times.
+fn refs_work(n: usize, part: &[u8]) -> (Body, u64, u64) {
+    let parts = Parts::default().with("cid:x", "part-x", "image/png", part.to_vec());
+    let html = "<img src=\"cid:x\" alt=\"X\">".repeat(n);
+    let before = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    let body = read_parts(&html, &parts);
+    let after = htmlparts::work_steps().unwrap_or(0) + rezzer_html::work_steps().unwrap_or(0);
+    (body, after - before, parts.calls.get())
+}
+
+#[test]
+fn same_part_many_times_is_one_asset() {
+    // A large part: hashing or copying it once per reference would show in the work.
+    let mut big = png(16, 16);
+    big.resize(1 << 20, 0);
+    let (body, work, calls) = refs_work(100_000, &big);
+    assert_eq!(body.assets.len(), 1);
+    assert_eq!(body.blobs.len(), 1);
+    assert_eq!(body.used_parts, vec!["part-x".to_owned()]);
+    assert_eq!(calls, 1, "the resolver is asked once per address");
+    assert_eq!(media(&body).len(), 100_000);
+    assert!(media(&body).iter().all(|m| m == "pic1"));
+    // Linear: the work per reference is the same with a part of 1 MiB as with a small one,
+    // and the bytes are paid once.
+    let (_, small, _) = refs_work(100_000, &png(16, 16));
+    if htmlparts::work_steps().is_some() {
+        assert!(
+            work <= small + (2 << 20),
+            "work {work}, with a small part {small}"
+        );
+        let (_, tenth, _) = refs_work(10_000, &png(16, 16));
+        assert!(small <= tenth * 12, "{small} vs {tenth}");
+    }
+
+    // The same data: URL many times, and the same bytes written two ways.
+    let bytes = png(16, 16);
+    let one = data_url("image/png", &bytes);
+    let pct: String = bytes.iter().map(|b| format!("%{b:02X}")).collect();
+    let html = format!(
+        "{}<img src=\"data:image/png,{pct}\">",
+        format!("<img src=\"{one}\">").repeat(1000)
+    );
+    let body = read(&html);
+    assert_eq!(body.assets.len(), 1, "deduped by the hash of the bytes");
+    assert_eq!(body.blobs.len(), 1);
+    assert_eq!(media(&body).len(), 1001);
+}
+
+#[test]
+fn every_asset_id_is_safe() {
+    // The rule of rezzer-pipeline's safe_asset_id: 1 to 64 of [a-z0-9-].
+    let safe = |id: &str| {
+        (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let parts = Parts::default()
+        .with("cid:A.B@Example.COM", "Part.2.2", "image/png", png(16, 16))
+        .with(
+            "cid:b",
+            "part-b",
+            "image/gif",
+            b"GIF89a\x01\0\x01\0\0\0\0".to_vec(),
+        );
+    let html = format!(
+        "<img src=\"cid:A.B@Example.COM\"><img src=\"cid:b\"><img src=\"{}\">",
+        data_url("image/jpeg", &jpeg())
+    );
+    let caps = Caps::default();
+    let mut i = input(html.as_bytes(), &caps);
+    i.resolver = Some(&parts);
+    i.asset_prefix = "m2-";
+    let body = run(&i);
+    let ids: Vec<&str> = body.assets.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(ids, ["m2-pic1", "m2-pic2", "m2-pic3"]);
+    assert!(ids.iter().all(|id| safe(id)), "{ids:?}");
+    assert!(body.blobs.iter().all(|b| safe(&b.asset)));
+}
+
+#[test]
+fn two_bodies_number_pictures_on() {
+    let caps = Caps::default();
+    let budget = Budget::new(Limits::default());
+    let mut state = BodyState::default();
+    let html1 = format!("<img src=\"{}\">", data_url("image/png", &png(16, 16)));
+    let html2 = format!("<img src=\"{}\">", data_url("image/png", &png(32, 32)));
+    let a = read_body(&input(html1.as_bytes(), &caps), &mut state, &budget);
+    let b = read_body(&input(html2.as_bytes(), &caps), &mut state, &budget);
+    assert_eq!(one_asset(&a).id, "pic1");
+    assert_eq!(one_asset(&b).id, "pic2");
+    assert_eq!(state.pictures, 2);
+}
+
+#[test]
+fn chrome_pictures_keep_their_page_order_numbers() {
+    let caps = Caps::default();
+    let html = format!(
+        "<body><nav><p><img src=\"{}\" alt=\"Nav\"></p><a href=\"/a\">A</a></nav>\
+         <main><h1>Title</h1><p><img src=\"{}\" alt=\"Main\"></p></main></body>",
+        data_url("image/png", &png(16, 16)),
+        data_url("image/png", &png(32, 32))
+    );
+    let mut i = input(html.as_bytes(), &caps);
+    i.chrome = Chrome::Move;
+    let body = run(&i);
+    let by_alt = |alt: &str| {
+        body.assets
+            .iter()
+            .find(|a| a.alt.as_deref() == Some(alt))
+            .map(|a| a.id.clone())
+    };
+    assert_eq!(by_alt("Nav").as_deref(), Some("pic1"));
+    assert_eq!(by_alt("Main").as_deref(), Some("pic2"));
+    // The main content comes first in the output, the numbers stay.
+    assert_eq!(media(&body), vec!["pic2".to_owned(), "pic1".to_owned()]);
+}
+
+#[test]
+fn hidden_picture_gives_no_asset() {
+    let bytes = png(16, 16);
+    let body = read(&format!(
+        "<p>Shown</p><p hidden><img src=\"{0}\"></p><img src=\"{0}\" style=\"display:none\">",
+        data_url("image/png", &bytes)
+    ));
+    assert!(body.assets.is_empty());
+    assert!(body.page.pictures.is_empty());
+}
+
+#[test]
+fn blob_bytes_are_charged_to_the_unpacked_budget() {
+    let bytes = png(16, 16);
+    let caps = Caps::default();
+    let html = format!(
+        "<p><img src=\"{}\" alt=\"A\"></p><p><img src=\"{}\" alt=\"B\"></p>",
+        data_url("image/png", &bytes),
+        data_url("image/png", &png(32, 32))
+    );
+    let limits = Limits {
+        max_unpacked_bytes: bytes.len() as u64,
+        ..Limits::default()
+    };
+    let body = read_body(
+        &input(html.as_bytes(), &caps),
+        &mut BodyState::default(),
+        &Budget::new(limits),
+    );
+    assert_eq!(body.assets.len(), 1, "the first fits, the second is over");
+    assert!(
+        body.losses
+            .iter()
+            .any(|l| l.why == LossReason::Limit && l.what.contains("unpacked")),
+        "{:?}",
+        body.losses
+    );
+    // The second picture stays marked.
+    assert!(matches!(
+        body.blocks.last(),
+        Some(Block::Paragraph { inlines, .. }) if matches!(&inlines[..], [Inline::Image { alt, .. }] if alt == "B")
+    ));
+}
+
+#[test]
+fn picture_inside_text_gets_its_media_after_the_paragraph() {
+    let body = read(&format!(
+        "<p>Our <img src=\"{}\" alt=\"logo\"> team</p>",
+        data_url("image/png", &png(16, 16))
+    ));
+    assert!(
+        matches!(
+            body.blocks.as_slice(),
+            [Block::Paragraph { .. }, Block::Media { asset, .. }] if asset == "pic1"
+        ),
+        "{:?}",
+        body.blocks
+    );
+    // A figure: the caption is the asset's caption too.
+    let body = read(&format!(
+        "<figure><img src=\"{}\"><figcaption>Sales by year</figcaption></figure>",
+        data_url("image/png", &png(16, 16))
+    ));
+    assert_eq!(one_asset(&body).caption.as_deref(), Some("Sales by year"));
+    // In a table cell: the cell's media.
+    let body = read(&format!(
+        "<table><tr><th>Item</th><th>Picture</th></tr><tr><td>Cup</td><td><img src=\"{}\"></td></tr></table>",
+        data_url("image/png", &png(16, 16))
+    ));
+    let Some(Block::Table { rows, .. }) = body.blocks.first() else {
+        panic!("{:?}", body.blocks)
+    };
+    assert_eq!(rows[1][1].media.len(), 1);
+    assert_eq!(rows[1][1].media[0].asset, "pic1");
+}
