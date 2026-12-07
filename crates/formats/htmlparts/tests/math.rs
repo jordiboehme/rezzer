@@ -328,8 +328,8 @@ fn svg_bytes_count_against_the_page_total_both_ways() {
 #[test]
 fn svg_foreign_object_html_is_read_in_place() {
     let w = walked(
-        "<p>Before <svg><foreignObject><div>INSIDE <b>bold</b></div></foreignObject></svg> \
-         after</p>",
+        "<p>Before <svg><rect width=\"1\"/><foreignObject><div>INSIDE <b>bold</b></div>\
+         </foreignObject></svg> after</p>",
     );
     let dump = format!("{:?}", w.blocks);
     assert!(dump.contains("INSIDE"), "{dump}");

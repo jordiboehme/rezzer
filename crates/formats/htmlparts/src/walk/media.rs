@@ -44,6 +44,9 @@ pub struct SvgFacts {
     /// its one raster image (then [`HPicture::src`] is that image's address).
     pub markup: Option<String>,
     pub over_total: bool,
+    /// The picture draws nothing the page holds (it is empty, or holds only references to
+    /// shapes outside it, as an icon of a sprite sheet does): no markup.
+    pub empty: bool,
     /// Addresses of other files its `use` elements name, as written: left out of the
     /// markup.
     pub refs: Vec<String>,

@@ -47,6 +47,9 @@ pub struct BodyState {
     pub pictures: u32,
     /// `data:` links listed so far (`data link <n>`).
     pub data_links: u32,
+    /// Video and audio elements listed so far (`video <n>`, `audio <n>`).
+    pub videos: u32,
+    pub audios: u32,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -317,7 +320,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         mapper.link_stop = Some(stop.get().unwrap_or("time"));
     }
     let mut blocks = mapper.blocks(walked.blocks);
+    mapper.media_before = (state.videos, state.audios);
     mapper.media(walked.listed);
+    state.videos = state.videos.saturating_add(mapper.videos);
+    state.audios = state.audios.saturating_add(mapper.audios);
     if mapper.stopped {
         l.cut(
             losses::BODY,
@@ -416,6 +422,18 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
                 mapper.svg_over_total, caps.max_svg_bytes
             ),
             LossReason::Limit,
+        );
+    }
+    if mapper.svg_empty > 0 {
+        l.info(
+            assets::PICTURES,
+            format!(
+                "{} inline SVG pictures draw nothing the page holds (they are empty, or hold \
+                 only references to shapes outside them); no asset was made, their alt text and \
+                 drawn text are kept",
+                mapper.svg_empty
+            ),
+            LossReason::NotImplemented,
         );
     }
     if mapper.videos > 0 || mapper.audios > 0 {

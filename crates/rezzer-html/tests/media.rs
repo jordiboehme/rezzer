@@ -492,3 +492,51 @@ fn video_is_listed_and_its_poster_is_a_picture() {
          read"
     );
 }
+
+#[test]
+fn svg_that_draws_nothing_the_page_holds_is_no_asset() {
+    // An icon of a sprite sheet: its only shape is elsewhere in the page.
+    let b = read(
+        "<svg style=\"display:none\"><symbol id=\"icon-search\"><path d=\"M0 0\"/></symbol>\
+         </svg><p>Find <svg aria-label=\"Search\"><use href=\"#icon-search\"/></svg> here</p>",
+    );
+    assert!(b.assets.is_empty(), "{:?}", b.assets);
+    assert!(b.page.pictures.is_empty());
+    assert_eq!(plain_text(&paragraph_inlines(&b)), "Find Search here");
+    let l = one_loss(&b, "draw nothing", LossReason::NotImplemented);
+    assert!(l.what.starts_with("1 "), "{}", l.what);
+    one_loss(&b, "outside the picture", LossReason::NotImplemented);
+    // An empty svg (a chart a script fills) too; a use of a shape inside it draws.
+    let b = read("<p><svg width=\"100\"></svg></p>");
+    assert!(b.assets.is_empty());
+    one_loss(&b, "draw nothing", LossReason::NotImplemented);
+    let b = read("<p><svg><defs><circle id=\"c\" r=\"1\"/></defs><use href=\"#c\"/></svg></p>");
+    assert_eq!(b.assets.len(), 1);
+    assert!(losses_with(&b, "draw nothing").is_empty());
+}
+
+#[test]
+fn media_names_count_on_across_bodies() {
+    let caps = Caps::default();
+    let budget = Budget::new(Limits::default());
+    let mut state = BodyState::default();
+    let page = b"<video src=\"https://v.example/a.mp4\"></video>";
+    let first = read_body(&input(page, &caps), &mut state, &budget);
+    let second = read_body(&input(page, &caps), &mut state, &budget);
+    assert_eq!(first.embedded[0].name, "video 1");
+    assert_eq!(second.embedded[0].name, "video 2");
+}
+
+#[test]
+fn a_script_address_is_found_behind_controls_and_case_only() {
+    // Tab and newline inside the scheme and spaces before it do not hide a script address;
+    // a character no scheme holds ends the look (no scheme, so the address is kept).
+    let b = read(
+        "<p><svg><rect width=\"1\"/><a href=\" &#10;jav&#9;aScript:TOKA()\"><text>u</text></a>\
+         <a href=\"java script:x\"><text>t</text></a></svg></p>",
+    );
+    let svg = blob_text(&b, &b.assets[0].id);
+    assert!(!svg.contains("TOKA"), "{svg}");
+    assert!(!json(&b).contains("TOKA"));
+    assert!(svg.contains("java script:x"), "{svg}");
+}

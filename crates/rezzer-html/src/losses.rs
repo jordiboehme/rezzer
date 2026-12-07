@@ -368,7 +368,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
             crate::assets::PICTURES,
             format!(
                 "{svg_scripts} scripts, event handlers, script addresses and style code that \
-                 loads other files were left out of the inline SVG pictures; they are not run"
+                 imports other style sheets or may run code were left out of the inline SVG \
+                 pictures; they are not run"
             ),
             LossReason::NotImplemented,
         );

@@ -59,13 +59,23 @@ fn animation(local: &str) -> bool {
 /// The scheme of an address as a URL parser reads it: leading controls and spaces skipped,
 /// tab and line breaks removed anywhere, lower case.
 pub(crate) fn clean_scheme(v: &str) -> Option<String> {
-    let cleaned: String = v
+    let mut out = String::new();
+    for c in v
         .trim_start_matches(|c: char| c <= ' ')
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .take(64)
-        .collect();
-    crate::scheme(&cleaned)
+    {
+        if c == ':' {
+            out.push(':');
+            return crate::scheme(&out);
+        }
+        // A character no scheme holds ends the look: there is no scheme.
+        if !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+            return None;
+        }
+        out.push(c);
+    }
+    None
 }
 
 /// True for an address that runs a script.
@@ -163,6 +173,9 @@ pub(super) struct Clean {
     /// In-page `use` references to shapes outside the `svg`, and `data:` references of a
     /// `use` or other element (no `image`, no `a`): left out of the bytes.
     pub(super) refs_out: u32,
+    /// An element that draws was kept: a shape, text, or a `use` whose reference was kept,
+    /// outside `defs` and the other containers that are not drawn where they stand.
+    pub(super) drawn: bool,
 }
 
 /// What the first pass over an `svg` finds.
@@ -227,6 +240,7 @@ impl Walker<'_> {
             inlines: f.inlines,
             markup: None,
             over_total: false,
+            empty: false,
             refs: Vec::new(),
         };
         // One raster image and nothing drawn: the picture is that image.
@@ -238,7 +252,13 @@ impl Walker<'_> {
         } else {
             let mut clean = Clean::default();
             match self.serialise(id, &f.id_set, &mut facts.refs, &mut clean, tick)? {
-                Some(m) => facts.markup = Some(m),
+                // A picture that draws nothing the page holds (empty, or only references to
+                // shapes outside it) is no picture to look at: no bytes.
+                Some(_) if !clean.drawn => facts.empty = true,
+                Some(m) => {
+                    self.svg_bytes = self.svg_bytes.saturating_add(m.len());
+                    facts.markup = Some(m);
+                }
                 None => facts.over_total = true,
             }
             self.svg_scripts = self.svg_scripts.saturating_add(clean.scripts);
@@ -416,13 +436,14 @@ impl Walker<'_> {
         tick: &mut dyn FnMut() -> bool,
     ) -> Option<Option<String>> {
         enum S<'t> {
-            Enter(NodeId),
+            /// A node, and whether it stands in a container that is not drawn in place.
+            Enter(NodeId, bool),
             Exit(&'t str),
         }
         let tree = self.tree;
         let room = self.max_svg_bytes.saturating_sub(self.svg_bytes);
         let mut out = String::new();
-        let mut stack = vec![S::Enter(root)];
+        let mut stack = vec![S::Enter(root, false)];
         while let Some(s) = stack.pop() {
             if out.len() > room {
                 return Some(None);
@@ -434,8 +455,9 @@ impl Walker<'_> {
                     out.push('>');
                     continue;
                 }
-                S::Enter(n) => n,
+                S::Enter(n, d) => (n, d),
             };
+            let (n, in_defs) = n;
             if n != root && !tick() {
                 return None;
             }
@@ -456,7 +478,7 @@ impl Walker<'_> {
             }
             if e.ns != Ns::Svg {
                 // Not SVG (HTML in a title, or another vocabulary): its text only.
-                stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c)));
+                stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c, in_defs)));
                 continue;
             }
             if local == "foreignObject" || !safe_name(local) {
@@ -486,6 +508,8 @@ impl Walker<'_> {
                 out.push_str(XLINK_NS);
                 out.push('"');
             }
+            // A `use` draws only when its reference is kept.
+            let mut kept_ref = false;
             for (name, value) in &e.attrs {
                 work::add(1 + (name.len() + value.len()) as u64 / 64);
                 let lower = name.to_ascii_lowercase();
@@ -531,6 +555,7 @@ impl Walker<'_> {
                                     clean.refs_out = clean.refs_out.saturating_add(1);
                                     continue;
                                 }
+                                kept_ref = true;
                             } else if clean_scheme(v).as_deref() == Some("data") {
                                 clean.refs_out = clean.refs_out.saturating_add(1);
                                 continue;
@@ -550,14 +575,17 @@ impl Walker<'_> {
                 out.push('"');
             }
             out.push('>');
+            let defs = in_defs || not_drawn(local);
+            if !defs && !draws_nothing(local) && (local != "use" || kept_ref) {
+                clean.drawn = true;
+            }
             stack.push(S::Exit(local));
-            stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c)));
+            stack.extend(tree.children(n).iter().rev().map(|&c| S::Enter(c, defs)));
         }
         if out.len() > room {
             return Some(None);
         }
         work::add(out.len() as u64 / 64);
-        self.svg_bytes = self.svg_bytes.saturating_add(out.len());
         Some(Some(out))
     }
 }

@@ -184,6 +184,11 @@ pub(crate) struct Mapper<'a> {
     pub(crate) formulas_without_tex: u32,
     /// Inline SVG pictures not serialised: the page's SVG total was reached.
     pub(crate) svg_over_total: u32,
+    /// Inline SVG pictures that draw nothing the page holds: no asset.
+    pub(crate) svg_empty: u32,
+    /// Audio and video elements of the bodies before this one (`BodyState`), so the names
+    /// count on across them.
+    pub(crate) media_before: (u32, u32),
     /// Audio and video elements listed, by kind.
     pub(crate) videos: u32,
     pub(crate) audios: u32,
@@ -252,6 +257,8 @@ impl<'a> Mapper<'a> {
             picture_lists: Vec::new(),
             formulas_without_tex: 0,
             svg_over_total: 0,
+            svg_empty: 0,
+            media_before: (0, 0),
             videos: 0,
             audios: 0,
             media_unusable: 0,
@@ -1278,6 +1285,8 @@ impl<'a> Mapper<'a> {
         } else {
             if svg.over_total {
                 self.svg_over_total = self.svg_over_total.saturating_add(1);
+            } else if svg.empty {
+                self.svg_empty = self.svg_empty.saturating_add(1);
             }
             self.alt_text(p.alt, out);
         }
@@ -1380,10 +1389,10 @@ impl<'a> Mapper<'a> {
             } = l;
             let n = if kind == "video" {
                 self.videos = self.videos.saturating_add(1);
-                self.videos
+                self.videos.saturating_add(self.media_before.0)
             } else {
                 self.audios = self.audios.saturating_add(1);
-                self.audios
+                self.audios.saturating_add(self.media_before.1)
             };
             let roles = src
                 .into_iter()
