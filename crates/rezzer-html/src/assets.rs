@@ -1318,6 +1318,8 @@ impl<'a> Pictures<'a> {
         match found.stop {
             Some(ScanStop::Time) => budget.note_time_stop(),
             Some(ScanStop::Stopped(limit)) => self.scan_stopped = Some(limit),
+            // The pictures after this one are told as not scanned for the cancel.
+            Some(ScanStop::CancelledDuring) => self.scan_stopped = Some("cancelled"),
             _ => {}
         }
         if let Some(a) = self.assets.get_mut(i) {
@@ -1443,6 +1445,12 @@ impl<'a> Pictures<'a> {
                         .to_string(),
                     LossReason::Limit,
                 ),
+                ScanStop::CancelledDuring => (
+                    "the read was cancelled while the picture was scanned for codes; the codes \
+                     read until then are kept, others may be missing"
+                        .to_string(),
+                    LossReason::Limit,
+                ),
                 ScanStop::Internal => (
                     "the barcode reader stopped with an internal error; the picture was not \
                      scanned for codes to the end"
@@ -1456,10 +1464,15 @@ impl<'a> Pictures<'a> {
             l.info(
                 &place(list[0]),
                 format!(
-                    "pictures of a kind not scanned for codes: {} ({}); only PNG and JPEG \
-                     pictures are read for barcodes and QR codes",
+                    "pictures of a kind not scanned for codes: {} ({}); only {} pictures are \
+                     read for barcodes and QR codes",
                     count_of(list.len(), &format!("{kind} picture")),
-                    self.numbers(list)
+                    self.numbers(list),
+                    if kind.contains("JPEG") {
+                        "baseline and progressive 8-bit JPEG and PNG"
+                    } else {
+                        "PNG and JPEG"
+                    }
                 ),
                 LossReason::Unsupported,
             );

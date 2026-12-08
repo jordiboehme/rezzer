@@ -544,9 +544,15 @@ fn a_header_over_the_pixel_limit_is_said_without_decoding() {
 fn truncated_pictures_are_damaged() {
     let png = qr_png(URL);
     let jpeg = qr_jpeg(URL);
+    // A JPEG cut ten bytes into its data, under its floor. (A JPEG cut over its floor is
+    // decoded, see `jpeg_without_end_marker`.)
+    let sos = jpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xda])
+        .expect("scan");
     for (name, bytes, mime) in [
         ("png", png[..png.len() / 2].to_vec(), "image/png"),
-        ("jpeg", jpeg[..jpeg.len() / 2].to_vec(), "image/jpeg"),
+        ("jpeg", jpeg[..sos + 10 + 10].to_vec(), "image/jpeg"),
         // A PNG cut inside its header chunk.
         ("png head", png[..30].to_vec(), "image/png"),
         // A JPEG of only its start.
@@ -1274,7 +1280,8 @@ fn a_cancel_stops_a_running_scan() {
         u64::MAX,
         &|| true,
     );
-    assert_eq!(s.stop, Some(ScanStop::Stopped("cancelled")));
+    // A cancel seen inside the scan is its own stop: the codes read until then are kept.
+    assert_eq!(s.stop, Some(ScanStop::CancelledDuring));
     assert!(s.codes.is_empty());
 }
 
@@ -1360,20 +1367,270 @@ fn jpeg_without_end_marker() {
     assert_eq!(s.stop, None);
     assert_eq!(s.codes.len(), 1);
     assert_eq!(s.codes[0].text.as_deref(), Some(URL));
+    // Ruling of fix round 2: every JPEG decodes non-strict. A cut file over its floor is
+    // scanned (strict decoding refused it); the gray the decoder fills in cannot make a
+    // wrong code.
     let cut = jpeg[..jpeg.len() * 3 / 4].to_vec();
     let s = scan(&cut, "image/jpeg", &barcodes::Limits::default());
-    assert_eq!(s.stop, Some(ScanStop::Damaged));
-    // A thumbnail (a whole small JPEG) inside APP1, then the cut picture.
-    let thumb = jpeg_gray(&[255u8; 64], 8, 8);
+    assert_eq!(s.stop, None);
+    assert!(s.codes.iter().all(|c| c.text.as_deref() == Some(URL)));
+}
+
+/// A thumbnail (a whole small JPEG with data and an end marker) inside APP1 is skipped by
+/// its length: the floor counts the picture's own scan, so a frame of no data after it is
+/// damaged.
+#[test]
+fn a_thumbnail_does_not_feed_the_floor() {
+    let thumb = qr_jpeg(URL);
     let mut app1 = vec![0xff, 0xe1];
     app1.extend(((2 + 6 + thumb.len()) as u16).to_be_bytes());
     app1.extend(b"Exif\0\0");
     app1.extend(&thumb);
-    let mut with_thumb = vec![0xff, 0xd8];
-    with_thumb.extend(&app1);
-    with_thumb.extend(&cut[2..]);
-    let s = scan(&with_thumb, "image/jpeg", &barcodes::Limits::default());
+    let bomb = jpeg_dc_floor(2_000, 2_000, 8);
+    let mut j = vec![0xff, 0xd8];
+    j.extend(&app1);
+    j.extend(&bomb[2..]);
+    let before = steps();
+    let s = scan(&j, "image/jpeg", &barcodes::Limits::default());
     assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert_eq!(steps().1, before.1);
+}
+
+/// N1: only entropy bytes count for the floor: bytes after the end marker and marker
+/// segments between the data (COM padding) do not.
+#[test]
+fn padding_does_not_feed_the_jpeg_floor() {
+    // 10,000 by 10,000 needs 195,313 entropy bytes.
+    let mut zeros = jpeg_dc_floor(10_000, 10_000, 8);
+    zeros.extend(vec![0u8; 195_400]);
+    let mut com = jpeg_dc_floor(10_000, 10_000, 8);
+    let eoi = com.len() - 2;
+    let mut pad = Vec::new();
+    for _ in 0..4 {
+        pad.extend([0xff, 0xfe]);
+        pad.extend(65_000u16.to_be_bytes());
+        pad.extend(vec![b'x'; 64_998]);
+    }
+    com.splice(eoi..eoi, pad);
+    for (name, j) in [("zeros after the end", zeros), ("COM padding", com)] {
+        let before = steps();
+        let s = scan(&j, "image/jpeg", &barcodes::Limits::default());
+        let after = steps();
+        assert_eq!(s.stop, Some(ScanStop::Damaged), "{name}");
+        assert_eq!(after.1, before.1, "{name}");
+        assert_eq!(s.held, 0, "{name}");
+    }
+    // Restart markers and stuffed bytes inside the data: a stuffed FF 00 is one byte.
+    let (w, h) = (512, 512);
+    let floor = w * h / 64 / 8;
+    let at = jpeg_dc_floor(w as u32, h as u32, floor);
+    assert_eq!(
+        scan(&at, "image/jpeg", &barcodes::Limits::default()).stop,
+        None
+    );
+}
+
+/// N3: junk bytes between header segments are skipped, as libjpeg and the decoder do.
+#[test]
+fn junk_between_jpeg_segments_is_skipped() {
+    let jpeg = qr_jpeg(URL);
+    // After the quantization table (SOI 2 bytes, DQT 69 bytes).
+    let mut j = jpeg[..71].to_vec();
+    j.extend([0, 0, 0, 0]);
+    j.extend(&jpeg[71..]);
+    let s = scan(&j, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, None);
+    assert_eq!(s.codes.len(), 1);
+}
+
+/// N4: the floor comes before the room: a tiny file of a huge frame is damaged, whatever
+/// its decode would need.
+#[test]
+fn the_floor_is_checked_before_the_room() {
+    let bomb = jpeg_dc_floor(10_000, 10_000, 8);
+    let s = scan_with(
+        &bomb,
+        "image/jpeg",
+        &barcodes::Limits::default(),
+        1_000,
+        &|| false,
+    );
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    let png = png_header_only(10_000, 10_000);
+    let s = scan_with(
+        &png,
+        "image/png",
+        &barcodes::Limits::default(),
+        1_000,
+        &|| false,
+    );
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+}
+
+/// N5: the gray buffer of a full PNG never holds more than the picture.
+#[test]
+fn png_gray_buffer_stops_at_the_picture() {
+    let (gray, w, h) = qr_gray(URL, 4);
+    let s = scan(
+        &png_of(png::ColorType::Grayscale, &gray, w, h),
+        "image/png",
+        &barcodes::Limits::default(),
+    );
+    assert_eq!(s.codes.len(), 1);
+    assert_eq!(s.held, u64::from(w) * u64::from(h));
+}
+
+/// N9 (MF5): image data exactly at the PNG floor is decoded (here two rows arrive before
+/// the data ends); one byte under it is not.
+#[test]
+fn png_exactly_at_the_floor_is_decoded() {
+    // 1000 by 2077 gray: ceil(2,077,000 / 1032) = 2013 bytes; a stored stream of two rows
+    // (2 x 1001 bytes) is 2002 + 11 = 2013 bytes.
+    let (w, h) = (1_000u32, 2_077u32);
+    assert_eq!((u64::from(w) * u64::from(h)).div_ceil(1032), 2013);
+    let at = png_raw(w, h, 8, 0, 0, &vec![0u8; 2002]);
+    let s = scan(&at, "image/png", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert!(s.held >= u64::from(w), "{}", s.held);
+    let under = png_raw(w, h, 8, 0, 0, &vec![0u8; 2001]);
+    let s = scan(&under, "image/png", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert_eq!(s.held, 0);
+}
+
+/// A baseline YCbCr JPEG whose components come in separate scans, as `cjpeg -scans`
+/// writes it: one scan a component, each block DC and end of block.
+fn jpeg_separate_scans(planes: &[&[u8]], w: u32, h: u32) -> Vec<u8> {
+    let n = planes.len() as u8;
+    let mut v = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, 8];
+    v.extend([1u8; 63]);
+    v.extend([0xff, 0xc0]);
+    v.extend((8 + 3 * u16::from(n)).to_be_bytes());
+    v.push(8);
+    v.extend((h as u16).to_be_bytes());
+    v.extend((w as u16).to_be_bytes());
+    v.push(n);
+    for c in 0..n {
+        v.extend([c + 1, 0x11, 0]);
+    }
+    v.extend([0xff, 0xc4, 0, 31, 0x00]);
+    v.extend([0u8, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend(0u8..12);
+    v.extend([0xff, 0xc4, 0, 20, 0x10, 1]);
+    v.extend([0u8; 15]);
+    v.push(0x00);
+    let dc: [(u32, u32); 12] = [
+        (0b00, 2),
+        (0b010, 3),
+        (0b011, 3),
+        (0b100, 3),
+        (0b101, 3),
+        (0b110, 3),
+        (0b1110, 4),
+        (0b11110, 5),
+        (0b111110, 6),
+        (0b1111110, 7),
+        (0b11111110, 8),
+        (0b111111110, 9),
+    ];
+    for (c, plane) in planes.iter().enumerate() {
+        v.extend([0xff, 0xda, 0, 8, 1, c as u8 + 1, 0x00, 0, 63, 0]);
+        let mut bits = Bits::default();
+        let mut prev = 0i32;
+        for by in 0..h / 8 {
+            for bx in 0..w / 8 {
+                let level = i32::from(plane[(by * 8 * w + bx * 8) as usize]) - 128;
+                let diff = level - prev;
+                prev = level;
+                let cat = 32 - diff.unsigned_abs().leading_zeros();
+                let (code, len) = dc[cat as usize];
+                bits.put(code, len);
+                if cat > 0 {
+                    let value = if diff >= 0 {
+                        diff as u32
+                    } else {
+                        (diff + (1 << cat) - 1) as u32
+                    };
+                    bits.put(value, cat);
+                }
+                bits.put(0, 1);
+            }
+        }
+        bits.flush();
+        v.extend(bits.out);
+    }
+    v.extend([0xff, 0xd9]);
+    v
+}
+
+/// The need of a JPEG as `scan_with` reports it with no room.
+fn need_of(j: &[u8]) -> u64 {
+    match scan_with(j, "image/jpeg", &barcodes::Limits::default(), 0, &|| false).stop {
+        Some(ScanStop::OverRoom { need, room: 0 }) => need,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// N2 and N9 (MF7): a sequential JPEG whose first scan holds fewer components than the
+/// frame, and a progressive one, hold the coefficients of every block (128 bytes a block):
+/// the room counts them, both ways.
+#[test]
+fn coefficients_count_in_the_room() {
+    let (gray, w, h) = qr_gray(URL, 8);
+    let flat = vec![128u8; gray.len()];
+    let blocks = u64::from(w / 8) * u64::from(h / 8);
+    let interleaved = jpeg_planes(&[&gray, &flat, &flat], w, h, None);
+    let separate = jpeg_separate_scans(&[&gray, &flat, &flat], w, h);
+    let s = scan(&separate, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.codes.len(), 1, "{:?}", s.stop);
+    assert_eq!(need_of(&separate), need_of(&interleaved) + 3 * blocks * 128);
+    let need = need_of(&separate);
+    let limits = barcodes::Limits::default();
+    assert_eq!(
+        scan_with(&separate, "image/jpeg", &limits, need, &|| false).stop,
+        None
+    );
+    assert_eq!(
+        scan_with(&separate, "image/jpeg", &limits, need - 1, &|| false).stop,
+        Some(ScanStop::OverRoom {
+            need,
+            room: need - 1
+        })
+    );
+    // Progressive: the DC-only floor picture against a baseline gray of the same size.
+    let progressive = jpeg_dc_floor(w, h, (blocks as usize).div_ceil(8));
+    let baseline = jpeg_gray(&vec![128u8; gray.len()], w, h);
+    assert_eq!(need_of(&progressive), need_of(&baseline) + blocks * 128);
+}
+
+/// N7: the loss of a JPEG kind does not say that JPEG pictures are read.
+#[test]
+fn jpeg_kind_loss_says_which_jpegs_are_read() {
+    let jpeg = qr_jpeg(URL);
+    let sof = jpeg
+        .windows(2)
+        .position(|w| w == [0xff, 0xc0])
+        .expect("frame");
+    let mut j = jpeg.clone();
+    j[sof + 1] = 0xc3;
+    let body = read(&format!(
+        "<p><img src=\"{}\" alt=q></p>",
+        data_url("image/jpeg", &j)
+    ));
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 1, "{:?}", body.losses);
+    assert!(
+        losses[0]
+            .what
+            .contains("only baseline and progressive 8-bit JPEG and PNG pictures"),
+        "{:?}",
+        losses[0]
+    );
+    assert!(
+        !losses[0].what.contains("only PNG and JPEG"),
+        "{:?}",
+        losses[0]
+    );
 }
 
 /// Finding 5: CMYK (Adobe transform 0) and YCCK (transform 2) JPEGs are read through RGB.

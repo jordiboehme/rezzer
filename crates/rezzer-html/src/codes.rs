@@ -79,6 +79,9 @@ pub enum ScanStop {
     Time,
     /// The decoder or the barcode reader stopped with an internal error.
     Internal,
+    /// The read was cancelled while the picture was scanned; the codes read until then are
+    /// kept.
+    CancelledDuring,
     /// The read stopped before this picture was scanned, or while it was: `cancelled`,
     /// `time` (the read's time limit) or `scan time` (the time of all scans of the read).
     Stopped(&'static str),
@@ -109,8 +112,10 @@ impl Scanned {
 }
 
 /// The scan time of one read, as the PDF reader gives it: all scans together a quarter of
-/// the read's time, ending an eighth of it before the read's end, and one picture at most
-/// min(10 s, the read's time / 12), never more than the scan time left.
+/// the read's time, ending an eighth of it before the read's end, and one picture's barcode
+/// scan at most min(10 s, the read's time / 12), never more than the scan time left. The
+/// picture's decode comes before its scan and is not part of that time; the data floor and
+/// the memory room bound it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanClock {
     max: Duration,
@@ -179,7 +184,7 @@ pub fn scan(bytes: &[u8], mime: &str, limits: &barcodes::Limits) -> Scanned {
 
 /// Scans the picture `bytes` of type `mime` (as typed from the bytes) for codes within
 /// `limits`, with `room` bytes for the decode and the scan. `stop` is asked before each
-/// decoder call (a cancel): it ends the scan as `Stopped("cancelled")` with the codes found.
+/// decoder call (a cancel): it ends the scan as `CancelledDuring` with the codes found.
 /// Never panics: a panic of a decoder is an internal stop.
 pub fn scan_with(
     bytes: &[u8],
@@ -208,7 +213,7 @@ pub fn scan_with(
     };
     let (found, s) = match barcodes::decode_until(&scan, limits, stop) {
         Ok(s) => (s.codes, None),
-        Err(barcodes::Stop::Time(s)) if stop() => (s.codes, Some(ScanStop::Stopped("cancelled"))),
+        Err(barcodes::Stop::Time(s)) if stop() => (s.codes, Some(ScanStop::CancelledDuring)),
         Err(barcodes::Stop::Time(s)) => (s.codes, Some(ScanStop::Time)),
         Err(barcodes::Stop::TooLarge { pixels, max }) => {
             return Scanned::stopped(ScanStop::TooLarge { pixels, max }, held);
@@ -408,11 +413,13 @@ fn png_gray(
     let (w, h) = (u64::from(f.width), u64::from(f.height));
     check_size(w, h, limits.max_pixels)?;
     let pixels = w * h;
-    check_room(pixels, pixels, limits, room)?;
+    // The floor before the room: a file too small for its frame is damaged, whatever its
+    // decode would need.
     let raw = pixels.saturating_mul(f.bits).div_ceil(8);
     if f.data < raw.div_ceil(PNG_MAX_EXPANSION) {
         return Err(ScanStop::Damaged);
     }
+    check_room(pixels, pixels, limits, room)?;
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(png_stop)?;
@@ -449,6 +456,11 @@ fn png_gray(
                 let start = gray.len();
                 if start + stride > total {
                     return Err(ScanStop::Damaged);
+                }
+                // Doubles as a growing Vec does, but never past the picture.
+                if gray.capacity() < start + stride {
+                    let to = (2 * gray.capacity()).max(start + stride).min(total);
+                    gray.reserve_exact(to - start);
                 }
                 gray.resize(start + stride, 255);
                 *held = (*held).max(gray.capacity() as u64);
@@ -489,10 +501,13 @@ struct JpegFacts {
     height: u64,
     /// The sampling factors of each component.
     sampling: Vec<(u8, u8)>,
-    /// Bytes after the first start of scan's header, a final end marker not counted.
+    /// Components in the first scan. Fewer than the frame's means the decoder holds the
+    /// coefficients of every block until the last scan.
+    first_scan: usize,
+    /// Entropy-coded bytes from the first start of scan to the first end marker: a stuffed
+    /// `FF 00` is one byte; restart markers, marker segments between scans (headers of later
+    /// scans, tables, comments) and everything after the end marker do not count.
     entropy: u64,
-    /// An end marker follows the first start of scan.
-    whole: bool,
 }
 
 /// Walks the segments of a JPEG by their lengths up to the first start of scan, so an
@@ -504,8 +519,12 @@ fn jpeg_facts(b: &[u8]) -> Option<JpegFacts> {
     let mut frame: Option<JpegFacts> = None;
     let start = loop {
         crate::work::add(1);
+        // Bytes other than FF where a marker is due are skipped to the next FF, as libjpeg
+        // (with a warning) and the decoder do.
         if *b.get(at)? != 0xff {
-            return None;
+            let skip = b.get(at..)?.iter().position(|&x| x == 0xff)?;
+            crate::work::add(skip as u64 / BYTES_PER_STEP);
+            at += skip;
         }
         // Fill bytes before a marker.
         while b.get(at + 1) == Some(&0xff) {
@@ -534,21 +553,53 @@ fn jpeg_facts(b: &[u8]) -> Option<JpegFacts> {
                 width: w,
                 height: h,
                 sampling,
+                first_scan: 0,
                 entropy: 0,
-                whole: false,
             });
         }
         if m == 0xda {
+            frame.as_mut()?.first_scan = usize::from(*body.first()?);
             break at + 2 + len;
         }
         at += 2 + len;
     };
     let mut f = frame?;
-    let rest = b.get(start..)?;
-    crate::work::add(rest.len() as u64 / BYTES_PER_STEP);
-    f.entropy = (rest.len() - if rest.ends_with(&[0xff, 0xd9]) { 2 } else { 0 }) as u64;
-    f.whole = rest.windows(2).any(|w| w == [0xff, 0xd9]);
+    f.entropy = jpeg_entropy(b.get(start..)?);
     Some(f)
+}
+
+/// The entropy-coded bytes of `data` (from the first scan's data on), as `JpegFacts::entropy`
+/// counts them.
+fn jpeg_entropy(data: &[u8]) -> u64 {
+    crate::work::add(data.len() as u64 / BYTES_PER_STEP);
+    let (mut at, mut entropy) = (0usize, 0u64);
+    while let Some(ff) = data
+        .get(at..)
+        .and_then(|r| r.iter().position(|&x| x == 0xff))
+    {
+        entropy += ff as u64;
+        at += ff;
+        match data.get(at + 1) {
+            // A lone FF at the end.
+            None => return entropy,
+            Some(0x00) => {
+                entropy += 1;
+                at += 2;
+            }
+            // Fill bytes before a marker.
+            Some(0xff) => at += 1,
+            // The restarts and TEM carry no length.
+            Some(&m) if m == 0x01 || (0xd0..=0xd7).contains(&m) => at += 2,
+            Some(0xd9) => return entropy,
+            Some(_) => {
+                let Some(len) = data.get(at + 2..at + 4) else {
+                    return entropy;
+                };
+                at += 2 + usize::from(u16::from_be_bytes([len[0], len[1]]));
+            }
+        }
+    }
+    entropy + data.len().saturating_sub(at) as u64
 }
 
 /// The kind of a JPEG frame the decoder does not read, by its marker and precision.
@@ -628,21 +679,23 @@ fn jpeg_gray(
     };
     let blocks = jpeg_blocks(&f).ok_or(ScanStop::Damaged)?;
     let pixels = f.width * f.height;
-    // The output, a gray copy when it is RGB, and for a progressive frame the coefficients
-    // of every block (64 of 2 bytes each), which the decoder holds whole.
-    let mut decode = pixels * channels + if channels == 3 { pixels } else { 0 };
-    if f.sof == 0xc2 {
-        decode = decode.saturating_add(blocks.saturating_mul(128));
-    }
-    check_room(decode, pixels, limits, room)?;
+    // The floor before the room: a file too small for its frame is damaged, whatever its
+    // decode would need.
     if f.entropy < jpeg_floor(blocks) {
         return Err(ScanStop::Damaged);
     }
-    // Without its end marker the data may be cut short, which a decoder that is not strict
-    // fills with gray: such a file is decoded strictly, and is damaged only when that fails.
-    let options = options
-        .jpeg_set_out_colorspace(out)
-        .set_strict_mode(!f.whole);
+    // The output, a gray copy when it is RGB, and the coefficients of every block (64 of 2
+    // bytes each), which the decoder holds whole for a progressive frame and for a frame
+    // whose first scan does not hold every component.
+    let mut decode = pixels * channels + if channels == 3 { pixels } else { 0 };
+    if f.sof == 0xc2 || f.first_scan < f.sampling.len() {
+        decode = decode.saturating_add(blocks.saturating_mul(128));
+    }
+    check_room(decode, pixels, limits, room)?;
+    // Not strict, with or without an end marker: strict decoding refuses real files and
+    // stops no bomb. Data cut short is filled with gray, which cannot make a wrong code; the
+    // floor and the room bound the work.
+    let options = options.jpeg_set_out_colorspace(out);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
     let pixels_out = decoder.decode().map_err(|_| ScanStop::Damaged)?;
