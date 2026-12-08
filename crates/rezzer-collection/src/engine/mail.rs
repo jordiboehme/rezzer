@@ -259,8 +259,9 @@ impl Ctx<'_> {
     /// mail's own new files ([`own_created`]).
     ///
     /// A mail file in a plain folder (`folder`, its mailbox path) reads with that folder and
-    /// the role of its name ([`mailstore::mailbox_role`], not recognized: `Sent` for a Sent
-    /// name, else `Unknown`); an `.emlx` there is framed by its count line as a mailbox's is.
+    /// role `Unknown` (a plain folder's name is no layout); an `.emlx` there is framed by its
+    /// count line as a mailbox's is, and one whose count line asks for more than the file holds
+    /// is read from the bytes after it with a Damaged loss.
     pub(super) fn mail_unit<'w>(
         &self,
         item: &'w UnitItem,
@@ -273,7 +274,7 @@ impl Ctx<'_> {
         e.sha256 = Some(source.sha256.clone());
         // A mailbox's message reads with its mailbox: its format, name and role.
         let mailbox = item.mail.as_deref();
-        let format = match mailbox {
+        let mut format = match mailbox {
             Some(m) => m.source_format,
             None if source.format == FormatId::Emlx => SourceFormat::Emlx,
             None => SourceFormat::Eml,
@@ -305,6 +306,24 @@ impl Ctx<'_> {
             notes.extend(note);
             framed = frame;
             bytes = &framed;
+        } else if format == SourceFormat::Emlx
+            && let Some((count, start)) = mailstore::emlx_count_line(bytes)
+            && count > (bytes.len() - start) as u64
+        {
+            // A count line that asks for more than the file holds: the message is read from
+            // what is there, as a plain message, and the document says why.
+            notes.push(Loss {
+                location: "document".to_string(),
+                what: format!(
+                    "count line says {count} bytes, the file has {}; the message is read from \
+                     the bytes that are there",
+                    bytes.len() - start
+                ),
+                why: LossReason::Damaged,
+                severity: Severity::Warning,
+            });
+            bytes = &bytes[start..];
+            format = SourceFormat::Eml;
         }
         // What the walk found about the message (an mbox line), for its document.
         for note in mailbox.map_or(&[][..], |m| m.notes.as_slice()) {
@@ -334,10 +353,11 @@ impl Ctx<'_> {
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
         } else if let Some(path) = folder {
+            // A plain folder is no known layout: its name gives the folder, never a direction.
             if !path.0.is_empty() {
                 ctx.folders = vec![path.clone()];
             }
-            ctx.role = mailstore::mailbox_role(path, false);
+            ctx.role = MailboxRole::Unknown;
         }
         let parts = self.partial_files(item, &source.name);
         ctx.partial = parts.as_ref().map(|f| f as &(dyn PartialFiles + Sync));

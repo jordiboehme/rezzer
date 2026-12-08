@@ -41,7 +41,10 @@ use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
-pub(crate) use mailbox::{MBOX_MESSAGE_NAME, mbox_file_segment, mbox_message};
+pub(crate) use mailbox::{
+    LooseMet, MBOX_MESSAGE_NAME, fold_loose, loose_hash, loose_item, mbox_file_segment,
+    mbox_message,
+};
 #[cfg(feature = "mail")]
 pub use mailbox::{
     MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,

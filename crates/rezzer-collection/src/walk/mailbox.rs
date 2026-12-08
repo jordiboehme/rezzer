@@ -316,6 +316,136 @@ fn fold<T>(
     (out, failed)
 }
 
+/// The mail item of a loose mail file of a plain folder with the mailbox path `path`, `format`
+/// `.eml` or `.emlx`: from its header block (counted in [`header_blocks_read`], at most
+/// `max_header_bytes`), the key from its Message-ID; without one the content key needs the
+/// whole message (at most `max_file_bytes`). The role is `Unknown`: a plain folder is no
+/// layout. The error is why no item is made; the file then reads as a unit of its own.
+pub(crate) fn loose_item(
+    file: &std::fs::File,
+    name: &str,
+    format: SourceFormat,
+    path: &MailboxPath,
+    limits: &Limits,
+) -> Result<MailItem, String> {
+    let caps = Caps::default();
+    count_header_read();
+    let io = |e: io::Error| reason(&e);
+    let mut reader = file;
+    let (start, count) = emlx_span(file, format).map_err(io)?;
+    reader.seek(SeekFrom::Start(start)).map_err(io)?;
+    let cap = caps.max_header_bytes;
+    let block = match read_head(&mut reader.take(count), cap).map_err(io)? {
+        Head::Block(block) => block,
+        Head::TooLarge => return Err(format!("its header block is larger than {cap} bytes")),
+    };
+    let message = mimeparts::parse(&block, &caps).map_err(|_| WHY_NO_HEADER.to_string())?;
+    if !has_mail_field(&message) {
+        return Err(WHY_NO_HEADER.to_string());
+    }
+    let env = &message.envelope;
+    let (key, sha256) = match env.message_id.as_deref().and_then(normalize_id) {
+        Some(id) => (id_key(&id).as_str().to_string(), None),
+        None => {
+            let max = limits.max_file_bytes;
+            reader.seek(SeekFrom::Start(0)).map_err(io)?;
+            let mut bytes = Vec::new();
+            reader
+                .take(max.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .map_err(io)?;
+            if bytes.len() as u64 > max {
+                return Err(too_large_for_key(max));
+            }
+            let key = rezzer_read_mail::message_key(&bytes, name, format)
+                .ok_or_else(|| WHY_NO_HEADER.to_string())?;
+            (key.key, Some(key.sha256))
+        }
+    };
+    Ok(MailItem {
+        key,
+        folder: path.clone(),
+        role: MailboxRole::Unknown,
+        source_format: format,
+        delivered_utc: env.delivered.as_ref().and_then(|d| d.utc_seconds),
+        sha256,
+        head_from: addresses(&env.from, caps.max_list_items),
+        labels: env
+            .gmail_labels
+            .as_deref()
+            .map(parse_gmail_labels)
+            .unwrap_or_default(),
+        account: None,
+        copies: None,
+        notes: Vec::new(),
+    })
+}
+
+/// Where the message of a loose mail file starts and how long it is: the whole file for an
+/// `.eml`, the counted message after the count line for an `.emlx` (an error when the count
+/// line is missing or asks for more than the file holds).
+fn emlx_span(file: &std::fs::File, format: SourceFormat) -> io::Result<(u64, u64)> {
+    if format != SourceFormat::Emlx {
+        return Ok((0, u64::MAX));
+    }
+    let size = rezzer_pipeline::file_meta(file)?.size;
+    let mut head = Vec::new();
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(0))?;
+    reader.take(EMLX_COUNT_LINE_BYTES).read_to_end(&mut head)?;
+    let bad = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_string());
+    let (count, start) = emlx_count_line(&head).ok_or_else(|| bad(WHY_NO_COUNT))?;
+    let start = start as u64;
+    if count > size.saturating_sub(start) {
+        return Err(bad(
+            "its byte count asks for more bytes than the file holds",
+        ));
+    }
+    Ok((start, count))
+}
+
+/// The SHA-256 of the message of a loose mail file (of an `.emlx`, the counted message), as the
+/// read's line has it; counted in [`messages_hashed`] by the fold.
+pub(crate) fn loose_hash(file: &std::fs::File, format: SourceFormat) -> io::Result<String> {
+    let (start, count) = emlx_span(file, format)?;
+    let mut reader = file;
+    reader.seek(SeekFrom::Start(start))?;
+    hash_stream(reader.take(count))
+}
+
+/// One loose mail file for [`fold_loose`]: its item, its place for the copy order and its
+/// unit's index in the walk.
+pub(crate) struct LooseMet {
+    pub item: MailItem,
+    pub place: String,
+    pub unit: usize,
+}
+
+/// Folds loose mail files of one plain folder by key ([`fold`]): gives each primary's unit
+/// index, its item (with `copies` for two or more) and the copies part of its stamp, then the
+/// unit indexes whose hash failed (they stay units of their own).
+pub(crate) fn fold_loose(
+    met: Vec<LooseMet>,
+    hash: impl FnMut(&usize) -> io::Result<String>,
+) -> (Vec<(usize, MailItem, String)>, Vec<usize>) {
+    let met = met
+        .into_iter()
+        .map(|m| Met {
+            item: m.item,
+            place: m.place,
+            data: m.unit,
+        })
+        .collect();
+    let (folded, failed) = fold(met, hash);
+    (
+        folded
+            .into_iter()
+            .map(|f| (f.met.data, f.met.item, f.copies))
+            .collect(),
+        failed.into_iter().map(|(m, _)| m.data).collect(),
+    )
+}
+
 /// The folders of a Maildir that hold message files, in the order they are walked: a message
 /// seen in both (a move caught half-way) is taken from `cur`, its later place.
 const MESSAGE_DIRS: [&str; 2] = ["cur", "new"];

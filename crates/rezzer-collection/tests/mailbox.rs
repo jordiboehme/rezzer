@@ -3086,6 +3086,18 @@ fn mbox_file_as_the_source() {
 /// bound on open mbox handles.
 #[test]
 fn an_mbox_as_the_source_reads_as_inside_a_folder() {
+    source_reads_as_in_folder("Inbox", "folder-inbox");
+}
+
+/// As above for a Takeout-style `.mbox` name and its suffix in another case: the source's
+/// mailbox is the file name without `.mbox`, as inside a folder.
+#[test]
+fn an_mbox_source_named_dot_mbox_reads_as_inside_a_folder() {
+    source_reads_as_in_folder("All mail.mbox", "folder-all-mail");
+    source_reads_as_in_folder("Work.MBOX", "folder-work");
+}
+
+fn source_reads_as_in_folder(file: &str, tag: &str) {
     let dir = tempfile::tempdir().unwrap();
     let msgs: Vec<String> = (0..5)
         .map(|n| {
@@ -3099,15 +3111,15 @@ fn an_mbox_as_the_source_reads_as_inside_a_folder() {
     // An undated separator inside a message is kept as text with an Info loss in both runs.
     let all = format!("{}{}", msgs.concat(), msgs[0].replace("same0@", "dup0@"));
     let in_folder = dir.path().join("folder");
-    put(&in_folder, "Inbox", all.as_bytes());
+    put(&in_folder, file, all.as_bytes());
     let alone = dir.path().join("alone");
-    put(&alone, "Inbox", all.as_bytes());
+    put(&alone, file, all.as_bytes());
     let (out_folder, out_alone) = (dir.path().join("out1"), dir.path().join("out2"));
     let workers = 2;
     let mut opts = convert_opts(&in_folder, &out_folder);
     opts.workers = workers;
     let rf = convert(&mail_pipeline(), &opts).unwrap();
-    let mut opts = convert_opts(&alone.join("Inbox"), &out_alone);
+    let mut opts = convert_opts(&alone.join(file), &out_alone);
     opts.workers = workers;
     let ra = convert(&mail_pipeline(), &opts).unwrap();
     if let Some(handles) = rezzer_collection::mbox_handles_most() {
@@ -3133,18 +3145,19 @@ fn an_mbox_as_the_source_reads_as_inside_a_folder() {
                 .collect()
         };
         assert_eq!(keep(&f), keep(&a), "{name}:\n{f}\n----\n{a}");
+        assert!(tags_of(&a).contains(&format!("\"{tag}\"")), "{file}: {a}");
     }
     // The same unit lines: leaves and stamps (a leaf is the mail key).
-    let leaves = |run: &Path, level: &str| -> Vec<(String, String)> {
-        units_under(run, level)
-            .into_iter()
-            .map(|(a, s)| (a.rsplit('/').next().unwrap().to_string(), s))
-            .collect()
+    let leaves = |run: &Path| -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = final_lines(run)
+            .into_values()
+            .filter(|e| e.kind == rezzer_collection::JournalKind::Unit)
+            .map(|e| (e.address.rsplit('/').next().unwrap().to_string(), e.stamp))
+            .collect();
+        out.sort();
+        out
     };
-    assert_eq!(
-        leaves(&rf.run_dir, "folder/Inbox"),
-        leaves(&ra.run_dir, "Inbox")
-    );
+    assert_eq!(leaves(&rf.run_dir), leaves(&ra.run_dir));
     let not_read = |run: &Path| -> Vec<String> {
         not_read_lines(run)
             .into_iter()
@@ -3271,7 +3284,8 @@ fn eml_in_a_plain_folder_goes_to_mail() {
     let doc = doc_of(&out, &key_of(&sent));
     let tags = tags_of(&doc);
     assert!(tags.contains("\"folder-sent\""), "{tags}");
-    assert!(tags.contains("\"sent\""), "{tags}");
+    // A plain folder's name is no layout: no direction from it.
+    assert!(!tags.contains("\"sent\""), "{tags}");
     assert!(tags.contains("\"eml\""), "{tags}");
     let doc = doc_of(&out, &emlx_key(&deep));
     let tags = tags_of(&doc);
@@ -3462,4 +3476,224 @@ fn without_the_mail_reader_an_mbox_is_no_source() {
         "{err}"
     );
     assert!(!out.join("Inbox").exists());
+}
+
+// Task 17b-2 fix round 1.
+
+/// A plain folder named Sent gives its folder segment but no direction, in a folder run and
+/// for the file read alone; a Sent mailbox of a known layout (Maildir, Apple Mail) still gives
+/// `sent`.
+#[test]
+fn a_plain_sent_folder_gives_no_direction_in_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let loose = mail(Some("plain-sent@example.org"), "Plain sent");
+    let md = mail(Some("md-sent@example.org"), "Maildir sent");
+    let apple = mail(Some("apple-sent@example.org"), "Apple sent");
+    put(&src, "Sent/a.eml", loose.as_bytes());
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    put(&src, "Mail/.Sent/cur/1.host:2,S", md.as_bytes());
+    apple_mailbox(&src, "Apple/Sent Messages.mbox");
+    put(
+        &src,
+        "Apple/Sent Messages.mbox/Messages/1.emlx",
+        &emlx(&apple, 1),
+    );
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    let doc = doc_of(&out, &key_of(&loose));
+    assert!(tags_of(&doc).contains("\"folder-sent\""), "{doc}");
+    assert!(!tags_of(&doc).contains("\"sent\""), "{doc}");
+    for k in [key_of(&md), emlx_key(&apple)] {
+        let doc = doc_of(&out, &k);
+        assert!(tags_of(&doc).contains("\"sent\""), "{doc}");
+    }
+    // Read alone: no direction either.
+    let alone = dir.path().join("alone");
+    let req = Request {
+        generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+        ..Request::default()
+    };
+    rezzer_mail::convert_file(&mail_pipeline(), &src.join("Sent/a.eml"), &req, &alone).unwrap();
+    let doc = doc_of(&alone, &key_of(&loose));
+    assert!(!tags_of(&doc).contains("\"sent\""), "{doc}");
+}
+
+/// The source's `.msf` is part of its level's stamp: deleting it removes its line, adding it
+/// again brings the line back, while the mbox stays carried in between.
+#[test]
+fn deleting_the_source_msf_removes_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message(
+        "msf-gone@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "a",
+    );
+    put(&src, "Inbox", a.as_bytes());
+    put(&src, "Inbox.msf", b"index\n");
+    let opts = convert_opts(&src.join("Inbox"), &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.summary.not_read, 1, "{r:?}");
+    std::fs::remove_file(src.join("Inbox.msf")).unwrap();
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.summary.not_read, 0, "{r:?}");
+    assert!(
+        not_read_sources(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read_sources(&r.run_dir)
+    );
+    assert_eq!(counts(&r).0, 0, "{r:?}");
+    put(&src, "Inbox.msf", b"index\n");
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.summary.not_read, 1, "{r:?}");
+    assert_eq!(counts(&r).0, 0, "{r:?}");
+}
+
+/// Two copies of one mail in one plain folder fold into one unit, the primary by the copy
+/// order, whatever their names and the worker order: the document is the same when the names
+/// are swapped. Deleting the primary reads the other copy.
+fn loose_copies_fold(case: &str) {
+    let first = mail(Some("loose-copy@example.org"), "Loose copy");
+    // A later delivery of the same Message-ID with other bytes.
+    let later = first
+        .replace("Tue, 2 Jan 2024 08:00:00", "Wed, 3 Jan 2024 08:00:00")
+        .replace("A short note.", "A short note, later.");
+    // The bytes of the primary and of the other copy, and two name orders for them.
+    let (primary, other): (Vec<u8>, Vec<u8>) = match case {
+        "eml_emlx" => (first.clone().into_bytes(), emlx(&first, 1)),
+        _ => (first.clone().into_bytes(), later.clone().into_bytes()),
+    };
+    let names = match case {
+        "eml_emlx" => [("a.eml", "c.emlx"), ("z.eml", "c.emlx")],
+        _ => [("a.eml", "z.eml"), ("z.eml", "a.eml")],
+    };
+    let mut docs = Vec::new();
+    for (pn, on) in names {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        put(&src, &format!("Box/{pn}"), &primary);
+        put(&src, &format!("Box/{on}"), &other);
+        let mut opts = convert_opts(&src, &out);
+        opts.workers = 2;
+        let (r, heads) = headers_read_by(|| convert(&mail_pipeline(), &opts).unwrap());
+        assert_eq!(counts(&r), (1, 0, 0), "{case} {pn}: {r:?}");
+        if let Some(n) = heads {
+            assert!(
+                n >= 2,
+                "{case}: the header blocks of the copies are read ({n})"
+            );
+        }
+        assert_eq!(units_under(&r.run_dir, "src/Box").len(), 1, "{case} {pn}");
+        assert_eq!(
+            mail_names(&out).len(),
+            1,
+            "{case} {pn}: {:?}",
+            mail_names(&out)
+        );
+        let doc = doc_of(&out, &key_of(&first));
+        assert!(doc.contains("mail_copies: 2\n"), "{case} {pn}: {doc}");
+        let differ = if case == "eml_emlx" { "false" } else { "true" };
+        assert!(
+            doc.contains(&format!("mail_copies_differ: {differ}\n")),
+            "{case} {pn}: {doc}"
+        );
+        assert!(tags_of(&doc).contains("\"eml\""), "{case} {pn}: {doc}");
+        assert!(!doc.contains("later"), "{case} {pn}: {doc}");
+        // Unchanged: nothing read again.
+        let again = convert(&mail_pipeline(), &opts).unwrap();
+        assert_eq!(counts(&again), (0, 1, 0), "{case} {pn}: {again:?}");
+        docs.push(doc);
+        // The primary goes: the other copy is read, alone now.
+        std::fs::remove_file(src.join(format!("Box/{pn}"))).unwrap();
+        let r = convert(&mail_pipeline(), &opts).unwrap();
+        assert_eq!(counts(&r).0, 1, "{case} {pn}: {r:?}");
+        let doc = doc_of(&out, &key_of(&first));
+        assert!(!doc.contains("mail_copies"), "{case} {pn}: {doc}");
+        if case == "eml_emlx" {
+            assert!(tags_of(&doc).contains("\"emlx\""), "{case} {pn}: {doc}");
+        } else {
+            assert!(doc.contains("later"), "{case} {pn}: {doc}");
+        }
+    }
+    assert_eq!(docs[0], docs[1], "{case}: the names decide nothing");
+}
+
+#[test]
+fn an_eml_and_an_emlx_of_one_mail_in_one_folder_fold() {
+    loose_copies_fold("eml_emlx");
+}
+
+#[test]
+fn two_eml_with_one_message_id_in_one_folder_fold() {
+    loose_copies_fold("two_eml");
+}
+
+/// A file named `.eml` that starts with a `From ` line and holds one message is a loose mail of
+/// its folder, not an mbox level named after the file.
+#[test]
+fn a_single_message_eml_with_a_from_line_is_a_loose_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let one = mbox_message(
+        "fromline@example.org",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "one",
+    );
+    put(&src, "Plain/fromline.eml", one.as_bytes());
+    let two = format!(
+        "{}{}",
+        mbox_message("two-a@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "a"),
+        mbox_message("two-b@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "b")
+    );
+    put(&src, "Plain/two.eml", two.as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    let lines = final_lines(&r.run_dir);
+    let levels: Vec<&String> = lines
+        .values()
+        .filter(|e| e.kind == rezzer_collection::JournalKind::Level)
+        .map(|e| &e.address)
+        .collect();
+    assert!(!levels.iter().any(|a| a.contains("fromline")), "{levels:?}");
+    assert!(levels.iter().any(|a| a.contains("two")), "{levels:?}");
+    let doc = doc_of(&out, &key_of(contents(&one)));
+    let tags = tags_of(&doc);
+    assert!(tags.contains("\"eml\""), "{tags}");
+    assert!(tags.contains("\"folder-plain\""), "{tags}");
+    assert!(!tags.contains("fromline"), "{tags}");
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+}
+
+/// A loose `.emlx` whose count line asks for more bytes than the file has: the message is read
+/// from what is there, with a Damaged loss that says so.
+#[test]
+fn a_loose_emlx_with_a_count_past_the_end_is_read_with_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let m = mail(Some("big-count@example.org"), "Big count");
+    let mut file = format!("{}\n", m.len() + 500).into_bytes();
+    file.extend_from_slice(m.as_bytes());
+    put(&src, "Plain/big.emlx", &file);
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert_eq!(r.summary.failed, 0, "{r:?}");
+    let names = mail_names(&out);
+    assert_eq!(names.len(), 1, "{names:?}");
+    let doc = std::fs::read_to_string(out.join("mail").join(&names[0])).unwrap();
+    assert!(doc.contains("A short note."), "{doc}");
+    let why = format!(
+        "count line says {} bytes, the file has {}",
+        m.len() + 500,
+        m.len()
+    );
+    assert!(doc.contains(&why), "{doc}");
 }
