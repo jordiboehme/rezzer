@@ -2583,6 +2583,14 @@ fn many_mbox_files_hold_few_handles() {
         most <= base + bound,
         "{most} descriptors open, {base} before the run"
     );
+    // The mbox handles themselves: the feeder's and one per job in the pool (running, queued,
+    // waiting), with no slack.
+    if let Some(handles) = rezzer_collection::mbox_handles_most() {
+        assert!(
+            (1..=2 * workers + 2).contains(&handles),
+            "{handles} mbox handles open at once"
+        );
+    }
 }
 
 /// An mbox is opened to feed only when it has a message to read: a touched one whose
@@ -2875,4 +2883,47 @@ fn equal_copies_do_not_differ_and_a_changed_copy_is_seen() {
     assert!(doc.contains("mail_copies: 2\n"), "{doc}");
     assert!(doc.contains("mail_copies_differ: true\n"), "{doc}");
     assert!(doc.contains("same body"), "{doc}");
+}
+
+/// A file whose split finds no message is read as text with one Info loss that names the
+/// lines that looked like separators; a text file that does not start like an mbox, and the
+/// mails of a real mbox, get none.
+#[test]
+fn a_text_unit_from_a_failed_split_says_its_possible_separators() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\nFrom here on, prose.\n",
+    );
+    put(&src, "plain.txt", b"Hello world.\nFrom here on, prose.\n");
+    let m = mbox_message("real@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "real");
+    put(&src, "Inbox", m.as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    let notes = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+    assert!(notes.contains("losses: 1\n"), "{notes}");
+    assert_eq!(
+        notes
+            .matches("possible mbox separators kept as text")
+            .count(),
+        1,
+        "{notes}"
+    );
+    // Both text files are read; only the one that started like an mbox has the note.
+    assert_eq!(md_with(&out, "From here on, prose.").len(), 2);
+    assert_eq!(
+        md_with(&out, "possible mbox separators"),
+        vec![out.join("src/notes.md")]
+    );
+    let mail = doc_of(&out, &key_of(contents(&m)));
+    assert!(!mail.contains("possible mbox separators"), "{mail}");
+    // Unchanged: the line and its document stay.
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    let again = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+    assert_eq!(again, notes);
 }

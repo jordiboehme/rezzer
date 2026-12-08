@@ -488,6 +488,33 @@ impl Pipeline {
         )
     }
 
+    /// [`Pipeline::run_into_owning`] with `read` in place of the registry's reader (a caller
+    /// that adds to the registry's document calls [`Pipeline::read_registered`] in it). The
+    /// unit and the owned paths are as there; the cache is neither read nor written.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_into_owning_read(
+        &self,
+        opened: Opened,
+        req: &Request,
+        out: &Folder,
+        tmp: Option<&Folder>,
+        unit: Option<UnitMeta>,
+        owned: Vec<String>,
+        read: ReadFn<'_>,
+    ) -> RunResult {
+        self.run_source(
+            &opened,
+            req,
+            Target {
+                out: Some((out, tmp)),
+                unit,
+                owned,
+                read: Some(read),
+                ..Target::default()
+            },
+        )
+    }
+
     /// [`Pipeline::run_into_owning`] with `read` in place of the registry's reader: the same
     /// budget, panic guard, enrichment, rendering, split and writing, and the same time cut.
     /// The main file is `<place.main_name>.md`, the bundle names come from [`folder_stem`] of

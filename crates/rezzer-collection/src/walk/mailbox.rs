@@ -2038,6 +2038,9 @@ pub struct MboxReader<'f> {
     number: usize,
     /// The messages the last walk found, over the file limit or not.
     found: std::cell::Cell<u64>,
+    /// The lines before the first separator that start with `From ` but are none, and the
+    /// first of them.
+    hints: std::cell::Cell<(u64, Option<u64>)>,
 }
 
 impl<'f> MboxReader<'f> {
@@ -2052,6 +2055,7 @@ impl<'f> MboxReader<'f> {
             caps: Caps::default(),
             number: 0,
             found: std::cell::Cell::new(0),
+            hints: std::cell::Cell::new((0, None)),
         }
     }
 
@@ -2059,6 +2063,17 @@ impl<'f> MboxReader<'f> {
     /// when the file holds no separator line, only text.
     pub fn messages_found(&self) -> u64 {
         self.found.get()
+    }
+
+    /// The lines before the first separator that the last walk saw start with `From ` but
+    /// are no separator (with or without a date), and the first of them (counted from 1).
+    pub fn preamble_hints(&self) -> (u64, Option<u64>) {
+        self.hints.get()
+    }
+
+    fn hint(&self, line: u64) {
+        let (n, first) = self.hints.get();
+        self.hints.set((n + 1, first.or(Some(line))));
     }
 
     /// The same reader with the `account` folder the store layout shows.
@@ -2159,6 +2174,8 @@ impl ContainerReader for MboxReader<'_> {
     /// line per part that is not read. An I/O error at the start is the error; one later ends
     /// the split with a line, and the level is unknown.
     fn walk(&self, address: &str, limits: &Limits, opts: &WalkOptions) -> io::Result<Walked> {
+        self.found.set(0);
+        self.hints.set((0, None));
         if opts.cancelled() {
             return Ok(Walked {
                 cancelled: true,
@@ -2276,12 +2293,13 @@ impl ContainerReader for MboxReader<'_> {
                     index: Some(index), ..
                 } => note(&mut notes, index, UNDATED_FROM_NOTE),
                 // In the bytes before the first separator: said with them.
-                MboxEvent::UndatedFrom { index: None, .. } => {}
+                MboxEvent::UndatedFrom { index: None, line } => self.hint(line),
                 MboxEvent::PossibleSeparator {
                     index: Some(index), ..
                 } => note(&mut notes, index, POSSIBLE_SEPARATOR_NOTE),
                 // In the bytes before the first separator: said with them.
                 MboxEvent::PossibleSeparator { index: None, line } => {
+                    self.hint(line);
                     preamble_separators.push(line);
                 }
             }

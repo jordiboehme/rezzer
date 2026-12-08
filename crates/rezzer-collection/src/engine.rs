@@ -530,7 +530,7 @@ fn may_be_zip(file: &std::fs::File) -> io::Result<bool> {
 /// reason.
 #[cfg(feature = "mail")]
 fn mbox_read(item: &UnitItem, span: &MboxSpan) -> Result<Vec<u8>, String> {
-    let bytes = crate::walk::mbox_message(&span.file, span.offset, span.len).map_err(|e| {
+    let bytes = crate::walk::mbox_message(&span.file.file, span.offset, span.len).map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
             changed("the file is shorter")
         } else {
@@ -812,6 +812,9 @@ struct Run<'a> {
     /// The container levels walked in this run with their stamps: a clean end stores each
     /// stamp in its level line, so the next run skips an unchanged container whole.
     containers: Vec<(String, String, u64)>,
+    /// The Info note of a file read as text because its split found no message, by source
+    /// path, with the stamp of the file it was made of: the lines that looked like separators.
+    text_notes: HashMap<String, (String, String)>,
     /// The mbox files split in this run, by their number ([`At::MboxRange::mbox`]), closed:
     /// the feeder opens one again when it has a message to read from it. Empty without the
     /// `mail` feature.
@@ -1000,11 +1003,62 @@ fn file_id(file: &std::fs::File) -> Option<(u64, u64)> {
     }
 }
 
+/// The mbox handles the feeder opened that are still open, and the most at once.
+#[derive(Default)]
+struct MboxHandles {
+    now: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+/// An mbox opened again by the feeder, counted in its run's [`MboxHandles`] until the last job
+/// that shares it drops it.
+#[cfg_attr(not(feature = "mail"), allow(dead_code))]
+struct MboxHandle {
+    file: std::fs::File,
+    count: Arc<MboxHandles>,
+}
+
+#[cfg_attr(not(feature = "mail"), allow(dead_code))]
+impl MboxHandle {
+    fn new(file: std::fs::File, count: &Arc<MboxHandles>) -> MboxHandle {
+        let now = count.now.fetch_add(1, Ordering::SeqCst) + 1;
+        count.most.fetch_max(now, Ordering::SeqCst);
+        MboxHandle {
+            file,
+            count: count.clone(),
+        }
+    }
+}
+
+impl Drop for MboxHandle {
+    fn drop(&mut self) {
+        self.count.now.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+thread_local! {
+    static MBOX_HANDLES_MOST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The most mbox handles open at once in the last feed of a run on this thread (the feeder's
+/// and those its jobs share; the walk opens one at a time); `None` in a release build. A test
+/// reads it after a run.
+pub fn mbox_handles_most() -> Option<usize> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MBOX_HANDLES_MOST.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
+}
+
 /// A message of an mbox for its worker: the open mbox, shared by the jobs of its messages, and
 /// the message's span; the worker reads it by position.
 #[cfg_attr(not(feature = "mail"), allow(dead_code))]
 struct MboxSpan {
-    file: std::sync::Arc<std::fs::File>,
+    file: Arc<MboxHandle>,
     offset: u64,
     len: u64,
 }
@@ -1024,6 +1078,8 @@ struct Job<'w> {
     /// A message of an mbox: the worker reads it, unquotes it and checks it against the
     /// walk's hash.
     mbox: Option<MboxSpan>,
+    /// An Info note the read adds to the document (see [`Run::text_notes`]).
+    note: Option<String>,
 }
 
 /// A unit read on its worker, its files synced.
@@ -1399,6 +1455,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         containers: Vec::new(),
         mboxes: Vec::new(),
         mbox_levels: HashSet::new(),
+        text_notes: HashMap::new(),
         spills: 0,
         detected: HashMap::new(),
         shared_counted: BTreeSet::new(),
@@ -1593,6 +1650,7 @@ impl Ctx<'_> {
             owned,
             detected,
             mbox,
+            note,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1690,15 +1748,42 @@ impl Ctx<'_> {
             }),
         };
         let after = self.opts.hooks.after_run_into.clone();
+        // The registry's read, with the note added as one Info loss.
+        let noted = |src: &rezzer_model::Source,
+                     opts: &rezzer_model::ReadOptions,
+                     budget: &rezzer_limits::Budget| {
+            let mut outcome = self.pipeline.read_registered(src, opts, budget);
+            if let Some(note) = &note {
+                outcome.document.losses.push(rezzer_model::Loss {
+                    location: "document".to_string(),
+                    what: note.clone(),
+                    why: LossReason::Uncertain,
+                    severity: rezzer_model::Severity::Info,
+                });
+            }
+            outcome
+        };
         let result = catch_unwind(AssertUnwindSafe(|| {
-            let result = self.pipeline.run_into_owning(
-                opened,
-                &self.request,
-                &out,
-                Some(&self.tmp),
-                Some(unit),
-                owned,
-            );
+            let result = if note.is_some() {
+                self.pipeline.run_into_owning_read(
+                    opened,
+                    &self.request,
+                    &out,
+                    Some(&self.tmp),
+                    Some(unit),
+                    owned,
+                    &noted,
+                )
+            } else {
+                self.pipeline.run_into_owning(
+                    opened,
+                    &self.request,
+                    &out,
+                    Some(&self.tmp),
+                    Some(unit),
+                    owned,
+                )
+            };
             if let Some(hook) = &after {
                 hook(&item.address);
             }
@@ -2409,7 +2494,8 @@ impl Run<'_> {
     /// be read again (it is not opened), else opened from the source folder handles, never
     /// through a link, split ([`MboxReader`]) and closed. The run keeps its place and identity
     /// ([`MboxFile`]) for the feeder. The stamp stored is the one of the open handle before the
-    /// split, and only when the split saw the whole file and it did not change meanwhile.
+    /// split, and only when the split saw the whole file: a change during the split gives the
+    /// next walk another stamp, so the file is split again.
     #[cfg(feature = "mail")]
     fn walk_mbox(
         &mut self,
@@ -2493,6 +2579,16 @@ impl Run<'_> {
             );
             self.detected
                 .insert(item.source_rel.clone(), (item.stamp.clone(), found));
+            let (n, first) = reader.preamble_hints();
+            if let Some(first) = first {
+                let note = format!(
+                    "possible mbox separators kept as text: {n} {} starting with From, the \
+                     first is line {first}",
+                    if n == 1 { "line" } else { "lines" }
+                );
+                self.text_notes
+                    .insert(item.source_rel.clone(), (item.stamp.clone(), note));
+            }
             walked.units.push(item);
             return;
         }
@@ -2500,7 +2596,7 @@ impl Run<'_> {
         walked.units.extend(w.units);
         walked.losses.extend(w.losses);
         walked.unknown_levels.extend(w.unknown_levels);
-        if whole && stamp_of(&file).as_ref() == Some(&before) {
+        if whole {
             self.containers
                 .push((item.address.clone(), container_stamp(&before, hidden), 0));
         }
@@ -2990,9 +3086,12 @@ impl Run<'_> {
             broken: HashMap::new(),
             mbox: None,
             mbox_broken: HashMap::new(),
+            mbox_handles: Arc::default(),
         };
         pool::run(workers, &mut feed, &|job| ctx.read(job));
         let (error, stopped) = (feed.error.take(), feed.stopped);
+        let most = feed.mbox_handles.most.load(Ordering::SeqCst);
+        MBOX_HANDLES_MOST.with(|c| c.set(most));
         drop(feed);
         match error {
             Some(error) => Err(error),
@@ -3338,7 +3437,10 @@ struct Feeder<'r, 'a, 'w> {
     /// is opened at its first message to read and dropped when a unit of another source comes.
     /// Its jobs share the handle.
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
-    mbox: Option<(usize, std::sync::Arc<std::fs::File>)>,
+    mbox: Option<(usize, Arc<MboxHandle>)>,
+    /// The mbox handles open now and the most at once.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mbox_handles: Arc<MboxHandles>,
     /// Mbox files that could not be opened again, with the reason their messages get.
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
     mbox_broken: HashMap<usize, String>,
@@ -3495,7 +3597,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
     /// walk split, its stamp and, on Unix, its device and inode. The error is the not-read
     /// reason of its messages; it is given to each of them without opening it again.
     #[cfg(feature = "mail")]
-    fn open_mbox(&mut self, mbox: usize) -> Result<std::sync::Arc<std::fs::File>, String> {
+    fn open_mbox(&mut self, mbox: usize) -> Result<Arc<MboxHandle>, String> {
         if let Some((n, file)) = &self.mbox
             && *n == mbox
         {
@@ -3508,7 +3610,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         let opened = self.reopen_mbox(mbox);
         match opened {
             Ok(file) => {
-                let file = std::sync::Arc::new(file);
+                let file = Arc::new(MboxHandle::new(file, &self.mbox_handles));
                 self.mbox = Some((mbox, file.clone()));
                 Ok(file)
             }
@@ -3595,6 +3697,12 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             .remove(&item.source_rel)
             .filter(|(stamp, _)| *stamp == item.stamp)
             .map(|(_, found)| found);
+        let note = self
+            .run
+            .text_notes
+            .remove(&item.source_rel)
+            .filter(|(stamp, _)| *stamp == item.stamp)
+            .map(|(_, note)| note);
         Job {
             item,
             title,
@@ -3602,6 +3710,7 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             owned,
             detected,
             mbox: None,
+            note,
         }
     }
 

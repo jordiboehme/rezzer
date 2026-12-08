@@ -41,7 +41,9 @@ mod progress;
 mod state;
 mod walk;
 
-pub use engine::{ConvertOptions, ConvertSource, RunReport, TestHooks, convert, plan_run};
+pub use engine::{
+    ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, plan_run,
+};
 
 pub use error::ConvertError;
 pub use journal::{
