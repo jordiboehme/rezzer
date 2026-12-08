@@ -478,6 +478,7 @@ pub(crate) fn serialise(
     }
     let file = source == Source::File;
     let mut out = String::new();
+    let mut guard = crate::tree::TextGuard::default();
     let mut stack = vec![S::Enter(root, false)];
     while let Some(s) = stack.pop() {
         if out.len() > room {
@@ -496,6 +497,15 @@ pub(crate) fn serialise(
             return None;
         }
         work::add(1);
+        // Text of a script, a style or raw text (also lifted out of its element below the
+        // depth cap) is never written.
+        let skipped = guard.skip(tree, n);
+        if skipped && !tree.hides_text(n) {
+            if tree.element(n).is_some() {
+                clean.left_out = clean.left_out.saturating_add(1);
+            }
+            continue;
+        }
         let e = match tree.kind(n) {
             NodeKind::Text(t) => {
                 work::add(t.len() as u64 / 64);
@@ -871,7 +881,7 @@ impl Walker<'_> {
             work::add(1);
             match tree.kind(n) {
                 NodeKind::Text(t) => {
-                    if in_text && !in_defs && !hidden.is_hidden(n) {
+                    if in_text && !in_defs && !hidden.is_hidden(n) && !tree.text_hidden(n) {
                         text.push_str(t);
                     }
                 }

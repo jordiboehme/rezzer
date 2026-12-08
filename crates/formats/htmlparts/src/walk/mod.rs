@@ -972,17 +972,13 @@ pub fn walk(
         match tree.kind(id) {
             NodeKind::Text(t) => {
                 // Text the depth cap lifted out of an svg or math part: that part is counted
-                // (`foreign_parts`), its text never shown.
-                // So is text the cap lifted out of an `iframe`: raw markup a browser never
-                // shows.
+                // (`foreign_parts`), its text never shown. Text lifted out of an element whose
+                // content never shows as text (an `iframe`, a `textarea`, see
+                // `Tree::hides_text`) is left out by `text`.
                 let foreign = tree
                     .lifted_from(id)
                     .and_then(|p| tree.element(p))
-                    .is_some_and(|e| {
-                        e.ns == Ns::Svg
-                            || e.ns == Ns::MathMl
-                            || (e.ns == Ns::Html && e.local == "iframe")
-                    });
+                    .is_some_and(|e| e.ns == Ns::Svg || e.ns == Ns::MathMl);
                 if !hidden.is_hidden(id) && w.inl_state.skip == 0 && !foreign {
                     w.text(id, t);
                 }
@@ -2352,10 +2348,17 @@ impl Walker<'_> {
     /// A shown text node.
     fn text(&mut self, id: NodeId, t: &str) {
         let tree = self.tree;
-        // Raw text (markup as characters) is never shown. The hidden check leaves it out
-        // already; this holds for any tree a caller walks with another check.
-        if tree.raw_text(id) {
-            if !t.trim().is_empty() {
+        // Text of an element whose content never shows as text (a script's, raw markup, a
+        // form value), also when the depth cap lifted it out of its element. The hidden
+        // check leaves most of it out already; this holds for any tree a caller walks with
+        // another check. A `noframes` run is counted.
+        if tree.text_hidden(id) {
+            let noframes = tree
+                .lifted_from(id)
+                .or_else(|| tree.parent(id))
+                .and_then(|p| tree.element(p))
+                .is_some_and(|e| e.local == "noframes");
+            if noframes && !t.trim().is_empty() {
                 self.raw_left_out = self.raw_left_out.saturating_add(1);
             }
             return;

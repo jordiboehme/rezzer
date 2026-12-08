@@ -87,7 +87,7 @@ fn inline_script_text_appears_nowhere() {
     assert!(w.json_ld.is_empty());
     // A `noframes` inside `noframes` content stays raw text: never shown, never named, at
     // every depth cap. It is counted as left out.
-    for depth in [2, 3, 4, 5, 6, 8, 256] {
+    for depth in [1, 2, 3, 4, 5, 6, 8, 256] {
         let w = walk_capped(NESTED_NOFRAMES, depth);
         let d = dump(&w);
         for token in ["NF_TOK", "RAWTAG"] {
@@ -777,4 +777,60 @@ fn noframes_cap_hits_say_where_and_share_the_page_allowance() {
     assert!(at >= start && at < end, "{at} not in {start}..{end}");
     assert_eq!(hit.unread, 0, "{hit:?}");
     assert!(hit.value > hit.max, "{hit:?}");
+}
+
+#[test]
+fn a_script_in_a_formula_is_listed_never_read() {
+    for depth in [3, 4, 5, 6, 8, 256] {
+        let w = walk_capped(
+            "<p>A <math><mtext><script>TOKS</script><style>p{}STYLETOK</style>\
+             <textarea>AREATOK</textarea><template>TPLTOK</template>x</mtext></math></p>",
+            depth,
+        );
+        let d = dump(&w);
+        for token in ["TOKS", "STYLETOK", "AREATOK", "TPLTOK"] {
+            assert!(!d.contains(token), "{token} at depth {depth} in {d}");
+        }
+        assert_eq!(
+            w.listed,
+            vec![Listed::Script {
+                media_type: None,
+                src: None,
+                inline_bytes: Some(4),
+                cut_by: None,
+            }],
+            "depth {depth}"
+        );
+        assert_eq!(w.facts.templates, 1, "depth {depth}");
+    }
+}
+
+#[test]
+fn title_outside_the_head_is_not_shown() {
+    let w = walked("<p>A</p><title>BODYTITLE</title><p>B</p>");
+    assert!(!dump_blocks(&w.blocks).contains("BODYTITLE"));
+    let w = walked(
+        "<html><frameset><frame src=\"a.html\"></frameset><noframes><html><head>\
+         <title>NFT</title></head><body><p>Body text</p></body></html></noframes></html>",
+    );
+    let d = dump_blocks(&w.blocks);
+    assert!(!d.contains("NFT"), "{d}");
+    assert!(d.contains("Body text"), "{d}");
+}
+
+#[test]
+fn textarea_text_below_the_depth_cap_is_not_shown() {
+    let page = format!(
+        "{}<textarea>AREATEXT</textarea>{}",
+        "<div>".repeat(6),
+        "</div>".repeat(6)
+    );
+    for depth in [1, 2, 3, 4, 5, 6, 7, 8, 9, 256] {
+        let w = walk_capped(&page, depth);
+        assert!(
+            !dump_blocks(&w.blocks).contains("AREATEXT"),
+            "depth {depth}: {:?}",
+            w.blocks
+        );
+    }
 }

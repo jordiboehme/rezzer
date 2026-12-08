@@ -134,6 +134,9 @@ pub(crate) struct Scan {
     pub(crate) present: BTreeMap<String, htmlparts::NodeId>,
     /// The text of the document's `style` elements, joined: one sheet for the document scope.
     pub(crate) style: String,
+    /// The text of the `style` elements of a frameset page's `noframes` content, joined: a
+    /// sheet for that content only.
+    pub(crate) noframes_style: String,
     /// `style` elements whose rules are not applied: a `media` attribute that could not be
     /// read, a stray `}`, or text the depth cap lifted out of the element.
     pub(crate) style_skipped: u32,
@@ -212,8 +215,10 @@ pub(crate) fn scan(
                         hrefs.push(href);
                     }
                 }
+                // A `style` of a frameset page's `noframes` content styles that content only:
+                // a browser that shows the frames never reads it.
                 "style" if !tree.lifted_from_shadow(id) => {
-                    style_text(tree, id, caps, &mut out);
+                    style_text(tree, id, caps, tree.from_noframes(id), &mut out);
                 }
                 _ => {}
             },
@@ -363,7 +368,24 @@ pub(crate) fn guarded_base(
 /// rules only where it would (a print sheet hides nothing on screen). A `media` value that
 /// could break out of that block (see [`safe_media`]), or a sheet with a stray `}` (see
 /// [`htmlparts::sheet_end`]), is not applied and is counted.
-fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, out: &mut Scan) {
+fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, noframes: bool, out: &mut Scan) {
+    let mut skipped = out.style_skipped;
+    let style = if noframes {
+        &mut out.noframes_style
+    } else {
+        &mut out.style
+    };
+    style_text_into(tree, id, caps, style, &mut skipped);
+    out.style_skipped = skipped;
+}
+
+fn style_text_into(
+    tree: &Tree,
+    id: htmlparts::NodeId,
+    caps: &Caps,
+    style: &mut String,
+    skipped: &mut u32,
+) {
     let mut text = String::new();
     for &c in tree.children(id) {
         work::add(1);
@@ -373,7 +395,7 @@ fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, out: &mut Scan) {
     }
     // Each element is a sheet of its own in a browser: what it leaves open ends with it.
     let Some(end) = htmlparts::sheet_end(&text, caps) else {
-        out.style_skipped = out.style_skipped.saturating_add(1);
+        *skipped = skipped.saturating_add(1);
         return;
     };
     text.push_str(&end);
@@ -382,16 +404,16 @@ fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, out: &mut Scan) {
         || media.eq_ignore_ascii_case("all")
         || media.eq_ignore_ascii_case("screen");
     if plain {
-        out.style.push_str(&text);
-        out.style.push('\n');
+        style.push_str(&text);
+        style.push('\n');
     } else if !safe_media(media) {
-        out.style_skipped = out.style_skipped.saturating_add(1);
+        *skipped = skipped.saturating_add(1);
     } else {
-        out.style.push_str("@media ");
-        out.style.push_str(media);
-        out.style.push_str(" {\n");
-        out.style.push_str(&text);
-        out.style.push_str("\n}\n");
+        style.push_str("@media ");
+        style.push_str(media);
+        style.push_str(" {\n");
+        style.push_str(&text);
+        style.push_str("\n}\n");
     }
 }
 

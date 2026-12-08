@@ -328,12 +328,15 @@ impl Fold {
     }
 }
 
-/// The text of a label target (scripts and styles left out) and whether it was cut, within
+/// The text of a label target (what never shows as text left out, see
+/// [`crate::tree::TextGuard`]) and whether it was cut, within
 /// [`LABEL_READ`] units of work: children are taken one at a time, so a node with many
 /// children costs only what is read of it.
 fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
     let mut f = Fold::new();
     let mut budget = LABEL_READ;
+    // Scripts, styles and raw text are never label text.
+    let mut guard = crate::tree::TextGuard::default();
     // Each entry: a node whose children are being read, and the next child to read.
     let mut stack: Vec<(NodeId, usize)> = Vec::new();
     let mut at = Some(id);
@@ -359,6 +362,9 @@ fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
         }
         budget -= 1;
         work::add(1);
+        if guard.skip(tree, n) {
+            continue;
+        }
         match tree.kind(n) {
             NodeKind::Text(t) => {
                 budget -= f.add(t, budget);
@@ -366,8 +372,6 @@ fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
                     break;
                 }
             }
-            NodeKind::Element(e)
-                if e.ns == Ns::Html && matches!(e.local.as_str(), "script" | "style") => {}
             _ => stack.push((n, 0)),
         }
     }

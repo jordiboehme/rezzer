@@ -820,3 +820,27 @@ fn invalid_custom_element_names_are_counted_never_echoed() {
     );
     assert!(l.what.starts_with("2 empty elements"), "{}", l.what);
 }
+
+#[test]
+fn a_style_in_noframes_content_styles_that_content_only() {
+    for page in [
+        "<html><frameset><frame src=\"a.html\"></frameset><noframes><style>frame,frameset,\
+         iframe{display:none} .x{display:none}</style><p>Shown</p><p class=\"x\">GONE</p>\
+         </noframes></html>",
+        "<html><head><noframes><style>frame,frameset,iframe{display:none} .x{display:none}\
+         </style></noframes></head><frameset><frame src=\"a.html\"></frameset><noframes>\
+         <p>Shown</p><p class=\"x\">GONE</p></noframes></html>",
+    ] {
+        let body = read(page);
+        assert_eq!(
+            body.embedded,
+            vec![entry("iframe", "a.html", Some("local"), Some("a.html"))],
+            "{page}"
+        );
+        assert_eq!(body.page.counts.frames, 1);
+        let md = text_of(&body);
+        assert!(md.contains("Shown"), "{md}");
+        // Inside the content it applies, as in a browser without frames.
+        assert!(!md.contains("GONE"), "{md}");
+    }
+}

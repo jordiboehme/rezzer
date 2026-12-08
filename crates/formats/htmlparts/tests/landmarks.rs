@@ -602,6 +602,7 @@ fn a_main_hidden_by_a_style_sheet_is_no_landmark_for_the_page() {
     let sheet = ScopedSheet {
         sheet: style_sheet(".gone { display: none }", &Caps::default()).0,
         scope: None,
+        noframes: false,
     };
     let h = hidden(&t, &[sheet], &|_| false);
     let mut l = Landmarks::new(&t, &h);

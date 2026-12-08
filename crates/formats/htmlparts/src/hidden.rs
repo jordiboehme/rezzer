@@ -11,9 +11,10 @@
 //!   a `dialog` without `open`, `noembed`, `noframes` outside a frameset page, and the light
 //!   children of a shadow host that no `slot` takes (or whose slot is hidden). These are left
 //!   out, counted (the outermost element of each hidden part once) and the first part with
-//!   text is named. Raw text of `noembed` and `noframes` that holds markup (a `<` or a `&`
-//!   as characters, see [`Tree::holds_raw_text`]) never names a part.
-//! - Not content: `head`, `script`, `style`, `template`, `input type=hidden`, `param`,
+//!   text is named. Raw text that holds markup (a `<` or a `&` as characters, in an
+//!   `iframe`, `noembed`, `noframes`, `xmp`, `plaintext`, `textarea` or `title`, see
+//!   [`Tree::holds_raw_text`]) never names a part.
+//! - Not content: `head`, `script`, `style`, `template`, `title`, `input type=hidden`, `param`,
 //!   `datalist`, `area` and `rp`. Left out like hidden content, but never counted and never
 //!   named, so a script's text (a session token) never reaches a loss text.
 //! - Never hidden: a `math` element, everything inside it, and the path to it: each ancestor
@@ -72,6 +73,10 @@ pub struct ScopedSheet {
     pub sheet: StyleSheet,
     /// The shadow root whose tree the sheet styles; `None` for the document.
     pub scope: Option<NodeId>,
+    /// A sheet of a frameset page's `noframes` content (its `style` elements, which a
+    /// browser that shows the frames never reads): it styles the nodes of that content only
+    /// ([`Tree::from_noframes`]), together with the document's sheets. Its `scope` is `None`.
+    pub noframes: bool,
 }
 
 /// The answer of [`hidden`] for one page.
@@ -289,10 +294,24 @@ pub fn hidden_with(
     let exempt = math_exempt(tree);
     let frameset = frameset_page(tree);
     let mut by_scope: BTreeMap<Option<NodeId>, Vec<&StyleSheet>> = BTreeMap::new();
+    let mut noframes_sheets: Vec<&StyleSheet> = Vec::new();
     for s in sheets {
-        by_scope.entry(s.scope).or_default().push(&s.sheet);
+        if s.noframes {
+            noframes_sheets.push(&s.sheet);
+        } else {
+            by_scope.entry(s.scope).or_default().push(&s.sheet);
+        }
     }
     let none: Vec<&StyleSheet> = Vec::new();
+    // The nodes of a frameset page's `noframes` content take the document's sheets and the
+    // content's own; every other node only the document's.
+    let with_noframes: Vec<&StyleSheet> = by_scope
+        .get(&None)
+        .into_iter()
+        .flatten()
+        .chain(&noframes_sheets)
+        .copied()
+        .collect();
     // Reason for the budget: with one sheet per scope an element is probed once, and a page
     // has at most `Caps::max_nodes` nodes, so a caller that joins its sheets never reaches
     // it; past it, k separate sheets cost what one sheet costs for `max_nodes` elements
@@ -339,7 +358,11 @@ pub fn hidden_with(
             mut pending,
             mut in_math,
         } = inherit;
-        let in_scope = by_scope.get(&scope).unwrap_or(&none);
+        let in_scope = if scope.is_none() && !noframes_sheets.is_empty() && tree.from_noframes(id) {
+            &with_noframes
+        } else {
+            by_scope.get(&scope).unwrap_or(&none)
+        };
         match tree.kind(id) {
             NodeKind::Element(e) => {
                 if !stopped && !tick() {
@@ -355,12 +378,15 @@ pub fn hidden_with(
                     // A frameset page's only readable content, also when it sits in `head`.
                     under = Under::Shown;
                 }
-                if under == Under::Shown && tree.holds_raw_text(id) && (frameset || in_math) {
-                    // Content that stayed raw text: never shown (also inside a formula, where
-                    // nothing else hides) and never named. A frameset page's `noframes` is
-                    // counted (by its text, below).
+                let raw_noframes =
+                    frameset && html && e.local == "noframes" && !tree.reread.contains(&id);
+                if under == Under::Shown && (raw_noframes || (in_math && tree.hides_text(id))) {
+                    // A frameset page's `noframes` whose content stayed raw text, and content
+                    // that never shows as text inside a formula (where nothing else hides):
+                    // never shown, never named. The `noframes` is counted (by its text,
+                    // below).
                     under = Under::Quiet;
-                    if frameset && e.local == "noframes" {
+                    if raw_noframes {
                         w.raw.insert(id);
                     }
                 } else if under != Under::Quiet && html && not_content(&e.local, tree, id) {
@@ -733,7 +759,9 @@ fn kept(tree: &Tree, id: NodeId, keep: &dyn Fn(&str) -> bool) -> bool {
 /// HTML elements that are not content.
 fn not_content(local: &str, tree: &Tree, id: NodeId) -> bool {
     match local {
-        "head" | "script" | "style" | "template" | "param" | "datalist" | "area" | "rp" => true,
+        // A `title` outside `head` is not shown either (a browser's own style sheet hides it).
+        "head" | "script" | "style" | "template" | "title" | "param" | "datalist" | "area"
+        | "rp" => true,
         "input" => tree
             .attr(id, "type")
             .is_some_and(|t| t.trim().eq_ignore_ascii_case("hidden")),
@@ -774,10 +802,14 @@ pub(crate) fn frameset_page(tree: &Tree) -> bool {
         tree.element(id)
             .is_some_and(|e| e.ns == Ns::Html && e.local == local)
     };
-    tree.children(tree.document())
-        .iter()
+    let doc = tree.children(tree.document());
+    doc.iter()
         .filter(|&&h| is(h, "html"))
         .any(|&h| tree.children(h).iter().any(|&c| is(c, "frameset")))
+        // At a depth cap of 1 the cap lifts the `frameset` out of `html`: it stands next to it.
+        || doc
+            .iter()
+            .any(|&c| is(c, "frameset") && tree.lifted_from(c).is_some_and(|p| is(p, "html")))
 }
 
 /// Marks the math paths: each `math` element and its ancestors up to and including the

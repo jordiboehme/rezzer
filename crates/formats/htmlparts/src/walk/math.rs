@@ -97,12 +97,22 @@ impl Walker<'_> {
     pub(super) fn math(&mut self, id: NodeId, tick: &mut dyn FnMut() -> bool) -> bool {
         let tree = self.tree;
         let mut f = Found::default();
+        // Scripts, styles and raw text inside the formula (in an `mtext`, an HTML integration
+        // point) are never its text; scripts, handlers and templates there are listed and
+        // counted as elsewhere.
+        let mut guard = crate::tree::TextGuard::default();
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
             if n != id && !tick() {
                 return false;
             }
             work::add(1);
+            if n != id {
+                self.list_any(n);
+            }
+            if guard.skip(tree, n) {
+                continue;
+            }
             match tree.kind(n) {
                 NodeKind::Text(t) => f.text.push_str(t),
                 NodeKind::Element(e) => {
@@ -123,6 +133,8 @@ impl Walker<'_> {
                         {
                             f.tex = Some(raw_text(tree, n));
                         }
+                        // Not read as the formula's text; what it holds is counted.
+                        self.list_unread(n);
                         continue;
                     }
                     stack.extend(tree.children(n).iter().rev().copied());

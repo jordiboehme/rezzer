@@ -52,7 +52,7 @@ use super::layout::{self, CellShape, Chunks, Seq, TableMarks};
 use super::rope::{CellText, ISeq, Inls, LCell, Lazy};
 use super::{Close, HBlock, HInline, Kind, Mode, Walker, shows_nothing};
 use crate::page_ids::PageIds;
-use crate::{LandmarkKind, NodeId, NodeKind, Ns, Tree, work};
+use crate::{LandmarkKind, NodeId, Ns, Tree, work};
 
 /// A data table.
 #[derive(Debug, Clone, PartialEq)]
@@ -330,20 +330,10 @@ impl Descriptions {
     }
 }
 
-/// The text of an element, white space folded; scripts and styles left out.
+/// The text of an element, white space folded; what never shows as text left out (scripts,
+/// styles, raw text, see [`crate::tree::element_text`]).
 pub(super) fn node_text(tree: &Tree, id: NodeId) -> String {
-    let mut out = String::new();
-    let mut stack = vec![id];
-    while let Some(n) = stack.pop() {
-        work::add(1);
-        match tree.kind(n) {
-            NodeKind::Text(t) => out.push_str(t),
-            NodeKind::Element(e)
-                if e.ns == Ns::Html && matches!(e.local.as_str(), "script" | "style") => {}
-            _ => stack.extend(tree.children(n).iter().rev().copied()),
-        }
-    }
-    collapse(&out)
+    collapse(&crate::tree::element_text(tree, id))
 }
 
 impl Walker<'_> {

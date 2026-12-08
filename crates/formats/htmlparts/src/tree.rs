@@ -246,9 +246,11 @@ impl Tree {
     /// that content, so its `base`, `meta`, `link` and `title` elements say nothing about the
     /// page: a reader of page-wide facts skips them.
     pub fn from_noframes(&self, id: NodeId) -> bool {
+        // The ranges are added in order and do not overlap: a binary search.
+        let i = self.grafted.partition_point(|&(_, to)| to <= id.0);
         self.grafted
-            .iter()
-            .any(|&(from, to)| (from..to).contains(&id.0))
+            .get(i)
+            .is_some_and(|&(from, to)| (from..to).contains(&id.0))
     }
 
     /// For an element whose text a cap or a stop of the parse cut (the text after the cut
@@ -260,16 +262,55 @@ impl Tree {
         self.text_cuts.get(&id).copied()
     }
 
-    /// True for an HTML `noframes` or `noembed` element whose children are raw text: the
-    /// HTML parser reads their content as text, and the text was not read again as HTML
-    /// (only a frameset page's `noframes` content is, see [`Tree::graft`]). Its text holds
-    /// markup as characters and is never shown or named.
+    /// True for an HTML element whose content the parser keeps as text, not elements (raw
+    /// text and escapable raw text: `iframe`, `noembed`, `noframes`, `xmp`, `plaintext`,
+    /// `textarea`, `title`), unless the content was read again as HTML (a frameset page's
+    /// `noframes`, see [`Tree::graft`], and every one of an XML parse). Such text holds markup
+    /// as characters (a script's text among it) and never names a hidden part.
     pub(crate) fn holds_raw_text(&self, id: NodeId) -> bool {
         self.element(id).is_some_and(|e| {
             e.ns == Ns::Html
-                && matches!(e.local.as_str(), "noframes" | "noembed")
+                && matches!(
+                    e.local.as_str(),
+                    "iframe" | "noembed" | "noframes" | "xmp" | "plaintext" | "textarea" | "title"
+                )
                 && !self.reread.contains(&id)
         })
+    }
+
+    /// True for a text node of a [`Tree::holds_raw_text`] element, also below the depth cap
+    /// (where the text stands after its element).
+    pub(crate) fn raw_text(&self, id: NodeId) -> bool {
+        self.lifted_from(id)
+            .or_else(|| self.parent(id))
+            .is_some_and(|p| self.holds_raw_text(p))
+    }
+
+    /// True for an element whose content a browser never shows as text: HTML `script`,
+    /// `style`, `template`, `textarea` (a form value, read by its own task), `title`, the raw
+    /// text containers a browser never shows (`iframe`, `noembed`, and a `noframes` whose
+    /// content was not read again as HTML), and SVG `script` and `style`. Every reader of an
+    /// element's text skips these ([`TextGuard`]).
+    pub(crate) fn hides_text(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| match e.ns {
+            Ns::Html => match e.local.as_str() {
+                "script" | "style" | "template" | "textarea" | "title" | "iframe" | "noembed" => {
+                    true
+                }
+                "noframes" => !self.reread.contains(&id),
+                _ => false,
+            },
+            Ns::Svg => matches!(e.local.as_str(), "script" | "style"),
+            _ => false,
+        })
+    }
+
+    /// True for a text node whose element in the page is a [`Tree::hides_text`] element, also
+    /// below the depth cap (where the text stands after its element).
+    pub(crate) fn text_hidden(&self, id: NodeId) -> bool {
+        self.lifted_from(id)
+            .or_else(|| self.parent(id))
+            .is_some_and(|p| self.hides_text(p))
     }
 
     /// Marks every HTML `noframes` and `noembed` element as holding parsed content, not raw
@@ -284,14 +325,6 @@ impl Tree {
                 self.reread.insert(id);
             }
         }
-    }
-
-    /// True for a text node of a [`Tree::holds_raw_text`] element, also below the depth cap
-    /// (where the text stands after its element).
-    pub(crate) fn raw_text(&self, id: NodeId) -> bool {
-        self.lifted_from(id)
-            .or_else(|| self.parent(id))
-            .is_some_and(|p| self.holds_raw_text(p))
     }
 
     /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
@@ -674,4 +707,47 @@ impl Tree {
             _ => None,
         }
     }
+}
+
+/// What a reader of an element's text (a formula, a description, an alt text, an SVG caption
+/// or file) skips, met in document order: every [`Tree::hides_text`] element with its
+/// content, and below the depth cap the nodes lifted out of such an element (they stand after
+/// it, outside it). A script's text and raw text never reach a reader through it.
+#[derive(Debug, Default)]
+pub(crate) struct TextGuard {
+    /// Skipped elements whose content the depth cap lifted out of them.
+    blocked: BTreeSet<NodeId>,
+}
+
+impl TextGuard {
+    /// True when the reader skips `n` (and, for an element, its children).
+    pub(crate) fn skip(&mut self, tree: &Tree, n: NodeId) -> bool {
+        let inside = tree
+            .lifted_from(n)
+            .is_some_and(|p| self.blocked.contains(&p) || tree.hides_text(p));
+        let skip = inside || tree.hides_text(n);
+        if skip && tree.lifted_parents.contains(&n) {
+            self.blocked.insert(n);
+        }
+        skip
+    }
+}
+
+/// The text of the subtree at `id` as a reader of element text takes it: text nodes in
+/// document order, with what [`TextGuard`] skips left out. One step per node.
+pub(crate) fn element_text(tree: &Tree, id: NodeId) -> String {
+    let mut out = String::new();
+    let mut guard = TextGuard::default();
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        work::add(1);
+        if guard.skip(tree, n) {
+            continue;
+        }
+        match tree.kind(n) {
+            NodeKind::Text(t) => out.push_str(t),
+            _ => stack.extend(tree.children(n).iter().rev().copied()),
+        }
+    }
+    out
 }

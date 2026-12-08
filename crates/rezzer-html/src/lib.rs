@@ -251,8 +251,38 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .base
         .as_ref()
         .map(|b| htmlparts::stored_href(b.as_str()));
-    let (sheet, css) = htmlparts::style_sheet(&scan.style, caps);
-    let sheets = [ScopedSheet { sheet, scope: None }];
+    let (sheet, mut css) = htmlparts::style_sheet(&scan.style, caps);
+    let mut sheets = vec![ScopedSheet {
+        sheet,
+        scope: None,
+        noframes: false,
+    }];
+    // A frameset page's `noframes` content styles that content only.
+    let mut css_noframes: Option<htmlparts::CssFacts> = None;
+    if !scan.noframes_style.is_empty() {
+        let (sheet, css) = htmlparts::style_sheet(&scan.noframes_style, caps);
+        sheets.push(ScopedSheet {
+            sheet,
+            scope: None,
+            noframes: true,
+        });
+        css_noframes = Some(css);
+    }
+    if let Some(n) = css_noframes {
+        // Said with the page's sheets: one loss each.
+        css.rules = css.rules.saturating_add(n.rules);
+        css.unmatched_hiding = css.unmatched_hiding.saturating_add(n.unmatched_hiding);
+        css.positioned = css.positioned.saturating_add(n.positioned);
+        css.conditional_skipped = css
+            .conditional_skipped
+            .saturating_add(n.conditional_skipped);
+        css.imports.extend(n.imports);
+        for hit in n.cut {
+            if !css.cut.iter().any(|h| h.cap == hit.cap) {
+                css.cut.push(hit);
+            }
+        }
+    }
     let keep = &scan.keep;
     // The time limit stops what grows past the tree: reading more input, and probing the style
     // sheets, whose checks cost up to `max_css_checks` an element. After a stop the hidden

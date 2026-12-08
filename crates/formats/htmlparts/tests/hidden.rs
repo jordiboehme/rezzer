@@ -17,6 +17,7 @@ fn sheet(css: &str, scope: Option<NodeId>) -> ScopedSheet {
     ScopedSheet {
         sheet: style_sheet(css, &Caps::default()).0,
         scope,
+        noframes: false,
     }
 }
 
@@ -475,6 +476,7 @@ fn an_element_whose_check_stopped_is_counted_not_hidden() {
         let s = ScopedSheet {
             sheet: style_sheet(&css, &caps).0,
             scope: None,
+            noframes: false,
         };
         check(&t, &[s])
     };
@@ -501,6 +503,7 @@ fn class_words_past_the_key_cap_are_counted() {
         let s = ScopedSheet {
             sheet: style_sheet(".c{display:none}", &caps).0,
             scope: None,
+            noframes: false,
         };
         check(&t, &[s])
     };
@@ -636,6 +639,7 @@ fn a_cap_is_recorded_only_when_the_answer_stayed_incomplete() {
     let stops = ScopedSheet {
         sheet: style_sheet(&css, &caps).0,
         scope: None,
+        noframes: false,
     };
     let t = tree("<div class=x a=zz>Gone</div>");
     let h = check(&t, &[stops.clone(), sheet(".x{display:none}", None)]);
@@ -658,6 +662,7 @@ fn many_sheets(k: usize, max_nodes: usize) -> Vec<ScopedSheet> {
         .map(|i| ScopedSheet {
             sheet: style_sheet(&format!(".a{i}{{display:none}}"), &caps).0,
             scope: None,
+            noframes: false,
         })
         .collect()
 }
@@ -815,4 +820,23 @@ fn a_stop_leaves_the_rest_unchecked_and_keeps_scripts_out() {
     assert_eq!(hit.dropped, 3);
     assert!(!shown_text(&t, &h).contains("SECRET"));
     assert!(shown_text(&t, &h).contains('C'));
+}
+
+#[test]
+fn raw_text_with_markup_never_names_a_hidden_part() {
+    for page in [
+        "<p>A</p><div hidden><iframe><script>TOKS</script><b>RAWTAG</b></iframe></div>",
+        "<p>A</p><div hidden><noembed><script>TOKS</script></noembed></div>",
+        "<p>A</p><div hidden><textarea>&lt;script>TOKS</textarea></div>",
+        "<p>A</p><div hidden><xmp><script>TOKS</script></xmp></div>",
+    ] {
+        let t = tree(page);
+        let h = check(&t, &[]);
+        assert_eq!(h.count(), 1, "{page}");
+        assert_eq!(h.first_hidden_text(), None, "{page}");
+    }
+    // Plain words in raw text may name the part.
+    let t = tree("<p>A</p><div hidden><iframe>No frames here</iframe></div>");
+    let h = check(&t, &[]);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("No frames here"));
 }
