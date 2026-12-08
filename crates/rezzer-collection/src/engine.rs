@@ -2226,27 +2226,42 @@ impl Run<'_> {
         match (&ctx.src_root, &ctx.top) {
             (Some(root), _) => {
                 // What the journal knows of a file at this stamp: a unit or a container. Only
-                // files new or changed since are opened to detect an archive.
-                let known: HashMap<&str, (JournalKind, &str, Option<FormatId>)> = self
+                // files new or changed since, and text units read again (see below), are opened
+                // to detect an archive or an mbox.
+                let known: HashMap<&str, &Entry> = self
                     .entries
                     .values()
                     .filter(|e| e.stamp.starts_with("f:"))
-                    .map(|e| (e.source.as_str(), (e.kind, e.stamp.as_str(), e.format)))
+                    .map(|e| (e.source.as_str(), e))
                     .collect();
                 let hidden = walk_opts.include_hidden;
                 // An mbox file is a mailbox level only when the run reads mail.
                 let mail_on = cfg!(feature = "mail") && !walk_opts.mail_as_files;
+                let registry = ctx.pipeline.registry();
+                let password = ctx.request.password.is_some();
+                // A text unit that is read again although its file stayed (its output is gone,
+                // or the settings or its reader changed): it may be a file whose mbox split
+                // found no message, so it goes through the same detect and split as a new one.
+                let text_read_again = |e: &Entry| {
+                    mail_on
+                        && e.kind == JournalKind::Unit
+                        && e.format == Some(FormatId::Text)
+                        && (e.settings != ctx.settings
+                            || read_again(e, registry, password)
+                            || !outputs_there(&ctx.out_root, e))
+                };
                 let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
                 // The container files that are mbox files, by source path.
                 let mut mboxes: HashSet<String> = HashSet::new();
                 let mut classify =
                     |folder: &Folder, name: &OsStr, meta: &rezzer_pipeline::Meta, rel: &str| {
                         ctx.event(|| format!("classify {rel}"));
-                        let was = known.get(rel).map(|(kind, stamp, format)| {
+                        let entry = known.get(rel).copied();
+                        let was = entry.map(|e| {
                             (
-                                *kind == JournalKind::Level,
-                                *stamp,
-                                *format == Some(FormatId::Mbox),
+                                e.kind == JournalKind::Level,
+                                e.stamp.as_str(),
+                                e.format == Some(FormatId::Mbox),
                             )
                         });
                         // An mbox level of a run that read mail, or an mbox read as a file by
@@ -2265,7 +2280,7 @@ impl Run<'_> {
                             } else {
                                 now
                             };
-                            if stamp == now {
+                            if stamp == now && !entry.is_some_and(text_read_again) {
                                 return level;
                             }
                         }

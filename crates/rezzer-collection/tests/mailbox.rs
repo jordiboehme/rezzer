@@ -2927,3 +2927,55 @@ fn a_text_unit_from_a_failed_split_says_its_possible_separators() {
     let again = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
     assert_eq!(again, notes);
 }
+
+/// A text unit made from a failed mbox split stays one when it is read again although the file
+/// stayed: its output was deleted, or the settings changed. Each read gives the text, the
+/// format text and the one Info loss; the run after it changes nothing.
+#[test]
+fn a_text_unit_from_a_failed_split_stays_one_when_its_output_is_deleted() {
+    text_unit_read_again("deleted");
+}
+
+#[test]
+fn a_text_unit_from_a_failed_split_stays_one_when_the_settings_change() {
+    text_unit_read_again("settings");
+}
+
+fn text_unit_read_again(case: &str) {
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let out = dir.path().join("out");
+        put(
+            &src,
+            "notes",
+            b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+        );
+        let mut opts = convert_opts(&src, &out);
+        let r = convert(&mail_pipeline(), &opts).unwrap();
+        assert_eq!(counts(&r), (1, 0, 0), "{case}: {r:?}");
+        let first = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+        match case {
+            "deleted" => std::fs::remove_file(out.join("src/notes.md")).unwrap(),
+            _ => opts.request.part_size = Some(5000),
+        }
+        let check = |r: &rezzer_collection::RunReport, want: (u64, u64, u64)| {
+            assert_eq!(counts(r), want, "{case}: {r:?}");
+            assert!(not_read_lines(&r.run_dir).is_empty(), "{case}");
+            let doc = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+            assert!(doc.contains("format: text\n"), "{case}: {doc}");
+            assert!(doc.contains("losses: 1\n"), "{case}: {doc}");
+            assert!(doc.contains("Hello world."), "{case}: {doc}");
+            assert_eq!(
+                doc.matches("possible mbox separators kept as text").count(),
+                1,
+                "{case}: {doc}"
+            );
+            doc
+        };
+        let again = check(&convert(&mail_pipeline(), &opts).unwrap(), (1, 0, 0));
+        assert_eq!(again, first, "{case}");
+        let third = check(&convert(&mail_pipeline(), &opts).unwrap(), (0, 1, 0));
+        assert_eq!(third, first, "{case}");
+    }
+}
