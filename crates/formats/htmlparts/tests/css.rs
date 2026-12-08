@@ -6,7 +6,7 @@
 //! the work bound on hostile sheets.
 
 use htmlparts::{
-    Caps, CssFacts, StyleSheet, inline_style_hides, sheet_end, style_sheet, work_steps,
+    Caps, CssFacts, StyleSheet, decode_css, inline_style_hides, sheet_end, style_sheet, work_steps,
 };
 
 fn scan(css: &str) -> (StyleSheet, CssFacts) {
@@ -1247,4 +1247,62 @@ fn a_sheet_end_closes_an_unfinished_rule() {
     assert!(!hides(&sheet, "p", &[("class", "s")]));
     assert!(hides(&sheet, "p", &[("class", "t")]));
     assert!(!hides(&sheet, "p", &[("class", "u")]));
+}
+
+/// Review finding 5: a browser takes `@import` only at the top level, before every rule but
+/// `@charset` and `@layer` statements.
+#[test]
+fn imports_after_a_rule_or_inside_a_block_are_ignored() {
+    let (_, f) = scan(
+        "@charset \"utf-8\"; @layer a, b; @import 'ok.css'; .z{color:red} @import 'late.css';",
+    );
+    assert_eq!(f.imports, ["ok.css"]);
+    let (_, f) = scan("@media screen { @import 'in.css'; } @import 'after.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
+    let (_, f) = scan("@layer x { .a{color:red} } @import 'after-layer-block.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
+}
+
+/// Review finding 1: an `@import` media list is judged as an `@media` prelude: `all` and
+/// `screen` are read, print and width queries are not (counted).
+#[test]
+fn import_media_follows_the_media_rules() {
+    let (_, f) = scan(
+        "@import 'a.css' screen; @import url(b.css) all; @import 'c.css' layer(x) screen; \
+         @import 'w.css' (max-width: 600px); @import 'p.css' print; \
+         @import 's.css' screen and (max-width: 600px); @import 'n.css' supports(not (display:grid));",
+    );
+    assert_eq!(f.imports, ["a.css", "b.css", "c.css"]);
+    assert_eq!(f.conditional_imports, 4);
+}
+
+/// Review finding 11 and 12: the decoding of a style sheet file.
+#[test]
+fn decode_css_takes_bom_label_charset_rule_then_the_page() {
+    // A byte order mark wins over every label.
+    assert_eq!(
+        decode_css(b"\xEF\xBB\xBF.\xC3\xA4{}", Some("windows-1252"), None),
+        ".\u{e4}{}"
+    );
+    assert_eq!(decode_css(b"\xFF\xFE.\x00a\x00", None, None), ".a");
+    // The transport label, then the `@charset` rule.
+    assert_eq!(
+        decode_css(b".\xE4{}", Some("windows-1252"), None),
+        ".\u{e4}{}"
+    );
+    assert_eq!(
+        decode_css(b"@charset \"windows-1252\"; .\xE4{}", None, None),
+        "@charset \"windows-1252\"; .\u{e4}{}"
+    );
+    // A UTF-16 label in the rule means UTF-8.
+    assert_eq!(
+        decode_css(b"@charset \"utf-16\"; .\xC3\xA4{}", None, None),
+        "@charset \"utf-16\"; .\u{e4}{}"
+    );
+    // Else the page's encoding, else UTF-8.
+    assert_eq!(
+        decode_css(b".\xE4{}", None, Some("windows-1252")),
+        ".\u{e4}{}"
+    );
+    assert_eq!(decode_css(b".\xC3\xA4{}", None, None), ".\u{e4}{}");
 }

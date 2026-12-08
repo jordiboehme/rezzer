@@ -102,6 +102,7 @@ impl Walker<'_> {
         // counted as elsewhere.
         let mut guard = crate::tree::TextGuard::default();
         let mut stack = vec![id];
+        let mut hosts: Vec<NodeId> = Vec::new();
         while let Some(n) = stack.pop() {
             if n != id && !tick() {
                 return false;
@@ -137,10 +138,27 @@ impl Walker<'_> {
                         self.list_unread(n);
                         continue;
                     }
-                    stack.extend(tree.children(n).iter().rev().copied());
+                    // In the flat tree: a host inside an `mtext` shows its shadow tree, a
+                    // filled slot its light children. What is not rendered is not the
+                    // formula's text; its scripts and handlers are listed.
+                    let kids = self.composed.children(tree, n);
+                    for &c in kids.left.iter() {
+                        if tree.element(c).is_some() {
+                            self.list_any(c);
+                            self.list_unread(c);
+                        }
+                    }
+                    stack.extend(kids.shown.iter().rev().copied());
+                    if e.shadow.is_some() {
+                        hosts.push(n);
+                    }
                 }
                 _ => {}
             }
+        }
+        // Slots of a host here that the read never met (inside an annotation).
+        for h in hosts {
+            self.drain_slotted(h);
         }
         let alttext = tree
             .attr(id, "alttext")

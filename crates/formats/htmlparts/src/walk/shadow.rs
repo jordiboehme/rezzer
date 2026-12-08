@@ -108,3 +108,104 @@ pub(crate) fn assign(tree: &Tree, light: &[NodeId], root: NodeId) -> Assigned {
     }
     out
 }
+
+/// The flat tree (DOM "flat tree"): the children a browser renders for each node, with the
+/// slots of each host seen so far filled. A reader that goes down from a node takes its
+/// children from [`Flat::children`] and meets a host before the slots of its shadow tree.
+/// The walk, the formula reader and the readers of element text (descriptions, labels) all
+/// read through it.
+#[derive(Debug, Default)]
+pub(crate) struct Flat {
+    /// Each filled slot of the hosts met, with the light children it shows, until it is met.
+    slotted: BTreeMap<NodeId, Vec<NodeId>>,
+    /// Each host met, with its filled slots: those still in `slotted` at the host's end were
+    /// never met (see [`Flat::left_at`]).
+    hosts: BTreeMap<NodeId, Vec<NodeId>>,
+}
+
+/// The children of a node in the flat tree: those rendered, in order, and those not rendered
+/// (a host's light children no slot takes, a filled slot's fallback).
+pub(crate) struct Kids<'t> {
+    pub(crate) shown: std::borrow::Cow<'t, [NodeId]>,
+    pub(crate) left: std::borrow::Cow<'t, [NodeId]>,
+}
+
+impl Flat {
+    /// The children of `n` in the flat tree. For a host: its shadow tree's children, and its
+    /// light children no slot takes as left; the others wait for their slot. For a filled
+    /// slot: its light children, and its fallback as left. Else its children. Nodes the depth
+    /// cap lifted into a host are not light children (below the cap a host's shadow tree is
+    /// already flat, see [`Tree::cap_depth`]).
+    pub(crate) fn children<'t>(&mut self, tree: &'t Tree, n: NodeId) -> Kids<'t> {
+        use std::borrow::Cow;
+        if let Some(root) = tree.element(n).and_then(|e| e.shadow) {
+            let light: Vec<NodeId> = tree
+                .children(n)
+                .iter()
+                .copied()
+                .filter(|&c| tree.lifted_from(c).is_none())
+                .collect();
+            let assigned = assign(tree, &light, root);
+            let taken: std::collections::BTreeSet<NodeId> =
+                assigned.slots.values().flatten().copied().collect();
+            let left: Vec<NodeId> = tree
+                .children(n)
+                .iter()
+                .copied()
+                .filter(|c| !taken.contains(c))
+                .collect();
+            self.hosts
+                .insert(n, assigned.slots.keys().copied().collect());
+            self.slotted.extend(assigned.slots);
+            return Kids {
+                shown: Cow::Borrowed(tree.children(root)),
+                left: Cow::Owned(left),
+            };
+        }
+        match self.slotted.remove(&n) {
+            Some(light) => Kids {
+                shown: Cow::Owned(light),
+                left: Cow::Borrowed(tree.children(n)),
+            },
+            None => Kids {
+                shown: Cow::Borrowed(tree.children(n)),
+                left: Cow::Borrowed(&[]),
+            },
+        }
+    }
+
+    /// At the end of a host: the light children of its slots that were never met (a slot
+    /// inside content the reader does not enter), in document order.
+    pub(crate) fn left_at(&mut self, host: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for slot in self.hosts.remove(&host).unwrap_or_default() {
+            work::add(1);
+            if let Some(light) = self.slotted.remove(&slot) {
+                out.extend(light);
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// The text of the subtree at `id` in the flat tree, as a reader of element text takes it:
+/// text nodes in render order, with what [`crate::tree::TextGuard`] skips left out. One step
+/// per node.
+pub(crate) fn flat_text(tree: &Tree, id: NodeId) -> String {
+    let mut out = String::new();
+    let mut guard = crate::tree::TextGuard::default();
+    let mut flat = Flat::default();
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        work::add(1);
+        if guard.skip(tree, n) {
+            continue;
+        }
+        match tree.kind(n) {
+            NodeKind::Text(t) => out.push_str(t),
+            _ => stack.extend(flat.children(tree, n).shown.iter().rev().copied()),
+        }
+    }
+    out
+}

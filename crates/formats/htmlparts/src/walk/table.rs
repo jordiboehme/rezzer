@@ -331,9 +331,9 @@ impl Descriptions {
 }
 
 /// The text of an element, white space folded; what never shows as text left out (scripts,
-/// styles, raw text, see [`crate::tree::element_text`]).
+/// styles, raw text, see [`super::shadow::flat_text`]).
 pub(super) fn node_text(tree: &Tree, id: NodeId) -> String {
-    collapse(&crate::tree::element_text(tree, id))
+    collapse(&super::shadow::flat_text(tree, id))
 }
 
 impl Walker<'_> {

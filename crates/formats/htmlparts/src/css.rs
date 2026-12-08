@@ -263,6 +263,9 @@ pub struct CssFacts {
     pub conditional_skipped: u32,
     /// The targets of `@import`, as written, never fetched. The caller resolves them.
     pub imports: Vec<String>,
+    /// `@import` rules not followed for their condition: a media list Rezzer does not apply
+    /// (print, a width, `prefers-*`, as `@media`) or `supports(not ...)`.
+    pub conditional_imports: u32,
     /// The caps that were reached: `css_bytes`, `css_rules`, `css_depth`, `css_imports`,
     /// `css_parts`.
     pub cut: Vec<CapHit>,
@@ -1209,6 +1212,54 @@ fn media_applies(prelude: &[u8]) -> bool {
     })
 }
 
+/// Whether an `@import` with what follows its target applies on a screen: an optional
+/// `layer` or `layer(...)`, then an optional `supports(...)` (not applied when it starts with
+/// `not`, as `@supports`), then a media list judged by [`media_applies`] (empty applies).
+fn import_applies(rest: &[u8]) -> bool {
+    let mut r = rest.trim_ascii();
+    // The bytes after a group that opens at `r[open]`, to its closing parenthesis.
+    let after_group = |r: &[u8], open: usize| -> Option<usize> {
+        let mut depth = 0usize;
+        for (i, &c) in r.iter().enumerate().skip(open) {
+            work::add(1);
+            match c {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let starts = |r: &[u8], w: &[u8]| r.len() >= w.len() && r[..w.len()].eq_ignore_ascii_case(w);
+    if starts(r, b"layer(") {
+        let Some(end) = after_group(r, 5) else {
+            return false;
+        };
+        r = r[end..].trim_ascii();
+    } else if starts(r, b"layer")
+        && r.get(5)
+            .is_none_or(|c| c.is_ascii_whitespace() || *c == b';')
+    {
+        r = r[5..].trim_ascii();
+    }
+    if starts(r, b"supports(") {
+        let Some(end) = after_group(r, 8) else {
+            return false;
+        };
+        let cond = value_text(&r[9..end - 1]).trim_start().to_ascii_lowercase();
+        if cond.starts_with("not") {
+            return false;
+        }
+        r = r[end..].trim_ascii();
+    }
+    r.is_empty() || media_applies(r)
+}
+
 /// Counts the rules of a block that hide, reading its own level only (nested blocks are
 /// stepped over). Used where the depth cap forbids reading further.
 fn hiding_rules_flat(block: &[u8], max_depth: usize) -> u32 {
@@ -1255,6 +1306,9 @@ struct Sheet<'a> {
     stopped: bool,
     /// Above 0 while reading inside a skipped `@media` block: rules are only counted.
     skipping: u32,
+    /// No rule but `@charset`, `@import` and `@layer` statements came yet: an `@import` is
+    /// still taken (CSS Cascade: a browser ignores one after any other rule).
+    imports_open: bool,
 }
 
 impl Sheet<'_> {
@@ -1298,6 +1352,7 @@ impl Sheet<'_> {
     }
 
     fn qualified_rule(&mut self, level: usize) {
+        self.imports_open = false;
         let start = self.s.pos;
         let stops: &[u8] = if level > 0 { b"{}" } else { b"{" };
         match self.s.skip_to(stops) {
@@ -1423,6 +1478,13 @@ impl Sheet<'_> {
         let start = self.s.pos;
         let stop = self.s.skip_to(b";{}");
         let prelude = &self.s.b[start..self.s.pos.min(self.s.b.len())];
+        let statement = matches!(name.as_str(), "charset" | "import")
+            || (name == "layer" && stop != Some(b'{'));
+        // An import is taken at the top level only, before any other rule.
+        let import_here = name == "import" && level == 0 && self.imports_open && self.skipping == 0;
+        if !statement {
+            self.imports_open = false;
+        }
         match stop {
             Some(b'{') => {
                 self.s.pos += 1;
@@ -1471,13 +1533,13 @@ impl Sheet<'_> {
             }
             Some(b';') => {
                 self.s.pos += 1;
-                if name == "import" && self.skipping == 0 {
+                if import_here {
                     self.import(prelude);
                 }
             }
             // `}` closes the enclosing block; it is handled by the caller's loop.
             Some(_) | None => {
-                if name == "import" && stop.is_none() {
+                if import_here && stop.is_none() {
                     self.import(prelude);
                 }
             }
@@ -1521,15 +1583,14 @@ impl Sheet<'_> {
             } else {
                 return;
             };
-        // What follows may name layers and conditions; only the media list is judged.
-        let media: Vec<u8> = {
-            let r = String::from_utf8_lossy(rest).to_ascii_lowercase();
-            match r.find("print") {
-                Some(_) if !media_applies(rest) => b"print".to_vec(),
-                _ => Vec::new(),
-            }
-        };
-        if !media.is_empty() || target.is_empty() || target.len() > MAX_IMPORT_BYTES {
+        if target.is_empty() || target.len() > MAX_IMPORT_BYTES {
+            return;
+        }
+        // What follows names a layer, a `supports()` condition and a media list, in that
+        // order. The condition and the list are judged as `@supports` and `@media` are: an
+        // import that applies only on some screens or in print is not followed (counted).
+        if !import_applies(rest) {
+            self.facts.conditional_imports = self.facts.conditional_imports.saturating_add(1);
             return;
         }
         if self.facts.imports.len() >= MAX_IMPORTS {
@@ -1607,10 +1668,11 @@ pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
 
 /// The text of a style sheet file (a part a `link` or an `@import` resolves to), decoded as
 /// CSS Syntax Level 3 says: a byte order mark, else `charset` (the transport's label), else
-/// an `@charset "label";` rule at the very start, else UTF-8. A label naming UTF-16 in the
+/// an `@charset "label";` rule at the very start, else `page` (the encoding of the page that
+/// refers to it), else UTF-8. A label naming UTF-16 in the
 /// `@charset` rule means UTF-8 (the rule is ASCII, so the bytes cannot be UTF-16). Bad
 /// sequences become U+FFFD. Linear in the bytes.
-pub fn decode_css(bytes: &[u8], charset: Option<&str>) -> String {
+pub fn decode_css(bytes: &[u8], charset: Option<&str>, page: Option<&str>) -> String {
     work::add(bytes.len() as u64 / 64 + 1);
     if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
         return enc
@@ -1636,6 +1698,8 @@ pub fn decode_css(bytes: &[u8], charset: Option<&str>) -> String {
                 },
             )
         })
+        // The referring page's encoding, as CSS Syntax 3 says when nothing else names one.
+        .or_else(|| page.and_then(|p| encoding_rs::Encoding::for_label(p.trim().as_bytes())))
         .unwrap_or(encoding_rs::UTF_8);
     label.decode_without_bom_handling(bytes).0.into_owned()
 }
@@ -1656,6 +1720,7 @@ pub fn style_sheet(css: &str, caps: &Caps) -> (StyleSheet, CssFacts) {
         facts: CssFacts::default(),
         stopped: false,
         skipping: 0,
+        imports_open: true,
     };
     if end < css.len() {
         record_at(

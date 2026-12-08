@@ -59,7 +59,7 @@ use layout::{CellShape, Chunks, TableMarks};
 pub use listed::{Listed, MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES};
 pub use media::{HPicture, SvgFacts};
 use rope::Inls;
-pub(crate) use shadow::{assign, can_host, is_slot};
+pub(crate) use shadow::{Flat, assign, can_host, is_slot};
 pub use svg::{SvgFile, clean_svg};
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
@@ -219,6 +219,12 @@ pub struct WalkFacts {
     /// `template` elements in the tree (a declarative shadow root that attached is not one; one
     /// that did not attach is): never read.
     pub templates: u32,
+    /// Light children of shadow hosts assigned to a slot the read never enters (inside the
+    /// fallback of an `object` shown as a picture, or a `select`): left out. Their scripts and
+    /// handlers are listed and counted.
+    pub slotted_left_out: u32,
+    /// Pictures among [`WalkFacts::slotted_left_out`] and inside them.
+    pub slotted_pictures: u32,
     /// Custom elements that hold no content in the file, by name, sorted, at most
     /// [`MAX_CUSTOM_NAMES`] names.
     pub custom_empty: Vec<(String, u32)>,
@@ -698,11 +704,25 @@ enum Close {
     /// End of the flat content of an element at the depth cap: the inline elements still
     /// open in it end.
     EndFlat,
+    /// End of a shadow host's content (see [`Walker::drain_slotted`]).
+    Host(NodeId),
 }
 
 enum Step {
     Enter(NodeId),
     Exit(Close),
+}
+
+/// The state of one flat run below the depth cap (see [`Walker::flat`] and the fields after
+/// it), kept while a flat run inside it is read. [`Walker::vdepth`] is shared: its keys are
+/// the nodes of each run.
+struct FlatRun {
+    flat: Option<NodeId>,
+    flat_blocks: Vec<(NodeId, u32)>,
+    flat_framers: Vec<u32>,
+    ended_blocks: Vec<NodeId>,
+    pending: Option<(Option<NodeId>, Vec<NodeId>)>,
+    open_base: usize,
 }
 
 struct Walker<'a> {
@@ -740,6 +760,14 @@ struct Walker<'a> {
     /// Below the depth cap: the depth of each element that was a parent in the page under
     /// the flat parent (1 for its children there).
     vdepth: BTreeMap<NodeId, u32>,
+    /// Below the depth cap: the flat runs the walk is inside of besides the current one, each
+    /// with its state. A flat run starts inside another where a slot's light child or an
+    /// element of a shadow tree holds flat content of its own; it ends before the outer run
+    /// goes on.
+    flat_saved: Vec<FlatRun>,
+    /// The number of open inline elements when the current flat run started: the ones below
+    /// it belong to an outer run, which ends them.
+    open_base: usize,
     /// `Caps::max_col_span` and `Caps::max_row_span`.
     spans: (u32, u32),
     /// The page's ids and the texts table descriptions name, read at the first one.
@@ -802,7 +830,10 @@ struct Walker<'a> {
     stopped: bool,
     /// Slots of the shadow trees entered so far that take light children, with them (see
     /// [`Walker::push_content`]).
-    slotted: BTreeMap<NodeId, Vec<NodeId>>,
+    composed: Flat,
+    /// [`WalkFacts::slotted_left_out`], [`WalkFacts::slotted_pictures`].
+    slotted_left_out: u32,
+    slotted_pictures: u32,
 }
 
 /// Elements that open a container of their own above the depth cap (a list is not counted:
@@ -905,6 +936,8 @@ pub fn walk(
             ..Inlines::default()
         },
         vdepth: BTreeMap::new(),
+        flat_saved: Vec::new(),
+        open_base: 0,
         flat: None,
         flat_blocks: Vec::new(),
         flat_framers: Vec::new(),
@@ -943,7 +976,9 @@ pub fn walk(
         object_fallback_parts: 0,
         counts: listed::Counts::default(),
         stopped: false,
-        slotted: BTreeMap::new(),
+        composed: Flat::default(),
+        slotted_left_out: 0,
+        slotted_pictures: 0,
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -1128,7 +1163,7 @@ pub fn walk(
                         .iter()
                         .any(|c| tree.lifted_parents.contains(c))
                 {
-                    w.flat = Some(owner);
+                    w.start_flat(owner);
                     stack.push(Step::Exit(Close::EndFlat));
                 }
                 if !skip_children {
@@ -1174,6 +1209,8 @@ pub fn walk(
             object_fallback_parts: w.object_fallback_parts,
             handlers: w.counts.handlers,
             templates: w.counts.templates,
+            slotted_left_out: w.slotted_left_out,
+            slotted_pictures: w.slotted_pictures,
             custom_empty: std::mem::take(&mut w.counts.custom).into_iter().collect(),
             custom_names_over: w.counts.custom_over,
             custom_names_invalid: w.counts.custom_invalid,
@@ -1428,13 +1465,30 @@ impl Walker<'_> {
     /// depth orders them. A line-breaking element that ended reads its block boundary before
     /// the next inline end and is then taken off the collected breaks; until then, and when
     /// no inline end comes, the collected breaks read it ([`Walker::apply_pending`]).
+    /// Starts the flat run of `owner`'s children, keeping the state of the run it is inside
+    /// of (if any) for its end.
+    fn start_flat(&mut self, owner: NodeId) {
+        work::add(1);
+        self.flat_saved.push(FlatRun {
+            flat: self.flat.replace(owner),
+            flat_blocks: std::mem::take(&mut self.flat_blocks),
+            flat_framers: std::mem::take(&mut self.flat_framers),
+            ended_blocks: std::mem::take(&mut self.ended_blocks),
+            pending: self.pending.take(),
+            open_base: self.open_base,
+        });
+        self.open_base = self.inl_state.opens.len();
+    }
+
     fn end_flat_to(&mut self, depth: u32) {
         let mut done: Vec<NodeId> = Vec::new();
         loop {
+            // Only the inline elements this run opened: an outer run ends its own.
             let open = self
                 .inl_state
                 .opens
                 .last()
+                .filter(|_| self.inl_state.opens.len() > self.open_base)
                 .and_then(|o| o.vdepth)
                 .filter(|&v| v >= depth);
             let block = self.flat_blocks.last().copied().filter(|b| b.1 >= depth);
@@ -2007,12 +2061,31 @@ impl Walker<'_> {
             Close::Separate => self.separate(),
             Close::CodeBreak => self.code_break(),
             Close::Inline => self.close_inline(),
+            Close::Host(host) => self.drain_slotted(host),
             Close::EndFlat => {
                 self.end_flat_to(1);
-                self.flat_blocks.clear();
-                self.flat_framers.clear();
-                self.ended_blocks.clear();
-                self.flat = None;
+                let outer = self.flat_saved.pop();
+                let FlatRun {
+                    flat,
+                    flat_blocks,
+                    flat_framers,
+                    ended_blocks,
+                    pending,
+                    open_base,
+                } = outer.unwrap_or(FlatRun {
+                    flat: None,
+                    flat_blocks: Vec::new(),
+                    flat_framers: Vec::new(),
+                    ended_blocks: Vec::new(),
+                    pending: None,
+                    open_base: 0,
+                });
+                self.flat = flat;
+                self.flat_blocks = flat_blocks;
+                self.flat_framers = flat_framers;
+                self.ended_blocks = ended_blocks;
+                self.pending = pending;
+                self.open_base = open_base;
             }
         }
     }
@@ -2026,33 +2099,51 @@ impl Walker<'_> {
     /// Else its children. Below the depth cap a host's shadow tree is already flat in this
     /// order ([`Tree::cap_depth`]).
     fn push_content(&mut self, id: NodeId, stack: &mut Vec<Step>) {
-        let tree = self.tree;
-        let enter = |c: &NodeId| Step::Enter(*c);
-        if let Some(root) = tree.element(id).and_then(|e| e.shadow) {
-            // Nodes the depth cap lifted into the host are not light children.
-            let light: Vec<NodeId> = tree
-                .children(id)
-                .iter()
-                .copied()
-                .filter(|&c| tree.lifted_from(c).is_none())
-                .collect();
-            let assigned = assign(tree, &light, root);
-            let taken: std::collections::BTreeSet<NodeId> =
-                assigned.slots.values().flatten().copied().collect();
-            self.slotted.extend(assigned.slots);
-            stack.extend(
-                tree.children(id)
-                    .iter()
-                    .rev()
-                    .filter(|c| !taken.contains(c))
-                    .map(enter),
-            );
-            stack.extend(tree.children(root).iter().rev().map(enter));
-            return;
+        let host = self.tree.element(id).is_some_and(|e| e.shadow.is_some());
+        if host {
+            // After the host's content: the light children of slots the walk never entered.
+            stack.push(Step::Exit(Close::Host(id)));
         }
-        stack.extend(tree.children(id).iter().rev().map(enter));
-        if let Some(light) = self.slotted.remove(&id) {
-            stack.extend(light.iter().rev().map(enter));
+        let kids = self.composed.children(self.tree, id);
+        // What is not rendered comes after what is: the hidden check leaves it out, the walk
+        // still lists and counts its scripts and handlers.
+        stack.extend(kids.left.iter().rev().map(|&c| Step::Enter(c)));
+        stack.extend(kids.shown.iter().rev().map(|&c| Step::Enter(c)));
+    }
+
+    /// Light children whose slot the walk never entered (it stands in content that is not
+    /// read, such as the fallback of an `object` shown as a picture): left out, counted, with
+    /// their scripts and handlers listed.
+    fn drain_slotted(&mut self, host: NodeId) {
+        let tree = self.tree;
+        for c in self.composed.left_at(host) {
+            work::add(1);
+            if let NodeKind::Text(t) = tree.kind(c)
+                && t.trim().is_empty()
+            {
+                continue;
+            }
+            self.slotted_left_out = self.slotted_left_out.saturating_add(1);
+            let mut stack = vec![c];
+            while let Some(n) = stack.pop() {
+                work::add(1);
+                let Some(e) = tree.element(n) else {
+                    continue;
+                };
+                self.list_any(n);
+                let picture = match e.ns {
+                    Ns::Html => matches!(
+                        e.local.as_str(),
+                        "img" | "picture" | "video" | "object" | "embed"
+                    ),
+                    Ns::Svg => e.local == "svg",
+                    _ => false,
+                };
+                if picture {
+                    self.slotted_pictures = self.slotted_pictures.saturating_add(1);
+                }
+                stack.extend(tree.children(n).iter().rev().copied());
+            }
         }
     }
 

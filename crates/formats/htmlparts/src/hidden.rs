@@ -445,7 +445,8 @@ pub fn hidden_with(
                                 }
                             })
                         };
-                        if own && !kept(tree, id, keep) {
+                        // A fragment names an element of the document tree only.
+                        if own && (scope.is_some() || !kept(tree, id, keep)) {
                             if on_path {
                                 // Shown for the math below; its other children are not.
                                 if pending.is_none() {

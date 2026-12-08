@@ -567,7 +567,21 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         custom_empty: _,
         custom_names_over: _,
         custom_names_invalid: _,
+        slotted_left_out,
+        slotted_pictures,
     } = facts;
+    if *slotted_left_out > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{slotted_left_out} light children of shadow hosts ({slotted_pictures} \
+                 pictures among them) are assigned to slots the read does not enter (in a \
+                 select or the fallback of an object shown as a picture) and were left out; \
+                 their scripts and event handlers are listed"
+            ),
+            LossReason::Unsupported,
+        );
+    }
     if *noframes_raw > 0 {
         l.info(
             BODY,
@@ -752,6 +766,8 @@ mod tests {
             custom_names_over: 1,
             custom_names_invalid: 1,
             noframes_raw: 1,
+            slotted_left_out: 1,
+            slotted_pictures: 1,
         }
     }
 
@@ -768,7 +784,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 15, "{all:#?}");
+        assert_eq!(all.len(), 16, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -794,6 +810,9 @@ mod tests {
         assert_eq!(one(|w| w.custom_names_over = 1), 0);
         assert_eq!(one(|w| w.custom_names_invalid = 1), 0);
         assert_eq!(one(|w| w.noframes_raw = 1), 1);
+        assert_eq!(one(|w| w.slotted_left_out = 1), 1);
+        // Said with the light children it is a part of.
+        assert_eq!(one(|w| w.slotted_pictures = 1), 0);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

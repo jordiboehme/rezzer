@@ -115,6 +115,10 @@ pub(crate) struct Styles {
     unusable: u32,
     no_base: u32,
     svg_imports: u32,
+    /// `@import` rules not followed for their media list or `supports()` condition.
+    conditional_imports: u32,
+    /// Parts given for a sheet whose media type is not CSS, with the type.
+    not_css: Named,
 }
 
 /// A sheet to look up.
@@ -137,12 +141,14 @@ fn may_import(text: &str) -> bool {
         .any(|w| w.eq_ignore_ascii_case(b"@import"))
 }
 
-/// The `@import` targets of a sheet, as written.
-fn imports(text: &str, caps: &Caps) -> Vec<String> {
+/// The `@import` targets of a sheet a browser follows, as written, and how many imports were
+/// not followed for their condition (see [`htmlparts::CssFacts::conditional_imports`]).
+fn imports(text: &str, caps: &Caps) -> (Vec<String>, u32) {
     if !may_import(text) {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
-    htmlparts::style_sheet(text, caps).1.imports
+    let f = htmlparts::style_sheet(text, caps).1;
+    (f.imports, f.conditional_imports)
 }
 
 /// Joins the page's sheets into one sheet per scope, following `link` and `@import` into the
@@ -150,6 +156,7 @@ fn imports(text: &str, caps: &Caps) -> Vec<String> {
 /// not used: an address that needs it resolves to nothing known.
 pub(crate) fn build(
     pieces: &[Piece],
+    encoding: Option<&str>,
     base: Option<&Base>,
     unknown_base: Option<&str>,
     resolver: Option<&dyn PartResolver>,
@@ -169,12 +176,13 @@ pub(crate) fn build(
         work::add(1);
         match &piece.sheet {
             Sheet::Text { text, svg } => {
-                let found = imports(text, caps);
+                let (found, conditional) = imports(text, caps);
                 if *svg {
                     out.svg_imports = out
                         .svg_imports
                         .saturating_add(u32::try_from(found.len()).unwrap_or(u32::MAX));
                 } else {
+                    out.conditional_imports = out.conditional_imports.saturating_add(conditional);
                     queue.extend(found.into_iter().rev().map(|written| Load {
                         written,
                         against: base.cloned(),
@@ -199,6 +207,7 @@ pub(crate) fn build(
             work::add(1);
             let Some(text) = load_one(
                 &load,
+                encoding,
                 unknown_base,
                 resolver,
                 caps,
@@ -210,7 +219,8 @@ pub(crate) fn build(
                 continue;
             };
             let (text, address) = text;
-            let found = imports(&text, caps);
+            let (found, conditional) = imports(&text, caps);
+            out.conditional_imports = out.conditional_imports.saturating_add(conditional);
             let against = Base::new(&address);
             queue.extend(found.into_iter().rev().map(|written| Load {
                 written,
@@ -246,6 +256,7 @@ pub(crate) fn build(
 #[allow(clippy::too_many_arguments)]
 fn load_one(
     load: &Load,
+    encoding: Option<&str>,
     unknown_base: Option<&str>,
     resolver: Option<&dyn PartResolver>,
     caps: &Caps,
@@ -270,15 +281,17 @@ fn load_one(
     // A part is named without the fragment.
     let resolved = resolved.split('#').next().unwrap_or("").to_string();
     let stored = htmlparts::stored_href(&resolved);
+    // An address looked up once in a scope is not looked up again: an import loop costs one
+    // lookup per sheet. Checked before the depth, so a loop at the depth limit is no loss.
+    let key = (load.scope, false, format!("#{resolved}"));
+    if visited.contains(&key) {
+        return None;
+    }
     if load.level > caps.max_import_depth {
         out.too_deep.add(stored);
         return None;
     }
-    // An address looked up once in a scope is not looked up again: an import loop costs one
-    // lookup per sheet.
-    if !visited.insert((load.scope, false, format!("#{resolved}"))) {
-        return None;
-    }
+    visited.insert(key);
     // `part` is the id to report used; a `data:` sheet is no part.
     let mut take = |key: String, part: bool, bytes: &[u8], charset: Option<&str>| {
         if !visited.insert((load.scope, part, key.clone())) {
@@ -292,7 +305,7 @@ fn load_one(
         if part {
             out.used.insert(key);
         }
-        Some(htmlparts::decode_css(bytes, charset))
+        Some(htmlparts::decode_css(bytes, charset, encoding))
     };
     if htmlparts::scheme(&resolved).as_deref() == Some("data") {
         let Ok(bytes) = htmlparts::decode_data_url(written.trim(), caps.max_data_url_bytes) else {
@@ -309,6 +322,19 @@ fn load_one(
     };
     match got {
         Ok(part) => {
+            // A browser applies a linked or imported sheet only when it is served as CSS.
+            // An empty type is unknown, and read.
+            let essence = part
+                .media_type
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !essence.is_empty() && essence != "text/css" {
+                out.not_css.add(format!("{stored} ({essence})"));
+                return None;
+            }
             let text = take(part.id.clone(), true, part.bytes, part.charset.as_deref())?;
             Some((text, resolved))
         }
@@ -477,6 +503,30 @@ impl Styles {
                      data address that does not decode, or a relative address under a base \
                      address that was not used); their hiding rules are not applied",
                     sheets(unusable)
+                ),
+                LossReason::Unsupported,
+            );
+        }
+        if self.conditional_imports > 0 {
+            l.info(
+                losses::STYLES,
+                format!(
+                    "{} @import rules apply only in print, on some screens or under a \
+                     supports() condition and were not followed; content their hiding rules \
+                     may hide is kept",
+                    self.conditional_imports
+                ),
+                LossReason::Uncertain,
+            );
+        }
+        if self.not_css.n > 0 {
+            l.info(
+                losses::STYLES,
+                format!(
+                    "{} are given with a media type that is not CSS and were not applied, as a \
+                     browser does: {}",
+                    sheets(self.not_css.n),
+                    self.not_css.list()
                 ),
                 LossReason::Unsupported,
             );

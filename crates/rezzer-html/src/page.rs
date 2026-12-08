@@ -170,6 +170,8 @@ pub(crate) fn scan(
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
+    // The preferred style sheet set: the title of the first titled sheet (HTML, CSSOM).
+    let mut preferred: Option<String> = None;
     // Each node with the shadow root of its tree (`None`: the document).
     let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>)> = tree
         .children(tree.document())
@@ -196,7 +198,9 @@ pub(crate) fn scan(
             } if out.doctype.is_none() => {
                 out.doctype = Some(doctype(name, public_id, system_id));
             }
-            NodeKind::Element(e) => {
+            // A fragment names an element of the document tree only, never one inside a
+            // shadow tree.
+            NodeKind::Element(e) if scope.is_none() => {
                 if let Some(v) = tree.attr(id, "id").filter(|v| !v.is_empty()) {
                     named.entry(v).or_insert(id);
                 }
@@ -228,12 +232,17 @@ pub(crate) fn scan(
                         hrefs.push(href);
                     }
                 }
-                "style" => {
+                "style"
+                    if css_type(tree.attr(id, "type"))
+                        && in_set(&mut preferred, title(tree, id, scope)) =>
+                {
                     style_at.insert(id, raw.len());
                     raw.push(RawStyle::new(tree, id, sheet_scope, false, &mut out));
                 }
                 "link" => {
-                    if let Some(href) = stylesheet_link(tree, id) {
+                    if let Some(href) = stylesheet_link(tree, id)
+                        && in_set(&mut preferred, title(tree, id, scope))
+                    {
                         out.pieces.push(Piece {
                             scope: sheet_scope,
                             sheet: Sheet::Link {
@@ -483,10 +492,37 @@ fn stylesheet_link(tree: &Tree, id: htmlparts::NodeId) -> Option<&str> {
         }
         sheet |= token.eq_ignore_ascii_case("stylesheet");
     }
-    if !sheet || tree.attr(id, "disabled").is_some() {
+    if !sheet || tree.attr(id, "disabled").is_some() || !css_type(tree.attr(id, "type")) {
         return None;
     }
     tree.attr(id, "href").filter(|h| !h.trim().is_empty())
+}
+
+/// Whether a `type` attribute of a `style` or style sheet `link` lets a browser read the sheet
+/// as CSS: absent, empty or `text/css` (a `link` may add parameters).
+fn css_type(t: Option<&str>) -> bool {
+    t.is_none_or(|t| {
+        let essence = t.split(';').next().unwrap_or("").trim();
+        essence.is_empty() || essence.eq_ignore_ascii_case("text/css")
+    })
+}
+
+/// The style sheet set title of a sheet: its `title`, in the document tree only (CSSOM: a
+/// sheet in a shadow tree has none).
+fn title(tree: &Tree, id: htmlparts::NodeId, scope: Option<htmlparts::NodeId>) -> Option<&str> {
+    if scope.is_some() {
+        return None;
+    }
+    tree.attr(id, "title").filter(|t| !t.is_empty())
+}
+
+/// Whether a sheet with this title is applied: untitled sheets always are, titled ones when
+/// they belong to the preferred set, which the first titled sheet names.
+fn in_set(preferred: &mut Option<String>, title: Option<&str>) -> bool {
+    let Some(t) = title else {
+        return true;
+    };
+    preferred.get_or_insert_with(|| t.to_string()) == t
 }
 
 /// A media query list that stays inside the `@media` prelude it is put in: no brace, `;`,

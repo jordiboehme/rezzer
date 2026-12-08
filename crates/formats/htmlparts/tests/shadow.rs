@@ -137,13 +137,32 @@ fn script_in_shadow_content_stays_out() {
     assert!(!d.contains("SECRETJS") && !d.contains("FALLJS"), "{d}");
 }
 
-/// The numbered words of the blocks, in order.
-fn words(b: &[HBlock]) -> Vec<String> {
+/// The numbered words of the blocks in order, each with the marks of its text run (`em`,
+/// `strong`, `strike`, `code`) and the kind of block it is in (paragraph splits aside).
+fn marked(b: &[HBlock]) -> Vec<String> {
     let d = format!("{b:?}");
-    d.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() > 1 && w.starts_with('w') && w[1..].bytes().all(|c| c.is_ascii_digit()))
-        .map(str::to_owned)
-        .collect()
+    let mut out = Vec::new();
+    let mut rest = d.as_str();
+    let mut seen = 0usize;
+    while let Some(at) = rest.find("Text { text: \"") {
+        let before = &d[..seen + at];
+        let kind = ["Heading", "List", "Quote", "Code", "Table", "Details"]
+            .iter()
+            .filter_map(|k| before.rfind(k).map(|i| (i, *k)))
+            .max()
+            .map_or("", |(_, k)| k);
+        rest = &rest[at + 14..];
+        seen += at + 14;
+        let end = rest.find("\", em: ").unwrap_or(rest.len());
+        let text = &rest[..end];
+        let marks = rest[end..].find('}').map_or("", |e| &rest[end..end + e]);
+        for w in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if w.len() > 1 && w.starts_with('w') && w[1..].bytes().all(|c| c.is_ascii_digit()) {
+                out.push(format!("{w}{marks}{kind}"));
+            }
+        }
+    }
+    out
 }
 
 /// A small fixed-seed generator (xorshift64).
@@ -253,13 +272,13 @@ fn below_the_depth_cap_a_shadow_root_reads_as_above_it() {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
         let ten = blocks(&page(10));
         assert_eq!(blocks(&page(300)), ten, "300: {case}");
-        // Where the cap falls inside a shadow tree or a light child, a slot's light children
-        // stand in a flat run without being part of it: the words are the same, in the same
-        // order, none lost or doubled; how runs split into paragraphs may differ.
-        for levels in [250, 251, 252, 253, 254] {
+        // Where the cap falls inside a shadow tree or a light child, each word keeps its
+        // place and its marks (emphasis, strong, struck, code). Only how runs split into
+        // paragraphs may differ: that is the older behaviour of plain content at the cap.
+        for levels in [245, 248, 250, 251, 252, 253, 254, 255, 256] {
             assert_eq!(
-                words(&blocks(&page(levels))),
-                words(&ten),
+                marked(&blocks(&page(levels))),
+                marked(&ten),
                 "{levels}: {case}"
             );
         }
@@ -269,4 +288,116 @@ fn below_the_depth_cap_a_shadow_root_reads_as_above_it() {
         };
         assert_eq!(hid(300), hid(10), "hidden: {case}");
     }
+}
+
+/// Review finding 2: the cap inside a light child that holds a nested host keeps the
+/// emphasis of the shadow content after the slot.
+#[test]
+fn a_nested_flat_run_keeps_the_emphasis_after_it() {
+    let case = "<my-el><template shadowrootmode=open><p>w1 <slot name=></slot></p><em>w2</em>\
+                </template><div><my-el><template shadowrootmode=open><p> w8 </p></template>\
+                <i>w9</i></my-el></div></my-el>";
+    let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+    for levels in [250, 251, 252, 253] {
+        assert_eq!(blocks(&page(levels)), blocks(&page(10)), "{levels}");
+    }
+}
+
+/// Review finding 3: a slot inside a formula reads its light children, never the fallback of
+/// a filled slot.
+#[test]
+fn a_slot_inside_a_formula_reads_its_light_children() {
+    let d = dump(&walked(
+        "<my-el><template shadowrootmode=open><p>M <math><mtext><slot>FALLBACKFB</slot>\
+         </mtext></math></p></template><b>LIGHTWORD</b></my-el>",
+    ));
+    assert!(d.contains("LIGHTWORD"), "{d}");
+    assert!(!d.contains("FALLBACKFB"), "{d}");
+    let d = dump(&walked(
+        "<my-el><template shadowrootmode=open><p>M <math><mtext><slot>FALLBACKFB</slot>\
+         </mtext></math></p></template></my-el>",
+    ));
+    assert!(d.contains("FALLBACKFB"), "{d}");
+}
+
+/// Review finding 3: light children whose slot the read never enters (the fallback of an
+/// `object` shown as a picture) are counted as left out; their scripts and handlers are
+/// listed and counted.
+#[test]
+fn light_children_of_a_slot_never_entered_are_counted() {
+    let w = walked(
+        "<my-el><template shadowrootmode=open><object data=x.png type=image/png>\
+         <slot></slot></object></template><script>var x=1</script>\
+         <b onclick=\"go()\">BWORD</b><img src=pic.png alt=PICALT></my-el>",
+    );
+    assert!(
+        w.listed
+            .iter()
+            .any(|l| matches!(l, htmlparts::Listed::Script { .. })),
+        "{:?}",
+        w.listed
+    );
+    assert_eq!(w.facts.handlers, 1);
+    assert_eq!(w.facts.slotted_left_out, 3);
+    assert_eq!(w.facts.slotted_pictures, 1);
+    assert!(!dump(&w).contains("BWORD"));
+}
+
+/// Review finding 4: a table description and a landmark label read what a browser renders.
+#[test]
+fn descriptions_and_labels_read_the_rendered_tree() {
+    let d = dump(&walked(
+        "<table aria-describedby=d><tr><th>h</th></tr><tr><td>1</td></tr></table>\
+         <div id=d><template shadowrootmode=open>SHOWNDESC <slot name=n></slot></template>\
+         UNSLOTTEDDESC<b slot=n>SLOTTEDDESC</b></div>",
+    ));
+    assert!(d.contains("SHOWNDESC SLOTTEDDESC"), "{d}");
+    assert!(!d.contains("UNSLOTTEDDESC"), "{d}");
+    let t = parse_html(
+        "<nav aria-labelledby=l><a href=x>a</a></nav><h2 id=l><template shadowrootmode=open>\
+         SHOWNLABEL <slot>FALLBACKLABEL</slot></template><b slot=zz>UNSLOTTEDLABEL</b></h2>",
+        &Caps::default(),
+        &mut || true,
+    )
+    .tree;
+    let h = hidden(&t, &[], &|_| false);
+    let nav = (0..t.len() as u32)
+        .map(htmlparts::NodeId)
+        .find(|&n| t.element(n).is_some_and(|e| e.local == "nav"))
+        .unwrap();
+    let (_, label) = htmlparts::Landmarks::new(&t, &h).classify(nav).unwrap();
+    assert_eq!(label.as_deref(), Some("SHOWNLABEL FALLBACKLABEL"));
+}
+
+/// Review finding 10: `shadowrootmode` is an enumerated attribute, compared without case.
+#[test]
+fn shadowrootmode_is_read_without_case() {
+    let w = walked("<my-el><template shadowrootmode=OPEN><p>UPPERROOT</p></template></my-el>");
+    assert!(dump(&w).contains("UPPERROOT"));
+    assert_eq!(w.facts.templates, 0);
+}
+
+/// Review finding 11: two slots of one name: the first takes the light children, the second
+/// shows its fallback.
+#[test]
+fn the_first_slot_of_a_name_takes_the_light_children() {
+    let d = dump(&walked(
+        "<my-el><template shadowrootmode=open><p>A <slot name=s>FB1</slot></p>\
+         <p>B <slot name=s>FB2</slot></p></template><b slot=s>LIGHT</b></my-el>",
+    ));
+    assert!(
+        d.contains("LIGHT") && d.contains("FB2") && !d.contains("FB1"),
+        "{d}"
+    );
+    assert!(d.find("LIGHT") < d.find("FB2"), "{d}");
+}
+
+/// Review finding 6: custom elements are inline, so the math path stops at the block around
+/// them: the formula is shown, the hidden block's other text is not (EPUB reads the same).
+#[test]
+fn a_custom_element_is_inline_on_the_math_path() {
+    let w = walked("<div hidden><x-f><math><mi>x</mi></math></x-f>SECRETWORD</div>");
+    let d = dump(&w);
+    assert!(d.contains("Math"), "{d}");
+    assert!(!d.contains("SECRETWORD"), "{d}");
 }

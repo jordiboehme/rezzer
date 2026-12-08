@@ -18,6 +18,7 @@ use rezzer_model::{Block, LossReason, plain_text};
 struct Parts {
     by_address: BTreeMap<String, (String, Vec<u8>)>,
     cut: BTreeMap<String, u64>,
+    types: BTreeMap<String, String>,
     calls: Cell<u64>,
 }
 
@@ -25,6 +26,11 @@ impl Parts {
     fn with(mut self, address: &str, id: &str, css: &str) -> Self {
         self.by_address
             .insert(address.into(), (id.into(), css.as_bytes().to_vec()));
+        self
+    }
+
+    fn typed(mut self, address: &str, media_type: &str) -> Self {
+        self.types.insert(address.into(), media_type.into());
         self
     }
 
@@ -47,7 +53,11 @@ impl PartResolver for Parts {
             .ok_or(PartMiss::NotFound)?;
         Ok(PartRef {
             id: id.clone(),
-            media_type: "text/css".into(),
+            media_type: self
+                .types
+                .get(resolved)
+                .cloned()
+                .unwrap_or_else(|| "text/css".into()),
             charset: None,
             bytes,
         })
@@ -374,4 +384,203 @@ fn below_the_depth_cap_a_scoped_style_reads_as_above_it() {
             deep.losses
         );
     }
+}
+
+/// Review finding 1: an `@import` with a width media query is not read: spec 14 keeps what
+/// such rules hide. `screen` and `all` are read, print is not; a link's media goes down the
+/// import chain.
+#[test]
+fn import_media_follows_spec_14() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}wide.css"), "wide", ".m{display:none}")
+        .with(&format!("{BASE}scr.css"), "scr", ".s{display:none}")
+        .with(&format!("{BASE}all.css"), "all", ".a{display:none}")
+        .with(&format!("{BASE}pr.css"), "pr", ".p{display:none}")
+        .with(&format!("{BASE}outer.css"), "outer", "@import 'inner.css';")
+        .with(&format!("{BASE}inner.css"), "inner", ".i{display:none}");
+    let body = read_parts(
+        "<style>@import url(wide.css) (max-width: 600px); @import 'scr.css' screen; \
+         @import 'all.css' all; @import 'pr.css' print;</style>\
+         <link rel=stylesheet media=\"(max-width: 600px)\" href=outer.css>\
+         <p class=m>MOBILE</p><p class=s>SCREEN</p><p class=a>ALL</p><p class=p>PRINT</p>\
+         <p class=i>INNER</p>",
+        &parts,
+    );
+    let t = text(&body);
+    assert_eq!(t, "MOBILE\nPRINT\nINNER", "{:?}", body.losses);
+    assert_eq!(body.used_parts, ["all", "inner", "outer", "scr"]);
+    let l = loss(&body, LossReason::Uncertain, "@import").expect("a loss");
+    assert!(l.what.starts_with("2 "), "{}", l.what);
+}
+
+/// Review finding 5: imports a browser ignores are not read.
+#[test]
+fn late_and_nested_imports_are_not_read() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}late.css"), "late", ".l{display:none}")
+        .with(&format!("{BASE}in.css"), "in", ".n{display:none}");
+    let body = read_parts(
+        "<style>.z{color:red} @import 'late.css';</style>\
+         <style>@media screen { @import 'in.css'; }</style><p class=l>LATE</p><p class=n>IN</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "LATE\nIN");
+    assert!(body.used_parts.is_empty());
+}
+
+/// Review finding 7: a fragment never reaches into a shadow root, so a document link does not
+/// keep a shadow element its own sheet hides.
+#[test]
+fn a_document_link_does_not_keep_a_shadow_element() {
+    let body = read(
+        "<a href=#t>go</a><my-el><template shadowrootmode=open><style>.v{display:none}</style>\
+         <div id=t class=v>SHADOWTARGET</div><p>SHOWN</p></template></my-el>",
+    );
+    let t = text(&body);
+    assert!(!t.contains("SHADOWTARGET") && t.contains("SHOWN"), "{t}");
+}
+
+/// Review finding 8: a sheet that imports itself at the depth limit is read once, no loss.
+#[test]
+fn a_self_import_at_the_depth_limit_is_no_loss() {
+    let parts = Parts::default().with(
+        &format!("{BASE}self.css"),
+        "self",
+        "@import 'self.css'; .x{display:none}",
+    );
+    let caps = Caps {
+        max_import_depth: 0,
+        ..Caps::default()
+    };
+    let body = read_with(
+        "<link rel=stylesheet href=self.css><p class=x>X</p><p>KEPT</p>",
+        Some(&parts),
+        &caps,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert_eq!(body.used_parts, ["self"]);
+    assert!(
+        !body.losses.iter().any(|l| l.why == LossReason::Limit),
+        "{:?}",
+        body.losses
+    );
+}
+
+/// Review finding 9: sheets a browser does not apply: another `type`, a sheet of a style
+/// sheet set that is not the preferred one, a `disabled` link, a part that is not CSS.
+#[test]
+fn sheets_a_browser_does_not_apply_are_not_read() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}scss.css"), "scss", ".a{display:none}")
+        .with(&format!("{BASE}t1.css"), "t1", ".t1{display:none}")
+        .with(&format!("{BASE}t2.css"), "t2", ".t2{display:none}")
+        .with(&format!("{BASE}off.css"), "off", ".o{display:none}")
+        .with(&format!("{BASE}img.css"), "img", ".g{display:none}")
+        .typed(&format!("{BASE}img.css"), "image/png")
+        .with(&format!("{BASE}typed.css"), "typed", ".y{display:none}")
+        .typed(&format!("{BASE}typed.css"), "Text/CSS; charset=utf-8");
+    let body = read_parts(
+        "<link rel=stylesheet type=text/x-scss href=scss.css>\
+         <link rel=stylesheet title=One href=t1.css><link rel=stylesheet title=Two href=t2.css>\
+         <link rel=stylesheet disabled href=off.css><link rel=stylesheet href=img.css>\
+         <link rel=stylesheet type=\"TEXT/CSS\" href=typed.css>\
+         <style type=text/less>.b{display:none}</style><style type=\"\">.c{display:none}</style>\
+         <p class=a>SCSS</p><p class=t1>T1</p><p class=t2>T2</p><p class=o>OFF</p>\
+         <p class=g>IMG</p><p class=y>TYPED</p><p class=b>LESS</p><p class=c>EMPTYTYPE</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "SCSS\nT2\nOFF\nIMG\nLESS", "{:?}", body.losses);
+    assert_eq!(body.used_parts, ["t1", "typed"]);
+    assert!(
+        loss(&body, LossReason::Unsupported, "image/png").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+/// Review finding 11: the page-wide total of style sheet part bytes.
+#[test]
+fn the_part_bytes_of_a_page_have_a_total() {
+    // Each part is under the limit on its own; the two together are over it.
+    let a = format!(".a{{display:none}}{}", " ".repeat(44));
+    let big = format!(".b{{display:none}}{}", " ".repeat(44));
+    let parts = Parts::default()
+        .with(&format!("{BASE}a.css"), "a", &a)
+        .with(&format!("{BASE}big.css"), "big", &big);
+    let caps = Caps {
+        max_css_bytes: 100,
+        ..Caps::default()
+    };
+    let body = read_with(
+        "<link rel=stylesheet href=a.css><link rel=stylesheet href=big.css>\
+         <p class=a>A</p><p class=b>B</p>",
+        Some(&parts),
+        &caps,
+    );
+    assert_eq!(text(&body), "B");
+    assert_eq!(body.used_parts, ["a"]);
+    let l = loss(&body, LossReason::Limit, "big.css").expect("a limit loss");
+    assert!(l.what.contains("100 bytes"), "{}", l.what);
+}
+
+/// Review finding 11: a `data:` sheet is read but is no part; a missing `cid:` part and an
+/// address that cannot be used are said.
+#[test]
+fn data_cid_and_unusable_sheets() {
+    let parts = Parts::default();
+    let body = read_parts(
+        "<link rel=stylesheet href=\"data:text/css,.d%7Bdisplay:none%7D\">\
+         <link rel=stylesheet href=\"cid:gone@x\"><link rel=stylesheet href=\"javascript:x\">\
+         <p class=d>DATA</p><p>KEPT</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert!(body.used_parts.is_empty());
+    assert!(
+        loss(&body, LossReason::Damaged, "cid:gone@x").is_some(),
+        "{:?}",
+        body.losses
+    );
+    assert!(
+        loss(&body, LossReason::Unsupported, "cannot be used").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+/// Review finding 12: a part with no label is decoded in the page's encoding.
+#[test]
+fn a_part_without_a_label_takes_the_page_encoding() {
+    let parts = Parts {
+        by_address: [(
+            format!("{BASE}l.css"),
+            ("l".to_string(), b".\xE4x{display:none}".to_vec()),
+        )]
+        .into_iter()
+        .collect(),
+        ..Parts::default()
+    };
+    let page = b"<meta charset=windows-1252><link rel=stylesheet href=l.css>\
+                 <p class=\"\xE4x\">GONE</p><p>KEPT</p>";
+    let caps = Caps::default();
+    let input = BodyInput {
+        bytes: page,
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base: Some(BASE),
+        resolver: Some(&parts),
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: false,
+        caps: &caps,
+    };
+    let body = read_body(
+        &input,
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    );
+    assert_eq!(text(&body), "KEPT");
 }

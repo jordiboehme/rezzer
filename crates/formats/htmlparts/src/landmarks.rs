@@ -331,21 +331,24 @@ impl Fold {
 /// The text of a label target (what never shows as text left out, see
 /// [`crate::tree::TextGuard`]) and whether it was cut, within
 /// [`LABEL_READ`] units of work: children are taken one at a time, so a node with many
-/// children costs only what is read of it.
+/// children costs only what is read of it (a shadow host costs the assignment of its light
+/// children too). Read in the flat tree ([`crate::walk::Flat`]).
 fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
     let mut f = Fold::new();
     let mut budget = LABEL_READ;
     // Scripts, styles and raw text are never label text.
     let mut guard = crate::tree::TextGuard::default();
-    // Each entry: a node whose children are being read, and the next child to read.
-    let mut stack: Vec<(NodeId, usize)> = Vec::new();
+    // The children as a browser renders them: a host's shadow tree with its slots filled.
+    let mut flat = crate::walk::Flat::default();
+    // Each entry: the rendered children of a node being read, and the next one to read.
+    let mut stack: Vec<(std::borrow::Cow<'_, [NodeId]>, usize)> = Vec::new();
     let mut at = Some(id);
     loop {
         let Some(n) = at.take() else {
-            let Some((p, next)) = stack.last_mut() else {
+            let Some((kids, next)) = stack.last_mut() else {
                 break;
             };
-            match tree.children(*p).get(*next) {
+            match kids.get(*next) {
                 Some(&c) => {
                     *next += 1;
                     at = Some(c);
@@ -372,7 +375,7 @@ fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
                     break;
                 }
             }
-            _ => stack.push((n, 0)),
+            _ => stack.push((flat.children(tree, n).shown, 0)),
         }
     }
     (f.out, f.cut)

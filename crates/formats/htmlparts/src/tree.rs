@@ -811,22 +811,3 @@ impl TextGuard {
         skip
     }
 }
-
-/// The text of the subtree at `id` as a reader of element text takes it: text nodes in
-/// document order, with what [`TextGuard`] skips left out. One step per node.
-pub(crate) fn element_text(tree: &Tree, id: NodeId) -> String {
-    let mut out = String::new();
-    let mut guard = TextGuard::default();
-    let mut stack = vec![id];
-    while let Some(n) = stack.pop() {
-        work::add(1);
-        if guard.skip(tree, n) {
-            continue;
-        }
-        match tree.kind(n) {
-            NodeKind::Text(t) => out.push_str(t),
-            _ => stack.extend(tree.children(n).iter().rev().copied()),
-        }
-    }
-    out
-}
