@@ -922,6 +922,9 @@ impl Run<'_> {
             .filter(|(key, m)| self.group_stands(key, m, walked))
             .map(|(key, _)| key.clone())
             .collect();
+        // The copies whose bytes could not be read to hash them, by key: the read copy's
+        // document names them, so `mail_copies_differ` has no silent gap.
+        let mut unhashed: HashMap<String, Vec<String>> = HashMap::new();
         // Complete and hash the copies of the groups chosen again.
         for (key, m) in &groups {
             if standing.contains(key) {
@@ -964,13 +967,21 @@ impl Run<'_> {
                         }
                     })
                     .collect();
+                let source = walked.units[*i].source_rel.clone();
                 let mail = walked.units[*i].mail.as_deref_mut().expect("a mail unit");
                 if own.is_some() {
                     mail.sha256 = own;
+                } else if mail.sha256.is_none() {
+                    unhashed.entry(key.clone()).or_default().push(source);
                 }
                 for (c, sha) in mail.others.iter_mut().zip(others) {
                     if sha.is_some() {
                         c.item.sha256 = sha;
+                    } else if c.item.sha256.is_none() {
+                        unhashed
+                            .entry(key.clone())
+                            .or_default()
+                            .push(c.source_rel.clone());
                     }
                 }
             }
@@ -1038,6 +1049,12 @@ impl Run<'_> {
             mail.folders.clone_from(&group.folders);
             mail.group = (!group.addresses.is_empty()).then(|| group.signature.clone());
             mail.known_direction = known;
+            for source in unhashed.get(key).into_iter().flatten() {
+                mail.notes.push(format!(
+                    "the copy {source} could not be read to compare its bytes: it counts as a \
+                     copy, and whether the copies differ is judged by the others"
+                ));
+            }
             plan.reread.insert(primary.clone());
             for address in &group.addresses {
                 let Some(&ci) = at.get(address) else {

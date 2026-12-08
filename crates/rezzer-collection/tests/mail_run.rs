@@ -902,3 +902,80 @@ fn a_mailbox_walked_again_keeps_its_chosen_copy() {
     assert_eq!(final_lines(&r.run_dir)[&format!("src/Mail/{key}")], line);
     one_owner(&r, &out);
 }
+
+/// Carry 6: the run root is itself a Maildir (its kind goes to mailstore). Its carried primary
+/// is walked again when a copy comes to a child, and the folders keep the names the root's kind
+/// gives (`INBOX`, `Lists`).
+#[test]
+fn a_carried_maildir_run_root_keeps_its_folder_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("root-box@example.org");
+    maildir(&src, "");
+    maildir(&src, ".Lists");
+    put(&src, "cur/1.host:2,S", inbox.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert_eq!(
+        line_of(&doc_of(&out, &key), "mail_folders"),
+        "mail_folders: [\"INBOX\"]"
+    );
+    put(&src, ".Lists/cur/2.host:2,S", list.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert_eq!(
+        line_of(&doc, "mail_folders"),
+        "mail_folders: [\"INBOX\", \"Lists\"]",
+        "{doc}"
+    );
+    assert!(doc.contains("resource: \"INBOX#mid:"), "{doc}");
+    one_owner(&r, &out);
+}
+
+/// A copy whose bytes cannot be read to hash them is named in the read copy's document: no
+/// silent gap in `mail_copies_differ`. The loose copy stands from its line (chmod keeps its
+/// stamp), then a new copy comes and the group is chosen again.
+#[cfg(unix)]
+#[test]
+fn a_copy_that_cannot_be_hashed_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let late = msg(
+        "locked@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+        "",
+        "Locked.",
+    );
+    let early = msg(
+        "locked@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Locked.",
+    );
+    put(&src, "Plain/a.eml", late.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let locked = src.join("Plain/a.eml");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&locked).is_ok() {
+        // Running as a user that reads every file: nothing to pin here.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    put(&src, "Other/b.eml", early.as_bytes());
+    let r = convert(&mail_pipeline(), &o);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = r.unwrap();
+    let doc = doc_of(&out, &key_of(&early));
+    assert!(doc.contains("mail_copies: 2\n"), "{r:?}\n{doc}");
+    assert!(
+        doc.contains("the copy Plain/a.eml could not be read to compare its bytes"),
+        "{doc}"
+    );
+    one_owner(&r, &out);
+}
