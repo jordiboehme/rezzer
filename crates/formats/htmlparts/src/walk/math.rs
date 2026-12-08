@@ -119,9 +119,9 @@ impl Walker<'_> {
             // a host's light child no slot takes, as above the cap.
             if n != id {
                 if let Some(p) = super::lifted_above(tree, n)
-                    && self.unread.contains(&p)
+                    && self.unread.contains_key(&p)
                 {
-                    self.left_lifted(n, p);
+                    self.left_lifted(n, p, true);
                     continue;
                 }
                 let fallback = tree.lifted_slot(n).is_none()
@@ -147,17 +147,26 @@ impl Walker<'_> {
                     let annotation = e.ns == Ns::MathMl
                         && matches!(e.local.as_str(), "annotation" | "annotation-xml");
                     if annotation {
+                        let mut kind = super::Unread::Lost;
                         if f.tex.is_none()
                             && e.local == "annotation"
                             && tree
                                 .attr(n, "encoding")
                                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-tex"))
                         {
-                            f.tex = Some(raw_text(tree, n));
+                            // Below the depth cap its text stands after it, lifted out.
+                            let mut tex = raw_text(tree, n);
+                            for c in self.lifted_content(n) {
+                                if let NodeKind::Text(t) = tree.kind(c) {
+                                    tex.push_str(t);
+                                }
+                            }
+                            f.tex = Some(tex);
+                            kind = super::Unread::Read;
                         }
                         // Not read as the formula's text; what it holds is counted.
                         self.list_unread(n);
-                        self.unread.insert(n);
+                        self.unread.insert(n, kind);
                         continue;
                     }
                     // In the flat tree: a host inside an `mtext` shows its shadow tree, a
@@ -166,7 +175,7 @@ impl Walker<'_> {
                     // Below the depth cap the fallback of a slot filled here stands after it
                     // (lifted out of it): left out with the slot's own children.
                     if self.composed.fills(n) && tree.lifted_parents.contains(&n) {
-                        self.unread.insert(n);
+                        self.unread.insert(n, super::Unread::Named);
                     }
                     let kids = self.composed.children(tree, n);
                     let host = e.shadow.is_some();

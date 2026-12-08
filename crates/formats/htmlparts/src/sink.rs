@@ -168,6 +168,7 @@ impl Sink {
                 u64::from(self.max_depth),
             );
         }
+        inner.tree.mark_roots();
         if inner.node_cut {
             record(
                 &mut inner.facts.cut,

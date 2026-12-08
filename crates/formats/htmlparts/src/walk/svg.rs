@@ -930,7 +930,7 @@ impl Walker<'_> {
                     }
                     if svg && matches!(local, "title" | "desc") {
                         if tree.parent(n) == Some(root) {
-                            let t = collapse(&super::table::node_text(tree, n));
+                            let t = collapse(&super::shadow::own_flat_text(tree, n));
                             let slot = if local == "title" {
                                 &mut f.title
                             } else {

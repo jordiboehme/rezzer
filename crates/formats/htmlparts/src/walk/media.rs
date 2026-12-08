@@ -379,10 +379,51 @@ impl Walker<'_> {
         }) {
             return false;
         }
-        let fallback = collapse(&super::shadow::own_flat_text(tree, id));
+        let mut fallback = super::shadow::own_flat_text(tree, id);
+        // Below the depth cap the fallback stands after the object, lifted out of it: read in
+        // the same order, as at any depth.
+        // A slot's light children in it are not rendered (counted where the walk leaves them
+        // out), nor what stands in them.
+        let mut light = std::collections::BTreeSet::new();
+        let lifted: Vec<NodeId> = self
+            .lifted_content(id)
+            .into_iter()
+            .filter(|&c| {
+                let out = matches!(tree.lifted_slot(c), Some(Some(_)))
+                    || super::lifted_above(tree, c).is_some_and(|a| light.contains(&a));
+                if out {
+                    light.insert(c);
+                }
+                !out
+            })
+            .collect();
+        let mut guard = crate::tree::TextGuard::default();
+        for &c in &lifted {
+            if let NodeKind::Text(t) = tree.kind(c)
+                && !guard.skip(tree, c)
+            {
+                // A line break the cap put at the start of a run is not the fallback's text.
+                let t = if tree.cap_newline(c) {
+                    t.strip_prefix('\n').unwrap_or(t)
+                } else {
+                    t
+                };
+                fallback.push_str(t);
+            }
+        }
+        let fallback = collapse(&fallback);
         let fallback = (!fallback.is_empty()).then_some(fallback);
         // The fallback is the alt text: its links and pictures are not read, counted.
+        // What the cap lifted out of each element of the fallback, by that element.
+        let mut under: std::collections::BTreeMap<NodeId, Vec<NodeId>> =
+            std::collections::BTreeMap::new();
+        for &c in &lifted {
+            if let Some(a) = super::lifted_above(tree, c) {
+                under.entry(a).or_default().push(c);
+            }
+        }
         let mut stack: Vec<NodeId> = tree.children(id).to_vec();
+        stack.extend(under.remove(&id).unwrap_or_default());
         while let Some(n) = stack.pop() {
             crate::work::add(1);
             if let Some(e) = tree.element(n) {
@@ -399,9 +440,12 @@ impl Walker<'_> {
                     "picture" | "svg" | "object" | "video" | "audio"
                 ) {
                     stack.extend(tree.children(n).iter().copied());
+                    // Below the cap its children stand after it.
+                    stack.extend(under.remove(&n).unwrap_or_default());
                 }
             }
         }
+        self.unread.insert(id, super::Unread::Read);
         self.picture_at(id, data, Vec::new(), "data", fallback);
         true
     }

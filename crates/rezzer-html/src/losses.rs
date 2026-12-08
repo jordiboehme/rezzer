@@ -242,7 +242,7 @@ pub(crate) fn parse_cap(hit: &CapHit, l: &mut Losses) {
             MARKUP,
             format!(
                 "elements are nested {value} levels deep, deeper than the cap of {max}; the \
-                 deeper content is kept as text, its structure is approximate{tail}"
+                 deeper content is read as flat text, its structure is approximate{tail}"
             ),
         ),
         "work" => l.cut(
@@ -569,7 +569,18 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         custom_names_invalid: _,
         slotted_left_out,
         slotted_pictures,
+        lifted_left_out,
     } = facts;
+    if *lifted_left_out > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{lifted_left_out} runs of text, links or pictures below the depth limit stood \
+                 in content that is not shown (such as a formula's annotation) and were left out"
+            ),
+            LossReason::Limit,
+        );
+    }
     if *slotted_left_out > 0 {
         l.info(
             BODY,
@@ -769,6 +780,7 @@ mod tests {
             noframes_raw: 1,
             slotted_left_out: 1,
             slotted_pictures: 1,
+            lifted_left_out: 1,
         }
     }
 
@@ -785,7 +797,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 16, "{all:#?}");
+        assert_eq!(all.len(), 17, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -812,6 +824,7 @@ mod tests {
         assert_eq!(one(|w| w.custom_names_invalid = 1), 0);
         assert_eq!(one(|w| w.noframes_raw = 1), 1);
         assert_eq!(one(|w| w.slotted_left_out = 1), 1);
+        assert_eq!(one(|w| w.lifted_left_out = 1), 1);
         // Said with the light children it is a part of.
         assert_eq!(one(|w| w.slotted_pictures = 1), 0);
         assert_eq!(one(|w| w.stopped = true), 1);

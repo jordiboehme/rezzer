@@ -121,6 +121,9 @@ pub(crate) struct Flat {
     /// Each host met, with its filled slots: those still in `slotted` at the host's end were
     /// never met (see [`Flat::left_at`]).
     hosts: BTreeMap<NodeId, Vec<NodeId>>,
+    /// Kept for many readers ([`Flat::shared`]): each host is assigned once, a slot keeps its
+    /// light children after it is read, and no `left` children are given.
+    keep: bool,
 }
 
 /// The children of a node in the flat tree: those rendered, in order, and those not rendered
@@ -139,6 +142,13 @@ impl Flat {
     pub(crate) fn children<'t>(&mut self, tree: &'t Tree, n: NodeId) -> Kids<'t> {
         use std::borrow::Cow;
         if let Some(root) = tree.element(n).and_then(|e| e.shadow) {
+            if self.keep && self.hosts.contains_key(&n) {
+                work::add(1);
+                return Kids {
+                    shown: Cow::Borrowed(tree.children(root)),
+                    left: Cow::Borrowed(&[]),
+                };
+            }
             let light: Vec<NodeId> = tree
                 .children(n)
                 .iter()
@@ -148,12 +158,15 @@ impl Flat {
             let assigned = assign(tree, &light, root);
             let taken: std::collections::BTreeSet<NodeId> =
                 assigned.slots.values().flatten().copied().collect();
-            let left: Vec<NodeId> = tree
-                .children(n)
-                .iter()
-                .copied()
-                .filter(|c| !taken.contains(c))
-                .collect();
+            let left: Vec<NodeId> = if self.keep {
+                Vec::new()
+            } else {
+                tree.children(n)
+                    .iter()
+                    .copied()
+                    .filter(|c| !taken.contains(c))
+                    .collect()
+            };
             self.hosts
                 .insert(n, assigned.slots.keys().copied().collect());
             self.slotted.extend(assigned.slots);
@@ -162,7 +175,12 @@ impl Flat {
                 left: Cow::Owned(left),
             };
         }
-        match self.slotted.remove(&n) {
+        let light = if self.keep {
+            self.slotted.get(&n).cloned()
+        } else {
+            self.slotted.remove(&n)
+        };
+        match light {
             Some(light) => Kids {
                 shown: Cow::Owned(light),
                 left: Cow::Borrowed(tree.children(n)),
@@ -174,15 +192,23 @@ impl Flat {
         }
     }
 
-    /// A flat tree ready to read `target` from: the hosts whose shadow trees hold it are met
-    /// first, outermost first, so a slot inside `target` shows the light children assigned
-    /// to it (also forwarded through nested hosts).
-    pub(crate) fn primed(tree: &Tree, target: NodeId) -> Flat {
-        let mut flat = Flat::default();
-        for host in tree.hosts_of(target).into_iter().rev() {
-            let _ = flat.children(tree, host);
+    /// A flat tree for the readers of many targets (descriptions, labels): each host is
+    /// assigned once per read, however many targets its shadow tree holds, so the work of all
+    /// targets together grows with their number, not with its square.
+    pub(crate) fn shared() -> Flat {
+        Flat {
+            keep: true,
+            ..Flat::default()
         }
-        flat
+    }
+
+    /// Makes the flat tree ready to read `target` from: the hosts whose shadow trees hold it
+    /// are met first, outermost first, so a slot inside `target` shows the light children
+    /// assigned to it (also forwarded through nested hosts).
+    pub(crate) fn prime(&mut self, tree: &Tree, target: NodeId) {
+        for host in tree.hosts_of(target).into_iter().rev() {
+            let _ = self.children(tree, host);
+        }
     }
 
     /// Whether `n` is a slot that shows light children of a host met (its fallback is not
@@ -206,22 +232,23 @@ impl Flat {
     }
 }
 
-/// The text of the subtree at `id` in the flat tree (read from the hosts around it, see
-/// [`Flat::primed`]), as a reader of element text takes it:
-/// text nodes in render order, with what [`crate::tree::TextGuard`] skips left out. One step
-/// per node.
-pub(crate) fn flat_text(tree: &Tree, id: NodeId) -> String {
-    flat_text_with(tree, id, Flat::primed(tree, id))
+/// The text of the subtree at `id` in the flat tree `flat` (a [`Flat::shared`] one, read from
+/// the hosts around `id`, see [`Flat::prime`]), as a reader of element text takes it: text
+/// nodes in render order, with what [`crate::tree::TextGuard`] skips left out. One step per
+/// node.
+pub(crate) fn flat_text(tree: &Tree, id: NodeId, flat: &mut Flat) -> String {
+    flat.prime(tree, id);
+    flat_text_with(tree, id, flat)
 }
 
 /// [`flat_text`] with the slots of the hosts around `id` left empty: the text of `id`'s own
 /// subtree. An `object` picture's fallback is its alt text this way; light children a slot in
 /// that fallback takes are not rendered and are counted where the walk drains them.
 pub(crate) fn own_flat_text(tree: &Tree, id: NodeId) -> String {
-    flat_text_with(tree, id, Flat::default())
+    flat_text_with(tree, id, &mut Flat::default())
 }
 
-fn flat_text_with(tree: &Tree, id: NodeId, mut flat: Flat) -> String {
+fn flat_text_with(tree: &Tree, id: NodeId, flat: &mut Flat) -> String {
     let mut out = String::new();
     let mut guard = crate::tree::TextGuard::default();
     let mut stack = vec![id];
@@ -231,6 +258,10 @@ fn flat_text_with(tree: &Tree, id: NodeId, mut flat: Flat) -> String {
             continue;
         }
         match tree.kind(n) {
+            // A line break the depth cap put at the start of a run is not element text.
+            NodeKind::Text(t) if tree.cap_newline(n) => {
+                out.push_str(t.strip_prefix('\n').unwrap_or(t));
+            }
             NodeKind::Text(t) => out.push_str(t),
             _ => stack.extend(flat.children(tree, n).shown.iter().rev().copied()),
         }

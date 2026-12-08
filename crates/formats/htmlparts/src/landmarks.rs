@@ -333,13 +333,13 @@ impl Fold {
 /// [`LABEL_READ`] units of work: children are taken one at a time, so a node with many
 /// children costs only what is read of it (a shadow host costs the assignment of its light
 /// children too). Read in the flat tree ([`crate::walk::Flat`]).
-fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
+fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String, bool) {
     let mut f = Fold::new();
     let mut budget = LABEL_READ;
     // Scripts, styles and raw text are never label text.
     let mut guard = crate::tree::TextGuard::default();
     // The children as a browser renders them: a host's shadow tree with its slots filled.
-    let mut flat = crate::walk::Flat::primed(tree, id);
+    flat.prime(tree, id);
     // Each entry: the rendered children of a node being read, and the next one to read.
     let mut stack: Vec<(std::borrow::Cow<'_, [NodeId]>, usize)> = Vec::new();
     let mut at = Some(id);
@@ -394,6 +394,8 @@ pub struct Landmarks<'a> {
     ids: Option<Rc<PageIds>>,
     /// The folded text of each label target read so far, and whether it was cut.
     texts: BTreeMap<NodeId, (String, bool)>,
+    /// The flat tree label targets are read in, each host assigned once.
+    flat: crate::walk::Flat,
 }
 
 impl<'a> Landmarks<'a> {
@@ -410,6 +412,7 @@ impl<'a> Landmarks<'a> {
             within: BTreeMap::new(),
             ids: None,
             texts: BTreeMap::new(),
+            flat: crate::walk::Flat::shared(),
         }
     }
 
@@ -524,10 +527,11 @@ impl<'a> Landmarks<'a> {
                 let Some(target) = ids.get(root, r) else {
                     continue;
                 };
+                let flat = &mut self.flat;
                 let (text, cut) = self
                     .texts
                     .entry(target)
-                    .or_insert_with(|| target_text(tree, target));
+                    .or_insert_with(|| target_text(tree, target, flat));
                 if text.is_empty() && !*cut {
                     continue;
                 }

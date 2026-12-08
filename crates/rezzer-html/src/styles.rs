@@ -402,19 +402,30 @@ fn load_one(
     }
 }
 
-/// Whether `address` has the origin of the page's base (scheme, host and port, compared
-/// without case). An address with no host (a `cid:` part of the same file) and a page with no
-/// base count as the page's own.
+/// Whether `address` has the origin of the page's base: scheme, host and port compared
+/// without case, a default port (80 for http, 443 for https) and user info left out. An
+/// address with no host (a `cid:` part of the same file) is the page's own; an address with a
+/// host never is when the page has no base with a host.
 fn same_origin(base: Option<&Base>, address: &str) -> bool {
     fn origin(a: &str) -> Option<String> {
         let at = a.find("://")?;
+        let scheme = a[..at].to_ascii_lowercase();
         let rest = &a[at + 3..];
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        Some(a[..at + 3 + end].to_ascii_lowercase())
+        let end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+        let authority = &rest[..end];
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        let host = host.to_ascii_lowercase();
+        let host = match scheme.as_str() {
+            "http" => host.strip_suffix(":80").unwrap_or(&host).to_owned(),
+            "https" => host.strip_suffix(":443").unwrap_or(&host).to_owned(),
+            _ => host,
+        };
+        Some(format!("{scheme}://{host}"))
     }
     match (base.and_then(|b| origin(b.as_str())), origin(address)) {
         (Some(b), Some(a)) => a == b,
-        _ => true,
+        (None, Some(_)) => false,
+        (_, None) => true,
     }
 }
 

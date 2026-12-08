@@ -125,6 +125,9 @@ pub struct Tree {
     pub(crate) filled_slots: BTreeSet<NodeId>,
     /// The shadow roots that attached (their parent is their host).
     pub(crate) shadow_roots: BTreeSet<NodeId>,
+    /// Each node of a shadow tree with that tree's root, set once the tree is final
+    /// ([`Tree::mark_roots`]).
+    roots: BTreeMap<NodeId, NodeId>,
     /// For nodes the depth cap flattened (see [`Tree::cap_depth`]): the line-breaking elements
     /// that ended right before the node, when there were any.
     pub(crate) cap_breaks: BTreeMap<NodeId, Vec<NodeId>>,
@@ -206,6 +209,7 @@ impl Tree {
             lift_slots: BTreeMap::new(),
             filled_slots: BTreeSet::new(),
             shadow_roots: BTreeSet::new(),
+            roots: BTreeMap::new(),
             cap_breaks: BTreeMap::new(),
             cap_newlines: BTreeSet::new(),
             data_cuts: BTreeMap::new(),
@@ -361,24 +365,30 @@ impl Tree {
 
     /// The shadow root of the tree the node is in (DOM "root"), `None` for the document tree.
     /// Below the depth cap a node lifted out of a shadow tree is still of that tree
-    /// ([`Tree::lifted_scope`]). Steps up the node's ancestors; none on a page without shadow
-    /// roots.
+    /// ([`Tree::lifted_scope`]). One lookup in what [`Tree::mark_roots`] recorded.
     pub(crate) fn tree_root(&self, id: NodeId) -> Option<NodeId> {
+        work::add(1);
+        self.roots.get(&id).copied()
+    }
+
+    /// Records the tree of every node of a shadow tree for [`Tree::tree_root`]: one step per
+    /// node, once, after the depth cap; nothing on a page without shadow roots.
+    pub(crate) fn mark_roots(&mut self) {
         if self.shadow_roots.is_empty() {
-            return None;
+            return;
         }
-        let mut at = Some(id);
-        while let Some(n) = at {
+        let mut stack: Vec<(NodeId, Option<NodeId>)> = vec![(self.document(), None)];
+        while let Some((n, scope)) = stack.pop() {
             work::add(1);
-            if let Some(r) = self.lifted_scope(n) {
-                return Some(r);
+            let scope = self.lifted_scope(n).or(scope);
+            if let Some(r) = scope {
+                self.roots.insert(n, r);
             }
-            if self.shadow_roots.contains(&n) {
-                return Some(n);
+            if let Some(root) = self.element(n).and_then(|e| e.shadow) {
+                stack.push((root, Some(root)));
             }
-            at = self.parent(n);
+            stack.extend(self.children(n).iter().map(|&c| (c, scope)));
         }
-        None
     }
 
     /// The hosts whose shadow trees hold the node, innermost first: the host of its tree's

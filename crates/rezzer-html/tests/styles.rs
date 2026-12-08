@@ -662,3 +662,46 @@ fn quirks_mode_applies_a_part_that_is_not_css() {
     assert_eq!(text(&body), "KEPT");
     assert_eq!(body.used_parts, ["plain"]);
 }
+
+/// Re-review 2 R4: with no base origin (no base, or a `cid:` base), an address with a host is
+/// never the page's own: a quirks page does not apply a part from it whose type is not CSS. A
+/// default port and user info do not change the origin.
+#[test]
+fn quirks_mode_needs_the_page_origin() {
+    let other = "https://other.example/x.css";
+    let parts = Parts::default()
+        .with(other, "x", ".x{display:none}")
+        .typed(other, "text/plain")
+        .with("https://example.org:443/p/y.css", "y", ".y{display:none}")
+        .typed("https://example.org:443/p/y.css", "text/plain");
+    let html = format!("<link rel=stylesheet href=\"{other}\"><p class=x>OTHER</p><p>KEPT</p>");
+    for base in [None, Some("cid:main@x")] {
+        let caps = Caps::default();
+        let input = BodyInput {
+            bytes: html.as_bytes(),
+            name: "page.html",
+            transport_charset: None,
+            declared_mime: None,
+            base,
+            resolver: Some(&parts),
+            anchor_prefix: "",
+            asset_prefix: "",
+            loss_prefix: "",
+            chrome: Chrome::Off,
+            extract_assets: false,
+            caps: &caps,
+        };
+        let body = read_body(
+            &input,
+            &mut BodyState::default(),
+            &Budget::new(Limits::default()),
+        );
+        assert_eq!(text(&body), "OTHER\nKEPT", "{base:?}");
+        assert!(body.used_parts.is_empty(), "{base:?}");
+    }
+    let body = read_parts(
+        "<link rel=stylesheet href=\"https://example.org:443/p/y.css\"><p class=y>Y</p><p>KEPT</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "KEPT");
+}

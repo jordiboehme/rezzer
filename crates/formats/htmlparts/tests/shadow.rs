@@ -7,7 +7,9 @@
 //! light children no slot takes are hidden, and the read is the same above and below the depth
 //! cap.
 
-use htmlparts::{Caps, ControlMap, HBlock, WalkOptions, Walked, hidden, parse_html, walk};
+use htmlparts::{
+    Caps, ControlMap, HBlock, WalkOptions, Walked, hidden, parse_html, walk, work_steps,
+};
 
 fn walked_with(html: &str, caps: &Caps) -> Walked {
     let t = parse_html(html, caps, &mut || true).tree;
@@ -585,5 +587,139 @@ fn references_resolve_in_their_own_tree() {
         let d = dump(&w);
         assert!(d.contains("SHADOWL LIGHTL"), "{levels}: {d}");
         assert!(!d.contains("label: Some(\"DOCWRONG"), "{levels}: {d}");
+    }
+}
+
+/// The work steps of parsing and walking a page with regions.
+fn steps(page: &str) -> u64 {
+    let before = work_steps().unwrap_or(0);
+    let t = parse_html(page, &Caps::default(), &mut || true).tree;
+    let h = hidden(&t, &[], &|_| false);
+    let _ = walk(
+        &t,
+        &h,
+        &ControlMap::default(),
+        &WalkOptions { regions: true },
+        &Caps::default(),
+        &mut || true,
+    );
+    work_steps().unwrap_or(0) - before
+}
+
+/// Re-review 2 R1: targets inside one shadow tree share one slot assignment: the work of k
+/// descriptions and labels grows with k, not with its square.
+#[test]
+fn targets_in_a_shadow_tree_cost_linear_work() {
+    if work_steps().is_none() {
+        return;
+    }
+    let page = |k: usize| {
+        let mut s = String::from("<my-el><template shadowrootmode=open>");
+        for i in 0..k {
+            s.push_str(&format!(
+                "<table aria-describedby=d{i}><tr><td>1</td></tr></table><p id=d{i}>D{i}</p>\
+                 <nav aria-labelledby=l{i}><a href=/a>A</a></nav><h2 id=l{i}>L{i}</h2>"
+            ));
+        }
+        s.push_str("<slot></slot></template><b>LIGHT</b></my-el>");
+        s
+    };
+    let small = steps(&page(150));
+    let large = steps(&page(600));
+    assert!(large < small * 6, "150: {small}, 600: {large}");
+}
+
+/// Re-review 2 R5: on a page with a shadow root, telling whether an element is in a shadow
+/// tree costs no walk up its ancestors.
+#[test]
+fn ids_deep_in_a_page_with_a_shadow_root_cost_no_climb() {
+    if work_steps().is_none() {
+        return;
+    }
+    let page = |shadow: bool| {
+        let mut s = "<div>".repeat(240);
+        for i in 0..2000 {
+            s.push_str(&format!("<b id=b{i}>x</b>"));
+        }
+        if shadow {
+            s.push_str("<my-el><template shadowrootmode=open>S</template></my-el>");
+        }
+        s
+    };
+    let plain = steps(&page(false));
+    let with = steps(&page(true));
+    assert!(
+        with < plain + plain / 2,
+        "plain {plain}, with a shadow root {with}"
+    );
+}
+
+/// Re-review 2 R2: below the depth cap an `object` picture reads its alt text, its inner
+/// picture and link count as at depth 10.
+#[test]
+fn an_object_picture_reads_the_same_below_the_cap() {
+    let cases = [
+        "<object data=x.png type=image/png><p>OBJFB <b>BOLD</b></p><img src=i.png alt=IMGALT>\
+         <a href=/l>OBJLINK</a></object><p>AFTER</p>",
+        "<object data=x.png type=image/png><object data=y.png type=image/png>NESTFB</object>\
+         OUTERFB</object><p>AFTER</p>",
+    ];
+    for case in cases {
+        let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        let ten = walked(&page(10));
+        let want = (read_facts(&ten), ten.facts.object_fallback_parts);
+        for levels in [245, 248, 250, 251, 252, 253, 254, 255, 256, 300] {
+            let w = walked(&page(levels));
+            assert_eq!(
+                (read_facts(&w), w.facts.object_fallback_parts),
+                want,
+                "{levels}: {case}"
+            );
+        }
+    }
+}
+
+/// Re-review 2 R2: where the cap falls in a formula, its TeX annotation is read as above the
+/// cap, or what is left out of it is counted; an `annotation-xml` part counts as a part.
+#[test]
+fn a_formula_annotation_below_the_cap_is_read_or_counted() {
+    let case = "<p>M <math><semantics><mrow><mi>x</mi></mrow>\
+                <annotation encoding=application/x-tex>TEXANN</annotation></semantics></math></p>";
+    for levels in [10, 245, 248, 249, 250, 251, 252, 253, 254, 256, 300] {
+        let w = walked(&format!("<body>{}{case}", "<div>".repeat(levels)));
+        let d = dump(&w);
+        assert!(
+            // Where the cap lifts the annotation itself out of the formula it is a part of
+            // a formula outside it, named as such.
+            d.contains("TEXANN") || w.facts.lifted_left_out > 0 || w.facts.foreign_parts > 0,
+            "{levels}: {d} {:?}",
+            w.facts
+        );
+    }
+    let xml = |inner: &str, levels: usize| {
+        walked(&format!(
+            "<body>{}<p>M <math><semantics><mi>x</mi>{inner}</semantics></math></p>",
+            "<div>".repeat(levels)
+        ))
+        .facts
+    };
+    for levels in [253, 300] {
+        let a = xml(
+            "<annotation-xml encoding=MathML-Content><ci>CI</ci></annotation-xml>",
+            levels,
+        );
+        let m = xml("<mrow><ci>CI</ci></mrow>", levels);
+        assert_eq!(a.foreign_parts, m.foreign_parts, "{levels}");
+    }
+}
+
+/// Re-review 2 R3: content the walk does not read below the cap does not split the line.
+#[test]
+fn an_unread_select_does_not_split_the_line_below_the_cap() {
+    let case = "<p>X <select><option>A</option><option>B</option></select> Y</p>";
+    let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+    let ten = blocks(&page(10));
+    for levels in [250, 252, 253, 254, 256, 300] {
+        assert_eq!(blocks(&page(levels)), ten, "{levels}");
     }
 }

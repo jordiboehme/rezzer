@@ -307,6 +307,8 @@ fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) -
 pub(super) struct Descriptions {
     page: Rc<PageIds>,
     texts: BTreeMap<NodeId, String>,
+    /// The flat tree the targets are read in, each host assigned once.
+    flat: super::shadow::Flat,
     /// Bytes descriptions may still copy: the page's own text, so many tables naming one
     /// large element cannot copy it again and again.
     budget: usize,
@@ -324,6 +326,7 @@ impl Descriptions {
         Descriptions {
             page,
             texts: BTreeMap::new(),
+            flat: super::shadow::Flat::shared(),
             budget,
             left_out: 0,
         }
@@ -332,8 +335,8 @@ impl Descriptions {
 
 /// The text of an element, white space folded; what never shows as text left out (scripts,
 /// styles, raw text, see [`super::shadow::flat_text`]).
-pub(super) fn node_text(tree: &Tree, id: NodeId) -> String {
-    collapse(&super::shadow::flat_text(tree, id))
+pub(super) fn node_text(tree: &Tree, id: NodeId, flat: &mut super::shadow::Flat) -> String {
+    collapse(&super::shadow::flat_text(tree, id, flat))
 }
 
 impl Walker<'_> {
@@ -375,7 +378,8 @@ impl Walker<'_> {
             let Some(n) = d.page.get(root, r) else {
                 continue;
             };
-            let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n));
+            let flat = &mut d.flat;
+            let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n, flat));
             if text.is_empty() {
                 continue;
             }
