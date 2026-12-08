@@ -76,5 +76,5 @@ pub use walk::{
 #[cfg(feature = "mail")]
 pub use walk::{
     CarriedBox, LevelCopy, MailboxReader, MboxPlace, MboxReader, header_blocks_read, mailbox_stamp,
-    mbox_bytes_split, mbox_message_bytes_read, messages_hashed,
+    mbox_bytes_split, mbox_message_bytes_read, members_unpacked, messages_hashed,
 };

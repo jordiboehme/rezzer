@@ -155,6 +155,28 @@ impl MailItem {
 #[cfg(debug_assertions)]
 thread_local! {
     static HEADER_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MEMBER_UNPACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one unpack of an archive member the copy choice does on this thread (to detect it,
+/// key it or hash it).
+pub(crate) fn count_member_unpack() {
+    #[cfg(debug_assertions)]
+    MEMBER_UNPACKS.with(|n| n.set(n.get().saturating_add(1)));
+}
+
+/// The archive members the copy choice of this thread unpacked so far (to detect, key or hash
+/// them); `None` in a release build, which does not count them. A test reads it before and
+/// after a run.
+pub fn members_unpacked() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MEMBER_UNPACKS.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 /// Counts one header block read on this thread.

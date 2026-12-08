@@ -771,6 +771,33 @@ impl Ctx<'_> {
 struct Members {
     walked: Vec<usize>,
     carried: Vec<String>,
+    /// Unit lines kept under a level the run could not list (a damaged archive, an unreadable
+    /// folder): members that cannot be read in this run.
+    kept: Vec<String>,
+}
+
+/// A kept member's part of a group signature: marked, so the signature changes when its level
+/// can be listed again and the member is walked.
+fn kept_part(address: &str) -> String {
+    format!("?{address}")
+}
+
+/// The signature of a group read from `primary` whose other members are `copies` (`kept`
+/// among them marked, see [`kept_part`]); `None` for a mail with no copy elsewhere.
+fn signature_of(copies: &[&str], kept: &[String], primary: &str) -> Option<String> {
+    let mut parts: Vec<String> = copies
+        .iter()
+        .map(|a| {
+            if kept.iter().any(|k| k == a) {
+                kept_part(a)
+            } else {
+                (*a).to_string()
+            }
+        })
+        .collect();
+    parts.sort_unstable();
+    parts.dedup();
+    (!parts.is_empty()).then(|| group_signature(&parts, primary))
 }
 
 impl Run<'_> {
@@ -846,6 +873,16 @@ impl Run<'_> {
                 }
                 continue;
             }
+            // A member whose read was settled as not read (a limit, a damaged member) stays so
+            // while it and the settings do not change: no mail of the copy choice.
+            if let Some(e) = self.entries.get(&u.address)
+                && e.kind == JournalKind::NotRead
+                && e.settled
+                && e.stamp == u.stamp
+                && e.settings == self.ctx.settings
+            {
+                continue;
+            }
             if !self.member_head_is_mail(open, index, &u.leaf) {
                 continue;
             }
@@ -883,6 +920,7 @@ impl Run<'_> {
                 buf: Vec::new(),
                 room,
             };
+            crate::walk::count_member_unpack();
             let _ = open.copy_to(index, &mut head, caps);
             let (format, detection) = ctx.pipeline.detect_bytes(name, &head.buf);
             if is_mail_unit(registry, format) {
@@ -946,6 +984,7 @@ impl Run<'_> {
         };
         let ctx = self.ctx;
         let limits = &ctx.pipeline.config().limits;
+        crate::walk::count_member_unpack();
         let (mut member, _) = super::archive::unpack(
             open,
             index,
@@ -1329,7 +1368,13 @@ impl Run<'_> {
                 differ: group.differ,
             });
             mail.folders.clone_from(&group.folders);
-            mail.group = (!group.addresses.is_empty()).then(|| group.signature.clone());
+            let copy_addresses: Vec<&str> = group
+                .addresses
+                .iter()
+                .map(String::as_str)
+                .chain(m.kept.iter().map(String::as_str))
+                .collect();
+            mail.group = signature_of(&copy_addresses, &m.kept, primary);
             mail.known_direction = known;
             for source in unhashed.get(key).into_iter().flatten() {
                 mail.notes.push(format!(
@@ -1345,13 +1390,40 @@ impl Run<'_> {
                 .get(primary)
                 .and_then(|e| e.mail.as_ref())
                 .and_then(|l| l.same_as.clone())
-                .filter(|old| !at.contains_key(old.as_str()))
+                .filter(|old| !at.contains_key(old.as_str()) && !m.kept.contains(old))
                 .filter(|old| self.entries.get(old).is_some_and(|e| !e.outputs.is_empty()))
             {
                 let carried_keys = carried_set
                     .get_or_insert_with(|| carried.keys.iter().cloned().collect::<HashSet<_>>());
                 if !carried_keys.contains(&gone) {
                     self.inherit.insert(primary.clone(), gone);
+                }
+            }
+            // A kept line names the copy read now: one that owns outputs hands them over when
+            // that read writes the mail's document (as a copy line of the walk does); its level's
+            // not-read line stays.
+            for address in &m.kept {
+                let Some(e) = self.entries.get(address) else {
+                    continue;
+                };
+                let Some(line) = e.mail.as_ref() else {
+                    continue;
+                };
+                if line.same_as.as_deref() == Some(primary.as_str()) && e.outputs.is_empty() {
+                    continue;
+                }
+                let mut copy = e.clone();
+                copy.outputs.clear();
+                copy.pending.clear();
+                copy.settings.clone_from(&ctx.settings);
+                if let Some(l) = copy.mail.as_mut() {
+                    l.same_as = Some(primary.clone());
+                    l.group = None;
+                }
+                if e.outputs.is_empty() {
+                    plan.now.push(copy);
+                } else {
+                    self.demote.entry(primary.clone()).or_default().push(copy);
                 }
             }
             for address in &group.addresses {
@@ -1443,6 +1515,34 @@ impl Run<'_> {
                 .carried
                 .push(k.clone());
         }
+        // The mail lines kept under levels the run could not list.
+        let walked_at: HashSet<&str> = walked.units.iter().map(|u| u.address.as_str()).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for level in &walked.unknown_levels {
+            for (k, e) in self
+                .entries
+                .range::<str, _>((
+                    std::ops::Bound::Included(level.as_str()),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(k, _)| k.starts_with(level.as_str()))
+                .filter(|(k, _)| super::at_or_under(k, level))
+            {
+                let Some(m) = &e.mail else {
+                    continue;
+                };
+                if e.kind != JournalKind::Unit
+                    || walked_at.contains(k.as_str())
+                    || !seen.insert(k.as_str())
+                {
+                    continue;
+                }
+                let g = groups.entry(m.key.clone()).or_default();
+                if !g.carried.contains(k) {
+                    g.kept.push(k.clone());
+                }
+            }
+        }
         groups
     }
 
@@ -1458,6 +1558,7 @@ impl Run<'_> {
             .iter()
             .map(|i| walked.units[*i].address.as_str())
             .chain(m.carried.iter().map(String::as_str))
+            .chain(m.kept.iter().map(String::as_str))
             .collect();
         let mut primary: Option<&str> = None;
         for a in &addresses {
@@ -1474,20 +1575,23 @@ impl Run<'_> {
             }
         }
         let primary = primary?;
-        let mut copies: Vec<String> = addresses
+        // A kept line cannot be read in this run: it stands as the read copy only when no
+        // other copy can be read.
+        if m.kept.iter().any(|k| k == primary) {
+            return None;
+        }
+        let copies: Vec<&str> = addresses
             .iter()
-            .filter(|a| **a != primary)
-            .map(|a| a.to_string())
+            .copied()
+            .filter(|a| *a != primary)
             .collect();
-        copies.sort_unstable();
-        copies.dedup();
-        let expected = (!copies.is_empty()).then(|| group_signature(&copies, primary));
+        let expected = signature_of(&copies, &m.kept, primary);
         let line = self.entries.get(primary)?.mail.as_ref()?;
         if line.group != expected {
             return None;
         }
         for a in &copies {
-            let l = self.entries.get(a)?.mail.as_ref()?;
+            let l = self.entries.get(*a)?.mail.as_ref()?;
             if l.same_as.as_deref() != Some(primary) {
                 return None;
             }

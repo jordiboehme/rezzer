@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use rezzer_collection::{
     ConvertOptions, ConvertSource, Entry, JournalKind, ProgressCell, RunReport, TestHooks, convert,
-    header_blocks_read, mbox_bytes_split, messages_hashed,
+    header_blocks_read, mbox_bytes_split, members_unpacked, messages_hashed,
 };
 use rezzer_model::Registry;
 use rezzer_pipeline::{Config, Pipeline, Request};
@@ -1585,4 +1585,261 @@ fn a_gone_primary_keeps_its_document_until_the_copy_reads() {
     assert_eq!(r.summary.read, 1, "{r:?}");
     assert!(doc_of(&out, &key).contains("LIST FOOTER"));
     one_owner(&r, &out);
+}
+
+/// A ZIP archive holding `members`, stored without compression, so cutting it in half breaks
+/// its central directory.
+fn zip_stored(members: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in members {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file(*name, options).unwrap();
+        w.write_all(bytes).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+/// The mail pipeline with an entry limit of `max` per archive.
+fn pipeline_with_entries(max: u64) -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    let mut config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    config.limits.max_container_entries = max;
+    Pipeline::new(config, registry)
+}
+
+/// The document of `key` from a fresh run of `src` with `pipeline`, if it has one.
+fn fresh_with(pipeline: &Pipeline, src: &Path, key: &str) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fresh");
+    convert(pipeline, &opts(src, &out, 1)).unwrap();
+    std::fs::read_to_string(out.join(format!("mail/{key}.md"))).ok()
+}
+
+/// N1: the read copy of a mail lies in a level the next run cannot list (`spoil` makes it so):
+/// its kept line joins the copy choice. The folder copy is read, the kept line names it and
+/// owns nothing, and the document is what a fresh run gives; once the folder copy is gone too,
+/// one owner still, and again what a fresh run gives.
+fn kept_line_case(
+    pipeline: &Pipeline,
+    setup: impl Fn(&Path, &str),
+    spoil: impl Fn(&Path),
+    kept: &str,
+    folder: &str,
+    workers: usize,
+) {
+    let (inbox, _, list) = review_copies("kept@example.org");
+    let key = key_of(&inbox);
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    setup(&src, &inbox);
+    put(&src, &format!("{folder}/m.eml"), list.as_bytes());
+    let o = opts(&src, &out, workers);
+    let r = convert(pipeline, &o).unwrap();
+    let case = format!("{kept} {folder} workers {workers}");
+    assert!(!doc_of(&out, &key).contains("LIST FOOTER"), "{case}");
+    assert!(
+        final_lines(&r.run_dir)[kept]
+            .mail
+            .as_ref()
+            .unwrap()
+            .same_as
+            .is_none()
+    );
+    spoil(&src);
+    let r = convert(pipeline, &o).unwrap();
+    one_owner(&r, &out);
+    let doc = doc_of(&out, &key);
+    assert!(doc.contains("LIST FOOTER"), "{case}: {doc}");
+    let lines = final_lines(&r.run_dir);
+    let copy = format!("src/{folder}/m.eml");
+    assert_eq!(
+        lines[kept].mail.as_ref().unwrap().same_as.as_deref(),
+        Some(copy.as_str()),
+        "{case}"
+    );
+    assert!(lines[kept].outputs.is_empty(), "{case}");
+    assert_eq!(Some(doc), fresh_with(pipeline, &src, &key), "{case}");
+    // A run after it with nothing changed reads nothing.
+    let r = convert(pipeline, &o).unwrap();
+    assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+    one_owner(&r, &out);
+    std::fs::remove_file(src.join(&copy["src/".len()..])).unwrap();
+    let r = convert(pipeline, &o).unwrap();
+    one_owner(&r, &out);
+    let doc = std::fs::read_to_string(out.join(format!("mail/{key}.md"))).ok();
+    assert_eq!(doc, fresh_with(pipeline, &src, &key), "{case}");
+}
+
+/// N1: the archive of the read copy is cut in half (no longer a ZIP archive).
+#[test]
+fn a_mail_kept_in_a_truncated_zip_joins_the_copy_choice() {
+    let (inbox, _, _) = review_copies("kept@example.org");
+    let good = zip_stored(&[("m.eml", inbox.as_bytes()), ("t.txt", b"text\n")]);
+    for (zip_name, folder) in [("z.zip", "A"), ("a.zip", "Z")] {
+        for workers in [1, 4] {
+            let good = good.clone();
+            kept_line_case(
+                &mail_pipeline(),
+                |src, _| put(src, zip_name, &good),
+                |src| put(src, zip_name, &good[..good.len() / 2]),
+                &format!("src/{zip_name}/m.eml"),
+                folder,
+                workers,
+            );
+        }
+    }
+}
+
+/// N1: the archive of the read copy grows past the entry limit.
+#[test]
+fn a_mail_kept_in_a_zip_past_the_entry_limit_joins_the_copy_choice() {
+    let (inbox, _, _) = review_copies("kept@example.org");
+    let small = zip_with("m.eml", inbox.as_bytes());
+    let mut members: Vec<(String, Vec<u8>)> = (0..4)
+        .map(|i| (format!("a{i}.txt"), format!("t{i}\n").into_bytes()))
+        .collect();
+    members.push(("m.eml".to_string(), inbox.as_bytes().to_vec()));
+    let refs: Vec<(&str, &[u8])> = members
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let big = zip_stored(&refs);
+    for (zip_name, folder) in [("z.zip", "A"), ("a.zip", "Z")] {
+        for workers in [1, 4] {
+            kept_line_case(
+                &pipeline_with_entries(3),
+                |src, _| put(src, zip_name, &small),
+                |src| put(src, zip_name, &big),
+                &format!("src/{zip_name}/m.eml"),
+                folder,
+                workers,
+            );
+        }
+    }
+}
+
+/// N1: the Maildir of the read copy can no longer be listed (its `cur` is not readable).
+#[cfg(unix)]
+#[test]
+fn a_mail_kept_in_an_unreadable_maildir_joins_the_copy_choice() {
+    use std::os::unix::fs::PermissionsExt;
+    let probe = tempfile::tempdir().unwrap();
+    let locked = probe.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let reads_all = std::fs::read_dir(&locked).is_ok();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if reads_all {
+        // Running as a user that reads every folder: nothing to pin here.
+        return;
+    }
+    let (inbox, _, _) = review_copies("kept@example.org");
+    let key = key_of(&inbox);
+    for (box_name, folder) in [("Mail", "A"), ("Mail", "Z")] {
+        for workers in [1, 4] {
+            let holder = tempfile::tempdir().unwrap();
+            let cur = std::cell::RefCell::new(None);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                kept_line_case(
+                    &mail_pipeline(),
+                    |src, m| {
+                        maildir(src, box_name);
+                        put(src, &format!("{box_name}/cur/1.host:2,S"), m.as_bytes());
+                    },
+                    |src| {
+                        let c = src.join(box_name).join("cur");
+                        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o000))
+                            .unwrap();
+                        *cur.borrow_mut() = Some(c);
+                    },
+                    &format!("src/{box_name}/{key}"),
+                    folder,
+                    workers,
+                );
+            }));
+            if let Some(c) = cur.borrow().as_ref() {
+                std::fs::set_permissions(c, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            drop(holder);
+            if let Err(panic) = result {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+}
+
+/// N2: a member whose read was settled as not read (it passes the ratio limit) is not
+/// unpacked again on the next run, and the detection unpacks are counted.
+#[test]
+fn a_settled_member_is_not_unpacked_again() {
+    let body = "A long line of the body to pass the ratio limit of the archive.\r\n".repeat(20_000);
+    let big = msg(
+        "settled@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        &body,
+    );
+    let (inbox, _, _) = review_copies("plain-member@example.org");
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in [("big.eml", big.as_bytes()), ("m.eml", inbox.as_bytes())] {
+        use std::io::Write as _;
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(bytes).unwrap();
+    }
+    put(&src, "a.zip", &w.finish().unwrap().into_inner());
+    let o = opts(&src, &out, 1);
+    let (r, unpacked) = counted(members_unpacked, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.not_read, 1, "{r:?}");
+    assert!(unpacked.unwrap_or(1) > 0);
+    let line = &final_lines(&r.run_dir)["src/a.zip/big.eml"];
+    assert!(line.settled, "{line:?}");
+    let (r, unpacked) = counted(members_unpacked, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(unpacked.unwrap_or(0), 0);
+}
+
+/// N1: the damaged archive is whole again: its member is walked, and as the received copy it
+/// is read again as the primary, as a fresh run reads it; one owner.
+#[test]
+fn a_mail_kept_in_a_restored_zip_is_read_again() {
+    let (inbox, _, list) = review_copies("restored@example.org");
+    let key = key_of(&inbox);
+    let good = zip_stored(&[("m.eml", inbox.as_bytes()), ("t.txt", b"text\n")]);
+    for (zip_name, folder) in [("z.zip", "A"), ("a.zip", "Z")] {
+        for workers in [1, 4] {
+            let case = format!("{zip_name} {folder} workers {workers}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            put(&src, zip_name, &good);
+            put(&src, &format!("{folder}/m.eml"), list.as_bytes());
+            let o = opts(&src, &out, workers);
+            convert(&mail_pipeline(), &o).unwrap();
+            put(&src, zip_name, &good[..good.len() / 2]);
+            convert(&mail_pipeline(), &o).unwrap();
+            assert!(doc_of(&out, &key).contains("LIST FOOTER"), "{case}");
+            put(&src, zip_name, &good);
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            one_owner(&r, &out);
+            let doc = doc_of(&out, &key);
+            assert!(!doc.contains("LIST FOOTER"), "{case}: {doc}");
+            assert_eq!(
+                Some(doc),
+                fresh_with(&mail_pipeline(), &src, &key),
+                "{case}"
+            );
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+        }
+    }
 }
