@@ -1989,6 +1989,23 @@ fn split_by<T>(f: impl FnOnce() -> T) -> (T, Option<u64>) {
     (got, before.zip(after).map(|(b, a)| a - b))
 }
 
+/// The unit lines under `level` that own outputs, and those of copies that were not read
+/// (`same_as`, no outputs): one mail read once has one of the first and none of its copies
+/// owns anything.
+fn owners_and_copies(run_dir: &Path, level: &str) -> (usize, usize) {
+    let lines = final_lines(run_dir);
+    let under: Vec<&rezzer_collection::Entry> = lines
+        .values()
+        .filter(|e| e.kind == rezzer_collection::JournalKind::Unit && e.parent == level)
+        .collect();
+    let copies = under
+        .iter()
+        .filter(|e| e.mail.as_ref().is_some_and(|m| m.same_as.is_some()))
+        .inspect(|e| assert!(e.outputs.is_empty(), "{e:?}"))
+        .count();
+    (under.len() - copies, copies)
+}
+
 /// The unit lines of the journal's final state under the level `level`: (address, stamp).
 fn units_under(run_dir: &Path, level: &str) -> Vec<(String, String)> {
     final_lines(run_dir)
@@ -3336,7 +3353,8 @@ fn content_key_is_the_same_from_mbox_and_eml() {
     put(&src, "Inbox", entry.as_bytes());
     put(&src, "Loose/copy.eml", unquoted.as_bytes());
     let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
-    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    // Two copies of one mail: one is read, the other's line names it (Task 18a).
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
     let key = key_of(&unquoted);
     assert_eq!(mail_names(&out), vec![format!("{key}.md")]);
     let lines = final_lines(&r.run_dir);
@@ -3588,7 +3606,12 @@ fn loose_copies_fold(case: &str) {
                 "{case}: the header blocks of the copies are read ({n})"
             );
         }
-        assert_eq!(units_under(&r.run_dir, "src/Box").len(), 1, "{case} {pn}");
+        // One line owns the document; the other copy's line names it (Task 18a).
+        assert_eq!(
+            owners_and_copies(&r.run_dir, "src/Box"),
+            (1, 1),
+            "{case} {pn}"
+        );
         assert_eq!(
             mail_names(&out).len(),
             1,
@@ -3718,7 +3741,9 @@ fn box_run(
     let names = mail_names(&out);
     assert_eq!(names.len(), 1, "{names:?}");
     let doc = std::fs::read_to_string(out.join("mail").join(&names[0])).unwrap();
-    let lines = units_under(&r.run_dir, "src/Box").len();
+    // The lines that own outputs; every other copy's line names the read one (Task 18a).
+    let (lines, copies) = owners_and_copies(&r.run_dir, "src/Box");
+    assert_eq!(lines + copies, files.len());
     (r, lines, doc)
 }
 

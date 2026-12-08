@@ -23,10 +23,11 @@
 //! engine splits it with [`MboxReader`] into a mailbox level, and an mbox whose file stamp did
 //! not change is carried whole without being split.
 //!
-//! Two copies of one mail in one mailbox fold into one unit: the primary copy by the copy
-//! order of the engine, with the number of copies in its [`MailItem::copies`]. The unit's stamp
-//! then ends in a copies part (`|c<count>:<hash of the copies' hashes>`), so a copy that comes
-//! or goes reads the mail again and its document never names a stale count.
+//! Copies of one mail in one mailbox share one unit (its address is the mail key): the walk
+//! gives the unit with every copy ([`MailItem::others`]) and chooses none; the engine's copy
+//! choice picks the copy that is read, across all mailboxes and folders. The unit's stamp then
+//! ends in a copies part (`|c<count>:<hash of the copies' stamps>`), so a copy that comes, goes
+//! or changes reads the mail again and its document never names a stale count.
 
 mod folder;
 #[cfg(feature = "mail")]
@@ -41,14 +42,14 @@ use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
-pub(crate) use mailbox::{
-    LooseMet, MBOX_MESSAGE_NAME, fold_loose, loose_hash, loose_item, mbox_file_segment,
-    mbox_message,
+pub use mailbox::{
+    LevelCopy, MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp,
+    mbox_bytes_split, mbox_message_bytes_read, messages_hashed,
 };
 #[cfg(feature = "mail")]
-pub use mailbox::{
-    MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,
-    mbox_message_bytes_read, messages_hashed,
+pub(crate) use mailbox::{
+    MBOX_MESSAGE_NAME, count_hashed, hash_file, loose_hash, loose_item, mbox_file_segment,
+    mbox_message, single_message, walk_box,
 };
 pub(crate) use zip::encrypted_why;
 pub use zip::{ClassifyMember, ReadMember, TOTAL_WHY, Total, ZipContainer, ZipPlace, member_stamp};
@@ -192,6 +193,26 @@ pub struct Walked {
     /// every folder as plain ([`WalkOptions::mail_as_files`]). In walk order.
     #[cfg(feature = "mail")]
     pub plain_folders: Vec<(String, mailstore::MailboxPath)>,
+    /// The mailboxes (Maildir, Apple Mail) the walk carried, each with what it takes to walk
+    /// it after all: the run's copy choice walks one whose mail it must read. Sorted by address.
+    #[cfg(feature = "mail")]
+    pub carried_boxes: Vec<CarriedBox>,
+}
+
+/// A mailbox a folder walk carried (see [`Walked::carried_boxes`]).
+#[cfg(feature = "mail")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CarriedBox {
+    /// The mailbox level's address.
+    pub address: String,
+    /// The folder names from the walked root to the mailbox, outermost first.
+    pub dirs: Vec<OsString>,
+    /// The mailbox's name.
+    pub path: mailstore::MailboxPath,
+    /// An Apple Mail mailbox (else a Maildir).
+    pub apple: bool,
+    /// The account the layout shows (Apple Mail).
+    pub account: Option<String>,
 }
 
 /// Where a container file found by a folder walk stands in a mail store, for an mbox file (see

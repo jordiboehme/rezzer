@@ -268,12 +268,14 @@ impl<'a> Index<'a> {
             .and_then(|r| r.strip_prefix('/'))
             .unwrap_or(&e.address);
         let main = format!("{}.md", e.address);
-        // A mail's document lies in `mail/` under the output root, above the level folders.
+        // A mail's document lies in `mail/` under the output root, above the level folders. A
+        // copy that was not read (`same_as`) links the document of the copy that was.
         let mail = e
             .mail
             .as_ref()
-            .map(|m| format!("{MAIL_DIR}/{}.md", m.key))
-            .filter(|path| e.outputs.iter().any(|o| o.path == *path));
+            .map(|m| (format!("{MAIL_DIR}/{}.md", m.key), m.same_as.is_some()))
+            .filter(|(path, copy)| *copy || e.outputs.iter().any(|o| o.path == *path))
+            .map(|(path, _)| path);
         let href = if e.outputs.iter().any(|o| o.path == main) {
             format!("{rel}.md")
         } else if let Some(path) = mail {

@@ -423,8 +423,14 @@ fn facts(
     let mut folders: Vec<String> = ctx.folders.iter().map(|p| p.0.join("/")).collect();
     folders.sort();
     folders.dedup();
+    // The mailbox of the copy that was read; without one, the first of the sorted folders.
+    let mailbox = ctx
+        .mailbox
+        .as_ref()
+        .filter(|p| !p.0.is_empty())
+        .map(|p| p.0.join("/"));
     let resource = resource(
-        folders.first().map(String::as_str),
+        mailbox.as_deref().or(folders.first().map(String::as_str)),
         normalized.as_deref(),
         &key,
     );
@@ -642,8 +648,9 @@ fn refs(field: &str, ids: &[String], losses: &mut Vec<Loss>) -> Vec<MailRef> {
 
 /// Where the mail is, from the mail and its mailbox only (never a file name or a position):
 /// `<mailbox path>#mid:<id>` (RFC 2392, the id percent-encoded), `mid:<id>` without a known
-/// mailbox, `#content:<key>` in place of the id for a mail without one. The mailbox is the
-/// first of the sorted folders, so the walk order never changes it. The mailbox path is kept
+/// mailbox, `#content:<key>` in place of the id for a mail without one. The mailbox is the one
+/// of the copy that was read (a choice that does not depend on the walk order), else the first
+/// of the sorted folders, so the walk order never changes it. The mailbox path is kept
 /// as written and may hold `#`; the id half never does (it is escaped), so the resource splits
 /// at its last `#`.
 fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> String {

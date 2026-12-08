@@ -160,6 +160,10 @@ pub struct MailLine {
     /// The instant of `date` in seconds since 1970, for date order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utc_seconds: Option<i64>,
+    /// The copy lies in a Sent mailbox of a known layout (Maildir, Apple Mail, Thunderbird, an
+    /// mbox file): its `from` addresses are the account's, also while its mailbox is carried.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_sent: bool,
     /// The account folder the store layout shows, as the document's `mail_account`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,

@@ -21,12 +21,14 @@
 //! password, so a run with `--password` has no reason to read the mail again.
 
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rezzer_mail::{AttachmentFiles, EMLX_TAIL_NOTE, MailOut, MailWritten, reads_for, write_mail};
 use rezzer_model::{
-    Completeness, FormatId, Loss, LossReason, MailAddress, MailFacts, Registry, Severity,
+    Completeness, FormatId, Loss, LossReason, MailAddress, MailCopies, MailFacts, Registry,
+    Severity,
 };
 use rezzer_pipeline::{
     ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Opened, Written, WrittenFile, folder_stem,
@@ -35,9 +37,12 @@ use rezzer_pipeline::{
 use rezzer_read_mail::{MessageContext, PartialFiles, SourceFormat, message_key};
 use sha2::{Digest, Sha256};
 
-use super::{Ctx, Done, ReadUnit, changed, completeness_name, failed, folders_of, reader_of};
-use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
-use crate::walk::{At, MailItem, UnitItem, stamp_base};
+use super::{
+    Carried, CopyPlan, Ctx, Done, ReadUnit, Run, changed, completeness_name, failed, folders_of,
+    reader_of,
+};
+use crate::journal::{Entry, JournalKind, LineAttachment, MailLine, unit_outputs};
+use crate::walk::{At, LevelCopy, MailItem, UnitItem, Walked, stamp_base};
 use mailstore::{MailboxPath, MailboxRole};
 
 /// The copy order (spec: one Message-ID with different contents is one document): which of
@@ -61,6 +66,178 @@ pub(crate) fn primary_order(
         .then_with(|| delivered(a).cmp(&delivered(b)))
         .then_with(|| hash(a).cmp(&hash(b)))
         .then_with(|| a_address.as_bytes().cmp(b_address.as_bytes()))
+}
+
+/// The copy choice of a run (`plan_mail`): for each mail key, the copy that is read and what its
+/// read is told about the others.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct MailPlan {
+    /// The address of the unit whose copy is read, by mail key.
+    pub primaries: BTreeMap<String /* key */, String /* address */>,
+    /// Every key's copies.
+    pub copies: BTreeMap<String, CopyGroup>,
+    /// The account's addresses: the setting and every From address of the mails in Sent
+    /// mailboxes, lowercased, sorted, each once.
+    pub account_addresses: Vec<String>,
+    /// Which copy of the primary's unit is read, by mail key: 0 the unit's own, `n` its
+    /// `others[n - 1]` (copies in one mailbox share one unit).
+    pub members: BTreeMap<String, usize>,
+}
+
+/// The copies of one mail key (see [`MailPlan`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct CopyGroup {
+    /// The addresses of the other units with a copy, sorted: each gets a copy line.
+    pub addresses: Vec<String>,
+    /// The folders of every copy, sorted, each once.
+    pub folders: Vec<MailboxPath>,
+    /// The bytes of the copies are not all equal (only copies with a known hash compare).
+    pub differ: bool,
+    /// The SHA-256 of the sorted copy addresses and the primary's address
+    /// (`MailLine::group`).
+    pub signature: String,
+    /// How many copies there are, those in the primary's own mailbox included.
+    pub count: u32,
+}
+
+/// The signature of a group (see [`CopyGroup::signature`]): `copies` sorted.
+pub(crate) fn group_signature(copies: &[String], primary: &str) -> String {
+    let mut text = String::new();
+    for c in copies {
+        text.push_str(c);
+        text.push('\n');
+    }
+    text.push('=');
+    text.push_str(primary);
+    sha256_hex(text.as_bytes())
+}
+
+/// The rank of a source format between copies with equal bytes: `.eml` before Maildir, mbox and
+/// `.emlx`, so names never pick the format the document names.
+fn format_rank(f: SourceFormat) -> u8 {
+    match f {
+        SourceFormat::Emlx => 3,
+        SourceFormat::Mbox => 2,
+        SourceFormat::Maildir => 1,
+        SourceFormat::Eml => 0,
+    }
+}
+
+/// The copy choice over the mail units of a walk (Review Focus: one document per mail, the same
+/// in every walk order): the units grouped by key, each unit with the copies of its mailbox
+/// ([`MailItem::others`]); the primary is the first copy by [`primary_order`], its last step
+/// (between copies with equal bytes) by format rank, unit address and place. `differ` when the
+/// known hashes are not all equal. `setting` holds the account's addresses known without the
+/// units (the setting, and the From addresses of Sent copies whose lines are carried); the From
+/// addresses of every copy in a Sent mailbox join them. Pure: the order of `units` changes
+/// nothing.
+pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String]) -> MailPlan {
+    struct Member<'u> {
+        address: &'u str,
+        n: usize,
+        item: &'u MailItem,
+        tie: String,
+    }
+    let mut groups: BTreeMap<&str, Vec<Member<'_>>> = BTreeMap::new();
+    let mut accounts: Vec<String> = setting.iter().map(|a| a.to_lowercase()).collect();
+    for u in units {
+        let Some(own) = u.mail.as_deref() else {
+            continue;
+        };
+        let items = std::iter::once(own).chain(own.others.iter().map(|c| &c.item));
+        for (n, item) in items.enumerate() {
+            if item.role == MailboxRole::Sent {
+                accounts.extend(item.head_from.iter().map(|a| a.to_lowercase()));
+            }
+            let tie = format!(
+                "{}{}\0{}",
+                format_rank(item.source_format),
+                u.address,
+                item.place
+            );
+            groups.entry(own.key.as_str()).or_default().push(Member {
+                address: &u.address,
+                n,
+                item,
+                tie,
+            });
+        }
+    }
+    accounts.sort_unstable();
+    accounts.dedup();
+    let mut plan = MailPlan {
+        account_addresses: accounts,
+        ..MailPlan::default()
+    };
+    for (key, mut members) in groups {
+        members.sort_by(|a, b| primary_order(a.item, b.item, &a.tie, &b.tie));
+        let primary = &members[0];
+        let mut hashes: Vec<&str> = members
+            .iter()
+            .filter_map(|m| m.item.sha256.as_deref())
+            .collect();
+        hashes.sort_unstable();
+        let mut addresses: Vec<String> = members
+            .iter()
+            .filter(|m| m.address != primary.address)
+            .map(|m| m.address.to_string())
+            .collect();
+        addresses.sort_unstable();
+        addresses.dedup();
+        let mut folders: Vec<MailboxPath> = members
+            .iter()
+            .map(|m| m.item.folder.clone())
+            .filter(|f| !f.0.is_empty())
+            .collect();
+        folders.sort();
+        folders.dedup();
+        let signature = group_signature(&addresses, primary.address);
+        plan.primaries
+            .insert(key.to_string(), primary.address.to_string());
+        plan.members.insert(key.to_string(), primary.n);
+        plan.copies.insert(
+            key.to_string(),
+            CopyGroup {
+                addresses,
+                folders,
+                differ: hashes.windows(2).any(|w| w[0] != w[1]),
+                signature,
+                count: u32::try_from(members.len()).unwrap_or(u32::MAX),
+            },
+        );
+    }
+    plan
+}
+
+/// Makes copy `n` of the unit `u` (0 its own, `n` its `others[n - 1]`, see
+/// [`MailItem::others`]) the one the unit reads: where it is, its stamp (with the unit's copies
+/// part), size and source; the unit's own copy joins the others.
+pub(crate) fn choose_member(u: &mut UnitItem, n: usize) {
+    if n == 0 {
+        return;
+    }
+    let Some(mail) = u.mail.as_deref_mut() else {
+        return;
+    };
+    if n > mail.others.len() {
+        return;
+    }
+    let part = u.stamp[stamp_base(&u.stamp).len()..].to_string();
+    let chosen = mail.others.remove(n - 1);
+    let mut others = std::mem::take(&mut mail.others);
+    let mut own = std::mem::replace(mail, chosen.item);
+    own.others = Vec::new();
+    others.push(LevelCopy {
+        item: own,
+        at: std::mem::replace(&mut u.at, chosen.at),
+        stamp: stamp_base(&u.stamp).to_string(),
+        size: u.size,
+        source_rel: std::mem::replace(&mut u.source_rel, chosen.source_rel),
+    });
+    others.sort_by(|a, b| a.item.place.as_bytes().cmp(b.item.place.as_bytes()));
+    mail.others = others;
+    u.size = chosen.size;
+    u.stamp = format!("{}{part}", chosen.stamp);
 }
 
 /// The suffix of an Apple Mail message whose large parts are kept outside it.
@@ -164,6 +341,7 @@ pub(super) fn mail_line(f: &MailFacts) -> MailLine {
         to,
         date: f.date.clone(),
         utc_seconds: f.date.as_deref().and_then(mimeparts::rfc3339_utc_seconds),
+        in_sent: false,
         account: f.account.clone(),
         direction: f.direction.clone(),
         replies_to: keys(&f.in_reply_to).into_iter().next(),
@@ -291,6 +469,23 @@ impl Ctx<'_> {
         let mut notes: Vec<Loss> = Vec::new();
         let mut bytes = source.bytes();
         let framed;
+        let single;
+        // A loose file that starts with a `From ` line and holds one message: the message as
+        // its split gives it (see `single_message`), as when the walk split it.
+        if mailbox.is_some()
+            && source.format == FormatId::Mbox
+            && matches!(item.at, At::File { .. })
+        {
+            let limits = &p.config().limits;
+            match crate::walk::single_message(bytes, limits) {
+                Some((message, sha)) => {
+                    e.sha256 = Some(sha);
+                    single = message;
+                    bytes = &single;
+                }
+                None => return Done::NotRead(item, changed("it no longer holds one message")),
+            }
+        }
         // A count line of 0, or one that asks for more than the file holds, frames nothing:
         // the message is read from the bytes after it (below).
         let count_fits = mailstore::emlx_count_line(bytes)
@@ -348,15 +543,27 @@ impl Ctx<'_> {
                 .is_some()
         });
         let reads = reads_for(p);
-        let addresses = p.account_addresses(&self.request);
+        // The account's addresses of the copy choice (the setting and the Sent mailboxes).
+        let addresses = self
+            .mail_accounts
+            .get()
+            .cloned()
+            .unwrap_or_else(|| p.account_addresses(&self.request));
         let mut ctx = MessageContext::alone(format);
         if let Some(m) = mailbox {
-            if !m.folder.0.is_empty() {
+            // The folders of every copy (the copy choice), else this copy's own.
+            if !m.folders.is_empty() {
+                ctx.folders.clone_from(&m.folders);
+            } else if !m.folder.0.is_empty() {
                 ctx.folders = vec![m.folder.clone()];
+            }
+            if !m.folder.0.is_empty() {
+                ctx.mailbox = Some(m.folder.clone());
             }
             ctx.role = m.role;
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
+            ctx.known_direction.clone_from(&m.known_direction);
         } else if let Some(path) = folder {
             // A plain folder is no known layout: its name gives the folder, never a direction.
             if !path.0.is_empty() {
@@ -470,6 +677,10 @@ impl Ctx<'_> {
             e.date = rezzer_render::source_date(document).map(|(d, _)| d.to_string());
         }
         e.mail = facts.map(mail_line);
+        if let (Some(line), Some(m)) = (e.mail.as_mut(), mailbox) {
+            line.group.clone_from(&m.group);
+            line.in_sent = m.role == MailboxRole::Sent;
+        }
         e.losses = report.losses;
         if completeness == Completeness::Failed && e.why.is_none() {
             e.why = report.message.clone();
@@ -516,6 +727,588 @@ impl Ctx<'_> {
     }
 }
 
+/// The members of one mail key in a run: walked units (their indexes) and the lines of
+/// carried mailboxes (their addresses).
+#[derive(Default)]
+struct Members {
+    walked: Vec<usize>,
+    carried: Vec<String>,
+}
+
+impl Run<'_> {
+    /// Gives the loose mail files of the plain folders (`.eml`, `.emlx` and a one-message file
+    /// with a `From ` line, by content) their mail items, so the copy choice groups them with
+    /// every other copy of their mail. A file whose line stands with its stamp takes its key and
+    /// From addresses from the line ([`MailItem::from_line`]): no header block is read; a new
+    /// or changed file is detected and its header block read (counted, bounded).
+    pub(super) fn key_loose(&mut self, walked: &mut Walked) {
+        if self.plain_folders.is_empty() {
+            return;
+        }
+        let registry = self.ctx.pipeline.registry();
+        for i in 0..walked.units.len() {
+            let u = &walked.units[i];
+            let Some(path) = self.plain_folders.get(&u.parent) else {
+                continue;
+            };
+            if !matches!(u.at, At::File { .. }) {
+                continue;
+            }
+            if u.mail.is_some() {
+                continue;
+            }
+            if let Some(e) = self.entries.get(&u.address)
+                && e.kind == JournalKind::Unit
+                && e.stamp == u.stamp
+            {
+                if let (Some(m), Some(f)) = (&e.mail, e.format)
+                    && is_mail_unit(registry, f)
+                {
+                    let format = if f == FormatId::Emlx {
+                        SourceFormat::Emlx
+                    } else {
+                        SourceFormat::Eml
+                    };
+                    let mut item =
+                        MailItem::new(m.key.clone(), path.clone(), MailboxRole::Unknown, format);
+                    item.head_from.clone_from(&m.from);
+                    item.place.clone_from(&u.source_rel);
+                    item.from_line = true;
+                    walked.units[i].mail = Some(Box::new(item));
+                }
+                continue;
+            }
+            let path = path.clone();
+            if let Some(item) = self.loose_item_of(&walked.units[i], &path) {
+                walked.units[i].mail = Some(Box::new(item));
+            }
+        }
+    }
+
+    /// The mail item of the loose mail file `u` of a plain folder with the mailbox path `path`,
+    /// read from the file: its header block (counted), or for a file that starts with a `From `
+    /// line and holds one message, the split of it. `None` when it is no mail.
+    fn loose_item_of(&self, u: &UnitItem, path: &MailboxPath) -> Option<MailItem> {
+        let ctx = self.ctx;
+        let file = self.open_loose(u)?;
+        let name = match &u.at {
+            At::File { name, .. } => name.to_string_lossy().into_owned(),
+            _ => u.leaf.clone(),
+        };
+        let (format, _) = ctx.pipeline.detect_file(&file, &name).ok()?;
+        let limits = &ctx.pipeline.config().limits;
+        let mut item = if format == FormatId::Mbox {
+            use crate::walk::ContainerReader;
+            let mut w = crate::walk::MboxReader::new(&file, u.source_rel.clone(), path.clone())
+                .walk(&u.address, limits, &crate::walk::WalkOptions::default())
+                .ok()?;
+            if w.units.len() != 1 {
+                return None;
+            }
+            let mut item = *w.units.remove(0).mail?;
+            item.role = MailboxRole::Unknown;
+            item.source_format = SourceFormat::Eml;
+            item.account = None;
+            item
+        } else {
+            if !is_mail_unit(ctx.pipeline.registry(), format) {
+                return None;
+            }
+            let sf = if format == FormatId::Emlx {
+                SourceFormat::Emlx
+            } else {
+                SourceFormat::Eml
+            };
+            crate::walk::loose_item(&file, &name, sf, path, limits).ok()?
+        };
+        item.place.clone_from(&u.source_rel);
+        Some(item)
+    }
+
+    /// The file of the loose unit `u`, opened from the source folder handles.
+    fn open_loose(&self, u: &UnitItem) -> Option<std::fs::File> {
+        let ctx = self.ctx;
+        let At::File { dirs, name } = &u.at else {
+            return None;
+        };
+        let dir = ctx.source_dir(dirs).ok()?;
+        let folder = dir.as_ref().or(ctx.src_root.as_ref())?;
+        folder.open_file(name).ok().flatten()
+    }
+
+    /// The SHA-256 of the message of the copy at `at` (`format` its source format), as its
+    /// read's line has it: a Maildir file whole, a loose file's message (an `.emlx`'s counted
+    /// message, a one-message file with a `From ` line as its split gives it).
+    fn hash_copy(&self, at: &At, format: SourceFormat) -> Option<String> {
+        let ctx = self.ctx;
+        let (At::File { dirs, name } | At::MailFile { dirs, name }) = at else {
+            return None;
+        };
+        let dir = ctx.source_dir(dirs).ok()?;
+        let folder = dir.as_ref().or(ctx.src_root.as_ref())?;
+        let file = folder.open_file(name).ok().flatten()?;
+        crate::walk::count_hashed();
+        if matches!(at, At::MailFile { .. }) {
+            return crate::walk::hash_file(&file).ok();
+        }
+        if format != SourceFormat::Emlx && super::starts_like_mbox(&file).unwrap_or(false) {
+            let max = ctx.pipeline.config().limits.max_file_bytes;
+            let mut bytes = Vec::new();
+            use std::io::{Read, Seek, SeekFrom};
+            let mut reader = &file;
+            reader.seek(SeekFrom::Start(0)).ok()?;
+            reader
+                .take(max.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .ok()?;
+            return crate::walk::single_message(&bytes, &ctx.pipeline.config().limits)
+                .map(|(_, sha)| sha);
+        }
+        crate::walk::loose_hash(&file, format).ok()
+    }
+
+    /// The copy choice of the run, after the walk and before anything is journalled
+    /// (`plan_mail`): groups every mail unit by key with the lines of carried mailboxes. A
+    /// group whose lines all stand as they are (the same copies, stamps and signature) is left
+    /// as it is: nothing is read, hashed or journalled for it. Any other group is chosen again:
+    /// a carried mailbox with a copy in it is walked after all, loose copies known from their
+    /// lines get their header blocks read, the copies without a hash are hashed (counted, only
+    /// groups of two or more); its primary is read (with every folder of the group, the count
+    /// of copies and the direction its old line fixed while the settings stay), every other
+    /// copy gets a line that names it (`same_as`). The old read copy becomes a copy line only
+    /// when the new read wrote the document ([`Run::demote`]).
+    pub(super) fn plan_copies(
+        &mut self,
+        walked: &mut Walked,
+        carried: &mut Carried,
+        walk_opts: &crate::walk::WalkOptions,
+    ) -> CopyPlan {
+        let ctx = self.ctx;
+        let mut plan = CopyPlan::default();
+        let boxes: BTreeMap<String, crate::walk::CarriedBox> =
+            std::mem::take(&mut walked.carried_boxes)
+                .into_iter()
+                .map(|b| (b.address.clone(), b))
+                .collect();
+        self.align(walked);
+        // At most twice: a carried mailbox walked after all gives lines that stand, so the
+        // second pass finds nothing more to walk.
+        for _ in 0..2 {
+            let groups = self.mail_groups(walked, carried, &boxes);
+            let mut walk: BTreeSet<String> = BTreeSet::new();
+            for (key, m) in &groups {
+                if !m.carried.is_empty() && !self.group_stands(key, m, walked) {
+                    for address in &m.carried {
+                        if let Some(e) = self.entries.get(address) {
+                            walk.insert(e.parent.clone());
+                        }
+                    }
+                }
+            }
+            if walk.is_empty() {
+                break;
+            }
+            for level in walk {
+                self.walk_again(&level, &boxes, walked, carried, walk_opts);
+                if walked.cancelled {
+                    return plan;
+                }
+            }
+            self.align(walked);
+        }
+        let groups = self.mail_groups(walked, carried, &boxes);
+        let standing: HashSet<String> = groups
+            .iter()
+            .filter(|(key, m)| self.group_stands(key, m, walked))
+            .map(|(key, _)| key.clone())
+            .collect();
+        // Complete and hash the copies of the groups chosen again.
+        for (key, m) in &groups {
+            if standing.contains(key) {
+                continue;
+            }
+            let count: usize = m
+                .walked
+                .iter()
+                .map(|i| 1 + walked.units[*i].mail.as_ref().map_or(0, |x| x.others.len()))
+                .sum();
+            if count < 2 {
+                continue;
+            }
+            for i in &m.walked {
+                let u = &walked.units[*i];
+                if u.mail.as_ref().is_some_and(|x| x.from_line)
+                    && let Some(path) = self.plain_folders.get(&u.parent).cloned()
+                    && let Some(item) = self.loose_item_of(u, &path)
+                    && item.key == *key
+                {
+                    walked.units[*i].mail = Some(Box::new(item));
+                }
+                let u = &walked.units[*i];
+                let Some(mail) = u.mail.as_deref() else {
+                    continue;
+                };
+                let own = mail
+                    .sha256
+                    .is_none()
+                    .then(|| self.hash_copy(&u.at, mail.source_format))
+                    .flatten();
+                let others: Vec<Option<String>> = mail
+                    .others
+                    .iter()
+                    .map(|c| {
+                        if c.item.sha256.is_none() {
+                            self.hash_copy(&c.at, c.item.source_format)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let mail = walked.units[*i].mail.as_deref_mut().expect("a mail unit");
+                if own.is_some() {
+                    mail.sha256 = own;
+                }
+                for (c, sha) in mail.others.iter_mut().zip(others) {
+                    if sha.is_some() {
+                        c.item.sha256 = sha;
+                    }
+                }
+            }
+        }
+        // The account's addresses: the setting, the Sent copies of carried lines, and (in
+        // `plan_mail`) every Sent copy of the walk.
+        let mut setting = ctx.pipeline.account_addresses(&ctx.request);
+        for k in &carried.keys {
+            if let Some(m) = self.entries.get(k).and_then(|e| e.mail.as_ref())
+                && m.in_sent
+            {
+                setting.extend(m.from.iter().cloned());
+            }
+        }
+        let chosen = plan_mail(&walked.units, &setting);
+        let _ = ctx.mail_accounts.set(chosen.account_addresses.clone());
+        let at: HashMap<String, usize> = walked
+            .units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (u.address.clone(), i))
+            .collect();
+        for (key, m) in &groups {
+            if standing.contains(key) {
+                // Nothing changes: the copies stay copies, the read copy stays unchanged.
+                if let Some(primary) = self.standing_primary(key, m, walked) {
+                    for i in &m.walked {
+                        if walked.units[*i].address != primary {
+                            plan.skip.insert(walked.units[*i].address.clone());
+                        }
+                    }
+                }
+                continue;
+            }
+            let (Some(primary), Some(group)) = (chosen.primaries.get(key), chosen.copies.get(key))
+            else {
+                continue;
+            };
+            let Some(&pi) = at.get(primary) else {
+                continue;
+            };
+            choose_member(
+                &mut walked.units[pi],
+                chosen.members.get(key).copied().unwrap_or(0),
+            );
+            // The direction an earlier read of this mail fixed, while the settings stay.
+            let old = std::iter::once(primary)
+                .chain(group.addresses.iter())
+                .filter_map(|a| self.entries.get(a))
+                .find(|e| {
+                    e.kind == JournalKind::Unit
+                        && e.mail
+                            .as_ref()
+                            .is_some_and(|l| l.key == *key && l.same_as.is_none())
+                });
+            let known = old
+                .filter(|e| e.settings == ctx.settings)
+                .and_then(|e| e.mail.as_ref())
+                .map(|l| l.direction.clone());
+            let mail = walked.units[pi].mail.as_deref_mut().expect("a mail unit");
+            mail.copies = (group.count >= 2).then_some(MailCopies {
+                count: group.count,
+                differ: group.differ,
+            });
+            mail.folders.clone_from(&group.folders);
+            mail.group = (!group.addresses.is_empty()).then(|| group.signature.clone());
+            mail.known_direction = known;
+            plan.reread.insert(primary.clone());
+            for address in &group.addresses {
+                let Some(&ci) = at.get(address) else {
+                    continue;
+                };
+                plan.skip.insert(address.clone());
+                let line = self.copy_line(&walked.units[ci], primary);
+                match self.entries.get(address) {
+                    Some(e) if e == &line => {}
+                    // A line that owns outputs: it becomes a copy line right before the line
+                    // of the copy read in its place.
+                    Some(e) if !e.outputs.is_empty() => {
+                        self.demote.entry(primary.clone()).or_default().push(line);
+                    }
+                    _ => plan.now.push(line),
+                }
+            }
+        }
+        // A copy line of a carried mailbox counts nowhere, as a walked one.
+        let copies = carried
+            .keys
+            .iter()
+            .filter(|k| {
+                self.entries.get(*k).is_some_and(|e| {
+                    e.kind == JournalKind::Unit
+                        && e.mail.as_ref().is_some_and(|m| m.same_as.is_some())
+                })
+            })
+            .count() as u64;
+        carried.units = carried.units.saturating_sub(copies);
+        plan
+    }
+
+    /// Turns each unit that holds copies of its mailbox to the copy its line read (the line's
+    /// stamp names it, with the same copies part), so a unit whose copies did not change keeps
+    /// its stamp whichever copy the walk met first.
+    fn align(&self, walked: &mut Walked) {
+        for u in &mut walked.units {
+            let Some(e) = self.entries.get(&u.address) else {
+                continue;
+            };
+            let Some(mail) = u.mail.as_deref() else {
+                continue;
+            };
+            if mail.others.is_empty() || stamp_base(&e.stamp) == stamp_base(&u.stamp) {
+                continue;
+            }
+            let part = &u.stamp[stamp_base(&u.stamp).len()..];
+            if !e.stamp.ends_with(part) {
+                continue;
+            }
+            let base = stamp_base(&e.stamp);
+            if let Some(n) = mail.others.iter().position(|c| c.stamp == base) {
+                choose_member(u, n + 1);
+            }
+        }
+    }
+
+    /// The mail units of the walk and the mail lines of carried mailboxes and mbox files, by
+    /// key.
+    fn mail_groups(
+        &self,
+        walked: &Walked,
+        carried: &Carried,
+        boxes: &BTreeMap<String, crate::walk::CarriedBox>,
+    ) -> BTreeMap<String, Members> {
+        let mut groups: BTreeMap<String, Members> = BTreeMap::new();
+        for (i, u) in walked.units.iter().enumerate() {
+            if let Some(m) = &u.mail {
+                groups.entry(m.key.clone()).or_default().walked.push(i);
+            }
+        }
+        for k in &carried.keys {
+            let Some(e) = self.entries.get(k) else {
+                continue;
+            };
+            let Some(m) = &e.mail else {
+                continue;
+            };
+            if e.kind != JournalKind::Unit
+                || !(boxes.contains_key(&e.parent) || self.carried_mboxes.contains_key(&e.parent))
+            {
+                continue;
+            }
+            groups
+                .entry(m.key.clone())
+                .or_default()
+                .carried
+                .push(k.clone());
+        }
+        groups
+    }
+
+    /// The address of the read copy of the group `m` of `key` when every line of it stands:
+    /// one line of the key without `same_as`, every other naming it, its signature over the
+    /// members, and each walked member unchanged at its line.
+    fn standing_primary(&self, key: &str, m: &Members, walked: &Walked) -> Option<String> {
+        let ctx = self.ctx;
+        let registry = ctx.pipeline.registry();
+        let password = ctx.request.password.is_some();
+        let addresses: Vec<&str> = m
+            .walked
+            .iter()
+            .map(|i| walked.units[*i].address.as_str())
+            .chain(m.carried.iter().map(String::as_str))
+            .collect();
+        let mut primary: Option<&str> = None;
+        for a in &addresses {
+            let e = self.entries.get(*a)?;
+            let line = e.mail.as_ref()?;
+            if e.kind != JournalKind::Unit || line.key != key || e.settings != ctx.settings {
+                return None;
+            }
+            if line.same_as.is_none() {
+                if primary.is_some() {
+                    return None;
+                }
+                primary = Some(a);
+            }
+        }
+        let primary = primary?;
+        let mut copies: Vec<String> = addresses
+            .iter()
+            .filter(|a| **a != primary)
+            .map(|a| a.to_string())
+            .collect();
+        copies.sort_unstable();
+        copies.dedup();
+        let expected = (!copies.is_empty()).then(|| group_signature(&copies, primary));
+        let line = self.entries.get(primary)?.mail.as_ref()?;
+        if line.group != expected {
+            return None;
+        }
+        for a in &copies {
+            let l = self.entries.get(a)?.mail.as_ref()?;
+            if l.same_as.as_deref() != Some(primary) {
+                return None;
+            }
+        }
+        for i in &m.walked {
+            let u = &walked.units[*i];
+            let e = self.entries.get(&u.address);
+            if !super::unchanged(e, u, &ctx.settings, registry, password, &ctx.out_root) {
+                return None;
+            }
+        }
+        Some(primary.to_string())
+    }
+
+    fn group_stands(&self, key: &str, m: &Members, walked: &Walked) -> bool {
+        self.standing_primary(key, m, walked).is_some()
+    }
+
+    /// The line of the copy `u` of a mail whose read copy is `primary`: no outputs, the mail's
+    /// key, `same_as`, and the copy's own From addresses and Sent role (the account's addresses
+    /// of a carried mailbox come from such lines).
+    fn copy_line(&self, u: &UnitItem, primary: &str) -> Entry {
+        let ctx = self.ctx;
+        let mail = u.mail.as_deref().expect("a mail unit");
+        let mut e = ctx.entry(
+            JournalKind::Unit,
+            u.address.clone(),
+            u.parent.clone(),
+            u.source_rel.clone(),
+        );
+        e.size = u.size;
+        e.stamp.clone_from(&u.stamp);
+        let format = if mail.source_format == SourceFormat::Emlx {
+            FormatId::Emlx
+        } else {
+            FormatId::Eml
+        };
+        e.format = Some(format);
+        e.reader = reader_of(ctx.pipeline.registry(), format);
+        e.sha256.clone_from(&mail.sha256);
+        e.mail = Some(MailLine {
+            key: mail.key.clone(),
+            same_as: Some(primary.to_string()),
+            from: mail.head_from.clone(),
+            in_sent: mail.role == MailboxRole::Sent,
+            account: mail.account.clone(),
+            ..MailLine::default()
+        });
+        e
+    }
+
+    /// Walks the carried mailbox or mbox file at `level` after all: its message lines are no
+    /// longer carried, its messages are units of the walk.
+    fn walk_again(
+        &mut self,
+        level: &str,
+        boxes: &BTreeMap<String, crate::walk::CarriedBox>,
+        walked: &mut Walked,
+        carried: &mut Carried,
+        walk_opts: &crate::walk::WalkOptions,
+    ) {
+        let ctx = self.ctx;
+        self.ctx.event(|| format!("walk again {level}"));
+        let mut gone: Vec<String> = Vec::new();
+        if let Some(b) = boxes.get(level) {
+            let Ok(dir) = ctx.source_dir(&b.dirs) else {
+                return;
+            };
+            let Some(folder) = dir.as_ref().or(ctx.src_root.as_ref()) else {
+                return;
+            };
+            let limits = &ctx.pipeline.config().limits;
+            let (units, losses, unknown) = crate::walk::walk_box(folder, b, limits, walk_opts);
+            // Its message lines are this walk's now; its child levels and plain files are not
+            // carried anyway.
+            for k in &carried.keys {
+                if self
+                    .entries
+                    .get(k)
+                    .is_some_and(|e| e.parent == level && e.kind != JournalKind::Level)
+                {
+                    gone.push(k.clone());
+                }
+            }
+            walked.units.extend(units);
+            for loss in losses {
+                let named = walked.losses.iter().any(|l| {
+                    l.address == loss.address
+                        && l.source_rel == loss.source_rel
+                        && l.why == loss.why
+                });
+                if !named {
+                    walked.losses.push(loss);
+                }
+            }
+            walked.unknown_levels.extend(unknown);
+        } else if let Some((item, place, suffix)) = self.carried_mboxes.remove(level) {
+            for k in &carried.keys {
+                if super::at_or_under(k, level) {
+                    gone.push(k.clone());
+                }
+            }
+            self.force_walk.insert(level.to_string());
+            let mut ignored = Carried::default();
+            let top = item.parent.is_empty();
+            self.walk_mbox(item, place, &suffix, walk_opts, walked, &mut ignored);
+            if top {
+                for loss in &mut walked.losses {
+                    if loss.address == level && loss.parent.is_empty() {
+                        loss.parent = level.to_string();
+                    }
+                }
+            }
+        } else {
+            return;
+        }
+        let gone: HashSet<String> = gone.into_iter().collect();
+        for k in &gone {
+            match self.entries.get(k).map(|e| e.kind) {
+                Some(JournalKind::Unit) => carried.units = carried.units.saturating_sub(1),
+                Some(JournalKind::NotRead) => carried.not_read = carried.not_read.saturating_sub(1),
+                _ => {}
+            }
+        }
+        carried.keys.retain(|k| !gone.contains(k));
+        walked
+            .units
+            .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+        walked.losses.sort_by(|a, b| {
+            (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
+        });
+        walked.unknown_levels.sort();
+        walked.unknown_levels.dedup();
+    }
+}
+
 /// `then`, with the files `created` the calling thread removes unless a line names them, and
 /// the files `left` it records for the removal step (see `Done::Unclaimed`).
 fn unclaimed<'w>(
@@ -543,18 +1336,135 @@ mod tests {
 
     /// A copy in a mailbox of `role`, delivered at `delivered`, with the hash `sha`.
     fn copy(role: MailboxRole, delivered: Option<i64>, sha: Option<&str>) -> MailItem {
-        MailItem {
-            key: "k".to_string(),
-            folder: MailboxPath(vec!["Inbox".to_string()]),
+        let mut item = MailItem::new(
+            "k".to_string(),
+            MailboxPath(vec!["Inbox".to_string()]),
             role,
-            source_format: SourceFormat::Mbox,
-            delivered_utc: delivered,
-            sha256: sha.map(str::to_string),
-            head_from: Vec::new(),
-            labels: Vec::new(),
-            account: None,
-            copies: None,
-            notes: Vec::new(),
+            SourceFormat::Mbox,
+        );
+        item.delivered_utc = delivered;
+        item.sha256 = sha.map(str::to_string);
+        item
+    }
+
+    /// A unit at `address` holding the copies `items` (the first its own).
+    fn unit_of(address: &str, items: Vec<MailItem>) -> UnitItem {
+        let mut items = items.into_iter();
+        let mut own = items.next().unwrap();
+        own.others = items
+            .enumerate()
+            .map(|(n, item)| LevelCopy {
+                item,
+                at: At::File {
+                    dirs: Vec::new(),
+                    name: format!("{n}").into(),
+                },
+                stamp: format!("m:{n}"),
+                size: 1,
+                source_rel: format!("{address}/{n}"),
+            })
+            .collect();
+        UnitItem {
+            address: address.to_string(),
+            parent: address.rsplit_once('/').map_or("", |(p, _)| p).to_string(),
+            leaf: own.key.clone(),
+            source_rel: address.to_string(),
+            size: 1,
+            stamp: "m:own".to_string(),
+            at: At::File {
+                dirs: Vec::new(),
+                name: "own".into(),
+            },
+            mail: Some(Box::new(own)),
+        }
+    }
+
+    /// Review Focus: the received copy, the sent copy with Bcc and the list copy with a footer
+    /// (plus a second copy of the list mail in its own mailbox) give one plan in every order of
+    /// the units: the received copy is read, three units, four copies, the bytes differ. The
+    /// Sent copy's From is the account's.
+    #[test]
+    fn copies_give_one_document_whatever_the_order() {
+        use MailboxRole::{Other, Sent};
+        let with = |mut item: MailItem, folder: &str, from: &str, place: &str| {
+            item.folder = MailboxPath(vec![folder.to_string()]);
+            item.head_from = vec![from.to_string()];
+            item.place = place.to_string();
+            item
+        };
+        let inbox = with(copy(Other, Some(100), Some("bb")), "INBOX", "anne@x", "1");
+        let sent = with(copy(Sent, None, Some("aa")), "Sent", "Me@X", "2");
+        let list = with(copy(Other, Some(200), Some("cc")), "Lists", "anne@x", "3");
+        let list_twice = with(copy(Other, Some(300), Some("cc")), "Lists", "anne@x", "4");
+        let units = vec![
+            unit_of("src/Mail/k", vec![inbox]),
+            unit_of("src/Mail/Sent/k", vec![sent]),
+            unit_of("src/Mail/Lists/k", vec![list_twice, list]),
+        ];
+        let setting = vec!["Set@X".to_string()];
+        let first = plan_mail(&units, &setting);
+        assert_eq!(first.primaries["k"], "src/Mail/k");
+        assert_eq!(first.members["k"], 0);
+        let group = &first.copies["k"];
+        assert_eq!((group.count, group.differ), (4, true));
+        assert_eq!(group.addresses, ["src/Mail/Lists/k", "src/Mail/Sent/k"]);
+        assert_eq!(
+            group.signature,
+            group_signature(&group.addresses, "src/Mail/k")
+        );
+        assert_eq!(
+            group.folders,
+            [
+                MailboxPath(vec!["INBOX".to_string()]),
+                MailboxPath(vec!["Lists".to_string()]),
+                MailboxPath(vec!["Sent".to_string()]),
+            ]
+        );
+        assert_eq!(first.account_addresses, ["me@x", "set@x"]);
+        // Every order of the units gives the same plan.
+        let orders = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for order in orders {
+            let shuffled: Vec<UnitItem> = order.iter().map(|i| units[*i].clone()).collect();
+            assert_eq!(plan_mail(&shuffled, &setting), first, "{order:?}");
+        }
+        // The earlier list copy in its mailbox is chosen there when the INBOX copy goes.
+        let plan = plan_mail(&units[1..], &setting);
+        assert_eq!(plan.primaries["k"], "src/Mail/Lists/k");
+        assert_eq!(plan.members["k"], 1);
+        let mut u = units[2].clone();
+        choose_member(&mut u, 1);
+        assert_eq!(u.mail.as_ref().unwrap().delivered_utc, Some(200));
+        assert_eq!(u.mail.as_ref().unwrap().others.len(), 1);
+        assert_eq!(u.stamp, "m:0");
+    }
+
+    /// Copies with equal bytes: the format rank decides before the address, so an `.eml` is
+    /// read before an `.emlx` whatever their names.
+    #[test]
+    fn equal_bytes_take_the_eml_whatever_the_names() {
+        let item = |format: SourceFormat| {
+            let mut i = copy(MailboxRole::Unknown, Some(1), Some("aa"));
+            i.source_format = format;
+            i
+        };
+        for (eml, emlx) in [
+            ("src/Box/a.eml", "src/Box/z.emlx"),
+            ("src/Box/z.eml", "src/Box/a.emlx"),
+        ] {
+            let units = vec![
+                unit_of(eml, vec![item(SourceFormat::Eml)]),
+                unit_of(emlx, vec![item(SourceFormat::Emlx)]),
+            ];
+            let plan = plan_mail(&units, &[]);
+            assert_eq!(plan.primaries["k"], eml);
+            assert!(!plan.copies["k"].differ);
         }
     }
 

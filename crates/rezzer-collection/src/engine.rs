@@ -896,6 +896,10 @@ struct Ctx<'a> {
     made: Mutex<BTreeSet<String>>,
     /// Set when an output write error stops the run: the workers start no more units.
     halt: AtomicBool,
+    /// The account's addresses of this run, set by the copy choice after the walk (the
+    /// setting and the From addresses of the Sent mailboxes, see `mail::plan_mail`).
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mail_accounts: std::sync::OnceLock<Vec<String>>,
 }
 
 /// The run on the calling thread: the journal and the counts. Only this thread appends to the
@@ -955,6 +959,28 @@ struct Run<'a> {
     /// The files in the shared folders this run kept and counted in `shared_kept`: the end of a
     /// run may run the removal twice, and a file counts once.
     shared_counted: BTreeSet<String>,
+    /// The lines of old read copies that become copy lines (`same_as`), by the address of the
+    /// copy read in their place: journalled right before its line, and only when its read wrote
+    /// the mail's document, so one line owns the document at any time.
+    demote: HashMap<String, Vec<Entry>>,
+    /// The mbox files the walk carried, by level address, with what it takes to walk one after
+    /// all (its container item, place and stamp suffix): the copy choice may need its mail.
+    #[cfg(feature = "mail")]
+    carried_mboxes: HashMap<String, (UnitItem, Option<crate::walk::MboxPlace>, String)>,
+    /// Containers the walk must not carry (the copy choice walks them after all).
+    #[cfg(feature = "mail")]
+    force_walk: HashSet<String>,
+}
+
+/// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
+#[derive(Default)]
+struct CopyPlan {
+    /// Copy lines to journal before the reads (new copies, nothing to own).
+    now: Vec<Entry>,
+    /// Units that are copies of a mail read from another unit: not read.
+    skip: HashSet<String>,
+    /// Units read although their own line stands: their copy group changed.
+    reread: HashSet<String>,
 }
 
 /// What the walk of a run gave, for the end of the run.
@@ -1584,6 +1610,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         out_root,
         made: Mutex::new(BTreeSet::from([plan.leaf.clone()])),
         halt: AtomicBool::new(false),
+        mail_accounts: std::sync::OnceLock::new(),
     };
     let mut r = Run {
         ctx: &ctx,
@@ -1610,6 +1637,11 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         spills: 0,
         detected: HashMap::new(),
         shared_counted: BTreeSet::new(),
+        demote: HashMap::new(),
+        #[cfg(feature = "mail")]
+        carried_mboxes: HashMap::new(),
+        #[cfg(feature = "mail")]
+        force_walk: HashSet::new(),
     };
     let ended = r.work();
     let clean = matches!(ended, Ok(false));
@@ -2564,7 +2596,7 @@ impl Run<'_> {
                 #[cfg(feature = "mail")]
                 msf_losses(&mut walked, &mbox_rels);
                 #[cfg(feature = "mail")]
-                self.fold_loose(&mut walked);
+                self.key_loose(&mut walked);
             }
             (None, Some(top)) => {
                 walked = Walked {
@@ -2821,153 +2853,6 @@ impl Run<'_> {
         Ok((walked, carried))
     }
 
-    /// Gives the loose mail files of the plain folders (`.eml`, `.emlx` and a one-message file
-    /// with a `From ` line, by content) their mail items and folds the copies of one mail in one
-    /// folder into one unit, the primary by the copy order with the copies counted, as in a
-    /// mailbox (carry 3). A file whose line stands with its stamp gives its key from the line;
-    /// a new or changed file is detected and its header block read (counted, bounded); a copy
-    /// of a group is read so (and hashed) every walk. Copies with equal bytes are ordered by
-    /// format (`.eml` before `.emlx`), so names and worker order never pick the document.
-    #[cfg(feature = "mail")]
-    fn fold_loose(&mut self, walked: &mut Walked) {
-        use crate::walk::{LooseMet, MailItem, fold_loose, loose_hash, loose_item, stamp_base};
-        use rezzer_read_mail::SourceFormat;
-        let ctx = self.ctx;
-        if self.plain_folders.is_empty() {
-            return;
-        }
-        let registry = ctx.pipeline.registry();
-        let limits = &ctx.pipeline.config().limits;
-        let source_format = |f: FormatId| match f {
-            FormatId::Emlx => SourceFormat::Emlx,
-            _ => SourceFormat::Eml,
-        };
-        let file_name = |u: &UnitItem| match &u.at {
-            At::File { name, .. } => name.to_string_lossy().into_owned(),
-            _ => u.leaf.clone(),
-        };
-        let open = |u: &UnitItem| -> Option<std::fs::File> {
-            let At::File { dirs, name } = &u.at else {
-                return None;
-            };
-            let dir = ctx.source_dir(dirs).ok()?;
-            let folder = dir.as_ref().or(ctx.src_root.as_ref())?;
-            folder.open_file(name).ok().flatten()
-        };
-        // Per unit: its key, its item when read, and its source format.
-        let mut found: Vec<(usize, String, Option<MailItem>, SourceFormat)> = Vec::new();
-        for (i, u) in walked.units.iter().enumerate() {
-            let Some(path) = self.plain_folders.get(&u.parent) else {
-                continue;
-            };
-            if let Some(m) = &u.mail {
-                found.push((i, m.key.clone(), Some((**m).clone()), m.source_format));
-                continue;
-            }
-            if !matches!(u.at, At::File { .. }) {
-                continue;
-            }
-            if let Some(e) = self.entries.get(&u.address)
-                && e.kind == JournalKind::Unit
-                && stamp_base(&e.stamp) == u.stamp
-            {
-                if let (Some(m), Some(f)) = (&e.mail, e.format)
-                    && mail::is_mail_unit(registry, f)
-                {
-                    found.push((i, m.key.clone(), None, source_format(f)));
-                }
-                continue;
-            }
-            let Some(file) = open(u) else {
-                continue;
-            };
-            let name = file_name(u);
-            let Ok((format, _)) = ctx.pipeline.detect_file(&file, &name) else {
-                continue;
-            };
-            if !mail::is_mail_unit(registry, format) {
-                continue;
-            }
-            let sf = source_format(format);
-            if let Ok(item) = loose_item(&file, &name, sf, path, limits) {
-                found.push((i, item.key.clone(), Some(item), sf));
-            }
-        }
-        // The groups of one key in one folder.
-        let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
-        for (n, (i, key, _, _)) in found.iter().enumerate() {
-            groups
-                .entry((walked.units[*i].parent.clone(), key.clone()))
-                .or_default()
-                .push(n);
-        }
-        let mut drop_units: HashSet<usize> = HashSet::new();
-        for members in groups.into_values() {
-            let mut met = Vec::new();
-            for n in members.iter().copied() {
-                let (i, _, item, sf) = &found[n];
-                let u = &walked.units[*i];
-                let item = match item {
-                    Some(item) => Some(item.clone()),
-                    // A copy whose line stands: its header block is read for the order.
-                    None if members.len() > 1 => open(u).and_then(|file| {
-                        let path = self.plain_folders.get(&u.parent)?;
-                        loose_item(&file, &file_name(u), *sf, path, limits).ok()
-                    }),
-                    None => None,
-                };
-                let Some(item) = item else {
-                    continue;
-                };
-                let rank = u8::from(*sf == SourceFormat::Emlx);
-                met.push(LooseMet {
-                    item,
-                    place: format!("{rank}{}", u.source_rel),
-                    unit: *i,
-                });
-            }
-            if met.len() < 2 {
-                // One mail file: its item goes with it, no copies.
-                for m in met {
-                    walked.units[m.unit].mail = Some(Box::new(m.item));
-                }
-                continue;
-            }
-            let met_units: Vec<usize> = met.iter().map(|m| m.unit).collect();
-            let formats: HashMap<usize, SourceFormat> =
-                members.iter().map(|n| (found[*n].0, found[*n].3)).collect();
-            let units = &walked.units;
-            let (folded, failed) = fold_loose(met, |i: &usize| {
-                let file =
-                    open(&units[*i]).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-                loose_hash(&file, formats[i])
-            });
-            // A copy whose hash failed (or whose header block did not read) stays a unit of
-            // its own.
-            let kept: HashSet<usize> = folded.iter().map(|(i, _, _)| *i).chain(failed).collect();
-            let read: HashSet<usize> = met_units.iter().copied().collect();
-            for n in &members {
-                let i = found[*n].0;
-                if read.contains(&i) && !kept.contains(&i) {
-                    drop_units.insert(i);
-                }
-            }
-            for (i, item, copies) in folded {
-                let u = &mut walked.units[i];
-                u.mail = Some(Box::new(item));
-                u.stamp.push_str(&copies);
-            }
-        }
-        if !drop_units.is_empty() {
-            let mut i = 0;
-            walked.units.retain(|_| {
-                let keep = !drop_units.contains(&i);
-                i += 1;
-                keep
-            });
-        }
-    }
-
     /// Walks the mbox file `item` (a container of the folder walk) as a mailbox level at
     /// `place`: carried whole when its level line has its file stamp and nothing under it is to
     /// be read again (it is not opened), else opened from the source folder handles, never
@@ -2993,8 +2878,14 @@ impl Run<'_> {
         let hidden = walk_opts.include_hidden;
         self.mbox_levels.insert(item.address.clone());
         let level_stamp = |stamp: &str| format!("{}{suffix}", container_stamp(stamp, hidden));
-        if self.container_unchanged(&item.address, &level_stamp(&item.stamp)) {
+        if !self.force_walk.contains(&item.address)
+            && self.container_unchanged(&item.address, &level_stamp(&item.stamp))
+        {
             self.carry(&item.address, carried);
+            self.carried_mboxes.insert(
+                item.address.clone(),
+                (item.clone(), place.clone(), suffix.to_string()),
+            );
             return;
         }
         let lose = |why: String, walked: &mut Walked| {
@@ -3089,26 +2980,26 @@ impl Run<'_> {
             && w.losses.is_empty()
             && let Some(path) = self.plain_folders.get(&item.parent).cloned()
         {
+            // A file of its folder, by its file stamp: while it stays, the next walk knows it
+            // from its line and does not split it again; its read takes the message from the
+            // file as this split does (`single_message`).
             self.mbox_levels.remove(&item.address);
             let mut unit = w.units.remove(0);
-            unit.address.clone_from(&item.address);
-            unit.parent.clone_from(&item.parent);
-            unit.leaf.clone_from(&item.leaf);
-            unit.source_rel.clone_from(&item.source_rel);
             if let Some(m) = unit.mail.as_deref_mut() {
                 m.folder = path;
                 m.role = mailstore::MailboxRole::Unknown;
                 m.source_format = rezzer_read_mail::SourceFormat::Eml;
                 m.account = None;
+                m.place.clone_from(&item.source_rel);
             }
+            unit.address.clone_from(&item.address);
+            unit.parent.clone_from(&item.parent);
+            unit.leaf.clone_from(&item.leaf);
+            unit.source_rel.clone_from(&item.source_rel);
+            unit.stamp.clone_from(&item.stamp);
+            unit.size = item.size;
+            unit.at = item.at.clone();
             walked.units.push(unit);
-            self.mboxes.push(MboxFile {
-                dirs: dirs.clone(),
-                name: name.clone(),
-                source_rel: item.source_rel.clone(),
-                stamp: before,
-                id: file_id(&file),
-            });
             return;
         }
         walked.levels.extend(w.levels);
@@ -3482,9 +3373,18 @@ impl Run<'_> {
             cancel: Some(ctx.request.cancel.clone()),
             mail_as_files: !reads_mail(ctx.pipeline.registry()),
         };
-        let (walked, carried) = self.walk(&walk_opts)?;
+        #[cfg_attr(not(feature = "mail"), allow(unused_mut))]
+        let (mut walked, mut carried) = self.walk(&walk_opts)?;
         // A stop during the walk (or right after it) journals nothing of it: the run ends
         // stopped, and the next one walks again.
+        if walked.cancelled || ctx.request.cancel.is_cancelled() {
+            return Ok(true);
+        }
+        // The copy choice: which copy of each mail is read, before anything is journalled.
+        #[cfg(feature = "mail")]
+        let copies = self.plan_copies(&mut walked, &mut carried, &walk_opts);
+        #[cfg(not(feature = "mail"))]
+        let copies = CopyPlan::default();
         if walked.cancelled || ctx.request.cancel.is_cancelled() {
             return Ok(true);
         }
@@ -3522,6 +3422,10 @@ impl Run<'_> {
             }
             self.record(e)?;
         }
+        // The lines of copies that are not read and own nothing (new copies).
+        for e in copies.now {
+            self.record(e)?;
+        }
         let reserved: HashSet<&str> = carried.keys.iter().map(String::as_str).collect();
         let keys = loss_keys(&walked.losses, &reserved);
         for (loss, key) in walked.losses.iter().zip(&keys) {
@@ -3554,7 +3458,8 @@ impl Run<'_> {
                 .collect(),
         });
 
-        let total = walked.units.len() as u64 + carried.units;
+        // A copy that is not read is part of its mail's unit: it counts nowhere.
+        let total = (walked.units.len() - copies.skip.len()) as u64 + carried.units;
         self.summary.units = total;
         self.summary.unchanged += carried.units;
         ctx.opts.progress.update(|p| {
@@ -3565,6 +3470,9 @@ impl Run<'_> {
         let registry = ctx.pipeline.registry();
         let mut todo = Vec::new();
         for item in &walked.units {
+            if copies.skip.contains(&item.address) {
+                continue;
+            }
             // The walk detected this file (it was new, changed, or a text unit read again) as
             // another format than its line says: its line no longer stands (a memo a run
             // without the mail reader journalled as an mbox is text now).
@@ -3579,6 +3487,7 @@ impl Run<'_> {
                 continue;
             }
             if !redetected
+                && !copies.reread.contains(&item.address)
                 && unchanged(
                     self.entries.get(&item.address),
                     item,
@@ -4365,6 +4274,24 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                         && !old.stamp.is_empty()
                         && kind(&old.stamp) != kind(&entry.stamp)
                 });
+                // The old read copy of this mail becomes a copy line right before this line,
+                // and only when this read wrote the mail's document: else it keeps owning it.
+                if let Some(demoted) = self.run.demote.remove(&entry.address) {
+                    let main = entry
+                        .mail
+                        .as_ref()
+                        .map(|m| format!("{MAIL_DIR}/{}.md", m.key));
+                    if main.is_some_and(|main| entry.outputs.iter().any(|o| o.path == main)) {
+                        for mut copy in demoted {
+                            self.run.carry_pending(&mut copy);
+                            let recorded = self.run.record(copy);
+                            if !self.journal(recorded) {
+                                unclaimed(self, out);
+                                return;
+                            }
+                        }
+                    }
+                }
                 self.run.carry_pending(&mut entry);
                 let recorded = self.run.record(entry);
                 if !self.journal(recorded) {

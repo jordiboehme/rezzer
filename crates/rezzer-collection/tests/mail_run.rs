@@ -1,0 +1,904 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The copy choice of a run (built with the `mail` feature): copies of one mail across
+//! mailboxes and folders give one document, read from one copy; the other copies get a line
+//! that names it (`same_as`). The folders of every copy, the account's addresses from the Sent
+//! mailboxes and the direction fixed at the first read. The stores are built here; no real
+//! mail is read.
+
+#![cfg(feature = "mail")]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use rezzer_collection::{
+    ConvertOptions, ConvertSource, Entry, JournalKind, ProgressCell, RunReport, TestHooks, convert,
+    header_blocks_read, mbox_bytes_split, messages_hashed,
+};
+use rezzer_model::Registry;
+use rezzer_pipeline::{Config, Pipeline, Request};
+use rezzer_read_mail::SourceFormat;
+
+/// A mail with the Message-ID `id`, from `from`, delivered at `received` (no `Received` field
+/// when empty), with `extra` header lines and the body `body`.
+fn msg(id: &str, from: &str, received: &str, extra: &str, body: &str) -> String {
+    let received = if received.is_empty() {
+        String::new()
+    } else {
+        format!("Received: from mx.example.org by mail.example.org; {received}\r\n")
+    };
+    format!(
+        "{received}From: Someone <{from}>\r\n\
+         To: bert@example.org\r\n\
+         {extra}\
+         Subject: The plan\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\n\
+         Message-ID: <{id}>\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{body}\r\n"
+    )
+}
+
+/// The three copies of the Review Focus case: the received copy (delivered first), the sent
+/// copy with a Bcc field and no `Received`, and a mailing list copy with a footer (delivered
+/// later).
+fn review_copies(id: &str) -> (String, String, String) {
+    let from = "anne@example.org";
+    let inbox = msg(id, from, "Tue, 2 Jan 2024 08:00:00 +0000", "", "The plan.");
+    let sent = msg(id, from, "", "Bcc: carl@example.org\r\n", "The plan.");
+    let list = msg(
+        id,
+        from,
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+        "List-Id: <plans.example.org>\r\n",
+        "The plan.\r\n-- \r\nLIST FOOTER: unsubscribe here",
+    );
+    (inbox, sent, list)
+}
+
+fn put(root: &Path, rel: &str, bytes: &[u8]) {
+    let path = root.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn maildir(root: &Path, rel: &str) {
+    for sub in ["cur", "new", "tmp"] {
+        std::fs::create_dir_all(root.join(rel).join(sub)).unwrap();
+    }
+}
+
+/// An `.emlx` file: the count line, the message and a property list.
+fn emlx(message: &str) -> Vec<u8> {
+    let mut file = format!("{}\n", message.len()).into_bytes();
+    file.extend_from_slice(message.as_bytes());
+    file.extend_from_slice(
+        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+          <key>flags</key><integer>1</integer></dict></plist>\n",
+    );
+    file
+}
+
+fn key_of(bytes: &str) -> String {
+    rezzer_read_mail::message_key(bytes.as_bytes(), "m", SourceFormat::Eml)
+        .unwrap()
+        .key
+}
+
+fn mail_pipeline() -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    registry.register(Box::new(rezzer_read_mail::MailReader));
+    Pipeline::new(
+        Config {
+            cache: false,
+            ..Config::default()
+        },
+        registry,
+    )
+}
+
+fn opts(src: &Path, out: &Path, workers: usize) -> ConvertOptions {
+    ConvertOptions {
+        source: ConvertSource::Path(src.to_path_buf()),
+        output: out.to_path_buf(),
+        request: Request {
+            generated_at: Some("2026-12-07T10:00:00Z".to_string()),
+            ..Request::default()
+        },
+        workers,
+        include_hidden: false,
+        progress: Arc::new(ProgressCell::new()),
+        hooks: TestHooks::default(),
+    }
+}
+
+fn final_lines(run_dir: &Path) -> BTreeMap<String, Entry> {
+    std::fs::read_to_string(run_dir.join(".rezzer/journal.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Entry>(l).unwrap())
+        .map(|e| (e.address.clone(), e))
+        .collect()
+}
+
+/// The mail unit lines of the journal's final state: (address, line).
+fn mail_lines(run_dir: &Path) -> Vec<(String, Entry)> {
+    final_lines(run_dir)
+        .into_iter()
+        .filter(|(_, e)| e.kind == JournalKind::Unit && e.mail.is_some())
+        .collect()
+}
+
+/// No output path is named by two lines of the journal's final state, and every output a line
+/// names is on disk.
+fn one_owner(r: &RunReport, out: &Path) {
+    let mut owner: BTreeMap<String, String> = BTreeMap::new();
+    for (address, e) in final_lines(&r.run_dir) {
+        for o in &e.outputs {
+            if let Some(other) = owner.insert(o.path.clone(), address.clone()) {
+                panic!("{} is named by {other} and {address}", o.path);
+            }
+            if o.path.starts_with("mail/") || o.path.starts_with("attachment/") {
+                assert!(out.join(&o.path).is_file(), "{} is not there", o.path);
+            }
+        }
+    }
+}
+
+fn mail_names(out: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(out.join("mail"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".md"))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn doc_of(out: &Path, key: &str) -> String {
+    std::fs::read_to_string(out.join(format!("mail/{key}.md")))
+        .unwrap_or_else(|e| panic!("no document of {key}: {e}"))
+}
+
+fn tags_of(doc: &str) -> &str {
+    doc.lines().find(|l| l.starts_with("tags:")).unwrap_or("")
+}
+
+fn line_of<'d>(doc: &'d str, key: &str) -> &'d str {
+    doc.lines()
+        .find(|l| l.starts_with(&format!("{key}:")))
+        .unwrap_or("")
+}
+
+/// The delta of a thread counter over `f`; `None` in a release build.
+fn counted<T>(counter: fn() -> Option<u64>, f: impl FnOnce() -> T) -> (T, Option<u64>) {
+    let before = counter();
+    let got = f();
+    (got, before.zip(counter()).map(|(b, a)| a - b))
+}
+
+/// The Review Focus store: a Maildir with the received copy in INBOX, the sent copy in `.Sent`
+/// and the list copy in `.Lists`, under the unique names `names`.
+fn review_store(src: &Path, id: &str, names: [&str; 3]) -> String {
+    let (inbox, sent, list) = review_copies(id);
+    maildir(src, "Mail");
+    maildir(src, "Mail/.Sent");
+    maildir(src, "Mail/.Lists");
+    put(src, &format!("Mail/cur/{}:2,S", names[0]), inbox.as_bytes());
+    put(
+        src,
+        &format!("Mail/.Sent/cur/{}:2,S", names[1]),
+        sent.as_bytes(),
+    );
+    put(
+        src,
+        &format!("Mail/.Lists/cur/{}:2,S", names[2]),
+        list.as_bytes(),
+    );
+    inbox
+}
+
+/// Review Focus: the received copy, the sent copy with Bcc and the list copy with a footer give
+/// one document, read from the received copy, whatever the names and the worker count.
+#[test]
+fn copies_give_one_document_whatever_the_order() {
+    let mut docs = Vec::new();
+    for names in [
+        ["1.host", "2.host", "3.host"],
+        ["3.host", "1.host", "2.host"],
+    ] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            let inbox = review_store(&src, "plan@example.org", names);
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            assert_eq!(r.summary.read, 1, "{names:?} {workers}: {r:?}");
+            assert_eq!(mail_names(&out).len(), 1, "{:?}", mail_names(&out));
+            let doc = doc_of(&out, &key_of(&inbox));
+            assert!(doc.contains("mail_copies: 3\n"), "{doc}");
+            assert!(doc.contains("mail_copies_differ: true\n"), "{doc}");
+            assert!(!doc.contains("LIST FOOTER"), "{doc}");
+            assert!(!doc.contains("carl@example.org"), "{doc}");
+            assert_eq!(
+                line_of(&doc, "mail_folders"),
+                "mail_folders: [\"INBOX\", \"Lists\", \"Sent\"]",
+                "{doc}"
+            );
+            // The Sent copy's From is the account's: the received copy has no direction.
+            assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
+            one_owner(&r, &out);
+            docs.push(doc);
+        }
+    }
+    assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+}
+
+#[test]
+fn identical_copies_do_not_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = msg(
+        "twin@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Same.",
+    );
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Archive");
+    put(&src, "Mail/cur/1.host:2,S", m.as_bytes());
+    put(&src, "Mail/.Archive/cur/2.host:2,S", m.as_bytes());
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key_of(&m));
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(doc.contains("mail_copies_differ: false\n"), "{doc}");
+    one_owner(&r, &out);
+}
+
+/// The From addresses of the mails in a Sent mailbox of a known layout are the account's: an
+/// INBOX mail from one of them gets no `received` tag, a foreign one does. A plain folder named
+/// Sent is no known layout and gives no address.
+#[test]
+fn sent_mailbox_froms_become_account_addresses() {
+    let own = msg(
+        "own@example.org",
+        "me@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "To myself.",
+    );
+    let foreign = msg(
+        "foreign@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "From Anne.",
+    );
+    let sent = msg("sent@example.org", "Me@Example.org", "", "", "Sent by me.");
+    for plain in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        maildir(&src, "Mail");
+        put(&src, "Mail/cur/1.host:2,S", own.as_bytes());
+        put(&src, "Mail/cur/2.host:2,S", foreign.as_bytes());
+        if plain {
+            put(&src, "Sent/sent.eml", sent.as_bytes());
+        } else {
+            maildir(&src, "Mail/.Sent");
+            put(&src, "Mail/.Sent/cur/3.host:2,S", sent.as_bytes());
+        }
+        let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+        assert_eq!(r.summary.read, 3, "{r:?}");
+        let own_doc = doc_of(&out, &key_of(&own));
+        assert_eq!(
+            tags_of(&own_doc).contains("\"received\""),
+            plain,
+            "plain Sent folder {plain}: {own_doc}"
+        );
+        let foreign_doc = doc_of(&out, &key_of(&foreign));
+        assert!(
+            tags_of(&foreign_doc).contains("\"received\""),
+            "{foreign_doc}"
+        );
+    }
+}
+
+/// A Sent mail with a new From address in a later run makes that address the account's, but
+/// the INBOX mails read before keep their documents byte for byte: only the new mail is read.
+#[test]
+fn new_sent_mail_does_not_rewrite_old_inbox_mails() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let inbox = msg(
+        "old@example.org",
+        "new-me@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "An old mail.",
+    );
+    let first_sent = msg("s1@example.org", "me@example.org", "", "", "Sent one.");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    put(&src, "Mail/.Sent/cur/2.host:2,S", first_sent.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let before = doc_of(&out, &key_of(&inbox));
+    assert!(tags_of(&before).contains("\"received\""), "{before}");
+    let new_sent = msg("s2@example.org", "new-me@example.org", "", "", "Sent two.");
+    put(&src, "Mail/.Sent/cur/3.host:2,S", new_sent.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert_eq!(doc_of(&out, &key_of(&inbox)), before);
+    one_owner(&r, &out);
+}
+
+/// A changed `--account-address` changes the settings: the mails are read again and an INBOX
+/// mail from that address loses its `received` tag.
+#[test]
+fn changed_account_setting_updates_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = msg(
+        "mine@example.org",
+        "bert@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "From Bert.",
+    );
+    let other = msg(
+        "theirs@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "From Anne.",
+    );
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1.host:2,S", m.as_bytes());
+    put(&src, "Mail/cur/2.host:2,S", other.as_bytes());
+    let mut o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    assert!(tags_of(&doc_of(&out, &key_of(&m))).contains("\"received\""));
+    o.request.account_addresses = Some(vec!["Bert@Example.org".to_string()]);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    let doc = doc_of(&out, &key_of(&m));
+    assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
+    assert!(tags_of(&doc_of(&out, &key_of(&other))).contains("\"received\""));
+    // The same setting again: nothing is read.
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+}
+
+/// Every copy that is not read has a line that names the copy that was read and no outputs;
+/// the read copy's line has the group's signature.
+#[test]
+fn copy_lines_carry_same_as() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let inbox = review_store(&src, "lines@example.org", ["1.host", "2.host", "3.host"]);
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    let key = key_of(&inbox);
+    let lines = mail_lines(&r.run_dir);
+    assert_eq!(lines.len(), 3, "{lines:#?}");
+    let primary = format!("src/Mail/{key}");
+    for (address, e) in &lines {
+        let m = e.mail.as_ref().unwrap();
+        assert_eq!(m.key, key);
+        if *address == primary {
+            assert_eq!(m.same_as, None);
+            assert!(m.group.is_some(), "{e:?}");
+            assert_eq!(e.outputs[0].path, format!("mail/{key}.md"));
+        } else {
+            assert_eq!(m.same_as.as_deref(), Some(primary.as_str()), "{e:?}");
+            assert!(e.outputs.is_empty(), "{e:?}");
+            assert_eq!(m.group, None);
+        }
+    }
+    one_owner(&r, &out);
+}
+
+/// A copy that comes in another mailbox reads the primary again (its mailbox unchanged): its
+/// folders gain the new one.
+#[test]
+fn new_copy_in_another_folder_rereads_the_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("grow@example.org");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Lists");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert_eq!(
+        line_of(&doc_of(&out, &key), "mail_folders"),
+        "mail_folders: [\"INBOX\"]"
+    );
+    put(&src, "Mail/.Lists/cur/2.host:2,S", list.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert_eq!(
+        line_of(&doc, "mail_folders"),
+        "mail_folders: [\"INBOX\", \"Lists\"]",
+        "{doc}"
+    );
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(!doc.contains("LIST FOOTER"), "{doc}");
+    one_owner(&r, &out);
+    // Unchanged now: nothing read, no header block, no hash.
+    let ((r, heads), hashed) = counted(messages_hashed, || {
+        counted(header_blocks_read, || {
+            convert(&mail_pipeline(), &o).unwrap()
+        })
+    });
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(heads.unwrap_or(0), 0);
+    assert_eq!(hashed.unwrap_or(0), 0);
+}
+
+/// A copy that goes reads the primary again, although its own mailbox did not change.
+#[test]
+fn copy_gone_rereads_the_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("shrink@example.org");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Lists");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    put(&src, "Mail/.Lists/cur/2.host:2,S", list.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert!(doc_of(&out, &key).contains("mail_copies: 2\n"));
+    std::fs::remove_file(src.join("Mail/.Lists/cur/2.host:2,S")).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(!doc.contains("mail_copies"), "{doc}");
+    assert_eq!(line_of(&doc, "mail_folders"), "mail_folders: [\"INBOX\"]");
+    assert_eq!(mail_lines(&r.run_dir).len(), 1);
+    one_owner(&r, &out);
+}
+
+/// A new copy that comes first by the copy order becomes the primary: the outputs move to its
+/// line, the old primary's line becomes a copy line, and one line owns the document.
+#[test]
+fn primary_change_moves_the_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("move@example.org");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Lists");
+    put(&src, "Mail/.Lists/cur/2.host:2,S", list.as_bytes());
+    let o = opts(&src, &out, 2);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert!(doc_of(&out, &key).contains("LIST FOOTER"));
+    let old = format!("src/Mail/Lists/{key}");
+    assert_eq!(
+        final_lines(&r.run_dir)[&old].outputs[0].path,
+        format!("mail/{key}.md")
+    );
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(!doc.contains("LIST FOOTER"), "{doc}");
+    let lines = final_lines(&r.run_dir);
+    let new = format!("src/Mail/{key}");
+    assert_eq!(lines[&new].outputs[0].path, format!("mail/{key}.md"));
+    let old_line = lines[&old].mail.as_ref().unwrap();
+    assert_eq!(old_line.same_as.as_deref(), Some(new.as_str()));
+    assert!(lines[&old].outputs.is_empty());
+    one_owner(&r, &out);
+    // Unchanged: nothing read.
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    one_owner(&r, &out);
+}
+
+// Carries from earlier tasks.
+
+/// Copies across two plain folders: one document, the same bytes whatever the names and the
+/// worker count, one line that owns it.
+#[test]
+fn copies_in_two_plain_folders_are_order_free() {
+    let (inbox, _, list) = review_copies("plain-two@example.org");
+    let mut docs = Vec::new();
+    for (a, b) in [("A", "B"), ("B", "A")] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            put(&src, &format!("{a}/m.eml"), inbox.as_bytes());
+            put(&src, &format!("{b}/m.eml"), list.as_bytes());
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            assert_eq!(r.summary.read, 1, "{r:?}");
+            let doc = doc_of(&out, &key_of(&inbox));
+            assert!(!doc.contains("LIST FOOTER"), "{doc}");
+            assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+            one_owner(&r, &out);
+            docs.push(doc);
+        }
+    }
+    // The folder names are swapped, so only the folder list may differ.
+    let strip = |d: &str| {
+        d.lines()
+            .filter(|l| !l.starts_with("mail_folders") && !l.starts_with("tags:"))
+            .filter(|l| !l.starts_with("resource:"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(docs.windows(2).all(|w| strip(&w[0]) == strip(&w[1])));
+    assert!(docs[0..2].windows(2).all(|w| w[0] == w[1]));
+    assert!(docs[2..4].windows(2).all(|w| w[0] == w[1]));
+}
+
+/// A loose copy in a plain folder next to an mbox file of the same mailbox path: one document,
+/// the same whatever the worker count.
+#[test]
+fn a_loose_copy_next_to_an_mbox_of_its_mailbox_is_order_free() {
+    let (inbox, _, list) = review_copies("loose-mbox@example.org");
+    let mut docs = Vec::new();
+    for (loose, boxed) in [(&inbox, &list), (&list, &inbox)] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            put(&src, "Lists/m.eml", loose.as_bytes());
+            let mbox = format!(
+                "From anne@example.org Mon Jan  1 10:00:00 2024\n{}\n",
+                boxed.replace("\r\n", "\n")
+            );
+            put(&src, "Lists.mbox", mbox.as_bytes());
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            assert_eq!(r.summary.read, 1, "{r:?}");
+            assert_eq!(mail_names(&out).len(), 1, "{:?}", mail_names(&out));
+            let doc = doc_of(&out, &key_of(&inbox));
+            assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+            assert!(!doc.contains("LIST FOOTER"), "{doc}");
+            one_owner(&r, &out);
+            docs.push(doc);
+        }
+    }
+    assert!(docs[0..2].windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+    assert!(docs[2..4].windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+}
+
+/// A mail with an attachment.
+fn with_attachment(id: &str, name: &str, received: &str) -> String {
+    format!(
+        "Received: from mx.example.org by mail.example.org; {received}\r\n\
+         From: Anne <anne@example.org>\r\n\
+         To: bert@example.org\r\n\
+         Subject: Notes {id}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\n\
+         Message-ID: <{id}>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+         --b\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n\
+         See the notes.\r\n\
+         --b\r\n\
+         Content-Type: text/plain; name=\"{name}\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n\
+         The shared notes.\r\n\
+         --b--\r\n"
+    )
+}
+
+/// One attachment named by two mails (under two names): its document is the same whatever the
+/// worker count and the names of the files. Each mail writes the attachment's document with its
+/// own names, so the last writer decides; the derived phase of Task 18b reads it once with every
+/// name of the run.
+#[test]
+#[ignore = "order-free shared attachments come with the derived phase (Task 18b)"]
+fn a_shared_attachment_is_order_free() {
+    let mut docs = Vec::new();
+    for (a, b) in [("a.eml", "z.eml"), ("z.eml", "a.eml")] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            let one = with_attachment(
+                "one@example.org",
+                "one.txt",
+                "Tue, 2 Jan 2024 08:00:00 +0000",
+            );
+            let two = with_attachment(
+                "two@example.org",
+                "two.txt",
+                "Tue, 2 Jan 2024 09:00:00 +0000",
+            );
+            put(&src, &format!("Box/{a}"), one.as_bytes());
+            put(&src, &format!("Box/{b}"), two.as_bytes());
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            assert_eq!(r.summary.read, 2, "{r:?}");
+            let mut attachments: Vec<String> = std::fs::read_dir(out.join("attachment"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.extension().is_some_and(|e| e == "md"))
+                .map(|p| std::fs::read_to_string(p).unwrap())
+                .collect();
+            attachments.sort();
+            assert_eq!(attachments.len(), 1);
+            docs.push(attachments.remove(0));
+        }
+    }
+    assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+}
+
+/// Copies never remove each other's parts: the attachment the primary names stays when the
+/// primary changes to a copy without it, and every output a line names is on disk.
+#[test]
+fn copies_never_remove_each_others_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let later = with_attachment(
+        "parts@example.org",
+        "notes.txt",
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+    );
+    let earlier = msg(
+        "parts@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "No attachment here.",
+    );
+    put(&src, "B/m.eml", later.as_bytes());
+    let o = opts(&src, &out, 4);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    one_owner(&r, &out);
+    let named: Vec<String> = final_lines(&r.run_dir)
+        .into_values()
+        .flat_map(|e| e.outputs.into_iter().map(|o| o.path))
+        .filter(|p| p.starts_with("attachment/"))
+        .collect();
+    assert!(!named.is_empty());
+    // The earlier copy comes and is the primary: it names no attachment.
+    put(&src, "A/m.eml", earlier.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    one_owner(&r, &out);
+    let doc = doc_of(&out, &key_of(&earlier));
+    assert!(doc.contains("No attachment here."), "{doc}");
+    // And back: the later copy goes, the earlier stays. Nothing a line names is missing.
+    std::fs::remove_file(src.join("A/m.eml")).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    one_owner(&r, &out);
+    for p in &named {
+        assert!(out.join(p).is_file(), "{p}");
+    }
+}
+
+/// An unchanged group of three copies (two loose files in plain folders and a Maildir copy)
+/// reads no header block, hashes nothing and reads nothing on the next run.
+#[test]
+fn an_unchanged_group_reads_and_hashes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, sent, list) = review_copies("three@example.org");
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    put(&src, "Plain/a.eml", list.as_bytes());
+    put(&src, "Other/b.emlx", &emlx(&sent));
+    let o = opts(&src, &out, 2);
+    let ((r, heads), hashed) = counted(messages_hashed, || {
+        counted(header_blocks_read, || {
+            convert(&mail_pipeline(), &o).unwrap()
+        })
+    });
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    if let (Some(heads), Some(hashed)) = (heads, hashed) {
+        assert!(heads >= 3, "{heads}");
+        // The Maildir copy and the `.eml` are hashed; the `.emlx` too (its frame).
+        assert!(hashed >= 2, "{hashed}");
+    }
+    let doc = doc_of(&out, &key_of(&inbox));
+    assert!(doc.contains("mail_copies: 3\n"), "{doc}");
+    let ((r, heads), hashed) = counted(messages_hashed, || {
+        counted(header_blocks_read, || {
+            convert(&mail_pipeline(), &o).unwrap()
+        })
+    });
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(heads.unwrap_or(0), 0, "header blocks read again");
+    assert_eq!(hashed.unwrap_or(0), 0, "messages hashed again");
+    one_owner(&r, &out);
+}
+
+/// A single message `.eml` that starts with a `From ` line is not split again while it stays.
+#[test]
+fn an_unchanged_one_message_file_with_a_from_line_is_not_split_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = msg(
+        "fromline-again@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "One.",
+    );
+    let file = format!(
+        "From anne@example.org Mon Jan  1 10:00:00 2024\n{}\n",
+        m.replace("\r\n", "\n")
+    );
+    put(&src, "Plain/one.eml", file.as_bytes());
+    let o = opts(&src, &out, 1);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let first = mail_names(&out);
+    let before = std::fs::read(out.join("mail").join(&first[0])).unwrap();
+    let (r, split) = counted(mbox_bytes_split, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(split.unwrap_or(0), 0, "split again");
+    // Its document deleted: read again, the same bytes.
+    std::fs::remove_file(out.join("mail").join(&first[0])).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert_eq!(
+        std::fs::read(out.join("mail").join(&first[0])).unwrap(),
+        before
+    );
+}
+
+/// A single new mail is never hashed: only groups of two or more are.
+#[test]
+fn a_single_copy_is_not_hashed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = msg(
+        "alone@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Alone.",
+    );
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1.host:2,S", m.as_bytes());
+    put(
+        &src,
+        "Plain/a.eml",
+        msg("other@example.org", "anne@example.org", "", "", "x").as_bytes(),
+    );
+    let (r, hashed) = counted(messages_hashed, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap()
+    });
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    assert_eq!(hashed.unwrap_or(0), 0);
+}
+
+/// The resource names the mailbox of the copy that was read, not the first of the sorted
+/// folders.
+#[test]
+fn resource_names_the_primary_copys_mailbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("resource@example.org");
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Archive");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    put(&src, "Mail/.Archive/cur/2.host:2,S", list.as_bytes());
+    convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    let doc = doc_of(&out, &key_of(&inbox));
+    assert!(
+        line_of(&doc, "resource").starts_with("resource: \"INBOX#mid:"),
+        "{doc}"
+    );
+    assert_eq!(
+        line_of(&doc, "mail_folders"),
+        "mail_folders: [\"Archive\", \"INBOX\"]"
+    );
+}
+
+/// Copies in an mbox file and a Maildir: the Maildir mailbox unchanged, the mbox gains a copy;
+/// the primary in the carried Maildir is read again, and one line owns the document.
+#[test]
+fn a_copy_in_an_mbox_rereads_a_carried_primary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("mbox-carry@example.org");
+    let other = msg("else@example.org", "anne@example.org", "", "", "Else.");
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    let mbox = |ms: &[&str]| -> String {
+        ms.iter()
+            .map(|m| {
+                format!(
+                    "From anne@example.org Mon Jan  1 10:00:00 2024\n{}\n",
+                    m.replace("\r\n", "\n")
+                )
+            })
+            .collect()
+    };
+    put(&src, "Lists.mbox", mbox(&[&other]).as_bytes());
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    put(&src, "Lists.mbox", mbox(&[&other, &list]).as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key_of(&inbox));
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(!doc.contains("LIST FOOTER"), "{doc}");
+    one_owner(&r, &out);
+    // The mbox copy goes again: the carried primary is read again.
+    put(&src, "Lists.mbox", mbox(&[&other]).as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert!(!doc_of(&out, &key_of(&inbox)).contains("mail_copies"));
+    one_owner(&r, &out);
+}
+
+/// The direction is fixed at the first read: a mail read again because a copy came keeps it,
+/// although a new Sent mail made its From the account's (the settings stayed).
+#[test]
+fn a_reread_keeps_the_direction_of_the_first_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let first = msg(
+        "kept@example.org",
+        "x@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Kept.",
+    );
+    let copy = msg(
+        "kept@example.org",
+        "x@example.org",
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+        "",
+        "Kept, later.",
+    );
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    maildir(&src, "Mail/.Lists");
+    put(&src, "Mail/cur/1.host:2,S", first.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    assert!(tags_of(&doc_of(&out, &key_of(&first))).contains("\"received\""));
+    let sent = msg("by-x@example.org", "x@example.org", "", "", "Sent by x.");
+    put(&src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+    put(&src, "Mail/.Lists/cur/3.host:2,S", copy.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    let doc = doc_of(&out, &key_of(&first));
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    assert!(tags_of(&doc).contains("\"received\""), "{doc}");
+    one_owner(&r, &out);
+}
+
+/// Two copies in one Maildir, the one read later by name: when a new mail comes to the
+/// mailbox, the walk meets the copies again and the unit keeps the copy its line read; only the
+/// new mail is read, nothing is hashed.
+#[test]
+fn a_mailbox_walked_again_keeps_its_chosen_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("twice-here@example.org");
+    maildir(&src, "Mail");
+    put(&src, "Mail/cur/1.host:2,S", list.as_bytes());
+    put(&src, "Mail/cur/2.host:2,S", inbox.as_bytes());
+    let o = opts(&src, &out, 1);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let key = key_of(&inbox);
+    let doc = doc_of(&out, &key);
+    assert!(!doc.contains("LIST FOOTER"), "{doc}");
+    assert!(doc.contains("mail_copies: 2\n"), "{doc}");
+    let line = final_lines(&r.run_dir)[&format!("src/Mail/{key}")].clone();
+    assert_eq!(line.source, "Mail/2.host");
+    let new = msg("new-here@example.org", "anne@example.org", "", "", "New.");
+    put(&src, "Mail/cur/3.host:2,S", new.as_bytes());
+    let (r, hashed) = counted(messages_hashed, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert_eq!(hashed.unwrap_or(0), 0);
+    assert_eq!(doc_of(&out, &key), doc);
+    assert_eq!(final_lines(&r.run_dir)[&format!("src/Mail/{key}")], line);
+    one_owner(&r, &out);
+}

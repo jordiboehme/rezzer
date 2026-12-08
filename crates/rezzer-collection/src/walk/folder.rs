@@ -628,6 +628,13 @@ impl State<'_, '_> {
             });
         }
         if let Some(leaves) = got.carried {
+            self.walked.carried_boxes.push(super::CarriedBox {
+                address: address.to_string(),
+                dirs: dirs.to_vec(),
+                path: path.clone(),
+                apple: kind.dir == Some(mailstore::DirKind::AppleMailbox),
+                account: self.account_of(kind),
+            });
             return leaves;
         }
         let keys = got.units.iter().map(|u| u.leaf.clone()).collect();
