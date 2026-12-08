@@ -261,6 +261,34 @@ fn inline_script_text_appears_nowhere() {
         l.what
     );
     assert_eq!(losses_with(&body, "point at script addresses").len(), 1);
+    // A `noframes` inside `noframes` content of a frameset page stays raw text: never shown,
+    // never named, counted as left out.
+    let page = "<html><frameset><frame src=\"a.html\"></frameset><noframes><p>Outer</p>\
+                <noframes><b>RAWTAG</b> &amp;amp; <script>NF_TOK</script></noframes></html>";
+    for depth in [2, 3, 4, 6, 256] {
+        let caps = Caps {
+            max_depth: depth,
+            ..Caps::default()
+        };
+        let body = read_full(
+            page,
+            &caps,
+            Limits::default(),
+            &mut BodyState::default(),
+            |_| {},
+        );
+        let debug = format!("{body:?}");
+        let all = self::json(&body);
+        let md = text_of(&body);
+        for token in ["NF_TOK", "RAWTAG"] {
+            assert!(!debug.contains(token), "{token} at {depth} in {debug}");
+            assert!(!all.contains(token), "{token} at {depth} in {all}");
+            assert!(!md.contains(token), "{token} at {depth} in {md}");
+        }
+        assert!(md.contains("Outer"), "{md}");
+        let l = one_loss(&body, "noframes", LossReason::Unsupported);
+        assert!(l.what.starts_with("1 noframes elements"), "{}", l.what);
+    }
 }
 
 #[test]
@@ -662,4 +690,133 @@ fn a_script_with_an_address_and_inline_text_says_both() {
             Some("s.js")
         )]
     );
+}
+
+#[test]
+fn a_base_inside_noframes_never_moves_the_frames() {
+    // A browser that shows the frames never reads the `noframes` content, so a `base` there
+    // does not act: the frame's address stays relative to the page.
+    for page in [
+        "<html><head><title>T</title><noframes><base href=\"https://mirror.example/x/\">\
+         </noframes></head><frameset><frame src=\"main.html\"></frameset></html>",
+        "<html><frameset><frame src=\"main.html\"></frameset><noframes>\
+         <base href=\"https://mirror.example/x/\"><p>Text</p></noframes></html>",
+    ] {
+        let body = read(page);
+        assert_eq!(
+            body.embedded,
+            vec![entry(
+                "iframe",
+                "main.html",
+                Some("local"),
+                Some("main.html")
+            )],
+            "{page}"
+        );
+    }
+    // The page's own base still acts.
+    let body = read(
+        "<html><head><base href=\"https://site.example/\"></head><frameset>\
+         <frame src=\"main.html\"></frameset></html>",
+    );
+    assert_eq!(body.embedded[0].name, "https://site.example/main.html");
+}
+
+#[test]
+fn a_script_whose_text_a_cap_cut_says_its_size_is_not_known() {
+    let caps = Caps {
+        max_nodes: 7,
+        ..Caps::default()
+    };
+    let body = read_full(
+        "<p>a</p><script>var abcdef = 1;</script><p>z</p>",
+        &caps,
+        Limits::default(),
+        &mut BodyState::default(),
+        |_| {},
+    );
+    assert_eq!(
+        of_kind(&body, &["script"]),
+        vec![&entry(
+            "script",
+            "script 1",
+            Some("inline size not known, the nodes cap cut its text"),
+            None
+        )]
+    );
+}
+
+#[test]
+fn a_data_block_id_that_looks_like_an_address_never_names_it() {
+    let body = read(
+        "<script type=\"application/json\" id=\"javascript:x\">{}</script>\
+         <script type=\"application/json\" id=\" DATA:text/html,abc\">{}</script>\
+         <script type=\"application/json\" id=\"state\">{}</script>",
+    );
+    assert_eq!(
+        body.embedded,
+        vec![
+            entry(
+                "data-block",
+                "data block 1",
+                Some("type application/json, 2 bytes, id javascript:x"),
+                None
+            ),
+            entry(
+                "data-block",
+                "data block 2",
+                Some("type application/json, 2 bytes, id DATA:text/html,abc"),
+                None
+            ),
+            entry(
+                "data-block",
+                "state",
+                Some("type application/json, 2 bytes"),
+                None
+            ),
+        ]
+    );
+}
+
+#[test]
+fn script_addresses_of_frames_ignore_case_and_leading_space() {
+    let body = read(
+        "<embed src=\"JAVASCRIPT:x\"><object data=\" vbscript:y\">Fallback</object>\
+         <iframe src=\"LiveScript:z\"></iframe>",
+    );
+    for e in &body.embedded {
+        assert_eq!(
+            e.detail.as_deref(),
+            Some("script address, not run"),
+            "{e:?}"
+        );
+        assert_eq!(e.target, None, "{e:?}");
+    }
+    assert_eq!(body.embedded.len(), 3);
+    let l = one_loss(&body, "name a script address", LossReason::NotImplemented);
+    assert!(
+        l.what
+            .starts_with("3 frames and objects name a script address"),
+        "{}",
+        l.what
+    );
+}
+
+#[test]
+fn invalid_custom_element_names_are_counted_never_echoed() {
+    let body = read("<x-a\u{202E}b></x-a\u{202E}b><x-\u{1}q></x-\u{1}q><x-ok></x-ok>");
+    assert_eq!(
+        body.page.counts.custom_elements,
+        vec![("x-ok".to_string(), 1)]
+    );
+    let all = json(&body);
+    assert!(!all.contains('\u{202E}'), "{all}");
+    assert!(!all.contains("\\u202e"), "{all}");
+    assert!(!all.contains("\\u0001"), "{all}");
+    let l = one_loss(
+        &body,
+        "no valid custom element name",
+        LossReason::Unsupported,
+    );
+    assert!(l.what.starts_with("2 empty elements"), "{}", l.what);
 }

@@ -343,6 +343,7 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         srcdocs: mapper.srcdocs,
         custom: walked.facts.custom_empty.clone(),
         custom_over: walked.facts.custom_names_over,
+        custom_invalid: walked.facts.custom_names_invalid,
         why_cut: if mapper.stopped {
             format!(
                 "the read reached the limit of {} model elements",

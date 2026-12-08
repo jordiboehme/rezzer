@@ -22,7 +22,10 @@
 //! content of an `iframe` never (a browser never shows it). Not read here yet, and never shown
 //! as text: `select` and `textarea` (form values, C2a), each counted in
 //! [`WalkFacts::not_read`]; and shadow trees. A frameset page's `noframes` content is read
-//! as HTML by the parser (see [`crate::parse_html`]).
+//! as HTML by the parser (see [`crate::parse_html`]). Content that stayed raw text (a
+//! `noframes` inside that content, `noembed`) is never shown: markup as characters, a
+//! script's text among it. A frameset page's such `noframes` is counted in
+//! [`WalkFacts::noframes_raw`].
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat: runs of text that sat in
 //! different elements become neighbours, and a run after a line-breaking element starts with
@@ -181,6 +184,11 @@ pub struct WalkFacts {
     pub hidden_first: Option<String>,
     /// The hidden parts left out ([`Hidden::count`]).
     pub hidden: u32,
+    /// `noframes` elements of a frameset page whose content was not read again as HTML (a
+    /// `noframes` inside the content of another, whose content stays raw text for every
+    /// parser). Left out: never shown, its text never named. Only counted when it holds more
+    /// than white space.
+    pub noframes_raw: u32,
     /// Shown `select` and `textarea` elements left out because a later part of the walk
     /// reads them (form controls).
     pub not_read: u32,
@@ -214,6 +222,10 @@ pub struct WalkFacts {
     /// Empty custom elements whose name is not in [`WalkFacts::custom_empty`]: over
     /// [`MAX_CUSTOM_NAME_BYTES`], or past [`MAX_CUSTOM_NAMES`] names.
     pub custom_names_over: u32,
+    /// Empty elements of a custom-looking name (a lowercase ASCII letter first and a hyphen)
+    /// that is no valid custom element name: a character the HTML standard does not allow
+    /// there (a control, a direction mark). Counted, the name never kept.
+    pub custom_names_invalid: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
     /// Table descriptions and picture captions (`aria-describedby` text) left out because the
@@ -700,6 +712,8 @@ struct Walker<'a> {
     /// whether its first paragraph was given its role.
     address: Vec<(usize, bool)>,
     not_read: u32,
+    /// Runs of raw text the hidden check passed (see [`Walker::text`]).
+    raw_left_out: u32,
     /// Below the depth cap: the flat parent and the line-breaking elements that ended since
     /// the last shown run of text in it ([`Tree::cap_break`]), hidden runs between included.
     pending: Option<(Option<NodeId>, Vec<NodeId>)>,
@@ -875,6 +889,7 @@ pub fn walk(
         hidden,
         address: Vec::new(),
         not_read: 0,
+        raw_left_out: 0,
         pending: None,
         inl_state: Inlines {
             // As many open links, raised runs, readings and values as the tree may be deep:
@@ -1143,6 +1158,7 @@ pub fn walk(
         facts: WalkFacts {
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
+            noframes_raw: hidden.noframes_raw().saturating_add(w.raw_left_out),
             not_read: w.not_read,
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
@@ -1154,6 +1170,7 @@ pub fn walk(
             templates: w.counts.templates,
             custom_empty: std::mem::take(&mut w.counts.custom).into_iter().collect(),
             custom_names_over: w.counts.custom_over,
+            custom_names_invalid: w.counts.custom_invalid,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,
@@ -2335,6 +2352,14 @@ impl Walker<'_> {
     /// A shown text node.
     fn text(&mut self, id: NodeId, t: &str) {
         let tree = self.tree;
+        // Raw text (markup as characters) is never shown. The hidden check leaves it out
+        // already; this holds for any tree a caller walks with another check.
+        if tree.raw_text(id) {
+            if !t.trim().is_empty() {
+                self.raw_left_out = self.raw_left_out.saturating_add(1);
+            }
+            return;
+        }
         // Below the depth cap: the line break the cap added is replaced by the walk's own
         // decision. A line breaks before this run when one of the line-breaking elements that
         // ended since the last shown run is shown; when all of them are hidden, a browser

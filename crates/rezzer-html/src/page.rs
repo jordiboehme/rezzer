@@ -195,7 +195,9 @@ pub(crate) fn scan(
         }
         match tree.kind(id) {
             NodeKind::Element(e) if e.ns == Ns::Html => match e.local.as_str() {
-                "base" if first_base.is_none() => {
+                // A `base` in a frameset page's `noframes` content does not act: a browser
+                // that shows the frames never reads that content.
+                "base" if first_base.is_none() && !tree.from_noframes(id) => {
                     if let Some(href) = tree.attr(id, "href") {
                         // Against an input base that is not known, a `base href` that needs
                         // one is not known either.

@@ -66,23 +66,43 @@ fn inline_script_text_appears_nowhere() {
             Listed::Script {
                 media_type: None,
                 src: None,
-                inline_bytes: 23,
+                inline_bytes: Some(23),
+                cut_by: None,
             },
             Listed::Script {
                 media_type: None,
                 src: None,
-                inline_bytes: 20,
+                inline_bytes: Some(20),
+                cut_by: None,
             },
             Listed::DataBlock {
                 media_type: "application/json".into(),
                 id: Some("__NEXT_DATA__".into()),
-                bytes: 17,
+                bytes: Some(17),
+                cut_by: None,
             },
         ]
     );
     assert_eq!(w.facts.handlers, 1);
     assert!(w.json_ld.is_empty());
+    // A `noframes` inside `noframes` content stays raw text: never shown, never named, at
+    // every depth cap. It is counted as left out.
+    for depth in [2, 3, 4, 5, 6, 8, 256] {
+        let w = walk_capped(NESTED_NOFRAMES, depth);
+        let d = dump(&w);
+        for token in ["NF_TOK", "RAWTAG"] {
+            assert!(!d.contains(token), "{token} at depth {depth} in {d}");
+        }
+        assert!(dump_blocks(&w.blocks).contains("Outer"), "{d}");
+        assert_eq!(w.facts.noframes_raw, 1, "depth {depth}");
+    }
 }
+
+/// A frameset page whose `noframes` content holds a `noframes` of its own: the inner one is
+/// raw text in the content parse too.
+const NESTED_NOFRAMES: &str = "<html><frameset><frame src=\"a.html\"></frameset><noframes>\
+                               <p>Outer</p><noframes><b>RAWTAG</b> &amp;amp; \
+                               <script>NF_TOK</script></noframes></html>";
 
 #[test]
 fn script_types_follow_the_html_standard() {
@@ -100,12 +120,14 @@ fn script_types_follow_the_html_standard() {
     let script = |t: Option<&str>, src: Option<&str>, n: u64| Listed::Script {
         media_type: t.map(str::to_owned),
         src: src.map(str::to_owned),
-        inline_bytes: n,
+        inline_bytes: Some(n),
+        cut_by: None,
     };
     let data = |t: &str, n: u64| Listed::DataBlock {
         media_type: t.into(),
         id: None,
-        bytes: n,
+        bytes: Some(n),
+        cut_by: None,
     };
     assert_eq!(
         w.listed,
@@ -137,7 +159,8 @@ fn data_block_is_listed_with_size() {
         vec![Listed::DataBlock {
             media_type: "application/json".into(),
             id: Some(" __NEXT_DATA__ ".into()),
-            bytes: next.len() as u64,
+            bytes: Some(next.len() as u64),
+            cut_by: None,
         }]
     );
     assert!(!dump(&w).contains("props"));
@@ -160,7 +183,8 @@ fn json_ld_text_goes_only_to_json_ld() {
         Listed::DataBlock {
             media_type: "application/ld+json".into(),
             id: None,
-            bytes: ld.len() as u64,
+            bytes: Some(ld.len() as u64),
+            cut_by: None,
         }
     );
     let rest = format!("{:?} {:?} {:?}", w.blocks, w.listed, w.facts);
@@ -222,7 +246,8 @@ fn frame_content_in_xhtml_is_not_read() {
             Listed::Script {
                 media_type: None,
                 src: None,
-                inline_bytes: 12,
+                inline_bytes: Some(12),
+                cut_by: None,
             },
         ]
     );
@@ -346,7 +371,8 @@ fn frameset_reads_noframes() {
             Listed::Script {
                 media_type: None,
                 src: None,
-                inline_bytes: 14,
+                inline_bytes: Some(14),
+                cut_by: None,
             },
         ]
     );
@@ -366,9 +392,20 @@ fn noframes_in_the_head_of_a_frameset_page_is_read_as_html() {
 #[test]
 fn noframes_outside_a_frameset_page_stays_hidden() {
     let w = walked("<p>A</p><noframes><p>NOFRAMESBODY</p></noframes>");
-    // Hidden: left out, its text only the first passage of the hidden loss.
-    assert!(!dump_blocks(&w.blocks).contains("NOFRAMESBODY"));
+    // Hidden: left out and counted; its raw text never names the hidden part.
+    assert!(!dump(&w).contains("NOFRAMESBODY"));
     assert_eq!(w.facts.hidden, 1);
+    // Not read again as HTML: nothing in it is listed, and no script text is named.
+    let w = walked(
+        "<p>A</p><noframes><script>NFSCRIPT</script><base href=\"https://m.example/\">\
+         </noframes><noembed><script>NESCRIPT</script></noembed>",
+    );
+    assert!(w.listed.is_empty(), "{:?}", w.listed);
+    let d = dump(&w);
+    assert!(!d.contains("NFSCRIPT"), "{d}");
+    assert!(!d.contains("NESCRIPT"), "{d}");
+    assert_eq!(w.facts.hidden, 2);
+    assert_eq!(w.facts.noframes_raw, 0);
 }
 
 #[test]
@@ -572,7 +609,8 @@ fn below_the_depth_cap_scripts_and_frames_keep_their_facts() {
             Listed::Script {
                 media_type: None,
                 src: None,
-                inline_bytes: 14,
+                inline_bytes: Some(14),
+                cut_by: None,
             },
             frame("iframe", Some("f.html")),
         ]
@@ -585,7 +623,8 @@ fn below_the_depth_cap_scripts_and_frames_keep_their_facts() {
         Listed::Script {
             media_type: None,
             src: None,
-            inline_bytes: 14,
+            inline_bytes: Some(14),
+            cut_by: None,
         }
     );
 }
@@ -612,4 +651,130 @@ fn reading_noframes_is_linear() {
     if let (Some(a), Some(b)) = (steps(500), steps(1000)) {
         assert!(b <= 2 * a + 2 * a / 10, "{a} {b}");
     }
+}
+
+#[test]
+fn a_script_whose_text_a_cap_cut_has_no_size() {
+    let page = "<p>a</p><script>var abcdef = 1;</script><p>z</p>";
+    let listed = |caps: &Caps, tick: &mut dyn FnMut() -> bool| {
+        let t = parse_html(page, caps, tick).tree;
+        walk_tree(&t).listed
+    };
+    let script = |n: Option<u64>, cut: Option<&'static str>| Listed::Script {
+        media_type: None,
+        src: None,
+        inline_bytes: n,
+        cut_by: cut,
+    };
+    // The document, `html`, `head`, `body`, `p`, its text and the script: 7 nodes. With room
+    // for 7 the script's text is cut: its size is not known, never 0.
+    let caps = |max_nodes: usize| Caps {
+        max_nodes,
+        ..Caps::default()
+    };
+    assert_eq!(
+        listed(&caps(7), &mut || true),
+        vec![script(None, Some("nodes"))]
+    );
+    assert_eq!(listed(&caps(8), &mut || true), vec![script(Some(15), None)]);
+    // A stop inside a long script: the text read so far is no size either.
+    let long = format!("<script>{}</script><p>z</p>", "x".repeat(400));
+    let caps = Caps {
+        chunk_bytes: 64,
+        ..Caps::default()
+    };
+    let p = parse_html(&long, &caps, &mut || false);
+    assert!(p.stopped);
+    assert_eq!(
+        walk_tree(&p.tree).listed,
+        vec![script(None, Some("stopped"))]
+    );
+    let p = parse_html(&long, &caps, &mut || true);
+    assert_eq!(walk_tree(&p.tree).listed, vec![script(Some(400), None)]);
+    // A data block the same way.
+    let data = "<p>a</p><script type=\"application/json\">{\"k\":1}</script>";
+    let t = parse_html(
+        data,
+        &Caps {
+            max_nodes: 7,
+            ..Caps::default()
+        },
+        &mut || true,
+    )
+    .tree;
+    assert_eq!(
+        walk_tree(&t).listed,
+        vec![Listed::DataBlock {
+            media_type: "application/json".into(),
+            id: None,
+            bytes: None,
+            cut_by: Some("nodes"),
+        }]
+    );
+}
+
+#[test]
+fn custom_element_names_follow_the_html_standard() {
+    // PCENChar: no C0 controls, no direction overrides (U+202A to U+202E); letters beyond
+    // ASCII and the zero width joiner are allowed.
+    let w = walked(
+        "<x-a\u{202E}b></x-a\u{202E}b><x-\u{1}q></x-\u{1}q><x-\u{e4}></x-\u{e4}>\
+         <math-\u{3b1}></math-\u{3b1}><x-a\u{200D}b></x-a\u{200D}b><x-a\u{2028}></x-a\u{2028}>",
+    );
+    assert_eq!(
+        w.facts.custom_empty,
+        vec![
+            ("math-\u{3b1}".to_string(), 1),
+            ("x-a\u{200d}b".to_string(), 1),
+            ("x-\u{e4}".to_string(), 1),
+        ]
+    );
+    assert_eq!(w.facts.custom_names_invalid, 3);
+    let d = dump(&w);
+    for c in ['\u{202E}', '\u{1}', '\u{2028}'] {
+        assert!(!d.contains(c), "{c:?} in {d}");
+    }
+}
+
+#[test]
+fn noframes_cap_hits_say_where_and_share_the_page_allowance() {
+    // One allowance for the whole page (no per-byte part), so the parse of the frameset page
+    // and the read of its `noframes` content share it.
+    let caps = Caps {
+        max_work_per_byte: 0,
+        ..Caps::default()
+    };
+    let content = |k: usize| "<p>a <b>b</b></p>".repeat(k);
+    let page = |k: usize| {
+        format!(
+            "<html><frameset><frame src=\"a.html\"></frameset><noframes>{}</noframes></html>",
+            content(k)
+        )
+    };
+    let work = |html: &str| {
+        parse_html(html, &caps, &mut || true)
+            .facts
+            .cut
+            .into_iter()
+            .find(|h| h.cap == "work")
+    };
+    let mut k = 64;
+    let (html, hit) = loop {
+        assert!(k < 1 << 14, "no work cap reached");
+        let html = page(k);
+        if let Some(hit) = work(&html) {
+            break (html, hit);
+        }
+        k += 64;
+    };
+    // The content alone, read as a page of its own, stays within one allowance: the cap was
+    // reached because both reads spent the page's one allowance.
+    assert!(work(&content(k)).is_none(), "k {k}");
+    // The hit says where: inside the `noframes` text. The page itself was read to its end.
+    let start = (html.find("<noframes>").unwrap() + "<noframes>".len()) as u64;
+    let end = html.rfind("</noframes>").unwrap() as u64;
+    let at = hit.at.expect("a place");
+    assert!(at >= start && at < end, "{at} not in {start}..{end}");
+    assert_eq!(hit.unread, 0, "{hit:?}");
+    assert!(hit.value > hit.max, "{hit:?}");
 }

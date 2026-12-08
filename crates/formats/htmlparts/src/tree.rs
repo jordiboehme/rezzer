@@ -118,6 +118,19 @@ pub struct Tree {
     /// Attributes holding a `data:` URL that the parser dropped for
     /// `Caps::max_data_url_bytes`, by element: the attribute's name and what is known of it.
     pub(crate) data_cuts: BTreeMap<NodeId, Vec<(String, DataCut)>>,
+    /// The `noframes` elements of a frameset page whose raw text was read again as HTML and
+    /// put in place of it ([`Tree::graft`]), and in an XML parse every `noframes` and
+    /// `noembed` (their content is elements there). Every other HTML `noframes` holds raw
+    /// text, which is never shown.
+    pub(crate) reread: BTreeSet<NodeId>,
+    /// The id ranges of the nodes [`Tree::graft`] added (see [`Tree::from_noframes`]).
+    pub(crate) grafted: Vec<(u32, u32)>,
+    /// Elements whose text a cap or a stop of the parse cut, with the cap (a
+    /// [`crate::CapHit::cap`], or `"stopped"`): see [`Tree::text_cut`].
+    pub(crate) text_cuts: BTreeMap<NodeId, &'static str>,
+    /// For each HTML `noframes` element the parser made: the byte offset in the page where its
+    /// raw text starts (the end of its start tag), exact to about one token.
+    pub(crate) raw_starts: BTreeMap<NodeId, u64>,
 }
 
 /// A `data:` URL the parser dropped for its size (see [`Tree::data_url_cut`]): its type and
@@ -178,6 +191,10 @@ impl Tree {
             cap_breaks: BTreeMap::new(),
             cap_newlines: BTreeSet::new(),
             data_cuts: BTreeMap::new(),
+            reread: BTreeSet::new(),
+            grafted: Vec::new(),
+            text_cuts: BTreeMap::new(),
+            raw_starts: BTreeMap::new(),
         }
     }
 
@@ -222,6 +239,59 @@ impl Tree {
     /// element. A reader finds here the text the cap lifted out of a `style` or `script`.
     pub fn lifted_from(&self, id: NodeId) -> Option<NodeId> {
         self.lifted.get(&id).copied()
+    }
+
+    /// True when the node came from the content of a frameset page's `noframes` element, which
+    /// the parser read again as HTML (spec 12.6). A browser that shows the frames never reads
+    /// that content, so its `base`, `meta`, `link` and `title` elements say nothing about the
+    /// page: a reader of page-wide facts skips them.
+    pub fn from_noframes(&self, id: NodeId) -> bool {
+        self.grafted
+            .iter()
+            .any(|&(from, to)| (from..to).contains(&id.0))
+    }
+
+    /// For an element whose text a cap or a stop of the parse cut (the text after the cut
+    /// never reached the tree, so the element holds less than the page): the cap, as
+    /// [`crate::CapHit::cap`] names it, or `"stopped"`. A reader gives no size for that text.
+    /// Recorded for the element open where the parse stopped and for an element whose text
+    /// the node cap dropped.
+    pub fn text_cut(&self, id: NodeId) -> Option<&'static str> {
+        self.text_cuts.get(&id).copied()
+    }
+
+    /// True for an HTML `noframes` or `noembed` element whose children are raw text: the
+    /// HTML parser reads their content as text, and the text was not read again as HTML
+    /// (only a frameset page's `noframes` content is, see [`Tree::graft`]). Its text holds
+    /// markup as characters and is never shown or named.
+    pub(crate) fn holds_raw_text(&self, id: NodeId) -> bool {
+        self.element(id).is_some_and(|e| {
+            e.ns == Ns::Html
+                && matches!(e.local.as_str(), "noframes" | "noembed")
+                && !self.reread.contains(&id)
+        })
+    }
+
+    /// Marks every HTML `noframes` and `noembed` element as holding parsed content, not raw
+    /// text (an XML parse reads their content as elements). One step per node.
+    pub(crate) fn mark_read_as_markup(&mut self) {
+        for i in 0..self.nodes.len() {
+            work::add(1);
+            let id = NodeId(u32::try_from(i).unwrap_or(u32::MAX));
+            if self.element(id).is_some_and(|e| {
+                e.ns == Ns::Html && matches!(e.local.as_str(), "noframes" | "noembed")
+            }) {
+                self.reread.insert(id);
+            }
+        }
+    }
+
+    /// True for a text node of a [`Tree::holds_raw_text`] element, also below the depth cap
+    /// (where the text stands after its element).
+    pub(crate) fn raw_text(&self, id: NodeId) -> bool {
+        self.lifted_from(id)
+            .or_else(|| self.parent(id))
+            .is_some_and(|p| self.holds_raw_text(p))
     }
 
     /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
@@ -562,6 +632,15 @@ impl Tree {
             work::add(1);
             self.data_cuts.insert(map(id), cuts);
         }
+        for (id, cap) in sub.text_cuts {
+            work::add(1);
+            self.text_cuts.insert(map(id), cap);
+        }
+        let to = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        if offset.saturating_add(1) < to {
+            self.grafted.push((offset.saturating_add(1), to));
+        }
+        self.reread.insert(at);
         for c in std::mem::take(&mut self.node_mut(at).children) {
             self.node_mut(c).parent = None;
         }

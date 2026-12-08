@@ -11,7 +11,8 @@
 //!   a `dialog` without `open`, `noembed`, `noframes` outside a frameset page, and the light
 //!   children of a shadow host that no `slot` takes (or whose slot is hidden). These are left
 //!   out, counted (the outermost element of each hidden part once) and the first part with
-//!   text is named.
+//!   text is named. Raw text of `noembed` and `noframes` that holds markup (a `<` or a `&`
+//!   as characters, see [`Tree::holds_raw_text`]) never names a part.
 //! - Not content: `head`, `script`, `style`, `template`, `input type=hidden`, `param`,
 //!   `datalist`, `area` and `rp`. Left out like hidden content, but never counted and never
 //!   named, so a script's text (a session token) never reaches a loss text.
@@ -27,7 +28,10 @@
 //!   hiding rule is a script's anti-flicker pattern that would drop the whole page (such a
 //!   page is flagged, see [`Hidden::page_root_hidden`]). `aria-hidden` and the
 //!   visually-hidden clip pattern hide nothing from a reader and are not read. In a frameset
-//!   page `noframes` is content wherever it sits, also in `head`.
+//!   page a `noframes` whose content the parser read again as HTML is content wherever it
+//!   sits, also in `head`; one whose content stayed raw text (inside that content) is left
+//!   out like content that is not content and counted in [`Hidden::noframes_raw`]. Raw text
+//!   is never shown inside a `math` element either.
 //!
 //! A style sheet applies in its scope only: a sheet with `scope: None` to the document tree,
 //! one with a shadow root to that shadow tree. Light children of a host are in the host's
@@ -52,7 +56,7 @@
 //! template contents never) plus each shadow tree once more to find its slots, and charges
 //! one work step per visit; the sheet checks are charged by the sheets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::tree::inline;
 use crate::{CapHit, NodeId, NodeKind, Ns, StyleSheet, Tree, inline_style_hides, record_at, work};
@@ -82,6 +86,7 @@ pub struct Hidden {
     page_root: bool,
     checks: u64,
     cut: Vec<CapHit>,
+    noframes_raw: u32,
 }
 
 impl Hidden {
@@ -121,6 +126,13 @@ impl Hidden {
     /// the page once more among the unmatched hiding rules.
     pub fn page_root_hidden(&self) -> bool {
         self.page_root
+    }
+
+    /// `noframes` elements of a frameset page whose content was not read again as HTML (one
+    /// inside the content of another; see [`Tree::holds_raw_text`]) and that hold more than
+    /// white space. Left out like content that is not content: never shown, never named.
+    pub fn noframes_raw(&self) -> u32 {
+        self.noframes_raw
     }
 
     /// Keys looked up and rules tested in the style sheets, for the caller's work budget.
@@ -189,6 +201,9 @@ struct Walk {
     /// Sheet probes so far, and the page's budget.
     probes: usize,
     budget: usize,
+    /// `noframes` elements left out for their raw text, until text in them is found (then
+    /// counted once in [`Hidden::noframes_raw`]).
+    raw: BTreeSet<NodeId>,
 }
 
 impl Walk {
@@ -292,6 +307,7 @@ pub fn hidden_with(
         first_full: false,
         probes: 0,
         budget,
+        raw: BTreeSet::new(),
     };
     // What each parent of lifted nodes passed down (see `Tree::lifted`).
     let mut lost: BTreeMap<NodeId, Inherit> = BTreeMap::new();
@@ -330,11 +346,24 @@ pub fn hidden_with(
                     stopped = true;
                 }
                 let html = e.ns == Ns::Html;
-                if under == Under::Quiet && frameset && html && e.local == "noframes" {
+                if under == Under::Quiet
+                    && frameset
+                    && html
+                    && e.local == "noframes"
+                    && tree.reread.contains(&id)
+                {
                     // A frameset page's only readable content, also when it sits in `head`.
                     under = Under::Shown;
                 }
-                if under != Under::Quiet && html && not_content(&e.local, tree, id) {
+                if under == Under::Shown && tree.holds_raw_text(id) && (frameset || in_math) {
+                    // Content that stayed raw text: never shown (also inside a formula, where
+                    // nothing else hides) and never named. A frameset page's `noframes` is
+                    // counted (by its text, below).
+                    under = Under::Quiet;
+                    if frameset && e.local == "noframes" {
+                        w.raw.insert(id);
+                    }
+                } else if under != Under::Quiet && html && not_content(&e.local, tree, id) {
                     under = Under::Quiet;
                 } else if under == Under::Shown && !in_math {
                     let on_path = exempt[id.0 as usize];
@@ -427,6 +456,14 @@ pub fn hidden_with(
                 }
             }
             NodeKind::Text(t) => {
+                let raw = tree.raw_text(id);
+                if raw
+                    && !t.trim().is_empty()
+                    && let Some(p) = tree.lifted_from(id).or_else(|| tree.parent(id))
+                    && w.raw.remove(&p)
+                {
+                    out.noframes_raw = out.noframes_raw.saturating_add(1);
+                }
                 if under == Under::Shown
                     && !in_math
                     && pending.is_none()
@@ -451,7 +488,11 @@ pub fn hidden_with(
                 if under != Under::Shown {
                     out.marks[id.0 as usize] = true;
                 }
-                if let Under::Author(r) = under {
+                // Raw text with markup in it (tags as characters, a script's text among
+                // them) never names a hidden part; raw text without a `<` or `&` is plain
+                // words and may.
+                let markup = raw && t.contains(['<', '&']);
+                if let (Under::Author(r), false) = (under, markup) {
                     w.text(r, t, &mut out);
                 }
             }
@@ -560,7 +601,7 @@ fn hides(tree: &Tree, id: NodeId, frameset: bool, slotted: Slotted, out: &Hidden
             && match e.local.as_str() {
                 "dialog" => attr("open").is_none(),
                 "noembed" => true,
-                "noframes" => !frameset,
+                "noframes" => !frameset || !tree.reread.contains(&id),
                 _ => false,
             });
     hit.then_some(true)

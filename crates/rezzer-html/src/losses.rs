@@ -381,6 +381,8 @@ pub(crate) struct Listing {
     pub(crate) srcdocs: u32,
     pub(crate) custom: Vec<(String, u32)>,
     pub(crate) custom_over: u32,
+    /// Empty elements whose custom-looking name is no valid custom element name.
+    pub(crate) custom_invalid: u32,
     /// Why entries were met but not listed (the address total or the element limit).
     pub(crate) why_cut: String,
 }
@@ -517,6 +519,18 @@ pub(crate) fn listing(f: &Listing, l: &mut Losses) {
             LossReason::NotImplemented,
         );
     }
+    if f.custom_invalid > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{} empty elements have a hyphen in their name but no valid custom element \
+                 name (a character the HTML standard does not allow there); their names are \
+                 not shown",
+                f.custom_invalid
+            ),
+            LossReason::Unsupported,
+        );
+    }
 }
 
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
@@ -525,6 +539,7 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
     let WalkFacts {
         hidden_first,
         hidden,
+        noframes_raw,
         not_read,
         stopped,
         descriptions_left_out,
@@ -551,7 +566,18 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         templates: _,
         custom_empty: _,
         custom_names_over: _,
+        custom_names_invalid: _,
     } = facts;
+    if *noframes_raw > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{noframes_raw} noframes elements inside noframes content were left out; their \
+                 content is raw text that is not read as HTML"
+            ),
+            LossReason::Unsupported,
+        );
+    }
     if *math_links > 0 {
         l.info(
             BODY,
@@ -724,6 +750,8 @@ mod tests {
             templates: 1,
             custom_empty: vec![("x-a".into(), 1)],
             custom_names_over: 1,
+            custom_names_invalid: 1,
+            noframes_raw: 1,
         }
     }
 
@@ -740,7 +768,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 14, "{all:#?}");
+        assert_eq!(all.len(), 15, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -764,6 +792,8 @@ mod tests {
         assert_eq!(one(|w| w.handlers = 1), 0);
         assert_eq!(one(|w| w.templates = 1), 0);
         assert_eq!(one(|w| w.custom_names_over = 1), 0);
+        assert_eq!(one(|w| w.custom_names_invalid = 1), 0);
+        assert_eq!(one(|w| w.noframes_raw = 1), 1);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

@@ -151,6 +151,15 @@ fn odd(c: char) -> bool {
         || ('\u{2066}'..='\u{2069}').contains(&c)
 }
 
+/// Why a listed script's text has no size: the cap that cut it, or the stop.
+fn cut_text(cap: Option<&str>) -> String {
+    match cap {
+        Some("stopped") => "the read stopped inside its text".into(),
+        Some(cap) => format!("the {cap} cap cut its text"),
+        None => "its text was cut".into(),
+    }
+}
+
 /// A value of a listed entry: control and direction characters (which could turn the line
 /// around) as `_`, cut at [`LISTED_VALUE_BYTES`] with `...`.
 fn listed_value(v: &str) -> String {
@@ -1680,15 +1689,20 @@ impl<'a> Mapper<'a> {
                 media_type,
                 src,
                 inline_bytes,
+                cut_by,
             } => {
                 let mut parts = Vec::new();
                 if let Some(t) = media_type.filter(|t| !t.is_empty()) {
                     parts.push(format!("type {}", listed_value(&t)));
                 }
                 let src = address(src);
-                if src.is_none() || inline_bytes > 0 {
+                match (inline_bytes, cut_by) {
                     // Said after the address's word.
-                    parts.push(format!("{inline_bytes} bytes inline"));
+                    (Some(n), _) if src.is_none() || n > 0 => {
+                        parts.push(format!("{n} bytes inline"));
+                    }
+                    (Some(_), _) => {}
+                    (None, cut) => parts.push(format!("inline size not known, {}", cut_text(cut))),
                 }
                 ("script", parts, src, None)
             }
@@ -1696,16 +1710,25 @@ impl<'a> Mapper<'a> {
                 media_type,
                 id,
                 bytes,
+                cut_by,
             } => {
-                let parts = vec![
+                let mut parts = vec![
                     format!("type {}", listed_value(&media_type)),
-                    format!("{bytes} bytes"),
+                    match bytes {
+                        Some(n) => format!("{n} bytes"),
+                        None => format!("size not known, {}", cut_text(cut_by)),
+                    },
                 ];
-                let id = id
+                let mut id = id
                     .as_deref()
                     .map(|i| i.trim_matches(html_space))
                     .filter(|i| !i.is_empty())
                     .map(listed_value);
+                // An id that reads like a script or `data:` address never names the entry (a
+                // reader could take the name for an address): kept in the detail.
+                if let Some(i) = id.take_if(|i| script_address(i) || crate::assets::is_data(i)) {
+                    parts.push(format!("id {i}"));
+                }
                 ("data-block", parts, None, id)
             }
             Listed::Frame {
@@ -1750,7 +1773,8 @@ impl<'a> Mapper<'a> {
         };
         if let Some(l) = &lead {
             // A script's inline size comes after its address's word.
-            let at = if kind == "script" && parts.last().is_some_and(|p| p.ends_with("inline")) {
+            let inline = |p: &String| p.ends_with("inline") || p.starts_with("inline size");
+            let at = if kind == "script" && parts.last().is_some_and(inline) {
                 parts.len() - 1
             } else {
                 parts.len()
@@ -2292,7 +2316,8 @@ mod tests {
             .map(|i| Listed::Script {
                 media_type: None,
                 src: Some(format!("s{i}.js")),
-                inline_bytes: 0,
+                inline_bytes: Some(0),
+                cut_by: None,
             })
             .collect()
     }

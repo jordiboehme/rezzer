@@ -14,9 +14,11 @@
 //! - Event handler attributes (`on` and a name) are counted on every element
 //! - `template` is counted, its content never read (a template with `shadowrootmode` is a
 //!   declarative shadow root, not counted)
-//! - A custom element (a valid custom element name: a lowercase ASCII letter first and a
-//!   hyphen, none of the reserved SVG and MathML names) that holds no content in the file (no
-//!   children, or white space only, and no shadow root) is counted by name
+//! - A custom element (a valid custom element name: a lowercase ASCII letter first, a
+//!   hyphen, only characters the standard allows (PCENChar), none of the reserved SVG and
+//!   MathML names) that holds no content in the file (no children, or white space only, and
+//!   no shadow root) is counted by name. An empty element whose name looks like one but has
+//!   another character is counted without its name
 //! - Frames (`iframe`, `frame`, `portal`, `fencedframe`), `object` (one that is no picture),
 //!   `embed` and `canvas` are listed with their address as written, `title` (else `name`),
 //!   `width`, `height` and the length of an `iframe`'s `srcdoc`. Only shown ones are listed:
@@ -61,19 +63,23 @@ pub enum Listed {
     },
     /// A `script` a browser would run (spec 13.1): its `type` as written without the white
     /// space around it (`None` when it has none or an empty one), its `src` as written, and
-    /// the bytes of its inline text, which is not kept.
+    /// the bytes of its inline text, which is not kept. When a cap or a stop of the parse cut
+    /// the text, its size is not known: `inline_bytes` is `None` and `cut_by` names the cap
+    /// (a [`crate::CapHit::cap`], or `"stopped"`).
     Script {
         media_type: Option<String>,
         src: Option<String>,
-        inline_bytes: u64,
+        inline_bytes: Option<u64>,
+        cut_by: Option<&'static str>,
     },
     /// A `script` of another type (a data block, spec 13.1): its type (the `type` without the
     /// white space around it, or `text/` and its `language`), its `id` as written and the
-    /// bytes of its text, which is not kept.
+    /// bytes of its text, which is not kept (`None`, with `cut_by`, as for a script).
     DataBlock {
         media_type: String,
         id: Option<String>,
-        bytes: u64,
+        bytes: Option<u64>,
+        cut_by: Option<&'static str>,
     },
     /// A frame or a plug-in (spec 12.6): `kind` is `iframe`, `frame`, `object`, `embed`,
     /// `canvas`, `portal` or `fencedframe`. `target` is its address as written (`src`, or
@@ -157,11 +163,44 @@ fn is_json_ld(media_type: &str) -> bool {
     })
 }
 
-/// True for a valid custom element name in an HTML tree (names are lowercase there).
-fn custom_name(local: &str) -> bool {
-    local.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && local.contains('-')
-        && !RESERVED_NAMES.contains(&local)
+/// What a name with a hyphen is in an HTML tree (names are lowercase there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CustomName {
+    /// A valid custom element name.
+    Valid,
+    /// A lowercase ASCII letter first and a hyphen, but a character the standard does not
+    /// allow (not a PCENChar): no custom element.
+    Invalid,
+    /// No custom element name at all (no hyphen, not a lowercase letter first, or one of the
+    /// reserved names, which are SVG and MathML names).
+    No,
+}
+
+/// The HTML standard's valid custom element name: a lowercase ASCII letter, then PCENChar
+/// characters with a hyphen among them, and none of the reserved SVG and MathML names.
+fn custom_name(local: &str) -> CustomName {
+    work::add(1 + local.len() as u64 / 64);
+    if !(local.as_bytes().first().is_some_and(u8::is_ascii_lowercase) && local.contains('-'))
+        || RESERVED_NAMES.contains(&local)
+    {
+        return CustomName::No;
+    }
+    if local.chars().skip(1).all(pcen_char) {
+        CustomName::Valid
+    } else {
+        CustomName::Invalid
+    }
+}
+
+/// PCENChar of the HTML standard: the characters allowed in a custom element name after its
+/// first letter.
+fn pcen_char(c: char) -> bool {
+    matches!(c,
+        '-' | '.' | '0'..='9' | '_' | 'a'..='z' | '\u{B7}'
+        | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{37D}'
+        | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}' | '\u{203F}'..='\u{2040}'
+        | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
 }
 
 /// An attribute as written, or `None` when it is not there.
@@ -179,6 +218,7 @@ pub(super) struct Counts {
     pub(super) templates: u32,
     pub(super) custom: BTreeMap<String, u32>,
     pub(super) custom_over: u32,
+    pub(super) custom_invalid: u32,
     pub(super) json_ld: Vec<String>,
 }
 
@@ -211,7 +251,13 @@ impl Walker<'_> {
                     self.counts.templates = self.counts.templates.saturating_add(1);
                 }
             }
-            local if custom_name(local) && e.shadow.is_none() && self.holds_nothing(id) => {
+            local if e.shadow.is_some() || !local.contains('-') => {}
+            local if custom_name(local) == CustomName::No || !self.holds_nothing(id) => {}
+            local if custom_name(local) == CustomName::Invalid => {
+                // Counted, the name never kept: it may hold controls or direction marks.
+                self.counts.custom_invalid = self.counts.custom_invalid.saturating_add(1);
+            }
+            local => {
                 let over = self.counts.custom.len() >= MAX_CUSTOM_NAMES
                     && !self.counts.custom.contains_key(local);
                 if local.len() > MAX_CUSTOM_NAME_BYTES || over {
@@ -222,7 +268,6 @@ impl Walker<'_> {
                     *n = n.saturating_add(1);
                 }
             }
-            _ => {}
         }
     }
 
@@ -291,17 +336,21 @@ impl Walker<'_> {
     fn script(&mut self, id: NodeId) {
         let tree = self.tree;
         let (media_type, runs) = script_type(tree, id);
+        // The parse cut its text: what is there is no size.
+        let cut_by = tree.text_cut(id);
         if runs {
             let (inline_bytes, _) = self.script_text(id, false);
             self.listed.push(Listed::Script {
                 media_type,
                 src: attr(tree, id, "src"),
-                inline_bytes,
+                inline_bytes: cut_by.is_none().then_some(inline_bytes),
+                cut_by,
             });
             return;
         }
         let media_type = media_type.unwrap_or_default();
-        let ld = is_json_ld(&media_type);
+        // A cut JSON-LD block is no JSON: not read.
+        let ld = is_json_ld(&media_type) && cut_by.is_none();
         let (bytes, text) = self.script_text(id, ld);
         if let Some(t) = text {
             self.counts.json_ld.push(t);
@@ -309,7 +358,8 @@ impl Walker<'_> {
         self.listed.push(Listed::DataBlock {
             media_type,
             id: attr(tree, id, "id"),
-            bytes,
+            bytes: cut_by.is_none().then_some(bytes),
+            cut_by,
         });
     }
 
