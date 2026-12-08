@@ -239,7 +239,9 @@ fn svg_and_math_parts_outside_their_root_are_counted_never_text() {
     let dump = format!("{:?}", w.blocks);
     assert!(!dump.contains("DEEPSCRIPT"), "{dump}");
     assert!(!dump.contains("DEEPTEXT"), "{dump}");
-    assert_eq!(w.facts.foreign_parts, 2, "{dump}");
+    // The lifted `text` is a part outside its svg; the lifted `script` is no content at all
+    // (an SVG script is never shown), so it is not counted as a part.
+    assert_eq!(w.facts.foreign_parts, 1, "{dump}");
 }
 
 #[test]

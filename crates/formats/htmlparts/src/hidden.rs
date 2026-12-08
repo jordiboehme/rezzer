@@ -15,7 +15,9 @@
 //!   `iframe`, `noembed`, `noframes`, `xmp`, `plaintext`, `textarea` or `title`, see
 //!   [`Tree::holds_raw_text`]) never names a part.
 //! - Not content: `head`, `script`, `style`, `template`, `title`, `input type=hidden`, `param`,
-//!   `datalist`, `area` and `rp`. Left out like hidden content, but never counted and never
+//!   `datalist`, `area` and `rp`, SVG `script` and `style`, and everything inside an element
+//!   whose content never shows as text ([`Tree::hides_text`]) but the raw text of that
+//!   element itself. Left out like hidden content, but never counted and never
 //!   named, so a script's text (a session token) never reaches a loss text.
 //! - Never hidden: a `math` element, everything inside it, and the path to it: each ancestor
 //!   from the nearest block (included) down to the `math` ignores its own hiding cue
@@ -185,6 +187,10 @@ struct Inherit {
     /// math path are hidden, as the part with this number (in `Walk::lazy`).
     pending: Option<usize>,
     in_math: bool,
+    /// Inside an element whose content never shows as text ([`Tree::hides_text`]): every
+    /// element below is not content, and so is every text but the raw text of the element
+    /// itself (which the markup rule keeps from naming a part).
+    text_off: bool,
 }
 
 struct Entry {
@@ -336,6 +342,7 @@ pub fn hidden_with(
             under: Under::Shown,
             pending: None,
             in_math: false,
+            text_off: false,
         },
         scope: None,
         slotted: Slotted::No,
@@ -357,6 +364,7 @@ pub fn hidden_with(
             mut under,
             mut pending,
             mut in_math,
+            text_off,
         } = inherit;
         let in_scope = if scope.is_none() && !noframes_sheets.is_empty() && tree.from_noframes(id) {
             &with_noframes
@@ -369,7 +377,13 @@ pub fn hidden_with(
                     stopped = true;
                 }
                 let html = e.ns == Ns::Html;
+                if text_off {
+                    // An element inside a script, a style, a form value or raw text (an XHTML
+                    // `iframe` or `textarea` holds elements): never shown, never named.
+                    under = Under::Quiet;
+                }
                 if under == Under::Quiet
+                    && !text_off
                     && frameset
                     && html
                     && e.local == "noframes"
@@ -389,7 +403,10 @@ pub fn hidden_with(
                     if raw_noframes {
                         w.raw.insert(id);
                     }
-                } else if under != Under::Quiet && html && not_content(&e.local, tree, id) {
+                } else if under != Under::Quiet
+                    && ((html && not_content(&e.local, tree, id))
+                        || (e.ns == Ns::Svg && matches!(e.local.as_str(), "script" | "style")))
+                {
                     under = Under::Quiet;
                 } else if under == Under::Shown && !in_math {
                     let on_path = exempt[id.0 as usize];
@@ -447,6 +464,7 @@ pub fn hidden_with(
                     under,
                     pending,
                     in_math,
+                    text_off: text_off || tree.hides_text(id),
                 };
                 if tree.lifted_parents.contains(&id) {
                     lost.insert(id, inherit);
@@ -483,6 +501,11 @@ pub fn hidden_with(
             }
             NodeKind::Text(t) => {
                 let raw = tree.raw_text(id);
+                if text_off && !raw {
+                    // The text of a script or style (an SVG one too), or of an element inside
+                    // a form value or raw text: never shown, never named.
+                    under = Under::Quiet;
+                }
                 if raw
                     && !t.trim().is_empty()
                     && let Some(p) = tree.lifted_from(id).or_else(|| tree.parent(id))
@@ -533,6 +556,7 @@ pub fn hidden_with(
                             under,
                             pending,
                             in_math,
+                            text_off,
                         },
                         scope,
                         slotted: Slotted::No,

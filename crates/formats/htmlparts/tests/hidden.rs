@@ -829,12 +829,19 @@ fn raw_text_with_markup_never_names_a_hidden_part() {
         "<p>A</p><div hidden><noembed><script>TOKS</script></noembed></div>",
         "<p>A</p><div hidden><textarea>&lt;script>TOKS</textarea></div>",
         "<p>A</p><div hidden><xmp><script>TOKS</script></xmp></div>",
+        // The text of an SVG script or style never names a part either.
+        "<p>A</p><div hidden><svg><script>TOKS</script></svg></div>",
+        "<p>A</p><div hidden><svg><style>p{}TOKS</style></svg></div>",
     ] {
         let t = tree(page);
         let h = check(&t, &[]);
         assert_eq!(h.count(), 1, "{page}");
         assert_eq!(h.first_hidden_text(), None, "{page}");
     }
+    // Hidden by a style sheet: named by its other text only.
+    let t = tree("<p>A</p><div class=\"h\">x<svg><script>var t='TOKS'</script></svg></div>");
+    let h = check(&t, &[sheet(".h{display:none}", None)]);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("x"));
     // Plain words in raw text may name the part.
     let t = tree("<p>A</p><div hidden><iframe>No frames here</iframe></div>");
     let h = check(&t, &[]);

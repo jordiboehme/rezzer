@@ -12,7 +12,7 @@ use rezzer_limits::{Budget, Limits};
 use rezzer_model::{Completeness, Confidence, Detection, Document, FormatId, SourceInfo};
 use rezzer_render::{RenderOptions, render};
 
-fn read(html: &str, caps: &Caps, xhtml: bool) -> Body {
+fn read(html: &str, caps: &Caps, xhtml: bool, chrome: Chrome) -> Body {
     let input = BodyInput {
         bytes: html.as_bytes(),
         name: "page.html",
@@ -23,7 +23,7 @@ fn read(html: &str, caps: &Caps, xhtml: bool) -> Body {
         anchor_prefix: "",
         asset_prefix: "",
         loss_prefix: "",
-        chrome: Chrome::Off,
+        chrome,
         extract_assets: true,
         caps,
     };
@@ -133,6 +133,12 @@ fn script_text_and_raw_text_reach_no_output() {
              </noframes></html>"
         )
     };
+    let x = |body: &str| {
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\
+             <title>T</title></head><body>{body}</body></html>"
+        )
+    };
     let cases: Vec<(&str, String, bool)> = vec![
         ("nested2", fs("<noframes><b>RAWTAG</b> &amp;amp; <script>TOKS</script></noframes>"), false),
         ("nested3", "<html><frameset><frame src=\"a.html\"></frameset><noframes><p>Outer</p><noframes><noframes><b>RAWTAG</b><script>TOKS</script></noframes></noframes></noframes></html>".into(), false),
@@ -158,7 +164,22 @@ fn script_text_and_raw_text_reach_no_output() {
         ("desc-noembed", "<table aria-describedby=\"d\"><tr><td>x</td><td>y</td></tr><tr><td>1</td><td>2</td></tr></table><noembed id=\"d\"><script>TOKS</script><b>RAWTAG</b></noembed>".into(), false),
         ("desc-iframe", "<table aria-describedby=\"d\"><tr><td>x</td><td>y</td></tr><tr><td>1</td><td>2</td></tr></table><iframe id=\"d\"><script>TOKS</script><b>RAWTAG</b></iframe>".into(), false),
         ("desc-nested-nf", fs("<table aria-describedby=\"d\"><tr><td>x</td><td>y</td></tr><tr><td>1</td><td>2</td></tr></table><noframes id=\"d\"><script>TOKS</script><b>RAWTAG</b></noframes>"), false),
-        ("label-noembed", "<nav aria-labelledby=\"l\"><a href=\"/a\">A</a></nav><noembed id=\"l\"><script>TOKS</script><b>RAWTAG</b></noembed><main><p>M</p></main>".into(), false),
+        // The label target is shown and holds the raw text: its text goes through the guard.
+        ("label-noembed", "<nav aria-labelledby=\"l\"><a href=\"/a\">A</a></nav><h2 id=\"l\">Nav <noembed><script>TOKS</script><b>RAWTAG</b></noembed><iframe><script>TOKS</script></iframe></h2><main><p>M</p></main>".into(), false),
+        ("hidden-svg-script", "<p>A</p><div hidden><svg><script>TOKS</script></svg></div>".into(), false),
+        ("hidden-svg-style", "<p>A</p><div hidden><svg><style>p{}TOKS</style></svg></div>".into(), false),
+        ("css-hidden-svg-script", "<style>.h{display:none}</style><p>A</p><div class=\"h\">x<svg><script>var t='TOKS'</script></svg></div>".into(), false),
+        ("nav-hidden-svg-script", "<nav aria-labelledby=\"l\"><a href=\"/a\">A</a></nav><span id=\"l\" hidden>Nav <svg><script>TOKS</script></svg></span><main><p>M</p></main>".into(), false),
+        ("textarea-el", x("<p>A <textarea><b>TOKS</b></textarea></p>"), true),
+        ("iframe-el", x("<p>A <iframe><p>TOKS</p></iframe></p>"), true),
+        ("desc-el", x("<table aria-describedby=\"d\"><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table><p id=\"d\">D <textarea><i>TOKS</i></textarea></p>"), true),
+        ("svg-text-iframe-el", x("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><text>t<h:iframe xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:b>TOKS</h:b></h:iframe></text><rect width=\"5\" height=\"5\"/></svg>"), true),
+        ("svg-text-textarea-el", x("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><text>t<h:textarea xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:b>TOKS</h:b></h:textarea></text><rect width=\"5\" height=\"5\"/></svg>"), true),
+        ("svg-title-textarea-el", x("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><title>T <h:textarea xmlns:h=\"http://www.w3.org/1999/xhtml\"><h:b>TOKS</h:b></h:textarea></title><rect width=\"5\" height=\"5\"/></svg>"), true),
+        ("svg-text-html-iframe", "<p>A</p><svg width=\"9\" height=\"9\"><text>t<iframe>TOKS</iframe></text><rect width=\"5\" height=\"5\"/></svg>".into(), false),
+        ("hidden-iframe-el", x("<p>A</p><div hidden=\"\"><iframe><b>TOKS</b></iframe></div>"), true),
+        ("hidden-textarea-el", x("<p>A</p><div hidden=\"\"><textarea><b>TOKS</b></textarea></div>"), true),
+        ("hidden-script-el", x("<p>A</p><div hidden=\"\"><script><b>TOKS</b></script></div>"), true),
         ("objalt-noembed", "<object data=\"x.png\" type=\"image/png\"><noembed><script>TOKS</script><b>RAWTAG</b></noembed></object>".into(), false),
         ("objalt-iframe", "<object data=\"x.png\" type=\"image/png\"><iframe><script>TOKS</script><b>RAWTAG</b></iframe></object>".into(), false),
         ("svgtitle-noembed", "<p>A</p><svg width=\"10\" height=\"10\"><title><noembed><script>TOKS</script><b>RAWTAG</b></noembed></title><rect width=\"5\" height=\"5\"/></svg>".into(), false),
@@ -188,11 +209,13 @@ fn script_text_and_raw_text_reach_no_output() {
     let settings = settings();
     let mut leaks = Vec::new();
     for (label, page, xhtml) in &cases {
-        for (name, caps) in &settings {
-            let s = all_of(&read(page, caps, *xhtml));
-            for token in ["TOKS", "RAWTAG", "&lt;b", "<b>RAW"] {
-                if s.contains(token) {
-                    leaks.push(format!("{label} at {name}: {token}"));
+        for chrome in [Chrome::Off, Chrome::Move] {
+            for (name, caps) in &settings {
+                let s = all_of(&read(page, caps, *xhtml, chrome));
+                for token in ["TOKS", "RAWTAG", "&lt;b", "<b>RAW"] {
+                    if s.contains(token) {
+                        leaks.push(format!("{label} at {name}, {chrome:?}: {token}"));
+                    }
                 }
             }
         }

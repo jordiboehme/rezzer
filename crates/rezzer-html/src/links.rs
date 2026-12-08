@@ -463,10 +463,12 @@ pub(crate) fn left_out_losses(
     let mut memo = BTreeMap::new();
     let limited = l.limit_cut();
     for (&node, &n) in &facts.left_at {
-        let cause = if hidden.is_hidden(node) {
-            Cause::Hidden
-        } else if let Some(c) = in_unread(tree, node, &mut memo) {
+        // The reader's own cause first: content inside an element that is not read (a
+        // frame's XHTML content) is also not content to the hidden check.
+        let cause = if let Some(c) = in_unread(tree, node, &mut memo) {
             c
+        } else if hidden.is_hidden(node) {
+            Cause::Hidden
         } else if limited {
             Cause::Limit
         } else {

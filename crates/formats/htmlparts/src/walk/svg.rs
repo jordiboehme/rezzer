@@ -479,6 +479,7 @@ pub(crate) fn serialise(
     let file = source == Source::File;
     let mut out = String::new();
     let mut guard = crate::tree::TextGuard::default();
+    let mut dropped: std::collections::BTreeSet<NodeId> = std::collections::BTreeSet::new();
     let mut stack = vec![S::Enter(root, false)];
     while let Some(s) = stack.pop() {
         if out.len() > room {
@@ -500,6 +501,23 @@ pub(crate) fn serialise(
         // Text of a script, a style or raw text (also lifted out of its element below the
         // depth cap) is never written.
         let skipped = guard.skip(tree, n);
+        // Below the depth cap the content of an element the file leaves out (an HTML or
+        // unknown element) stands after it: left out with it.
+        let outside = tree.lifted_from(n).is_some_and(|p| {
+            dropped.contains(&p)
+                || tree
+                    .element(p)
+                    .is_none_or(|e| !(e.ns == Ns::Svg && listed_element(&e.local)))
+        });
+        if outside {
+            if tree.lifted_parents.contains(&n) {
+                dropped.insert(n);
+            }
+            if tree.element(n).is_some() {
+                clean.left_out = clean.left_out.saturating_add(1);
+            }
+            continue;
+        }
         if skipped && !tree.hides_text(n) {
             if tree.element(n).is_some() {
                 clean.left_out = clean.left_out.saturating_add(1);
@@ -881,7 +899,17 @@ impl Walker<'_> {
             work::add(1);
             match tree.kind(n) {
                 NodeKind::Text(t) => {
-                    if in_text && !in_defs && !hidden.is_hidden(n) && !tree.text_hidden(n) {
+                    // Drawn text is the text of SVG text content elements only: an element
+                    // a `text` holds that is none (an HTML or unknown one) draws nothing.
+                    let drawn = tree
+                        .lifted_from(n)
+                        .or_else(|| tree.parent(n))
+                        .and_then(|p| tree.element(p))
+                        .is_some_and(|e| {
+                            e.ns == Ns::Svg
+                                && matches!(e.local.as_str(), "text" | "tspan" | "textPath" | "a")
+                        });
+                    if in_text && !in_defs && drawn && !hidden.is_hidden(n) {
                         text.push_str(t);
                     }
                 }
