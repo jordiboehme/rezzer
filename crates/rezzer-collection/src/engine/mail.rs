@@ -917,6 +917,19 @@ impl Run<'_> {
             self.align(walked);
         }
         let groups = self.mail_groups(walked, carried, &boxes);
+        // The addresses of the Sent copies the old lines name, by key.
+        let mut old_sent: HashMap<&str, BTreeSet<String>> = HashMap::new();
+        for e in self.entries.values() {
+            if let Some(l) = e.mail.as_ref()
+                && e.kind == JournalKind::Unit
+                && l.in_sent
+            {
+                old_sent
+                    .entry(l.key.as_str())
+                    .or_default()
+                    .insert(e.address.clone());
+            }
+        }
         let standing: HashSet<String> = groups
             .iter()
             .filter(|(key, m)| self.group_stands(key, m, walked))
@@ -1037,8 +1050,38 @@ impl Run<'_> {
                             .as_ref()
                             .is_some_and(|l| l.key == *key && l.same_as.is_none())
                 });
+            // A Sent copy is evidence about this very mail: when the group's Sent copies are
+            // not the ones the old lines name, the direction is computed again from the group
+            // (the read a fresh run gives).
+            let sent_now: BTreeSet<&str> = m
+                .walked
+                .iter()
+                .map(|i| &walked.units[*i])
+                .filter(|u| {
+                    u.mail.as_deref().is_some_and(|x| {
+                        x.role == MailboxRole::Sent
+                            || x.others.iter().any(|c| c.item.role == MailboxRole::Sent)
+                    })
+                })
+                .map(|u| u.address.as_str())
+                .chain(
+                    m.carried
+                        .iter()
+                        .filter(|a| {
+                            self.entries
+                                .get(*a)
+                                .and_then(|e| e.mail.as_ref())
+                                .is_some_and(|l| l.in_sent)
+                        })
+                        .map(String::as_str),
+                )
+                .collect();
+            let sent_before = old_sent.get(key.as_str());
+            let same_sent = sent_before.map_or(sent_now.is_empty(), |b| {
+                b.iter().map(String::as_str).eq(sent_now.iter().copied())
+            });
             let known = old
-                .filter(|e| e.settings == ctx.settings)
+                .filter(|e| e.settings == ctx.settings && same_sent)
                 .and_then(|e| e.mail.as_ref())
                 .map(|l| l.direction.clone());
             let mail = walked.units[pi].mail.as_deref_mut().expect("a mail unit");

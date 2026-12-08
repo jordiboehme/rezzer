@@ -1284,3 +1284,87 @@ fn a_group_over_two_accounts_takes_the_primary_copys_account() {
         one_owner(&r, &out);
     }
 }
+
+/// The document of `key` from a fresh run of `src` into a new output folder.
+fn fresh_doc(src: &Path, key: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fresh");
+    convert(&mail_pipeline(), &opts(src, &out, 1)).unwrap();
+    doc_of(&out, key)
+}
+
+/// Ruling: a Sent copy that joins an old group is evidence about that mail: its direction is
+/// computed again from its own group, so the incremental run gives what a fresh run gives.
+#[test]
+fn a_sent_copy_joining_an_old_group_gives_the_fresh_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    let (inbox, sent, _) = review_copies("joins@example.org");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert!(tags_of(&doc_of(&out, &key)).contains("\"received\""));
+    put(&src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(!tags_of(&doc).contains("\"received\""), "{doc}");
+    assert_eq!(doc, fresh_doc(&src, &key));
+    one_owner(&r, &out);
+}
+
+/// Ruling: a Sent copy that leaves a group: the direction is computed again, as a fresh run
+/// gives it.
+#[test]
+fn a_sent_copy_leaving_a_group_gives_the_fresh_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    let (inbox, sent, _) = review_copies("leaves@example.org");
+    put(&src, "Mail/cur/1.host:2,S", inbox.as_bytes());
+    put(&src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    assert!(!tags_of(&doc_of(&out, &key)).contains("\"received\""));
+    std::fs::remove_file(src.join("Mail/.Sent/cur/2.host:2,S")).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key);
+    assert!(tags_of(&doc).contains("\"received\""), "{doc}");
+    assert_eq!(doc, fresh_doc(&src, &key));
+    one_owner(&r, &out);
+}
+
+/// Ruling: an unrelated new Sent mail, even from the sender of an old INBOX mail, leaves the
+/// old mail's document byte-equal (its direction holds).
+#[test]
+fn an_unrelated_sent_mail_leaves_old_documents_byte_equal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    maildir(&src, "Mail/.Sent");
+    let old = msg(
+        "old-in@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Old.",
+    );
+    put(&src, "Mail/cur/1.host:2,S", old.as_bytes());
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&old);
+    let before = doc_of(&out, &key);
+    assert!(tags_of(&before).contains("\"received\""));
+    let sent = msg("new-out@example.org", "anne@example.org", "", "", "New.");
+    put(&src, "Mail/.Sent/cur/2.host:2,S", sent.as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert_eq!(doc_of(&out, &key), before);
+    one_owner(&r, &out);
+}
