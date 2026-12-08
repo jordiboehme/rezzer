@@ -41,7 +41,7 @@ use rezzer_pipeline::Meta;
 
 pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
-pub(crate) use mailbox::{MBOX_MESSAGE_NAME, mbox_message};
+pub(crate) use mailbox::{MBOX_MESSAGE_NAME, mbox_file_segment, mbox_message};
 #[cfg(feature = "mail")]
 pub use mailbox::{
     MailItem, MailboxReader, MboxReader, header_blocks_read, mailbox_stamp, mbox_bytes_split,
@@ -183,6 +183,12 @@ pub struct Walked {
     /// takes every folder as plain ([`WalkOptions::mail_as_files`]). Sorted by address.
     #[cfg(feature = "mail")]
     pub mbox_places: Vec<MboxPlace>,
+    /// The plain folders of a folder walk (the run root included, when plain), each with its
+    /// mailbox path ([`mailstore::mailbox_path`] of the folders down to it; empty for the run
+    /// root): a mail file in one is a mail unit of that mailbox. Empty when the walk takes
+    /// every folder as plain ([`WalkOptions::mail_as_files`]). In walk order.
+    #[cfg(feature = "mail")]
+    pub plain_folders: Vec<(String, mailstore::MailboxPath)>,
 }
 
 /// Where a container file found by a folder walk stands in a mail store, for an mbox file (see

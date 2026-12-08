@@ -258,6 +258,7 @@ pub fn walk_folder_mail<'c>(
     #[cfg(feature = "mail")]
     {
         st.root_kind = root_kind.dir.unwrap_or(mailstore::DirKind::Plain);
+        st.plain_folder(run_address, &root_kind);
     }
     let first = st.list(root, root_entries, run_address, &[], &root_kind);
     let mut ancestors: Vec<((u64, u64), String)> = vec![(
@@ -391,6 +392,8 @@ pub fn walk_folder_mail<'c>(
                 };
                 let lossy = name.to_string_lossy().into_owned();
                 let kind = st.kind_of(&sub, &lossy, &entries, Some(&top.kind));
+                #[cfg(feature = "mail")]
+                st.plain_folder(&address, &kind);
                 let title = st.title_of(&lossy, &kind);
                 let pending = st.list(&sub, entries, &address, &dirs, &kind);
                 st.walked.levels.push(LevelItem {
@@ -541,6 +544,18 @@ impl State<'_, '_> {
             path,
             account: mailbox::thunderbird_account((&self.root_name, self.root_kind), &kind.chain),
         })
+    }
+
+    /// Notes the folder at `address` of `kind` when it is plain: a mail file in it is a mail
+    /// unit whose mailbox is the folder's path ([`super::Walked::plain_folders`]).
+    #[cfg(feature = "mail")]
+    fn plain_folder(&mut self, address: &str, kind: &Kind) {
+        if kind.dir != Some(mailstore::DirKind::Plain) {
+            return;
+        }
+        let path = mailstore::mailbox_path(self.root_kind, &kind.chain)
+            .unwrap_or_else(|| mailstore::MailboxPath(Vec::new()));
+        self.walked.plain_folders.push((address.to_string(), path));
     }
 
     /// The title of the level of the folder `name` of `kind`.

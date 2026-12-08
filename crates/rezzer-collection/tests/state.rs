@@ -485,3 +485,47 @@ fn a_lock_held_for_good_ends_in_locked() {
         Err(ConvertError::Locked { .. })
     ));
 }
+
+/// Run files written before the mbox source kind (a folder and a ZIP source, as main writes
+/// them) load as before, and an mbox source is stored as `mbox`.
+#[test]
+fn old_run_json_source_kinds_still_load() {
+    let (_dir, state) = state();
+    let folder = r#"{
+  "v": 1,
+  "source": "/src",
+  "source_kind": "folder",
+  "settings": "abc",
+  "status": "done",
+  "journal_lines": 3
+}
+"#;
+    let zip = r#"{
+  "v": 1,
+  "source": "/src/a.zip",
+  "source_kind": "zip",
+  "source_sha256": "00ff",
+  "settings": "abc",
+  "status": "stopped",
+  "message": "stopped by a cancel"
+}
+"#;
+    for (text, kind, sha) in [
+        (folder, SourceKind::Folder, None),
+        (zip, SourceKind::Zip, Some("00ff".to_string())),
+    ] {
+        std::fs::write(state.path().join("run.json"), text).unwrap();
+        let run = RunFile::load(&state).unwrap().unwrap();
+        assert_eq!((run.source_kind, run.source_sha256), (kind, sha));
+    }
+    let mut run = RunFile::load(&state).unwrap().unwrap();
+    run.source_kind = SourceKind::Mbox;
+    run.source_sha256 = None;
+    run.store(&state).unwrap();
+    let text = std::fs::read_to_string(state.path().join("run.json")).unwrap();
+    assert!(text.contains("\"source_kind\": \"mbox\""), "{text}");
+    assert_eq!(
+        RunFile::load(&state).unwrap().unwrap().source_kind,
+        SourceKind::Mbox
+    );
+}

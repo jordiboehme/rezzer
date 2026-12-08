@@ -1553,3 +1553,47 @@ fn without_the_mail_feature_an_mbox_is_a_file() {
     assert_ne!(line.kind, JournalKind::Level, "{line:?}");
     assert!(!out.join("mail").exists());
 }
+
+/// Without the `mail` feature an mbox file is no source (it is one file, as before) and a mail
+/// file in a folder is a file unit like any other: no mail layout. Run it with
+/// `cargo nextest run -p rezzer-collection --no-default-features`.
+#[cfg(not(feature = "mail"))]
+#[test]
+fn without_the_mail_feature_an_mbox_is_no_source_and_an_eml_is_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&src).unwrap();
+    let mbox = src.join("Inbox");
+    std::fs::write(
+        &mbox,
+        "From anne@example.org Mon Jan  1 10:00:00 2024\nFrom: anne@example.org\n\
+         Subject: s\nMessage-ID: <x@example.org>\n\nbody\n",
+    )
+    .unwrap();
+    let err = plan_run(&ConvertSource::Path(mbox.clone()), &out).unwrap_err();
+    assert!(
+        matches!(&err, ConvertError::NotAContainer(p) if *p == mbox),
+        "{err}"
+    );
+    assert!(
+        err.to_string()
+            .contains("is one file: read it with rezzer read"),
+        "{err}"
+    );
+    std::fs::write(
+        src.join("a.eml"),
+        "From: anne@example.org\r\nSubject: s\r\nMessage-ID: <y@example.org>\r\n\r\nbody\r\n",
+    )
+    .unwrap();
+    let (pipeline, _) = counting_pipeline("1");
+    let report = convert(&pipeline, &opts(&src, &out)).unwrap();
+    let lines = load(&state(&report.run_dir)).unwrap();
+    let line = lines
+        .entries
+        .get("src/a.eml")
+        .unwrap_or_else(|| panic!("no line src/a.eml"));
+    assert_eq!(line.kind, JournalKind::Unit, "{line:?}");
+    assert!(line.mail.is_none(), "{line:?}");
+    assert!(!out.join("mail").exists());
+}

@@ -38,7 +38,7 @@ use sha2::{Digest, Sha256};
 use super::{Ctx, Done, ReadUnit, changed, completeness_name, failed, folders_of, reader_of};
 use crate::journal::{Entry, LineAttachment, MailLine, unit_outputs};
 use crate::walk::{At, MailItem, UnitItem, stamp_base};
-use mailstore::MailboxRole;
+use mailstore::{MailboxPath, MailboxRole};
 
 /// The copy order (spec: one Message-ID with different contents is one document): which of
 /// two copies of one mail is the primary, the same in every walk order. `Less` puts `a` first.
@@ -104,9 +104,10 @@ fn partial_stem(name: &str) -> Option<&str> {
     (suffix.eq_ignore_ascii_case(PARTIAL_SUFFIX) && !stem.is_empty()).then_some(stem)
 }
 
-/// Whether a unit of `format` is read as a mail unit: an `.eml` the registry has a reader for.
+/// Whether a unit of `format` is read as a mail unit: an `.eml` or an `.emlx` the registry
+/// has a reader for.
 pub(super) fn is_mail_unit(registry: &Registry, format: FormatId) -> bool {
-    format == FormatId::Eml && registry.for_format(format).is_some()
+    matches!(format, FormatId::Eml | FormatId::Emlx) && registry.for_format(format).is_some()
 }
 
 /// Whether the unit line `e` is of a mail that was read into its level folder (by a Rezzer
@@ -256,18 +257,27 @@ impl Ctx<'_> {
     /// it. As for any unit: a write error stops the run, a held path is a not-read line, a cut
     /// read is read again on resume, a panic gives a failed line. Each of these removes only the
     /// mail's own new files ([`own_created`]).
+    ///
+    /// A mail file in a plain folder (`folder`, its mailbox path) reads with that folder and
+    /// the role of its name ([`mailstore::mailbox_role`], not recognized: `Sent` for a Sent
+    /// name, else `Unknown`); an `.emlx` there is framed by its count line as a mailbox's is.
     pub(super) fn mail_unit<'w>(
         &self,
         item: &'w UnitItem,
         mut e: Entry,
         opened: &Opened,
+        folder: Option<&MailboxPath>,
     ) -> Done<'w> {
         let source = opened.source();
         let p = self.pipeline;
         e.sha256 = Some(source.sha256.clone());
         // A mailbox's message reads with its mailbox: its format, name and role.
         let mailbox = item.mail.as_deref();
-        let format = mailbox.map_or(SourceFormat::Eml, |m| m.source_format);
+        let format = match mailbox {
+            Some(m) => m.source_format,
+            None if source.format == FormatId::Emlx => SourceFormat::Emlx,
+            None => SourceFormat::Eml,
+        };
         // A mailbox's message is one message by its place, whatever its bytes detect as (one
         // that starts with a `From ` line detects as an mbox): its line says what reads it.
         let detected = match (mailbox, format) {
@@ -280,8 +290,7 @@ impl Ctx<'_> {
         let mut notes: Vec<Loss> = Vec::new();
         let mut bytes = source.bytes();
         let framed;
-        if mailbox.is_some()
-            && format == SourceFormat::Emlx
+        if format == SourceFormat::Emlx
             && let Some((frame, sha, note)) = frame_emlx(bytes, &source.name)
         {
             // The walk's stamp is the hash of the message it saw: another message now is a file
@@ -324,6 +333,11 @@ impl Ctx<'_> {
             ctx.role = m.role;
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
+        } else if let Some(path) = folder {
+            if !path.0.is_empty() {
+                ctx.folders = vec![path.clone()];
+            }
+            ctx.role = mailstore::mailbox_role(path, false);
         }
         let parts = self.partial_files(item, &source.name);
         ctx.partial = parts.as_ref().map(|f| f as &(dyn PartialFiles + Sync));

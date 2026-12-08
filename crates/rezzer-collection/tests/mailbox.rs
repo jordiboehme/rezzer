@@ -2979,3 +2979,487 @@ fn text_unit_read_again(case: &str) {
         assert_eq!(third, first, "{case}");
     }
 }
+
+// Task 17b-2: an mbox file as the run source, mail files in plain folders.
+
+/// The `run.json` of the run in `run_dir`, as JSON.
+fn run_json(run_dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(run_dir.join(".rezzer/run.json")).unwrap()).unwrap()
+}
+
+/// The names of the files in `out/mail`, sorted.
+fn mail_names(out: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(out.join("mail"))
+        .map(|d| {
+            d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// The `tags:` line of the document `doc`.
+fn tags_of(doc: &str) -> &str {
+    doc.lines().find(|l| l.starts_with("tags:")).unwrap_or("")
+}
+
+#[test]
+fn mbox_file_as_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message("src-a@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "one");
+    let b = mbox_message("src-b@example.org", "Mon, 1 Jan 2024 09:00:00 +0000", "two");
+    put(&src, "Inbox", format!("{a}{b}").as_bytes());
+    // A file next to the source mbox is no part of the run.
+    put(&src, "beside.txt", b"a sibling of the source, never read\n");
+    let mbox = src.join("Inbox");
+    assert_eq!(
+        rezzer_collection::plan_run(&ConvertSource::Path(mbox.clone()), &out).unwrap(),
+        "Inbox"
+    );
+    let opts = convert_opts(&mbox, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(r.address, "Inbox");
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    assert!(
+        not_read_lines(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read_lines(&r.run_dir)
+    );
+    let run = run_json(&r.run_dir);
+    assert_eq!(run["source_kind"], "mbox", "{run}");
+    // An mbox source is not hashed: an unchanged one is not read at all.
+    assert!(run.get("source_sha256").is_none(), "{run}");
+    let (ka, kb) = (key_of(contents(&a)), key_of(contents(&b)));
+    let mut want = vec![format!("Inbox/{ka}"), format!("Inbox/{kb}")];
+    want.sort();
+    let units: Vec<String> = units_under(&r.run_dir, "Inbox")
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(units, want);
+    let lines = final_lines(&r.run_dir);
+    let level = &lines["Inbox"];
+    assert_eq!(
+        level.kind,
+        rezzer_collection::JournalKind::Level,
+        "{level:?}"
+    );
+    assert_eq!(
+        level.format,
+        Some(rezzer_model::FormatId::Mbox),
+        "{level:?}"
+    );
+    assert!(level.stamp.starts_with("f:"), "{level:?}");
+    for k in [&ka, &kb] {
+        let doc = doc_of(&out, k);
+        let tags = tags_of(&doc);
+        assert!(tags.contains("\"mbox\""), "{tags}");
+        assert!(tags.contains("\"folder-inbox\""), "{tags}");
+    }
+    assert!(md_with(&out, "never read").is_empty());
+    assert!(!lines.keys().any(|a| a.contains("beside")), "{lines:?}");
+    // Unchanged: carried whole, not split again.
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (0, 2, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(n, 0, "an unchanged source mbox is not split again");
+    }
+    // A message appended: only it is read.
+    let c = mbox_message(
+        "src-c@example.org",
+        "Mon, 1 Jan 2024 10:00:00 +0000",
+        "three",
+    );
+    put(&src, "Inbox", format!("{a}{b}{c}").as_bytes());
+    touch(&src, "Inbox", 60);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 2, 0), "{r:?}");
+    doc_of(&out, &key_of(contents(&c)));
+}
+
+/// The same mbox once as the run source and once inside a folder gives the same mail
+/// documents: the same keys, the same frontmatter and body apart from the lines that name
+/// the run and its source paths. Both runs read through the same level code, with the same
+/// bound on open mbox handles.
+#[test]
+fn an_mbox_as_the_source_reads_as_inside_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let msgs: Vec<String> = (0..5)
+        .map(|n| {
+            mbox_message(
+                &format!("same{n}@example.org"),
+                "Mon, 1 Jan 2024 08:00:00 +0000",
+                &format!("body {n}\n>From a quoted line"),
+            )
+        })
+        .collect();
+    // An undated separator inside a message is kept as text with an Info loss in both runs.
+    let all = format!("{}{}", msgs.concat(), msgs[0].replace("same0@", "dup0@"));
+    let in_folder = dir.path().join("folder");
+    put(&in_folder, "Inbox", all.as_bytes());
+    let alone = dir.path().join("alone");
+    put(&alone, "Inbox", all.as_bytes());
+    let (out_folder, out_alone) = (dir.path().join("out1"), dir.path().join("out2"));
+    let workers = 2;
+    let mut opts = convert_opts(&in_folder, &out_folder);
+    opts.workers = workers;
+    let rf = convert(&mail_pipeline(), &opts).unwrap();
+    let mut opts = convert_opts(&alone.join("Inbox"), &out_alone);
+    opts.workers = workers;
+    let ra = convert(&mail_pipeline(), &opts).unwrap();
+    if let Some(handles) = rezzer_collection::mbox_handles_most() {
+        assert!(
+            (1..=2 * workers + 2).contains(&handles),
+            "{handles} mbox handles open at once"
+        );
+    }
+    assert_eq!(counts(&rf), counts(&ra), "{rf:?} {ra:?}");
+    assert_eq!(rf.summary.not_read, ra.summary.not_read);
+    let names = mail_names(&out_folder);
+    assert_eq!(names.len(), 6, "{names:?}");
+    assert_eq!(names, mail_names(&out_alone));
+    // Only these lines may differ: they name the run and the source path.
+    let differs = |l: &str| l.starts_with("resource:") || l.starts_with("source:");
+    for name in &names {
+        let f = std::fs::read_to_string(out_folder.join("mail").join(name)).unwrap();
+        let a = std::fs::read_to_string(out_alone.join("mail").join(name)).unwrap();
+        let keep = |t: &str| -> Vec<String> {
+            t.lines()
+                .filter(|l| !differs(l))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(keep(&f), keep(&a), "{name}:\n{f}\n----\n{a}");
+    }
+    // The same unit lines: leaves and stamps (a leaf is the mail key).
+    let leaves = |run: &Path, level: &str| -> Vec<(String, String)> {
+        units_under(run, level)
+            .into_iter()
+            .map(|(a, s)| (a.rsplit('/').next().unwrap().to_string(), s))
+            .collect()
+    };
+    assert_eq!(
+        leaves(&rf.run_dir, "folder/Inbox"),
+        leaves(&ra.run_dir, "Inbox")
+    );
+    let not_read = |run: &Path| -> Vec<String> {
+        not_read_lines(run)
+            .into_iter()
+            .map(|(_, why)| why)
+            .collect()
+    };
+    assert_eq!(not_read(&rf.run_dir), not_read(&ra.run_dir));
+}
+
+/// A source that starts like an mbox but whose split gives no message keeps its text: one
+/// text unit below the run level, never a dropped file.
+#[test]
+fn a_source_whose_split_gives_no_message_keeps_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+    );
+    let opts = convert_opts(&src.join("notes"), &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert!(
+        not_read_lines(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read_lines(&r.run_dir)
+    );
+    let docs = md_with(&out, "Hello world.");
+    assert_eq!(docs.len(), 1, "{docs:?}");
+    let doc = std::fs::read_to_string(&docs[0]).unwrap();
+    assert!(doc.contains("format: text\n"), "{doc}");
+    assert!(
+        doc.contains("possible mbox separators kept as text"),
+        "{doc}"
+    );
+    assert!(!out.join("mail").exists());
+    let (r, split) = split_by(|| convert(&mail_pipeline(), &opts).unwrap());
+    assert_eq!(counts(&r), (0, 1, 0), "{r:?}");
+    if let Some(n) = split {
+        assert_eq!(n, 0, "the text source is not split again while it stays");
+    }
+    assert_eq!(std::fs::read_to_string(&docs[0]).unwrap(), doc);
+}
+
+const MSF_WHY: &str = "Thunderbird index of mailbox Inbox, not read";
+
+#[test]
+fn msf_index_is_a_not_read_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let a = mbox_message("msf-a@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "a");
+    let b = mbox_message("msf-b@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "b");
+    put(&src, "Mail/Local Folders/Inbox", a.as_bytes());
+    put(
+        &src,
+        "Mail/Local Folders/Inbox.msf",
+        b"// <!-- <mdb:mork:z v=\"1.4\"/> -->\n",
+    );
+    put(&src, "Plain/Inbox", b.as_bytes());
+    put(
+        &src,
+        "Plain/Inbox.MSF",
+        b"// <!-- <mdb:mork:z v=\"1.4\"/> -->\n",
+    );
+    // An index with no mbox next to it is a file like any other.
+    put(&src, "Plain/Notes.msf", b"stray index text\n");
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    let mut lost: Vec<(String, String)> = not_read_sources(&r.run_dir);
+    lost.sort();
+    assert_eq!(
+        lost,
+        vec![
+            (
+                "Mail/Local Folders/Inbox.msf".to_string(),
+                MSF_WHY.to_string()
+            ),
+            ("Plain/Inbox.MSF".to_string(), MSF_WHY.to_string()),
+        ]
+    );
+    assert_eq!(r.summary.not_read, 2);
+    assert!(md_with(&out, "mdb:mork").is_empty());
+    assert_eq!(md_with(&out, "stray index text").len(), 1);
+    // Carried with its mbox: still one line each, counted once.
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+    assert_eq!(r.summary.not_read, 2, "{r:?}");
+    assert_eq!(not_read_sources(&r.run_dir).len(), 2);
+    // The index of a source mbox lies outside the run: its line names the mailbox only.
+    let out2 = dir.path().join("out2");
+    let opts = convert_opts(&src.join("Mail/Local Folders/Inbox"), &out2);
+    for run in 0..2 {
+        let r = convert(&mail_pipeline(), &opts).unwrap();
+        assert_eq!(r.summary.not_read, 1, "run {run}: {r:?}");
+        let lost = not_read_sources(&r.run_dir);
+        assert_eq!(lost, vec![("Inbox.msf".to_string(), MSF_WHY.to_string())]);
+        let text = std::fs::read_to_string(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+        assert!(!text.contains("Local Folders"), "{text}");
+        assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    }
+}
+
+/// A mail file in a plain folder is a mail unit: read into `mail/`, with the folder path as its
+/// mailbox and the role of its name (Sent), never an account.
+#[test]
+fn eml_in_a_plain_folder_goes_to_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let sent = mail(Some("loose-sent@example.org"), "Sent loose");
+    let deep = mail(Some("loose-deep@example.org"), "Deep loose");
+    let top = mail(Some("loose-top@example.org"), "Top loose");
+    put(&src, "Sent/a.eml", sent.as_bytes());
+    put(&src, "Archive/2020/b.emlx", &emlx(&deep, 1));
+    put(&src, "c.eml", top.as_bytes());
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0), "{r:?}");
+    assert!(not_read_lines(&r.run_dir).is_empty());
+    let doc = doc_of(&out, &key_of(&sent));
+    let tags = tags_of(&doc);
+    assert!(tags.contains("\"folder-sent\""), "{tags}");
+    assert!(tags.contains("\"sent\""), "{tags}");
+    assert!(tags.contains("\"eml\""), "{tags}");
+    let doc = doc_of(&out, &emlx_key(&deep));
+    let tags = tags_of(&doc);
+    assert!(tags.contains("\"folder-archive-2020\""), "{tags}");
+    assert!(tags.contains("\"emlx\""), "{tags}");
+    assert!(!tags.contains("\"sent\""), "{tags}");
+    // The property list after the counted message never reaches the document.
+    assert!(!doc.contains("plist"), "{doc}");
+    let doc = doc_of(&out, &key_of(&top));
+    assert!(!tags_of(&doc).contains("folder-"), "{doc}");
+    for k in [key_of(&sent), emlx_key(&deep), key_of(&top)] {
+        let doc = doc_of(&out, &k);
+        assert!(!doc.contains("mail_account"), "{doc}");
+    }
+    // Nothing of a mail is in its level folder.
+    for level in ["src/Sent", "src/Archive/2020"] {
+        let names: Vec<String> = std::fs::read_dir(out.join(level))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["_overview.md"], "{level}");
+    }
+    let lines = final_lines(&r.run_dir);
+    assert_eq!(
+        lines["src/Archive/2020/b.emlx"].format,
+        Some(rezzer_model::FormatId::Emlx)
+    );
+    assert!(lines["src/Archive/2020/b.emlx"].mail.is_some());
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 3, 0), "{r:?}");
+}
+
+/// A mail without a Message-ID gets its key from its contents: as an `.eml` in a folder and as
+/// an mbox entry whose body line is quoted (`>From`), both read by the reader, it is one key
+/// and one `mail/<key>.md`.
+#[test]
+fn content_key_is_the_same_from_mbox_and_eml() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let entry = mbox_message(
+        "x",
+        "Mon, 1 Jan 2024 08:00:00 +0000",
+        "no id here\n>From a quoted line",
+    )
+    .replace("Message-ID: <x>\n", "");
+    let unquoted = contents(&entry).replace(">From a quoted", "From a quoted");
+    put(&src, "Inbox", entry.as_bytes());
+    put(&src, "Loose/copy.eml", unquoted.as_bytes());
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (2, 0, 0), "{r:?}");
+    let key = key_of(&unquoted);
+    assert_eq!(mail_names(&out), vec![format!("{key}.md")]);
+    let lines = final_lines(&r.run_dir);
+    let keys: Vec<String> = ["src/Loose/copy.eml".to_string(), format!("src/Inbox/{key}")]
+        .iter()
+        .map(|a| {
+            let line = lines
+                .get(a)
+                .unwrap_or_else(|| panic!("no line {a}: {lines:?}"));
+            line.mail.as_ref().expect("a mail line").key.clone()
+        })
+        .collect();
+    assert_eq!(keys, vec![key.clone(), key.clone()]);
+    let doc = doc_of(&out, &key);
+    assert!(doc.contains("mail_id_from: \"content\""), "{doc}");
+    assert!(doc.contains("From a quoted line"), "{doc}");
+    assert!(!doc.contains(">From a quoted line"), "{doc}");
+}
+
+/// A text pipeline without the mail reader: a file that starts like an mbox is one file unit.
+fn text_pipeline() -> Pipeline {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_text::TextReader));
+    Pipeline::new(
+        Config {
+            cache: false,
+            ..Config::default()
+        },
+        registry,
+    )
+}
+
+/// A unit a run without the mail reader journalled with format mbox (a memo that detects as
+/// one) goes through the split when a run reads mail: it is read again as the text it is.
+#[test]
+fn a_unit_journalled_as_mbox_without_the_mail_reader_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+    );
+    let opts = convert_opts(&src, &out);
+    let r = convert(&text_pipeline(), &opts).unwrap();
+    let lines = final_lines(&r.run_dir);
+    assert_eq!(
+        lines["src/notes"].format,
+        Some(rezzer_model::FormatId::Mbox),
+        "{:?}",
+        lines["src/notes"]
+    );
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert!(
+        not_read_lines(&r.run_dir).is_empty(),
+        "{:?}",
+        not_read_lines(&r.run_dir)
+    );
+    let doc = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+    assert!(doc.contains("format: text\n"), "{doc}");
+    assert!(doc.contains("losses: 1\n"), "{doc}");
+    assert!(doc.contains("Hello world."), "{doc}");
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 1, 0), "{r:?}");
+}
+
+/// Appends a changed copy of the last line of `address` to the journal of `run_dir`.
+fn edit_line(run_dir: &Path, address: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+    let path = run_dir.join(".rezzer/journal.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut line: serde_json::Value = text
+        .lines()
+        .rev()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["address"] == address)
+        .unwrap();
+    edit(&mut line);
+    let mut text = text;
+    text.push_str(&serde_json::to_string(&line).unwrap());
+    text.push('\n');
+    std::fs::write(&path, text).unwrap();
+}
+
+/// A text unit from a failed split is read again, through the split, for each reason the
+/// unchanged check knows: a time stop cut its read, or its reader changed.
+#[test]
+fn a_text_unit_from_a_failed_split_is_read_again_when_cut_by_time() {
+    text_unit_edited("time_cut");
+}
+
+#[test]
+fn a_text_unit_from_a_failed_split_is_read_again_when_its_reader_changed() {
+    text_unit_edited("reader");
+}
+
+fn text_unit_edited(case: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    put(
+        &src,
+        "notes",
+        b"From the desk of Anne\nSubject: notes\n\nHello world.\n",
+    );
+    let opts = convert_opts(&src, &out);
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{case}: {r:?}");
+    let first = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+    edit_line(&r.run_dir, "src/notes", |line| match case {
+        "time_cut" => line["time_cut"] = serde_json::Value::Bool(true),
+        _ => line["reader"] = serde_json::Value::String("text@0.0.0-old".to_string()),
+    });
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{case}: {r:?}");
+    assert!(not_read_lines(&r.run_dir).is_empty(), "{case}");
+    let doc = std::fs::read_to_string(out.join("src/notes.md")).unwrap();
+    assert_eq!(doc, first, "{case}");
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    assert_eq!(counts(&r), (0, 1, 0), "{case}: {r:?}");
+}
+
+/// A run whose pipeline has no mail reader takes an mbox file as one file: refused as a
+/// source before anything is written.
+#[test]
+fn without_the_mail_reader_an_mbox_is_no_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let m = mbox_message("nosrc@example.org", "Mon, 1 Jan 2024 08:00:00 +0000", "x");
+    put(&src, "Inbox", m.as_bytes());
+    let mbox = src.join("Inbox");
+    let err = convert(&text_pipeline(), &convert_opts(&mbox, &out)).unwrap_err();
+    assert!(
+        matches!(&err, rezzer_collection::ConvertError::NotAContainer(p) if p.ends_with("Inbox")),
+        "{err}"
+    );
+    assert!(!out.join("Inbox").exists());
+}

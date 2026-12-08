@@ -70,6 +70,8 @@ pub struct Summary {
 pub enum SourceKind {
     Folder,
     Zip,
+    /// An mbox file (built with the `mail` feature): one mailbox, the run's own level.
+    Mbox,
 }
 
 /// The run file `run.json`.

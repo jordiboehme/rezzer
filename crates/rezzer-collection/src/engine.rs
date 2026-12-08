@@ -203,6 +203,10 @@ enum Form {
     ZipFile(std::fs::File),
     /// A ZIP archive sent inline.
     ZipBytes(Arc<[u8]>),
+    /// An mbox file (built with the `mail` feature): the run's own mailbox level. The run opens
+    /// its folder and reads the file from there, as a folder walk reads an mbox in it.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    Mbox,
 }
 
 /// What [`plan`] finds without writing anything.
@@ -222,12 +226,15 @@ struct Plan {
 
 /// Plans a run without writing anything: checks the source and the output folder's own name
 /// and plans the run folder's leaf next to the folders already in the output. Returns the run
-/// address (the run leaf). [`convert`] makes the same plan.
+/// address (the run leaf). [`convert`] makes the same plan; it also refuses an mbox source
+/// when its pipeline has no mail reader, which this plan cannot see.
 pub fn plan_run(source: &ConvertSource, output: &Path) -> Result<String, ConvertError> {
-    Ok(plan(source, output)?.leaf)
+    Ok(plan(source, output, true)?.leaf)
 }
 
-fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
+/// The plan of a run. `mail`: an mbox file is a source (the run reads mail); else it is one
+/// file, [`ConvertError::NotAContainer`].
+fn plan(source: &ConvertSource, output: &Path, mail: bool) -> Result<Plan, ConvertError> {
     let (canonical, form, name, source_text) = match source {
         ConvertSource::Bytes { name, bytes } => {
             // Detected as a file is: an office document or any other file is no collection.
@@ -262,6 +269,7 @@ fn plan(source: &ConvertSource, output: &Path) -> Result<Plan, ConvertError> {
             let form = if meta.is_file() {
                 match open_zip(&canonical) {
                     Ok(Some(file)) => Form::ZipFile(file),
+                    Ok(None) if mail && is_mbox_path(&canonical) => Form::Mbox,
                     Ok(None) => return Err(ConvertError::NotAContainer(given.clone())),
                     Err(e) => {
                         return Err(ConvertError::Source(format!(
@@ -557,6 +565,80 @@ fn starts_like_mbox(file: &std::fs::File) -> io::Result<bool> {
     Ok(head.starts_with(b"From "))
 }
 
+/// The suffix of Thunderbird's index (summary) file next to an mbox: `<mbox>.msf`.
+#[cfg(feature = "mail")]
+const MSF_SUFFIX: &str = ".msf";
+
+/// The not-read reason of the Thunderbird index of the mbox named `mailbox` (its file name, no
+/// path, so a source mbox's index never names a folder outside the run).
+#[cfg(feature = "mail")]
+fn msf_why(mailbox: &str) -> String {
+    format!("Thunderbird index of mailbox {mailbox}, not read")
+}
+
+/// Makes each unit of `walked` that is the index of an mbox level next to it (`<stem>.msf`,
+/// the suffix in any case, whose `<stem>` source path is in `mbox_rels`) a not-read line: it
+/// holds no mail, only Thunderbird's summary of the mailbox. An index with no mbox level next
+/// to it stays a file unit.
+#[cfg(feature = "mail")]
+fn msf_losses(walked: &mut Walked, mbox_rels: &HashSet<String>) {
+    if mbox_rels.is_empty() {
+        return;
+    }
+    let mut lost = Vec::new();
+    walked.units.retain(|u| {
+        let cut = u.source_rel.len().saturating_sub(MSF_SUFFIX.len());
+        let stem = u
+            .source_rel
+            .get(cut..)
+            .filter(|tail| tail.eq_ignore_ascii_case(MSF_SUFFIX))
+            .and_then(|_| u.source_rel.get(..cut))
+            .filter(|stem| mbox_rels.contains(*stem));
+        let Some(stem) = stem else {
+            return true;
+        };
+        let mailbox = stem.rsplit('/').next().unwrap_or(stem);
+        lost.push(WalkLoss {
+            address: u.address.clone(),
+            parent: u.parent.clone(),
+            source_rel: u.source_rel.clone(),
+            what: "file".to_string(),
+            why: msf_why(mailbox),
+        });
+        false
+    });
+    walked.losses.extend(lost);
+}
+
+/// Whether `file` (named `name`) is an mbox by the run's rule: it starts like one, then
+/// `detect` (the pipeline's detection, or the default one where no pipeline is at hand) says
+/// so. The source and the folder walk ask the same question, so one file is an mbox in both.
+#[cfg(feature = "mail")]
+fn is_mbox_file(
+    file: &std::fs::File,
+    detect: impl FnOnce(&std::fs::File) -> io::Result<FormatId>,
+) -> io::Result<bool> {
+    Ok(starts_like_mbox(file)? && detect(file)? == FormatId::Mbox)
+}
+
+/// Whether the file at `path` is an mbox ([`is_mbox_file`] with the default detection); never
+/// without the `mail` feature, where an mbox file stays one file.
+#[cfg(feature = "mail")]
+fn is_mbox_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::File::open(path).is_ok_and(|file| {
+        is_mbox_file(&file, |f| rezzer_detect::detect_file(f, &name).map(|d| d.0)).unwrap_or(false)
+    })
+}
+
+#[cfg(not(feature = "mail"))]
+fn is_mbox_path(_: &Path) -> bool {
+    false
+}
+
 /// Whether `file` is a plain ZIP archive: [`may_be_zip`], then detected as one.
 fn is_zip_file(file: &std::fs::File, name: &str) -> io::Result<bool> {
     Ok(may_be_zip(file)? && rezzer_detect::detect_file(file, name)?.0 == FormatId::Zip)
@@ -654,9 +736,21 @@ fn unchanged(
     };
     e.kind == JournalKind::Unit
         && e.stamp == item.stamp
-        && e.settings == settings
-        && !read_again(e, registry, password)
-        && outputs_there(out_root, e)
+        && line_stands(e, settings, registry, password, out_root)
+}
+
+/// Whether the unit line `e` still stands, its source aside: it was read with `settings`, no
+/// reason reads it again ([`read_again`]: its reader changed, a time stop cut it, a password)
+/// and its outputs are there ([`outputs_there`]). The one check behind [`unchanged`], the
+/// walk's text units that are read again and the carry of a mailbox's message lines.
+fn line_stands(
+    e: &Entry,
+    settings: &str,
+    registry: &Registry,
+    password: bool,
+    out_root: &Folder,
+) -> bool {
+    e.settings == settings && !read_again(e, registry, password) && outputs_there(out_root, e)
 }
 
 /// Whether no output the line `e` names is known to be gone from `out_root`. A unit whose
@@ -684,6 +778,24 @@ fn outputs_there(out_root: &Folder, e: &Entry) -> bool {
             Ok(None)
         )
     })
+}
+
+/// Whether the text unit line `e` of a file is read again although its file stayed (its line
+/// no longer stands, see [`line_stands`]): it may be a file whose mbox split found no message,
+/// so it goes through the same detect and split as a new one. A unit line with format mbox (a
+/// run without the mail reader wrote it) is so too when `mail_on`. Never when the run reads
+/// no mail.
+fn text_read_again(ctx: &Ctx<'_>, e: &Entry, mail_on: bool) -> bool {
+    mail_on
+        && e.kind == JournalKind::Unit
+        && matches!(e.format, Some(FormatId::Text | FormatId::Mbox))
+        && !line_stands(
+            e,
+            &ctx.settings,
+            ctx.pipeline.registry(),
+            ctx.request.password.is_some(),
+            &ctx.out_root,
+        )
 }
 
 /// Whether the unit line `e` is read again although its source and the settings stayed: the
@@ -765,6 +877,9 @@ struct Ctx<'a> {
     src_root: Option<Folder>,
     /// The source archive, when the source is one.
     top: Option<Top>,
+    /// The name of the source mbox in `src_root` (its folder), when the source is one.
+    #[cfg_attr(not(feature = "mail"), allow(dead_code))]
+    mbox_top: Option<OsString>,
     /// The largest member held in memory (see [`archive`]).
     cut: u64,
     tmp: Folder,
@@ -823,6 +938,10 @@ struct Run<'a> {
     /// The addresses of the mbox levels of this run, split or carried: their level lines say
     /// `format: mbox`, so the next run knows an unchanged one without opening it.
     mbox_levels: HashSet<String>,
+    /// The mailbox path of each plain folder of a folder walk, by level address (see
+    /// [`Walked::plain_folders`]): a mail file in one is a mail of that mailbox.
+    #[cfg(feature = "mail")]
+    plain_folders: HashMap<String, mailstore::MailboxPath>,
     /// Members unpacked into a temporary file.
     spills: u64,
     /// The detections the walk made of files that are no archive, by source path, with the
@@ -1080,6 +1199,11 @@ struct Job<'w> {
     mbox: Option<MboxSpan>,
     /// An Info note the read adds to the document (see [`Run::text_notes`]).
     note: Option<String>,
+    /// The mailbox path of the plain folder that holds this file, should it be a mail file
+    /// (see [`Run::plain_folders`]); `None` for a mailbox's message, an archive member and a
+    /// file in a folder of a mail store's layout.
+    #[cfg(feature = "mail")]
+    folder: Option<mailstore::MailboxPath>,
 }
 
 /// A unit read on its worker, its files synced.
@@ -1165,8 +1289,8 @@ fn write_error(path: &Path, e: io::Error) -> ConvertError {
 /// that the leaf still holds next to the output's entries (rule: two runs never share a
 /// permalink). On a changed leaf, what this attempt made (an empty run folder, its `.rezzer/`
 /// and lock) is removed again.
-fn lock_run(opts: &ConvertOptions) -> Result<Start, ConvertError> {
-    let plan = plan(&opts.source, &opts.output)?;
+fn lock_run(opts: &ConvertOptions, mail: bool) -> Result<Start, ConvertError> {
+    let plan = plan(&opts.source, &opts.output, mail)?;
     let src_root = match plan.form {
         Form::Folder => Some(
             Folder::open(&plan.source)
@@ -1177,6 +1301,18 @@ fn lock_run(opts: &ConvertOptions) -> Result<Start, ConvertError> {
                     ConvertError::Source(format!("{} is gone", plan.source.display()))
                 })?,
         ),
+        // The folder that holds the mbox: the file is opened from it, never through a link,
+        // and nothing else in it is walked.
+        Form::Mbox => {
+            let parent = plan.source.parent().unwrap_or(&plan.source);
+            Some(
+                Folder::open(parent)
+                    .map_err(|e| {
+                        ConvertError::Source(format!("cannot open {}: {e}", parent.display()))
+                    })?
+                    .ok_or_else(|| ConvertError::Source(format!("{} is gone", parent.display())))?,
+            )
+        }
         Form::ZipFile(_) | Form::ZipBytes(_) => None,
     };
     if let Some(hook) = &opts.hooks.after_plan {
@@ -1294,7 +1430,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     let settings = settings_fingerprint(pipeline, &request)?;
     let mut moved = Vec::new();
     let locked = loop {
-        match lock_run(opts)? {
+        match lock_run(opts, reads_mail(pipeline.registry()))? {
             Start::Locked(locked) => break *locked,
             Start::Moved(from, to) => {
                 moved.push(format!("{from} to {to}"));
@@ -1333,14 +1469,21 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
     }
     // An archive is hashed once, from the handle the plan opened, for `run.json`. That can
     // take a while for a large one, so it is a phase of its own.
-    if !matches!(plan.form, Form::Folder) {
+    if !matches!(plan.form, Form::Folder | Form::Mbox) {
         opts.progress.update(|p| p.phase = "hashing".to_string());
         if let Some(hook) = &opts.hooks.events {
             hook(&format!("hash {}", plan.leaf));
         }
     }
+    // An mbox source is not hashed: as an mbox in a folder, it is known by its file stamp, so
+    // an unchanged one is not read at all.
+    let mbox_name = match plan.form {
+        Form::Mbox => plan.source.file_name().map(OsStr::to_os_string),
+        _ => None,
+    };
     let (source_kind, source_sha256, top) = match plan.form {
         Form::Folder => (SourceKind::Folder, None, None),
+        Form::Mbox => (SourceKind::Mbox, None, None),
         Form::ZipFile(file) => {
             let sha = match hash_file(&file, &opts.request.cancel) {
                 Ok(sha) => sha,
@@ -1430,6 +1573,7 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         source_text: plan.source_text,
         src_root,
         top,
+        mbox_top: mbox_name,
         cut: opts.hooks.member_in_memory_max.unwrap_or(IN_MEMORY_MAX),
         tmp,
         out_root,
@@ -1455,6 +1599,8 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         containers: Vec::new(),
         mboxes: Vec::new(),
         mbox_levels: HashSet::new(),
+        #[cfg(feature = "mail")]
+        plain_folders: HashMap::new(),
         text_notes: HashMap::new(),
         spills: 0,
         detected: HashMap::new(),
@@ -1651,6 +1797,8 @@ impl Ctx<'_> {
             detected,
             mbox,
             note,
+            #[cfg(feature = "mail")]
+            folder,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1716,7 +1864,7 @@ impl Ctx<'_> {
         if item.mail.is_some()
             || mail::is_mail_unit(self.pipeline.registry(), opened.source().format)
         {
-            return self.mail_unit(item, e, &opened);
+            return self.mail_unit(item, e, &opened, folder.as_ref());
         }
         // Made only now that the unit writes into it: a level whose units are all not read
         // gets no empty output folder.
@@ -2223,6 +2371,10 @@ impl Run<'_> {
         // The loss lines of carried mailboxes, carried unless this walk names them again.
         let mut box_losses: Vec<OldLoss> = Vec::new();
         let mut found: Vec<Archive> = Vec::new();
+        #[cfg(feature = "mail")]
+        if let Some(name) = &ctx.mbox_top {
+            return self.walk_top_mbox(name, walk_opts);
+        }
         match (&ctx.src_root, &ctx.top) {
             (Some(root), _) => {
                 // What the journal knows of a file at this stamp: a unit or a container. Only
@@ -2237,19 +2389,7 @@ impl Run<'_> {
                 let hidden = walk_opts.include_hidden;
                 // An mbox file is a mailbox level only when the run reads mail.
                 let mail_on = cfg!(feature = "mail") && !walk_opts.mail_as_files;
-                let registry = ctx.pipeline.registry();
-                let password = ctx.request.password.is_some();
-                // A text unit that is read again although its file stayed (its output is gone,
-                // or the settings or its reader changed): it may be a file whose mbox split
-                // found no message, so it goes through the same detect and split as a new one.
-                let text_read_again = |e: &Entry| {
-                    mail_on
-                        && e.kind == JournalKind::Unit
-                        && e.format == Some(FormatId::Text)
-                        && (e.settings != ctx.settings
-                            || read_again(e, registry, password)
-                            || !outputs_there(&ctx.out_root, e))
-                };
+                let text_read_again = |e: &Entry| text_read_again(ctx, e, mail_on);
                 let mut detected: HashMap<String, (String, (FormatId, Detection))> = HashMap::new();
                 // The container files that are mbox files, by source path.
                 let mut mboxes: HashSet<String> = HashSet::new();
@@ -2352,18 +2492,31 @@ impl Run<'_> {
                 mailbox_carried = boxes;
                 self.detected = detected;
                 #[cfg(feature = "mail")]
+                {
+                    self.plain_folders = std::mem::take(&mut walked.plain_folders)
+                        .into_iter()
+                        .collect();
+                }
+                #[cfg(feature = "mail")]
                 let places: HashMap<String, crate::walk::MboxPlace> =
                     std::mem::take(&mut walked.mbox_places)
                         .into_iter()
                         .map(|p| (p.address.clone(), p))
                         .collect();
+                // The source paths of the mbox files that are mailbox levels, walked or carried.
+                #[cfg(feature = "mail")]
+                let mut mbox_rels: HashSet<String> = HashSet::new();
                 for item in std::mem::take(&mut walked.containers) {
                     #[cfg(feature = "mail")]
                     if mboxes.contains(&item.source_rel) {
                         let place = places.get(&item.address).cloned();
+                        let (address, rel) = (item.address.clone(), item.source_rel.clone());
                         self.walk_mbox(item, place, walk_opts, &mut walked, &mut mailbox_carried);
                         if walked.cancelled {
                             return Ok((walked, Carried::default()));
+                        }
+                        if self.mbox_levels.contains(&address) {
+                            mbox_rels.insert(rel);
                         }
                         continue;
                     }
@@ -2395,6 +2548,8 @@ impl Run<'_> {
                     };
                     found.push(archive);
                 }
+                #[cfg(feature = "mail")]
+                msf_losses(&mut walked, &mbox_rels);
             }
             (None, Some(top)) => {
                 walked = Walked {
@@ -2501,6 +2656,143 @@ impl Run<'_> {
                 carried.not_read += 1;
             }
         }
+        Ok((walked, carried))
+    }
+
+    /// Walks the run's source mbox `name` (in the source folder, its folder) with the level
+    /// code of an mbox in a folder ([`Run::walk_mbox`]): the same stamps, carry, losses and
+    /// handle bound, at the run leaf, its mailbox path the file name as at a folder's top. A
+    /// source whose split gives no message keeps its text: one text unit below the run level,
+    /// not split again while it stays. An `<name>.msf` next to it is one not-read line naming
+    /// the mailbox only; nothing else in the folder is looked at.
+    #[cfg(feature = "mail")]
+    fn walk_top_mbox(
+        &mut self,
+        name: &OsStr,
+        walk_opts: &WalkOptions,
+    ) -> Result<(Walked, Carried), String> {
+        let ctx = self.ctx;
+        let Some(root) = ctx.src_root.as_ref() else {
+            return Err("the run has no source".to_string());
+        };
+        let cannot =
+            |e: &dyn std::fmt::Display| format!("cannot read {}: {e}", ctx.source.display());
+        let file = match root.open_file(name) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Err(cannot(&"not a regular file")),
+            Err(e) => return Err(cannot(&e)),
+        };
+        let meta = file_meta(&file).map_err(|e| cannot(&e))?;
+        drop(file);
+        let rel = name.to_string_lossy().into_owned();
+        let mut msf = name.to_os_string();
+        msf.push(MSF_SUFFIX);
+        let msf_there = matches!(root.kind(&msf), Ok(Some(EntryKind::File)));
+        let siblings = [name.to_os_string(), msf.clone()].map(|name| Sibling {
+            name,
+            kind: SiblingKind::Unit,
+        });
+        let leaves =
+            plan_names(&siblings, crate::names::RESERVED_IN_LEVEL).map_err(|e| e.to_string())?;
+        let leaf = self.leaf.clone();
+        let item = UnitItem {
+            address: leaf.clone(),
+            parent: String::new(),
+            leaf: leaf.clone(),
+            source_rel: rel.clone(),
+            size: meta.size,
+            stamp: file_stamp(&meta),
+            at: At::File {
+                dirs: Vec::new(),
+                name: name.to_os_string(),
+            },
+            mail: None,
+        };
+        let mut walked = Walked {
+            complete: true,
+            ..Walked::default()
+        };
+        let mut carried = Carried::default();
+        let text_at = format!("{leaf}/{}", leaves[0]);
+        // A text unit from an earlier failed split, while its file and line stand.
+        let known_text = self.entries.get(&text_at).is_some_and(|e| {
+            e.kind == JournalKind::Unit
+                && e.source == rel
+                && e.stamp == item.stamp
+                && e.format == Some(FormatId::Text)
+                && !text_read_again(ctx, e, true)
+        });
+        if known_text {
+            walked.units.push(item);
+        } else {
+            let path = mailstore::mailbox_path(
+                mailstore::DirKind::Plain,
+                &[(
+                    crate::walk::mbox_file_segment(&rel),
+                    mailstore::DirKind::Plain,
+                )],
+            )
+            .unwrap_or_else(|| mailstore::MailboxPath(Vec::new()));
+            let place = crate::walk::MboxPlace {
+                address: leaf.clone(),
+                path,
+                account: None,
+            };
+            self.walk_mbox(item, Some(place), walk_opts, &mut walked, &mut carried);
+            if walked.cancelled {
+                return Ok((walked, Carried::default()));
+            }
+        }
+        // The run level, unless the split gave it or the carry took its line over (a text
+        // source, a source that could not be read).
+        if !walked.levels.iter().any(|l| l.address == leaf) && !carried.keys.contains(&leaf) {
+            walked.levels.push(LevelItem {
+                address: leaf.clone(),
+                parent: String::new(),
+                title: self.title.clone(),
+                source_rel: String::new(),
+            });
+        }
+        // The text unit goes below the run level.
+        for unit in &mut walked.units {
+            if unit.address == leaf {
+                unit.address.clone_from(&text_at);
+                unit.parent.clone_from(&leaf);
+                unit.leaf.clone_from(&leaves[0]);
+            }
+        }
+        // A loss of the run's own file is a line of the run level, as for a ZIP source.
+        for loss in &mut walked.losses {
+            if loss.address == leaf && loss.parent.is_empty() {
+                loss.parent.clone_from(&leaf);
+            }
+        }
+        if msf_there && self.mbox_levels.contains(&leaf) {
+            let loss = WalkLoss {
+                address: format!("{leaf}/{}", leaves[1]),
+                parent: leaf.clone(),
+                source_rel: msf.to_string_lossy().into_owned(),
+                what: "file".to_string(),
+                why: msf_why(&rel),
+            };
+            // A carried mbox carried the line too: this walk names it again.
+            let key = format!("{leaf}//{}", leaves[1]);
+            if let Some(at) = carried.keys.iter().position(|k| *k == key) {
+                carried.keys.remove(at);
+                carried.not_read = carried.not_read.saturating_sub(1);
+            }
+            walked.losses.push(loss);
+        }
+        walked
+            .units
+            .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+        walked
+            .levels
+            .sort_by(|a, b| a.address.as_bytes().cmp(b.address.as_bytes()));
+        walked.losses.sort_by(|a, b| {
+            (a.address.as_bytes(), a.why.as_bytes()).cmp(&(b.address.as_bytes(), b.why.as_bytes()))
+        });
+        walked.unknown_levels.sort();
         Ok((walked, carried))
     }
 
@@ -2925,10 +3217,7 @@ impl Run<'_> {
             match is_message_line(k, e, &level.source) {
                 MessageLine::No => {}
                 MessageLine::Unit => {
-                    let same = e.settings == ctx.settings
-                        && !read_again(e, registry, password)
-                        && outputs_there(&ctx.out_root, e);
-                    if !same {
+                    if !line_stands(e, &ctx.settings, registry, password, &ctx.out_root) {
                         return None;
                     }
                     let leaf = k.strip_prefix(address)?.strip_prefix('/')?;
@@ -3064,19 +3353,29 @@ impl Run<'_> {
         let registry = ctx.pipeline.registry();
         let mut todo = Vec::new();
         for item in &walked.units {
+            // The walk detected this file (it was new, changed, or a text unit read again) as
+            // another format than its line says: its line no longer stands (a memo a run
+            // without the mail reader journalled as an mbox is text now).
+            let redetected = self.entries.get(&item.address).is_some_and(|e| {
+                self.detected
+                    .get(&item.source_rel)
+                    .is_some_and(|(stamp, found)| *stamp == item.stamp && Some(found.0) != e.format)
+            });
             if settled(self.entries.get(&item.address), item, &ctx.settings) {
                 self.summary.not_read += 1;
                 ctx.opts.progress.advance(1, &self.summary);
                 continue;
             }
-            if unchanged(
-                self.entries.get(&item.address),
-                item,
-                &ctx.settings,
-                registry,
-                ctx.request.password.is_some(),
-                &ctx.out_root,
-            ) {
+            if !redetected
+                && unchanged(
+                    self.entries.get(&item.address),
+                    item,
+                    &ctx.settings,
+                    registry,
+                    ctx.request.password.is_some(),
+                    &ctx.out_root,
+                )
+            {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
             } else {
@@ -3718,6 +4017,11 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             .remove(&item.source_rel)
             .filter(|(stamp, _)| *stamp == item.stamp)
             .map(|(_, note)| note);
+        #[cfg(feature = "mail")]
+        let folder = match (&item.mail, &item.at) {
+            (None, At::File { .. }) => self.run.plain_folders.get(&item.parent).cloned(),
+            _ => None,
+        };
         Job {
             item,
             title,
@@ -3726,6 +4030,8 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             detected,
             mbox: None,
             note,
+            #[cfg(feature = "mail")]
+            folder,
         }
     }
 

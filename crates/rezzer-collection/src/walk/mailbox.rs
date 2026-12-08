@@ -1899,6 +1899,7 @@ impl ContainerReader for MailboxReader<'_> {
                 .into_iter()
                 .collect(),
             mbox_places: Vec::new(),
+            plain_folders: Vec::new(),
         };
         walked.unknown_levels.sort();
         walked.unknown_levels.dedup();
@@ -1950,7 +1951,7 @@ pub(super) fn thunderbird_account(
 
 /// The mailbox segment of an mbox file named `name`: the name without `.mbox` (ASCII case
 /// ignored, a Takeout file), the whole name when no name would be left.
-pub(super) fn mbox_file_segment(name: &str) -> String {
+pub(crate) fn mbox_file_segment(name: &str) -> String {
     let stem = if has_suffix_ci(name.as_bytes(), ".mbox") {
         &name[..name.len() - ".mbox".len()]
     } else {
