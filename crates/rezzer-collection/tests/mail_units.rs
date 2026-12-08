@@ -565,78 +565,6 @@ fn wait_for(flag: &AtomicBool) {
     }
 }
 
-/// Review finding I1: with two workers, mail B writes a new attachment, mail A finds it there
-/// and is journalled with it, then B's read is cut. B's clean-up removes only its own mail
-/// document: the attachment A's line names stays.
-#[test]
-fn cut_read_keeps_a_shared_attachment_another_line_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("src");
-    std::fs::create_dir_all(&src).unwrap();
-    let output = dir.path().join("out");
-    let shared = [("shared.txt", "The same notes.")];
-    std::fs::write(
-        src.join("a.eml"),
-        mail_with("a@example.org", "", &shared, &[]),
-    )
-    .unwrap();
-    std::fs::write(
-        src.join("b.eml"),
-        mail_with("b@example.org", "", &shared, &[]),
-    )
-    .unwrap();
-    let mut opts = mail_opts(&src, &output, None);
-    opts.workers = 2;
-    let cancel = opts.request.cancel.clone();
-    let b_written = Arc::new(AtomicBool::new(false));
-    let a_appended = Arc::new(AtomicBool::new(false));
-    {
-        let b_written = b_written.clone();
-        opts.hooks.before_read = Some(Arc::new(move |address: &str| {
-            if address == "src/a.eml" {
-                wait_for(&b_written);
-            }
-        }));
-    }
-    {
-        let b_written = b_written.clone();
-        let a_appended = a_appended.clone();
-        opts.hooks.after_run_into = Some(Arc::new(move |address: &str| {
-            if address == "src/b.eml" {
-                b_written.store(true, Ordering::SeqCst);
-                wait_for(&a_appended);
-                cancel.cancel();
-            }
-        }));
-    }
-    {
-        let a_appended = a_appended.clone();
-        opts.hooks.events = Some(Arc::new(move |what: &str| {
-            if what == "append src/a.eml" {
-                a_appended.store(true, Ordering::SeqCst);
-            }
-        }));
-    }
-    let r = convert(&mail_pipeline(), &opts).unwrap();
-    assert_ne!(r.status, RunStatus::Done, "{:?}", r.message);
-    assert!(a_appended.load(Ordering::SeqCst));
-    let lines = run_lines(&r.run_dir);
-    let a = &lines["src/a.eml"];
-    assert!(!lines.contains_key("src/b.eml"), "{lines:#?}");
-    let attachment = a
-        .outputs
-        .iter()
-        .find(|o| o.path.starts_with("attachment/"))
-        .expect("an attachment output");
-    for o in &a.outputs {
-        assert!(output.join(&o.path).is_file(), "{} is gone", o.path);
-    }
-    assert!(output.join(&attachment.path).is_file());
-    // B's own document is removed again: it is read on resume.
-    let docs = files_under(&output, "mail");
-    assert_eq!(docs.len(), 1, "{docs:?}");
-}
-
 /// Review finding M2: a panic in a mail unit's read gives a failed line, as for any unit; the
 /// mail's own document is removed and the run goes on.
 #[test]
@@ -849,29 +777,36 @@ fn cut_b_after_a_is_journalled(
     (dir, output, r)
 }
 
-/// Re-review finding N1: `b.eml` is also forwarded inside `a.eml`, so `a.eml`'s line names
-/// `b.eml`'s document. When `b.eml`'s read is cut after that line was journalled, the document
-/// stays: the feeder removes a created file only when no line names it.
+/// Re-review finding N1, under the derived phase (Task 18b): `b.eml` is also forwarded inside
+/// `a.eml`. The unit wins: `a.eml` does not read the forward, so its line never names `b.eml`'s
+/// document. When `b.eml`'s read is cut after `a.eml` was journalled, `b.eml`'s document goes
+/// with it (no line names it), and the resumed run reads `b.eml` and names it.
 #[test]
-fn a_cut_mail_keeps_its_document_when_another_line_forwards_it() {
+fn a_cut_mail_that_another_mail_forwards_is_read_on_resume() {
     let inner = plain_mail("inner@example.org", "");
     let wrapper = mail_with("wrap@example.org", "", &[], &[&inner]);
-    let (_dir, output, r) = cut_b_after_a_is_journalled(&wrapper, &inner);
+    let (dir, output, r) = cut_b_after_a_is_journalled(&wrapper, &inner);
     let lines = run_lines(&r.run_dir);
     let a = &lines["src/a.eml"];
     assert!(!lines.contains_key("src/b.eml"), "{lines:#?}");
-    let forward = &a.mail.as_ref().unwrap().forwards[0];
-    assert!(
-        a.outputs
-            .iter()
-            .any(|o| o.path == format!("mail/{forward}.md")),
-        "{a:?}"
-    );
+    let forward = a.mail.as_ref().unwrap().forwards[0].clone();
+    let path = format!("mail/{forward}.md");
+    assert!(a.outputs.iter().all(|o| o.path != path), "{a:?}");
     for e in lines.values() {
         for o in &e.outputs {
             assert!(output.join(&o.path).is_file(), "{} is gone", o.path);
         }
     }
+    let src = dir.path().join("src");
+    let r = convert(&mail_pipeline(), &mail_opts(&src, &output, None)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+    let lines = run_lines(&r.run_dir);
+    assert!(
+        lines["src/b.eml"].outputs.iter().any(|o| o.path == path),
+        "{lines:#?}"
+    );
+    assert!(lines["src/a.eml"].outputs.iter().all(|o| o.path != path));
+    assert!(output.join(&path).is_file());
 }
 
 /// Re-review finding N2: a mail unit's clean-up never removes the shared mail/ folder, even

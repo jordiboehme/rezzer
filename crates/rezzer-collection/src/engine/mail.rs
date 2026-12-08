@@ -25,7 +25,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use rezzer_mail::{AttachmentFiles, EMLX_TAIL_NOTE, MailOut, MailWritten, reads_for, write_mail};
+use rezzer_mail::{
+    AttachmentFiles, Derived, DerivedBytes, EMLX_TAIL_NOTE, ForwardFiles, MailDone, MailOut,
+    forward_prefix, read_derived_in, read_mail, reads_for,
+};
 use rezzer_model::{
     Completeness, FormatId, Loss, LossReason, MailAddress, MailCopies, MailFacts, Registry,
     Severity,
@@ -34,7 +37,7 @@ use rezzer_pipeline::{
     ATTACHMENT_DIR, EntryKind, Folder, MAIL_DIR, Opened, Written, WrittenFile, folder_stem,
     parts_folder,
 };
-use rezzer_read_mail::{MessageContext, PartialFiles, SourceFormat, message_key};
+use rezzer_read_mail::{DerivedKind, MessageContext, PartialFiles, SourceFormat, message_key};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -66,6 +69,31 @@ pub(crate) fn primary_order(
         .then_with(|| delivered(a).cmp(&delivered(b)))
         .then_with(|| hash(a).cmp(&hash(b)))
         .then_with(|| a_address.as_bytes().cmp(b_address.as_bytes()))
+}
+
+thread_local! {
+    static DERIVED_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one derived part read by the derived phase of a run on this thread (the calling
+/// thread, which takes every result of the pool).
+pub(super) fn count_derived_read() {
+    #[cfg(debug_assertions)]
+    DERIVED_READS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// The derived parts (attachments, forwards and the files inside those) the derived phases of
+/// the runs on this thread read so far; `None` in a release build. A test reads it on the
+/// calling thread before and after a run.
+pub fn derived_reads() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(DERIVED_READS.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 /// The copy choice of a run (`plan_mail`): for each mail key, the copy that is read and what its
@@ -620,15 +648,17 @@ impl Ctx<'_> {
             include_hidden: self.opts.include_hidden,
         };
         let after = self.opts.hooks.after_run_into.clone();
-        let mut slot: Option<MailWritten> = None;
+        let mut slot: Option<MailDone> = None;
+        // The mail alone: its derived parts are spilled and read once by the run's derived
+        // phase, after every mail of the run.
         let guarded = catch_unwind(AssertUnwindSafe(|| {
-            slot = Some(write_mail(
+            slot = Some(read_mail(
                 p,
                 &source.name,
                 bytes.to_vec(),
                 &ctx,
                 &self.request,
-                &out,
+                Some(&out),
             ));
             if let Some(hook) = &after {
                 hook(&item.address);
@@ -640,10 +670,10 @@ impl Ctx<'_> {
             (_, slot) => {
                 // The read stopped with a panic: its own new files go, the line says why.
                 let (made, left) = match &slot {
-                    Some(done) => (
-                        own_created(key, &done.report.written),
-                        left_created(key, &done.report.written),
-                    ),
+                    Some(done) => {
+                        let written = under(MAIL_DIR, &done.result.written);
+                        (own_created(key, &written), left_created(key, &written))
+                    }
                     None if !main_existed => (
                         key.map_or_else(Vec::new, |k| own_on_disk(&self.out_root, k)),
                         Vec::new(),
@@ -655,31 +685,51 @@ impl Ctx<'_> {
                 return unclaimed(address, made, left, then);
             }
         };
-        let mut report = done.report;
+        let result = &done.result;
+        let mut written = under(MAIL_DIR, &result.written);
         if let Some(hook) = &self.opts.hooks.mail_written {
-            hook(&item.address, self.out_root.path(), &mut report.written);
+            hook(&item.address, self.out_root.path(), &mut written);
         }
         // Read right when the read ended: a unit that finished before a cancel is kept.
         let cut = self.request.cancel.is_cancelled();
-        let own = own_created(key, &report.written);
-        let left = left_created(key, &report.written);
+        let own = own_created(key, &written);
+        let left = left_created(key, &written);
         let address = item.address.clone();
-        if let Some(error) = done.write_error {
-            return unclaimed(address, own, left, self.stop(error));
+        if let Some(error) = &result.write_error {
+            return unclaimed(address, own, left, self.stop(error.clone()));
         }
-        if let Some(why) = done.held {
+        // As a mail file alone: a document whose path is held writes none of its parts.
+        if result.main_file.is_none() && result.held {
+            let why = result
+                .message
+                .clone()
+                .unwrap_or_else(|| "a path it writes is held".to_string());
+            let why = format!(
+                "{MAIL_DIR}/{}.md is not written: {why}; none of its parts are written",
+                key.unwrap_or_default()
+            );
             return unclaimed(address, own, left, Done::NotRead(item, why));
         }
         if cut {
             return unclaimed(address, own, left, Done::Cut);
         }
-        let written: Vec<(String, String)> = report
-            .written
+        let pairs: Vec<(String, String)> = written
             .iter()
             .map(|w| (w.path.clone(), w.sha256.clone()))
             .collect();
-        let (mut outputs, refused) = unit_outputs(&item.parent, true, &written);
-        let mut completeness = report.completeness;
+        let (mut outputs, refused) = unit_outputs(&item.parent, true, &pairs);
+        // What the mail's own document adds to its line; the derived parts add theirs when the
+        // derived phase read them (see [`finish_line`]).
+        let own_doc = OwnDoc {
+            losses: result
+                .document
+                .as_ref()
+                .map_or(0, |d| d.losses.len() as u64),
+            completeness: result.completeness,
+            messages: result.message.iter().cloned().collect(),
+            refused: !refused.is_empty(),
+        };
+        let (losses, mut completeness, message) = own_doc.finish(&[], &[]);
         if !refused.is_empty() {
             completeness = Completeness::Failed;
             e.why = Some(format!(
@@ -688,13 +738,12 @@ impl Ctx<'_> {
             ));
         }
         // A refused file is in no line: it goes again (never a path outside the root).
-        let refused_files: Vec<WrittenFile> = report
-            .written
+        let refused_files: Vec<WrittenFile> = written
             .iter()
             .filter(|w| w.written == Written::Created && refused.contains(&w.path))
             .cloned()
             .collect();
-        let facts = done.document.as_ref().and_then(|d| d.facets.mail.as_ref());
+        let facts = done.facts.as_ref();
         // The mail's own document first, so it is the line's main output.
         if let Some(f) = facts {
             let main = format!("{MAIL_DIR}/{}.md", f.key);
@@ -710,7 +759,7 @@ impl Ctx<'_> {
             return unclaimed(address, made, left, self.stop(error));
         }
         self.event(|| format!("synced {}", item.address));
-        if let Some(document) = &done.document {
+        if let Some(document) = &result.document {
             e.title = document.properties.title.clone();
             e.date = rezzer_render::source_date(document).map(|(d, _)| d.to_string());
         }
@@ -719,19 +768,39 @@ impl Ctx<'_> {
             line.group.clone_from(&m.group);
             line.in_sent = m.role == MailboxRole::Sent;
         }
-        e.losses = report.losses;
+        e.losses = losses;
         if completeness == Completeness::Failed && e.why.is_none() {
-            e.why = report.message.clone();
+            e.why = message;
         }
-        e.time_cut = done.time_cut;
+        e.time_cut = result.time_cut;
         e.outputs = outputs;
         e.completeness = Some(completeness_name(completeness).to_string());
+        // The derived parts: spilled once each, claimed when the calling thread takes this
+        // read (a forward whose mail is a unit of this run is that unit's).
+        let holder = parts.as_ref().map(|_| String::new());
+        let mut claims = Vec::new();
+        for d in done.derived {
+            if d.kind == DerivedKind::Forward && self.is_mail_key(&d.key) {
+                continue;
+            }
+            if let Err(error) = self.spill(&d) {
+                return unclaimed(address, own, left, self.stop(error));
+            }
+            let partial = forward_prefix(holder.as_deref(), &d)
+                .and_then(|prefix| self.partial_at(item, &source.name, prefix));
+            claims.push(Claim::of(d, partial, facts));
+        }
         let read = Done::Read(Box::new(ReadUnit {
             entry: e,
             completeness,
             out: None,
             at_root: true,
             created: own,
+            mail: Some(Box::new(MailRead {
+                keys: claims.iter().map(Claim::id).collect(),
+                claims,
+                own: own_doc,
+            })),
         }));
         // The line names every other file the read made: nothing is left.
         if refused_files.is_empty() {
@@ -1738,6 +1807,704 @@ impl Run<'_> {
         });
         walked.unknown_levels.sort();
         walked.unknown_levels.dedup();
+    }
+}
+
+/// The folder in `.rezzer/tmp/` the derived parts of a run are spilled to, each once, named by
+/// the SHA-256 of its bytes. It is removed when the run ends (and emptied with the rest of
+/// `tmp/` when the next run starts, after a crash).
+pub(super) const DERIVED_DIR: &str = "derived";
+
+/// `written` (relative to the folder `dir` of the output root) relative to the output root.
+fn under(dir: &str, written: &[WrittenFile]) -> Vec<WrittenFile> {
+    written
+        .iter()
+        .map(|w| WrittenFile {
+            path: format!("{dir}/{}", w.path),
+            ..w.clone()
+        })
+        .collect()
+}
+
+/// What a mail's own document adds to its line, kept until its derived parts are read.
+#[derive(Debug, Clone)]
+pub(super) struct OwnDoc {
+    losses: u64,
+    completeness: Completeness,
+    messages: Vec<String>,
+    /// An output path of the read was refused: the line is failed whatever its parts give.
+    refused: bool,
+}
+
+impl OwnDoc {
+    /// The line's losses, completeness and first reason over the mail's own document and the
+    /// documents `parts` (losses and completeness) of its derived parts with their reasons
+    /// `messages`, as a mail file alone counts them: failed when the mail's own read failed,
+    /// complete when every document is and no reason is given, else partial.
+    fn finish(
+        &self,
+        parts: &[(u64, Completeness)],
+        messages: &[String],
+    ) -> (u64, Completeness, Option<String>) {
+        let losses = self.losses + parts.iter().map(|(n, _)| n).sum::<u64>();
+        let all: Vec<&String> = self.messages.iter().chain(messages).collect();
+        let completeness = if self.completeness == Completeness::Failed {
+            Completeness::Failed
+        } else if self.completeness == Completeness::Complete
+            && parts.iter().all(|(_, c)| *c == Completeness::Complete)
+            && all.is_empty()
+        {
+            Completeness::Complete
+        } else {
+            Completeness::Partial
+        };
+        let message = all.first().map(|m| match all.len() - 1 {
+            0 => (*m).clone(),
+            1 => format!("{m} (and 1 more)"),
+            n => format!("{m} (and {n} more)"),
+        });
+        (losses, completeness, message)
+    }
+}
+
+/// What a mail unit's read gives besides its line: the derived parts it found, for the derived
+/// phase, and what its own document adds to the line.
+#[derive(Debug)]
+pub(super) struct MailRead {
+    /// The ids of its derived parts (see [`Claim::id`]).
+    pub keys: Vec<String>,
+    /// Its derived parts, claimed when the calling thread takes the read.
+    pub claims: Vec<Claim>,
+    own: OwnDoc,
+}
+
+/// Where the parts a partial `.emlx` keeps outside the file are, for a forward in it: the
+/// source folders down to the one that holds `Messages/`, the message's stem, and the prefix of
+/// the forward's part ids (see [`ForwardFiles`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PartialAt {
+    dirs: Vec<std::ffi::OsString>,
+    stem: String,
+    prefix: String,
+}
+
+/// A derived part of the run, as the derived phase reads it: its bytes are spilled under
+/// [`DERIVED_DIR`] by their hash. One part met in several mails (or under several holders) is
+/// one claim: its names are all their names, its other facts those of the first holder by a
+/// fixed order ([`Claim::rank`]), so they never depend on the worker order.
+#[derive(Debug, Clone)]
+pub(super) struct Claim {
+    kind: DerivedKind,
+    key: String,
+    mime: String,
+    mail_format: Option<SourceFormat>,
+    sha256: String,
+    size: u64,
+    depth: u32,
+    part: Option<String>,
+    chain: Vec<String>,
+    names: BTreeSet<String>,
+    partial: Option<PartialAt>,
+}
+
+impl Claim {
+    /// The claim of the part `d`, with the names its holder's facts `facts` give its key (a
+    /// second name for the same bytes in one mail is only there).
+    fn of(d: Derived, partial: Option<PartialAt>, facts: Option<&MailFacts>) -> Claim {
+        let mut names: BTreeSet<String> = d.name.into_iter().chain(d.more_names).collect();
+        if d.kind == DerivedKind::Attachment {
+            for a in facts.into_iter().flat_map(|f| f.attachments.iter()) {
+                if let (true, Some(name)) = (a.key == d.key, &a.name) {
+                    names.insert(name.clone());
+                }
+            }
+        }
+        Claim {
+            kind: d.kind,
+            key: d.key,
+            mime: d.mime,
+            mail_format: d.mail_format,
+            sha256: d.sha256,
+            size: d.size,
+            depth: d.depth,
+            part: d.part,
+            chain: d.chain,
+            names,
+            partial,
+        }
+    }
+
+    /// The folder of its document under the output root.
+    fn dir(&self) -> &'static str {
+        match self.kind {
+            DerivedKind::Forward => MAIL_DIR,
+            DerivedKind::Attachment => ATTACHMENT_DIR,
+        }
+    }
+
+    /// Its document without `.md`: `attachment/<key>` or `mail/<key>`.
+    pub(super) fn id(&self) -> String {
+        format!("{}/{}", self.dir(), self.key)
+    }
+
+    /// The order that picks one holder's facts: the shallowest, then the smallest hash (a
+    /// forward met with other bytes), media type, chain, part id and partial files.
+    #[allow(clippy::type_complexity)]
+    fn rank(
+        &self,
+    ) -> (
+        u32,
+        &str,
+        &str,
+        &[String],
+        Option<&str>,
+        Option<&PartialAt>,
+        Option<u8>,
+    ) {
+        (
+            self.depth,
+            &self.sha256,
+            &self.mime,
+            &self.chain,
+            self.part.as_deref(),
+            self.partial.as_ref(),
+            self.mail_format.map(format_rank),
+        )
+    }
+}
+
+/// Adds the claim `c` to `claims`, by its id: the names join, the facts of the first by
+/// [`Claim::rank`] stay.
+pub(super) fn merge_claim(claims: &mut BTreeMap<String, Claim>, c: Claim) {
+    match claims.entry(c.id()) {
+        std::collections::btree_map::Entry::Vacant(v) => {
+            v.insert(c);
+        }
+        std::collections::btree_map::Entry::Occupied(mut o) => {
+            let old = o.get_mut();
+            let mut names = std::mem::take(&mut old.names);
+            names.extend(c.names.iter().cloned());
+            if c.rank() < old.rank() {
+                *old = c;
+            }
+            old.names = names;
+        }
+    }
+}
+
+/// What the derived phase gives for one part.
+#[derive(Debug)]
+pub(super) struct Part {
+    /// The names it was read with.
+    names: BTreeSet<String>,
+    /// The files its read wrote or kept, relative to the output root.
+    written: Vec<WrittenFile>,
+    losses: u64,
+    completeness: Completeness,
+    message: Option<String>,
+    time_cut: bool,
+    /// The ids of the parts found in it.
+    children: Vec<String>,
+}
+
+/// What a worker of the derived phase gives back.
+pub(super) enum DerivedOut {
+    /// The part with this id was read (or its failed document written), with the parts found
+    /// in it.
+    Done(String, Part, Vec<Claim>),
+    /// A write failed: the run stops.
+    Stop(String),
+    /// Not started, because the run stops.
+    Skipped,
+}
+
+/// The calling thread's side of one round of the derived phase: gives the parts in id order
+/// and keeps what the workers give back.
+struct DerivedFeed<'c, 'a> {
+    ctx: &'c Ctx<'a>,
+    todo: std::vec::IntoIter<Claim>,
+    results: Vec<(String, Part, Vec<Claim>)>,
+    error: Option<String>,
+    stopped: bool,
+}
+
+impl super::pool::Feed for DerivedFeed<'_, '_> {
+    type Job = Claim;
+    type Done = DerivedOut;
+
+    fn next(&mut self) -> Option<Claim> {
+        if self.error.is_some() {
+            return None;
+        }
+        if self.ctx.request.cancel.is_cancelled() {
+            if self.todo.len() > 0 {
+                self.stopped = true;
+            }
+            return None;
+        }
+        let c = self.todo.next()?;
+        self.ctx.event(|| format!("derived {}", c.id()));
+        Some(c)
+    }
+
+    fn take(&mut self, done: DerivedOut) {
+        match done {
+            DerivedOut::Done(id, part, claims) => {
+                count_derived_read();
+                self.results.push((id, part, claims));
+            }
+            DerivedOut::Stop(error) => {
+                self.ctx
+                    .halt
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.error.get_or_insert(error);
+            }
+            DerivedOut::Skipped => self.stopped = true,
+        }
+    }
+}
+
+/// Removes the spill folder of the run in `tmp` ([`DERIVED_DIR`]), and the files in it. What
+/// cannot be removed is emptied with the rest of `tmp/` when the next run starts.
+pub(super) fn remove_spills(tmp: &Folder) {
+    let Ok(folder) = tmp.sub(DERIVED_DIR, false) else {
+        return;
+    };
+    for (name, kind) in folder.entries().unwrap_or_default() {
+        if kind == EntryKind::File {
+            let _ = folder.remove_file(&name);
+        }
+    }
+    drop(folder);
+    let _ = tmp.remove_dir(DERIVED_DIR);
+}
+
+impl Ctx<'_> {
+    /// Whether `key` is the key of a mail unit of this run (walked, carried or kept): a forward
+    /// with this key is that unit's mail, never read from the forward.
+    fn is_mail_key(&self, key: &str) -> bool {
+        self.mail_keys.get().is_some_and(|keys| keys.contains(key))
+    }
+
+    /// Writes the bytes of `d` to the spill folder under their hash, unless a read of this run
+    /// spilled them already (the first claim writes).
+    fn spill(&self, d: &Derived) -> Result<(), String> {
+        use std::io::Write as _;
+        let DerivedBytes::Memory(bytes) = &d.bytes else {
+            return Ok(());
+        };
+        let first = self
+            .spilled
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(d.sha256.clone());
+        if !first {
+            return Ok(());
+        }
+        let shown = || self.tmp.path().join(DERIVED_DIR).display().to_string();
+        let folder = self
+            .tmp
+            .sub(DERIVED_DIR, true)
+            .map_err(|e| format!("cannot write {}: {e}", shown()))?;
+        let mut file = folder
+            .create_file(&d.sha256)
+            .map_err(|e| format!("cannot write {}/{}: {e}", shown(), d.sha256))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("cannot write {}/{}: {e}", shown(), d.sha256))
+    }
+
+    /// Where the partial files of the mail unit `item` (named `name`) are, for its forward
+    /// with the part id prefix `prefix`; `None` for any other unit.
+    fn partial_at(&self, item: &UnitItem, name: &str, prefix: String) -> Option<PartialAt> {
+        let mail = item.mail.as_deref()?;
+        if mail.source_format != SourceFormat::Emlx {
+            return None;
+        }
+        let stem = partial_stem(name)?;
+        let At::MailFile { dirs, .. } = &item.at else {
+            return None;
+        };
+        let parent = &dirs[..dirs.len().checked_sub(1)?];
+        Some(PartialAt {
+            dirs: parent.to_vec(),
+            stem: stem.to_string(),
+            prefix,
+        })
+    }
+
+    /// Reads the derived part `c` from its spill with every name of the run into the mail
+    /// layout and makes its files durable (a worker of the derived phase). The parts found in
+    /// it are spilled and come back as claims for the next round.
+    pub(super) fn derive(&self, c: Claim) -> DerivedOut {
+        if self.halt.load(std::sync::atomic::Ordering::SeqCst) || self.request.cancel.is_cancelled()
+        {
+            return DerivedOut::Skipped;
+        }
+        let p = self.pipeline;
+        let id = c.id();
+        let spills = match self.tmp.sub(DERIVED_DIR, false) {
+            Ok(folder) => folder,
+            Err(e) => {
+                return self.stop_derived(format!(
+                    "cannot open {}: {e}",
+                    self.tmp.path().join(DERIVED_DIR).display()
+                ));
+            }
+        };
+        let files = c.partial.as_ref().and_then(|at| {
+            let base = match self.source_dir(&at.dirs).ok()? {
+                Some(folder) => folder,
+                None => Folder::open(self.src_root.as_ref()?.path()).ok()??,
+            };
+            Some(AttachmentFiles::new(base, &at.stem))
+        });
+        let forward = match (&files, &c.partial) {
+            (Some(files), Some(at)) => Some(ForwardFiles::new(files, at.prefix.clone())),
+            _ => None,
+        };
+        let names: Vec<String> = c.names.iter().cloned().collect();
+        let d = Derived {
+            kind: c.kind,
+            key: c.key.clone(),
+            name: None,
+            more_names: Vec::new(),
+            mime: c.mime.clone(),
+            mail_format: c.mail_format,
+            sha256: c.sha256.clone(),
+            size: c.size,
+            bytes: DerivedBytes::Spilled {
+                folder: spills,
+                name: c.sha256.clone(),
+            },
+            depth: c.depth,
+            part: c.part.clone(),
+            chain: c.chain.clone(),
+        };
+        let out = MailOut {
+            root: &self.out_root,
+            tmp: Some(&self.tmp),
+            include_hidden: self.opts.include_hidden,
+        };
+        let mut slot = None;
+        let guarded = catch_unwind(AssertUnwindSafe(|| {
+            slot = Some(read_derived_in(
+                p,
+                d,
+                &names,
+                &self.request,
+                &out,
+                forward.as_ref().map(|f| f as &(dyn PartialFiles + Sync)),
+            ));
+        }));
+        let done = match (guarded, slot) {
+            (Ok(()), Some(done)) => done,
+            _ => {
+                let part = Part {
+                    names: c.names,
+                    written: Vec::new(),
+                    losses: 0,
+                    completeness: Completeness::Failed,
+                    message: Some(format!(
+                        "the read of {id}.md stopped with an internal error"
+                    )),
+                    time_cut: false,
+                    children: Vec::new(),
+                };
+                return DerivedOut::Done(id, part, Vec::new());
+            }
+        };
+        let r = &done.result;
+        if let Some(error) = &r.write_error {
+            return self.stop_derived(error.clone());
+        }
+        let written = under(c.dir(), &r.written);
+        let folders = folders_of(written.iter().map(|w| w.path.as_str()));
+        if let Err(error) = self.sync_unit(&self.out_root, &folders) {
+            return self.stop_derived(error);
+        }
+        let message = match &r.message {
+            Some(m) => Some(m.clone()),
+            None if r.held => Some(format!("{id}.md is not written: a path it writes is held")),
+            None => None,
+        };
+        let facts = r.document.as_ref().and_then(|d| d.facets.mail.as_ref());
+        let mut children = Vec::new();
+        let mut claims = Vec::new();
+        for d in done.derived {
+            if d.kind == DerivedKind::Forward && self.is_mail_key(&d.key) {
+                continue;
+            }
+            if let Err(error) = self.spill(&d) {
+                return self.stop_derived(error);
+            }
+            let partial = c.partial.as_ref().and_then(|at| {
+                forward_prefix(Some(&at.prefix), &d).map(|prefix| PartialAt {
+                    dirs: at.dirs.clone(),
+                    stem: at.stem.clone(),
+                    prefix,
+                })
+            });
+            let claim = Claim::of(d, partial, facts);
+            children.push(claim.id());
+            claims.push(claim);
+        }
+        let part = Part {
+            names: c.names,
+            written,
+            losses: r.document.as_ref().map_or(0, |d| d.losses.len() as u64),
+            completeness: r.completeness,
+            message,
+            time_cut: r.time_cut,
+            children,
+        };
+        DerivedOut::Done(id, part, claims)
+    }
+
+    fn stop_derived(&self, message: String) -> DerivedOut {
+        self.halt.store(true, std::sync::atomic::Ordering::SeqCst);
+        DerivedOut::Stop(message)
+    }
+}
+
+/// The line of the held mail `read`, finished with the parts the derived phase read (`done`, by
+/// id): every file of its parts at any depth is an output, and its counts are over every
+/// document, as a mail file alone gives them.
+fn finish_line(mut read: ReadUnit, done: &BTreeMap<String, Part>) -> ReadUnit {
+    let Some(m) = read.mail.take() else {
+        return read;
+    };
+    let mut closure: BTreeSet<String> = BTreeSet::new();
+    let mut stack = m.keys.clone();
+    while let Some(id) = stack.pop() {
+        if closure.insert(id.clone())
+            && let Some(p) = done.get(&id)
+        {
+            stack.extend(p.children.iter().cloned());
+        }
+    }
+    let mut docs = Vec::new();
+    let mut messages = Vec::new();
+    let mut written: Vec<(String, String)> = Vec::new();
+    let mut time_cut = false;
+    for id in &closure {
+        let Some(p) = done.get(id) else {
+            continue;
+        };
+        docs.push((p.losses, p.completeness));
+        messages.extend(p.message.iter().cloned());
+        time_cut |= p.time_cut;
+        written.extend(p.written.iter().map(|w| (w.path.clone(), w.sha256.clone())));
+    }
+    let e = &mut read.entry;
+    let (outputs, _) = unit_outputs(&e.parent, true, &written);
+    let mut more: BTreeMap<String, crate::journal::Output> = BTreeMap::new();
+    for o in outputs {
+        if !e.outputs.iter().any(|x| x.path == o.path) {
+            more.entry(o.path.clone()).or_insert(o);
+        }
+    }
+    e.outputs.extend(more.into_values());
+    let (losses, completeness, message) = m.own.finish(&docs, &messages);
+    let completeness = if m.own.refused {
+        Completeness::Failed
+    } else {
+        completeness
+    };
+    e.losses = losses;
+    if completeness == Completeness::Failed && e.why.is_none() {
+        e.why = message;
+    }
+    e.time_cut |= time_cut;
+    e.completeness = Some(completeness_name(completeness).to_string());
+    read.completeness = completeness;
+    read
+}
+
+impl Run<'_> {
+    /// The keys of the mail units of this run: walked, carried, and kept under levels the run
+    /// could not list. A forward with one of them is not read (the unit wins).
+    pub(super) fn set_mail_keys(&self, walked: &Walked, carried: &Carried) {
+        let mut keys: HashSet<String> = walked
+            .units
+            .iter()
+            .filter_map(|u| u.mail.as_ref().map(|m| m.key.clone()))
+            .collect();
+        for k in &carried.keys {
+            if let Some(m) = self.entries.get(k).and_then(|e| e.mail.as_ref()) {
+                keys.insert(m.key.clone());
+            }
+        }
+        for (k, e) in &self.entries {
+            if e.kind == JournalKind::Unit
+                && let Some(m) = &e.mail
+                && walked
+                    .unknown_levels
+                    .iter()
+                    .any(|level| super::at_or_under(k, level))
+            {
+                keys.insert(m.key.clone());
+            }
+        }
+        let _ = self.ctx.mail_keys.set(keys);
+    }
+
+    /// Keeps the read mail `read` until its derived parts are read (spec S3: its line is
+    /// appended only after every file it derived is written); its parts join the run's claims.
+    pub(super) fn hold(&mut self, mut read: ReadUnit) {
+        if let Some(m) = read.mail.as_mut() {
+            for c in m.claims.drain(..) {
+                merge_claim(&mut self.claims, c);
+            }
+        }
+        self.held.push(read);
+    }
+
+    /// The end of the mail phase: with no error and no stop the derived phase reads the parts
+    /// and the held mails are journalled; else the held mails get no line (they are read again
+    /// on resume) and the files they made are recorded for the removal step.
+    pub(super) fn after_mails(
+        &mut self,
+        error: Option<String>,
+        stopped: bool,
+    ) -> (Option<String>, bool) {
+        if self.held.is_empty() {
+            return (error, stopped);
+        }
+        if error.is_none() && !stopped && !self.ctx.request.cancel.is_cancelled() {
+            return match self.derived_phase() {
+                Ok(stopped) => (None, stopped),
+                Err(error) => (Some(error), false),
+            };
+        }
+        let released = self.release_held(Vec::new());
+        (error.or(released.err()), stopped)
+    }
+
+    /// The derived phase: every part the held mails claimed, read once each in id order on the
+    /// worker pool, with every name of the run (the claims' and those the run's other mail lines
+    /// give); the parts found in them in the next round, until none is left (the depth limit
+    /// ends the nesting). Then each held mail's line is finished and journalled, in address
+    /// order. Gives whether the run stopped.
+    fn derived_phase(&mut self) -> Result<bool, String> {
+        let ctx = self.ctx;
+        ctx.event(|| "derived phase".to_string());
+        // The names the run's other mail lines give (carried and unchanged mails).
+        let held: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
+        let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
+        if let Some(seen) = &self.seen {
+            for (a, e) in &self.entries {
+                if held.contains(a) || !seen.present.contains(a) || e.kind != JournalKind::Unit {
+                    continue;
+                }
+                for at in e.mail.iter().flat_map(|m| m.attachments.iter()) {
+                    if let Some(name) = &at.name {
+                        names
+                            .entry(format!("{ATTACHMENT_DIR}/{}", at.key))
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+            }
+        }
+        let mut done: BTreeMap<String, Part> = BTreeMap::new();
+        let mut made: Vec<WrittenFile> = Vec::new();
+        let ended: Result<bool, String> = loop {
+            if ctx.request.cancel.is_cancelled() {
+                break Ok(true);
+            }
+            let mut round: Vec<Claim> = Vec::new();
+            for (id, mut c) in std::mem::take(&mut self.claims) {
+                if c.kind == DerivedKind::Forward
+                    && (ctx.is_mail_key(&c.key) || self.read_keys.contains(&c.key))
+                {
+                    continue;
+                }
+                if let Some(more) = names.get(&id) {
+                    c.names.extend(more.iter().cloned());
+                }
+                if let Some(p) = done.get(&id) {
+                    if c.names.is_subset(&p.names) {
+                        continue;
+                    }
+                    c.names.extend(p.names.iter().cloned());
+                }
+                round.push(c);
+            }
+            if round.is_empty() {
+                break Ok(false);
+            }
+            let workers = ctx.opts.workers.clamp(1, round.len());
+            let mut feed = DerivedFeed {
+                ctx,
+                todo: round.into_iter(),
+                results: Vec::new(),
+                error: None,
+                stopped: false,
+            };
+            super::pool::run(workers, &mut feed, &|c| ctx.derive(c));
+            let DerivedFeed {
+                results,
+                error,
+                stopped,
+                ..
+            } = feed;
+            for (id, part, claims) in results {
+                made.extend(
+                    part.written
+                        .iter()
+                        .filter(|w| w.written == Written::Created)
+                        .cloned(),
+                );
+                done.insert(id, part);
+                for c in claims {
+                    merge_claim(&mut self.claims, c);
+                }
+            }
+            if let Some(error) = error {
+                break Err(error);
+            }
+            if stopped {
+                break Ok(true);
+            }
+        };
+        match ended {
+            Ok(false) => {}
+            Ok(true) => {
+                self.release_held(made)?;
+                return Ok(true);
+            }
+            Err(error) => {
+                let _ = self.release_held(made);
+                return Err(error);
+            }
+        }
+        let mut held = std::mem::take(&mut self.held);
+        held.sort_by(|a, b| a.entry.address.cmp(&b.entry.address));
+        let mut held = held.into_iter();
+        while let Some(read) = held.next() {
+            if let Err(error) = self.journal_read(finish_line(read, &done)) {
+                for rest in held {
+                    self.remove_unclaimed(&rest.entry.address, &rest.created);
+                }
+                return Err(error);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The held mails get no line (the run stops before their parts are read): the files they
+    /// and the derived phase made new (`made`) are recorded for the removal step, which moves
+    /// each one that no line names by then (a resumed run reads the mails again and names
+    /// them).
+    fn release_held(&mut self, mut made: Vec<WrittenFile>) -> Result<(), String> {
+        for read in std::mem::take(&mut self.held) {
+            made.extend(read.created);
+        }
+        self.claims.clear();
+        if made.is_empty() {
+            return Ok(());
+        }
+        self.record_left(&made)
     }
 }
 

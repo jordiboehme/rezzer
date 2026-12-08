@@ -15,8 +15,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use rezzer_collection::{
-    ConvertOptions, ConvertSource, Entry, JournalKind, ProgressCell, RunReport, TestHooks, convert,
-    header_blocks_read, mbox_bytes_split, members_unpacked, messages_hashed,
+    ConvertOptions, ConvertSource, Entry, JournalKind, ProgressCell, RunReport, RunStatus,
+    TestHooks, convert, derived_reads, header_blocks_read, mbox_bytes_split, members_unpacked,
+    messages_hashed,
 };
 use rezzer_model::Registry;
 use rezzer_pipeline::{Config, Pipeline, Request};
@@ -629,11 +630,9 @@ fn with_attachment(id: &str, name: &str, received: &str) -> String {
 }
 
 /// One attachment named by two mails (under two names): its document is the same whatever the
-/// worker count and the names of the files. Each mail writes the attachment's document with its
-/// own names, so the last writer decides; the derived phase of Task 18b reads it once with every
-/// name of the run.
+/// worker count and the names of the files. The derived phase reads it once, after every mail,
+/// with every name of the run (carry 1 of Task 18b).
 #[test]
-#[ignore = "order-free shared attachments come with the derived phase (Task 18b)"]
 fn a_shared_attachment_is_order_free() {
     let mut docs = Vec::new();
     for (a, b) in [("a.eml", "z.eml"), ("z.eml", "a.eml")] {
@@ -666,6 +665,11 @@ fn a_shared_attachment_is_order_free() {
         }
     }
     assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+    assert!(
+        docs[0].contains("one.txt") && docs[0].contains("two.txt"),
+        "{}",
+        docs[0]
+    );
 }
 
 /// Copies never remove each other's parts: the attachment the primary names stays when the
@@ -1842,4 +1846,687 @@ fn a_mail_kept_in_a_restored_zip_is_read_again() {
             assert_eq!(r.summary.read, 0, "{case}: {r:?}");
         }
     }
+}
+
+// Task 18b: the derived phase. Attachments and forwards are read once per run, after every mail
+// of the run, with every name the run gives them; a mail's line waits for them.
+
+/// A mail with the Message-ID `id`, the text `text`, the text attachments `attachments` (name
+/// and text) and the forwarded mails `forwards`.
+fn parts_mail(id: &str, text: &str, attachments: &[(&str, &str)], forwards: &[&str]) -> String {
+    let mut m = format!(
+        "Received: from mx.example.org by mail.example.org; Tue, 2 Jan 2024 08:00:00 +0000\r\n\
+         From: Anne <anne@example.org>\r\n\
+         To: bert@example.org\r\n\
+         Subject: Parts {id}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\n\
+         Message-ID: <{id}>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n\
+         --b1\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
+    );
+    for (name, body) in attachments {
+        m.push_str(&format!(
+            "--b1\r\nContent-Type: text/plain; charset=utf-8; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{body}\r\n"
+        ));
+    }
+    for inner in forwards {
+        m.push_str(&format!(
+            "--b1\r\nContent-Type: message/rfc822\r\n\r\n{inner}\r\n"
+        ));
+    }
+    m.push_str("--b1--\r\n");
+    m
+}
+
+/// The attachment keys the mail line of `address` names, in its order.
+fn attachment_keys(r: &RunReport, address: &str) -> Vec<String> {
+    final_lines(&r.run_dir)[address]
+        .mail
+        .as_ref()
+        .unwrap()
+        .attachments
+        .iter()
+        .map(|a| a.key.clone())
+        .collect()
+}
+
+/// Whether the line of `address` names the output `path`.
+fn names_output(r: &RunReport, address: &str, path: &str) -> bool {
+    final_lines(&r.run_dir)[address]
+        .outputs
+        .iter()
+        .any(|o| o.path == path)
+}
+
+/// Waits until `flag` is set, at most ten seconds.
+fn wait_for(flag: &std::sync::atomic::AtomicBool) {
+    let start = std::time::Instant::now();
+    while !flag.load(std::sync::atomic::Ordering::SeqCst)
+        && start.elapsed() < std::time::Duration::from_secs(10)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A stop between the mail phase and the derived phase leaves the mail without a line; the
+/// resumed run reads it again, writes its attachment, and its line names the attachment.
+#[test]
+fn stop_before_the_derived_phase_resumes_the_attachments() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = parts_mail(
+        "stop@example.org",
+        "See the file.",
+        &[("plan.txt", "The plan in a file.")],
+        &[],
+    );
+    put(&src, "Box/m.eml", m.as_bytes());
+    let mut o = opts(&src, &out, 2);
+    let cancel = o.request.cancel.clone();
+    let saw = Arc::new(AtomicBool::new(false));
+    {
+        let saw = saw.clone();
+        o.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "derived phase" {
+                saw.store(true, Ordering::SeqCst);
+                cancel.cancel();
+            }
+        }));
+    }
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert!(saw.load(Ordering::SeqCst), "no derived phase: {r:?}");
+    assert_eq!(r.status, RunStatus::Stopped, "{r:?}");
+    assert!(
+        mail_lines(&r.run_dir).is_empty(),
+        "{:#?}",
+        mail_lines(&r.run_dir)
+    );
+    assert!(
+        files_under(&out.join("attachment")).is_empty(),
+        "{:?}",
+        files_under(&out.join("attachment"))
+    );
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let keys = attachment_keys(&r, "src/Box/m.eml");
+    assert_eq!(keys.len(), 1);
+    let path = format!("attachment/{}.md", keys[0]);
+    assert!(names_output(&r, "src/Box/m.eml", &path), "{path}");
+    assert!(out.join(&path).is_file(), "{path}");
+}
+
+/// One attachment in ten mails is read once, after the mails; each mail links it and each
+/// mail line names its document, which lists the ten names.
+#[test]
+fn one_attachment_in_ten_mails_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    for n in 0..10 {
+        let m = parts_mail(
+            &format!("ten{n}@example.org"),
+            "The notes.",
+            &[(&format!("notes-{n}.txt"), "The same notes for all ten.")],
+            &[],
+        );
+        put(&src, &format!("Box/m{n}.eml"), m.as_bytes());
+    }
+    let o = opts(&src, &out, 4);
+    let (r, reads) = counted(derived_reads, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.read, 10, "{r:?}");
+    assert_eq!(reads.unwrap_or(1), 1, "derived reads");
+    let key = attachment_keys(&r, "src/Box/m0.eml").remove(0);
+    let path = format!("attachment/{key}.md");
+    let lines = mail_lines(&r.run_dir);
+    assert_eq!(lines.len(), 10);
+    let mut links = 0;
+    for (address, e) in &lines {
+        assert!(e.outputs.iter().any(|o| o.path == path), "{address}: {e:?}");
+        let doc = doc_of(&out, &e.mail.as_ref().unwrap().key);
+        links += doc
+            .matches(&format!("has_attachment [[attachment/{key}"))
+            .count();
+    }
+    assert_eq!(links, 10);
+    let doc = std::fs::read_to_string(out.join(&path)).unwrap();
+    for n in 0..10 {
+        assert!(doc.contains(&format!("notes-{n}.txt")), "{doc}");
+    }
+}
+
+/// One of two mails that name one attachment changes: it alone is read again, and the
+/// attachment's document keeps the name the unchanged mail gives it, as a fresh run writes it.
+#[test]
+fn attachment_names_survive_a_partial_rerun() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let a = |text: &str| parts_mail("a@example.org", text, &[("a.txt", "Shared bytes.")], &[]);
+    let b = parts_mail(
+        "b@example.org",
+        "Second.",
+        &[("b.txt", "Shared bytes.")],
+        &[],
+    );
+    put(&src, "Box/a.eml", a("First.").as_bytes());
+    put(&src, "Box/b.eml", b.as_bytes());
+    let o = opts(&src, &out, 2);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    let path = format!("attachment/{}.md", attachment_keys(&r, "src/Box/b.eml")[0]);
+    let first = std::fs::read_to_string(out.join(&path)).unwrap();
+    assert!(
+        first.contains("a.txt") && first.contains("b.txt"),
+        "{first}"
+    );
+    put(&src, "Box/a.eml", a("First, changed.").as_bytes());
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = std::fs::read_to_string(out.join(&path)).unwrap();
+    assert!(doc.contains("a.txt") && doc.contains("b.txt"), "{doc}");
+    assert_eq!(doc, first);
+    let fresh = tempfile::tempdir().unwrap();
+    convert(&mail_pipeline(), &opts(&src, fresh.path(), 1)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(fresh.path().join(&path)).unwrap(),
+        doc
+    );
+    assert!(names_output(&r, "src/Box/a.eml", &path));
+    assert!(names_output(&r, "src/Box/b.eml", &path));
+}
+
+/// A forward whose mail is also a unit of the run (a file in a folder, a member of a ZIP
+/// archive) is not read from the forward: the unit writes the document, its line alone names
+/// it, whatever the names and the worker count (carry 5).
+#[test]
+fn forward_that_is_also_a_unit_is_not_written_twice() {
+    let inner = msg(
+        "inner@example.org",
+        "carl@example.org",
+        "Tue, 2 Jan 2024 07:00:00 +0000",
+        "",
+        "The inner mail.",
+    );
+    let wrapper = parts_mail("wrap@example.org", "Forwarded.", &[], &[&inner]);
+    let key = key_of(&inner);
+    let path = format!("mail/{key}.md");
+    let mut docs = Vec::new();
+    for (a, b) in [("a.eml", "z.eml"), ("z.eml", "a.eml")] {
+        for workers in [1, 4] {
+            let case = format!("{a} {b} workers {workers}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            put(&src, &format!("Box/{a}"), wrapper.as_bytes());
+            put(&src, &format!("Inbox/{b}"), inner.as_bytes());
+            let o = opts(&src, &out, workers);
+            let (r, reads) = counted(derived_reads, || convert(&mail_pipeline(), &o).unwrap());
+            assert_eq!(r.summary.read, 2, "{case}: {r:?}");
+            assert_eq!(reads.unwrap_or(0), 0, "{case}");
+            assert!(names_output(&r, &format!("src/Inbox/{b}"), &path), "{case}");
+            assert!(!names_output(&r, &format!("src/Box/{a}"), &path), "{case}");
+            one_owner(&r, &out);
+            let doc = doc_of(&out, &key);
+            assert!(doc.contains("Inbox"), "{case}: {doc}");
+            docs.push(doc);
+        }
+    }
+    assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+    // The unit is a member of a ZIP archive.
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        put(&src, "Box/a.eml", wrapper.as_bytes());
+        put(&src, "inner.zip", &zip_with("inner.eml", inner.as_bytes()));
+        let o = opts(&src, &out, workers);
+        let (r, reads) = counted(derived_reads, || convert(&mail_pipeline(), &o).unwrap());
+        assert_eq!(r.summary.read, 2, "{r:?}");
+        assert_eq!(reads.unwrap_or(0), 0);
+        assert!(names_output(&r, "src/inner.zip/inner.eml", &path));
+        assert!(!names_output(&r, "src/Box/a.eml", &path));
+        one_owner(&r, &out);
+    }
+}
+
+/// The derived parts are spilled to `.rezzer/tmp/derived/` for the derived phase, and that
+/// folder is gone when the run ends; a crashed run's leftovers there go at the next run, and
+/// nothing else changes (carry 4).
+#[test]
+fn derived_spills_are_removed_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let m = parts_mail(
+        "spill@example.org",
+        "A file.",
+        &[("spill.txt", "Spilled.")],
+        &[],
+    );
+    put(&src, "Box/m.eml", m.as_bytes());
+    let spills = out.join("src/.rezzer/tmp/derived");
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let mut o = opts(&src, &out, 2);
+    {
+        let (seen, spills) = (seen.clone(), spills.clone());
+        o.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "derived phase" {
+                let names = std::fs::read_dir(&spills)
+                    .map(|d| {
+                        d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                seen.lock().unwrap().extend(names);
+            }
+        }));
+    }
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    let spilled = seen.lock().unwrap().clone();
+    assert_eq!(spilled.len(), 1, "{spilled:?}");
+    assert!(!spills.exists(), "{:?}", files_under(&spills));
+    // A crashed run left a spill; a file of the state folder is not the spill folder's.
+    let attachment = files_under(&out.join("attachment"));
+    let before: Vec<Vec<u8>> = attachment
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    put(&spills, "leftover", b"from a crashed run");
+    put(&out.join("src/.rezzer"), "keep.txt", b"not a spill");
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert!(!spills.exists(), "{:?}", files_under(&spills));
+    assert_eq!(
+        std::fs::read(out.join("src/.rezzer/keep.txt")).unwrap(),
+        b"not a spill"
+    );
+    let after: Vec<Vec<u8>> = attachment
+        .iter()
+        .map(|p| std::fs::read(p).unwrap())
+        .collect();
+    assert_eq!(before, after);
+}
+
+/// Carry 2 (Task 16-1 concern 1): one unit's clean-up runs while another mail that names the
+/// same attachment is in flight. The attachment is there at the end, named by every line that
+/// derived it, and its document lists their names (the failed mail's name is not one).
+#[test]
+fn a_mail_in_flight_keeps_its_attachment_through_another_units_cleanup() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    for (name, id) in [
+        ("b", "b@example.org"),
+        ("c", "c@example.org"),
+        ("x", "x@example.org"),
+    ] {
+        let m = parts_mail(
+            id,
+            "Shared.",
+            &[(&format!("{name}.txt"), "The same notes.")],
+            &[],
+        );
+        put(&src, &format!("Box/{name}.eml"), m.as_bytes());
+    }
+    let mut o = opts(&src, &out, 2);
+    let b_started = Arc::new(AtomicBool::new(false));
+    let x_journalled = Arc::new(AtomicBool::new(false));
+    {
+        let (b_started, x_journalled) = (b_started.clone(), x_journalled.clone());
+        o.hooks.before_read = Some(Arc::new(move |address: &str| {
+            if address == "src/Box/b.eml" {
+                b_started.store(true, Ordering::SeqCst);
+                wait_for(&x_journalled);
+            }
+        }));
+    }
+    {
+        let b_started = b_started.clone();
+        o.hooks.after_run_into = Some(Arc::new(move |address: &str| {
+            if address == "src/Box/x.eml" {
+                wait_for(&b_started);
+                panic!("a test makes the read of x stop");
+            }
+        }));
+    }
+    {
+        let x_journalled = x_journalled.clone();
+        o.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "append src/Box/x.eml" {
+                x_journalled.store(true, Ordering::SeqCst);
+            }
+        }));
+    }
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert!(b_started.load(Ordering::SeqCst) && x_journalled.load(Ordering::SeqCst));
+    let lines = final_lines(&r.run_dir);
+    let x = &lines["src/Box/x.eml"];
+    assert_eq!(x.completeness.as_deref(), Some("failed"), "{x:?}");
+    assert!(x.outputs.is_empty(), "{x:?}");
+    let path = format!("attachment/{}.md", attachment_keys(&r, "src/Box/b.eml")[0]);
+    assert!(out.join(&path).is_file(), "{path}");
+    assert!(names_output(&r, "src/Box/b.eml", &path));
+    assert!(names_output(&r, "src/Box/c.eml", &path));
+    let doc = std::fs::read_to_string(out.join(&path)).unwrap();
+    assert!(doc.contains("b.txt") && doc.contains("c.txt"), "{doc}");
+    assert!(!doc.contains("x.txt"), "{doc}");
+}
+
+/// Carry 3: a mail's own read writes no attachment; the derived phase is the only writer of
+/// `attachment/` and reads its parts in key order, whatever the worker count.
+#[test]
+fn the_derived_phase_alone_writes_attachments_in_key_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    for n in 0..6 {
+        let m = parts_mail(
+            &format!("order{n}@example.org"),
+            "Files.",
+            &[
+                (&format!("own-{n}.txt"), &format!("Own notes {n}.")),
+                ("shared.txt", "Shared notes."),
+            ],
+            &[],
+        );
+        put(&src, &format!("Box/m{n}.eml"), m.as_bytes());
+    }
+    let mut o = opts(&src, &out, 4);
+    let own: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let events: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    {
+        let own = own.clone();
+        o.hooks.mail_written = Some(Arc::new(
+            move |_: &str, _: &Path, written: &mut Vec<rezzer_pipeline::WrittenFile>| {
+                own.lock()
+                    .unwrap()
+                    .extend(written.iter().map(|w| w.path.clone()));
+            },
+        ));
+    }
+    {
+        let events = events.clone();
+        o.hooks.events = Some(Arc::new(move |what: &str| {
+            if what.starts_with("derived ") {
+                events.lock().unwrap().push(what.to_string());
+            }
+        }));
+    }
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    let own = own.lock().unwrap().clone();
+    assert!(!own.is_empty());
+    assert!(own.iter().all(|p| p.starts_with("mail/")), "{own:?}");
+    let events = events.lock().unwrap().clone();
+    assert_eq!(events.first().map(String::as_str), Some("derived phase"));
+    let reads: Vec<&String> = events[1..].iter().collect();
+    assert_eq!(reads.len(), 7, "{events:?}");
+    let mut sorted = reads.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(reads, sorted, "{events:?}");
+}
+
+/// Carry 4: a shared attachment stays while any line names it and moves with its last mail.
+#[test]
+fn a_shared_attachment_moves_only_with_its_last_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    for (name, id) in [("a", "move-a@example.org"), ("b", "move-b@example.org")] {
+        let m = parts_mail(
+            id,
+            "Shared.",
+            &[(&format!("{name}.txt"), "Moving notes.")],
+            &[],
+        );
+        put(&src, &format!("Box/{name}.eml"), m.as_bytes());
+    }
+    let o = opts(&src, &out, 2);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    let path = format!("attachment/{}.md", attachment_keys(&r, "src/Box/a.eml")[0]);
+    std::fs::remove_file(src.join("Box/a.eml")).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert!(out.join(&path).is_file(), "{path}");
+    assert!(names_output(&r, "src/Box/b.eml", &path));
+    std::fs::remove_file(src.join("Box/b.eml")).unwrap();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert!(!out.join(&path).exists(), "{path}");
+}
+
+/// Every counted step of a run, before and after it: mail and derived reads aside, header
+/// blocks, hashes, member unpacks and mbox bytes split.
+fn steps() -> [Option<u64>; 5] {
+    [
+        derived_reads(),
+        header_blocks_read(),
+        messages_hashed(),
+        members_unpacked(),
+        mbox_bytes_split(),
+    ]
+}
+
+/// Every file under `root` with its bytes and modification time, by relative path, without the
+/// run file (which records when a run ran).
+fn snapshot(root: &Path) -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+    files_under(root)
+        .into_iter()
+        .map(|p| {
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let meta = std::fs::symlink_metadata(&p).unwrap();
+            (rel, (std::fs::read(&p).unwrap(), meta.modified().unwrap()))
+        })
+        .filter(|(rel, _)| !rel.ends_with(".rezzer/run.json"))
+        .collect()
+}
+
+/// The paths whose bytes or modification time differ between two snapshots, or that only one
+/// has.
+fn changed(
+    a: &BTreeMap<String, (Vec<u8>, std::time::SystemTime)>,
+    b: &BTreeMap<String, (Vec<u8>, std::time::SystemTime)>,
+) -> Vec<String> {
+    let mut paths: Vec<String> = a.keys().chain(b.keys()).cloned().collect();
+    paths.sort();
+    paths.dedup();
+    paths
+        .into_iter()
+        .filter(|p| a.get(p) != b.get(p))
+        .map(|p| {
+            let bytes = |m: &BTreeMap<String, (Vec<u8>, std::time::SystemTime)>| {
+                m.get(&p).map(|(b, _)| b.clone())
+            };
+            let how = if bytes(a) == bytes(b) {
+                "time"
+            } else {
+                "bytes"
+            };
+            format!("{p} ({how})")
+        })
+        .collect()
+}
+
+/// The mbox file of the messages `ms`.
+fn mbox_of(ms: &[&str]) -> String {
+    ms.iter()
+        .map(|m| {
+            format!(
+                "From anne@example.org Mon Jan  1 10:00:00 2024\n{}\n",
+                m.replace("\r\n", "\n")
+            )
+        })
+        .collect()
+}
+
+/// The same store twice (a Maildir, an Apple Mail mailbox, an mbox file and a ZIP archive with
+/// mail, with a shared attachment and a forward): no file changes, the journal is byte-equal
+/// after compaction, and nothing is read, hashed, unpacked or split (carries 6 and 7).
+#[test]
+fn second_run_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let shared = |n: &str| (format!("{n}.txt"), "Notes every store has.".to_string());
+    let with = |id: &str, n: &str| {
+        let (name, body) = shared(n);
+        parts_mail(id, "Shared notes.", &[(&name, &body)], &[])
+    };
+    let inner = msg(
+        "forwarded@example.org",
+        "carl@example.org",
+        "Tue, 2 Jan 2024 07:00:00 +0000",
+        "",
+        "The forwarded mail.",
+    );
+    maildir(&src, "Mail");
+    put(
+        &src,
+        "Mail/cur/1.host:2,S",
+        with("md1@example.org", "maildir").as_bytes(),
+    );
+    put(
+        &src,
+        "Mail/cur/2.host:2,S",
+        parts_mail("md2@example.org", "Forwarding.", &[], &[&inner]).as_bytes(),
+    );
+    put(&src, "Apple.mbox/Info.plist", plist());
+    put(
+        &src,
+        "Apple.mbox/Messages/1.emlx",
+        &emlx(&with("apple1@example.org", "apple")),
+    );
+    let plain = msg("mbox1@example.org", "anne@example.org", "", "", "Plain.");
+    put(
+        &src,
+        "Lists.mbox",
+        mbox_of(&[&with("mbox2@example.org", "mbox"), &plain]).as_bytes(),
+    );
+    put(
+        &src,
+        "old.zip",
+        &zip_with("z.eml", with("zip1@example.org", "zip").as_bytes()),
+    );
+    let o = opts(&src, &out, 4);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!(r.summary.read, 6, "{r:?}");
+    let journal = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let before = snapshot(&out);
+    let mut again = opts(&src, &out, 4);
+    again.request.generated_at = Some("2026-12-08T10:00:00Z".to_string());
+    let appended: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    {
+        let appended = appended.clone();
+        again.hooks.journal_error = Some(Arc::new(move |key: &str| {
+            appended.lock().unwrap().push(key.to_string());
+            None
+        }));
+    }
+    let start = steps();
+    let r = convert(&mail_pipeline(), &again).unwrap();
+    let end = steps();
+    let appended = appended.lock().unwrap().clone();
+    assert!(appended.is_empty(), "lines appended: {appended:?}");
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(r.summary.removed, 0, "{r:?}");
+    for (n, (a, b)) in start.iter().zip(&end).enumerate() {
+        if let (Some(a), Some(b)) = (a, b) {
+            assert_eq!(b - a, 0, "counted step {n}");
+        }
+    }
+    assert_eq!(
+        std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+        journal
+    );
+    let after = snapshot(&out);
+    assert_eq!(changed(&before, &after), Vec::<String>::new());
+}
+
+/// Review Focus 2: a Maildir message whose flags change, and one that moves from `new/` to
+/// `cur/`, keep their units: nothing is read, removed or rewritten, and no line is added.
+#[test]
+fn flag_change_and_new_to_cur_keep_the_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    let fresh = parts_mail("new@example.org", "New.", &[("new.txt", "New notes.")], &[]);
+    let seen = msg("seen@example.org", "anne@example.org", "", "", "Seen.");
+    put(&src, "Mail/new/1.host", fresh.as_bytes());
+    put(&src, "Mail/cur/2.host:2,S", seen.as_bytes());
+    let o = opts(&src, &out, 2);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    let journal = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let before = snapshot(&out);
+    std::fs::rename(src.join("Mail/new/1.host"), src.join("Mail/cur/1.host:2,S")).unwrap();
+    std::fs::rename(
+        src.join("Mail/cur/2.host:2,S"),
+        src.join("Mail/cur/2.host:2,RS"),
+    )
+    .unwrap();
+    let appended: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let mut o = o;
+    {
+        let appended = appended.clone();
+        o.hooks.journal_error = Some(Arc::new(move |key: &str| {
+            appended.lock().unwrap().push(key.to_string());
+            None
+        }));
+    }
+    let (r, reads) = counted(derived_reads, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    let appended = appended.lock().unwrap().clone();
+    assert!(appended.is_empty(), "lines appended: {appended:?}");
+    assert_eq!((r.summary.read, r.summary.removed), (0, 0), "{r:?}");
+    assert_eq!(reads.unwrap_or(0), 0);
+    assert_eq!(
+        std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+        journal
+    );
+    let after = snapshot(&out);
+    assert_eq!(changed(&before, &after), Vec::<String>::new());
+}
+
+/// A new mail in a mailbox is the only mail read; its attachment is the only part read, and
+/// no file of the other mails changes.
+#[test]
+fn new_mail_in_a_mailbox_reads_only_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "Mail");
+    for n in 1..=3 {
+        let m = parts_mail(
+            &format!("old{n}@example.org"),
+            "Old.",
+            &[("old.txt", "Old shared notes.")],
+            &[],
+        );
+        put(&src, &format!("Mail/cur/{n}.host:2,S"), m.as_bytes());
+    }
+    let o = opts(&src, &out, 2);
+    convert(&mail_pipeline(), &o).unwrap();
+    let parts = |out: &Path| -> BTreeMap<String, (Vec<u8>, std::time::SystemTime)> {
+        snapshot(out)
+            .into_iter()
+            .filter(|(rel, _)| rel.starts_with("mail") || rel.starts_with("attachment"))
+            .collect()
+    };
+    let before = parts(&out);
+    let m = parts_mail(
+        "new4@example.org",
+        "New.",
+        &[("new.txt", "New notes only.")],
+        &[],
+    );
+    put(&src, "Mail/cur/4.host:2,S", m.as_bytes());
+    let (r, reads) = counted(derived_reads, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!((r.summary.read, r.summary.unchanged), (1, 3), "{r:?}");
+    assert_eq!(reads.unwrap_or(1), 1);
+    let after = parts(&out);
+    for (rel, file) in &before {
+        assert_eq!(after.get(rel), Some(file), "{rel}");
+    }
+    assert_eq!(after.len(), before.len() + 2, "{:?}", after.keys());
 }

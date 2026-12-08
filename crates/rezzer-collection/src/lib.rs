@@ -41,6 +41,8 @@ mod progress;
 mod state;
 mod walk;
 
+#[cfg(feature = "mail")]
+pub use engine::mail::derived_reads;
 pub use engine::{
     ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, plan_run,
 };

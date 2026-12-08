@@ -806,9 +806,17 @@ impl PartialFiles for AttachmentFiles {
 /// The partial files of a forward: the files of the outer `.emlx` under the forward's part id
 /// and a dot before the forward's own part ids (`2.` and `1` is `2.1`), as the outer mail
 /// numbers the parts of a `message/rfc822` part.
-struct ForwardFiles<'a> {
+pub struct ForwardFiles<'a> {
     files: &'a (dyn PartialFiles + Sync),
     prefix: String,
+}
+
+impl<'a> ForwardFiles<'a> {
+    /// The partial files `files` of the mail that holds a forward, seen with the forward's own
+    /// part ids: each id is asked for with `prefix` before it (see [`forward_prefix`]).
+    pub fn new(files: &'a (dyn PartialFiles + Sync), prefix: String) -> ForwardFiles<'a> {
+        ForwardFiles { files, prefix }
+    }
 }
 
 impl PartialFiles for ForwardFiles<'_> {
@@ -821,7 +829,7 @@ impl PartialFiles for ForwardFiles<'_> {
 /// The prefix of the part ids of the forward `d` in the mail whose own prefix is `holder`
 /// (`Some("")` for the file's mail when it has partial files): `None` when the holder has no
 /// partial files or `d` is no `message/rfc822` part of it.
-fn forward_prefix(holder: Option<&str>, d: &Derived) -> Option<String> {
+pub fn forward_prefix(holder: Option<&str>, d: &Derived) -> Option<String> {
     let id = d.part.as_deref()?;
     let holder = holder?;
     (d.kind == DerivedKind::Forward).then(|| format!("{holder}{id}."))

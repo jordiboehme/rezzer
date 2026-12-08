@@ -1646,11 +1646,12 @@ mod shared {
         assert!(out.join("attachment/stray.md").is_file());
     }
 
-    /// A mail read that fails after it wrote a new attachment removes its own document, and
-    /// records the attachment it leaves in the run root's line, so the removal step of the
-    /// same run moves it when no line names it. With `other`, another run names the attachment:
-    /// it stays and is counted as kept. Gives the attachment path, whether it is still in place,
-    /// the summary and the run root's pending outputs after the run.
+    /// A mail read that fails (a panic right after the mail's own document was written) under
+    /// the derived phase of Task 18b: it removes its own document, and it never wrote the
+    /// attachment (only the derived phase writes attachments, for the mails read): nothing is
+    /// left and nothing is recorded. With `other`, another run names the attachment, which is not
+    /// on disk. Gives the attachment path, whether it is in place, the summary and the run
+    /// root's pending outputs after the run.
     fn left_case(other: bool) -> (String, bool, rezzer_collection::Summary, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
@@ -1661,7 +1662,6 @@ mod shared {
         let r = convert(&p, &opts(&src, &probe)).unwrap();
         let (attachment, _) = mail_outputs(&r.run_dir);
         if other {
-            // B names the attachment, which is not on disk yet: A's read makes it new.
             hand_run(&out, "b", None, &[naming_line("b", &attachment)]);
         }
         let hooks = TestHooks {
@@ -1690,47 +1690,63 @@ mod shared {
 
     /// A recorded left file that was replaced by a different file of the same name before the
     /// removal step (another writer, a single-file conversion) is not the file the record is
-    /// about: it stays, and the record is dropped.
+    /// about: it stays, and the record is dropped. The record comes from a run that stopped
+    /// between the mail phase and the derived phase: the mail's new document has no line yet.
     #[test]
     fn a_recorded_file_that_changed_stays() {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("out");
         let src = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
-        std::fs::write(src.join("z.txt"), "zulu\n").unwrap();
         let p = mail_pipeline(Config::default());
         let probe = dir.path().join("probe");
         let r = convert(&p, &opts(&src, &probe)).unwrap();
-        let (attachment, _) = mail_outputs(&r.run_dir);
-        let target = out.join(&attachment);
-        let hooks = TestHooks {
-            after_run_into: Some(Arc::new(|address: &str| {
-                if address == "src1/m.eml" {
-                    panic!("the read stops here");
-                }
-            })),
-            // The mail is read before z.txt (address order, one worker): its attachment is on
-            // disk and recorded by then.
-            before_read: Some(Arc::new(move |address: &str| {
-                if address == "src1/z.txt" {
-                    std::fs::write(&target, "another file\n").unwrap();
-                }
-            })),
-            ..TestHooks::default()
-        };
-        let r = convert(
-            &p,
-            &ConvertOptions {
-                hooks,
-                ..opts(&src, &out)
-            },
-        )
-        .unwrap();
+        let (_, doc) = mail_outputs(&r.run_dir);
+        let mut stopping = opts(&src, &out);
+        let cancel = stopping.request.cancel.clone();
+        stopping.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "derived phase" {
+                cancel.cancel();
+            }
+        }));
+        let r = convert(&p, &stopping).unwrap();
+        assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+        assert_eq!(root_pending(&r.run_dir, "src1"), std::slice::from_ref(&doc));
+        std::fs::write(out.join(&doc), "another file\n").unwrap();
+        std::fs::remove_file(src.join("m.eml")).unwrap();
+        let r = convert(&p, &opts(&src, &out)).unwrap();
         assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
         assert_eq!(
-            std::fs::read_to_string(out.join(&attachment)).unwrap(),
+            std::fs::read_to_string(out.join(&doc)).unwrap(),
             "another file\n"
         );
-        assert!(!r.run_dir.join(".rezzer/removed").join(&attachment).exists());
+        assert!(!r.run_dir.join(".rezzer/removed").join(&doc).exists());
+        assert!(root_pending(&r.run_dir, "src1").is_empty());
+    }
+
+    /// A stop between the mail phase and the derived phase records the mail's new document; a
+    /// complete run after it that no longer has the mail moves it (it is unchanged).
+    #[test]
+    fn a_document_a_stop_left_is_moved_when_its_mail_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let src = source(dir.path(), "src1", &mail(MAIL_ONE, SHARED));
+        let p = mail_pipeline(Config::default());
+        let mut stopping = opts(&src, &out);
+        let cancel = stopping.request.cancel.clone();
+        stopping.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "derived phase" {
+                cancel.cancel();
+            }
+        }));
+        let r = convert(&p, &stopping).unwrap();
+        assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+        let pending = root_pending(&r.run_dir, "src1");
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(out.join(&pending[0]).is_file());
+        std::fs::remove_file(src.join("m.eml")).unwrap();
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert!(!out.join(&pending[0]).exists());
         assert!(root_pending(&r.run_dir, "src1").is_empty());
     }
 
@@ -1801,7 +1817,7 @@ mod shared {
     }
 
     #[test]
-    fn a_shared_file_a_failed_read_leaves_is_recorded_and_moved() {
+    fn a_failed_read_leaves_no_shared_file() {
         let (attachment, there, summary, pending) = left_case(false);
         assert!(!there, "{attachment}");
         assert_eq!(summary.shared_kept, 0);
@@ -1809,10 +1825,10 @@ mod shared {
     }
 
     #[test]
-    fn a_shared_file_a_failed_read_leaves_stays_while_another_run_names_it() {
-        let (_, there, summary, pending) = left_case(true);
-        assert!(there);
-        assert_eq!(summary.shared_kept, 1);
+    fn a_failed_read_leaves_no_shared_file_while_another_run_names_it() {
+        let (attachment, there, summary, pending) = left_case(true);
+        assert!(!there, "{attachment}");
+        assert_eq!(summary.shared_kept, 0);
         assert!(pending.is_empty(), "{pending:?}");
     }
 

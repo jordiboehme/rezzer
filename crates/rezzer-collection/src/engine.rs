@@ -900,6 +900,14 @@ struct Ctx<'a> {
     /// setting and the From addresses of the Sent mailboxes, see `mail::plan_mail`).
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
     mail_accounts: std::sync::OnceLock<Vec<String>>,
+    /// The hashes of the derived parts spilled in this run (see `mail::DERIVED_DIR`): the first
+    /// claim of a part writes its bytes, later ones only add their names.
+    #[cfg(feature = "mail")]
+    spilled: Mutex<HashSet<String>>,
+    /// The keys of the mail units of this run, set after the copy choice: a forward with one of
+    /// them is that unit's mail, never read from the forward.
+    #[cfg(feature = "mail")]
+    mail_keys: std::sync::OnceLock<HashSet<String>>,
 }
 
 /// The run on the calling thread: the journal and the counts. Only this thread appends to the
@@ -975,6 +983,16 @@ struct Run<'a> {
     /// the old line's outputs, so the mail's document waits for the copy's read.
     #[cfg(feature = "mail")]
     inherit: HashMap<String, String>,
+    /// Mails read with derived parts, waiting for the derived phase (spec S3: a mail's line is
+    /// appended only after every file it derived is written).
+    #[cfg(feature = "mail")]
+    held: Vec<ReadUnit>,
+    /// The derived parts the held mails claimed, by id (see `mail::Claim`).
+    #[cfg(feature = "mail")]
+    claims: BTreeMap<String, mail::Claim>,
+    /// The keys of the mails read in this run: a forward with one of them is not read.
+    #[cfg(feature = "mail")]
+    read_keys: HashSet<String>,
 }
 
 /// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
@@ -1253,6 +1271,9 @@ struct ReadUnit {
     /// The files were made in the output root (a mail unit), not in `out`.
     at_root: bool,
     created: Vec<WrittenFile>,
+    /// A mail unit's derived parts and its own document's counts (see `mail::MailRead`).
+    #[cfg(feature = "mail")]
+    mail: Option<Box<mail::MailRead>>,
 }
 
 /// What became of one unit on its worker.
@@ -1616,6 +1637,10 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         made: Mutex::new(BTreeSet::from([plan.leaf.clone()])),
         halt: AtomicBool::new(false),
         mail_accounts: std::sync::OnceLock::new(),
+        #[cfg(feature = "mail")]
+        spilled: Mutex::new(HashSet::new()),
+        #[cfg(feature = "mail")]
+        mail_keys: std::sync::OnceLock::new(),
     };
     let mut r = Run {
         ctx: &ctx,
@@ -1649,8 +1674,17 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         force_walk: HashSet::new(),
         #[cfg(feature = "mail")]
         inherit: HashMap::new(),
+        #[cfg(feature = "mail")]
+        held: Vec::new(),
+        #[cfg(feature = "mail")]
+        claims: BTreeMap::new(),
+        #[cfg(feature = "mail")]
+        read_keys: HashSet::new(),
     };
     let ended = r.work();
+    // The derived parts' spills are of this run only.
+    #[cfg(feature = "mail")]
+    mail::remove_spills(&ctx.tmp);
     let clean = matches!(ended, Ok(false));
     let (status, message) = match ended {
         Ok(false) => (RunStatus::Done, None),
@@ -2080,6 +2114,8 @@ impl Ctx<'_> {
             out: Some(out),
             at_root: false,
             created,
+            #[cfg(feature = "mail")]
+            mail: None,
         }))
     }
 
@@ -2301,6 +2337,8 @@ fn failed<'w>(mut e: Entry, why: String) -> Done<'w> {
         out: None,
         at_root: false,
         created: Vec::new(),
+        #[cfg(feature = "mail")]
+        mail: None,
     }))
 }
 
@@ -3417,6 +3455,8 @@ impl Run<'_> {
         if walked.cancelled || ctx.request.cancel.is_cancelled() {
             return Ok(true);
         }
+        #[cfg(feature = "mail")]
+        self.set_mail_keys(&walked, &carried);
         self.allow_appends(&walked)?;
 
         for level in &walked.levels {
@@ -3439,6 +3479,21 @@ impl Run<'_> {
                 if previous.kind == JournalKind::Level {
                     e.outputs = previous.outputs.clone();
                     e.pending = previous.pending.clone();
+                    // A container walked at the stamp its line already holds (a mailbox or an
+                    // archive with mail is walked every run) keeps it: the line stays as it
+                    // is, and an unchanged store appends nothing (Review Focus 2). A stamp
+                    // that differs, or other settings, are stored only by a run that read all
+                    // of it (`stamp_containers`).
+                    if previous.settings == ctx.settings
+                        && self.containers.iter().any(|(a, stamp, size)| {
+                            *a == level.address
+                                && *stamp == previous.stamp
+                                && *size == previous.size
+                        })
+                    {
+                        e.stamp.clone_from(&previous.stamp);
+                        e.size = previous.size;
+                    }
                 } else {
                     // A file that is a level now (a text file replaced by an archive of its
                     // name): its old outputs wait in `pending` for the removal.
@@ -3557,6 +3612,9 @@ impl Run<'_> {
         let most = feed.mbox_handles.most.load(Ordering::SeqCst);
         MBOX_HANDLES_MOST.with(|c| c.set(most));
         drop(feed);
+        // The derived phase: the parts of the mails read, each once.
+        #[cfg(feature = "mail")]
+        let (error, stopped) = self.after_mails(error, stopped);
         match error {
             Some(error) => Err(error),
             None if stopped || ctx.request.cancel.is_cancelled() => Ok(true),
@@ -3891,6 +3949,148 @@ impl Run<'_> {
     }
 }
 
+impl Run<'_> {
+    /// Removes the files of `created` (made under the output root by the read of the unit
+    /// `address`) that no line names: no line appended in this run and no old line of another
+    /// unit. The line of `address` itself does not count: it is being replaced.
+    ///
+    /// Gives the files it meant to remove that are still there (a removal that failed), for
+    /// [`Run::record_left`].
+    fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) -> Vec<WrittenFile> {
+        let named = |path: &str| {
+            self.entries
+                .values()
+                .any(|e| e.address != address && e.named_paths().any(|p| p == path))
+        };
+        let free: Vec<WrittenFile> = created
+            .iter()
+            .filter(|w| !named(&w.path))
+            .cloned()
+            .collect();
+        let root = &self.ctx.out_root;
+        remove_created_at_root(root, &free);
+        free.into_iter()
+            .filter(|w| {
+                let parts: Vec<&str> = w.path.split('/').collect();
+                let Some((name, dirs)) = parts.split_last() else {
+                    return false;
+                };
+                let mut there = false;
+                in_folder(root, dirs, |folder| {
+                    there = folder.kind(OsStr::new(name)).ok().flatten().is_some();
+                });
+                there
+            })
+            .collect()
+    }
+
+    /// Records the files `left` in the shared folders, that a mail read made and that no line
+    /// of this run may name, in the pending outputs of the run root's line: the removal step
+    /// then moves each one that no line of any journal names (see the removal module). Nothing
+    /// is recorded after a journal write failed; the files then stay on disk, which is safe.
+    fn record_left(&mut self, left: &[WrittenFile]) -> Result<(), String> {
+        let shared = |path: &str| {
+            let top = path.split('/').next().unwrap_or_default();
+            path.contains('/') && (top == MAIL_DIR || top == ATTACHMENT_DIR)
+        };
+        if self.journal_broken || left.is_empty() {
+            return Ok(());
+        }
+        let Some(mut root) = self.entries.get(&self.leaf).cloned() else {
+            return Ok(());
+        };
+        let mut added = false;
+        for w in left.iter().filter(|w| shared(&w.path)) {
+            if root.named_paths().any(|p| p == w.path) {
+                continue;
+            }
+            root.pending.push(Output {
+                path: w.path.clone(),
+                sha256: w.sha256.clone(),
+            });
+            added = true;
+        }
+        if !added {
+            return Ok(());
+        }
+        root.pending.sort_by(|a, b| a.path.cmp(&b.path));
+        self.record(root)
+    }
+
+    /// Journals the line of the unit read as `read`: the old read copy of a mail becomes a copy
+    /// line right before it, the outputs the unit no longer names wait in its `pending`, and
+    /// the counts go up. A line that cannot be journalled leaves no file that no line names;
+    /// the error stops the run.
+    fn journal_read(&mut self, read: ReadUnit) -> Result<(), String> {
+        let ReadUnit {
+            entry,
+            completeness,
+            out,
+            at_root,
+            created,
+            ..
+        } = read;
+        let address = entry.address.clone();
+        // A line that cannot be journalled leaves no file that no line names.
+        let unclaimed = |run: &Self, out: Option<Folder>| {
+            if let Some(out) = &out {
+                remove_created(out, &created);
+            } else if at_root {
+                run.remove_unclaimed(&address, &created);
+            }
+        };
+        if self.journal_broken {
+            unclaimed(self, out);
+            return Ok(());
+        }
+        let mut entry = entry;
+        // A unit whose source moved between an archive and a folder of the same name (a
+        // member stamp before, a file stamp now, or the other way): the old unit is gone, its
+        // output replaced by the new one. A not-read line in between (a held first read) keeps
+        // the stamp of the last read, so it counts here too.
+        let kind = |stamp: &str| stamp.split(':').next().unwrap_or_default().to_string();
+        let moved = self.entries.get(&entry.address).is_some_and(|old| {
+            matches!(old.kind, JournalKind::Unit | JournalKind::NotRead)
+                && !old.stamp.is_empty()
+                && kind(&old.stamp) != kind(&entry.stamp)
+        });
+        // The old read copy of this mail becomes a copy line right before this line, and only
+        // when this read wrote the mail's document: else it keeps owning it.
+        if let Some(demoted) = self.demote.remove(&entry.address) {
+            let main = entry
+                .mail
+                .as_ref()
+                .map(|m| format!("{MAIL_DIR}/{}.md", m.key));
+            if main.is_some_and(|main| entry.outputs.iter().any(|o| o.path == main)) {
+                for mut copy in demoted {
+                    self.carry_pending(&mut copy);
+                    if let Err(error) = self.record(copy) {
+                        unclaimed(self, out);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.carry_pending(&mut entry);
+        if let Err(error) = self.record(entry) {
+            unclaimed(self, out);
+            return Err(error);
+        }
+        let summary = &mut self.summary;
+        summary.read += 1;
+        if moved {
+            summary.removed += 1;
+        }
+        match completeness {
+            Completeness::Complete => {}
+            Completeness::Partial => summary.partial += 1,
+            Completeness::Failed => summary.failed += 1,
+        }
+        self.ctx.opts.progress.advance(1, &self.summary);
+        Ok(())
+    }
+}
+
 /// The calling thread's side of the pool: gives the units to read one by one and journals
 /// what the workers give back.
 struct Feeder<'r, 'a, 'w> {
@@ -3926,72 +4126,17 @@ struct Feeder<'r, 'a, 'w> {
 }
 
 impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
-    /// Removes the files of `created` (made under the output root by the read of the unit
-    /// `address`) that no line names: no line appended in this run and no old line of another
-    /// unit. The line of `address` itself does not count: it is being replaced.
-    ///
-    /// Gives the files it meant to remove that are still there (a removal that failed), for
-    /// [`Feeder::record_left`].
+    /// [`Run::remove_unclaimed`].
     fn remove_unclaimed(&self, address: &str, created: &[WrittenFile]) -> Vec<WrittenFile> {
-        let named = |path: &str| {
-            self.run
-                .entries
-                .values()
-                .any(|e| e.address != address && e.named_paths().any(|p| p == path))
-        };
-        let free: Vec<WrittenFile> = created
-            .iter()
-            .filter(|w| !named(&w.path))
-            .cloned()
-            .collect();
-        let root = &self.run.ctx.out_root;
-        remove_created_at_root(root, &free);
-        free.into_iter()
-            .filter(|w| {
-                let parts: Vec<&str> = w.path.split('/').collect();
-                let Some((name, dirs)) = parts.split_last() else {
-                    return false;
-                };
-                let mut there = false;
-                in_folder(root, dirs, |folder| {
-                    there = folder.kind(OsStr::new(name)).ok().flatten().is_some();
-                });
-                there
-            })
-            .collect()
+        self.run.remove_unclaimed(address, created)
     }
 
-    /// Records the files `left` in the shared folders, that a mail read made and that no line
-    /// of this run may name, in the pending outputs of the run root's line: the removal step
-    /// then moves each one that no line of any journal names (see the removal module). Nothing
-    /// is recorded after a journal write failed; the files then stay on disk, which is safe.
+    /// [`Run::record_left`]; nothing after a journal write failed.
     fn record_left(&mut self, left: &[WrittenFile]) {
-        let shared = |path: &str| {
-            let top = path.split('/').next().unwrap_or_default();
-            path.contains('/') && (top == MAIL_DIR || top == ATTACHMENT_DIR)
-        };
-        if self.journal_broken || left.is_empty() {
+        if self.journal_broken {
             return;
         }
-        let Some(mut root) = self.run.entries.get(&self.run.leaf).cloned() else {
-            return;
-        };
-        let mut added = false;
-        for w in left.iter().filter(|w| shared(&w.path)) {
-            if root.named_paths().any(|p| p == w.path) {
-                continue;
-            }
-            root.pending.push(Output {
-                path: w.path.clone(),
-                sha256: w.sha256.clone(),
-            });
-            added = true;
-        }
-        if !added {
-            return;
-        }
-        root.pending.sort_by(|a, b| a.path.cmp(&b.path));
-        let recorded = self.run.record(root);
+        let recorded = self.run.record_left(left);
         self.journal(recorded);
     }
 
@@ -4287,72 +4432,23 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
     fn take(&mut self, done: Done<'w>) {
         match done {
             Done::Read(read) => {
-                let ReadUnit {
-                    entry,
-                    completeness,
-                    out,
-                    at_root,
-                    created,
-                } = *read;
-                let address = entry.address.clone();
-                // A line that cannot be journalled leaves no file that no line names.
-                let unclaimed = |feeder: &Self, out: Option<Folder>| {
-                    if let Some(out) = &out {
-                        remove_created(out, &created);
-                    } else if at_root {
-                        feeder.remove_unclaimed(&address, &created);
-                    }
-                };
                 if self.journal_broken {
-                    unclaimed(self, out);
+                    let _ = self.run.journal_read(*read);
                     return;
                 }
-                let mut entry = entry;
-                // A unit whose source moved between an archive and a folder of the same name
-                // (a member stamp before, a file stamp now, or the other way): the old unit is
-                // gone, its output replaced by the new one. A not-read line in between (a held
-                // first read) keeps the stamp of the last read, so it counts here too.
-                let kind = |stamp: &str| stamp.split(':').next().unwrap_or_default().to_string();
-                let moved = self.run.entries.get(&entry.address).is_some_and(|old| {
-                    matches!(old.kind, JournalKind::Unit | JournalKind::NotRead)
-                        && !old.stamp.is_empty()
-                        && kind(&old.stamp) != kind(&entry.stamp)
-                });
-                // The old read copy of this mail becomes a copy line right before this line,
-                // and only when this read wrote the mail's document: else it keeps owning it.
-                if let Some(demoted) = self.run.demote.remove(&entry.address) {
-                    let main = entry
-                        .mail
-                        .as_ref()
-                        .map(|m| format!("{MAIL_DIR}/{}.md", m.key));
-                    if main.is_some_and(|main| entry.outputs.iter().any(|o| o.path == main)) {
-                        for mut copy in demoted {
-                            self.run.carry_pending(&mut copy);
-                            let recorded = self.run.record(copy);
-                            if !self.journal(recorded) {
-                                unclaimed(self, out);
-                                return;
-                            }
-                        }
+                // A mail whose derived parts are not read yet waits for the derived phase.
+                #[cfg(feature = "mail")]
+                {
+                    if let Some(key) = read.entry.mail.as_ref().map(|m| m.key.clone()) {
+                        self.run.read_keys.insert(key);
+                    }
+                    if read.mail.as_ref().is_some_and(|m| !m.keys.is_empty()) {
+                        self.run.hold(*read);
+                        return;
                     }
                 }
-                self.run.carry_pending(&mut entry);
-                let recorded = self.run.record(entry);
-                if !self.journal(recorded) {
-                    unclaimed(self, out);
-                    return;
-                }
-                let summary = &mut self.run.summary;
-                summary.read += 1;
-                if moved {
-                    summary.removed += 1;
-                }
-                match completeness {
-                    Completeness::Complete => {}
-                    Completeness::Partial => summary.partial += 1,
-                    Completeness::Failed => summary.failed += 1,
-                }
-                self.run.ctx.opts.progress.advance(1, &self.run.summary);
+                let recorded = self.run.journal_read(*read);
+                self.journal(recorded);
             }
             Done::Settled(item, why, what) => {
                 if self.journal_broken {
