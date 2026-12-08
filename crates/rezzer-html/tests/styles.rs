@@ -1,0 +1,377 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! Style sheets of a page (spec 14): `style` elements by scope (the document, each shadow
+//! root), style sheet parts a `link rel=stylesheet` or an `@import` resolves to, and the style
+//! sheets that are listed, not read.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+
+use htmlparts::Caps;
+use rezzer_html::{Body, BodyInput, BodyState, Chrome, PartMiss, PartRef, PartResolver, read_body};
+use rezzer_limits::{Budget, Limits};
+use rezzer_model::{Block, LossReason, plain_text};
+
+#[derive(Default)]
+struct Parts {
+    by_address: BTreeMap<String, (String, Vec<u8>)>,
+    cut: BTreeMap<String, u64>,
+    calls: Cell<u64>,
+}
+
+impl Parts {
+    fn with(mut self, address: &str, id: &str, css: &str) -> Self {
+        self.by_address
+            .insert(address.into(), (id.into(), css.as_bytes().to_vec()));
+        self
+    }
+
+    fn cut(mut self, address: &str, size: u64) -> Self {
+        self.cut.insert(address.into(), size);
+        self
+    }
+}
+
+impl PartResolver for Parts {
+    fn resolve(&self, written: &str, resolved: &str) -> Result<PartRef<'_>, PartMiss> {
+        self.calls.set(self.calls.get() + 1);
+        if let Some(&size) = self.cut.get(resolved) {
+            return Err(PartMiss::Cut { size });
+        }
+        let (id, bytes) = self
+            .by_address
+            .get(resolved)
+            .or_else(|| self.by_address.get(written))
+            .ok_or(PartMiss::NotFound)?;
+        Ok(PartRef {
+            id: id.clone(),
+            media_type: "text/css".into(),
+            charset: None,
+            bytes,
+        })
+    }
+}
+
+const BASE: &str = "https://example.org/p/";
+
+fn read_with(html: &str, parts: Option<&Parts>, caps: &Caps) -> Body {
+    let input = BodyInput {
+        bytes: html.as_bytes(),
+        name: "page.html",
+        transport_charset: None,
+        declared_mime: None,
+        base: parts.map(|_| BASE),
+        resolver: parts.map(|p| p as &dyn PartResolver),
+        anchor_prefix: "",
+        asset_prefix: "",
+        loss_prefix: "",
+        chrome: Chrome::Off,
+        extract_assets: false,
+        caps,
+    };
+    read_body(
+        &input,
+        &mut BodyState::default(),
+        &Budget::new(Limits::default()),
+    )
+}
+
+fn read(html: &str) -> Body {
+    read_with(html, None, &Caps::default())
+}
+
+fn read_parts(html: &str, parts: &Parts) -> Body {
+    read_with(html, Some(parts), &Caps::default())
+}
+
+/// The text of every paragraph and heading, in order, one per line.
+fn text(body: &Body) -> String {
+    fn walk(blocks: &[Block], out: &mut Vec<String>) {
+        for b in blocks {
+            match b {
+                Block::Paragraph { inlines, .. } | Block::Heading { inlines, .. } => {
+                    out.push(plain_text(inlines))
+                }
+                Block::Section { blocks, .. } => walk(blocks, out),
+                _ => out.push(format!("{b:?}")),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&body.blocks, &mut out);
+    out.join("\n")
+}
+
+fn loss<'a>(body: &'a Body, why: LossReason, needle: &str) -> Option<&'a rezzer_model::Loss> {
+    body.losses
+        .iter()
+        .find(|l| l.why == why && l.what.contains(needle))
+}
+
+#[test]
+fn shadow_style_hides_only_inside_its_root() {
+    let body = read(
+        "<style>.doc{display:none}</style>\
+         <my-el><template shadowrootmode=open><style>.x{display:none}</style>\
+         <p class=x>SHADOWHIDDEN</p><p class=doc>SHADOWDOC</p><slot></slot></template>\
+         <p class=x>SLOTTEDX</p></my-el>\
+         <p class=x>LIGHTX</p><p class=doc>DOCHIDDEN</p>",
+    );
+    let t = text(&body);
+    // The shadow sheet hides inside its tree only; the document sheet does not reach into it.
+    assert!(
+        !t.contains("SHADOWHIDDEN") && !t.contains("DOCHIDDEN"),
+        "{t}"
+    );
+    assert!(t.contains("SHADOWDOC"), "{t}");
+    // A slotted light child is in the document tree: the shadow sheet does not reach it.
+    assert!(t.contains("SLOTTEDX") && t.contains("LIGHTX"), "{t}");
+    assert_eq!(
+        t.lines().collect::<Vec<_>>(),
+        ["SHADOWDOC", "SLOTTEDX", "LIGHTX"]
+    );
+}
+
+#[test]
+fn stylesheet_part_hides_content_and_is_used() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}s.css"), "css1", ".ad{display:none}")
+        .with(&format!("{BASE}print.css"), "css2", ".k{display:none}")
+        .with(&format!("{BASE}alt.css"), "css3", ".alt{display:none}");
+    let body = read_parts(
+        "<head><link rel=stylesheet href=s.css>\
+         <link rel=stylesheet media=print href=print.css>\
+         <link rel=\"alternate stylesheet\" title=Alt href=alt.css></head>\
+         <p class=ad>ADTEXT</p><p class=k>PRINTKEPT</p><p class=alt>ALTKEPT</p><p>KEPT</p>",
+        &parts,
+    );
+    let t = text(&body);
+    assert!(!t.contains("ADTEXT"), "{t}");
+    // A print sheet hides nothing on screen; an alternate sheet is off until chosen.
+    assert!(
+        t.contains("PRINTKEPT") && t.contains("ALTKEPT") && t.contains("KEPT"),
+        "{t}"
+    );
+    assert_eq!(body.used_parts, ["css1", "css2"]);
+    assert!(
+        loss(&body, LossReason::Unsupported, "ADTEXT").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+#[test]
+fn a_link_inside_a_shadow_root_styles_that_root() {
+    let parts = Parts::default().with(&format!("{BASE}w.css"), "w", ".x{display:none}");
+    let body = read_parts(
+        "<my-el><template shadowrootmode=open><link rel=stylesheet href=w.css>\
+         <p class=x>SHADOWX</p><slot></slot></template><p class=x>SLOTX</p></my-el>\
+         <p class=x>LIGHTX</p>",
+        &parts,
+    );
+    let t = text(&body);
+    assert!(!t.contains("SHADOWX"), "{t}");
+    assert!(t.contains("SLOTX") && t.contains("LIGHTX"), "{t}");
+    assert_eq!(body.used_parts, ["w"]);
+}
+
+#[test]
+fn import_loop_between_parts_ends() {
+    let parts = Parts::default()
+        .with(
+            &format!("{BASE}a.css"),
+            "a",
+            "@import \"b.css\"; .a{display:none}",
+        )
+        .with(
+            &format!("{BASE}b.css"),
+            "b",
+            "@import url(a.css); @import 'b.css'; .b{display:none}",
+        );
+    let body = read_parts(
+        "<link rel=stylesheet href=a.css><style>@import 'a.css';</style>\
+         <p class=a>ATEXT</p><p class=b>BTEXT</p><p>KEPT</p>",
+        &parts,
+    );
+    let t = text(&body);
+    assert_eq!(t, "KEPT");
+    assert_eq!(body.used_parts, ["a", "b"]);
+    // Each part is read once: its address is looked up once.
+    assert_eq!(parts.calls.get(), 2);
+}
+
+#[test]
+fn import_depth_both_ways() {
+    let parts = Parts::default()
+        .with(
+            &format!("{BASE}one.css"),
+            "one",
+            "@import \"two.css\"; .one{display:none}",
+        )
+        .with(&format!("{BASE}two.css"), "two", ".two{display:none}")
+        .with(&format!("{BASE}solo.css"), "solo", ".solo{display:none}");
+    let caps = Caps {
+        max_import_depth: 1,
+        ..Caps::default()
+    };
+    // Two levels: the first is read, the second is past the limit and named.
+    let body = read_with(
+        "<style>@import \"one.css\";</style><p class=one>ONE</p><p class=two>TWO</p>",
+        Some(&parts),
+        &caps,
+    );
+    let t = text(&body);
+    assert!(!t.contains("ONE") && t.contains("TWO"), "{t}");
+    assert_eq!(body.used_parts, ["one"]);
+    let l = loss(&body, LossReason::Limit, "two.css").expect("a limit loss");
+    assert!(l.what.contains("1 level"), "{}", l.what);
+    // One level: read, no limit loss.
+    let body = read_with(
+        "<style>@import \"solo.css\";</style><p class=solo>SOLO</p><p>KEPT</p>",
+        Some(&parts),
+        &caps,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert_eq!(body.used_parts, ["solo"]);
+    assert!(
+        !body.losses.iter().any(|l| l.why == LossReason::Limit),
+        "{:?}",
+        body.losses
+    );
+    // The same two levels under a limit of 2: both read.
+    let caps = Caps {
+        max_import_depth: 2,
+        ..Caps::default()
+    };
+    let body = read_with(
+        "<style>@import \"one.css\";</style><p class=one>ONE</p><p class=two>TWO</p><p>KEPT</p>",
+        Some(&parts),
+        &caps,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert_eq!(body.used_parts, ["one", "two"]);
+}
+
+#[test]
+fn a_cut_part_is_a_limit_loss_with_its_address() {
+    let parts = Parts::default().cut(&format!("{BASE}big.css"), 99_000_000);
+    let body = read_parts(
+        "<link rel=stylesheet href=big.css><p class=x>KEPT</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "KEPT");
+    let l = loss(&body, LossReason::Limit, "big.css").expect("a limit loss");
+    assert!(l.what.contains("99000000"), "{}", l.what);
+    assert!(body.used_parts.is_empty());
+}
+
+#[test]
+fn remote_and_local_style_sheets_are_listed_not_read() {
+    let body = read(
+        "<link rel=stylesheet href=\"https://cdn.example/site.css\">\
+         <link rel=stylesheet href=\"Page_files/local.css\">\
+         <style>@import url(https://cdn.example/more.css);</style><p>KEPT</p>",
+    );
+    assert_eq!(text(&body), "KEPT");
+    let listed: Vec<(&str, &str, Option<&str>)> = body
+        .embedded
+        .iter()
+        .map(|e| (e.kind.as_str(), e.name.as_str(), e.target.as_deref()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "remote-resource",
+                "remote style sheet 1",
+                Some("https://cdn.example/site.css")
+            ),
+            (
+                "local-resource",
+                "local style sheet 1",
+                Some("Page_files/local.css")
+            ),
+            (
+                "remote-resource",
+                "remote style sheet 2",
+                Some("https://cdn.example/more.css")
+            ),
+        ]
+    );
+    let l = loss(&body, LossReason::NotImplemented, "style sheets").expect("a loss");
+    assert!(
+        l.what.contains("2 style sheets at remote addresses"),
+        "{}",
+        l.what
+    );
+    assert!(l.what.contains("1 style sheet in the folder"), "{}", l.what);
+}
+
+/// Carry 3 (B5b): style text the depth cap lifted out of a document `style` is read into the
+/// document's sheet.
+#[test]
+fn a_style_below_the_depth_cap_is_read() {
+    let page = format!(
+        "<body>{}<style>.x{{display:none}}</style><p class=x>GONE</p><p>KEPT</p>",
+        "<div>".repeat(300)
+    );
+    let body = read(&page);
+    assert_eq!(text(&body), "KEPT", "{:?}", body.losses);
+    assert!(
+        loss(&body, LossReason::Uncertain, "hiding rules").is_none(),
+        "{:?}",
+        body.losses
+    );
+}
+
+/// Carry 4 (B5b M9): an SVG `style` styles the page's HTML too, as in a browser.
+#[test]
+fn an_svg_style_hides_html_content() {
+    let body = read(
+        "<p><svg><style>.x{display:none}</style><rect width=\"1\"/></svg></p>\
+         <p class=x>SVGHIDDEN</p><p>KEPT</p>",
+    );
+    let t = text(&body);
+    assert!(!t.contains("SVGHIDDEN") && t.contains("KEPT"), "{t}");
+}
+
+/// Carry 2: a scoped style and slots read the same at depth 10 and depth 300.
+#[test]
+fn below_the_depth_cap_a_scoped_style_reads_as_above_it() {
+    let cases = [
+        "<my-el><template shadowrootmode=open><style>.x{display:none}</style>\
+         <p class=x>SHADOWX</p><p>S2</p><slot name=t></slot><slot></slot></template>\
+         <p class=x>LIGHTX</p><b slot=t>TITLE</b><i slot=none>UNSLOTTED</i></my-el>\
+         <p class=x>AFTERX</p>",
+        "<style>.d{display:none}</style><my-el><template shadowrootmode=open>\
+         <p class=d>SHADOWD</p><slot></slot></template><p class=d>LIGHTD</p>L</my-el>",
+        "<my-el><template shadowrootmode=open><div><style>.y{visibility:hidden}</style></div>\
+         <p class=y>DEEPY</p><slot>FALLBACK</slot></template></my-el><p class=y>OUTY</p>",
+    ];
+    for case in cases {
+        let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        let ten = read(&page(10));
+        for levels in [251, 252, 253, 254, 300] {
+            let deep = read(&page(levels));
+            assert_eq!(deep.blocks, ten.blocks, "{levels}: {case}");
+        }
+        assert!(
+            !ten.losses
+                .iter()
+                .any(|l| l.what.contains("not fully checked")),
+            "{:?}",
+            ten.losses
+        );
+        let deep = read(&page(300));
+        assert!(
+            !deep
+                .losses
+                .iter()
+                .any(|l| l.what.contains("not fully checked")),
+            "{:?}",
+            deep.losses
+        );
+    }
+}

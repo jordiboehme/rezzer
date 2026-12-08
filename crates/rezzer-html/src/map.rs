@@ -279,6 +279,10 @@ pub(crate) struct Mapper<'a> {
     /// Remote and local addresses listed so far (`remote picture <n>`, `local picture <n>`).
     pub(crate) remote_listed: u32,
     pub(crate) local_listed: u32,
+    /// Remote and local style sheet addresses listed so far (`remote style sheet <n>`, `local
+    /// style sheet <n>`), and those the page's address total left out.
+    pub(crate) sheets_listed: (u32, u32),
+    pub(crate) sheets_over_total: u32,
     /// The `part-missing` entries of the pictures, one per address.
     pub(crate) picture_embedded: Vec<Embedded>,
     /// For each `picture` element's source list met (keyed by its pointer; the entry keeps
@@ -376,6 +380,8 @@ impl<'a> Mapper<'a> {
             gap: Gap::None,
             remote_listed: 0,
             local_listed: 0,
+            sheets_listed: (0, 0),
+            sheets_over_total: 0,
             picture_embedded: Vec::new(),
             sources_cache: std::collections::HashMap::new(),
             picture_lists: Vec::new(),
@@ -1860,6 +1866,42 @@ impl<'a> Mapper<'a> {
             (
                 "local-resource",
                 format!("local picture {}", self.local_listed),
+            )
+        };
+        self.picture_embedded.push(Embedded {
+            kind: kind.into(),
+            name,
+            detail,
+            target: Some(address),
+            text: None,
+        });
+    }
+
+    /// Lists the address of a remote or local style sheet once (`Embedded`), stored within the
+    /// page's total of addresses as [`Mapper::list_address`] stores a picture's.
+    pub(crate) fn list_sheet(&mut self, remote: bool, address: String) {
+        let detail = (!remote).then(|| local_detail(&address));
+        let cost = address.len()
+            + LISTED_ENTRY_COST
+            + detail.as_ref().map_or(0, |d| d.len() + STORED_ADDRESS_COST);
+        if !self.store_address(cost) {
+            self.sheets_over_total = self.sheets_over_total.saturating_add(1);
+            return;
+        }
+        if !self.charge() {
+            return;
+        }
+        let (kind, name) = if remote {
+            self.sheets_listed.0 = self.sheets_listed.0.saturating_add(1);
+            (
+                "remote-resource",
+                format!("remote style sheet {}", self.sheets_listed.0),
+            )
+        } else {
+            self.sheets_listed.1 = self.sheets_listed.1.saturating_add(1);
+            (
+                "local-resource",
+                format!("local style sheet {}", self.sheets_listed.1),
             )
         };
         self.picture_embedded.push(Embedded {

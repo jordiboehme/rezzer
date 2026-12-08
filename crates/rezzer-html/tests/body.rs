@@ -856,9 +856,7 @@ fn one_style_element_does_not_change_another() {
 }
 
 /// Carry 2: a shadow tree flattened by the depth cap must not lend its `style` to the
-/// document. The page's outcome is pinned here; note that today a lifted `style` holds no text
-/// of its own (the cap lifts its text beside it), so the skip in `scan` is a guard for a tree
-/// that keeps such text.
+/// document: the lifted `style` keeps its shadow root as its scope (B8b).
 #[test]
 fn a_style_lifted_out_of_a_shadow_tree_is_not_applied() {
     let page = format!(
@@ -994,15 +992,17 @@ fn after_a_stop_while_parsing_no_sheet_check_runs() {
     );
 }
 
+/// B8b carry 3 supersedes the B5b loss: style text the depth cap lifted out is read.
 #[test]
-fn a_style_below_the_depth_cap_is_named_as_not_applied() {
+fn a_style_below_the_depth_cap_is_applied() {
     let page = format!(
         "{}<style>.x{{display:none}}</style><p class=x>XHIDE</p><p>y</p>",
         "<div>".repeat(300)
     );
     let body = read(&page);
+    assert_eq!(texts(&body.blocks), ["y"]);
     assert!(
-        find(&body, LossReason::Uncertain, "not applied").is_some(),
+        find(&body, LossReason::Uncertain, "not applied").is_none(),
         "{:?}",
         body.losses
     );

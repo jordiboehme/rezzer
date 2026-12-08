@@ -49,6 +49,7 @@ mod listed;
 mod math;
 mod media;
 mod rope;
+mod shadow;
 mod svg;
 mod table;
 
@@ -58,6 +59,7 @@ use layout::{CellShape, Chunks, TableMarks};
 pub use listed::{Listed, MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES};
 pub use media::{HPicture, SvgFacts};
 use rope::Inls;
+pub(crate) use shadow::{assign, can_host, is_slot};
 pub use svg::{SvgFile, clean_svg};
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
 pub use table::{HCell, HTable};
@@ -214,7 +216,8 @@ pub struct WalkFacts {
     pub object_fallback_parts: u32,
     /// Event handler attributes (`on` and a name) on HTML elements, hidden ones included.
     pub handlers: u32,
-    /// `template` elements (not declarative shadow roots): never read.
+    /// `template` elements in the tree (a declarative shadow root that attached is not one; one
+    /// that did not attach is): never read.
     pub templates: u32,
     /// Custom elements that hold no content in the file, by name, sorted, at most
     /// [`MAX_CUSTOM_NAMES`] names.
@@ -797,6 +800,9 @@ struct Walker<'a> {
     counts: listed::Counts,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
+    /// Slots of the shadow trees entered so far that take light children, with them (see
+    /// [`Walker::push_content`]).
+    slotted: BTreeMap<NodeId, Vec<NodeId>>,
 }
 
 /// Elements that open a container of their own above the depth cap (a list is not counted:
@@ -937,6 +943,7 @@ pub fn walk(
         object_fallback_parts: 0,
         counts: listed::Counts::default(),
         stopped: false,
+        slotted: BTreeMap::new(),
     };
     let mut stopped = false;
     let mut stack: Vec<Step> = tree
@@ -993,7 +1000,7 @@ pub fn walk(
                     if hidden.is_hidden(id) {
                         w.hidden_table_part(id);
                     }
-                    stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
+                    w.push_content(id, &mut stack);
                     continue;
                 }
                 if let Some(d) = flat
@@ -1112,17 +1119,20 @@ pub fn walk(
                 {
                     stack.push(Step::Exit(Close::Inline));
                 }
+                // A host's content is its shadow tree: below the depth cap that tree's root
+                // holds the flat list.
+                let owner = e.shadow.unwrap_or(id);
                 if !tree.lifted_parents.is_empty()
                     && tree
-                        .children(id)
+                        .children(owner)
                         .iter()
                         .any(|c| tree.lifted_parents.contains(c))
                 {
-                    w.flat = Some(id);
+                    w.flat = Some(owner);
                     stack.push(Step::Exit(Close::EndFlat));
                 }
                 if !skip_children {
-                    stack.extend(tree.children(id).iter().rev().map(|&c| Step::Enter(c)));
+                    w.push_content(id, &mut stack);
                 }
             }
             NodeKind::Document
@@ -1396,12 +1406,17 @@ impl Walker<'_> {
         if self.flat.is_none() || tree.parent(id) != self.flat {
             return None;
         }
-        let depth = match tree.lifted.get(&id) {
-            Some(p) => self.vdepth.get(p).copied().unwrap_or(0).saturating_add(1),
+        // A light child a flattened slot takes stands inside that slot, as it is rendered.
+        let above = match tree.lifted_slot(id) {
+            Some(Some(slot)) => Some(slot),
+            _ => tree.lifted.get(&id).copied(),
+        };
+        let depth = match above {
+            Some(p) => self.vdepth.get(&p).copied().unwrap_or(0).saturating_add(1),
             None => 1,
         };
         self.end_flat_to(depth);
-        if tree.lifted_parents.contains(&id) {
+        if tree.lifted_parents.contains(&id) || tree.filled_slots.contains(&id) {
             self.vdepth.insert(id, depth);
         }
         Some(depth)
@@ -1999,6 +2014,45 @@ impl Walker<'_> {
                 self.ended_blocks.clear();
                 self.flat = None;
             }
+        }
+    }
+
+    /// Pushes what the walk enters for the element `id`, so that it comes off the stack in
+    /// order. For a host with a declarative shadow root (spec 13.5): the shadow tree's
+    /// children in place of its own, then the light children no slot takes (the hidden check
+    /// leaves them out; the walk still counts their scripts and handlers); the light children a
+    /// slot takes wait for that slot. For such a slot: those light children, then its own
+    /// children (its fallback, which the hidden check leaves out when the slot takes any).
+    /// Else its children. Below the depth cap a host's shadow tree is already flat in this
+    /// order ([`Tree::cap_depth`]).
+    fn push_content(&mut self, id: NodeId, stack: &mut Vec<Step>) {
+        let tree = self.tree;
+        let enter = |c: &NodeId| Step::Enter(*c);
+        if let Some(root) = tree.element(id).and_then(|e| e.shadow) {
+            // Nodes the depth cap lifted into the host are not light children.
+            let light: Vec<NodeId> = tree
+                .children(id)
+                .iter()
+                .copied()
+                .filter(|&c| tree.lifted_from(c).is_none())
+                .collect();
+            let assigned = assign(tree, &light, root);
+            let taken: std::collections::BTreeSet<NodeId> =
+                assigned.slots.values().flatten().copied().collect();
+            self.slotted.extend(assigned.slots);
+            stack.extend(
+                tree.children(id)
+                    .iter()
+                    .rev()
+                    .filter(|c| !taken.contains(c))
+                    .map(enter),
+            );
+            stack.extend(tree.children(root).iter().rev().map(enter));
+            return;
+        }
+        stack.extend(tree.children(id).iter().rev().map(enter));
+        if let Some(light) = self.slotted.remove(&id) {
+            stack.extend(light.iter().rev().map(enter));
         }
     }
 

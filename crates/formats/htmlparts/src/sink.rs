@@ -807,7 +807,9 @@ impl TreeSink for Sink {
             return false;
         };
         match inner.tree.element_mut(host) {
-            Some(e) if e.shadow.is_none() => e.shadow = Some(root),
+            // A host takes one shadow root, and only an element that can take one does
+            // (else the template stays an ordinary inert template).
+            Some(e) if e.shadow.is_none() && crate::walk::can_host(e) => e.shadow = Some(root),
             _ => return false,
         }
         // The template element stays out of the tree; html5ever keeps adding the shadow

@@ -19,8 +19,12 @@ const INLINE: [&str; 45] = [
     "strong", "sub", "sup", "time", "tt", "u", "var", "wbr",
 ];
 
+/// True for an HTML element that stays inside a line: those of [`INLINE`], `slot` (it makes
+/// no box of its own: what it shows stands in its place) and custom elements (a name with a
+/// hyphen, which a browser lays out inline, as the walk reads it).
 pub(crate) fn inline(e: &Element) -> bool {
-    e.ns == Ns::Html && INLINE.contains(&e.local.as_str())
+    e.ns == Ns::Html
+        && (INLINE.contains(&e.local.as_str()) || e.local == "slot" || e.local.contains('-'))
 }
 
 /// A node in a [`Tree`]: an index into its arena.
@@ -85,11 +89,17 @@ struct Lift {
     depth: u32,
     /// Its parent in the page.
     from: NodeId,
-    /// Inside a shadow tree that is being flattened.
-    shadow: bool,
-    /// A light child of a host whose shadow tree is being flattened.
-    slot_lost: bool,
+    /// The shadow root of the tree it is in, when the cap flattened that root; `None` when it
+    /// is in the tree of the element being flattened.
+    scope: Option<NodeId>,
+    /// For a light child of a host whose shadow root the cap flattened: the slot that takes
+    /// it (`Some`), or none (`None`).
+    slot: Option<Option<NodeId>>,
 }
+
+/// Slots of a shadow tree being flattened that take light children: the children, their
+/// host and the shadow root of the tree the host is in (`None`: the tree being flattened).
+type Waiting = BTreeMap<NodeId, (Vec<NodeId>, NodeId, Option<NodeId>)>;
 
 /// The tree of one page. Node 0 is the document. The arena may hold nodes that are no longer
 /// reachable from the document (moved out by the parser, or flattened by the depth cap);
@@ -104,11 +114,15 @@ pub struct Tree {
     pub(crate) lifted: BTreeMap<NodeId, NodeId>,
     /// The values of `lifted`.
     pub(crate) lifted_parents: BTreeSet<NodeId>,
-    /// Nodes the depth cap lifted out of a shadow tree (see [`Tree::lifted_from_shadow`]).
-    pub(crate) shadow_lifted: BTreeSet<NodeId>,
-    /// Light children of a host whose shadow root the depth cap flattened: no slot can be
-    /// matched for them any more.
-    pub(crate) slot_lost: BTreeSet<NodeId>,
+    /// Nodes the depth cap lifted out of a shadow tree, with its root (see
+    /// [`Tree::lifted_scope`]).
+    pub(crate) shadow_lifted: BTreeMap<NodeId, NodeId>,
+    /// Light children of a host whose shadow root the depth cap flattened, with the slot that
+    /// takes each (see [`Tree::lifted_slot`]).
+    pub(crate) lift_slots: BTreeMap<NodeId, Option<NodeId>>,
+    /// Slots of a shadow root the depth cap flattened that take at least one light child:
+    /// their own children (the fallback) are not shown.
+    pub(crate) filled_slots: BTreeSet<NodeId>,
     /// For nodes the depth cap flattened (see [`Tree::cap_depth`]): the line-breaking elements
     /// that ended right before the node, when there were any.
     pub(crate) cap_breaks: BTreeMap<NodeId, Vec<NodeId>>,
@@ -186,8 +200,9 @@ impl Tree {
             }],
             lifted: BTreeMap::new(),
             lifted_parents: BTreeSet::new(),
-            shadow_lifted: BTreeSet::new(),
-            slot_lost: BTreeSet::new(),
+            shadow_lifted: BTreeMap::new(),
+            lift_slots: BTreeMap::new(),
+            filled_slots: BTreeSet::new(),
             cap_breaks: BTreeMap::new(),
             cap_newlines: BTreeSet::new(),
             data_cuts: BTreeMap::new(),
@@ -327,12 +342,25 @@ impl Tree {
         }
     }
 
-    /// True when the depth cap lifted the node out of a shadow tree into its host's tree. Its
-    /// shadow root is gone, so the reader cannot scope it: such a `style` must not join the
-    /// document's sheet (it would hide light content), and the hidden check counts such
-    /// elements as not checked.
+    /// True when the depth cap lifted the node out of a shadow tree into its host's tree (see
+    /// [`Tree::lifted_scope`]).
     pub fn lifted_from_shadow(&self, id: NodeId) -> bool {
-        self.shadow_lifted.contains(&id)
+        self.shadow_lifted.contains_key(&id)
+    }
+
+    /// For a node the depth cap lifted out of a shadow tree: that tree's shadow root, which
+    /// is no longer the node's ancestor. A style sheet of that root still applies to the node
+    /// only, and a `style` element of it styles that root's tree only. `None` for a node that
+    /// stays in the tree of the element it was lifted into.
+    pub fn lifted_scope(&self, id: NodeId) -> Option<NodeId> {
+        self.shadow_lifted.get(&id).copied()
+    }
+
+    /// For a light child of a host whose shadow root the depth cap flattened: `Some` with the
+    /// slot that takes it (it stands after that slot now), or `Some(None)` when no slot takes
+    /// it (it stands after the shadow content, not rendered). `None` for every other node.
+    pub(crate) fn lifted_slot(&self, id: NodeId) -> Option<Option<NodeId>> {
+        self.lift_slots.get(&id).copied()
     }
 
     /// For a node the depth cap flattened: the line-breaking elements that ended right before
@@ -396,8 +424,9 @@ impl Tree {
     /// line-breaking element stood between them; runs of different parents stay apart (the
     /// first one ends with that line break). A lifted node whose parent in the page was lifted
     /// too keeps a link to it in `lifted`, so the hidden check can still see a `script` or a
-    /// hidden element above it. The children of a shadow root below the cap join the flat
-    /// list where its host is (shadow content first, then the light children); template
+    /// hidden element above it. A shadow tree below the cap joins the flat list as a browser
+    /// renders it (see [`Tree::compose`]): its content where its host is, each slot followed by
+    /// the light children it takes, then the light children no slot takes; template
     /// contents below the cap are dropped (inert, never shown). Runs once after the build,
     /// because html5ever moves whole subtrees (misnested formatting, foster parenting), so a
     /// check on each append cannot hold the bound. Returns the deepest depth the page asked
@@ -449,30 +478,28 @@ impl Tree {
             deepest = deepest.max(self.drop_below(t, leaf));
         }
         // Each entry carries the node's parent in the page, so a lifted node keeps a link to
-        // it (`lifted`), and two marks: lifted out of a shadow tree, and a light child of a
-        // host whose shadow tree was flattened (`shadow_lifted`, `slot_lost`).
+        // it (`lifted`), and two marks: the shadow root of the tree it was lifted out of, and
+        // for a light child of a host whose shadow tree was flattened the slot that takes it
+        // (`shadow_lifted`, `lift_slots`). A shadow tree is flattened as a browser renders it
+        // (see [`Tree::compose`]): its slots wait in `waiting` for their light children.
         let mut stack: Vec<Lift> = Vec::new();
+        let mut waiting = Waiting::new();
         let old = std::mem::take(&mut self.node_mut(parent).children);
-        stack.extend(old.iter().rev().map(|&c| Lift {
-            id: c,
-            depth: leaf,
-            from: parent,
-            shadow: false,
-            slot_lost: shadow.is_some(),
-        }));
-        if let Some(root) = shadow {
-            deepest = deepest.max(Some(leaf + 1));
-            self.node_mut(root).parent = None;
-            let kids = std::mem::take(&mut self.node_mut(root).children);
-            stack.extend(kids.iter().rev().map(|&c| Lift {
+        match shadow {
+            Some(root) => {
+                deepest = deepest.max(Some(leaf + 1));
+                self.compose(parent, root, &old, leaf, None, &mut stack, &mut waiting);
+            }
+            None => stack.extend(old.iter().rev().map(|&c| Lift {
                 id: c,
                 depth: leaf,
                 from: parent,
-                shadow: true,
-                slot_lost: false,
-            }));
+                scope: None,
+                slot: None,
+            })),
         }
         let mut last_from: Option<NodeId> = None;
+        let mut last_mark: (Option<NodeId>, Option<Option<NodeId>>) = (None, None);
         let mut out: Vec<NodeId> = Vec::with_capacity(old.len());
         // The elements above the current node inside the flattened part, and whether an
         // element that breaks a line (not inline) was left since the last node emitted.
@@ -485,8 +512,8 @@ impl Tree {
             id,
             depth: d,
             from,
-            shadow: in_shadow,
-            slot_lost,
+            scope,
+            slot,
         }) = stack.pop()
         {
             work::add(1);
@@ -510,33 +537,44 @@ impl Tree {
             if let Some(t) = template {
                 deepest = deepest.max(Some(d + 1)).max(self.drop_below(t, d + 1));
             }
-            // Light children after the shadow content, all one level down.
-            stack.extend(kids.iter().rev().map(|&k| Lift {
-                id: k,
-                depth: d + 1,
-                from: id,
-                shadow: in_shadow,
-                slot_lost: shadow.is_some(),
-            }));
             if let Some(root) = shadow {
+                // A host: its shadow content in place of its children, one level down.
                 deepest = deepest.max(Some(d + 1));
-                self.node_mut(root).parent = None;
-                let inner = std::mem::take(&mut self.node_mut(root).children);
-                stack.extend(inner.iter().rev().map(|&k| Lift {
+                self.compose(id, root, &kids, d + 1, scope, &mut stack, &mut waiting);
+            } else if let Some((light, host, light_scope)) = waiting.remove(&id) {
+                // A slot that takes light children: they stand where it stands, then its own
+                // children (its fallback, which the hidden check leaves out).
+                stack.extend(kids.iter().rev().map(|&k| Lift {
                     id: k,
                     depth: d + 1,
                     from: id,
-                    shadow: true,
-                    slot_lost: false,
+                    scope,
+                    slot: None,
+                }));
+                stack.extend(light.iter().rev().map(|&k| Lift {
+                    id: k,
+                    depth: d + 1,
+                    from: host,
+                    scope: light_scope,
+                    slot: Some(Some(id)),
+                }));
+            } else {
+                stack.extend(kids.iter().rev().map(|&k| Lift {
+                    id: k,
+                    depth: d + 1,
+                    from: id,
+                    scope,
+                    slot: None,
                 }));
             }
             let texts = matches!(self.node(id).kind, NodeKind::Text(_))
                 && out
                     .last()
                     .is_some_and(|&l| matches!(self.node(l).kind, NodeKind::Text(_)));
-            // Text joins only text of the same parent in the page: runs of different parents
-            // may differ in what hides them (a `script`, a hidden element).
-            let joins = texts && last_from == Some(from);
+            // Text joins only text of the same parent in the page and the same tree and slot:
+            // runs of different parents may differ in what hides them (a `script`, a hidden
+            // element, a slot), and a style sheet applies to its own tree only.
+            let joins = texts && last_from == Some(from) && last_mark == (scope, slot);
             if texts
                 && !joins
                 && line_break
@@ -567,15 +605,16 @@ impl Tree {
                 self.node_mut(id).parent = Some(parent);
                 out.push(id);
                 last_from = Some(from);
+                last_mark = (scope, slot);
                 if from != parent {
                     self.lifted.insert(id, from);
                     self.lifted_parents.insert(from);
                 }
-                if in_shadow {
-                    self.shadow_lifted.insert(id);
+                if let Some(root) = scope {
+                    self.shadow_lifted.insert(id, root);
                 }
-                if slot_lost {
-                    self.slot_lost.insert(id);
+                if let Some(s) = slot {
+                    self.lift_slots.insert(id, s);
                 }
                 if !breakers.is_empty() {
                     self.cap_breaks.insert(id, std::mem::take(&mut breakers));
@@ -589,6 +628,46 @@ impl Tree {
         }
         self.node_mut(parent).children = out;
         deepest
+    }
+
+    /// Puts the content of `host` as a browser renders it on [`Tree::flatten`]'s stack, at
+    /// `depth`: the children of its shadow root `root` (marked with that root as their scope),
+    /// then the light children no slot takes (marked so, in `scope`, the tree the host is in;
+    /// the hidden check leaves them out). The light children a slot takes wait in `waiting`
+    /// until that slot comes off the stack; the slot is marked as filled. One step per node of
+    /// the shadow tree and per light child.
+    #[allow(clippy::too_many_arguments)]
+    fn compose(
+        &mut self,
+        host: NodeId,
+        root: NodeId,
+        light: &[NodeId],
+        depth: u32,
+        scope: Option<NodeId>,
+        stack: &mut Vec<Lift>,
+        waiting: &mut Waiting,
+    ) {
+        self.node_mut(root).parent = None;
+        let assigned = crate::walk::assign(self, light, root);
+        for (s, kids) in assigned.slots {
+            self.filled_slots.insert(s);
+            waiting.insert(s, (kids, host, scope));
+        }
+        stack.extend(assigned.unassigned.iter().rev().map(|&k| Lift {
+            id: k,
+            depth,
+            from: host,
+            scope,
+            slot: Some(None),
+        }));
+        let inner = std::mem::take(&mut self.node_mut(root).children);
+        stack.extend(inner.iter().rev().map(|&k| Lift {
+            id: k,
+            depth,
+            from: host,
+            scope: Some(root),
+            slot: None,
+        }));
     }
 
     /// Detaches everything below `id` (at `depth`) and returns the deepest depth it held.

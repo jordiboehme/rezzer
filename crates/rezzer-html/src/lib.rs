@@ -21,6 +21,7 @@ mod losses;
 mod map;
 mod page;
 mod sniff;
+mod styles;
 mod work;
 
 #[doc(hidden)]
@@ -29,7 +30,7 @@ pub use work::work_steps;
 
 use std::cell::Cell;
 
-use htmlparts::{ControlMap, ScopedSheet, WalkOptions};
+use htmlparts::{ControlMap, WalkOptions};
 use rezzer_model::LossReason;
 
 use finish::finish;
@@ -251,51 +252,34 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         .base
         .as_ref()
         .map(|b| htmlparts::stored_href(b.as_str()));
-    let (sheet, mut css) = htmlparts::style_sheet(&scan.style, caps);
-    let mut sheets = vec![ScopedSheet {
-        sheet,
-        scope: None,
-        noframes: false,
-    }];
-    // A frameset page's `noframes` content styles that content only.
-    let mut css_noframes: Option<htmlparts::CssFacts> = None;
-    if !scan.noframes_style.is_empty() {
-        let (sheet, css) = htmlparts::style_sheet(&scan.noframes_style, caps);
-        sheets.push(ScopedSheet {
-            sheet,
-            scope: None,
-            noframes: true,
-        });
-        css_noframes = Some(css);
-    }
-    if let Some(n) = css_noframes {
-        // Said with the page's sheets: one loss each.
-        css.rules = css.rules.saturating_add(n.rules);
-        css.unmatched_hiding = css.unmatched_hiding.saturating_add(n.unmatched_hiding);
-        css.positioned = css.positioned.saturating_add(n.positioned);
-        css.conditional_skipped = css
-            .conditional_skipped
-            .saturating_add(n.conditional_skipped);
-        css.imports.extend(n.imports);
-        for hit in n.cut {
-            if !css.cut.iter().any(|h| h.cap == hit.cap) {
-                css.cut.push(hit);
-            }
-        }
-    }
+    // One sheet per scope: the `style` elements and the style sheet parts the page links or
+    // imports (spec 14, 13.5).
+    let styles = styles::build(
+        &scan.pieces,
+        scan.base.as_ref(),
+        scan.unknown_base.as_deref(),
+        input.resolver,
+        caps,
+    );
+    let sheets = &styles.sheets;
     let keep = &scan.keep;
     // The time limit stops what grows past the tree: reading more input, and probing the style
     // sheets, whose checks cost up to `max_css_checks` an element. After a stop the hidden
     // check still applies the `hidden` attribute, inline styles and not-content elements (linear
     // in the tree) and keeps each element unchecked against the sheets ("stopped").
-    let hidden = htmlparts::hidden_with(tree, &sheets, &|id| keep.contains(id), &mut tick);
+    let hidden = htmlparts::hidden_with(tree, sheets, &|id| keep.contains(id), &mut tick);
     work::add(hidden.checks());
     if budget.is_cancelled() {
         l.note_stop("cancelled");
     } else if let Some(s) = stop.get() {
         l.note_stop(s);
     }
-    style_losses(&css, &hidden, scan.style_skipped, &mut l);
+    style_losses(
+        &styles.css,
+        &hidden,
+        scan.style_skipped.saturating_add(styles.skipped),
+        &mut l,
+    );
     // Once the time is out, the walk over the tree already built still runs, stopped only by a
     // cancel: its work is bounded by the nodes built (which the parse paid for), and what was
     // built is mapped (spec 21).
@@ -356,6 +340,10 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         mapper.link_stop = Some(stop.get().unwrap_or("time"));
     }
     let mut blocks = mapper.blocks(walked.blocks);
+    for (remote, address) in &styles.listed {
+        mapper.list_sheet(*remote, address.clone());
+    }
+    styles.losses(mapper.sheets_over_total, caps, &mut l);
     mapper.media_before = (state.videos, state.audios);
     mapper.listed_before = state.listed.clone();
     mapper.listing(walked.listed);
@@ -492,6 +480,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
         out.blobs = pics.blobs;
         out.used_parts = pics.used.into_iter().collect();
     }
+    // The style sheet parts read are used too.
+    let mut used: std::collections::BTreeSet<String> =
+        std::mem::take(&mut out.used_parts).into_iter().collect();
+    used.extend(styles.used.iter().cloned());
+    out.used_parts = used.into_iter().collect();
     out.page.pictures = std::mem::take(&mut mapper.notes);
     out.page.picture_sources = std::mem::take(&mut mapper.picture_lists);
     out.embedded = std::mem::take(&mut mapper.picture_embedded);
@@ -795,17 +788,6 @@ fn style_losses(
                 css.positioned
             ),
             LossReason::Uncertain,
-        );
-    }
-    if !css.imports.is_empty() {
-        l.info(
-            losses::STYLES,
-            format!(
-                "{} style sheets imported with @import were not read; their hiding rules are \
-                 not applied",
-                css.imports.len()
-            ),
-            LossReason::NotImplemented,
         );
     }
     if hidden.not_checked() > 0 {

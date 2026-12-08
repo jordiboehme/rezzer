@@ -11,6 +11,7 @@ use htmlparts::{Caps, NodeKind, Ns, PROLOG_BYTES, Provenance, Tree};
 use rezzer_model::text::percent_decode;
 use rezzer_model::{Page, SavedBy, SourceUrl};
 
+use crate::styles::{Piece, Scope, Sheet};
 use crate::work;
 
 /// The first bytes of a page as text, for the prolog walk before the encoding is known: UTF-16
@@ -132,13 +133,12 @@ pub(crate) struct Scan {
     /// name, with the first such element: a link to one of them that lands nowhere points at
     /// content the read left out, it is not broken.
     pub(crate) present: BTreeMap<String, htmlparts::NodeId>,
-    /// The text of the document's `style` elements, joined: one sheet for the document scope.
-    pub(crate) style: String,
-    /// The text of the `style` elements of a frameset page's `noframes` content, joined: a
-    /// sheet for that content only.
-    pub(crate) noframes_style: String,
+    /// The page's style sheets in document order, each with its scope: the text of each
+    /// `style` element (an SVG one too) and each `link rel=stylesheet`. [`crate::styles`]
+    /// joins them into one sheet per scope.
+    pub(crate) pieces: Vec<Piece>,
     /// `style` elements whose rules are not applied: a `media` attribute that could not be
-    /// read, a stray `}`, or text the depth cap lifted out of the element.
+    /// read, or a stray `}`.
     pub(crate) style_skipped: u32,
     /// The doctype as written: its name, then the public and system ids when it has them.
     pub(crate) doctype: Option<String>,
@@ -153,8 +153,8 @@ pub(crate) struct Scan {
     pub(crate) unknown_base: Option<String>,
 }
 
-/// Scans the document tree once, in document order (template contents and shadow trees are
-/// not children, so they are not visited; B8b reads the shadow trees' sheets).
+/// Scans the document tree once, in document order, shadow trees included (template contents
+/// are not children, so they are not visited).
 pub(crate) fn scan(
     tree: &Tree,
     input_base: Option<&htmlparts::Base>,
@@ -163,18 +163,31 @@ pub(crate) fn scan(
     tick: &mut dyn FnMut() -> bool,
 ) -> Scan {
     let mut out = Scan::default();
-    let mut lifted_styles: BTreeSet<htmlparts::NodeId> = BTreeSet::new();
+    // The text of each `style` element as found (also the text the depth cap lifted out of it,
+    // which stands after it), by element: an index into `raw`.
+    let mut style_at: BTreeMap<htmlparts::NodeId, usize> = BTreeMap::new();
+    let mut raw: Vec<RawStyle> = Vec::new();
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
-    let mut stack: Vec<htmlparts::NodeId> = tree
+    // Each node with the shadow root of its tree (`None`: the document).
+    let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>)> = tree
         .children(tree.document())
         .iter()
         .rev()
-        .copied()
+        .map(|&c| (c, None))
         .collect();
-    while let Some(id) = stack.pop() {
+    while let Some((id, scope)) = stack.pop() {
         work::add(1);
+        // A node the depth cap lifted out of a shadow tree is still of that tree.
+        let scope = tree.lifted_scope(id).or(scope);
+        let sheet_scope = match scope {
+            Some(root) => Scope::Shadow(root),
+            // A `style` of a frameset page's `noframes` content styles that content only: a
+            // browser that shows the frames never reads it.
+            None if tree.from_noframes(id) => Scope::Noframes,
+            None => Scope::Document,
+        };
         match tree.kind(id) {
             NodeKind::Doctype {
                 name,
@@ -215,13 +228,28 @@ pub(crate) fn scan(
                         hrefs.push(href);
                     }
                 }
-                // A `style` of a frameset page's `noframes` content styles that content only:
-                // a browser that shows the frames never reads it.
-                "style" if !tree.lifted_from_shadow(id) => {
-                    style_text(tree, id, caps, tree.from_noframes(id), &mut out);
+                "style" => {
+                    style_at.insert(id, raw.len());
+                    raw.push(RawStyle::new(tree, id, sheet_scope, false, &mut out));
+                }
+                "link" => {
+                    if let Some(href) = stylesheet_link(tree, id) {
+                        out.pieces.push(Piece {
+                            scope: sheet_scope,
+                            sheet: Sheet::Link {
+                                href: href.to_string(),
+                                media: tree.attr(id, "media").unwrap_or("").trim().to_string(),
+                            },
+                        });
+                    }
                 }
                 _ => {}
             },
+            // An SVG `style` styles the page's HTML too, as in a browser.
+            NodeKind::Element(e) if e.ns == Ns::Svg && e.local == "style" => {
+                style_at.insert(id, raw.len());
+                raw.push(RawStyle::new(tree, id, sheet_scope, true, &mut out));
+            }
             // A link of an inline SVG picture (read as a link in its drawn text): `href`,
             // else a prefixed `href`, as the walk reads it.
             NodeKind::Element(e) if e.ns == Ns::Svg && e.local == "a" => {
@@ -235,25 +263,25 @@ pub(crate) fn scan(
                     hrefs.push(href);
                 }
             }
-            // Text the depth cap lifted out of a document `style`: its rules are not read
-            // (B8b), and they apply to the whole page, so the loss names them.
-            NodeKind::Text(_) => {
-                if let Some(from) = tree.lifted_from(id)
-                    && tree
-                        .element(from)
-                        .is_some_and(|e| e.ns == Ns::Html && e.local == "style")
-                    && !tree.lifted_from_shadow(from)
-                {
-                    lifted_styles.insert(from);
+            // Text the depth cap lifted out of a `style`: it stands after the element, and is
+            // read into its sheet.
+            NodeKind::Text(t) => {
+                if let Some(&k) = tree.lifted_from(id).and_then(|from| style_at.get(&from)) {
+                    work::add(t.len() as u64 / 64);
+                    raw[k].text.push_str(t);
                 }
             }
             _ => {}
         }
-        stack.extend(tree.children(id).iter().rev().copied());
+        // A host's shadow tree is part of the page: its sheets, links and targets count.
+        if let Some(root) = tree.element(id).and_then(|e| e.shadow) {
+            stack.extend(tree.children(root).iter().rev().map(|&c| (c, Some(root))));
+        }
+        stack.extend(tree.children(id).iter().rev().map(|&c| (c, scope)));
     }
-    out.style_skipped = out
-        .style_skipped
-        .saturating_add(u32::try_from(lifted_styles.len()).unwrap_or(u32::MAX));
+    for r in raw {
+        r.finish(caps, &mut out);
+    }
     out.base = match first_base {
         Some(Ok(Some(b))) => Some(b),
         Some(Err(BaseDrop::TooLong { scheme })) => {
@@ -363,58 +391,102 @@ pub(crate) fn guarded_base(
     Ok(base)
 }
 
-/// Adds the text of one `style` element to the joined sheet. A `media` attribute other than
-/// empty, `all` or `screen` wraps the text in an `@media` block, so the scanner applies the
-/// rules only where it would (a print sheet hides nothing on screen). A `media` value that
-/// could break out of that block (see [`safe_media`]), or a sheet with a stray `}` (see
-/// [`htmlparts::sheet_end`]), is not applied and is counted.
-fn style_text(tree: &Tree, id: htmlparts::NodeId, caps: &Caps, noframes: bool, out: &mut Scan) {
-    let mut skipped = out.style_skipped;
-    let style = if noframes {
-        &mut out.noframes_style
-    } else {
-        &mut out.style
-    };
-    style_text_into(tree, id, caps, style, &mut skipped);
-    out.style_skipped = skipped;
+/// The text of one `style` element while the scan gathers it: its place in `pieces`.
+struct RawStyle {
+    at: usize,
+    media: String,
+    text: String,
 }
 
-fn style_text_into(
-    tree: &Tree,
-    id: htmlparts::NodeId,
-    caps: &Caps,
-    style: &mut String,
-    skipped: &mut u32,
-) {
-    let mut text = String::new();
-    for &c in tree.children(id) {
-        work::add(1);
-        if let NodeKind::Text(t) = tree.kind(c) {
-            text.push_str(t);
+impl RawStyle {
+    /// Takes the element's own text children (an SVG `style` holds text only under the HTML
+    /// parser; any element in it is not style text) and holds its place in the pieces.
+    fn new(
+        tree: &Tree,
+        id: htmlparts::NodeId,
+        scope: Scope,
+        svg: bool,
+        out: &mut Scan,
+    ) -> RawStyle {
+        let mut text = String::new();
+        for &c in tree.children(id) {
+            work::add(1);
+            if let NodeKind::Text(t) = tree.kind(c) {
+                work::add(t.len() as u64 / 64);
+                text.push_str(t);
+            }
+        }
+        out.pieces.push(Piece {
+            scope,
+            sheet: Sheet::Text {
+                text: String::new(),
+                svg,
+            },
+        });
+        RawStyle {
+            at: out.pieces.len() - 1,
+            media: tree.attr(id, "media").unwrap_or("").trim().to_string(),
+            text,
         }
     }
-    // Each element is a sheet of its own in a browser: what it leaves open ends with it.
-    let Some(end) = htmlparts::sheet_end(&text, caps) else {
-        *skipped = skipped.saturating_add(1);
-        return;
-    };
+
+    /// Puts the gathered text in its piece, through [`wrap_sheet`]; a sheet it cannot wrap is
+    /// counted in `style_skipped`.
+    fn finish(self, caps: &Caps, out: &mut Scan) {
+        let wrapped = wrap_sheet(self.text, &self.media, caps);
+        if let Some(Piece {
+            sheet: Sheet::Text { text, .. },
+            ..
+        }) = out.pieces.get_mut(self.at)
+        {
+            match wrapped {
+                Some(w) => *text = w,
+                None => out.style_skipped = out.style_skipped.saturating_add(1),
+            }
+        }
+    }
+}
+
+/// One sheet's text made ready to join others: what it leaves open is closed (each sheet is
+/// a sheet of its own in a browser, see [`htmlparts::sheet_end`]), and a `media` other than
+/// empty, `all` or `screen` wraps it in an `@media` block, so the scanner applies the rules
+/// only where it would (a print sheet hides nothing on screen). `None` for a sheet with a
+/// stray `}` or a `media` value that could break out of that block (see [`safe_media`]).
+pub(crate) fn wrap_sheet(mut text: String, media: &str, caps: &Caps) -> Option<String> {
+    let end = htmlparts::sheet_end(&text, caps)?;
     text.push_str(&end);
-    let media = tree.attr(id, "media").map(str::trim).unwrap_or("");
+    let media = media.trim();
     let plain = media.is_empty()
         || media.eq_ignore_ascii_case("all")
         || media.eq_ignore_ascii_case("screen");
     if plain {
-        style.push_str(&text);
-        style.push('\n');
+        text.push('\n');
+        Some(text)
     } else if !safe_media(media) {
-        *skipped = skipped.saturating_add(1);
+        None
     } else {
-        style.push_str("@media ");
-        style.push_str(media);
-        style.push_str(" {\n");
-        style.push_str(&text);
-        style.push_str("\n}\n");
+        work::add(text.len() as u64 / 64);
+        Some(format!("@media {media} {{\n{text}\n}}\n"))
     }
+}
+
+/// The `href` of a `link` that is a style sheet a browser applies: `rel` has the token
+/// `stylesheet` and not `alternate` (an alternate sheet is off until a reader picks it), no
+/// `disabled` attribute, and an `href` that is not empty.
+fn stylesheet_link(tree: &Tree, id: htmlparts::NodeId) -> Option<&str> {
+    let rel = tree.attr(id, "rel")?;
+    work::add(1 + rel.len() as u64 / 64);
+    let mut sheet = false;
+    for token in rel.split_ascii_whitespace() {
+        if token.eq_ignore_ascii_case("alternate") {
+            return None;
+        }
+        sheet |= token.eq_ignore_ascii_case("stylesheet");
+    }
+    if !sheet || tree.attr(id, "disabled").is_some() {
+        return None;
+    }
+    tree.attr(id, "href").filter(|h| !h.trim().is_empty())
 }
 
 /// A media query list that stays inside the `@media` prelude it is put in: no brace, `;`,

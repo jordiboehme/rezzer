@@ -1605,6 +1605,41 @@ pub fn sheet_end(css: &str, caps: &Caps) -> Option<String> {
     Some(end)
 }
 
+/// The text of a style sheet file (a part a `link` or an `@import` resolves to), decoded as
+/// CSS Syntax Level 3 says: a byte order mark, else `charset` (the transport's label), else
+/// an `@charset "label";` rule at the very start, else UTF-8. A label naming UTF-16 in the
+/// `@charset` rule means UTF-8 (the rule is ASCII, so the bytes cannot be UTF-16). Bad
+/// sequences become U+FFFD. Linear in the bytes.
+pub fn decode_css(bytes: &[u8], charset: Option<&str>) -> String {
+    work::add(bytes.len() as u64 / 64 + 1);
+    if let Some((enc, bom)) = encoding_rs::Encoding::for_bom(bytes) {
+        return enc
+            .decode_without_bom_handling(&bytes[bom..])
+            .0
+            .into_owned();
+    }
+    let label = charset
+        .and_then(|c| encoding_rs::Encoding::for_label(c.trim().as_bytes()))
+        .or_else(|| {
+            let rest = bytes.strip_prefix(b"@charset \"")?;
+            // The rule is short: a label of at most 64 bytes (no real label is longer).
+            let end = rest.iter().take(64).position(|&c| c == b'"')?;
+            if rest.get(end + 1) != Some(&b';') {
+                return None;
+            }
+            let enc = encoding_rs::Encoding::for_label(&rest[..end])?;
+            Some(
+                if enc == encoding_rs::UTF_16BE || enc == encoding_rs::UTF_16LE {
+                    encoding_rs::UTF_8
+                } else {
+                    enc
+                },
+            )
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    label.decode_without_bom_handling(bytes).0.into_owned()
+}
+
 /// Scans a style sheet for hiding rules. Over `caps.max_css_bytes` only the first bytes are
 /// read (`css_bytes`); after `caps.max_css_rules` rules the scan stops (`css_rules`); blocks
 /// nested deeper than `caps.max_css_depth` are skipped (`css_depth`). The scan never panics and

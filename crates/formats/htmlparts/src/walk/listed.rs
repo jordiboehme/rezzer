@@ -12,8 +12,8 @@
 //!   except the text of an `application/ld+json` block, which goes to
 //!   [`super::Walked::json_ld`] (published metadata, read later)
 //! - Event handler attributes (`on` and a name) are counted on every element
-//! - `template` is counted, its content never read (a template with `shadowrootmode` is a
-//!   declarative shadow root, not counted)
+//! - `template` is counted, its content never read (a declarative shadow root that attached
+//!   is not a template in the tree; one that did not attach is an inert template, counted)
 //! - A custom element (a valid custom element name: a lowercase ASCII letter first, a
 //!   hyphen, only characters the standard allows (PCENChar), none of the reserved SVG and
 //!   MathML names) that holds no content in the file (no children, or white space only, and
@@ -165,7 +165,7 @@ fn is_json_ld(media_type: &str) -> bool {
 
 /// What a name with a hyphen is in an HTML tree (names are lowercase there).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CustomName {
+pub(super) enum CustomName {
     /// A valid custom element name.
     Valid,
     /// A lowercase ASCII letter first and a hyphen, but a character the standard does not
@@ -178,7 +178,7 @@ enum CustomName {
 
 /// The HTML standard's valid custom element name: a lowercase ASCII letter, then PCENChar
 /// characters with a hyphen among them, and none of the reserved SVG and MathML names.
-fn custom_name(local: &str) -> CustomName {
+pub(super) fn custom_name(local: &str) -> CustomName {
     work::add(1 + local.len() as u64 / 64);
     if !(local.as_bytes().first().is_some_and(u8::is_ascii_lowercase) && local.contains('-'))
         || RESERVED_NAMES.contains(&local)
@@ -243,14 +243,9 @@ impl Walker<'_> {
         }
         match e.local.as_str() {
             "script" => self.script(id),
-            "template" => {
-                let shadow = tree.attr(id, "shadowrootmode").is_some_and(|m| {
-                    m.eq_ignore_ascii_case("open") || m.eq_ignore_ascii_case("closed")
-                });
-                if !shadow {
-                    self.counts.templates = self.counts.templates.saturating_add(1);
-                }
-            }
+            // A declarative shadow root that attached never enters the tree: every `template`
+            // here is inert, also one with `shadowrootmode` that did not attach.
+            "template" => self.counts.templates = self.counts.templates.saturating_add(1),
             local if e.shadow.is_some() || !local.contains('-') => {}
             local if custom_name(local) == CustomName::No || !self.holds_nothing(id) => {}
             local if custom_name(local) == CustomName::Invalid => {

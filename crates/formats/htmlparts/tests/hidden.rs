@@ -755,8 +755,11 @@ fn shown_text(tree: &Tree, h: &Hidden) -> String {
         .collect()
 }
 
+/// Carry 2 (B3a ruling, B8b): below the depth cap a flattened shadow tree keeps its scope and
+/// its slots, so it reads as above the cap (this replaces the B2b rule that counted such nodes
+/// as not checked).
 #[test]
-fn shadow_content_below_the_depth_cap_is_not_checked() {
+fn shadow_content_below_the_depth_cap_keeps_its_scope_and_slots() {
     let page = format!(
         "<body>{}<my-el id=host><template shadowrootmode=open>\
          <style>.x{{display:none}}</style><p class=\"x y\">SHADOWHIDDEN</p><slot name=s></slot>\
@@ -764,30 +767,28 @@ fn shadow_content_below_the_depth_cap_is_not_checked() {
         "<div>".repeat(300)
     );
     let t = tree(&page);
-    // What `read_body` does: join the `style` elements of the document, leaving out the ones
-    // lifted out of a shadow tree.
-    let css: String = nodes(&t)
-        .into_iter()
-        .filter(|&n| t.element(n).is_some_and(|e| e.local == "style"))
-        .filter(|&n| !t.lifted_from_shadow(n))
-        .flat_map(|n| t.children(n).to_vec())
-        .filter_map(|n| match t.kind(n) {
-            NodeKind::Text(s) => Some(s.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(css, "", "the only style is the shadow one");
-    assert!(t.lifted_from_shadow(first(&t, "style")));
-    // A document rule does not reach the shadow `p` either.
-    let h = check(&t, &[sheet(&format!("{css}.y{{display:none}}"), None)]);
+    let style = first(&t, "style");
+    assert!(t.lifted_from_shadow(style));
+    let root = t.lifted_scope(style).expect("the shadow root");
+    assert_eq!(t.lifted_scope(text_node(&t, "SHADOWHIDDEN")), Some(root));
+    assert_eq!(t.lifted_scope(text_node(&t, "LIGHTX")), None);
+    let h = check(
+        &t,
+        &[
+            sheet(".y{display:none}", None),
+            sheet(".x{display:none}", Some(root)),
+        ],
+    );
+    // The shadow sheet hides inside its tree; a document rule does not reach into it.
+    assert!(h.is_hidden(text_node(&t, "SHADOWHIDDEN")));
     assert!(!h.is_hidden(text_node(&t, "LIGHTX")));
-    assert!(!t.lifted_from_shadow(text_node(&t, "LIGHTX")));
-    // Shadow content and the light children of the host cannot be decided: kept, and
-    // counted as not checked (the shadow `p` and `slot`, the light `i` and `b`).
-    assert_eq!(h.not_checked(), 4);
-    let hit = h.cut().iter().find(|c| c.cap == "shadow_depth").unwrap();
-    assert_eq!(hit.dropped, 4);
-    assert_eq!(h.count(), 0);
+    // The slot takes its light child; the other light child is hidden.
+    assert!(!h.is_hidden(text_node(&t, "SLOTTED")));
+    assert!(h.is_hidden(text_node(&t, "UNSLOTTED")));
+    assert_eq!(h.not_checked(), 0);
+    assert!(h.cut().is_empty(), "{:?}", h.cut());
+    assert_eq!(h.count(), 2);
+    assert_eq!(h.first_hidden_text().as_deref(), Some("SHADOWHIDDEN"));
 }
 
 #[test]

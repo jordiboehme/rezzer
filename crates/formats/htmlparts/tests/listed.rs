@@ -477,9 +477,10 @@ fn template_is_counted_not_read() {
     let d = dump(&w);
     assert!(!d.contains("TEMPLATETEXT"), "{d}");
     assert!(!d.contains("TPLSCRIPT"), "{d}");
-    // Two inert templates; a declarative shadow root is not a template (also the second one
-    // on a host, which stays in the tree with its attribute).
-    assert_eq!(w.facts.templates, 2);
+    // Three inert templates: a declarative shadow root that attached is not a template, the
+    // second one on a host does not attach and is an inert template (carry 5 of B8b).
+    assert_eq!(w.facts.templates, 3);
+    assert!(!d.contains("Second root"), "{d}");
     assert!(w.listed.is_empty(), "{:?}", w.listed);
 }
 
