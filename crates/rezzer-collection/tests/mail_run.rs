@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use rezzer_collection::{
     ConvertOptions, ConvertSource, Entry, JournalKind, ProgressCell, RunReport, RunStatus,
-    TestHooks, convert, derived_reads, header_blocks_read, mbox_bytes_split, members_unpacked,
-    messages_hashed,
+    TestHooks, convert, derived_reads, header_blocks_read, mails_read_again, mbox_bytes_split,
+    members_unpacked, messages_hashed,
 };
 use rezzer_model::Registry;
 use rezzer_pipeline::{Config, Pipeline, Request};
@@ -2234,6 +2234,8 @@ fn the_derived_phase_alone_writes_attachments_in_key_order() {
     let mut o = opts(&src, &out, 4);
     let own: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let events: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    // The attachment files on disk when the derived phase starts: the mail phase wrote none.
+    let before: Arc<std::sync::Mutex<Option<usize>>> = Arc::default();
     {
         let own = own.clone();
         o.hooks.mail_written = Some(Arc::new(
@@ -2246,7 +2248,12 @@ fn the_derived_phase_alone_writes_attachments_in_key_order() {
     }
     {
         let events = events.clone();
+        let before = before.clone();
+        let attachments = out.join("attachment");
         o.hooks.events = Some(Arc::new(move |what: &str| {
+            if what == "derived phase" {
+                *before.lock().unwrap() = Some(files_under(&attachments).len());
+            }
             if what.starts_with("derived ") {
                 events.lock().unwrap().push(what.to_string());
             }
@@ -2254,6 +2261,8 @@ fn the_derived_phase_alone_writes_attachments_in_key_order() {
     }
     let r = convert(&mail_pipeline(), &o).unwrap();
     assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    let before = *before.lock().unwrap();
+    assert_eq!(before, Some(0));
     let own = own.lock().unwrap().clone();
     assert!(!own.is_empty());
     assert!(own.iter().all(|p| p.starts_with("mail/")), "{own:?}");
@@ -2297,9 +2306,10 @@ fn a_shared_attachment_moves_only_with_its_last_mail() {
 
 /// Every counted step of a run, before and after it: mail and derived reads aside, header
 /// blocks, hashes, member unpacks and mbox bytes split.
-fn steps() -> [Option<u64>; 5] {
+fn steps() -> [Option<u64>; 6] {
     [
         derived_reads(),
+        mails_read_again(),
         header_blocks_read(),
         messages_hashed(),
         members_unpacked(),
@@ -2529,4 +2539,782 @@ fn new_mail_in_a_mailbox_reads_only_it() {
         assert_eq!(after.get(rel), Some(file), "{rel}");
     }
     assert_eq!(after.len(), before.len() + 2, "{:?}", after.keys());
+}
+
+/// A mail `id` with the MIME boundary `bnd`, the text `text`, text attachments `atts` (name,
+/// body) and the forwarded mails `fwds`.
+fn fw_mail(id: &str, bnd: &str, text: &str, atts: &[(&str, &str)], fwds: &[&str]) -> String {
+    let mut m = format!(
+        "From: Anne <anne@example.org>\r\n\
+         To: bert@example.org\r\n\
+         Subject: Probe {id}\r\n\
+         Date: Mon, 1 Jan 2024 10:00:00 +0200\r\n\
+         Message-ID: <{id}>\r\n\
+         MIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=\"{bnd}\"\r\n\r\n\
+         --{bnd}\r\n\
+         Content-Type: text/plain; charset=utf-8\r\n\r\n{text}\r\n"
+    );
+    for (name, body) in atts {
+        m.push_str(&format!(
+            "--{bnd}\r\nContent-Type: text/plain; charset=utf-8; name=\"{name}\"\r\n\
+             Content-Disposition: attachment; filename=\"{name}\"\r\n\r\n{body}\r\n"
+        ));
+    }
+    for inner in fwds {
+        m.push_str(&format!(
+            "--{bnd}\r\nContent-Type: message/rfc822\r\n\r\n{inner}\r\n"
+        ));
+    }
+    m.push_str(&format!("--{bnd}--\r\n"));
+    m
+}
+
+/// The files under `mail/` and `attachment/` of `out` with their bytes, by relative path.
+fn shared_tree(out: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut t = BTreeMap::new();
+    for top in ["mail", "attachment"] {
+        for f in files_under(&out.join(top)) {
+            let rel = f.strip_prefix(out).unwrap().to_string_lossy().into_owned();
+            t.insert(rel, std::fs::read(&f).unwrap());
+        }
+    }
+    t
+}
+
+/// The shared files of a fresh run of `src` with one worker.
+fn fresh_tree(src: &Path) -> BTreeMap<String, Vec<u8>> {
+    let fresh = tempfile::tempdir().unwrap();
+    let r = convert(&mail_pipeline(), &opts(src, fresh.path(), 1)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    shared_tree(fresh.path())
+}
+
+/// The paths in which `a` and `b` differ, with both texts.
+fn tree_diff(a: &BTreeMap<String, Vec<u8>>, b: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+    keys.sort();
+    keys.dedup();
+    let text = |m: &BTreeMap<String, Vec<u8>>, k: &str| {
+        m.get(k)
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .unwrap_or_default()
+    };
+    keys.into_iter()
+        .filter(|k| a.get(*k) != b.get(*k))
+        .map(|k| format!("{k}:\n--- run\n{}\n--- fresh\n{}", text(a, k), text(b, k)))
+        .collect()
+}
+
+/// Three mails: a and b share bytes under two names and both forward F1, which holds an
+/// attachment whose bytes are also a top-level attachment of c.
+fn parts_store(src: &Path) {
+    let nested = fw_mail(
+        "f1@example.org",
+        "f1b",
+        "Forwarded one.",
+        &[("n.txt", "Nested notes.")],
+        &[],
+    );
+    let a = fw_mail(
+        "a@example.org",
+        "ab",
+        "Mail a.",
+        &[("s.txt", "Shared notes."), ("own-a.txt", "Own a.")],
+        &[&nested],
+    );
+    let b = fw_mail(
+        "b@example.org",
+        "bb",
+        "Mail b.",
+        &[("s2.txt", "Shared notes.")],
+        &[&nested],
+    );
+    let c = fw_mail(
+        "c@example.org",
+        "cb",
+        "Mail c.",
+        &[("n2.txt", "Nested notes.")],
+        &[],
+    );
+    put(src, "Box/a.eml", a.as_bytes());
+    put(src, "Box/b.eml", b.as_bytes());
+    put(src, "Box/c.eml", c.as_bytes());
+}
+
+/// A main document `mail/<key>.md` is named only by the line of its mail, every output a line
+/// names is on disk, and every file under `mail/` and `attachment/` is named by a line
+/// (outputs or pending). Attachments may be named by many lines.
+fn owned_and_named(r: &RunReport, out: &Path) {
+    let mut named = std::collections::BTreeSet::new();
+    let lines = final_lines(&r.run_dir);
+    let mains: BTreeMap<String, String> = lines
+        .iter()
+        .filter(|(_, e)| e.kind == JournalKind::Unit && !e.outputs.is_empty())
+        .filter_map(|(a, e)| {
+            e.mail
+                .as_ref()
+                .filter(|m| m.same_as.is_none())
+                .map(|m| (format!("mail/{}.md", m.key), a.clone()))
+        })
+        .collect();
+    for (address, e) in lines {
+        for o in &e.outputs {
+            if let Some(main) = mains.get(&o.path) {
+                assert_eq!(
+                    *main, address,
+                    "{} is the document of {main} and named by {address}",
+                    o.path
+                );
+            }
+            if o.path.starts_with("mail/") || o.path.starts_with("attachment/") {
+                assert!(
+                    out.join(&o.path).is_file(),
+                    "{} named by {address} is not there",
+                    o.path
+                );
+            }
+            named.insert(o.path.clone());
+        }
+        for o in &e.pending {
+            named.insert(o.path.clone());
+        }
+    }
+    for top in ["mail", "attachment"] {
+        for file in files_under(&out.join(top)) {
+            let rel = file
+                .strip_prefix(out)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert!(named.contains(&rel), "{rel} is named by no line");
+        }
+    }
+}
+
+/// S3 at every point: a stop at each event of a full run (every sync, `derived phase`, each
+/// `derived <id>` of both rounds, each append) leaves every named output on disk and every file
+/// named; the resumed run ends done and equals a fresh run; a third run reads nothing and
+/// appends nothing. At 1 and 4 workers.
+#[test]
+fn a_stop_at_every_event_resumes_to_a_fresh_run() {
+    use std::sync::Mutex;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    parts_store(&src);
+    let fresh = fresh_tree(&src);
+    let all: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let out = dir.path().join("probe");
+        let mut o = opts(&src, &out, 1);
+        let all = all.clone();
+        o.hooks.events = Some(Arc::new(move |w: &str| {
+            all.lock().unwrap().push(w.to_string())
+        }));
+        convert(&mail_pipeline(), &o).unwrap();
+    }
+    let all = all.lock().unwrap().clone();
+    assert!(
+        all.iter().filter(|e| e.starts_with("derived ")).count() > 4,
+        "{all:?}"
+    );
+    let mut failures = Vec::new();
+    for workers in [1, 4] {
+        for (i, event) in all.iter().enumerate() {
+            let d = tempfile::tempdir().unwrap();
+            let out = d.path().join("out");
+            let mut o = opts(&src, &out, workers);
+            let cancel = o.request.cancel.clone();
+            let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            o.hooks.events = Some(Arc::new(move |_: &str| {
+                if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == i {
+                    cancel.cancel();
+                }
+            }));
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            if std::panic::catch_unwind(|| owned_and_named(&r, &out)).is_err() {
+                failures.push(format!("w{workers} stop at {i} ({event}): after the stop"));
+            }
+            let r2 = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            if r2.status != RunStatus::Done {
+                failures.push(format!("w{workers} {i}: resume not done {r2:?}"));
+                continue;
+            }
+            if std::panic::catch_unwind(|| owned_and_named(&r2, &out)).is_err() {
+                failures.push(format!(
+                    "w{workers} stop at {i} ({event}): after the resume"
+                ));
+            }
+            let diff = tree_diff(&shared_tree(&out), &fresh);
+            if !diff.is_empty() {
+                failures.push(format!("w{workers} stop at {i} ({event}): {diff:?}"));
+            }
+            let j = std::fs::read(r2.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+            let r3 = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            let j3 = std::fs::read(r3.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+            if r3.summary.read != 0 || j != j3 {
+                failures.push(format!(
+                    "w{workers} stop at {i} ({event}): third run read {}, journal same {}",
+                    r3.summary.read,
+                    j == j3
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The probe store at 1 and 4 workers and with names swapped gives one tree.
+#[test]
+fn nested_parts_are_order_free() {
+    let mut trees = Vec::new();
+    for swap in [false, true] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let src = dir.path().join("src");
+            parts_store(&src);
+            if swap {
+                std::fs::rename(src.join("Box/a.eml"), src.join("Box/z.eml")).unwrap();
+                std::fs::rename(src.join("Box/c.eml"), src.join("Box/0.eml")).unwrap();
+            }
+            let out = dir.path().join("out");
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            owned_and_named(&r, &out);
+            trees.push(shared_tree(&out));
+        }
+    }
+    for t in &trees[1..] {
+        assert!(
+            tree_diff(t, &trees[0]).is_empty(),
+            "{:#?}",
+            tree_diff(t, &trees[0])
+        );
+    }
+}
+
+/// A mail's line names the files of its parts at any depth: the attachment inside a forward.
+#[test]
+fn a_line_names_the_attachment_inside_its_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let inner = fw_mail(
+        "in@example.org",
+        "ib",
+        "Inner.",
+        &[("deep.txt", "Deep notes.")],
+        &[],
+    );
+    put(
+        &src,
+        "Box/w.eml",
+        fw_mail("w@example.org", "wb", "W.", &[], &[&inner]).as_bytes(),
+    );
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    let attachments = files_under(&out.join("attachment"));
+    assert_eq!(attachments.len(), 1, "{attachments:?}");
+    let path = attachments[0]
+        .strip_prefix(&out)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(names_output(&r, "src/Box/w.eml", &path), "{path}");
+    owned_and_named(&r, &out);
+}
+
+/// The same bytes as a top-level attachment of one mail and an attachment in a forward of
+/// another, under two names: the document lists both names (the second round reads it again).
+#[test]
+fn nested_and_top_level_names_are_both_kept() {
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let inner = fw_mail(
+            "f@example.org",
+            "fb",
+            "Fwd.",
+            &[("deep.txt", "Same bytes.")],
+            &[],
+        );
+        put(
+            &src,
+            "Box/a.eml",
+            fw_mail(
+                "a@example.org",
+                "ab",
+                "A.",
+                &[("top.txt", "Same bytes.")],
+                &[],
+            )
+            .as_bytes(),
+        );
+        put(
+            &src,
+            "Box/b.eml",
+            fw_mail("b@example.org", "bb", "B.", &[], &[&inner]).as_bytes(),
+        );
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.status, RunStatus::Done);
+        let docs: Vec<String> = files_under(&out.join("attachment"))
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(docs.len(), 1);
+        assert!(
+            docs[0].contains("attachment_names: [\"deep.txt\", \"top.txt\"]"),
+            "{}",
+            docs[0]
+        );
+    }
+}
+
+/// A forwarder that changes while the forwarded mail is in a mailbox carried whole (an mbox,
+/// an Apple mailbox): the forward is the unit's, not read, and the unit keeps its document.
+#[test]
+fn a_forward_of_a_mail_in_a_carried_mailbox_is_not_read() {
+    for apple in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        let inner = fw_mail("inner@example.org", "ib", "Inner.", &[], &[]);
+        if apple {
+            put(&src, "Apple.mbox/Info.plist", plist());
+            put(&src, "Apple.mbox/Messages/1.emlx", &emlx(&inner));
+        } else {
+            put(&src, "Lists.mbox", mbox_of(&[&inner]).as_bytes());
+        }
+        let wrap = |text: &str| fw_mail("wrap@example.org", "wb", text, &[], &[&inner]);
+        put(&src, "Box/w.eml", wrap("Wrap.").as_bytes());
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+        put(&src, "Box/w.eml", wrap("Wrap changed.").as_bytes());
+        let (r, reads) = counted(derived_reads, || {
+            convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+        });
+        assert_eq!(r.summary.read, 1, "{r:?}");
+        assert_eq!(reads.unwrap_or(0), 0);
+        owned_and_named(&r, &out);
+        assert!(tree_diff(&shared_tree(&out), &fresh_tree(&src)).is_empty());
+    }
+}
+
+/// Ruled concern 1: the names of a part nested in carried mails' forwards stay when a mail
+/// that shares its bytes is read again (they come from the carried lines' records).
+#[test]
+fn nested_names_survive_a_partial_rerun() {
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        parts_store(&src);
+        convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        let c = fw_mail(
+            "c@example.org",
+            "cb",
+            "Mail c changed.",
+            &[("n2.txt", "Nested notes.")],
+            &[],
+        );
+        put(&src, "Box/c.eml", c.as_bytes());
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 1, "{r:?}");
+        let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+        assert!(d.is_empty(), "{d:#?}");
+    }
+}
+
+/// Ruled concern 2: the name of a mail that is gone leaves the shared attachment; one mail
+/// that still names it is read again for it.
+#[test]
+fn a_gone_mails_name_leaves_the_shared_attachment() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let one = |id: &str, b: &str, name: &str| fw_mail(id, b, "Text.", &[(name, "Same.")], &[]);
+    put(
+        &src,
+        "Box/a.eml",
+        one("a@example.org", "ab", "a.txt").as_bytes(),
+    );
+    put(
+        &src,
+        "Box/b.eml",
+        one("b@example.org", "bb", "b.txt").as_bytes(),
+    );
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    std::fs::remove_file(src.join("Box/a.eml")).unwrap();
+    let (r, again) = counted(mails_read_again, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+    });
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!(again.unwrap_or(1), 1);
+    let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+    assert!(d.is_empty(), "{d:#?}");
+    // The donor's line is not appended again, and the next run reads nothing.
+    let j = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let (r, again) = counted(mails_read_again, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+    });
+    assert_eq!((r.summary.read, again.unwrap_or(0)), (0, 0));
+    assert_eq!(
+        std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+        j
+    );
+}
+
+/// The donor's own document stays byte-equal, and its line changes only in the hash of the
+/// shared attachment the derived phase wrote anew (the removal moves a shared file only while
+/// it has the hash its record gives).
+#[test]
+fn a_donor_keeps_its_document_and_its_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let one = |id: &str, b: &str, name: &str| fw_mail(id, b, "Text.", &[(name, "Same.")], &[]);
+    put(
+        &src,
+        "Box/a.eml",
+        one("a@example.org", "ab", "a.txt").as_bytes(),
+    );
+    put(
+        &src,
+        "Box/b.eml",
+        one("b@example.org", "bb", "b.txt").as_bytes(),
+    );
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    let before = final_lines(&r.run_dir)["src/Box/b.eml"].clone();
+    let key = before.mail.as_ref().unwrap().key.clone();
+    let path = out.join(format!("mail/{key}.md"));
+    let doc = std::fs::read(&path).unwrap();
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::remove_file(src.join("Box/a.eml")).unwrap();
+    let (r, again) = counted(mails_read_again, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+    });
+    assert_eq!(again.unwrap_or(1), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), doc);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        modified
+    );
+    let after = final_lines(&r.run_dir)["src/Box/b.eml"].clone();
+    let attachment = attachment_keys(&r, "src/Box/b.eml")[0].clone();
+    let shared = format!("attachment/{attachment}.md");
+    let mut expected = before.clone();
+    for o in &mut expected.outputs {
+        if o.path == shared {
+            o.sha256 = after
+                .outputs
+                .iter()
+                .find(|x| x.path == shared)
+                .unwrap()
+                .sha256
+                .clone();
+        }
+    }
+    assert_eq!(after, expected);
+    assert_ne!(after, before, "the shared attachment was written anew");
+}
+
+/// A mail read again that no longer has the shared attachment: its name leaves it.
+#[test]
+fn a_mail_that_drops_a_shared_attachment_takes_its_name_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let one = |id: &str, b: &str, name: &str| fw_mail(id, b, "Text.", &[(name, "Same.")], &[]);
+    put(
+        &src,
+        "Box/a.eml",
+        one("a@example.org", "ab", "a.txt").as_bytes(),
+    );
+    put(
+        &src,
+        "Box/b.eml",
+        one("b@example.org", "bb", "b.txt").as_bytes(),
+    );
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    put(
+        &src,
+        "Box/a.eml",
+        fw_mail("a@example.org", "ab", "A now without.", &[], &[]).as_bytes(),
+    );
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+    assert!(d.is_empty(), "{d:#?}");
+}
+
+/// A gone mail held a part at a shallower depth than the forward that still holds it (the
+/// same name): the best holder changed, so the remaining holder is read again for it.
+#[test]
+fn a_gone_shallow_holder_reads_the_deeper_one_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let inner = fw_mail(
+        "f@example.org",
+        "fb",
+        "Fwd.",
+        &[("n.txt", "Same bytes.")],
+        &[],
+    );
+    put(
+        &src,
+        "Box/a.eml",
+        fw_mail(
+            "a@example.org",
+            "ab",
+            "A.",
+            &[("n.txt", "Same bytes.")],
+            &[],
+        )
+        .as_bytes(),
+    );
+    put(
+        &src,
+        "Box/b.eml",
+        fw_mail("b@example.org", "bb", "B.", &[], &[&inner]).as_bytes(),
+    );
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    std::fs::remove_file(src.join("Box/a.eml")).unwrap();
+    let (r, again) = counted(mails_read_again, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+    });
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    assert_eq!(again.unwrap_or(1), 1);
+    owned_and_named(&r, &out);
+    let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+    assert!(d.is_empty(), "{d:#?}");
+}
+
+/// A mail with an attachment and a forwarder of it.
+fn forward_pair() -> (String, String) {
+    let inner = fw_mail(
+        "inner@example.org",
+        "ib",
+        "Inner.",
+        &[("in.txt", "In notes.")],
+        &[],
+    );
+    let wrap = fw_mail("wrap@example.org", "wb", "Wrap.", &[], &[&inner]);
+    (inner, wrap)
+}
+
+/// Puts the unit `inner` at `at` (a folder file, or a member of `<at>.zip`).
+fn put_unit(src: &Path, at: &str, inner: &str, zip: bool) {
+    if zip {
+        put(
+            src,
+            &format!("{at}.zip"),
+            &zip_with("i.eml", inner.as_bytes()),
+        );
+    } else {
+        put(src, &format!("{at}.eml"), inner.as_bytes());
+    }
+}
+
+fn remove_unit(src: &Path, at: &str, zip: bool) {
+    let ext = if zip { "zip" } else { "eml" };
+    std::fs::remove_file(src.join(format!("{at}.{ext}"))).unwrap();
+}
+
+/// Finding 4: a forward read first, then the same mail appears as a unit: the forwarder is read
+/// again and drops the forward, so the main document has one owner; deleting the unit again
+/// gives the forward back to the forwarder. Each state equals a fresh run, then a run reads 0.
+#[test]
+fn a_forward_then_its_unit_gives_one_owner() {
+    for zip in [false, true] {
+        for (wname, iname) in [("Box/w.eml", "Inbox/i"), ("A/w.eml", "Z/i")] {
+            for workers in [1, 4] {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                let (inner, wrap) = forward_pair();
+                put(&src, wname, wrap.as_bytes());
+                let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                owned_and_named(&r, &out);
+                put_unit(&src, iname, &inner, zip);
+                let (r, again) = counted(mails_read_again, || {
+                    convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap()
+                });
+                let case = format!("zip {zip} {wname} {iname} w{workers}");
+                assert_eq!(r.status, RunStatus::Done, "{case} {r:?}");
+                assert_eq!(again.unwrap_or(1), 1, "{case}");
+                owned_and_named(&r, &out);
+                let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+                assert!(d.is_empty(), "{case} {d:#?}");
+                remove_unit(&src, iname, zip);
+                let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                assert_eq!(r.status, RunStatus::Done, "{case} {r:?}");
+                owned_and_named(&r, &out);
+                let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+                assert!(d.is_empty(), "{case} after the unit went {d:#?}");
+                let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                assert_eq!(r.summary.read, 0, "{case} {r:?}");
+            }
+        }
+    }
+}
+
+/// Ruled concern 3: a forwarded unit that disappears gives its forward back to the forwarder,
+/// which is read again: the document is there and named, as in a fresh run.
+#[test]
+fn a_forwarded_unit_that_goes_gives_the_forward_back() {
+    for zip in [false, true] {
+        for (wname, iname) in [("Box/w.eml", "Inbox/i"), ("A/w.eml", "Z/i")] {
+            for workers in [1, 4] {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                let (inner, wrap) = forward_pair();
+                put(&src, wname, wrap.as_bytes());
+                put_unit(&src, iname, &inner, zip);
+                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                remove_unit(&src, iname, zip);
+                let (r, again) = counted(mails_read_again, || {
+                    convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap()
+                });
+                let case = format!("zip {zip} {wname} {iname} w{workers}");
+                assert_eq!(r.status, RunStatus::Done, "{case} {r:?}");
+                assert_eq!(again.unwrap_or(1), 1, "{case}");
+                owned_and_named(&r, &out);
+                let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+                assert!(d.is_empty(), "{case} {d:#?}");
+                let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                assert_eq!(r.summary.read, 0, "{case} {r:?}");
+            }
+        }
+    }
+}
+
+/// A forwarder that changes while the forwarded unit is carried: the forward is not read.
+#[test]
+fn a_changed_forwarder_leaves_a_carried_unit_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let inner = fw_mail("inner@example.org", "ib", "Inner.", &[], &[]);
+    put(&src, "Inbox/i.eml", inner.as_bytes());
+    let wrap = |text: &str| fw_mail("wrap@example.org", "wb", text, &[], &[&inner]);
+    put(&src, "Box/w.eml", wrap("Wrap.").as_bytes());
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    put(&src, "Box/w.eml", wrap("Wrap changed.").as_bytes());
+    let (r, reads) = counted(derived_reads, || {
+        convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap()
+    });
+    assert_eq!(reads.unwrap_or(0), 0);
+    owned_and_named(&r, &out);
+    let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+    assert!(d.is_empty(), "{d:#?}");
+}
+
+/// A chain of 20 nested forwards and a loop by key (x forwards y, y forwards another x) end
+/// and equal a fresh run.
+#[test]
+fn deep_and_looping_forwards_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let mut m = fw_mail("d0@example.org", "d0", "Deepest.", &[], &[]);
+    for n in 1..20 {
+        m = fw_mail(
+            &format!("d{n}@example.org"),
+            &format!("d{n}"),
+            "Level.",
+            &[],
+            &[&m],
+        );
+    }
+    put(&src, "Box/deep.eml", m.as_bytes());
+    let x2 = fw_mail("x@example.org", "x2", "X again.", &[], &[]);
+    let y = fw_mail("y@example.org", "yb", "Y.", &[], &[&x2]);
+    let x = fw_mail("x@example.org", "xb", "X.", &[], &[&y]);
+    let w = fw_mail("w@example.org", "wb", "W.", &[], &[&x]);
+    put(&src, "Box/w.eml", w.as_bytes());
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 4)).unwrap();
+    assert_eq!(r.status, RunStatus::Done, "{r:?}");
+    owned_and_named(&r, &out);
+    let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+    assert!(d.is_empty(), "{d:#?}");
+}
+
+/// Plain files, a ZIP and a ZIP in a ZIP twice: the second run appends nothing.
+#[test]
+fn a_plain_rerun_keeps_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    put(&src, "a.txt", b"alpha\n");
+    put(&src, "sub/b.txt", b"beta\n");
+    put(&src, "arc.zip", &zip_with("c.txt", b"gamma\n"));
+    put(
+        &src,
+        "nest.zip",
+        &zip_with("inner.zip", &zip_with("d.txt", b"delta\n")),
+    );
+    for workers in [1, 4] {
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.status, RunStatus::Done);
+        let j = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+        let mut o = opts(&src, &out, workers);
+        let appended: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let a2 = appended.clone();
+        o.hooks.journal_error = Some(Arc::new(move |k: &str| {
+            a2.lock().unwrap().push(k.to_string());
+            None
+        }));
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        assert_eq!(r.summary.read, 0);
+        assert!(
+            appended.lock().unwrap().is_empty(),
+            "{:?}",
+            appended.lock().unwrap()
+        );
+        assert_eq!(
+            std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+            j
+        );
+    }
+}
+
+/// A ZIP mail changed, then a stable run: it reads nothing and keeps the journal.
+#[test]
+fn a_changed_zip_mail_then_a_stable_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let z = |text: &str| fw_mail("z@example.org", "zb", text, &[("z.txt", "Zed.")], &[]);
+    put(&src, "m.zip", &zip_with("m.eml", z("Z.").as_bytes()));
+    convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    put(
+        &src,
+        "m.zip",
+        &zip_with("m.eml", z("Z changed.").as_bytes()),
+    );
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let j = std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    assert_eq!(
+        std::fs::read(r.run_dir.join(".rezzer/journal.jsonl")).unwrap(),
+        j
+    );
+    assert!(tree_diff(&shared_tree(&out), &fresh_tree(&src)).is_empty());
+}
+
+/// A journal error while the held mails are journalled: the derived files no line names are
+/// removed with the mails' own files (none is left unnamed).
+#[test]
+fn a_journal_error_after_the_derived_phase_leaves_no_unnamed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    for name in ["a", "b"] {
+        let m = fw_mail(
+            &format!("{name}@example.org"),
+            "bb",
+            "Text.",
+            &[(&format!("{name}.txt"), &format!("Notes of {name}."))],
+            &[],
+        );
+        put(&src, &format!("Box/{name}.eml"), m.as_bytes());
+    }
+    let mut o = opts(&src, &out, 2);
+    o.hooks.journal_error = Some(Arc::new(|k: &str| {
+        (k == "src/Box/a.eml").then(|| "the disk is full".to_string())
+    }));
+    let r = convert(&mail_pipeline(), &o);
+    assert!(
+        r.as_ref().map_or(true, |r| r.status != RunStatus::Done),
+        "{r:?}"
+    );
+    let left = files_under(&out.join("attachment"));
+    assert!(left.is_empty(), "{left:?}");
 }

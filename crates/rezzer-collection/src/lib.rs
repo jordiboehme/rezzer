@@ -42,7 +42,7 @@ mod state;
 mod walk;
 
 #[cfg(feature = "mail")]
-pub use engine::mail::derived_reads;
+pub use engine::mail::{derived_reads, mails_read_again};
 pub use engine::{
     ConvertOptions, ConvertSource, RunReport, TestHooks, convert, mbox_handles_most, plan_run,
 };
@@ -50,8 +50,8 @@ pub use engine::{
 pub use error::ConvertError;
 pub use journal::{
     BoundedLoad, Entry, JOURNAL_SYNC_EVERY, JOURNAL_SYNC_LINES, Journal, JournalKind,
-    LineAttachment, Loaded, MailLine, Output, compact, load, load_bounded, removals, rewrite,
-    unit_outputs,
+    LineAttachment, LinePart, Loaded, MailLine, Output, PartRank, compact, load, load_bounded,
+    removals, rewrite, unit_outputs,
 };
 pub use names::{
     NameError, RESERVED_AT_OUTPUT_ROOT, RESERVED_IN_LEVEL, Sibling, SiblingKind, crystalline_slug,

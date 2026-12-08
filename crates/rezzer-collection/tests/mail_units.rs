@@ -436,8 +436,8 @@ fn mail_files_are_synced_before_the_line_and_removed_when_it_fails() {
     }
 
     // The same mail into a fresh output whose journal append fails: the run stops and the
-    // mail's own document is gone again. Its attachment stays: another mail's line may name it
-    // (one no line names is left to the removal of files without a line).
+    // mail's own document is gone again, and so is its attachment, which no line names (one
+    // that another line names stays; review 18b Minor 9).
     let output = dir.path().join("out2");
     let mut opts = mail_opts(&src, &output, None);
     opts.hooks.journal_error = Some(Arc::new(|key: &str| {
@@ -446,7 +446,7 @@ fn mail_files_are_synced_before_the_line_and_removed_when_it_fails() {
     let r = convert(&mail_pipeline(), &opts).unwrap();
     assert_ne!(r.status, RunStatus::Done);
     assert!(files_under(&output, "mail").is_empty());
-    assert_eq!(files_under(&output, "attachment").len(), 1);
+    assert!(files_under(&output, "attachment").is_empty());
 }
 
 /// Carry 5: the account's addresses never reach the journal. The line keeps the mail's own

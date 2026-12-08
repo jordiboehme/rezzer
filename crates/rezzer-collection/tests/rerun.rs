@@ -1723,6 +1723,75 @@ mod shared {
         assert!(root_pending(&r.run_dir, "src1").is_empty());
     }
 
+    /// A stop inside the derived phase, right after the first attachment was written (the
+    /// second read is cancelled), records the written attachment as pending. Another run names
+    /// it: a complete run without the mail keeps it, counts it as kept and drops the record.
+    #[test]
+    fn a_derived_file_a_stop_left_stays_while_another_run_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let text = format!(
+            "From: Anne <anne@example.org>\r\nTo: bert@example.org\r\nSubject: Plans\r\n\
+             Message-ID: <{MAIL_ONE}>\r\nMIME-Version: 1.0\r\n\
+             Content-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\n\
+             Content-Type: text/plain; charset=utf-8\r\n\r\nTwo files.\r\n\
+             --b1\r\nContent-Type: text/plain; charset=utf-8; name=\"one.txt\"\r\n\
+             Content-Disposition: attachment; filename=\"one.txt\"\r\n\r\nFirst notes.\r\n\
+             --b1\r\nContent-Type: text/plain; charset=utf-8; name=\"two.txt\"\r\n\
+             Content-Disposition: attachment; filename=\"two.txt\"\r\n\r\nSecond notes.\r\n\
+             --b1--\r\n"
+        );
+        let src = source(dir.path(), "src1", &text);
+        let p = mail_pipeline(Config::default());
+        // The order of the derived reads, learnt from a run into another root.
+        let reads: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let mut probe = opts(&src, &dir.path().join("probe"));
+        probe.workers = 1;
+        {
+            let reads = reads.clone();
+            probe.hooks.events = Some(Arc::new(move |what: &str| {
+                if let Some(id) = what.strip_prefix("derived attachment/") {
+                    reads.lock().unwrap().push(format!("attachment/{id}.md"));
+                }
+            }));
+        }
+        convert(&p, &probe).unwrap();
+        let reads = reads.lock().unwrap().clone();
+        assert_eq!(reads.len(), 2, "{reads:?}");
+        let first = reads[0].clone();
+        hand_run(&out, "b", None, &[naming_line("b", &first)]);
+        let mut stopping = opts(&src, &out);
+        stopping.workers = 1;
+        let cancel = stopping.request.cancel.clone();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let written = out.join(&first);
+        // The second read is given out only after the first one's file is there; the cancel
+        // comes before it, so the worker skips it.
+        stopping.hooks.events = Some(Arc::new(move |what: &str| {
+            if what.starts_with("derived attachment/")
+                && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+            {
+                let start = std::time::Instant::now();
+                while !written.is_file() && start.elapsed() < std::time::Duration::from_secs(10) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                cancel.cancel();
+            }
+        }));
+        let r = convert(&p, &stopping).unwrap();
+        assert_eq!(r.status, RunStatus::Stopped, "{:?}", r.message);
+        assert!(out.join(&first).is_file());
+        assert!(!out.join(&reads[1]).exists());
+        let pending = root_pending(&r.run_dir, "src1");
+        assert!(pending.contains(&first), "{pending:?}");
+        std::fs::remove_file(src.join("m.eml")).unwrap();
+        let r = convert(&p, &opts(&src, &out)).unwrap();
+        assert_eq!(r.status, RunStatus::Done, "{:?}", r.message);
+        assert!(out.join(&first).is_file());
+        assert_eq!(r.summary.shared_kept, 1);
+        assert!(root_pending(&r.run_dir, "src1").is_empty());
+    }
+
     /// A stop between the mail phase and the derived phase records the mail's new document; a
     /// complete run after it that no longer has the mail moves it (it is unchanged).
     #[test]

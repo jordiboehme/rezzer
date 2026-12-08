@@ -993,6 +993,16 @@ struct Run<'a> {
     /// The keys of the mails read in this run: a forward with one of them is not read.
     #[cfg(feature = "mail")]
     read_keys: HashSet<String>,
+    /// The keys of the forwarders read again because a forward changed hands, and their
+    /// addresses (see `mail::Run::plan_forwarders`).
+    #[cfg(feature = "mail")]
+    forced_keys: HashSet<String>,
+    #[cfg(feature = "mail")]
+    forced_addresses: HashSet<String>,
+    /// The names and best rank each derived part had in the journal before the run (see
+    /// `mail::Run::donors`).
+    #[cfg(feature = "mail")]
+    old_parts: HashMap<String, (BTreeSet<String>, crate::journal::PartRank)>,
 }
 
 /// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
@@ -1258,6 +1268,9 @@ struct Job<'w> {
     /// file in a folder of a mail store's layout.
     #[cfg(feature = "mail")]
     folder: Option<mailstore::MailboxPath>,
+    /// A mail read for its derived parts alone (a donor): nothing is written or journalled.
+    #[cfg(feature = "mail")]
+    parts_only: bool,
 }
 
 /// A unit read on its worker, its files synced.
@@ -1311,6 +1324,9 @@ enum Done<'w> {
     /// the files its read made are removed and the unit is read again on resume. A source
     /// file that cannot be read is a not-read line instead: one bad file never stops a run.
     Stop(String),
+    /// A mail read for its parts alone (see [`Job::parts_only`]): the parts it holds.
+    #[cfg(feature = "mail")]
+    Parts(Vec<mail::Claim>),
 }
 
 /// How often the run folder is planned before the run gives up: the plan is made before the
@@ -1680,6 +1696,12 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         claims: BTreeMap::new(),
         #[cfg(feature = "mail")]
         read_keys: HashSet::new(),
+        #[cfg(feature = "mail")]
+        forced_keys: HashSet::new(),
+        #[cfg(feature = "mail")]
+        forced_addresses: HashSet::new(),
+        #[cfg(feature = "mail")]
+        old_parts: HashMap::new(),
     };
     let ended = r.work();
     // The derived parts' spills are of this run only.
@@ -1877,6 +1899,8 @@ impl Ctx<'_> {
             note,
             #[cfg(feature = "mail")]
             folder,
+            #[cfg(feature = "mail")]
+            parts_only,
         } = job;
         if let Some(hook) = &self.opts.hooks.before_read {
             hook(&item.address);
@@ -1942,7 +1966,7 @@ impl Ctx<'_> {
         if item.mail.is_some()
             || mail::is_mail_unit(self.pipeline.registry(), opened.source().format)
         {
-            return self.mail_unit(item, e, &opened, folder.as_ref());
+            return self.mail_unit(item, e, &opened, folder.as_ref(), parts_only);
         }
         // Made only now that the unit writes into it: a level whose units are all not read
         // gets no empty output folder.
@@ -3447,6 +3471,13 @@ impl Run<'_> {
         if walked.cancelled || ctx.request.cancel.is_cancelled() {
             return Ok(true);
         }
+        // The keys of the mail units, and the forwarders read again because a forward changed
+        // hands: they join the copy choice as groups that do not stand.
+        #[cfg(feature = "mail")]
+        {
+            self.set_mail_keys(&walked, &carried);
+            self.plan_forwarders(&walked, &carried);
+        }
         // The copy choice: which copy of each mail is read, before anything is journalled.
         #[cfg(feature = "mail")]
         let copies = self.plan_copies(&mut walked, &mut carried, &walk_opts);
@@ -3455,8 +3486,6 @@ impl Run<'_> {
         if walked.cancelled || ctx.request.cancel.is_cancelled() {
             return Ok(true);
         }
-        #[cfg(feature = "mail")]
-        self.set_mail_keys(&walked, &carried);
         self.allow_appends(&walked)?;
 
         for level in &walked.levels {
@@ -3570,8 +3599,7 @@ impl Run<'_> {
                 ctx.opts.progress.advance(1, &self.summary);
                 continue;
             }
-            if !redetected
-                && !copies.reread.contains(&item.address)
+            let stands = !redetected
                 && unchanged(
                     self.entries.get(&item.address),
                     item,
@@ -3579,19 +3607,49 @@ impl Run<'_> {
                     registry,
                     ctx.request.password.is_some(),
                     &ctx.out_root,
-                )
-            {
+                );
+            if stands && !copies.reread.contains(&item.address) {
                 self.summary.unchanged += 1;
                 ctx.opts.progress.advance(1, &self.summary);
             } else {
+                // A forwarder read again only because a forward changed hands.
+                #[cfg(feature = "mail")]
+                if stands && self.forced_addresses.contains(&item.address) {
+                    mail::count_mail_read_again();
+                }
                 todo.push(item);
             }
         }
         ctx.opts.progress.start_reading(todo.len() as u64);
+        #[cfg(not(feature = "mail"))]
         if todo.is_empty() {
             self.stamp_containers()?;
             return Ok(false);
         }
+        let (error, stopped) = self.read_units(todo, false);
+        // The derived phase: the parts of the mails read, each once (and those whose naming
+        // mails changed, through a donor).
+        #[cfg(feature = "mail")]
+        let (error, stopped) = self.after_mails(error, stopped, &walked);
+        match error {
+            Some(error) => Err(error),
+            None if stopped || ctx.request.cancel.is_cancelled() => Ok(true),
+            None => {
+                self.stamp_containers()?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Reads the units `todo` on the worker pool and journals them (or, with `parts_only`, takes
+    /// their derived parts alone, see [`Job::parts_only`]). Gives the error that stopped the
+    /// run and whether a cancel left units unread.
+    #[cfg_attr(not(feature = "mail"), allow(unused_variables))]
+    fn read_units(&mut self, todo: Vec<&UnitItem>, parts_only: bool) -> (Option<String>, bool) {
+        if todo.is_empty() {
+            return (None, false);
+        }
+        let ctx = self.ctx;
         // No more workers than units to read.
         let workers = ctx.opts.workers.clamp(1, todo.len());
         let mut feed = Feeder {
@@ -3606,23 +3664,17 @@ impl Run<'_> {
             mbox: None,
             mbox_broken: HashMap::new(),
             mbox_handles: Arc::default(),
+            #[cfg(feature = "mail")]
+            parts_only,
         };
         pool::run(workers, &mut feed, &|job| ctx.read(job));
         let (error, stopped) = (feed.error.take(), feed.stopped);
         let most = feed.mbox_handles.most.load(Ordering::SeqCst);
-        MBOX_HANDLES_MOST.with(|c| c.set(most));
-        drop(feed);
-        // The derived phase: the parts of the mails read, each once.
-        #[cfg(feature = "mail")]
-        let (error, stopped) = self.after_mails(error, stopped);
-        match error {
-            Some(error) => Err(error),
-            None if stopped || ctx.request.cancel.is_cancelled() => Ok(true),
-            None => {
-                self.stamp_containers()?;
-                Ok(false)
-            }
+        // The count of the run's unit pool (a donor pool opens at most what it did).
+        if !parts_only {
+            MBOX_HANDLES_MOST.with(|c| c.set(most));
         }
+        (error, stopped)
     }
 
     /// Stores in the run file the most lines the journal may hold by the end of this run, before
@@ -4123,6 +4175,9 @@ struct Feeder<'r, 'a, 'w> {
     /// Mbox files that could not be opened again, with the reason their messages get.
     #[cfg_attr(not(feature = "mail"), allow(dead_code))]
     mbox_broken: HashMap<usize, String>,
+    /// The units are read for their derived parts alone (donors): nothing is journalled.
+    #[cfg(feature = "mail")]
+    parts_only: bool,
 }
 
 impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
@@ -4342,6 +4397,20 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
             note,
             #[cfg(feature = "mail")]
             folder,
+            #[cfg(feature = "mail")]
+            parts_only: self.parts_only,
+        }
+    }
+
+    /// Whether the units are read for their parts alone (see [`Job::parts_only`]).
+    fn parts_only(&self) -> bool {
+        #[cfg(feature = "mail")]
+        {
+            self.parts_only
+        }
+        #[cfg(not(feature = "mail"))]
+        {
+            false
         }
     }
 
@@ -4380,7 +4449,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     // An mbox that is no longer the file the walk split: its messages are
                     // not-read lines here, on the calling thread; the run goes on.
                     Err(why) => {
-                        if self.journal_broken {
+                        if self.journal_broken || self.parts_only() {
                             continue;
                         }
                         let recorded = self.run.not_read(item, why);
@@ -4404,7 +4473,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 // A member that cannot be unpacked (a limit, a damaged entry, an archive that
                 // changed) is a not-read line here, on the calling thread; the run goes on.
                 Err(Unpacked::NotRead(why)) => {
-                    if self.journal_broken {
+                    if self.journal_broken || self.parts_only() {
                         continue;
                     }
                     let recorded = self.run.not_read(item, why);
@@ -4413,7 +4482,7 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     }
                 }
                 Err(Unpacked::Settled(why)) => {
-                    if self.journal_broken {
+                    if self.journal_broken || self.parts_only() {
                         continue;
                     }
                     let recorded = self.run.not_read_settled(item, why, "file");
@@ -4430,6 +4499,23 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
     }
 
     fn take(&mut self, done: Done<'w>) {
+        // A read for the parts alone journals nothing: its parts join the run's claims.
+        #[cfg(feature = "mail")]
+        if self.parts_only {
+            match done {
+                Done::Parts(claims) => {
+                    mail::count_mail_read_again();
+                    for c in claims {
+                        mail::merge_claim(&mut self.run.claims, c);
+                    }
+                }
+                Done::Unclaimed { then, .. } => self.take(*then),
+                Done::Cut | Done::Skipped => self.stopped = true,
+                Done::Stop(error) => self.fail(error),
+                _ => {}
+            }
+            return;
+        }
         match done {
             Done::Read(read) => {
                 if self.journal_broken {
@@ -4480,6 +4566,8 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
             }
             Done::Cut | Done::Skipped => self.stopped = true,
             Done::Stop(error) => self.fail(error),
+            #[cfg(feature = "mail")]
+            Done::Parts(..) => {}
         }
     }
 }

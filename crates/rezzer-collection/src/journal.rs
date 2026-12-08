@@ -179,6 +179,51 @@ pub struct MailLine {
     /// The keys of the forwarded mails, in mail order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<String>,
+    /// Every derived document the mail's read gave, at any depth (attachments, forwards and
+    /// the parts in those), by id: the names the mail's own parts give it and the rank of its
+    /// best holder in the mail. A later run takes the names of the mails it does not read from
+    /// here, and sees when a shared part's names or best holder change.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<LinePart>,
+    /// The key of every forwarded mail met at any depth, read or not (a forward whose key is
+    /// a unit of the run is that unit's): a later run reads the mail again when such a unit
+    /// comes or goes. Sorted, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forward_keys: Vec<String>,
+}
+
+/// A derived document of a mail line (see [`MailLine::parts`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LinePart {
+    /// The document without `.md`: `attachment/<key>` or `mail/<key>`.
+    pub id: String,
+    /// The names the mail's own parts give it, sorted, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// The facts of the mail's best holder of it (the smallest rank).
+    pub rank: PartRank,
+}
+
+/// The facts a holder gives a derived part that its read depends on, in the order that picks
+/// the holder whose facts a part is read with: the shallowest, then the smallest hash, media
+/// type, chain of mail keys, part id, partial files and mail format. Fields are compared in
+/// this order, so one holder is picked whatever the order the holders were met in.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PartRank {
+    pub depth: u32,
+    pub sha256: String,
+    pub mime: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// The source folders, the message stem and the part id prefix of a partial `.emlx`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<u8>,
 }
 
 /// An attachment of a mail line: its key (`attachment/<key>.md`), the first name the mail gives

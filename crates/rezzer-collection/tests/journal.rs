@@ -7,8 +7,8 @@ use std::io::Write;
 use std::time::Duration;
 
 use rezzer_collection::{
-    ConvertError, Entry, Journal, JournalKind, LineAttachment, MailLine, Output, compact, load,
-    load_bounded, removals, rewrite, unit_outputs,
+    ConvertError, Entry, Journal, JournalKind, LineAttachment, LinePart, MailLine, Output,
+    PartRank, compact, load, load_bounded, removals, rewrite, unit_outputs,
 };
 use rezzer_pipeline::{Clock, Folder};
 
@@ -381,6 +381,18 @@ fn mail_line() -> MailLine {
             mime: "text/plain".to_string(),
         }],
         forwards: vec!["k2".to_string()],
+        parts: vec![LinePart {
+            id: "attachment/a1".to_string(),
+            names: vec!["notes.txt".to_string()],
+            rank: PartRank {
+                depth: 1,
+                sha256: "5".repeat(64),
+                mime: "text/plain".to_string(),
+                chain: vec!["k1".to_string()],
+                ..PartRank::default()
+            },
+        }],
+        forward_keys: vec!["k2".to_string()],
     }
 }
 

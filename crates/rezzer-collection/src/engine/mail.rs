@@ -44,7 +44,9 @@ use super::{
     Carried, CopyPlan, Ctx, Done, ReadUnit, Run, changed, completeness_name, failed, folders_of,
     reader_of,
 };
-use crate::journal::{Entry, JournalKind, LineAttachment, MailLine, unit_outputs};
+use crate::journal::{
+    Entry, JournalKind, LineAttachment, LinePart, MailLine, PartRank, unit_outputs,
+};
 use crate::walk::{At, LevelCopy, MailItem, UnitItem, Walked, stamp_base};
 use mailstore::{MailboxPath, MailboxRole};
 
@@ -69,6 +71,31 @@ pub(crate) fn primary_order(
         .then_with(|| delivered(a).cmp(&delivered(b)))
         .then_with(|| hash(a).cmp(&hash(b)))
         .then_with(|| a_address.as_bytes().cmp(b_address.as_bytes()))
+}
+
+thread_local! {
+    static MAILS_READ_AGAIN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts one carried mail read again for its parts (a donor or a forwarder).
+#[allow(dead_code)]
+pub(super) fn count_mail_read_again() {
+    #[cfg(debug_assertions)]
+    MAILS_READ_AGAIN.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// How many carried mails this thread's runs read again for their parts: a donor whose part's
+/// names or best holder changed, or a forwarder whose forwarded unit came or went. Counted in
+/// debug builds only; `None` in release builds.
+pub fn mails_read_again() -> Option<u64> {
+    #[cfg(debug_assertions)]
+    {
+        Some(MAILS_READ_AGAIN.with(std::cell::Cell::get))
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        None
+    }
 }
 
 thread_local! {
@@ -413,6 +440,8 @@ pub(super) fn mail_line(f: &MailFacts) -> MailLine {
         replies_to: keys(&f.in_reply_to).into_iter().next(),
         attachments,
         forwards: keys(&f.forwards),
+        parts: Vec::new(),
+        forward_keys: Vec::new(),
     }
 }
 
@@ -512,6 +541,7 @@ impl Ctx<'_> {
         mut e: Entry,
         opened: &Opened,
         folder: Option<&MailboxPath>,
+        parts_only: bool,
     ) -> Done<'w> {
         let source = opened.source();
         let p = self.pipeline;
@@ -651,6 +681,7 @@ impl Ctx<'_> {
         let mut slot: Option<MailDone> = None;
         // The mail alone: its derived parts are spilled and read once by the run's derived
         // phase, after every mail of the run.
+        // A read for the parts alone (a donor, see `Run::donors`) writes nothing.
         let guarded = catch_unwind(AssertUnwindSafe(|| {
             slot = Some(read_mail(
                 p,
@@ -658,13 +689,35 @@ impl Ctx<'_> {
                 bytes.to_vec(),
                 &ctx,
                 &self.request,
-                Some(&out),
+                (!parts_only).then_some(&out),
             ));
-            if let Some(hook) = &after {
+            if let (Some(hook), false) = (&after, parts_only) {
                 hook(&item.address);
             }
         }));
         let key = key.as_deref();
+        if parts_only {
+            let Ok(()) = guarded else {
+                return Done::Parts(Vec::new());
+            };
+            let Some(done) = slot else {
+                return Done::Parts(Vec::new());
+            };
+            let holder = parts.as_ref().map(|_| String::new());
+            let mut claims = Vec::new();
+            for d in done.derived {
+                if d.kind == DerivedKind::Forward && self.is_mail_key(&d.key) {
+                    continue;
+                }
+                if let Err(error) = self.spill(&d) {
+                    return self.stop(error);
+                }
+                let partial = forward_prefix(holder.as_deref(), &d)
+                    .and_then(|prefix| self.partial_at(item, &source.name, prefix));
+                claims.push(Claim::of(d, partial, done.facts.as_ref(), &item.address));
+            }
+            return Done::Parts(claims);
+        }
         let done = match (guarded, slot) {
             (Ok(()), Some(done)) => done,
             (_, slot) => {
@@ -779,8 +832,10 @@ impl Ctx<'_> {
         // read (a forward whose mail is a unit of this run is that unit's).
         let holder = parts.as_ref().map(|_| String::new());
         let mut claims = Vec::new();
+        let mut skipped = BTreeSet::new();
         for d in done.derived {
             if d.kind == DerivedKind::Forward && self.is_mail_key(&d.key) {
+                skipped.insert(d.key);
                 continue;
             }
             if let Err(error) = self.spill(&d) {
@@ -788,7 +843,11 @@ impl Ctx<'_> {
             }
             let partial = forward_prefix(holder.as_deref(), &d)
                 .and_then(|prefix| self.partial_at(item, &source.name, prefix));
-            claims.push(Claim::of(d, partial, facts));
+            claims.push(Claim::of(d, partial, facts, &item.address));
+        }
+        // The forwards that are units of the run, for a later run that sees such a unit go.
+        if let Some(line) = e.mail.as_mut() {
+            line.forward_keys = skipped.iter().cloned().collect();
         }
         let read = Done::Read(Box::new(ReadUnit {
             entry: e,
@@ -799,6 +858,7 @@ impl Ctx<'_> {
             mail: Some(Box::new(MailRead {
                 keys: claims.iter().map(Claim::id).collect(),
                 claims,
+                skipped: skipped.into_iter().collect(),
                 own: own_doc,
             })),
         }));
@@ -1676,7 +1736,8 @@ impl Run<'_> {
     }
 
     fn group_stands(&self, key: &str, m: &Members, walked: &Walked) -> bool {
-        self.standing_primary(key, m, walked).is_some()
+        // A forwarder whose forward changed hands is read again (see `plan_forwarders`).
+        !self.forced_keys.contains(key) && self.standing_primary(key, m, walked).is_some()
     }
 
     /// The line of the copy `u` of a mail whose read copy is `primary`: no outputs, the mail's
@@ -1875,6 +1936,8 @@ pub(super) struct MailRead {
     pub keys: Vec<String>,
     /// Its derived parts, claimed when the calling thread takes the read.
     pub claims: Vec<Claim>,
+    /// The keys of the forwards it holds that are units of the run (not read from it).
+    skipped: Vec<String>,
     own: OwnDoc,
 }
 
@@ -1888,10 +1951,30 @@ pub(super) struct PartialAt {
     prefix: String,
 }
 
+impl PartialAt {
+    /// Its place as text, for a holder's rank: the folders, the stem and the prefix.
+    fn rank_key(&self) -> Vec<String> {
+        self.dirs
+            .iter()
+            .map(|d| d.to_string_lossy().into_owned())
+            .chain([self.stem.clone(), self.prefix.clone()])
+            .collect()
+    }
+}
+
+/// What one holder of a derived part gives it: the names, and its rank.
+#[derive(Debug, Clone)]
+pub(super) struct Holder {
+    names: BTreeSet<String>,
+    rank: PartRank,
+}
+
 /// A derived part of the run, as the derived phase reads it: its bytes are spilled under
 /// [`DERIVED_DIR`] by their hash. One part met in several mails (or under several holders) is
-/// one claim: its names are all their names, its other facts those of the first holder by a
-/// fixed order ([`Claim::rank`]), so they never depend on the worker order.
+/// one claim: what each holder (a mail by its address, a part by its id) gives it is kept by
+/// holder, so each mail's line records only what its own parts give; the facts it is read with
+/// are those of the holder with the smallest rank ([`Claim::rank`]), so they never depend on the
+/// worker order.
 #[derive(Debug, Clone)]
 pub(super) struct Claim {
     kind: DerivedKind,
@@ -1903,14 +1986,21 @@ pub(super) struct Claim {
     depth: u32,
     part: Option<String>,
     chain: Vec<String>,
-    names: BTreeSet<String>,
     partial: Option<PartialAt>,
+    holders: BTreeMap<String, Holder>,
+    /// The names the run's other mail lines give it (their records): it is read with them.
+    more: BTreeSet<String>,
 }
 
 impl Claim {
-    /// The claim of the part `d`, with the names its holder's facts `facts` give its key (a
-    /// second name for the same bytes in one mail is only there).
-    fn of(d: Derived, partial: Option<PartialAt>, facts: Option<&MailFacts>) -> Claim {
+    /// The claim of the part `d` held by `holder`, with the names its holder's facts `facts`
+    /// give its key (a second name for the same bytes in one mail is only there).
+    fn of(
+        d: Derived,
+        partial: Option<PartialAt>,
+        facts: Option<&MailFacts>,
+        holder: &str,
+    ) -> Claim {
         let mut names: BTreeSet<String> = d.name.into_iter().chain(d.more_names).collect();
         if d.kind == DerivedKind::Attachment {
             for a in facts.into_iter().flat_map(|f| f.attachments.iter()) {
@@ -1919,7 +2009,7 @@ impl Claim {
                 }
             }
         }
-        Claim {
+        let mut c = Claim {
             kind: d.kind,
             key: d.key,
             mime: d.mime,
@@ -1929,9 +2019,13 @@ impl Claim {
             depth: d.depth,
             part: d.part,
             chain: d.chain,
-            names,
             partial,
-        }
+            holders: BTreeMap::new(),
+            more: BTreeSet::new(),
+        };
+        let rank = c.rank();
+        c.holders.insert(holder.to_string(), Holder { names, rank });
+        c
     }
 
     /// The folder of its document under the output root.
@@ -1947,33 +2041,43 @@ impl Claim {
         format!("{}/{}", self.dir(), self.key)
     }
 
-    /// The order that picks one holder's facts: the shallowest, then the smallest hash (a
-    /// forward met with other bytes), media type, chain, part id and partial files.
-    #[allow(clippy::type_complexity)]
-    fn rank(
-        &self,
-    ) -> (
-        u32,
-        &str,
-        &str,
-        &[String],
-        Option<&str>,
-        Option<&PartialAt>,
-        Option<u8>,
-    ) {
-        (
-            self.depth,
-            &self.sha256,
-            &self.mime,
-            &self.chain,
-            self.part.as_deref(),
-            self.partial.as_ref(),
-            self.mail_format.map(format_rank),
-        )
+    /// The rank of the facts it is read with (see [`PartRank`]).
+    fn rank(&self) -> PartRank {
+        PartRank {
+            depth: self.depth,
+            sha256: self.sha256.clone(),
+            mime: self.mime.clone(),
+            chain: self.chain.clone(),
+            part: self.part.clone(),
+            partial: self.partial.as_ref().map(PartialAt::rank_key),
+            format: self.mail_format.map(format_rank),
+        }
+    }
+
+    /// Every name it is read with: its holders' and the other lines'.
+    fn names(&self) -> BTreeSet<String> {
+        self.holders
+            .values()
+            .flat_map(|h| h.names.iter().cloned())
+            .chain(self.more.iter().cloned())
+            .collect()
+    }
+
+    /// Takes the facts of the rank `r` of a holder this run does not read (a carried line's
+    /// record): an attachment's bytes are those of its key, so only the facts of the holder
+    /// change. Nothing for a forward or a holder with partial files (their bytes may differ).
+    fn take_rank(&mut self, r: &PartRank) {
+        if self.kind != DerivedKind::Attachment || r.partial.is_some() || r.sha256 != self.sha256 {
+            return;
+        }
+        self.depth = r.depth;
+        self.mime.clone_from(&r.mime);
+        self.chain.clone_from(&r.chain);
+        self.part.clone_from(&r.part);
     }
 }
 
-/// Adds the claim `c` to `claims`, by its id: the names join, the facts of the first by
+/// Adds the claim `c` to `claims`, by its id: the holders join, the facts of the first by
 /// [`Claim::rank`] stay.
 pub(super) fn merge_claim(claims: &mut BTreeMap<String, Claim>, c: Claim) {
     match claims.entry(c.id()) {
@@ -1982,12 +2086,27 @@ pub(super) fn merge_claim(claims: &mut BTreeMap<String, Claim>, c: Claim) {
         }
         std::collections::btree_map::Entry::Occupied(mut o) => {
             let old = o.get_mut();
-            let mut names = std::mem::take(&mut old.names);
-            names.extend(c.names.iter().cloned());
+            let mut holders = std::mem::take(&mut old.holders);
+            for (h, x) in &c.holders {
+                match holders.get_mut(h) {
+                    Some(y) => {
+                        y.names.extend(x.names.iter().cloned());
+                        if x.rank < y.rank {
+                            y.rank = x.rank.clone();
+                        }
+                    }
+                    None => {
+                        holders.insert(h.clone(), x.clone());
+                    }
+                }
+            }
+            let mut more = std::mem::take(&mut old.more);
+            more.extend(c.more.iter().cloned());
             if c.rank() < old.rank() {
                 *old = c;
             }
-            old.names = names;
+            old.holders = holders;
+            old.more = more;
         }
     }
 }
@@ -1997,6 +2116,8 @@ pub(super) fn merge_claim(claims: &mut BTreeMap<String, Claim>, c: Claim) {
 pub(super) struct Part {
     /// The names it was read with.
     names: BTreeSet<String>,
+    /// The rank of the facts it was read with.
+    rank: PartRank,
     /// The files its read wrote or kept, relative to the output root.
     written: Vec<WrittenFile>,
     losses: u64,
@@ -2005,13 +2126,15 @@ pub(super) struct Part {
     time_cut: bool,
     /// The ids of the parts found in it.
     children: Vec<String>,
+    /// The keys of the forwards found in it that are units of the run (not read from it).
+    skipped: Vec<String>,
 }
 
 /// What a worker of the derived phase gives back.
 pub(super) enum DerivedOut {
     /// The part with this id was read (or its failed document written), with the parts found
     /// in it.
-    Done(String, Part, Vec<Claim>),
+    Done(String, Box<Part>, Vec<Claim>),
     /// A write failed: the run stops.
     Stop(String),
     /// Not started, because the run stops.
@@ -2023,7 +2146,7 @@ pub(super) enum DerivedOut {
 struct DerivedFeed<'c, 'a> {
     ctx: &'c Ctx<'a>,
     todo: std::vec::IntoIter<Claim>,
-    results: Vec<(String, Part, Vec<Claim>)>,
+    results: Vec<(String, Box<Part>, Vec<Claim>)>,
     error: Option<String>,
     stopped: bool,
 }
@@ -2134,7 +2257,7 @@ impl Ctx<'_> {
 
     /// Reads the derived part `c` from its spill with every name of the run into the mail
     /// layout and makes its files durable (a worker of the derived phase). The parts found in
-    /// it are spilled and come back as claims for the next round.
+    /// it are spilled and come back as claims for the next round, held by `c`.
     pub(super) fn derive(&self, c: Claim) -> DerivedOut {
         if self.halt.load(std::sync::atomic::Ordering::SeqCst) || self.request.cancel.is_cancelled()
         {
@@ -2162,7 +2285,9 @@ impl Ctx<'_> {
             (Some(files), Some(at)) => Some(ForwardFiles::new(files, at.prefix.clone())),
             _ => None,
         };
-        let names: Vec<String> = c.names.iter().cloned().collect();
+        let all = c.names();
+        let names: Vec<String> = all.iter().cloned().collect();
+        let rank = c.rank();
         let d = Derived {
             kind: c.kind,
             key: c.key.clone(),
@@ -2200,7 +2325,8 @@ impl Ctx<'_> {
             (Ok(()), Some(done)) => done,
             _ => {
                 let part = Part {
-                    names: c.names,
+                    names: all,
+                    rank,
                     written: Vec::new(),
                     losses: 0,
                     completeness: Completeness::Failed,
@@ -2209,8 +2335,9 @@ impl Ctx<'_> {
                     )),
                     time_cut: false,
                     children: Vec::new(),
+                    skipped: Vec::new(),
                 };
-                return DerivedOut::Done(id, part, Vec::new());
+                return DerivedOut::Done(id, Box::new(part), Vec::new());
             }
         };
         let r = &done.result;
@@ -2230,8 +2357,10 @@ impl Ctx<'_> {
         let facts = r.document.as_ref().and_then(|d| d.facets.mail.as_ref());
         let mut children = Vec::new();
         let mut claims = Vec::new();
+        let mut skipped = Vec::new();
         for d in done.derived {
             if d.kind == DerivedKind::Forward && self.is_mail_key(&d.key) {
+                skipped.push(d.key);
                 continue;
             }
             if let Err(error) = self.spill(&d) {
@@ -2244,20 +2373,22 @@ impl Ctx<'_> {
                     prefix,
                 })
             });
-            let claim = Claim::of(d, partial, facts);
+            let claim = Claim::of(d, partial, facts, &id);
             children.push(claim.id());
             claims.push(claim);
         }
         let part = Part {
-            names: c.names,
+            names: all,
+            rank,
             written,
             losses: r.document.as_ref().map_or(0, |d| d.losses.len() as u64),
             completeness: r.completeness,
             message,
             time_cut: r.time_cut,
             children,
+            skipped,
         };
-        DerivedOut::Done(id, part, claims)
+        DerivedOut::Done(id, Box::new(part), claims)
     }
 
     fn stop_derived(&self, message: String) -> DerivedOut {
@@ -2267,9 +2398,15 @@ impl Ctx<'_> {
 }
 
 /// The line of the held mail `read`, finished with the parts the derived phase read (`done`, by
-/// id): every file of its parts at any depth is an output, and its counts are over every
-/// document, as a mail file alone gives them.
-fn finish_line(mut read: ReadUnit, done: &BTreeMap<String, Part>) -> ReadUnit {
+/// id) and their claims (`claims`, by id): every file of its parts at any depth is an output,
+/// its counts are over every document, as a mail file alone gives them, and its record names
+/// each part with the names and the best rank its own parts give it, and every forward key it
+/// met.
+fn finish_line(
+    mut read: ReadUnit,
+    done: &BTreeMap<String, Part>,
+    claims: &BTreeMap<String, Claim>,
+) -> ReadUnit {
     let Some(m) = read.mail.take() else {
         return read;
     };
@@ -2282,11 +2419,17 @@ fn finish_line(mut read: ReadUnit, done: &BTreeMap<String, Part>) -> ReadUnit {
             stack.extend(p.children.iter().cloned());
         }
     }
+    let address = read.entry.address.clone();
     let mut docs = Vec::new();
     let mut messages = Vec::new();
     let mut written: Vec<(String, String)> = Vec::new();
     let mut time_cut = false;
+    let mut parts = Vec::new();
+    let mut forward_keys: BTreeSet<String> = m.skipped.iter().cloned().collect();
     for id in &closure {
+        if let Some(key) = id.strip_prefix(&format!("{MAIL_DIR}/")) {
+            forward_keys.insert(key.to_string());
+        }
         let Some(p) = done.get(id) else {
             continue;
         };
@@ -2294,8 +2437,34 @@ fn finish_line(mut read: ReadUnit, done: &BTreeMap<String, Part>) -> ReadUnit {
         messages.extend(p.message.iter().cloned());
         time_cut |= p.time_cut;
         written.extend(p.written.iter().map(|w| (w.path.clone(), w.sha256.clone())));
+        forward_keys.extend(p.skipped.iter().cloned());
+        // What the mail's own holders (itself and its parts) give the part.
+        let Some(c) = claims.get(id) else {
+            continue;
+        };
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut rank: Option<&PartRank> = None;
+        for (h, x) in &c.holders {
+            if *h == address || closure.contains(h) {
+                names.extend(x.names.iter().cloned());
+                if rank.is_none_or(|r| x.rank < *r) {
+                    rank = Some(&x.rank);
+                }
+            }
+        }
+        if let Some(rank) = rank {
+            parts.push(LinePart {
+                id: id.clone(),
+                names: names.into_iter().collect(),
+                rank: rank.clone(),
+            });
+        }
     }
     let e = &mut read.entry;
+    if let Some(line) = e.mail.as_mut() {
+        line.parts = parts;
+        line.forward_keys = forward_keys.into_iter().collect();
+    }
     let (outputs, _) = unit_outputs(&e.parent, true, &written);
     let mut more: BTreeMap<String, crate::journal::Output> = BTreeMap::new();
     for o in outputs {
@@ -2320,9 +2489,52 @@ fn finish_line(mut read: ReadUnit, done: &BTreeMap<String, Part>) -> ReadUnit {
     read
 }
 
+/// What the present mail lines this run does not read again record about one derived part:
+/// the names they give it, and each line with its rank, best first.
+#[derive(Debug, Default)]
+struct CarriedPart {
+    names: BTreeSet<String>,
+    lines: Vec<(PartRank, String)>,
+}
+
+impl CarriedPart {
+    fn best(&self) -> Option<&PartRank> {
+        self.lines.first().map(|(r, _)| r)
+    }
+}
+
+/// The names and the best rank the lines of the journal give each derived part (see
+/// [`MailLine::parts`]), over the lines `lines`.
+fn part_sets<'e>(
+    lines: impl Iterator<Item = &'e Entry>,
+) -> HashMap<String, (BTreeSet<String>, PartRank)> {
+    let mut sets: HashMap<String, (BTreeSet<String>, PartRank)> = HashMap::new();
+    for e in lines {
+        let Some(m) = e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) else {
+            continue;
+        };
+        for p in &m.parts {
+            match sets.get_mut(&p.id) {
+                Some((names, rank)) => {
+                    names.extend(p.names.iter().cloned());
+                    if p.rank < *rank {
+                        rank.clone_from(&p.rank);
+                    }
+                }
+                None => {
+                    let names = p.names.iter().cloned().collect();
+                    sets.insert(p.id.clone(), (names, p.rank.clone()));
+                }
+            }
+        }
+    }
+    sets
+}
+
 impl Run<'_> {
     /// The keys of the mail units of this run: walked, carried, and kept under levels the run
-    /// could not list. A forward with one of them is not read (the unit wins).
+    /// could not list. A forward with one of them is not read (the unit wins). A walk that is
+    /// made again (a carried mailbox, see `walk_again`) moves lines, never keys.
     pub(super) fn set_mail_keys(&self, walked: &Walked, carried: &Carried) {
         let mut keys: HashSet<String> = walked
             .units
@@ -2348,6 +2560,60 @@ impl Run<'_> {
         let _ = self.ctx.mail_keys.set(keys);
     }
 
+    /// The mails read again because a forward they hold changed hands (ruled concern 3): a
+    /// forward whose unit is gone (no unit of the run has its key, and no present line names its
+    /// document) is read from its forwarders again; a forward whose document a forwarder names
+    /// while a unit of the run has its key now goes to the unit, and the forwarder is read again
+    /// without it. Their keys go into the copy choice as not standing (see `plan_copies`), so
+    /// their primaries are read with every fact of their group. Also keeps the names and best
+    /// ranks of every derived part as the journal has them before the run (see
+    /// [`Run::donors`]).
+    pub(super) fn plan_forwarders(&mut self, walked: &Walked, carried: &Carried) {
+        let present: HashSet<&str> = walked
+            .units
+            .iter()
+            .map(|u| u.address.as_str())
+            .chain(carried.keys.iter().map(String::as_str))
+            .collect();
+        let lines = || {
+            self.entries.iter().filter(|(a, e)| {
+                e.kind == JournalKind::Unit
+                    && e.mail.as_ref().is_some_and(|m| m.same_as.is_none())
+                    && present.contains(a.as_str())
+            })
+        };
+        let named: HashSet<&str> = lines()
+            .flat_map(|(_, e)| e.outputs.iter().map(|o| o.path.as_str()))
+            .filter(|p| p.starts_with(MAIL_DIR))
+            .collect();
+        let mut forced: HashSet<String> = HashSet::new();
+        let mut addresses: HashSet<String> = HashSet::new();
+        for (a, e) in lines() {
+            let Some(m) = &e.mail else {
+                continue;
+            };
+            let again = m.forward_keys.iter().any(|k| {
+                if *k == m.key {
+                    return false;
+                }
+                let doc = format!("{MAIL_DIR}/{k}.md");
+                let names = e.outputs.iter().any(|o| o.path == doc);
+                if self.ctx.is_mail_key(k) {
+                    names
+                } else {
+                    !names && !named.contains(doc.as_str())
+                }
+            });
+            if again {
+                forced.insert(m.key.clone());
+                addresses.insert(a.clone());
+            }
+        }
+        self.forced_keys = forced;
+        self.forced_addresses = addresses;
+        self.old_parts = part_sets(self.entries.values());
+    }
+
     /// Keeps the read mail `read` until its derived parts are read (spec S3: its line is
     /// appended only after every file it derived is written); its parts join the run's claims.
     pub(super) fn hold(&mut self, mut read: ReadUnit) {
@@ -2366,72 +2632,167 @@ impl Run<'_> {
         &mut self,
         error: Option<String>,
         stopped: bool,
+        walked: &Walked,
     ) -> (Option<String>, bool) {
-        if self.held.is_empty() {
-            return (error, stopped);
-        }
         if error.is_none() && !stopped && !self.ctx.request.cancel.is_cancelled() {
-            return match self.derived_phase() {
+            return match self.derived_phase(walked) {
                 Ok(stopped) => (None, stopped),
                 Err(error) => (Some(error), false),
             };
+        }
+        if self.held.is_empty() {
+            return (error, stopped);
         }
         let released = self.release_held(Vec::new());
         (error.or(released.err()), stopped)
     }
 
-    /// The derived phase: every part the held mails claimed, read once each in id order on the
-    /// worker pool, with every name of the run (the claims' and those the run's other mail lines
-    /// give); the parts found in them in the next round, until none is left (the depth limit
-    /// ends the nesting). Then each held mail's line is finished and journalled, in address
-    /// order. Gives whether the run stopped.
-    fn derived_phase(&mut self) -> Result<bool, String> {
-        let ctx = self.ctx;
-        ctx.event(|| "derived phase".to_string());
-        // The names the run's other mail lines give (carried and unchanged mails).
-        let held: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
-        let mut names: HashMap<String, BTreeSet<String>> = HashMap::new();
-        if let Some(seen) = &self.seen {
-            for (a, e) in &self.entries {
-                if held.contains(a) || !seen.present.contains(a) || e.kind != JournalKind::Unit {
-                    continue;
-                }
-                for at in e.mail.iter().flat_map(|m| m.attachments.iter()) {
-                    if let Some(name) = &at.name {
-                        names
-                            .entry(format!("{ATTACHMENT_DIR}/{}", at.key))
-                            .or_default()
-                            .insert(name.clone());
-                    }
-                }
+    /// What the present mail lines this run does not read again (`held` are read) record about
+    /// each derived part (see [`CarriedPart`]).
+    fn carried_parts(&self, held: &HashSet<String>) -> HashMap<String, CarriedPart> {
+        let mut parts: HashMap<String, CarriedPart> = HashMap::new();
+        let Some(seen) = &self.seen else {
+            return parts;
+        };
+        for (a, e) in &self.entries {
+            // A line the run keeps (present, or under a level it could not list) stands.
+            let stands = seen.present.contains(a) || seen.unknown_at(a);
+            if held.contains(a) || !stands || e.kind != JournalKind::Unit {
+                continue;
+            }
+            for p in e.mail.iter().flat_map(|m| m.parts.iter()) {
+                let c = parts.entry(p.id.clone()).or_default();
+                c.names.extend(p.names.iter().cloned());
+                c.lines.push((p.rank.clone(), a.clone()));
             }
         }
+        for c in parts.values_mut() {
+            c.lines.sort();
+        }
+        parts
+    }
+
+    /// The carried mails to read for their parts alone (ruled concern 2), each once a run: for
+    /// each derived part that no mail of the run read and whose names or best rank changed
+    /// against the journal before the run (a mail that named it is gone or no longer has it),
+    /// and for each part read with facts of a holder that ranks below a carried line's (a
+    /// forward whose best holder is not read), the best-ranked line that names it and whose
+    /// unit the walk gave. A part that no line names any more is left to the removal step.
+    fn donors(
+        &self,
+        carried: &HashMap<String, CarriedPart>,
+        done: &BTreeMap<String, Part>,
+        tried: &HashSet<String>,
+        walked: &HashSet<&str>,
+    ) -> BTreeSet<String> {
+        let mut want: Vec<&String> = Vec::new();
+        for (id, (names, rank)) in &self.old_parts {
+            if done.contains_key(id) {
+                continue;
+            }
+            if let Some(key) = id.strip_prefix(&format!("{MAIL_DIR}/"))
+                && self.ctx.is_mail_key(key)
+            {
+                continue;
+            }
+            let Some(c) = carried.get(id) else {
+                continue;
+            };
+            if c.names != *names || c.best() != Some(rank) {
+                want.push(id);
+            }
+        }
+        for (id, p) in done {
+            if let Some(best) = carried.get(id).and_then(CarriedPart::best)
+                && *best < p.rank
+            {
+                want.push(id);
+            }
+        }
+        let mut donors = BTreeSet::new();
+        for id in want {
+            let Some(c) = carried.get(id) else {
+                continue;
+            };
+            if let Some((_, a)) = c
+                .lines
+                .iter()
+                .find(|(_, a)| walked.contains(a.as_str()) && !tried.contains(a))
+            {
+                donors.insert(a.clone());
+            }
+        }
+        donors
+    }
+
+    /// The derived phase: every part the held mails claimed, read once each in id order on the
+    /// worker pool, with every name of the run (the claims' and those the run's other mail lines
+    /// record); the parts found in them in the next round, until none is left (the depth limit
+    /// ends the nesting). A part whose naming lines changed while no mail of the run holds it
+    /// is read again through a donor (see [`Run::donors`]). Then each held mail's line is
+    /// finished and journalled, in address order. Gives whether the run stopped.
+    fn derived_phase(&mut self, walked: &Walked) -> Result<bool, String> {
+        let ctx = self.ctx;
+        let held: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
+        let carried = self.carried_parts(&held);
+        let units: HashSet<&str> = walked.units.iter().map(|u| u.address.as_str()).collect();
         let mut done: BTreeMap<String, Part> = BTreeMap::new();
+        let mut read_claims: BTreeMap<String, Claim> = BTreeMap::new();
+        let mut tried: HashSet<String> = HashSet::new();
         let mut made: Vec<WrittenFile> = Vec::new();
+        let mut announced = false;
         let ended: Result<bool, String> = loop {
             if ctx.request.cancel.is_cancelled() {
                 break Ok(true);
             }
             let mut round: Vec<Claim> = Vec::new();
-            for (id, mut c) in std::mem::take(&mut self.claims) {
+            for (id, c) in std::mem::take(&mut self.claims) {
                 if c.kind == DerivedKind::Forward
                     && (ctx.is_mail_key(&c.key) || self.read_keys.contains(&c.key))
                 {
                     continue;
                 }
-                if let Some(more) = names.get(&id) {
-                    c.names.extend(more.iter().cloned());
-                }
-                if let Some(p) = done.get(&id) {
-                    if c.names.is_subset(&p.names) {
-                        continue;
+                // Every holder met so far (finding 6: the best-ranked facts stay).
+                merge_claim(&mut read_claims, c);
+                let mut c = read_claims[&id].clone();
+                if let Some(cp) = carried.get(&id) {
+                    c.more.extend(cp.names.iter().cloned());
+                    if let Some(best) = cp.best().filter(|best| **best < c.rank()) {
+                        c.take_rank(best);
                     }
-                    c.names.extend(p.names.iter().cloned());
+                }
+                if let Some(p) = done.get(&id)
+                    && c.names().is_subset(&p.names)
+                    && c.rank() == p.rank
+                {
+                    continue;
                 }
                 round.push(c);
             }
             if round.is_empty() {
-                break Ok(false);
+                let donors = self.donors(&carried, &done, &tried, &units);
+                if donors.is_empty() {
+                    break Ok(false);
+                }
+                if !announced {
+                    ctx.event(|| "derived phase".to_string());
+                    announced = true;
+                }
+                tried.extend(donors.iter().cloned());
+                let items: Vec<&UnitItem> = walked
+                    .units
+                    .iter()
+                    .filter(|u| donors.contains(&u.address))
+                    .collect();
+                match self.read_units(items, true) {
+                    (Some(error), _) => break Err(error),
+                    (None, true) => break Ok(true),
+                    (None, false) => continue,
+                }
+            }
+            if !announced {
+                ctx.event(|| "derived phase".to_string());
+                announced = true;
             }
             let workers = ctx.opts.workers.clamp(1, round.len());
             let mut feed = DerivedFeed {
@@ -2455,7 +2816,7 @@ impl Run<'_> {
                         .filter(|w| w.written == Written::Created)
                         .cloned(),
                 );
-                done.insert(id, part);
+                done.insert(id, *part);
                 for c in claims {
                     merge_claim(&mut self.claims, c);
                 }
@@ -2478,18 +2839,67 @@ impl Run<'_> {
                 return Err(error);
             }
         }
+        self.restamp_carried(&held, &done)?;
         let mut held = std::mem::take(&mut self.held);
         held.sort_by(|a, b| a.entry.address.cmp(&b.entry.address));
         let mut held = held.into_iter();
         while let Some(read) = held.next() {
-            if let Err(error) = self.journal_read(finish_line(read, &done)) {
+            if let Err(error) = self.journal_read(finish_line(read, &done, &read_claims)) {
+                // The journal is broken: nothing more is recorded, so every file no line names
+                // goes (Minor 9), the derived phase's as the held mails' own.
                 for rest in held {
                     self.remove_unclaimed(&rest.entry.address, &rest.created);
                 }
+                self.remove_unclaimed("", &made);
                 return Err(error);
             }
         }
         Ok(false)
+    }
+
+    /// The lines this run does not read again that name a file the derived phase wrote anew
+    /// (a shared attachment read with other names) get its new hash: a line says what its
+    /// files hold, and the removal step moves a shared file only while it has the hash its
+    /// record gives. A line changes only when such a file changed.
+    fn restamp_carried(
+        &mut self,
+        held: &HashSet<String>,
+        done: &BTreeMap<String, Part>,
+    ) -> Result<(), String> {
+        let fresh: HashMap<&str, &str> = done
+            .values()
+            .flat_map(|p| p.written.iter())
+            .map(|w| (w.path.as_str(), w.sha256.as_str()))
+            .collect();
+        let Some(seen) = &self.seen else {
+            return Ok(());
+        };
+        let mut lines = Vec::new();
+        for (a, e) in &self.entries {
+            let stands = seen.present.contains(a) || seen.unknown_at(a);
+            if held.contains(a) || !stands || e.kind != JournalKind::Unit || e.mail.is_none() {
+                continue;
+            }
+            let stale = |o: &crate::journal::Output| {
+                fresh
+                    .get(o.path.as_str())
+                    .is_some_and(|sha| !sha.is_empty() && o.sha256 != *sha)
+            };
+            if !e.outputs.iter().any(stale) {
+                continue;
+            }
+            let mut line = e.clone();
+            for o in &mut line.outputs {
+                if let Some(sha) = fresh.get(o.path.as_str()).filter(|s| !s.is_empty()) {
+                    o.sha256 = (*sha).to_string();
+                }
+            }
+            lines.push(line);
+        }
+        for line in lines {
+            self.record(line)?;
+        }
+        Ok(())
     }
 
     /// The held mails get no line (the run stops before their parts are read): the files they
