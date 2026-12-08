@@ -3697,3 +3697,95 @@ fn a_loose_emlx_with_a_count_past_the_end_is_read_with_a_loss() {
     );
     assert!(doc.contains(&why), "{doc}");
 }
+
+// Task 17b-2 fix round 2.
+
+/// Runs `files` (name, bytes) under `Box/` with `workers`: the run, the unit lines under the
+/// folder and the one mail document.
+fn box_run(
+    files: &[(&str, Vec<u8>)],
+    workers: usize,
+) -> (rezzer_collection::RunReport, usize, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    for (name, bytes) in files {
+        put(&src, &format!("Box/{name}"), bytes);
+    }
+    let mut opts = convert_opts(&src, &out);
+    opts.workers = workers;
+    let r = convert(&mail_pipeline(), &opts).unwrap();
+    let names = mail_names(&out);
+    assert_eq!(names.len(), 1, "{names:?}");
+    let doc = std::fs::read_to_string(out.join("mail").join(&names[0])).unwrap();
+    let lines = units_under(&r.run_dir, "src/Box").len();
+    (r, lines, doc)
+}
+
+/// A copy whose `.emlx` count line does not fit its file still folds with the readable copy:
+/// one line, one document, the same bytes whatever the names and the worker count.
+#[test]
+fn a_damaged_emlx_copy_folds_with_its_eml() {
+    let m = mail(Some("damaged-copy@example.org"), "Damaged copy");
+    let mut damaged = format!("{}\n", m.len() + 500).into_bytes();
+    damaged.extend_from_slice(m.as_bytes());
+    let mut docs = Vec::new();
+    for (eml, emlx_name) in [("a.eml", "c.emlx"), ("c.eml", "a.emlx")] {
+        for workers in [1, 4] {
+            let files = [(eml, m.clone().into_bytes()), (emlx_name, damaged.clone())];
+            let (r, lines, doc) = box_run(&files, workers);
+            assert_eq!(lines, 1, "{eml} {workers}: {r:?}");
+            assert_eq!(r.summary.failed, 0, "{eml} {workers}: {r:?}");
+            assert!(doc.contains("mail_copies: 2\n"), "{eml} {workers}: {doc}");
+            docs.push(doc);
+        }
+    }
+    assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+}
+
+/// Copies whose header block is larger than the walk's header cap fold by their key too.
+#[test]
+fn copies_with_a_large_header_block_fold() {
+    let pad: String = (0..300)
+        .map(|n| format!("X-Pad-{n}: {}\r\n", "p".repeat(1000)))
+        .collect();
+    let one = mail(Some("big-head@example.org"), "Big head").replacen(
+        "Content-Type:",
+        &format!("{pad}Content-Type:"),
+        1,
+    );
+    let two = one.replace("A short note.", "A short note, other.");
+    let mut docs = Vec::new();
+    for names in [("a.eml", "z.eml"), ("z.eml", "a.eml")] {
+        for workers in [1, 4] {
+            let files = [
+                (names.0, one.clone().into_bytes()),
+                (names.1, two.clone().into_bytes()),
+            ];
+            let (r, lines, doc) = box_run(&files, workers);
+            assert_eq!(lines, 1, "{names:?} {workers}: {r:?}");
+            assert!(doc.contains("mail_copies: 2\n"), "{names:?} {workers}");
+            docs.push(doc);
+        }
+    }
+    assert!(docs.windows(2).all(|w| w[0] == w[1]));
+}
+
+/// A loose `.emlx` whose count line says 0 is read from the bytes after it with a Damaged loss.
+#[test]
+fn a_loose_emlx_with_count_zero_is_read_with_a_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    let out = dir.path().join("out");
+    let m = mail(Some("zero-count@example.org"), "Zero count");
+    let mut file = b"0\n".to_vec();
+    file.extend_from_slice(m.as_bytes());
+    put(&src, "Plain/zero.emlx", &file);
+    let r = convert(&mail_pipeline(), &convert_opts(&src, &out)).unwrap();
+    assert_eq!(counts(&r), (1, 0, 0), "{r:?}");
+    assert_eq!(r.summary.failed, 0, "{r:?}");
+    let doc = doc_of(&out, &key_of(&m));
+    assert!(doc.contains("A short note."), "{doc}");
+    let why = format!("count line says 0 bytes, the file has {}", m.len());
+    assert!(doc.contains(&why), "{doc}");
+}

@@ -291,7 +291,12 @@ impl Ctx<'_> {
         let mut notes: Vec<Loss> = Vec::new();
         let mut bytes = source.bytes();
         let framed;
+        // A count line of 0, or one that asks for more than the file holds, frames nothing:
+        // the message is read from the bytes after it (below).
+        let count_fits = mailstore::emlx_count_line(bytes)
+            .is_none_or(|(count, start)| count != 0 && count <= (bytes.len() - start) as u64);
         if format == SourceFormat::Emlx
+            && count_fits
             && let Some((frame, sha, note)) = frame_emlx(bytes, &source.name)
         {
             // The walk's stamp is the hash of the message it saw: another message now is a file
@@ -307,11 +312,11 @@ impl Ctx<'_> {
             framed = frame;
             bytes = &framed;
         } else if format == SourceFormat::Emlx
+            && !count_fits
             && let Some((count, start)) = mailstore::emlx_count_line(bytes)
-            && count > (bytes.len() - start) as u64
         {
-            // A count line that asks for more than the file holds: the message is read from
-            // what is there, as a plain message, and the document says why.
+            // A count line of 0 or one that asks for more than the file holds: the message is
+            // read from what is there, as a plain message, and the document says why.
             notes.push(Loss {
                 location: "document".to_string(),
                 what: format!(
