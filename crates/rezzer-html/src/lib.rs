@@ -256,7 +256,11 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     // imports (spec 14, 13.5).
     let styles = styles::build(
         &scan.pieces,
-        Some(out.encoding.as_str()),
+        styles::PageStyle {
+            encoding: Some(out.encoding.as_str()),
+            default_style: scan.default_style.as_deref(),
+            quirks: parsed.facts.quirks,
+        },
         scan.base.as_ref(),
         scan.unknown_base.as_deref(),
         input.resolver,

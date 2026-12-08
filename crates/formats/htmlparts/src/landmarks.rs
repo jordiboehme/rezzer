@@ -339,7 +339,7 @@ fn target_text(tree: &Tree, id: NodeId) -> (String, bool) {
     // Scripts, styles and raw text are never label text.
     let mut guard = crate::tree::TextGuard::default();
     // The children as a browser renders them: a host's shadow tree with its slots filled.
-    let mut flat = crate::walk::Flat::default();
+    let mut flat = crate::walk::Flat::primed(tree, id);
     // Each entry: the rendered children of a node being read, and the next one to read.
     let mut stack: Vec<(std::borrow::Cow<'_, [NodeId]>, usize)> = Vec::new();
     let mut at = Some(id);
@@ -516,10 +516,14 @@ impl<'a> Landmarks<'a> {
         let tree = self.tree;
         if let Some(refs) = tree.attr(id, "aria-labelledby") {
             let ids = Rc::clone(self.ids.get_or_insert_with(|| Rc::new(PageIds::new(tree))));
+            // An id names an element of the tree the labelled element is in.
+            let root = tree.tree_root(id);
             let mut l = Fold::new();
             for r in refs.split_ascii_whitespace().take(LABEL_TARGETS) {
                 work::add(1);
-                let Some(target) = ids.get(r) else { continue };
+                let Some(target) = ids.get(root, r) else {
+                    continue;
+                };
                 let (text, cut) = self
                     .texts
                     .entry(target)

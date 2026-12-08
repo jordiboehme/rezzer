@@ -174,6 +174,23 @@ impl Flat {
         }
     }
 
+    /// A flat tree ready to read `target` from: the hosts whose shadow trees hold it are met
+    /// first, outermost first, so a slot inside `target` shows the light children assigned
+    /// to it (also forwarded through nested hosts).
+    pub(crate) fn primed(tree: &Tree, target: NodeId) -> Flat {
+        let mut flat = Flat::default();
+        for host in tree.hosts_of(target).into_iter().rev() {
+            let _ = flat.children(tree, host);
+        }
+        flat
+    }
+
+    /// Whether `n` is a slot that shows light children of a host met (its fallback is not
+    /// shown).
+    pub(crate) fn fills(&self, n: NodeId) -> bool {
+        self.slotted.contains_key(&n)
+    }
+
     /// At the end of a host: the light children of its slots that were never met (a slot
     /// inside content the reader does not enter), in document order.
     pub(crate) fn left_at(&mut self, host: NodeId) -> Vec<NodeId> {
@@ -189,13 +206,24 @@ impl Flat {
     }
 }
 
-/// The text of the subtree at `id` in the flat tree, as a reader of element text takes it:
+/// The text of the subtree at `id` in the flat tree (read from the hosts around it, see
+/// [`Flat::primed`]), as a reader of element text takes it:
 /// text nodes in render order, with what [`crate::tree::TextGuard`] skips left out. One step
 /// per node.
 pub(crate) fn flat_text(tree: &Tree, id: NodeId) -> String {
+    flat_text_with(tree, id, Flat::primed(tree, id))
+}
+
+/// [`flat_text`] with the slots of the hosts around `id` left empty: the text of `id`'s own
+/// subtree. An `object` picture's fallback is its alt text this way; light children a slot in
+/// that fallback takes are not rendered and are counted where the walk drains them.
+pub(crate) fn own_flat_text(tree: &Tree, id: NodeId) -> String {
+    flat_text_with(tree, id, Flat::default())
+}
+
+fn flat_text_with(tree: &Tree, id: NodeId, mut flat: Flat) -> String {
     let mut out = String::new();
     let mut guard = crate::tree::TextGuard::default();
-    let mut flat = Flat::default();
     let mut stack = vec![id];
     while let Some(n) = stack.pop() {
         work::add(1);

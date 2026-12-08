@@ -123,6 +123,8 @@ pub struct Tree {
     /// Slots of a shadow root the depth cap flattened that take at least one light child:
     /// their own children (the fallback) are not shown.
     pub(crate) filled_slots: BTreeSet<NodeId>,
+    /// The shadow roots that attached (their parent is their host).
+    pub(crate) shadow_roots: BTreeSet<NodeId>,
     /// For nodes the depth cap flattened (see [`Tree::cap_depth`]): the line-breaking elements
     /// that ended right before the node, when there were any.
     pub(crate) cap_breaks: BTreeMap<NodeId, Vec<NodeId>>,
@@ -203,6 +205,7 @@ impl Tree {
             shadow_lifted: BTreeMap::new(),
             lift_slots: BTreeMap::new(),
             filled_slots: BTreeSet::new(),
+            shadow_roots: BTreeSet::new(),
             cap_breaks: BTreeMap::new(),
             cap_newlines: BTreeSet::new(),
             data_cuts: BTreeMap::new(),
@@ -354,6 +357,50 @@ impl Tree {
     /// stays in the tree of the element it was lifted into.
     pub fn lifted_scope(&self, id: NodeId) -> Option<NodeId> {
         self.shadow_lifted.get(&id).copied()
+    }
+
+    /// The shadow root of the tree the node is in (DOM "root"), `None` for the document tree.
+    /// Below the depth cap a node lifted out of a shadow tree is still of that tree
+    /// ([`Tree::lifted_scope`]). Steps up the node's ancestors; none on a page without shadow
+    /// roots.
+    pub(crate) fn tree_root(&self, id: NodeId) -> Option<NodeId> {
+        if self.shadow_roots.is_empty() {
+            return None;
+        }
+        let mut at = Some(id);
+        while let Some(n) = at {
+            work::add(1);
+            if let Some(r) = self.lifted_scope(n) {
+                return Some(r);
+            }
+            if self.shadow_roots.contains(&n) {
+                return Some(n);
+            }
+            at = self.parent(n);
+        }
+        None
+    }
+
+    /// The hosts whose shadow trees hold the node, innermost first: the host of its tree's
+    /// root, then the host of that host's tree, and so on. Empty for a node of the document
+    /// tree and below the depth cap (where shadow trees are already flat).
+    pub(crate) fn hosts_of(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        if self.shadow_roots.is_empty() {
+            return out;
+        }
+        let mut at = Some(id);
+        while let Some(n) = at {
+            work::add(1);
+            let p = self.parent(n);
+            if self.shadow_roots.contains(&n)
+                && let Some(host) = p
+            {
+                out.push(host);
+            }
+            at = p;
+        }
+        out
     }
 
     /// For a light child of a host whose shadow root the depth cap flattened: `Some` with the
@@ -737,6 +784,9 @@ impl Tree {
             if let NodeKind::Element(e) = &mut node.kind {
                 e.template = e.template.map(map);
                 e.shadow = e.shadow.map(map);
+                if let Some(root) = e.shadow {
+                    self.shadow_roots.insert(root);
+                }
             }
             self.nodes.push(node);
         }

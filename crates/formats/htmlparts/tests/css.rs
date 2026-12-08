@@ -1261,6 +1261,11 @@ fn imports_after_a_rule_or_inside_a_block_are_ignored() {
     assert!(f.imports.is_empty(), "{:?}", f.imports);
     let (_, f) = scan("@layer x { .a{color:red} } @import 'after-layer-block.css';");
     assert!(f.imports.is_empty(), "{:?}", f.imports);
+    // An unknown at-rule is dropped and does not end the imports; a known one does.
+    let (_, f) = scan("@foo bar; @import 'h.css';");
+    assert_eq!(f.imports, ["h.css"]);
+    let (_, f) = scan("@namespace svg url(http://www.w3.org/2000/svg); @import 'n.css';");
+    assert!(f.imports.is_empty(), "{:?}", f.imports);
 }
 
 /// Review finding 1: an `@import` media list is judged as an `@media` prelude: `all` and

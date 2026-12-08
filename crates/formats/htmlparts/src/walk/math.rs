@@ -114,6 +114,27 @@ impl Walker<'_> {
             if guard.skip(tree, n) {
                 continue;
             }
+            // Below the depth cap the formula's nodes are flat: what stood in a node the
+            // formula does not read (an annotation, a slot's fallback) is left out, and so is
+            // a host's light child no slot takes, as above the cap.
+            if n != id {
+                if let Some(p) = super::lifted_above(tree, n)
+                    && self.unread.contains(&p)
+                {
+                    self.left_lifted(n, p);
+                    continue;
+                }
+                let fallback = tree.lifted_slot(n).is_none()
+                    && tree
+                        .lifted
+                        .get(&n)
+                        .is_some_and(|s| tree.filled_slots.contains(s));
+                let unslotted = tree.lifted_slot(n) == Some(None);
+                if fallback || unslotted {
+                    self.left_out_child(n, unslotted);
+                    continue;
+                }
+            }
             match tree.kind(n) {
                 NodeKind::Text(t) => f.text.push_str(t),
                 NodeKind::Element(e) => {
@@ -136,19 +157,35 @@ impl Walker<'_> {
                         }
                         // Not read as the formula's text; what it holds is counted.
                         self.list_unread(n);
+                        self.unread.insert(n);
                         continue;
                     }
                     // In the flat tree: a host inside an `mtext` shows its shadow tree, a
                     // filled slot its light children. What is not rendered is not the
                     // formula's text; its scripts and handlers are listed.
-                    let kids = self.composed.children(tree, n);
-                    for &c in kids.left.iter() {
-                        if tree.element(c).is_some() {
-                            self.list_any(c);
-                            self.list_unread(c);
-                        }
+                    // Below the depth cap the fallback of a slot filled here stands after it
+                    // (lifted out of it): left out with the slot's own children.
+                    if self.composed.fills(n) && tree.lifted_parents.contains(&n) {
+                        self.unread.insert(n);
                     }
-                    stack.extend(kids.shown.iter().rev().copied());
+                    let kids = self.composed.children(tree, n);
+                    let host = e.shadow.is_some();
+                    for &c in kids.left.iter() {
+                        self.left_out_child(c, host);
+                    }
+                    if tree.filled_slots.contains(&n) {
+                        // Below the depth cap a filled slot holds its light children and its
+                        // own fallback side by side: the fallback is not shown.
+                        for &c in kids.shown.iter().rev() {
+                            if tree.lifted_slot(c).is_some() {
+                                stack.push(c);
+                            } else {
+                                self.left_out_child(c, false);
+                            }
+                        }
+                    } else {
+                        stack.extend(kids.shown.iter().rev().copied());
+                    }
                     if e.shadow.is_some() {
                         hosts.push(n);
                     }

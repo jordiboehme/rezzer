@@ -123,6 +123,9 @@ pub(crate) fn js_date(s: &str) -> Option<String> {
 /// What the scan of the tree found.
 #[derive(Debug, Default)]
 pub(crate) struct Scan {
+    /// The value of the first `<meta http-equiv=default-style>`: the preferred style sheet
+    /// set.
+    pub(crate) default_style: Option<String>,
     /// The page's own address, read once: the first `base href` resolved against the input's
     /// base, else the input's base. Not yet in its stored form.
     pub(crate) base: Option<htmlparts::Base>,
@@ -170,8 +173,6 @@ pub(crate) fn scan(
     let mut first_base: Option<Result<Option<htmlparts::Base>, BaseDrop>> = None;
     let mut hrefs: Vec<&str> = Vec::new();
     let mut named: BTreeMap<&str, htmlparts::NodeId> = BTreeMap::new();
-    // The preferred style sheet set: the title of the first titled sheet (HTML, CSSOM).
-    let mut preferred: Option<String> = None;
     // Each node with the shadow root of its tree (`None`: the document).
     let mut stack: Vec<(htmlparts::NodeId, Option<htmlparts::NodeId>)> = tree
         .children(tree.document())
@@ -232,19 +233,32 @@ pub(crate) fn scan(
                         hrefs.push(href);
                     }
                 }
-                "style"
-                    if css_type(tree.attr(id, "type"))
-                        && in_set(&mut preferred, title(tree, id, scope)) =>
-                {
+                "style" if css_type(tree.attr(id, "type")) => {
                     style_at.insert(id, raw.len());
                     raw.push(RawStyle::new(tree, id, sheet_scope, false, &mut out));
+                    if let Some(p) = out.pieces.last_mut() {
+                        p.title = title(tree, id, scope);
+                    }
+                }
+                // `<meta http-equiv=default-style>` names the preferred style sheet set (the
+                // first one with a value; HTML "default style state").
+                "meta"
+                    if out.default_style.is_none()
+                        && scope.is_none()
+                        && tree
+                            .attr(id, "http-equiv")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("default-style")) =>
+                {
+                    out.default_style = tree
+                        .attr(id, "content")
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_owned);
                 }
                 "link" => {
-                    if let Some(href) = stylesheet_link(tree, id)
-                        && in_set(&mut preferred, title(tree, id, scope))
-                    {
+                    if let Some(href) = stylesheet_link(tree, id) {
                         out.pieces.push(Piece {
                             scope: sheet_scope,
+                            title: title(tree, id, scope),
                             sheet: Sheet::Link {
                                 href: href.to_string(),
                                 media: tree.attr(id, "media").unwrap_or("").trim().to_string(),
@@ -427,6 +441,7 @@ impl RawStyle {
         }
         out.pieces.push(Piece {
             scope,
+            title: None,
             sheet: Sheet::Text {
                 text: String::new(),
                 svg,
@@ -509,20 +524,13 @@ fn css_type(t: Option<&str>) -> bool {
 
 /// The style sheet set title of a sheet: its `title`, in the document tree only (CSSOM: a
 /// sheet in a shadow tree has none).
-fn title(tree: &Tree, id: htmlparts::NodeId, scope: Option<htmlparts::NodeId>) -> Option<&str> {
+fn title(tree: &Tree, id: htmlparts::NodeId, scope: Option<htmlparts::NodeId>) -> Option<String> {
     if scope.is_some() {
         return None;
     }
-    tree.attr(id, "title").filter(|t| !t.is_empty())
-}
-
-/// Whether a sheet with this title is applied: untitled sheets always are, titled ones when
-/// they belong to the preferred set, which the first titled sheet names.
-fn in_set(preferred: &mut Option<String>, title: Option<&str>) -> bool {
-    let Some(t) = title else {
-        return true;
-    };
-    preferred.get_or_insert_with(|| t.to_string()) == t
+    tree.attr(id, "title")
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
 }
 
 /// A media query list that stays inside the `@media` prelude it is put in: no brace, `;`,

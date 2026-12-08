@@ -815,6 +815,7 @@ impl TreeSink for Sink {
         // The template element stays out of the tree; html5ever keeps adding the shadow
         // content through it (its contents are the root).
         inner.tree.node_mut(root).parent = Some(host);
+        inner.tree.shadow_roots.insert(root);
         true
     }
 

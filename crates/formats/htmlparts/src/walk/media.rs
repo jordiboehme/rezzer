@@ -379,7 +379,7 @@ impl Walker<'_> {
         }) {
             return false;
         }
-        let fallback = collapse(&super::table::node_text(tree, id));
+        let fallback = collapse(&super::shadow::own_flat_text(tree, id));
         let fallback = (!fallback.is_empty()).then_some(fallback);
         // The fallback is the alt text: its links and pictures are not read, counted.
         let mut stack: Vec<NodeId> = tree.children(id).to_vec();

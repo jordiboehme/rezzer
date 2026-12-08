@@ -27,7 +27,15 @@ It also adds three accessors on `TreeBuilder`: `open_elements_len()` and
 `pending_table_text_len()`, the number of pieces of text held back in the "in table text"
 insertion mode (all O(1)).
 
-Linear work (reading characters, emitting tokens) is not counted. Nothing else changes.
+Linear work (reading characters, emitting tokens) is not counted.
+
+## A second change: `shadowrootmode` without case
+
+The tree builder compares the value of a `template`'s `shadowrootmode` attribute with
+`open` and `closed` without ASCII case (`eq_ignore_ascii_case`), as the HTML standard says
+for this enumerated attribute. Upstream compares it exactly, so `shadowrootmode=OPEN`
+attaches no shadow root. This is a plain bug fix and could be offered on its own. Nothing
+else changes.
 
 ## Why
 

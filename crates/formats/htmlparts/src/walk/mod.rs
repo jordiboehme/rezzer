@@ -37,7 +37,7 @@
 //! and values: the walk reads where each one ends from the parent it had in the page (see
 //! the `inline` module), and an end of a line-breaking element inside one comes before it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::page_ids::PageIds;
@@ -831,6 +831,18 @@ struct Walker<'a> {
     /// Slots of the shadow trees entered so far that take light children, with them (see
     /// [`Walker::push_content`]).
     composed: Flat,
+    /// Below the depth cap: elements whose content the walk does not read (a `select`, an
+    /// `object` shown as a picture, an annotation ...), and the flat nodes the cap lifted out
+    /// of them. A flat node whose parent in the page (or slot) is one of them is left out as it
+    /// is above the cap ([`Walker::left_lifted`]).
+    unread: BTreeSet<NodeId>,
+    /// The part of [`Walker::unread`] that is a slot's light child or inside one.
+    unread_light: BTreeSet<NodeId>,
+    /// Below the depth cap: `math` elements whose content the cap lifted out, and the flat
+    /// elements that stood in them. A host's light child no slot takes is left out there as
+    /// the formula reader leaves it out above the cap (the hidden check does not judge
+    /// formula content).
+    math_lifted: BTreeSet<NodeId>,
     /// [`WalkFacts::slotted_left_out`], [`WalkFacts::slotted_pictures`].
     slotted_left_out: u32,
     slotted_pictures: u32,
@@ -977,6 +989,9 @@ pub fn walk(
         counts: listed::Counts::default(),
         stopped: false,
         composed: Flat::default(),
+        unread: BTreeSet::new(),
+        unread_light: BTreeSet::new(),
+        math_lifted: BTreeSet::new(),
         slotted_left_out: 0,
         slotted_pictures: 0,
     };
@@ -1008,6 +1023,23 @@ pub fn walk(
         work::add(1);
         w.collect_breaks(id);
         let flat = w.flat_depth(id);
+        if flat.is_some()
+            && let Some(p) = lifted_above(tree, id)
+        {
+            if w.unread.contains(&p) {
+                w.left_lifted(id, p);
+                continue;
+            }
+            if w.math_lifted.contains(&p) {
+                if tree.lifted_slot(id) == Some(None) {
+                    w.left_out_child(id, true);
+                    continue;
+                }
+                if tree.element(id).is_some() {
+                    w.math_lifted.insert(id);
+                }
+            }
+        }
         // An element that was a parent in the page below the cap: an inline element there
         // stays open across its flat siblings.
         let vdepth = flat.filter(|_| tree.lifted_parents.contains(&id));
@@ -1050,12 +1082,22 @@ pub fn walk(
                     let root = (e.ns == Ns::Svg && e.local == "svg")
                         || (e.ns == Ns::MathMl && e.local == "math");
                     if !root {
-                        // A part of an svg or math outside it: never shown as text.
+                        // A part of an svg or math outside it: never shown as text. An
+                        // annotation is not shown in a formula either: what the cap lifted
+                        // out of it is left out.
                         w.foreign_parts = w.foreign_parts.saturating_add(1);
+                        if e.ns == Ns::MathMl
+                            && matches!(e.local.as_str(), "annotation" | "annotation-xml")
+                        {
+                            w.unread.insert(id);
+                        }
                         continue;
                     }
                     w.apply_pending();
                     if e.ns == Ns::MathMl {
+                        if tree.lifted_parents.contains(&id) {
+                            w.math_lifted.insert(id);
+                        }
                         if !w.math(id, &mut *tick) {
                             stopped = true;
                             break;
@@ -1077,6 +1119,7 @@ pub fn walk(
                     // they are counted, never silent.
                     w.not_read = w.not_read.saturating_add(1);
                     w.list_unread(id);
+                    w.unread.insert(id);
                     continue;
                 }
                 let local = if e.ns == Ns::Html {
@@ -1131,6 +1174,7 @@ pub fn walk(
                 }
                 if skip_children {
                     w.list_unread(id);
+                    w.unread.insert(id);
                 }
                 if region {
                     // The region around the element ends after the element's own end.
@@ -1232,7 +1276,30 @@ pub fn walk(
 fn id_attr(tree: &Tree, id: NodeId) -> Option<String> {
     tree.attr(id, "id")
         .filter(|v| !v.is_empty())
+        // An element in a shadow tree is never the target of a page's fragment.
+        .filter(|_| tree.tree_root(id).is_none())
         .map(str::to_owned)
+}
+
+/// Below the depth cap: what a flat node stood in in the page: the slot that takes it (a
+/// light child of a flattened host), else the parent it was lifted from.
+pub(super) fn lifted_above(tree: &Tree, id: NodeId) -> Option<NodeId> {
+    match tree.lifted_slot(id) {
+        Some(Some(slot)) => Some(slot),
+        _ => tree.lifted.get(&id).copied(),
+    }
+}
+
+/// An element that is a picture where it stands, for [`WalkFacts::slotted_pictures`].
+fn is_picture(e: &crate::tree::Element) -> bool {
+    match e.ns {
+        Ns::Html => matches!(
+            e.local.as_str(),
+            "img" | "picture" | "video" | "object" | "embed"
+        ),
+        Ns::Svg => e.local == "svg",
+        _ => false,
+    }
 }
 
 /// The name after `language-` in a class attribute.
@@ -1427,7 +1494,10 @@ impl Walker<'_> {
             .flatten()
             .filter(|n| own.as_deref() != Some(*n));
         let name = match name {
-            Some(n) => (!self.descriptions().has_id(n)).then(|| n.to_owned()),
+            Some(n) if tree.tree_root(id).is_none() => {
+                (!self.descriptions().has_id(n)).then(|| n.to_owned())
+            }
+            Some(_) => None,
             None => None,
         };
         for v in own.into_iter().chain(name) {
@@ -1459,12 +1529,6 @@ impl Walker<'_> {
         Some(depth)
     }
 
-    /// Below the depth cap: ends the open inline elements and the shown line-breaking
-    /// elements at `depth` or deeper, deepest first, as their ends come above the cap (a `p`
-    /// inside an `abbr` ends before it). All of them are ancestors of the last flat node, so
-    /// depth orders them. A line-breaking element that ended reads its block boundary before
-    /// the next inline end and is then taken off the collected breaks; until then, and when
-    /// no inline end comes, the collected breaks read it ([`Walker::apply_pending`]).
     /// Starts the flat run of `owner`'s children, keeping the state of the run it is inside
     /// of (if any) for its end.
     fn start_flat(&mut self, owner: NodeId) {
@@ -1480,6 +1544,14 @@ impl Walker<'_> {
         self.open_base = self.inl_state.opens.len();
     }
 
+    /// Below the depth cap: ends the open inline elements and the shown line-breaking
+    /// elements at `depth` or deeper, deepest first, as their ends come above the cap (a `p`
+    /// inside an `abbr` ends before it). All of them are ancestors of the last flat node, so
+    /// depth orders them. A line-breaking element that ended reads its block boundary before
+    /// the next inline end and is then taken off the collected breaks; until then, and when
+    /// no inline end comes, the collected breaks read it ([`Walker::apply_pending`]).
+    /// Only the inline elements the current flat run opened are ended: an outer run ends its
+    /// own.
     fn end_flat_to(&mut self, depth: u32) {
         let mut done: Vec<NodeId> = Vec::new();
         loop {
@@ -2111,6 +2183,62 @@ impl Walker<'_> {
         stack.extend(kids.shown.iter().rev().map(|&c| Step::Enter(c)));
     }
 
+    /// Below the depth cap: a flat node that stood in `above`, an element whose content the
+    /// walk does not read. It is left out as above the cap: its scripts and handlers listed,
+    /// and a slot's light child counted in [`WalkFacts::slotted_left_out`].
+    fn left_lifted(&mut self, id: NodeId, above: NodeId) {
+        let tree = self.tree;
+        let light = matches!(tree.lifted_slot(id), Some(Some(_)));
+        let in_light = light || self.unread_light.contains(&above);
+        match tree.kind(id) {
+            NodeKind::Text(t) if light && !t.trim().is_empty() => {
+                self.slotted_left_out = self.slotted_left_out.saturating_add(1);
+            }
+            NodeKind::Element(e) => {
+                if light {
+                    self.slotted_left_out = self.slotted_left_out.saturating_add(1);
+                }
+                self.list_any(id);
+                if in_light && is_picture(e) {
+                    self.slotted_pictures = self.slotted_pictures.saturating_add(1);
+                }
+                self.unread.insert(id);
+                if in_light {
+                    self.unread_light.insert(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A child a formula does not show: a host's light child no slot takes (`light`, counted
+    /// in [`WalkFacts::slotted_left_out`] unless it is white space) or a filled slot's
+    /// fallback. Its scripts and handlers are listed; below the depth cap what the cap lifted
+    /// out of it is left out with it.
+    pub(super) fn left_out_child(&mut self, c: NodeId, light: bool) {
+        let tree = self.tree;
+        match tree.kind(c) {
+            NodeKind::Text(t) if light && !t.trim().is_empty() => {
+                self.slotted_left_out = self.slotted_left_out.saturating_add(1);
+            }
+            NodeKind::Element(e) => {
+                if light {
+                    self.slotted_left_out = self.slotted_left_out.saturating_add(1);
+                    if is_picture(e) {
+                        self.slotted_pictures = self.slotted_pictures.saturating_add(1);
+                    }
+                }
+                self.list_any(c);
+                self.list_unread(c);
+                self.unread.insert(c);
+                if light {
+                    self.unread_light.insert(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Light children whose slot the walk never entered (it stands in content that is not
     /// read, such as the fallback of an `object` shown as a picture): left out, counted, with
     /// their scripts and handlers listed.
@@ -2131,15 +2259,7 @@ impl Walker<'_> {
                     continue;
                 };
                 self.list_any(n);
-                let picture = match e.ns {
-                    Ns::Html => matches!(
-                        e.local.as_str(),
-                        "img" | "picture" | "video" | "object" | "embed"
-                    ),
-                    Ns::Svg => e.local == "svg",
-                    _ => false,
-                };
-                if picture {
+                if is_picture(e) {
                     self.slotted_pictures = self.slotted_pictures.saturating_add(1);
                 }
                 stack.extend(tree.children(n).iter().rev().copied());

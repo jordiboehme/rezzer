@@ -480,7 +480,7 @@ fn sheets_a_browser_does_not_apply_are_not_read() {
         .with(&format!("{BASE}typed.css"), "typed", ".y{display:none}")
         .typed(&format!("{BASE}typed.css"), "Text/CSS; charset=utf-8");
     let body = read_parts(
-        "<link rel=stylesheet type=text/x-scss href=scss.css>\
+        "<!DOCTYPE html><link rel=stylesheet type=text/x-scss href=scss.css>\
          <link rel=stylesheet title=One href=t1.css><link rel=stylesheet title=Two href=t2.css>\
          <link rel=stylesheet disabled href=off.css><link rel=stylesheet href=img.css>\
          <link rel=stylesheet type=\"TEXT/CSS\" href=typed.css>\
@@ -583,4 +583,82 @@ fn a_part_without_a_label_takes_the_page_encoding() {
         &Budget::new(Limits::default()),
     );
     assert_eq!(text(&body), "KEPT");
+}
+
+/// Re-review N5: an at-rule a browser drops as unknown does not stop the imports after it.
+#[test]
+fn an_unknown_at_rule_does_not_stop_imports() {
+    let parts = Parts::default().with(&format!("{BASE}h.css"), "h", ".h{display:none}");
+    let body = read_parts(
+        "<style>@foo bar; @import 'h.css';</style><p class=h>HIDDEN</p><p>KEPT</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert_eq!(body.used_parts, ["h"]);
+}
+
+/// Re-review N7: a document link to an element inside a shadow tree does not land, shown or
+/// not.
+#[test]
+fn a_link_into_a_shadow_tree_does_not_land() {
+    let body = read(
+        "<a href=#t>go</a><my-el><template shadowrootmode=open><div id=t>SHADOWTARGET</div>\
+         </template></my-el>",
+    );
+    assert!(text(&body).contains("SHADOWTARGET"));
+    assert!(
+        loss(&body, LossReason::Damaged, "anchors that do not exist").is_some(),
+        "{:?}",
+        body.losses
+    );
+}
+
+/// Re-review N8: the preferred style sheet set is named by the first titled sheet a browser
+/// makes; a titled link whose part is not CSS makes none.
+#[test]
+fn a_titled_part_that_is_not_css_names_no_set() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}plain.css"), "plain", ".p{display:none}")
+        .typed(&format!("{BASE}plain.css"), "text/plain")
+        .with(&format!("{BASE}h.css"), "h", ".h{display:none}");
+    let body = read_parts(
+        "<!DOCTYPE html><link rel=stylesheet title=First href=plain.css>\
+         <link rel=stylesheet title=Main href=h.css><p class=p>P</p><p class=h>H</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "P");
+    assert_eq!(body.used_parts, ["h"]);
+    let l = loss(&body, LossReason::Unsupported, "plain.css").expect("a loss");
+    assert!(l.what.starts_with("1 style sheet is "), "{}", l.what);
+}
+
+/// Re-review N8: `<meta http-equiv=Default-Style>` names the preferred set.
+#[test]
+fn default_style_names_the_preferred_set() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}a.css"), "a", ".a{display:none}")
+        .with(&format!("{BASE}b.css"), "b", ".b{display:none}");
+    let body = read_parts(
+        "<!DOCTYPE html><meta http-equiv=Default-Style content=Two>\
+         <link rel=stylesheet title=One href=a.css><link rel=stylesheet title=Two href=b.css>\
+         <p class=a>A</p><p class=b>B</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "A");
+    assert_eq!(body.used_parts, ["b"]);
+}
+
+/// Re-review N8: in quirks mode a browser applies a sheet part of the same file whatever its
+/// media type says.
+#[test]
+fn quirks_mode_applies_a_part_that_is_not_css() {
+    let parts = Parts::default()
+        .with(&format!("{BASE}plain.css"), "plain", ".p{display:none}")
+        .typed(&format!("{BASE}plain.css"), "text/plain");
+    let body = read_parts(
+        "<link rel=stylesheet href=plain.css><p class=p>P</p><p>KEPT</p>",
+        &parts,
+    );
+    assert_eq!(text(&body), "KEPT");
+    assert_eq!(body.used_parts, ["plain"]);
 }

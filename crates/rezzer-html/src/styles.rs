@@ -56,6 +56,20 @@ pub(crate) enum Scope {
 pub(crate) struct Piece {
     pub(crate) scope: Scope,
     pub(crate) sheet: Sheet,
+    /// Its `title` in the document tree: the style sheet set it belongs to.
+    pub(crate) title: Option<String>,
+}
+
+/// What the page says about how its sheets are read.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PageStyle<'a> {
+    /// The encoding the page was decoded with: the last fallback of a part's decoding.
+    pub(crate) encoding: Option<&'a str>,
+    /// The preferred style sheet set a `<meta http-equiv=default-style>` names.
+    pub(crate) default_style: Option<&'a str>,
+    /// The page is in quirks mode: a sheet part of the page's own origin applies whatever
+    /// media type it has (HTML, link type "stylesheet").
+    pub(crate) quirks: bool,
 }
 
 #[derive(Debug)]
@@ -156,7 +170,7 @@ fn imports(text: &str, caps: &Caps) -> (Vec<String>, u32) {
 /// not used: an address that needs it resolves to nothing known.
 pub(crate) fn build(
     pieces: &[Piece],
-    encoding: Option<&str>,
+    page: PageStyle<'_>,
     base: Option<&Base>,
     unknown_base: Option<&str>,
     resolver: Option<&dyn PartResolver>,
@@ -172,8 +186,19 @@ pub(crate) fn build(
     // shadow roots link one large part from copying it once per root.
     let mut part_bytes = 0usize;
     let mut queue: Vec<Load> = Vec::new();
+    // The preferred style sheet set (HTML, CSSOM): named by `default-style`, else by the
+    // first titled sheet the page makes. A sheet of another set is not applied.
+    let mut preferred: Option<String> = page.default_style.map(str::to_owned);
     for piece in pieces {
         work::add(1);
+        if let (Some(t), Some(p)) = (&piece.title, &preferred)
+            && t != p
+        {
+            continue;
+        }
+        // A titled link whose part is given but is no sheet (not CSS, missing, unusable)
+        // makes no sheet and names no set.
+        let failed_before = out.failed();
         match &piece.sheet {
             Sheet::Text { text, svg } => {
                 let (found, conditional) = imports(text, caps);
@@ -207,7 +232,8 @@ pub(crate) fn build(
             work::add(1);
             let Some(text) = load_one(
                 &load,
-                encoding,
+                page,
+                base,
                 unknown_base,
                 resolver,
                 caps,
@@ -235,6 +261,12 @@ pub(crate) fn build(
                 None => out.skipped = out.skipped.saturating_add(1),
             }
         }
+        if let Some(t) = &piece.title
+            && preferred.is_none()
+            && (matches!(piece.sheet, Sheet::Text { .. }) || out.failed() == failed_before)
+        {
+            preferred = Some(t.clone());
+        }
     }
     for (scope, text) in joined {
         let (sheet, facts) = htmlparts::style_sheet(&text, caps);
@@ -256,7 +288,8 @@ pub(crate) fn build(
 #[allow(clippy::too_many_arguments)]
 fn load_one(
     load: &Load,
-    encoding: Option<&str>,
+    page: PageStyle<'_>,
+    base: Option<&Base>,
     unknown_base: Option<&str>,
     resolver: Option<&dyn PartResolver>,
     caps: &Caps,
@@ -305,7 +338,7 @@ fn load_one(
         if part {
             out.used.insert(key);
         }
-        Some(htmlparts::decode_css(bytes, charset, encoding))
+        Some(htmlparts::decode_css(bytes, charset, page.encoding))
     };
     if htmlparts::scheme(&resolved).as_deref() == Some("data") {
         let Ok(bytes) = htmlparts::decode_data_url(written.trim(), caps.max_data_url_bytes) else {
@@ -331,7 +364,8 @@ fn load_one(
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
-            if !essence.is_empty() && essence != "text/css" {
+            let quirk = page.quirks && same_origin(base, &resolved);
+            if !essence.is_empty() && essence != "text/css" && !quirk {
                 out.not_css.add(format!("{stored} ({essence})"));
                 return None;
             }
@@ -365,6 +399,30 @@ fn load_one(
             }
             None
         }
+    }
+}
+
+/// Whether `address` has the origin of the page's base (scheme, host and port, compared
+/// without case). An address with no host (a `cid:` part of the same file) and a page with no
+/// base count as the page's own.
+fn same_origin(base: Option<&Base>, address: &str) -> bool {
+    fn origin(a: &str) -> Option<String> {
+        let at = a.find("://")?;
+        let rest = &a[at + 3..];
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        Some(a[..at + 3 + end].to_ascii_lowercase())
+    }
+    match (base.and_then(|b| origin(b.as_str())), origin(address)) {
+        (Some(b), Some(a)) => a == b,
+        _ => true,
+    }
+}
+
+impl Styles {
+    /// A count of the sheets that were given but are no sheet: a part that is not CSS, a
+    /// missing `cid:` part, an address that cannot be used.
+    fn failed(&self) -> (u32, u32, u32, u32) {
+        (self.not_css.n, self.missing.n, self.unusable, self.no_base)
     }
 }
 
@@ -523,9 +581,13 @@ impl Styles {
             l.info(
                 losses::STYLES,
                 format!(
-                    "{} are given with a media type that is not CSS and were not applied, as a \
-                     browser does: {}",
-                    sheets(self.not_css.n),
+                    "{} given with a media type that is not CSS and not applied, as \
+                     a browser does: {}",
+                    if self.not_css.n == 1 {
+                        "1 style sheet is".to_string()
+                    } else {
+                        format!("{} style sheets are", self.not_css.n)
+                    },
                     self.not_css.list()
                 ),
                 LossReason::Unsupported,

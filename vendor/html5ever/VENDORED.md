@@ -9,19 +9,20 @@
   excluded from the workspace, so its own tests, examples and benches are not built.
 - Patch: the diff from commit 88fb2a0a (the unchanged copy) to this directory, made in the
   commits named here: 32d8a42c adds a work counter, `html5ever::work` with `work_steps()`,
-  5a56aa03 adds the two list length accessors and counts compared attribute bytes, and the next commit adds
-  `TreeBuilder::pending_table_text_len()`. The counter adds one step per element visited in
+  5a56aa03 adds the two list length accessors and counts compared attribute bytes, the next
+  commit adds `TreeBuilder::pending_table_text_len()`, and 305d2d73 compares the
+  `shadowrootmode` value without ASCII case. The counter adds one step per element visited in
   every walk over the stack of open elements and the list of active formatting elements, one
   per entry moved when these lists are shifted, in the Noah's Ark check one per attribute and
   per name and value byte compared (see `compare_cost` in `src/work.rs`), and one per
   attribute compared in the tokenizer's duplicate attribute check.
   `TreeBuilder::open_elements_len()` and `TreeBuilder::active_formatting_len()` return the
   lengths of the two lists, and `TreeBuilder::pending_table_text_len()` the number of pieces
-  of table text held back. A fourth change compares the `shadowrootmode` value without ASCII
-  case, as the HTML standard says for this enumerated attribute (upstream compares it exactly,
-  so `OPEN` attached no shadow root). Apart from that, no other change: the parse result is
-  the same (checked on the ten pages of the web-text spike corpus and on generated pages;
-  `crates/formats/htmlparts/tests/tree.rs` pins the generated ones). UPSTREAM.md describes it
-  as a possible upstream change.
+  of table text held back. These three do not change the parse result (checked on the ten
+  pages of the web-text spike corpus and on generated pages;
+  `crates/formats/htmlparts/tests/tree.rs` pins the generated ones). The `shadowrootmode`
+  change does, as the HTML standard says for this enumerated attribute: upstream compares the
+  value exactly, so `OPEN` attached no shadow root. No other change. UPSTREAM.md describes
+  both as possible upstream changes.
 - On a bump: vendor the new version unchanged in one commit, then apply the patch
   (`git diff 88fb2a0a -- vendor/html5ever/src`) again.

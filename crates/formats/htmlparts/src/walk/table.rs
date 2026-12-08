@@ -314,9 +314,9 @@ pub(super) struct Descriptions {
 }
 
 impl Descriptions {
-    /// Some element of the page has this id.
+    /// Some element of the document tree has this id.
     pub(super) fn has_id(&self, id: &str) -> bool {
-        self.page.get(id).is_some()
+        self.page.get(None, id).is_some()
     }
 
     pub(super) fn new(page: Rc<PageIds>) -> Descriptions {
@@ -361,6 +361,8 @@ impl Walker<'_> {
     pub(super) fn described(&mut self, node: NodeId) -> Option<String> {
         let tree = self.tree;
         let refs = tree.attr(node, "aria-describedby")?;
+        // An id names an element of the tree the table is in.
+        let root = tree.tree_root(node);
         let d = self.descriptions();
         let mut parts: Vec<String> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -370,7 +372,7 @@ impl Walker<'_> {
             if !seen.insert(r) {
                 continue;
             }
-            let Some(n) = d.page.get(r) else {
+            let Some(n) = d.page.get(root, r) else {
                 continue;
             };
             let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n));

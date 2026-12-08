@@ -576,7 +576,8 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
             format!(
                 "{slotted_left_out} light children of shadow hosts ({slotted_pictures} \
                  pictures among them) are assigned to slots the read does not enter (in a \
-                 select or the fallback of an object shown as a picture) and were left out; \
+                 select, a formula's annotation or the fallback of an object shown as a \
+                 picture) or to no slot inside a formula, and were left out; \
                  their scripts and event handlers are listed"
             ),
             LossReason::Unsupported,

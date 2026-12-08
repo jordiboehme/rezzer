@@ -1212,6 +1212,35 @@ fn media_applies(prelude: &[u8]) -> bool {
     })
 }
 
+/// At-rules a browser keeps as valid rules (besides `@charset`, `@import` and `@layer`
+/// statements): one of them ends the imports. Prefixed names count as their rule.
+fn known_at_rule(name: &str) -> bool {
+    let name = name
+        .strip_prefix("-webkit-")
+        .or_else(|| name.strip_prefix("-moz-"))
+        .unwrap_or(name);
+    matches!(
+        name,
+        "media"
+            | "supports"
+            | "font-face"
+            | "keyframes"
+            | "namespace"
+            | "page"
+            | "layer"
+            | "counter-style"
+            | "property"
+            | "font-feature-values"
+            | "font-palette-values"
+            | "container"
+            | "scope"
+            | "starting-style"
+            | "view-transition"
+            | "position-try"
+            | "document"
+    )
+}
+
 /// Whether an `@import` with what follows its target applies on a screen: an optional
 /// `layer` or `layer(...)`, then an optional `supports(...)` (not applied when it starts with
 /// `not`, as `@supports`), then a media list judged by [`media_applies`] (empty applies).
@@ -1482,7 +1511,9 @@ impl Sheet<'_> {
             || (name == "layer" && stop != Some(b'{'));
         // An import is taken at the top level only, before any other rule.
         let import_here = name == "import" && level == 0 && self.imports_open && self.skipping == 0;
-        if !statement {
+        // An at-rule a browser does not know is dropped as invalid and does not end the imports
+        // (CSS Cascade 5: an import after any other valid rule is ignored).
+        if !statement && known_at_rule(&name) {
             self.imports_open = false;
         }
         match stop {

@@ -137,34 +137,6 @@ fn script_in_shadow_content_stays_out() {
     assert!(!d.contains("SECRETJS") && !d.contains("FALLJS"), "{d}");
 }
 
-/// The numbered words of the blocks in order, each with the marks of its text run (`em`,
-/// `strong`, `strike`, `code`) and the kind of block it is in (paragraph splits aside).
-fn marked(b: &[HBlock]) -> Vec<String> {
-    let d = format!("{b:?}");
-    let mut out = Vec::new();
-    let mut rest = d.as_str();
-    let mut seen = 0usize;
-    while let Some(at) = rest.find("Text { text: \"") {
-        let before = &d[..seen + at];
-        let kind = ["Heading", "List", "Quote", "Code", "Table", "Details"]
-            .iter()
-            .filter_map(|k| before.rfind(k).map(|i| (i, *k)))
-            .max()
-            .map_or("", |(_, k)| k);
-        rest = &rest[at + 14..];
-        seen += at + 14;
-        let end = rest.find("\", em: ").unwrap_or(rest.len());
-        let text = &rest[..end];
-        let marks = rest[end..].find('}').map_or("", |e| &rest[end..end + e]);
-        for w in text.split(|c: char| !c.is_ascii_alphanumeric()) {
-            if w.len() > 1 && w.starts_with('w') && w[1..].bytes().all(|c| c.is_ascii_digit()) {
-                out.push(format!("{w}{marks}{kind}"));
-            }
-        }
-    }
-    out
-}
-
 /// A small fixed-seed generator (xorshift64).
 struct Rng(u64);
 
@@ -272,15 +244,9 @@ fn below_the_depth_cap_a_shadow_root_reads_as_above_it() {
         let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
         let ten = blocks(&page(10));
         assert_eq!(blocks(&page(300)), ten, "300: {case}");
-        // Where the cap falls inside a shadow tree or a light child, each word keeps its
-        // place and its marks (emphasis, strong, struck, code). Only how runs split into
-        // paragraphs may differ: that is the older behaviour of plain content at the cap.
+        // Where the cap falls inside a shadow tree or a light child, the read is the same.
         for levels in [245, 248, 250, 251, 252, 253, 254, 255, 256] {
-            assert_eq!(
-                marked(&blocks(&page(levels))),
-                marked(&ten),
-                "{levels}: {case}"
-            );
+            assert_eq!(blocks(&page(levels)), ten, "{levels}: {case}");
         }
         let hid = |levels: usize| {
             let w = walked(&page(levels));
@@ -400,4 +366,224 @@ fn a_custom_element_is_inline_on_the_math_path() {
     let d = dump(&w);
     assert!(d.contains("Math"), "{d}");
     assert!(!d.contains("SECRETWORD"), "{d}");
+}
+
+/// What a read gives that a cap must not change: the blocks and the counts of what was left
+/// out, listed or counted.
+fn read_facts(w: &Walked) -> String {
+    let scripts = w
+        .listed
+        .iter()
+        .filter(|l| matches!(l, htmlparts::Listed::Script { .. }))
+        .count();
+    format!(
+        "{:?}\nhidden={} first={:?} left={} pics={} handlers={} not_read={} scripts={scripts}",
+        w.blocks,
+        w.facts.hidden,
+        w.facts.hidden_first,
+        w.facts.slotted_left_out,
+        w.facts.slotted_pictures,
+        w.facts.handlers,
+        w.facts.not_read,
+    )
+}
+
+/// Re-review N1 and N4: light children of a slot the read never enters, and unslotted light
+/// children in a formula, read below the depth cap exactly as above it: left out, counted,
+/// their scripts listed.
+#[test]
+fn slots_never_entered_read_the_same_below_the_cap() {
+    let cases = [
+        "<my-el><template shadowrootmode=open><select><option><slot></slot></option></select>\
+         </template><b>INSEL</b><script>SELJS</script></my-el>",
+        "<my-el><template shadowrootmode=open><object data=x.png type=image/png><slot></slot>\
+         </object></template><b>INOBJ</b><img src=p.png alt=OBJALT></my-el>",
+        "<my-el><template shadowrootmode=open><p>M <math><semantics><mi>x</mi>\
+         <annotation-xml encoding='application/xhtml+xml'><slot></slot></annotation-xml>\
+         </semantics></math></p></template><b>INANN</b></my-el>",
+        "<p>M <math><mtext><my-el><template shadowrootmode=open>SHADOWINMATH <slot></slot>\
+         </template><b>LIGHTINMATH</b><i slot=no>UNSLOTTED</i></my-el></mtext></math></p>",
+        "<my-el><template shadowrootmode=open><p>M <math><mtext><slot>FALLBACKFB</slot>\
+         </mtext></math></p></template><b>LIGHTWORD</b></my-el>",
+        "<my-el><template shadowrootmode=open><p>S <slot name=a></slot></p></template>\
+         <b>UNSLOTTEDPLAIN</b></my-el>",
+    ];
+    for case in cases {
+        let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        let ten = read_facts(&walked(&page(10)));
+        for t in [
+            "INSEL",
+            "INOBJ",
+            "OBJALT",
+            "INANN",
+            "UNSLOTTED<",
+            "FALLBACKFB",
+            "UNSLOTTEDPLAIN",
+        ] {
+            assert!(
+                !ten.split('\n').next().unwrap().contains(t),
+                "{t} at 10: {ten}"
+            );
+        }
+        for levels in [245, 248, 250, 251, 252, 253, 254, 300] {
+            let got = read_facts(&walked(&page(levels)));
+            if case.contains("<math>") {
+                // Below the cap a formula's text is cut where the cap falls in it (the older
+                // flat-tree limit of formulas): the counts are the same, and no left out word
+                // is shown.
+                assert_eq!(
+                    got.split('\n').nth(1),
+                    ten.split('\n').nth(1),
+                    "{levels}: {case}"
+                );
+                let shown = got.split('\n').next().unwrap();
+                for t in ["INANN", "UNSLOTTED\"", "FALLBACKFB"] {
+                    assert!(!shown.contains(t), "{t} at {levels}: {got}");
+                }
+            } else {
+                assert_eq!(got, ten, "{levels}: {case}");
+            }
+        }
+    }
+}
+
+/// Re-review N4: a host's light child that no slot takes, inside a formula, is counted.
+#[test]
+fn an_unslotted_light_child_in_a_formula_is_counted() {
+    let w = walked(
+        "<p>M <math><mtext><my-el><template shadowrootmode=open>SHADOWINMATH <slot></slot>\
+         </template><b>LIGHTINMATH</b><i slot=no>UNSLOTTED</i></my-el></mtext></math></p>",
+    );
+    assert!(!dump(&w).contains("UNSLOTTED<") && !dump(&w).contains("UNSLOTTED\""));
+    assert_eq!(w.facts.slotted_left_out, 1, "{:?}", w.facts);
+}
+
+const TABLE: &str = "<tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr>";
+
+/// The table descriptions of a page read at a depth.
+fn descriptions(case: &str, levels: usize) -> (Vec<String>, u32) {
+    let w = walked(&format!("<body>{}{case}", "<div>".repeat(levels)));
+    let d = format!("{:?}", w.blocks);
+    let found = d
+        .match_indices("description: ")
+        .map(|(i, _)| {
+            let rest = &d[i + 13..];
+            let end = rest.find(", ").unwrap_or(rest.len());
+            rest[..end].to_owned()
+        })
+        .collect();
+    (found, w.facts.descriptions_left_out)
+}
+
+/// Re-review N2: the description budget counts the text of shadow trees.
+#[test]
+fn a_description_read_from_a_shadow_tree_fits_the_budget() {
+    let cases = [
+        (
+            format!(
+                "<table aria-describedby=d>{TABLE}</table><div id=d><template shadowrootmode=open>\
+                 SHADOWTEXT is longer than the light text <slot></slot></template>L</div>"
+            ),
+            "Some(\"SHADOWTEXT is longer than the light text L\")",
+        ),
+        (
+            format!(
+                "<table aria-describedby=d>{TABLE}</table><div id=d><x-a><template \
+                 shadowrootmode=open>XA <slot></slot></template><y-b><template \
+                 shadowrootmode=open>YB <slot></slot></template>DEEP</y-b></x-a></div>"
+            ),
+            "Some(\"XA YB DEEP\")",
+        ),
+    ];
+    for (case, want) in &cases {
+        for levels in [0, 10, 252] {
+            assert_eq!(
+                descriptions(case, levels),
+                (vec![(*want).to_owned()], 0),
+                "{levels}: {case}"
+            );
+        }
+    }
+}
+
+/// Re-review N3: an id is looked up in the tree of the element that names it: a reference in
+/// a shadow tree finds its target there (slots filled), never a document element with the
+/// same id; a document reference never finds an element inside a shadow tree.
+#[test]
+fn references_resolve_in_their_own_tree() {
+    let cases = [
+        (
+            format!(
+                "<my-el><template shadowrootmode=open><table aria-describedby=d>{TABLE}</table>\
+                 <div id=d>SHADOWD <slot></slot></div></template><b>LIGHTD</b></my-el>"
+            ),
+            Some("Some(\"SHADOWD LIGHTD\")"),
+        ),
+        (
+            format!(
+                "<my-el><template shadowrootmode=open><table aria-describedby=d>{TABLE}</table>\
+                 <div id=d>SHADOWD <slot>FBD</slot></div></template><b>LIGHTD</b></my-el>\
+                 <p id=d>DOCWRONGD</p>"
+            ),
+            Some("Some(\"SHADOWD LIGHTD\")"),
+        ),
+        (
+            format!(
+                "<table aria-describedby=d>{TABLE}</table><my-el><template shadowrootmode=open>\
+                 <div id=d>SHADOWONLYD</div></template></my-el>"
+            ),
+            None,
+        ),
+        (
+            format!(
+                "<o-el><template shadowrootmode=open><i-el><template shadowrootmode=open>\
+                 <table aria-describedby=d>{TABLE}</table><div id=d>IN <slot></slot></div>\
+                 </template><slot></slot></i-el></template><b>FWD</b></o-el>"
+            ),
+            Some("Some(\"IN FWD\")"),
+        ),
+    ];
+    for (case, want) in &cases {
+        // Below the cap (300) an element's text stands after it, so a description reads
+        // nothing there (as for any target); it must never read the document's element.
+        let (deep, _) = descriptions(case, 300);
+        assert!(
+            !deep.iter().any(|d| d.contains("DOCWRONG")),
+            "300: {deep:?}"
+        );
+        for levels in [10, 240] {
+            let (got, _) = descriptions(case, levels);
+            let want: Vec<String> = want.iter().map(|w| (*w).to_owned()).collect();
+            if want.is_empty() {
+                assert!(
+                    got.is_empty() || got == ["None"],
+                    "{levels}: {got:?} {case}"
+                );
+            } else {
+                assert_eq!(got, want, "{levels}: {case}");
+            }
+        }
+    }
+    // A landmark label the same way.
+    for levels in [10, 240] {
+        let page = format!(
+            "<body>{}<my-el><template shadowrootmode=open><nav aria-labelledby=l><a href=/a>A</a>\
+             </nav><h2 id=l>SHADOWL <slot></slot></h2></template><b>LIGHTL</b></my-el>\
+             <p id=l>DOCWRONG</p>",
+            "<div>".repeat(levels)
+        );
+        let t = parse_html(&page, &Caps::default(), &mut || true).tree;
+        let h = hidden(&t, &[], &|_| false);
+        let w = walk(
+            &t,
+            &h,
+            &ControlMap::default(),
+            &WalkOptions { regions: true },
+            &Caps::default(),
+            &mut || true,
+        );
+        let d = dump(&w);
+        assert!(d.contains("SHADOWL LIGHTL"), "{levels}: {d}");
+        assert!(!d.contains("label: Some(\"DOCWRONG"), "{levels}: {d}");
+    }
 }
