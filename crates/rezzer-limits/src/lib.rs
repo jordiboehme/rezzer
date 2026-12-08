@@ -162,15 +162,37 @@ impl std::error::Error for LimitHit {}
 /// A cancel flag shared between the one who may cancel (a server, a signal handler) and a
 /// [`Budget`]. Clones share the flag.
 #[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    /// Questions answered "not cancelled" before the token cancels itself: see
+    /// [`CancelToken::after`]. `None` for a token only [`CancelToken::cancel`] cancels.
+    left: Option<Arc<AtomicU64>>,
+}
 
 impl CancelToken {
+    /// A token that answers the first `questions` calls of [`CancelToken::is_cancelled`]
+    /// with false and then cancels itself, so a test can place a cancel at a fixed point of
+    /// the work, the way [`Clock::steps`] places a time limit.
+    pub fn after(questions: u64) -> CancelToken {
+        CancelToken {
+            flag: Arc::default(),
+            left: Some(Arc::new(AtomicU64::new(questions))),
+        }
+    }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.flag.store(true, Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        if let Some(left) = &self.left
+            && left
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        {
+            self.cancel();
+        }
+        self.flag.load(Ordering::Relaxed)
     }
 }
 

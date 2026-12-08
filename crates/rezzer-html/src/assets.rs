@@ -546,6 +546,25 @@ pub(crate) struct Found {
     pub(crate) list: Option<String>,
 }
 
+/// What one asset's barcode scan tells for the losses: why it did not run or did not end,
+/// whether only the first frame of an animated picture was scanned, and whether the picture
+/// may be cut.
+#[derive(Debug, Clone, Default)]
+struct ScanNote {
+    stop: Option<ScanStop>,
+    first_frame_only: bool,
+    may_be_cut: bool,
+}
+
+impl ScanNote {
+    fn stopped(stop: ScanStop) -> ScanNote {
+        ScanNote {
+            stop: Some(stop),
+            ..ScanNote::default()
+        }
+    }
+}
+
 /// The pictures of one body.
 pub(crate) struct Pictures<'a> {
     resolver: Option<&'a dyn PartResolver>,
@@ -563,9 +582,8 @@ pub(crate) struct Pictures<'a> {
     /// For each asset: the note number of its first place (1-based), where a loss about the
     /// asset itself is located.
     first_note: Vec<Option<usize>>,
-    /// For each asset: why its barcode scan did not run or did not end, for its loss, and
-    /// whether only the first frame of an animated picture was scanned.
-    scans: Vec<(Option<ScanStop>, bool)>,
+    /// For each asset: what its barcode scan tells for the losses.
+    scans: Vec<ScanNote>,
     /// The bounds of one picture's barcode scan and the memory room of its decode, from the
     /// read's memory limit ([`codes::limits_for`]).
     code_limits: barcodes::Limits,
@@ -959,7 +977,7 @@ impl<'a> Pictures<'a> {
         self.captioned.push(false);
         // Audio and video are no pictures: no barcode scan and no loss about it.
         self.first_note.push(None);
-        self.scans.push((None, false));
+        self.scans.push(ScanNote::default());
         self.by_hash.insert(sha, self.assets.len() - 1);
         MediaFound::Asset(id, target)
     }
@@ -1282,12 +1300,12 @@ impl<'a> Pictures<'a> {
     /// budget's cancel, before each of its decoder calls (one call can run past it). The pixel
     /// decode before it is bounded by the pixel limit, the memory room and the data floor,
     /// not by the time.
-    fn scan_codes(&mut self, i: usize, mime: &str, bytes: &[u8]) -> (Option<ScanStop>, bool) {
+    fn scan_codes(&mut self, i: usize, mime: &str, bytes: &[u8]) -> ScanNote {
         if let Some(kind) = codes::kind_not_scanned(mime) {
-            return (Some(ScanStop::NotScanned(kind)), false);
+            return ScanNote::stopped(ScanStop::NotScanned(kind));
         }
         if let Some(limit) = self.scan_stopped {
-            return (Some(ScanStop::Stopped(limit)), false);
+            return ScanNote::stopped(ScanStop::Stopped(limit));
         }
         let budget = self.budget;
         let elapsed = budget.elapsed();
@@ -1305,7 +1323,7 @@ impl<'a> Pictures<'a> {
                 // What the scans give depends on the machine's load: not to be cached.
                 budget.note_time_stop();
                 self.scan_stopped = Some(limit);
-                return (Some(ScanStop::Stopped(limit)), false);
+                return ScanNote::stopped(ScanStop::Stopped(limit));
             }
         };
         let limits = barcodes::Limits {
@@ -1318,15 +1336,19 @@ impl<'a> Pictures<'a> {
         match found.stop {
             Some(ScanStop::Time) => budget.note_time_stop(),
             Some(ScanStop::Stopped(limit)) => self.scan_stopped = Some(limit),
-            // The pictures after this one are told as not scanned for the cancel.
-            Some(ScanStop::CancelledDuring) => self.scan_stopped = Some("cancelled"),
+            // A cancel during the scan (`CancelledDuring`) needs no mark: a cancel stays, so
+            // the next picture's own question finds it.
             _ => {}
         }
         if let Some(a) = self.assets.get_mut(i) {
             a.codes = found.codes;
             a.code_unread = found.code_unread;
         }
-        (found.stop, found.first_frame_only)
+        ScanNote {
+            stop: found.stop,
+            first_frame_only: found.first_frame_only,
+            may_be_cut: found.may_be_cut,
+        }
     }
 
     /// A place of the asset: it needs vision when one place is not decorative; its alt text
@@ -1396,11 +1418,20 @@ impl<'a> Pictures<'a> {
                 Some((_, v)) => v.push(i),
                 None => list.push((key, vec![i])),
             };
-        for (i, (stop, first_frame)) in self.scans.iter().enumerate() {
-            if *first_frame {
+        for (i, note) in self.scans.iter().enumerate() {
+            if note.first_frame_only {
                 animated.push(i);
             }
-            let Some(stop) = stop else {
+            if note.may_be_cut {
+                l.info(
+                    &place(i),
+                    "the picture ends without its end marker and may be cut; it was scanned \
+                     for codes as far as its data goes"
+                        .to_string(),
+                    LossReason::Damaged,
+                );
+            }
+            let Some(stop) = &note.stop else {
                 continue;
             };
             let (what, why) = match stop {

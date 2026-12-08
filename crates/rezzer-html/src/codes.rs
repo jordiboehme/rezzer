@@ -15,8 +15,9 @@
 //!   10,000 by 10,000 pixels is damaged, never decoded into a made-up picture
 //!
 //! Then the decode never reads more pixels than the header gives. A PNG's gray buffer grows
-//! with the rows that arrive. A JPEG without its end marker is decoded strictly, so data cut
-//! short fails instead of being filled; it is damaged only when that decode fails. Extra data
+//! with the rows that arrive. Every JPEG is decoded non-strict: data cut short is filled with
+//! gray, which cannot make a wrong code, and a JPEG without its end marker is scanned and
+//! named as maybe cut ([`Scanned::may_be_cut`]). Extra data
 //! past what the header gives is left unread, as the PNG decoder (like libpng) and browsers
 //! do. A transparent pixel is read on white, as a browser shows it on a white page.
 //!
@@ -87,6 +88,27 @@ pub enum ScanStop {
     Stopped(&'static str),
 }
 
+/// Decodes the JPEG `bytes` with `decode`. When the file has no end marker (`ends` false)
+/// and the decoder ran out of data (it errs on a scan whose last bits sit right before where
+/// the marker would be), it decodes once more on a copy with the end marker after it, as a
+/// whole file has it. The copy and the second decode are counted as work.
+fn decode_closing<T>(
+    bytes: &[u8],
+    ends: bool,
+    decode: impl Fn(&[u8]) -> Result<T, zune_jpeg::errors::DecodeErrors>,
+) -> Result<T, zune_jpeg::errors::DecodeErrors> {
+    match decode(bytes) {
+        Err(zune_jpeg::errors::DecodeErrors::ExhaustedData) if !ends => {
+            crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
+            let mut closed = Vec::with_capacity(bytes.len() + 2);
+            closed.extend_from_slice(bytes);
+            closed.extend([0xff, 0xd9]);
+            decode(&closed)
+        }
+        other => other,
+    }
+}
+
 /// What the scan of one picture gave.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scanned {
@@ -99,6 +121,9 @@ pub struct Scanned {
     pub held: u64,
     /// The picture is animated: only its first frame was scanned.
     pub first_frame_only: bool,
+    /// The picture was decoded and scanned, but its data ends without its end marker, so it
+    /// may be cut (a JPEG decoder fills missing data with gray).
+    pub may_be_cut: bool,
 }
 
 impl Scanned {
@@ -228,6 +253,7 @@ pub fn scan_with(
         stop: s,
         held,
         first_frame_only: picture.first_frame_only,
+        may_be_cut: picture.may_be_cut,
     }
 }
 
@@ -237,6 +263,8 @@ struct Gray {
     width: u32,
     height: u32,
     first_frame_only: bool,
+    /// A JPEG without its end marker: its data may be cut short and filled with gray.
+    may_be_cut: bool,
 }
 
 /// The model's code for `c`: its payload as text, else as base64, else only its size.
@@ -482,6 +510,7 @@ fn png_gray(
         width,
         height,
         first_frame_only,
+        may_be_cut: false,
     })
 }
 
@@ -508,6 +537,8 @@ struct JpegFacts {
     /// `FF 00` is one byte; restart markers, marker segments between scans (headers of later
     /// scans, tables, comments) and everything after the end marker do not count.
     entropy: u64,
+    /// An end marker ends the entropy data; without one the file may be cut.
+    ends: bool,
 }
 
 /// Walks the segments of a JPEG by their lengths up to the first start of scan, so an
@@ -555,6 +586,7 @@ fn jpeg_facts(b: &[u8]) -> Option<JpegFacts> {
                 sampling,
                 first_scan: 0,
                 entropy: 0,
+                ends: false,
             });
         }
         if m == 0xda {
@@ -564,42 +596,52 @@ fn jpeg_facts(b: &[u8]) -> Option<JpegFacts> {
         at += 2 + len;
     };
     let mut f = frame?;
-    f.entropy = jpeg_entropy(b.get(start..)?);
+    let first_only = f.sof != 0xc2 && f.first_scan == f.sampling.len();
+    (f.entropy, f.ends) = jpeg_entropy(b.get(start..)?, first_only);
     Some(f)
 }
 
 /// The entropy-coded bytes of `data` (from the first scan's data on), as `JpegFacts::entropy`
-/// counts them.
-fn jpeg_entropy(data: &[u8]) -> u64 {
+/// counts them, and whether an end marker ends them. With `first_only` the count ends at the
+/// first marker after the first scan other than a restart: the decoder stops there for a
+/// sequential frame whose first scan holds every component (T.81 gives such a frame no
+/// second scan), so later data would not be decoded.
+fn jpeg_entropy(data: &[u8], first_only: bool) -> (u64, bool) {
     crate::work::add(data.len() as u64 / BYTES_PER_STEP);
-    let (mut at, mut entropy) = (0usize, 0u64);
+    let (mut at, mut entropy, mut counting) = (0usize, 0u64, true);
     while let Some(ff) = data
         .get(at..)
         .and_then(|r| r.iter().position(|&x| x == 0xff))
     {
-        entropy += ff as u64;
+        if counting {
+            entropy += ff as u64;
+        }
         at += ff;
         match data.get(at + 1) {
             // A lone FF at the end.
-            None => return entropy,
+            None => return (entropy, false),
             Some(0x00) => {
-                entropy += 1;
+                entropy += u64::from(counting);
                 at += 2;
             }
             // Fill bytes before a marker.
             Some(0xff) => at += 1,
             // The restarts and TEM carry no length.
             Some(&m) if m == 0x01 || (0xd0..=0xd7).contains(&m) => at += 2,
-            Some(0xd9) => return entropy,
+            Some(0xd9) => return (entropy, true),
             Some(_) => {
+                counting &= !first_only;
                 let Some(len) = data.get(at + 2..at + 4) else {
-                    return entropy;
+                    return (entropy, false);
                 };
                 at += 2 + usize::from(u16::from_be_bytes([len[0], len[1]]));
             }
         }
     }
-    entropy + data.len().saturating_sub(at) as u64
+    if counting {
+        entropy += data.len().saturating_sub(at) as u64;
+    }
+    (entropy, false)
 }
 
 /// The kind of a JPEG frame the decoder does not read, by its marker and precision.
@@ -694,14 +736,18 @@ fn jpeg_gray(
     check_room(decode, pixels, limits, room)?;
     // Not strict, with or without an end marker: strict decoding refuses real files and
     // stops no bomb. Data cut short is filled with gray, which cannot make a wrong code; the
-    // floor and the room bound the work.
+    // floor and the room bound the work. A file without its end marker is named as maybe
+    // cut (`Gray::may_be_cut`).
     let options = options.jpeg_set_out_colorspace(out);
-    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-    crate::work::add(bytes.len() as u64 / BYTES_PER_STEP);
-    let pixels_out = decoder.decode().map_err(|_| ScanStop::Damaged)?;
+    let (pixels_out, dims) = decode_closing(bytes, f.ends, |b| {
+        crate::work::add(b.len() as u64 / BYTES_PER_STEP);
+        let mut decoder = JpegDecoder::new_with_options(ZCursor::new(b), options);
+        let out = decoder.decode()?;
+        Ok((out, decoder.dimensions()))
+    })
+    .map_err(|_| ScanStop::Damaged)?;
     *held = pixels_out.capacity() as u64;
-    let (width, height) = decoder.dimensions().ok_or(ScanStop::Damaged)?;
-    if (width, height) != (w, h) || pixels_out.len() as u64 != pixels * channels {
+    if dims != Some((w, h)) || pixels_out.len() as u64 != pixels * channels {
         return Err(ScanStop::Damaged);
     }
     crate::work::add(pixels_out.len() as u64 / BYTES_PER_STEP);
@@ -718,12 +764,45 @@ fn jpeg_gray(
         width: w as u32,
         height: h as u32,
         first_frame_only: false,
+        may_be_cut: !f.ends,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R4: a JPEG without its end marker whose data the decoder ran out of is decoded once
+    /// more with an end marker after it; the second decode is counted as work. Other errors,
+    /// and files that have their end marker, are not decoded again.
+    #[test]
+    fn exhausted_data_without_an_end_marker_is_decoded_once_more() {
+        use zune_jpeg::errors::DecodeErrors;
+        let calls = std::cell::Cell::new(0);
+        let needs_marker = |b: &[u8]| {
+            calls.set(calls.get() + 1);
+            if b.ends_with(&[0xff, 0xd9]) {
+                Ok(b.len())
+            } else {
+                Err(DecodeErrors::ExhaustedData)
+            }
+        };
+        let bytes = vec![7u8; 640];
+        let before = crate::work::work_steps().unwrap_or(0);
+        assert_eq!(decode_closing(&bytes, false, needs_marker).ok(), Some(642));
+        assert_eq!(calls.get(), 2);
+        assert!(crate::work::work_steps().unwrap_or(10) - before >= 10);
+        calls.set(0);
+        assert!(decode_closing(&bytes, true, needs_marker).is_err());
+        assert_eq!(calls.get(), 1);
+        calls.set(0);
+        let other = |_: &[u8]| -> Result<usize, DecodeErrors> {
+            calls.set(calls.get() + 1);
+            Err(DecodeErrors::FormatStatic("other"))
+        };
+        assert!(decode_closing(&bytes, false, other).is_err());
+        assert_eq!(calls.get(), 1);
+    }
 
     /// RFC 4648 section 10.
     #[test]

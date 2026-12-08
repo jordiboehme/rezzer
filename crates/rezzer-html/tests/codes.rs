@@ -83,6 +83,13 @@ impl Bits {
 /// block is its DC value and an end of block, with the standard DC table and a one-code AC
 /// table. Exact, so the code in it reads as written.
 fn jpeg_gray(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
+    jpeg_gray_eob(gray, w, h, false)
+}
+
+/// `jpeg_gray`, and with `long_eob` an AC table whose one-bit code `0` is a coefficient
+/// (run 0, size 1) and whose end of block is `10`, as real tables are: data that runs out
+/// then reads as coefficients and not as ends of blocks.
+fn jpeg_gray_eob(gray: &[u8], w: u32, h: u32, long_eob: bool) -> Vec<u8> {
     assert!(w.is_multiple_of(8) && h.is_multiple_of(8));
     let mut v = vec![0xff, 0xd8];
     // Quantization: 8 for DC (a flat block's DC is 8 times its level), 1 for the rest.
@@ -98,10 +105,16 @@ fn jpeg_gray(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
     v.extend([0xff, 0xc4, 0, 31, 0x00]);
     v.extend(dc_bits);
     v.extend(0u8..12);
-    // An AC table with one code: end of block, `0`.
-    v.extend([0xff, 0xc4, 0, 20, 0x10, 1]);
-    v.extend([0u8; 15]);
-    v.push(0x00);
+    if long_eob {
+        v.extend([0xff, 0xc4, 0, 21, 0x10, 1, 1]);
+        v.extend([0u8; 14]);
+        v.extend([0x01, 0x00]);
+    } else {
+        // An AC table with one code: end of block, `0`.
+        v.extend([0xff, 0xc4, 0, 20, 0x10, 1]);
+        v.extend([0u8; 15]);
+        v.push(0x00);
+    }
     // Scan: one component, tables 0 and 0, full spectrum.
     v.extend([0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0]);
     // The codes of the standard DC table by category.
@@ -137,7 +150,11 @@ fn jpeg_gray(gray: &[u8], w: u32, h: u32) -> Vec<u8> {
                 };
                 bits.put(value, cat);
             }
-            bits.put(0, 1);
+            if long_eob {
+                bits.put(0b10, 2);
+            } else {
+                bits.put(0, 1);
+            }
         }
     }
     bits.flush();
@@ -1018,6 +1035,11 @@ fn jpeg_planes(planes: &[&[u8]], w: u32, h: u32, adobe: Option<u8>) -> Vec<u8> {
 /// one bit: `data` entropy bytes (the full picture needs one bit a block), then an end
 /// marker. The smallest data a whole picture can have.
 fn jpeg_dc_floor(w: u32, h: u32, data: usize) -> Vec<u8> {
+    jpeg_dc_data(w, h, &vec![0u8; data])
+}
+
+/// `jpeg_dc_floor` with `data` as the scan's bytes, as written.
+fn jpeg_dc_data(w: u32, h: u32, data: &[u8]) -> Vec<u8> {
     let mut v = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, 8];
     v.extend([1u8; 63]);
     v.extend([0xff, 0xc2, 0, 11, 8]);
@@ -1028,7 +1050,7 @@ fn jpeg_dc_floor(w: u32, h: u32, data: usize) -> Vec<u8> {
     v.extend([0u8; 15]);
     v.push(0);
     v.extend([0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 0, 0]);
-    v.extend(vec![0u8; data]);
+    v.extend(data);
     v.extend([0xff, 0xd9]);
     v
 }
@@ -1737,4 +1759,219 @@ fn later_frames_of_an_animated_png_are_named() {
     assert_eq!(losses[0].location, "picture 1");
     assert_eq!(losses[0].why, LossReason::Unsupported);
     assert!(losses[0].what.contains("first frame"), "{:?}", losses[0]);
+}
+
+/// The losses of a page with one JPEG picture that tell it may be cut.
+fn cut_losses(jpeg: &[u8]) -> (Body, usize) {
+    let body = read(&format!(
+        "<p><img src=\"{}\" alt=q></p>",
+        data_url("image/jpeg", jpeg)
+    ));
+    let n = body
+        .losses
+        .iter()
+        .filter(|l| {
+            l.what
+                .contains("ends without its end marker and may be cut")
+        })
+        .count();
+    (body, n)
+}
+
+/// R1: a JPEG cut short (no end marker) is scanned, makes no wrong code and is named as
+/// maybe cut.
+#[test]
+fn a_cut_jpeg_is_scanned_and_named() {
+    let jpeg = qr_jpeg(URL);
+    let (body, n) = cut_losses(&jpeg[..jpeg.len() * 3 / 4]);
+    assert_eq!(n, 1, "{:?}", body.losses);
+    let l = body
+        .losses
+        .iter()
+        .find(|l| l.what.contains("may be cut"))
+        .expect("loss");
+    assert_eq!(l.location, "picture 1");
+    assert_eq!(l.why, LossReason::Damaged);
+    assert!(
+        body.assets[0]
+            .codes
+            .iter()
+            .all(|c| c.text.as_deref() == Some(URL))
+    );
+}
+
+/// R1: a whole JPEG without its end marker is read, and named as maybe cut ("may be").
+#[test]
+fn a_whole_jpeg_without_its_end_marker_is_named() {
+    let jpeg = qr_jpeg(URL);
+    let (body, n) = cut_losses(&jpeg[..jpeg.len() - 2]);
+    assert_eq!(n, 1, "{:?}", body.losses);
+    assert_eq!(body.assets[0].codes.len(), 1);
+}
+
+/// R1: a whole JPEG with its end marker is not named.
+#[test]
+fn a_whole_jpeg_is_not_named_as_cut() {
+    let (body, n) = cut_losses(&qr_jpeg(URL));
+    assert_eq!(n, 0, "{:?}", body.losses);
+    assert_eq!(body.assets[0].codes.len(), 1);
+}
+
+/// R1: data after the end marker (zeros, bytes that look like markers, an `ftyp` box) does
+/// not make a JPEG maybe cut.
+#[test]
+fn trailing_data_does_not_make_a_jpeg_cut() {
+    let jpeg = qr_jpeg(URL);
+    let mut ftyp = 24u32.to_be_bytes().to_vec();
+    ftyp.extend(b"ftypisom\0\0\x02\0isommp41");
+    for tail in [
+        vec![0u8; 300],
+        vec![0xff, 0xe1, 0xff, 0xda, 0x12, 0x34],
+        ftyp,
+    ] {
+        let mut j = jpeg.clone();
+        j.extend(&tail);
+        let (body, n) = cut_losses(&j);
+        assert_eq!(n, 0, "{:?}", body.losses);
+        assert_eq!(body.assets[0].codes.len(), 1);
+    }
+}
+
+/// A baseline gray JPEG of `w` by `h` whose first scan is empty and whose second scan holds
+/// `data` (`second`), or the other way round: one-bit DC and AC codes.
+fn jpeg_two_scans(w: u32, h: u32, data: usize, second: bool) -> Vec<u8> {
+    let mut v = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0, 8];
+    v.extend([1u8; 63]);
+    v.extend([0xff, 0xc0, 0, 11, 8]);
+    v.extend((h as u16).to_be_bytes());
+    v.extend((w as u16).to_be_bytes());
+    v.extend([1, 1, 0x11, 0]);
+    for class in [0x00, 0x10] {
+        v.extend([0xff, 0xc4, 0, 20, class, 1]);
+        v.extend([0u8; 15]);
+        v.push(0);
+    }
+    let sos = [0xff, 0xda, 0, 8, 1, 1, 0x00, 0, 63, 0];
+    v.extend(sos);
+    if !second {
+        v.extend(vec![0u8; data]);
+    }
+    v.extend(sos);
+    if second {
+        v.extend(vec![0u8; data]);
+    }
+    v.extend([0xff, 0xd9]);
+    v
+}
+
+/// R2: in a sequential frame whose first scan holds every component, the decoder stops at
+/// the first marker after that scan, so data of a later scan does not feed the floor.
+#[test]
+fn a_later_scan_of_a_full_first_scan_does_not_feed_the_floor() {
+    let (w, h) = (512u32, 512u32);
+    let floor = blocks(w, h) / 8;
+    let first = jpeg_two_scans(w, h, floor, false);
+    let s = scan_with(
+        &first,
+        "image/jpeg",
+        &barcodes::Limits::default(),
+        0,
+        &|| false,
+    );
+    assert!(
+        matches!(s.stop, Some(ScanStop::OverRoom { .. })),
+        "{:?}",
+        s.stop
+    );
+    let later = jpeg_two_scans(w, h, floor, true);
+    let s = scan_with(
+        &later,
+        "image/jpeg",
+        &barcodes::Limits::default(),
+        0,
+        &|| false,
+    );
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    // The reviewer's f8: 10,000 by 10,000 with 195,400 bytes in the second scan.
+    let f8 = jpeg_two_scans(10_000, 10_000, 195_400, true);
+    let before = steps();
+    let s = scan(&f8, "image/jpeg", &barcodes::Limits::default());
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+    assert_eq!(steps().1, before.1);
+}
+
+/// R3: a stuffed `FF 00` counts one entropy byte and a restart marker none, both ways: at
+/// the floor the room is asked (the floor passed), one byte under it the file is damaged.
+#[test]
+fn stuffed_bytes_and_restarts_count_as_written() {
+    let (w, h) = (512u32, 512u32);
+    let floor = blocks(w, h) / 8;
+    let data = |pairs: usize| {
+        let mut d = Vec::new();
+        for i in 0..pairs {
+            d.extend([0xff, 0x00, 0xff, 0xd0 + (i % 8) as u8]);
+        }
+        d
+    };
+    let at = jpeg_dc_data(w, h, &data(floor));
+    let s = scan_with(&at, "image/jpeg", &barcodes::Limits::default(), 0, &|| {
+        false
+    });
+    assert!(
+        matches!(s.stop, Some(ScanStop::OverRoom { .. })),
+        "{:?}",
+        s.stop
+    );
+    let under = jpeg_dc_data(w, h, &data(floor - 1));
+    let s = scan_with(
+        &under,
+        "image/jpeg",
+        &barcodes::Limits::default(),
+        0,
+        &|| false,
+    );
+    assert_eq!(s.stop, Some(ScanStop::Damaged));
+}
+
+/// R5: a cancel that lands inside a scan, through a whole read: that picture's loss says
+/// so, and the picture after it is told as not scanned for the cancel.
+#[test]
+fn a_cancel_inside_a_scan_through_a_read() {
+    let html: String = (0..2)
+        .map(|i| {
+            format!(
+                "<p><img src=\"{}\" alt=q{i}></p>",
+                data_url("image/png", &qr_png(&format!("https://example.org/k/{i}")))
+            )
+        })
+        .collect();
+    // The cancel moves one question later each round until it lands inside the first scan.
+    let mut found = None;
+    for n in 0..5_000 {
+        let budget = Budget::with_cancel(Limits::default(), CancelToken::after(n));
+        let body = read_with(&html, None, true, &budget);
+        if body
+            .losses
+            .iter()
+            .any(|l| l.what.contains("cancelled while the picture was scanned"))
+        {
+            found = Some(body);
+            break;
+        }
+    }
+    let body = found.expect("a cancel inside a scan");
+    let losses = code_losses(&body);
+    assert_eq!(losses.len(), 2, "{:?}", body.losses);
+    assert_eq!(losses[0].location, "picture 1");
+    assert!(
+        losses[0]
+            .what
+            .contains("cancelled while the picture was scanned")
+    );
+    assert_eq!(losses[1].location, "picture 2");
+    assert!(
+        losses[1].what.contains("cancelled before 1 picture"),
+        "{:?}",
+        losses[1]
+    );
 }
