@@ -471,13 +471,14 @@ fn frameset_reads_noframes() {
     assert_eq!(
         body.embedded,
         vec![
+            // Spec 12.6: every frame is an `iframe` entry.
             entry(
-                "frame",
+                "iframe",
                 "menu.html",
                 Some("title menu, local"),
                 Some("menu.html")
             ),
-            entry("frame", "main.html", Some("local"), Some("main.html")),
+            entry("iframe", "main.html", Some("local"), Some("main.html")),
         ]
     );
     assert_eq!(body.page.counts.frames, 2);
@@ -612,4 +613,53 @@ fn long_values_are_cut_and_marked() {
         Some(&*format!("title {at}..."))
     );
     assert_eq!(body.embedded[2].detail.as_deref(), Some("title a_b_c"));
+}
+
+#[test]
+fn frames_of_every_element_are_iframe_entries_named_by_their_element() {
+    let body = read("<html><frameset><frame><frame src=\"b.html\"></frameset></html>");
+    assert_eq!(
+        body.embedded,
+        vec![
+            entry("iframe", "frame 1", None, None),
+            entry("iframe", "b.html", Some("local"), Some("b.html")),
+        ]
+    );
+    let body = read("<portal src=\"https://p.example/\"></portal><fencedframe></fencedframe>");
+    assert_eq!(
+        body.embedded,
+        vec![
+            entry(
+                "iframe",
+                "https://p.example/",
+                Some("remote"),
+                Some("https://p.example/")
+            ),
+            entry("iframe", "fencedframe 1", None, None),
+        ]
+    );
+    assert_eq!(body.page.counts.frames, 2);
+}
+
+#[test]
+fn an_address_with_direction_characters_never_names_an_entry() {
+    let body = read("<iframe src=\"ab.html\"></iframe><iframe src=\"a&#x202E;b.html\"></iframe>");
+    assert_eq!(body.embedded[0].name, "ab.html");
+    assert_eq!(body.embedded[1].name, "iframe 2");
+    // The target keeps the address as stored, as a picture's does.
+    assert_eq!(body.embedded[1].target.as_deref(), Some("a\u{202e}b.html"));
+}
+
+#[test]
+fn a_script_with_an_address_and_inline_text_says_both() {
+    let body = read("<script src=\"s.js\">ignored()</script>");
+    assert_eq!(
+        body.embedded,
+        vec![entry(
+            "script",
+            "s.js",
+            Some("local, 9 bytes inline"),
+            Some("s.js")
+        )]
+    );
 }

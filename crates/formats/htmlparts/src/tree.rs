@@ -509,8 +509,9 @@ impl Tree {
     /// nodes was lifted), into the element `at` in place of its children: the children of its
     /// `html` element, with `head` and `body` replaced by their children, in order. Text runs
     /// that become neighbours join, as the parser joins them. Every node of `sub` but its
-    /// document is added to this arena (the others stay unreachable). One step per node.
-    pub(crate) fn graft(&mut self, at: NodeId, sub: Tree) {
+    /// document is added to this arena (its `html`, `head` and `body` unreachable, with no
+    /// children). One step per node.
+    pub(crate) fn graft(&mut self, at: NodeId, mut sub: Tree) {
         debug_assert!(sub.lifted.is_empty() && sub.cap_breaks.is_empty());
         let offset = u32::try_from(self.nodes.len().saturating_sub(1)).unwrap_or(u32::MAX);
         let map = |id: NodeId| NodeId(id.0.saturating_add(offset));
@@ -529,6 +530,21 @@ impl Tree {
                     _ => roots.push(c),
                 }
             }
+        }
+        // The content's own document, `html`, `head` and `body` stay behind, unreachable and
+        // with no children, so no node has two parents.
+        let mut empty = vec![sub.document()];
+        for &h in sub.children(sub.document()) {
+            empty.push(h);
+            empty.extend(sub.children(h).iter().copied().filter(|&c| {
+                sub.element(c).is_some_and(|e| {
+                    e.ns == Ns::Html && matches!(e.local.as_str(), "head" | "body")
+                })
+            }));
+        }
+        for n in empty {
+            work::add(1);
+            sub.node_mut(n).children.clear();
         }
         for mut node in sub.nodes.into_iter().skip(1) {
             work::add(1);

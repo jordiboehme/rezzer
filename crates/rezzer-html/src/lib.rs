@@ -348,6 +348,9 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
                 "the read reached the limit of {} model elements",
                 budget.limits().max_elements
             )
+        } else if let Some(limit) = mapper.listing_stop {
+            l.note_stop(limit);
+            format!("{} while listing them", l.stop_reason())
         } else {
             format!(
                 "the addresses the page stores reached the limit of {} bytes",

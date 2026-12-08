@@ -1083,7 +1083,9 @@ impl ParserUsed {
 /// Both parses share one work budget, the allowance of [`parse_html`] for the page: the
 /// fallback keeps its per-byte allowance but may not spend more than what the XML read left
 /// of the whole page's allowance, so a page cannot double its allowance by failing the XML
-/// read. A cap or a stopped `tick` during the XML read is no XML error: its tree is kept.
+/// read. On the HTML path, a frameset page's `noframes` text is parsed once more with an
+/// allowance of its own for its own bytes (see [`parse_html`]), so such a page may spend up
+/// to one more allowance for those bytes. A cap or a stopped `tick` during the XML read is no XML error: its tree is kept.
 pub fn parse_page(
     text: &str,
     xml: bool,

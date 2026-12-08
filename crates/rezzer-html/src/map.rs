@@ -125,6 +125,32 @@ impl Lead {
     }
 }
 
+/// True when an address runs a script (`javascript:`, `vbscript:`, `livescript:`), read as a
+/// browser reads it (white space and tabs inside the scheme skipped).
+fn script_address(written: &str) -> bool {
+    crate::work::add(1 + written.len() as u64 / 64);
+    let t = written.trim_matches(|c: char| c <= ' ');
+    if crate::assets::is_data(t) {
+        return false;
+    }
+    matches!(
+        stored_href(t).as_str(),
+        "javascript:" | "vbscript:" | "livescript:"
+    )
+}
+
+/// True for a control character or one that changes the direction or the lines of the text
+/// around it.
+fn odd(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+        )
+        || ('\u{202a}'..='\u{202e}').contains(&c)
+        || ('\u{2066}'..='\u{2069}').contains(&c)
+}
+
 /// A value of a listed entry: control and direction characters (which could turn the line
 /// around) as `_`, cut at [`LISTED_VALUE_BYTES`] with `...`.
 fn listed_value(v: &str) -> String {
@@ -135,14 +161,7 @@ fn listed_value(v: &str) -> String {
             out.push_str("...");
             return out;
         }
-        let odd = c.is_control()
-            || matches!(
-                c,
-                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
-            )
-            || ('\u{202a}'..='\u{202e}').contains(&c)
-            || ('\u{2066}'..='\u{2069}').contains(&c);
-        out.push(if odd { '_' } else { c });
+        out.push(if odd(c) { '_' } else { c });
     }
     out
 }
@@ -289,6 +308,10 @@ pub(crate) struct Mapper<'a> {
     pub(crate) script_addresses: u32,
     /// `iframe` elements with a `srcdoc` document (not read).
     pub(crate) srcdocs: u32,
+    /// Addresses of listed entries resolved so far, for the clock ([`LINK_TIME_EVERY`]).
+    listing_resolves: u64,
+    /// The limit (`time` or `cancelled`) that stopped the listing.
+    pub(crate) listing_stop: Option<&'static str>,
 }
 
 impl<'a> Mapper<'a> {
@@ -361,6 +384,8 @@ impl<'a> Mapper<'a> {
             tallies: std::collections::BTreeMap::new(),
             script_addresses: 0,
             srcdocs: 0,
+            listing_resolves: 0,
+            listing_stop: None,
         }
     }
 
@@ -1580,10 +1605,7 @@ impl<'a> Mapper<'a> {
         if crate::assets::is_data(written) {
             return Lead::Data(stored_href(written));
         }
-        if matches!(
-            stored_href(written).as_str(),
-            "javascript:" | "vbscript:" | "livescript:"
-        ) {
+        if script_address(written) {
             return Lead::Script;
         }
         if self.base_unknown_for(written) {
@@ -1612,43 +1634,69 @@ impl<'a> Mapper<'a> {
     }
 
     /// Lists a script, a data block or a frame (spec 12.6 and 13.1) as an `Embedded` entry
-    /// with no text: its kind, a name (its stored remote or local address, a data block's
-    /// `id`, else `<kind> <n>`; never a script or `data:` address), what it is in its detail
-    /// and its stored address as its target. Each entry is stored within the page's total of
-    /// addresses, charged as a listed entry ([`LISTED_ENTRY_COST`]) with each of its strings,
-    /// and charged one element; past either it is counted, not listed.
+    /// with no text: its kind (`script`, `data-block`, `iframe` for every frame, or the
+    /// element's name for `object`, `embed` and `canvas`), a name (its stored remote or local
+    /// address, a data block's `id`, else the element's name and its number on the page;
+    /// never a script or `data:` address, nor an address holding control or direction
+    /// characters), what it is in its detail and its stored address as its target. Each
+    /// entry is stored within the page's total of addresses, charged as a listed entry
+    /// ([`LISTED_ENTRY_COST`]) with each of its strings, and charged one element. Every entry
+    /// is counted; once the total, the element limit or the time stopped the listing, the
+    /// rest are counted only (no address is resolved). Resolving reads the clock at the first
+    /// address and every [`LINK_TIME_EVERY`] after it.
     fn list_entry(&mut self, l: Listed) {
-        let (kind, label, n, mut parts, lead, id) = match l {
+        let (key, label) = match &l {
+            Listed::Media { .. } => return,
+            Listed::Script { .. } => ("script", "script"),
+            Listed::DataBlock { .. } => ("data-block", "data block"),
+            Listed::Frame { kind, .. } => (*kind, *kind),
+        };
+        let n = self.met(key);
+        // Counted whatever happens to the entry: the script addresses of frames and objects,
+        // and the srcdoc documents.
+        if let Listed::Frame {
+            target,
+            srcdoc_bytes,
+            ..
+        } = &l
+        {
+            if srcdoc_bytes.is_some() {
+                self.srcdocs = self.srcdocs.saturating_add(1);
+            }
+            if target.as_deref().is_some_and(script_address) {
+                self.script_addresses = self.script_addresses.saturating_add(1);
+            }
+        }
+        if self.stopped || self.addresses_full.get() || self.listing_stop.is_some() {
+            return;
+        }
+        let address = |a: Option<String>| {
+            a.map(|s| s.trim_matches(html_space).to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        let (kind, mut parts, written, id) = match l {
             Listed::Media { .. } => return,
             Listed::Script {
                 media_type,
                 src,
                 inline_bytes,
             } => {
-                let n = self.met("script");
                 let mut parts = Vec::new();
                 if let Some(t) = media_type.filter(|t| !t.is_empty()) {
                     parts.push(format!("type {}", listed_value(&t)));
                 }
-                let lead = src
-                    .as_deref()
-                    .map(|s| s.trim_matches(html_space))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| self.lead(s));
-                if let Some(l) = &lead {
-                    parts.push(l.word().to_string());
-                }
-                if lead.is_none() || inline_bytes > 0 {
+                let src = address(src);
+                if src.is_none() || inline_bytes > 0 {
+                    // Said after the address's word.
                     parts.push(format!("{inline_bytes} bytes inline"));
                 }
-                ("script", "script", n, parts, lead, None)
+                ("script", parts, src, None)
             }
             Listed::DataBlock {
                 media_type,
                 id,
                 bytes,
             } => {
-                let n = self.met("data-block");
                 let parts = vec![
                     format!("type {}", listed_value(&media_type)),
                     format!("{bytes} bytes"),
@@ -1658,7 +1706,7 @@ impl<'a> Mapper<'a> {
                     .map(|i| i.trim_matches(html_space))
                     .filter(|i| !i.is_empty())
                     .map(listed_value);
-                ("data-block", "data block", n, parts, None, id)
+                ("data-block", parts, None, id)
             }
             Listed::Frame {
                 kind,
@@ -1668,7 +1716,6 @@ impl<'a> Mapper<'a> {
                 height,
                 srcdoc_bytes,
             } => {
-                let n = self.met(kind);
                 let mut parts = Vec::new();
                 if let Some(t) = title {
                     parts.push(format!("title {}", listed_value(&t)));
@@ -1684,30 +1731,39 @@ impl<'a> Mapper<'a> {
                     (None, None) => {}
                 }
                 if let Some(b) = srcdoc_bytes {
-                    self.srcdocs = self.srcdocs.saturating_add(1);
                     parts.push(format!("srcdoc of {b} bytes"));
                 }
-                let lead = target
-                    .as_deref()
-                    .map(|s| s.trim_matches(html_space))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| self.lead(s));
-                if matches!(lead, Some(Lead::Script)) {
-                    self.script_addresses = self.script_addresses.saturating_add(1);
-                }
-                if let Some(l) = &lead {
-                    parts.push(l.word().to_string());
-                }
-                (kind, kind, n, parts, lead, None)
+                // Spec 12.6: every frame is an `iframe` entry; its name keeps the element.
+                let kind = match kind {
+                    "frame" | "portal" | "fencedframe" => "iframe",
+                    k => k,
+                };
+                (kind, parts, address(target), None)
             }
         };
+        let lead = match written.as_deref() {
+            Some(w) => match self.timed_lead(w) {
+                Some(lead) => Some(lead),
+                None => return,
+            },
+            None => None,
+        };
+        if let Some(l) = &lead {
+            // A script's inline size comes after its address's word.
+            let at = if kind == "script" && parts.last().is_some_and(|p| p.ends_with("inline")) {
+                parts.len() - 1
+            } else {
+                parts.len()
+            };
+            parts.insert(at, l.word().to_string());
+        }
         let (target, names) = lead.map_or((None, false), Lead::target);
         let name = match (&target, names, id) {
-            (Some(t), true, _) => t.clone(),
+            (Some(t), true, _) if !t.chars().any(odd) => t.clone(),
             (_, _, Some(id)) => id,
             _ => format!("{label} {n}"),
         };
-        let detail = (!parts.is_empty()).then(|| std::mem::take(&mut parts).join(", "));
+        let detail = (!parts.is_empty()).then(|| parts.join(", "));
         let cost = LISTED_ENTRY_COST
             + name.len()
             + detail.as_ref().map_or(0, |d| d.len() + STORED_ADDRESS_COST)
@@ -1715,7 +1771,7 @@ impl<'a> Mapper<'a> {
         if !self.store_address(cost) || !self.charge() {
             return;
         }
-        let t = self.tallies.entry(kind).or_default();
+        let t = self.tallies.entry(key).or_default();
         t.listed = t.listed.saturating_add(1);
         self.picture_embedded.push(Embedded {
             kind: kind.into(),
@@ -1724,6 +1780,20 @@ impl<'a> Mapper<'a> {
             target,
             text: None,
         });
+    }
+
+    /// [`Mapper::lead`] on the clock: the clock is read at the first address and every
+    /// [`LINK_TIME_EVERY`] after it; `None` once it says the read is out of time (nothing
+    /// more is listed, [`Mapper::listing_stop`]).
+    fn timed_lead(&mut self, written: &str) -> Option<Lead> {
+        self.listing_resolves = self.listing_resolves.saturating_add(1);
+        if (self.listing_resolves - 1).is_multiple_of(LINK_TIME_EVERY)
+            && let Err(hit) = self.budget.check_time()
+        {
+            self.listing_stop = Some(hit.limit);
+            return None;
+        }
+        Some(self.lead(written))
     }
 
     /// The alt text of a picture whose address was not read, as plain text.
@@ -2214,6 +2284,82 @@ mod tests {
             assert_eq!(out.len(), n);
             assert_eq!(clock.reads(), reads, "{n} links");
             assert_eq!(m.book.list.len(), n);
+        }
+    }
+
+    fn scripts(n: usize) -> Vec<Listed> {
+        (0..n)
+            .map(|i| Listed::Script {
+                media_type: None,
+                src: Some(format!("s{i}.js")),
+                inline_bytes: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_listing_reads_the_clock_at_the_first_address_and_every_64th_after() {
+        use rezzer_limits::{CancelToken, Clock, Limits};
+        // Numbers, not the constant: 63 or 65 as the constant fail this.
+        for (n, reads) in [(1, 1), (63, 1), (64, 1), (65, 2), (128, 2), (129, 3)] {
+            let clock = Clock::steps(std::time::Duration::from_millis(1));
+            let budget =
+                Budget::with_clock(Limits::default(), CancelToken::default(), clock.clone());
+            let base = Base::new("https://e.org/d/p");
+            let mut targets = IdTargets::default();
+            let mut m = Mapper::new(
+                &budget,
+                base.as_ref(),
+                &mut targets,
+                LinkBook::new(&htmlparts::Caps::default(), base.as_ref()),
+            );
+            m.listing(scripts(n));
+            assert_eq!(clock.reads(), reads, "{n} scripts");
+            assert_eq!(m.picture_embedded.len(), n);
+        }
+    }
+
+    #[test]
+    fn past_the_address_total_no_address_is_resolved() {
+        // Once the total is reached, the work of each further entry does not grow with the
+        // base: no address is resolved (the base is copied into every resolved address). The
+        // first entry still resolves its address before the total turns it away.
+        let steps = |base_len: usize, total: usize, n: usize| {
+            let budget = Budget::new(rezzer_limits::Limits::default());
+            let base = Base::new(&format!("https://e.org/{}/p", "d".repeat(base_len)));
+            let mut targets = IdTargets::default();
+            let mut m = Mapper::new(
+                &budget,
+                base.as_ref(),
+                &mut targets,
+                LinkBook::new(&htmlparts::Caps::default(), base.as_ref()),
+            );
+            m.max_addresses = total;
+            let before = crate::work_steps();
+            m.listing(scripts(n));
+            let met = m.tallies.get("script").copied().unwrap_or_default();
+            assert_eq!(met.met as usize, n);
+            (
+                crate::work_steps().zip(before).map(|(a, b)| a - b),
+                met.listed,
+            )
+        };
+        let more = |base_len: usize, total: usize| {
+            let (a, la) = steps(base_len, total, 200);
+            let (b, lb) = steps(base_len, total, 400);
+            (b.zip(a).map(|(b, a)| b - a), la, lb)
+        };
+        // Room for none: 200 more entries cost the same with a short and a long base.
+        let (short, l1, l2) = more(10, 0);
+        let (long, _, _) = more(100_000, 0);
+        assert_eq!((l1, l2), (0, 0));
+        assert_eq!(short, long);
+        // With room, every address is resolved and the long base costs more.
+        let (short, l1, l2) = more(10, usize::MAX);
+        let (long, _, _) = more(100_000, usize::MAX);
+        assert_eq!((l1, l2), (200, 400));
+        if let (Some(s), Some(l)) = (short, long) {
+            assert!(l > s, "{s} {l}");
         }
     }
 
