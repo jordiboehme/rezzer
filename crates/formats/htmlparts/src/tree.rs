@@ -505,6 +505,74 @@ impl Tree {
         deepest
     }
 
+    /// Puts the content of `sub`, a page parsed on its own (with no depth cap, so none of its
+    /// nodes was lifted), into the element `at` in place of its children: the children of its
+    /// `html` element, with `head` and `body` replaced by their children, in order. Text runs
+    /// that become neighbours join, as the parser joins them. Every node of `sub` but its
+    /// document is added to this arena (the others stay unreachable). One step per node.
+    pub(crate) fn graft(&mut self, at: NodeId, sub: Tree) {
+        debug_assert!(sub.lifted.is_empty() && sub.cap_breaks.is_empty());
+        let offset = u32::try_from(self.nodes.len().saturating_sub(1)).unwrap_or(u32::MAX);
+        let map = |id: NodeId| NodeId(id.0.saturating_add(offset));
+        let mut roots = Vec::new();
+        for &h in sub.children(sub.document()) {
+            work::add(1);
+            if sub.element(h).is_none() {
+                continue;
+            }
+            for &c in sub.children(h) {
+                work::add(1);
+                match sub.element(c) {
+                    Some(e) if e.ns == Ns::Html && matches!(e.local.as_str(), "head" | "body") => {
+                        roots.extend(sub.children(c).iter().copied());
+                    }
+                    _ => roots.push(c),
+                }
+            }
+        }
+        for mut node in sub.nodes.into_iter().skip(1) {
+            work::add(1);
+            node.parent = node.parent.filter(|p| p.0 != 0).map(map);
+            for c in &mut node.children {
+                *c = map(*c);
+            }
+            if let NodeKind::Element(e) = &mut node.kind {
+                e.template = e.template.map(map);
+                e.shadow = e.shadow.map(map);
+            }
+            self.nodes.push(node);
+        }
+        for (id, cuts) in sub.data_cuts {
+            work::add(1);
+            self.data_cuts.insert(map(id), cuts);
+        }
+        for c in std::mem::take(&mut self.node_mut(at).children) {
+            self.node_mut(c).parent = None;
+        }
+        let mut kept: Vec<NodeId> = Vec::with_capacity(roots.len());
+        for r in roots.into_iter().map(map) {
+            work::add(1);
+            let join = matches!(self.node(r).kind, NodeKind::Text(_))
+                && kept
+                    .last()
+                    .is_some_and(|&l| matches!(self.node(l).kind, NodeKind::Text(_)));
+            if let (true, Some(&last)) = (join, kept.last()) {
+                let text = match &mut self.node_mut(r).kind {
+                    NodeKind::Text(t) => std::mem::take(t),
+                    _ => String::new(),
+                };
+                if let NodeKind::Text(prev) = &mut self.node_mut(last).kind {
+                    prev.push_str(&text);
+                }
+                self.node_mut(r).parent = None;
+            } else {
+                self.node_mut(r).parent = Some(at);
+                kept.push(r);
+            }
+        }
+        self.node_mut(at).children = kept;
+    }
+
     pub(crate) fn element_mut(&mut self, id: NodeId) -> Option<&mut Element> {
         match &mut self.node_mut(id).kind {
             NodeKind::Element(e) => Some(e),

@@ -24,7 +24,7 @@ mod sniff;
 mod work;
 
 #[doc(hidden)]
-pub use map::LINK_TIME_EVERY;
+pub use map::{CUSTOM_NAMES_SHOWN, LINK_TIME_EVERY, LISTED_VALUE_BYTES};
 pub use work::work_steps;
 
 use std::cell::Cell;
@@ -53,6 +53,9 @@ pub struct BodyState {
     /// Video and audio elements listed so far (`video <n>`, `audio <n>`).
     pub videos: u32,
     pub audios: u32,
+    /// Scripts, data blocks and frames met so far, by entry kind (`script <n>`, `data block
+    /// <n>`, `iframe <n>` ...).
+    pub listed: std::collections::BTreeMap<&'static str, u32>,
 }
 
 /// What happens to the page chrome (navigation, header, footer, sidebars).
@@ -324,9 +327,54 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
     }
     let mut blocks = mapper.blocks(walked.blocks);
     mapper.media_before = (state.videos, state.audios);
-    mapper.media(walked.listed);
+    mapper.listed_before = state.listed.clone();
+    mapper.listing(walked.listed);
     state.videos = state.videos.saturating_add(mapper.videos);
     state.audios = state.audios.saturating_add(mapper.audios);
+    for (kind, t) in &mapper.tallies {
+        let n = state.listed.entry(kind).or_insert(0);
+        *n = n.saturating_add(t.met);
+    }
+    let listing = losses::Listing {
+        tallies: std::mem::take(&mut mapper.tallies),
+        handlers: walked.facts.handlers,
+        script_links: mapper.script_links,
+        script_addresses: mapper.script_addresses,
+        srcdocs: mapper.srcdocs,
+        custom: walked.facts.custom_empty.clone(),
+        custom_over: walked.facts.custom_names_over,
+        why_cut: if mapper.stopped {
+            format!(
+                "the read reached the limit of {} model elements",
+                budget.limits().max_elements
+            )
+        } else {
+            format!(
+                "the addresses the page stores reached the limit of {} bytes",
+                caps.max_address_bytes
+            )
+        },
+    };
+    out.page.counts.scripts = u64::from(listing.met("script"));
+    out.page.counts.data_blocks = u64::from(listing.met("data-block"));
+    out.page.counts.frames = ["iframe", "frame", "portal", "fencedframe"]
+        .iter()
+        .map(|k| u64::from(listing.met(k)))
+        .sum();
+    out.page.counts.handlers = u64::from(walked.facts.handlers);
+    out.page.counts.templates = u64::from(walked.facts.templates);
+    // Each name is an entry of the facet: charged as an element (at most
+    // `htmlparts::MAX_CUSTOM_NAMES` of them); past the limit the loss still counts them.
+    for (name, n) in &walked.facts.custom_empty {
+        if budget.add_elements(1).is_err() {
+            break;
+        }
+        out.page
+            .counts
+            .custom_elements
+            .push((name.clone(), u64::from(*n)));
+    }
+    losses::listing(&listing, &mut l);
     if mapper.stopped {
         l.cut(
             losses::BODY,
@@ -502,7 +550,6 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             LossReason::Limit,
         );
     }
-    let script_links = mapper.script_links;
     let data_links = std::mem::take(&mut mapper.data_links);
     let mut book = std::mem::replace(&mut mapper.book, links::LinkBook::new(caps, None));
     out.page.tables = std::mem::take(&mut mapper.tables);
@@ -537,16 +584,6 @@ pub fn read_body(input: &BodyInput<'_>, state: &mut BodyState, budget: &Budget) 
             ));
         }
         l.cut(losses::LINKS, format!("{why} {place}; {}", what.join("; ")));
-    }
-    if script_links > 0 {
-        l.info(
-            losses::LINKS,
-            format!(
-                "{script_links} links point at script addresses (javascript:, vbscript:, \
-                 livescript:); their text is kept, the script is not run"
-            ),
-            LossReason::NotImplemented,
-        );
     }
     for target in data_links {
         state.data_links = state.data_links.saturating_add(1);

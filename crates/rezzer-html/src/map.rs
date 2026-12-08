@@ -67,6 +67,86 @@ pub(crate) const MAX_NEST: usize = 64;
 #[doc(hidden)]
 pub const LINK_TIME_EVERY: u64 = 64;
 
+/// Bytes of a value of a listed script, data block or frame kept in its entry (a `type`, an
+/// `id`, a `title`, a `width` or a `height`); a longer one is cut at a character boundary and
+/// marked with `...`. Reason: real values are short (a media type is at most 255 bytes by RFC
+/// 6838, a frame title a sentence, an id or a size a word); the attributes may hold a
+/// megabyte each, and a listing is a fact about the page, not its text. Public for the tests.
+#[doc(hidden)]
+pub const LISTED_VALUE_BYTES: usize = 256;
+
+/// Names of empty custom elements the loss shows; the others are counted ("and 3 more
+/// names"). Reason: the loss is one line an agent reads; a few names say what kind of page it
+/// is (`app-root`, `cookie-consent`), and the page facet holds them all. Public for the
+/// tests.
+#[doc(hidden)]
+pub const CUSTOM_NAMES_SHOWN: usize = 8;
+
+/// The listed entries of one kind of a page: met, and listed (the others were left out by
+/// the address total or the element limit).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) met: u32,
+    pub(crate) listed: u32,
+}
+
+/// Where a listed address leads.
+enum Lead {
+    Remote(String),
+    Local(String),
+    /// A `data:` address, in its stored form (type and size).
+    Data(String),
+    /// A script address: never a target or a name.
+    Script,
+    /// Relative to a base that was not used.
+    NoBase,
+    Unusable,
+}
+
+impl Lead {
+    fn word(&self) -> &'static str {
+        match self {
+            Lead::Remote(_) => "remote",
+            Lead::Local(_) => "local",
+            Lead::Data(_) => "data",
+            Lead::Script => "script address, not run",
+            Lead::NoBase => "relative to a base address that was not used",
+            Lead::Unusable => "address not usable",
+        }
+    }
+
+    /// The stored address, and whether it may name the entry (a `data:` address never does).
+    fn target(self) -> (Option<String>, bool) {
+        match self {
+            Lead::Remote(t) | Lead::Local(t) => (Some(t), true),
+            Lead::Data(t) => (Some(t), false),
+            _ => (None, false),
+        }
+    }
+}
+
+/// A value of a listed entry: control and direction characters (which could turn the line
+/// around) as `_`, cut at [`LISTED_VALUE_BYTES`] with `...`.
+fn listed_value(v: &str) -> String {
+    crate::work::add(1 + v.len() as u64 / 64);
+    let mut out = String::new();
+    for c in v.chars() {
+        if out.len() + c.len_utf8() > LISTED_VALUE_BYTES {
+            out.push_str("...");
+            return out;
+        }
+        let odd = c.is_control()
+            || matches!(
+                c,
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}'
+            )
+            || ('\u{202a}'..='\u{202e}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c);
+        out.push(if odd { '_' } else { c });
+    }
+    out
+}
+
 /// A list of addresses held once and shared.
 type Shared = std::rc::Rc<[String]>;
 
@@ -200,6 +280,15 @@ pub(crate) struct Mapper<'a> {
     pub(crate) media_unusable: u32,
     pub(crate) media_over_total: u32,
     pub(crate) media_unread: u32,
+    /// Scripts, data blocks and frames of the bodies before this one, by entry kind
+    /// (`BodyState::listed`), so the names count on across them.
+    pub(crate) listed_before: std::collections::BTreeMap<&'static str, u32>,
+    /// Scripts, data blocks and frames met and listed on this page, by entry kind.
+    pub(crate) tallies: std::collections::BTreeMap<&'static str, Tally>,
+    /// Frames and objects whose address is a script address (never run).
+    pub(crate) script_addresses: u32,
+    /// `iframe` elements with a `srcdoc` document (not read).
+    pub(crate) srcdocs: u32,
 }
 
 impl<'a> Mapper<'a> {
@@ -268,6 +357,10 @@ impl<'a> Mapper<'a> {
             media_unusable: 0,
             media_over_total: 0,
             media_unread: 0,
+            listed_before: std::collections::BTreeMap::new(),
+            tallies: std::collections::BTreeMap::new(),
+            script_addresses: 0,
+            srcdocs: 0,
         }
     }
 
@@ -1393,12 +1486,14 @@ impl<'a> Mapper<'a> {
         }
     }
 
-    /// Lists the addresses of the page's audio and video elements (spec 12.5): each address as
-    /// an `Embedded` entry of the element's kind, named `<kind> <n>`, its detail the address's
-    /// role (`src`, `source`, `track`) and what became of it (`remote`, `local`, `asset <id>`
-    /// or why the bytes the page carries gave no asset). Each entry is stored within the
-    /// page's total of addresses, charged as a listed entry ([`LISTED_ENTRY_COST`]).
-    pub(crate) fn media(&mut self, listed: Vec<Listed>) {
+    /// Lists what the walk listed, in page order: scripts, data blocks and frames through
+    /// [`Mapper::list_entry`]; the addresses of the page's audio and video elements (spec
+    /// 12.5) each as an `Embedded` entry of the element's kind, named `<kind> <n>`, its detail
+    /// the address's role (`src`, `source`, `track`) and what became of it (`remote`,
+    /// `local`, `asset <id>` or why the bytes the page carries gave no asset). Each entry is
+    /// stored within the page's total of addresses, charged as a listed entry
+    /// ([`LISTED_ENTRY_COST`]). Every entry is counted, also past a limit.
+    pub(crate) fn listing(&mut self, listed: Vec<Listed>) {
         for l in listed {
             let Listed::Media {
                 kind,
@@ -1406,7 +1501,11 @@ impl<'a> Mapper<'a> {
                 sources,
                 tracks,
                 ..
-            } = l;
+            } = l
+            else {
+                self.list_entry(l);
+                continue;
+            };
             let n = if kind == "video" {
                 self.videos = self.videos.saturating_add(1);
                 self.videos.saturating_add(self.media_before.0)
@@ -1421,10 +1520,10 @@ impl<'a> Mapper<'a> {
                 .chain(tracks.into_iter().map(|a| ("track", a)));
             for (role, address) in roles {
                 if self.stopped {
-                    return;
+                    break;
                 }
                 let Some(mut pics) = self.pics.take() else {
-                    return;
+                    break;
                 };
                 let base = self.base;
                 let base_unknown = self.base_unknown_for(&address);
@@ -1460,7 +1559,7 @@ impl<'a> Mapper<'a> {
                     continue;
                 }
                 if !self.charge() {
-                    return;
+                    break;
                 }
                 self.picture_embedded.push(Embedded {
                     kind: kind.into(),
@@ -1471,6 +1570,160 @@ impl<'a> Mapper<'a> {
                 });
             }
         }
+    }
+
+    /// Where a listed address leads, in its stored form: a `data:` address as its type and
+    /// size, a script address as nothing, else remote or local as for pictures (spec 12.2),
+    /// resolved against the page's base.
+    fn lead(&self, written: &str) -> Lead {
+        crate::work::add(1 + written.len() as u64 / 64);
+        if crate::assets::is_data(written) {
+            return Lead::Data(stored_href(written));
+        }
+        if matches!(
+            stored_href(written).as_str(),
+            "javascript:" | "vbscript:" | "livescript:"
+        ) {
+            return Lead::Script;
+        }
+        if self.base_unknown_for(written) {
+            return Lead::NoBase;
+        }
+        match resolve_checked_with(self.base, written) {
+            Ok(r) => {
+                crate::work::add(r.len() as u64 / 64);
+                match crate::assets::elsewhere(written, &r) {
+                    (Outcome::Remote, _, t) if !t.is_empty() => Lead::Remote(t),
+                    (Outcome::Local, _, t) if !t.is_empty() => Lead::Local(t),
+                    _ => Lead::Unusable,
+                }
+            }
+            Err(_) => Lead::Unusable,
+        }
+    }
+
+    /// Counts one entry of `kind` met and returns its number on the page, after those of
+    /// the bodies before it.
+    fn met(&mut self, kind: &'static str) -> u32 {
+        let t = self.tallies.entry(kind).or_default();
+        t.met = t.met.saturating_add(1);
+        t.met
+            .saturating_add(self.listed_before.get(kind).copied().unwrap_or(0))
+    }
+
+    /// Lists a script, a data block or a frame (spec 12.6 and 13.1) as an `Embedded` entry
+    /// with no text: its kind, a name (its stored remote or local address, a data block's
+    /// `id`, else `<kind> <n>`; never a script or `data:` address), what it is in its detail
+    /// and its stored address as its target. Each entry is stored within the page's total of
+    /// addresses, charged as a listed entry ([`LISTED_ENTRY_COST`]) with each of its strings,
+    /// and charged one element; past either it is counted, not listed.
+    fn list_entry(&mut self, l: Listed) {
+        let (kind, label, n, mut parts, lead, id) = match l {
+            Listed::Media { .. } => return,
+            Listed::Script {
+                media_type,
+                src,
+                inline_bytes,
+            } => {
+                let n = self.met("script");
+                let mut parts = Vec::new();
+                if let Some(t) = media_type.filter(|t| !t.is_empty()) {
+                    parts.push(format!("type {}", listed_value(&t)));
+                }
+                let lead = src
+                    .as_deref()
+                    .map(|s| s.trim_matches(html_space))
+                    .filter(|s| !s.is_empty())
+                    .map(|s| self.lead(s));
+                if let Some(l) = &lead {
+                    parts.push(l.word().to_string());
+                }
+                if lead.is_none() || inline_bytes > 0 {
+                    parts.push(format!("{inline_bytes} bytes inline"));
+                }
+                ("script", "script", n, parts, lead, None)
+            }
+            Listed::DataBlock {
+                media_type,
+                id,
+                bytes,
+            } => {
+                let n = self.met("data-block");
+                let parts = vec![
+                    format!("type {}", listed_value(&media_type)),
+                    format!("{bytes} bytes"),
+                ];
+                let id = id
+                    .as_deref()
+                    .map(|i| i.trim_matches(html_space))
+                    .filter(|i| !i.is_empty())
+                    .map(listed_value);
+                ("data-block", "data block", n, parts, None, id)
+            }
+            Listed::Frame {
+                kind,
+                target,
+                title,
+                width,
+                height,
+                srcdoc_bytes,
+            } => {
+                let n = self.met(kind);
+                let mut parts = Vec::new();
+                if let Some(t) = title {
+                    parts.push(format!("title {}", listed_value(&t)));
+                }
+                let size = |v: Option<String>| {
+                    v.map(|v| listed_value(v.trim_matches(html_space)))
+                        .filter(|v| !v.is_empty())
+                };
+                match (size(width), size(height)) {
+                    (Some(w), Some(h)) => parts.push(format!("{w} by {h}")),
+                    (Some(w), None) => parts.push(format!("width {w}")),
+                    (None, Some(h)) => parts.push(format!("height {h}")),
+                    (None, None) => {}
+                }
+                if let Some(b) = srcdoc_bytes {
+                    self.srcdocs = self.srcdocs.saturating_add(1);
+                    parts.push(format!("srcdoc of {b} bytes"));
+                }
+                let lead = target
+                    .as_deref()
+                    .map(|s| s.trim_matches(html_space))
+                    .filter(|s| !s.is_empty())
+                    .map(|s| self.lead(s));
+                if matches!(lead, Some(Lead::Script)) {
+                    self.script_addresses = self.script_addresses.saturating_add(1);
+                }
+                if let Some(l) = &lead {
+                    parts.push(l.word().to_string());
+                }
+                (kind, kind, n, parts, lead, None)
+            }
+        };
+        let (target, names) = lead.map_or((None, false), Lead::target);
+        let name = match (&target, names, id) {
+            (Some(t), true, _) => t.clone(),
+            (_, _, Some(id)) => id,
+            _ => format!("{label} {n}"),
+        };
+        let detail = (!parts.is_empty()).then(|| std::mem::take(&mut parts).join(", "));
+        let cost = LISTED_ENTRY_COST
+            + name.len()
+            + detail.as_ref().map_or(0, |d| d.len() + STORED_ADDRESS_COST)
+            + target.as_ref().map_or(0, |t| t.len() + STORED_ADDRESS_COST);
+        if !self.store_address(cost) || !self.charge() {
+            return;
+        }
+        let t = self.tallies.entry(kind).or_default();
+        t.listed = t.listed.saturating_add(1);
+        self.picture_embedded.push(Embedded {
+            kind: kind.into(),
+            name,
+            detail,
+            target,
+            text: None,
+        });
     }
 
     /// The alt text of a picture whose address was not read, as plain text.

@@ -662,24 +662,22 @@ fn content_later_tasks_read_is_counted() {
 }
 
 #[test]
-fn frameset_noframes_markup_is_counted_never_shown_as_tags() {
-    // noframes holds raw text; reading it again as HTML is B8a's (frameset_reads_noframes).
-    // Until then, text with markup is left out and counted in `raw_markup`.
+fn frameset_noframes_markup_is_read_never_shown_as_tags() {
+    // noframes holds raw text in the HTML parser; in a frameset page the parser reads it again
+    // as HTML (listed.rs `frameset_reads_noframes`), so its markup is never shown as text.
     let w = walked(
         "<html><head></head><frameset><frame src=a.html></frameset>\
          <noframes><p>Only text</p></noframes></html>",
     );
     let dump = texts(&w.blocks);
     assert!(!dump.contains("<p>"), "{dump}");
-    assert!(!dump.contains("Only text"), "{dump}");
-    assert_eq!(w.facts.raw_markup, 1);
+    assert_eq!(w.blocks, vec![p("Only text")]);
     // Plain text without markup is the text a reader sees.
     let w = walked(
         "<html><head></head><frameset><frame src=a.html></frameset>\
          <noframes>Your browser has no frames.</noframes></html>",
     );
     assert_eq!(w.blocks, vec![p("Your browser has no frames.")]);
-    assert_eq!(w.facts.raw_markup, 0);
 }
 
 #[test]
@@ -695,7 +693,6 @@ fn frameset_noframes_inside_head_is_read() {
 fn noembed_and_noframes_outside_a_frameset_are_hidden() {
     let w = walked("<p>A</p><noembed><p>N</p></noembed><noframes>F</noframes>");
     assert_eq!(w.blocks, vec![p("A")]);
-    assert_eq!(w.facts.raw_markup, 0);
 }
 
 #[test]

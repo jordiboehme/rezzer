@@ -16,12 +16,13 @@
 //! a browser shows them.
 //!
 //! `math` is a formula, `svg` a picture with its drawn text, `audio` and `video` are listed
-//! with their poster as a picture (the `math`, `svg` and `media` modules). Not read here yet,
-//! and never shown as text: `select` and `textarea` (form values, C2a), each counted in
-//! [`WalkFacts::not_read`]; `iframe` content (raw markup a browser never shows); and shadow
-//! trees. `noframes` content in a frameset page is raw text: text without markup is shown,
-//! text with markup is left out and counted in [`WalkFacts::raw_markup`] until it is read
-//! again as HTML.
+//! with their poster as a picture (the `math`, `svg` and `media` modules). Scripts, data
+//! blocks, frames, plug-ins, templates and custom elements are listed or counted (the
+//! `listed` module); the fallback content of `object` and `canvas` is read in place, the
+//! content of an `iframe` never (a browser never shows it). Not read here yet, and never shown
+//! as text: `select` and `textarea` (form values, C2a), each counted in
+//! [`WalkFacts::not_read`]; and shadow trees. A frameset page's `noframes` content is read
+//! as HTML by the parser (see [`crate::parse_html`]).
 //!
 //! Below the depth cap (see `Caps::max_depth`) the tree is flat: runs of text that sat in
 //! different elements become neighbours, and a run after a line-breaking element starts with
@@ -41,6 +42,7 @@ use crate::{Caps, Hidden, LandmarkKind, Landmarks, NodeId, NodeKind, Ns, Tree, w
 
 mod inline;
 mod layout;
+mod listed;
 mod math;
 mod media;
 mod rope;
@@ -50,7 +52,8 @@ mod table;
 pub use inline::{HInline, MAX_REL_WORD_BYTES, MAX_REL_WORDS};
 use inline::{Inl, Inlines, append, plain, trimmed};
 use layout::{CellShape, Chunks, TableMarks};
-pub use media::{HPicture, Listed, SvgFacts};
+pub use listed::{Listed, MAX_CUSTOM_NAME_BYTES, MAX_CUSTOM_NAMES};
+pub use media::{HPicture, SvgFacts};
 use rope::Inls;
 pub use svg::{SvgFile, clean_svg};
 use table::{CellBuild, Descriptions, GroupBuild, RowBuild, TableBuild};
@@ -162,9 +165,12 @@ pub struct WalkOptions {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Walked {
     pub blocks: Vec<HBlock>,
-    /// Things the page holds that are listed, not read as text (audio and video), in page
-    /// order.
+    /// Things the page holds that are listed, not read as text (audio and video, scripts,
+    /// data blocks, frames and plug-ins), in page order.
     pub listed: Vec<Listed>,
+    /// The text of each `application/ld+json` block, in page order: published metadata,
+    /// read later (spec 6.3). No other script text leaves the walk.
+    pub json_ld: Vec<String>,
     pub facts: WalkFacts,
 }
 
@@ -175,9 +181,6 @@ pub struct WalkFacts {
     pub hidden_first: Option<String>,
     /// The hidden parts left out ([`Hidden::count`]).
     pub hidden: u32,
-    /// Runs of `noframes` text in a frameset page that hold markup (a `<` or a `&`): left out,
-    /// never shown with their tags, until they are read again as HTML.
-    pub raw_markup: u32,
     /// Shown `select` and `textarea` elements left out because a later part of the walk
     /// reads them (form controls).
     pub not_read: u32,
@@ -201,8 +204,16 @@ pub struct WalkFacts {
     /// Links and pictures in the fallback of an `object` that is a picture: its fallback is
     /// the picture's alt text, they are not read.
     pub object_fallback_parts: u32,
-    /// `object` elements whose `data` is a script address (not run; the fallback is read).
-    pub script_objects: u32,
+    /// Event handler attributes (`on` and a name) on HTML elements, hidden ones included.
+    pub handlers: u32,
+    /// `template` elements (not declarative shadow roots): never read.
+    pub templates: u32,
+    /// Custom elements that hold no content in the file, by name, sorted, at most
+    /// [`MAX_CUSTOM_NAMES`] names.
+    pub custom_empty: Vec<(String, u32)>,
+    /// Empty custom elements whose name is not in [`WalkFacts::custom_empty`]: over
+    /// [`MAX_CUSTOM_NAME_BYTES`], or past [`MAX_CUSTOM_NAMES`] names.
+    pub custom_names_over: u32,
     /// `tick` returned false: the walk stopped, and the blocks hold what was read before.
     pub stopped: bool,
     /// Table descriptions and picture captions (`aria-describedby` text) left out because the
@@ -411,6 +422,20 @@ fn holds_no_content(local: &str) -> bool {
 fn image_input(tree: &Tree, id: NodeId) -> bool {
     tree.attr(id, "type")
         .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+}
+
+/// The frames and plug-ins listed where they stand, besides `object` (which may be a
+/// picture): their kind.
+fn frame_kind(local: &str) -> Option<&'static str> {
+    Some(match local {
+        "iframe" => "iframe",
+        "frame" => "frame",
+        "embed" => "embed",
+        "canvas" => "canvas",
+        "portal" => "portal",
+        "fencedframe" => "fencedframe",
+        _ => return None,
+    })
 }
 
 /// HTML elements whose content later tasks read (form controls, C2a); left out and counted.
@@ -674,7 +699,6 @@ struct Walker<'a> {
     /// Open `address` elements: the number of open containers where each started, and
     /// whether its first paragraph was given its role.
     address: Vec<(usize, bool)>,
-    raw_markup: u32,
     not_read: u32,
     /// Below the depth cap: the flat parent and the line-breaking elements that ended since
     /// the last shown run of text in it ([`Tree::cap_break`]), hidden runs between included.
@@ -755,7 +779,8 @@ struct Walker<'a> {
     svg_left_out: u32,
     math_links: u32,
     object_fallback_parts: u32,
-    script_objects: u32,
+    /// What the `listed` module counts.
+    counts: listed::Counts,
     /// `tick` returned false: frames still open close without flattening.
     stopped: bool,
 }
@@ -849,7 +874,6 @@ pub fn walk(
         }],
         hidden,
         address: Vec::new(),
-        raw_markup: 0,
         not_read: 0,
         pending: None,
         inl_state: Inlines {
@@ -896,7 +920,7 @@ pub fn walk(
         svg_left_out: 0,
         math_links: 0,
         object_fallback_parts: 0,
-        script_objects: 0,
+        counts: listed::Counts::default(),
         stopped: false,
     };
     let mut stopped = false;
@@ -934,15 +958,23 @@ pub fn walk(
             NodeKind::Text(t) => {
                 // Text the depth cap lifted out of an svg or math part: that part is counted
                 // (`foreign_parts`), its text never shown.
+                // So is text the cap lifted out of an `iframe`: raw markup a browser never
+                // shows.
                 let foreign = tree
                     .lifted_from(id)
                     .and_then(|p| tree.element(p))
-                    .is_some_and(|e| e.ns == Ns::Svg || e.ns == Ns::MathMl);
+                    .is_some_and(|e| {
+                        e.ns == Ns::Svg
+                            || e.ns == Ns::MathMl
+                            || (e.ns == Ns::Html && e.local == "iframe")
+                    });
                 if !hidden.is_hidden(id) && w.inl_state.skip == 0 && !foreign {
                     w.text(id, t);
                 }
             }
             NodeKind::Element(e) => {
+                // Scripts, templates, handlers and custom elements count shown or not.
+                w.list_any(id);
                 if hidden.is_hidden(id) || w.inl_state.skip > 0 {
                     // Not shown. Its children are hidden too, except a frameset page's
                     // `noframes` in `head`, which the hidden check shows. Inside an `rp`
@@ -991,11 +1023,7 @@ pub fn walk(
                     // Form controls are read by a later part of the walk (C2a); until then
                     // they are counted, never silent.
                     w.not_read = w.not_read.saturating_add(1);
-                    continue;
-                }
-                if e.ns == Ns::Html && e.local == "iframe" {
-                    // Its content is raw markup a browser never shows (the frame is listed by
-                    // B8a).
+                    w.list_unread(id);
                     continue;
                 }
                 let local = if e.ns == Ns::Html {
@@ -1036,11 +1064,20 @@ pub fn walk(
                     w.media(id, if local == "video" { "video" } else { "audio" });
                     skip_children = true;
                 } else if local == "object" {
-                    // A script address is not run: counted, the fallback is read.
-                    if tree.attr(id, "data").is_some_and(svg::script_scheme) {
-                        w.script_objects = w.script_objects.saturating_add(1);
-                    }
                     skip_children = w.object_picture(id);
+                    if !skip_children {
+                        // A frame or plug-in (or a script address, which is not run): listed,
+                        // its fallback read in place.
+                        w.frame(id, "object");
+                    }
+                } else if let Some(kind) = frame_kind(local) {
+                    w.frame(id, kind);
+                    // An `iframe`'s content is raw markup a browser never shows (in XHTML,
+                    // elements a browser never shows either).
+                    skip_children = kind == "iframe";
+                }
+                if skip_children {
+                    w.list_unread(id);
                 }
                 if region {
                     // The region around the element ends after the element's own end.
@@ -1102,10 +1139,10 @@ pub fn walk(
     Walked {
         blocks: root,
         listed: std::mem::take(&mut w.listed),
+        json_ld: std::mem::take(&mut w.counts.json_ld),
         facts: WalkFacts {
             hidden_first: hidden.first_hidden_text(),
             hidden: hidden.count(),
-            raw_markup: w.raw_markup,
             not_read: w.not_read,
             foreign_parts: w.foreign_parts,
             svg_scripts: w.svg_scripts,
@@ -1113,7 +1150,10 @@ pub fn walk(
             svg_left_out: w.svg_left_out,
             math_links: w.math_links,
             object_fallback_parts: w.object_fallback_parts,
-            script_objects: w.script_objects,
+            handlers: w.counts.handlers,
+            templates: w.counts.templates,
+            custom_empty: std::mem::take(&mut w.counts.custom).into_iter().collect(),
+            custom_names_over: w.counts.custom_over,
             stopped,
             descriptions_left_out: w.desc.as_ref().map_or(0, |d| d.left_out),
             table_model_errors: w.table_model_errors,
@@ -2295,15 +2335,6 @@ impl Walker<'_> {
     /// A shown text node.
     fn text(&mut self, id: NodeId, t: &str) {
         let tree = self.tree;
-        // `noframes` (and `noembed`) content is raw text: shown only when it holds no markup.
-        if let Some(e) = tree.parent(id).and_then(|p| tree.element(p))
-            && e.ns == Ns::Html
-            && matches!(e.local.as_str(), "noframes" | "noembed")
-            && t.contains(['<', '&'])
-        {
-            self.raw_markup = self.raw_markup.saturating_add(1);
-            return;
-        }
         // Below the depth cap: the line break the cap added is replaced by the walk's own
         // decision. A line breaks before this run when one of the line-breaking elements that
         // ended since the last shown run is shown; when all of them are hidden, a browser

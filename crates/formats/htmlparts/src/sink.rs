@@ -148,6 +148,34 @@ fn map_ns(ns: &Namespace) -> Ns {
 }
 
 impl Sink {
+    /// The tree and the facts of the parse. `before` changes the tree before the depth cap
+    /// holds it (the parser reads a frameset page's `noframes` content there).
+    pub(crate) fn finish_with(
+        self,
+        before: impl FnOnce(&mut Tree, &mut ParseFacts),
+    ) -> (Tree, ParseFacts) {
+        self.step(1);
+        let mut inner = self.inner.into_inner();
+        before(&mut inner.tree, &mut inner.facts);
+        if let Some(deepest) = inner.tree.cap_depth(self.max_depth) {
+            record(
+                &mut inner.facts.cut,
+                "depth",
+                deepest,
+                u64::from(self.max_depth),
+            );
+        }
+        if inner.node_cut {
+            record(
+                &mut inner.facts.cut,
+                "nodes",
+                inner.asked,
+                self.max_nodes as u64,
+            );
+        }
+        (inner.tree, inner.facts)
+    }
+
     pub(crate) fn new(caps: &Caps) -> Self {
         let tree = Tree::new();
         Self {
@@ -386,25 +414,7 @@ impl TreeSink for Sink {
     type ElemName<'a> = Name;
 
     fn finish(self) -> (Tree, ParseFacts) {
-        self.step(1);
-        let mut inner = self.inner.into_inner();
-        if let Some(deepest) = inner.tree.cap_depth(self.max_depth) {
-            record(
-                &mut inner.facts.cut,
-                "depth",
-                deepest,
-                u64::from(self.max_depth),
-            );
-        }
-        if inner.node_cut {
-            record(
-                &mut inner.facts.cut,
-                "nodes",
-                inner.asked,
-                self.max_nodes as u64,
-            );
-        }
-        (inner.tree, inner.facts)
+        self.finish_with(|_, _| {})
     }
 
     fn parse_error(&self, _msg: Cow<'static, str>) {

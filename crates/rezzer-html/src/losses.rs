@@ -368,13 +368,163 @@ pub(crate) fn svg(scripts: u32, refs_out: u32, left_out: u32, l: &mut Losses) {
     }
 }
 
+/// What the listing of scripts, data blocks, frames and custom elements found on one page,
+/// for its losses ([`listing`]).
+pub(crate) struct Listing {
+    /// Entries met and listed, by entry kind.
+    pub(crate) tallies: std::collections::BTreeMap<&'static str, crate::map::Tally>,
+    pub(crate) handlers: u32,
+    /// Links to script addresses, kept as text.
+    pub(crate) script_links: u32,
+    /// Frames and objects whose address is a script address.
+    pub(crate) script_addresses: u32,
+    pub(crate) srcdocs: u32,
+    pub(crate) custom: Vec<(String, u32)>,
+    pub(crate) custom_over: u32,
+    /// Why entries were met but not listed (the address total or the element limit).
+    pub(crate) why_cut: String,
+}
+
+impl Listing {
+    /// Entries of `kind` met.
+    pub(crate) fn met(&self, kind: &str) -> u32 {
+        self.tallies.get(kind).map_or(0, |t| t.met)
+    }
+
+    /// Entries of the kinds met and listed, added up.
+    fn tally(&self, kinds: &[&str]) -> (u32, u32) {
+        kinds.iter().fold((0, 0), |(m, n), k| {
+            let t = self.tallies.get(k).copied().unwrap_or_default();
+            (m.saturating_add(t.met), n.saturating_add(t.listed))
+        })
+    }
+
+    /// The clause that says how many of `met` entries are listed, when not all are.
+    fn cut(&self, (met, listed): (u32, u32), what: &str) -> Option<String> {
+        (listed < met).then(|| format!("{listed} of the {met} {what} are listed: {}", self.why_cut))
+    }
+}
+
+/// The losses of the listing (spec 12.6, 13.1, 13.6, 18): one Info loss for the scripts, the
+/// event handlers and the script addresses (links, frames and objects), one per kind of frame
+/// or plug-in (frames, objects, embeds, canvas), one for `srcdoc` documents, one for empty
+/// custom elements, and one when not every data block is listed. Templates and data blocks
+/// are counted, not losses.
+pub(crate) fn listing(f: &Listing, l: &mut Losses) {
+    let scripts = f.tally(&["script"]);
+    let mut what = Vec::new();
+    if scripts.0 > 0 {
+        what.push(format!(
+            "the page has {} scripts; content they build when the page is shown is not here",
+            scripts.0
+        ));
+    }
+    what.extend(f.cut(scripts, "scripts"));
+    if f.handlers > 0 {
+        what.push(format!(
+            "{} event handler attributes (onclick, onload and the like) are not run",
+            f.handlers
+        ));
+    }
+    if f.script_links > 0 {
+        what.push(format!(
+            "{} links point at script addresses (javascript:, vbscript:, livescript:); their \
+             text is kept, the script is not run",
+            f.script_links
+        ));
+    }
+    if f.script_addresses > 0 {
+        what.push(format!(
+            "{} frames and objects name a script address; it is not run",
+            f.script_addresses
+        ));
+    }
+    if !what.is_empty() {
+        l.info(BODY, what.join("; "), LossReason::NotImplemented);
+    }
+    let kinds: [(&[&str], &str, &str); 4] = [
+        (
+            &["iframe", "frame", "portal", "fencedframe"],
+            "frames",
+            "frames are not loaded; their addresses are listed",
+        ),
+        (
+            &["object"],
+            "object elements",
+            "object elements are not loaded; their addresses are listed, their fallback \
+             content is read",
+        ),
+        (
+            &["embed"],
+            "embed elements",
+            "embed elements are not loaded; their addresses are listed",
+        ),
+        (
+            &["canvas"],
+            "canvas elements",
+            "canvas elements are drawn by scripts, which are not run; their fallback content \
+             is read",
+        ),
+    ];
+    for (kinds, name, text) in kinds {
+        let t = f.tally(kinds);
+        if t.0 == 0 {
+            continue;
+        }
+        let mut what = vec![format!("{} {text}", t.0)];
+        what.extend(f.cut(t, name));
+        l.info(BODY, what.join("; "), LossReason::NotImplemented);
+    }
+    if f.srcdocs > 0 {
+        l.info(
+            BODY,
+            format!(
+                "{} iframe srcdoc documents are not read; their lengths are listed",
+                f.srcdocs
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+    if let Some(cut) = f.cut(f.tally(&["data-block"]), "data blocks") {
+        l.info(BODY, cut, LossReason::Limit);
+    }
+    let custom = f
+        .custom
+        .iter()
+        .fold(f.custom_over, |n, (_, k)| n.saturating_add(*k));
+    if custom > 0 {
+        let shown = crate::map::CUSTOM_NAMES_SHOWN;
+        let mut names: Vec<String> = f
+            .custom
+            .iter()
+            .take(shown)
+            .map(|(n, _)| n.clone())
+            .collect();
+        let more = f.custom.len().saturating_sub(shown);
+        if more > 0 {
+            names.push(format!("and {more} more names"));
+        }
+        if f.custom_over > 0 {
+            names.push(format!("and {} with names not kept", f.custom_over));
+        }
+        l.info(
+            BODY,
+            format!(
+                "{custom} custom elements hold no content in the file ({}); scripts would build \
+                 it",
+                names.join(", ")
+            ),
+            LossReason::NotImplemented,
+        );
+    }
+}
+
 /// The losses of the walk's counts. Every field is named (no `..`), so a field added to
 /// [`WalkFacts`] does not compile here until it has its loss.
 pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
     let WalkFacts {
         hidden_first,
         hidden,
-        raw_markup,
         not_read,
         stopped,
         descriptions_left_out,
@@ -395,18 +545,13 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
         svg_left_out: _,
         math_links,
         object_fallback_parts,
-        script_objects,
+        // Said with the listing ([`listing`]): handlers with the scripts, custom elements on
+        // their own. Templates are counted, not a loss (spec 13.4).
+        handlers: _,
+        templates: _,
+        custom_empty: _,
+        custom_names_over: _,
     } = facts;
-    if *script_objects > 0 {
-        l.info(
-            BODY,
-            format!(
-                "{script_objects} object elements name a script address (javascript:, \
-                 vbscript:, livescript:); it is not run, their fallback is read"
-            ),
-            LossReason::NotImplemented,
-        );
-    }
     if *math_links > 0 {
         l.info(
             BODY,
@@ -456,16 +601,6 @@ pub(crate) fn walk(facts: &WalkFacts, l: &mut Losses) {
             None => format!("{hidden} hidden parts of the page, none with text, were left out"),
         };
         l.info(BODY, what, LossReason::Unsupported);
-    }
-    if *raw_markup > 0 {
-        l.info(
-            BODY,
-            format!(
-                "{raw_markup} runs of noframes text that hold markup were left out; they are \
-                 not read again as HTML yet"
-            ),
-            LossReason::NotImplemented,
-        );
     }
     if *not_read > 0 {
         l.info(
@@ -567,7 +702,6 @@ mod tests {
         WalkFacts {
             hidden_first: Some("first".into()),
             hidden: 1,
-            raw_markup: 1,
             not_read: 1,
             stopped: true,
             descriptions_left_out: 1,
@@ -586,7 +720,10 @@ mod tests {
             svg_left_out: 1,
             math_links: 1,
             object_fallback_parts: 1,
-            script_objects: 1,
+            handlers: 1,
+            templates: 1,
+            custom_empty: vec![("x-a".into(), 1)],
+            custom_names_over: 1,
         }
     }
 
@@ -603,7 +740,7 @@ mod tests {
         let all = losses_of(&full);
         // `hidden` and `hidden_first` share one loss, as do the two landmark counts.
         // The three SVG counts are said by `svg` with the files' counts.
-        assert_eq!(all.len(), 16, "{all:#?}");
+        assert_eq!(all.len(), 14, "{all:#?}");
         let mut seen = std::collections::BTreeSet::new();
         for l in &all {
             assert!(seen.insert(l.what.clone()), "{l:?}");
@@ -616,7 +753,6 @@ mod tests {
             losses_of(&w).len()
         };
         assert_eq!(one(|w| w.hidden = 1), 1);
-        assert_eq!(one(|w| w.raw_markup = 1), 1);
         assert_eq!(one(|w| w.not_read = 1), 1);
         assert_eq!(one(|w| w.foreign_parts = 1), 1);
         assert_eq!(one(|w| w.svg_scripts = 1), 0);
@@ -624,7 +760,10 @@ mod tests {
         assert_eq!(one(|w| w.svg_left_out = 1), 0);
         assert_eq!(one(|w| w.math_links = 1), 1);
         assert_eq!(one(|w| w.object_fallback_parts = 1), 1);
-        assert_eq!(one(|w| w.script_objects = 1), 1);
+        // Handlers and custom elements are said with the listing; templates are no loss.
+        assert_eq!(one(|w| w.handlers = 1), 0);
+        assert_eq!(one(|w| w.templates = 1), 0);
+        assert_eq!(one(|w| w.custom_names_over = 1), 0);
         assert_eq!(one(|w| w.stopped = true), 1);
         assert_eq!(one(|w| w.descriptions_left_out = 1), 1);
         assert_eq!(one(|w| w.table_model_errors = 1), 1);

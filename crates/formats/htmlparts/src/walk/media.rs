@@ -26,7 +26,7 @@ use crate::tree::DataCut;
 use crate::{NodeId, NodeKind, Ns, Tree, work};
 
 use super::inline::{HInline, collapse};
-use super::{HBlock, Walker};
+use super::{HBlock, Listed, Walker};
 
 /// What an inline SVG says about itself (spec 12.3, see the `svg` module).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -50,22 +50,6 @@ pub struct SvgFacts {
     /// Addresses of other files its `use` elements name, as written: left out of the
     /// markup.
     pub refs: Vec<String>,
-}
-
-/// What the page holds that is listed, not read as text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listed {
-    /// An `audio` or `video` element (spec 12.5): its `src`, the `src` of its `source`
-    /// children and of its `track` children, as written, and its `poster` (also read as a
-    /// picture where the element stands). Its other content is fallback a browser shows
-    /// only when it cannot play the media: not read.
-    Media {
-        kind: &'static str,
-        src: Option<String>,
-        sources: Vec<String>,
-        tracks: Vec<String>,
-        poster: Option<String>,
-    },
 }
 
 /// A picture where it stands in the text. Addresses are as written, not resolved.
@@ -317,7 +301,7 @@ pub(super) fn decorative_by(
 
 /// True when an `object` shows a picture: its `type` is an image type, or it has no `type`
 /// and its `data` is a `data:` URL of an image type (a browser reads such an object as the
-/// picture; with any other type it is a frame or plug-in, listed by B8a).
+/// picture; with any other type it is a frame or plug-in, listed as one).
 fn image_object(tree: &Tree, id: NodeId) -> bool {
     let data = tree.attr(id, "data").map(str::trim).unwrap_or_default();
     if data.is_empty() {

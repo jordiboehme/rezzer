@@ -394,17 +394,25 @@ enum Cause {
     Hidden,
     /// The element is in `select` or `textarea`, which are not read yet.
     NotRead,
+    /// The element is inside a frame (`iframe` content in XHTML), which is never loaded or
+    /// read.
+    Frame,
     /// None of these is known.
     Unknown,
 }
 
-/// True when `node` or an element around it is one the walk does not read yet (`select`,
-/// `textarea`). `memo` keeps the answer for every node on a path it walked, so each
-/// node is looked at once however many links ask.
-fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bool {
+/// The cause when `node` or an element around it is one the walk does not read: `select` or
+/// `textarea` (not read yet), or an `iframe` (its content is never read); the nearest such
+/// element decides. `memo` keeps the answer for every node on a path it walked, so each node
+/// is looked at once however many links ask.
+fn in_unread(
+    tree: &Tree,
+    node: NodeId,
+    memo: &mut BTreeMap<NodeId, Option<Cause>>,
+) -> Option<Cause> {
     let mut path = Vec::new();
     let mut at = Some(node);
-    let mut answer = false;
+    let mut answer = None;
     while let Some(n) = at {
         crate::work::add(1);
         if let Some(&known) = memo.get(&n) {
@@ -412,11 +420,16 @@ fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bo
             break;
         }
         path.push(n);
-        let unread = tree
-            .element(n)
-            .is_some_and(|e| e.ns == Ns::Html && matches!(e.local.as_str(), "select" | "textarea"));
-        if unread {
-            answer = true;
+        let unread =
+            tree.element(n)
+                .filter(|e| e.ns == Ns::Html)
+                .and_then(|e| match e.local.as_str() {
+                    "select" | "textarea" => Some(Cause::NotRead),
+                    "iframe" => Some(Cause::Frame),
+                    _ => None,
+                });
+        if unread.is_some() {
+            answer = unread;
             break;
         }
         at = tree.parent(n);
@@ -429,7 +442,8 @@ fn in_unread(tree: &Tree, node: NodeId, memo: &mut BTreeMap<NodeId, bool>) -> bo
 
 /// The losses of the in-page links whose target the read left out: one Info loss per cause,
 /// each naming it. A target is hidden when the hidden check left it out; not read yet when it
-/// is inside `select` or `textarea`; cut by a limit when a limit or stop cut the
+/// is inside `select` or `textarea`; inside a frame when it is inside an `iframe`; cut by a
+/// limit when a limit or stop cut the
 /// read (and always when the element limit dropped a target the mapping had claimed); else the
 /// cause is not known and the loss says only that the read left it out.
 pub(crate) fn left_out_losses(
@@ -451,8 +465,8 @@ pub(crate) fn left_out_losses(
     for (&node, &n) in &facts.left_at {
         let cause = if hidden.is_hidden(node) {
             Cause::Hidden
-        } else if in_unread(tree, node, &mut memo) {
-            Cause::NotRead
+        } else if let Some(c) = in_unread(tree, node, &mut memo) {
+            c
         } else if limited {
             Cause::Limit
         } else {
@@ -466,6 +480,10 @@ pub(crate) fn left_out_losses(
             Cause::Hidden => ("hidden content, which is left out", LossReason::Unsupported),
             Cause::NotRead => (
                 "content not read yet (select, textarea)",
+                LossReason::NotImplemented,
+            ),
+            Cause::Frame => (
+                "content inside frames, which is not loaded",
                 LossReason::NotImplemented,
             ),
             Cause::Unknown => ("content the read left out", LossReason::Uncertain),
