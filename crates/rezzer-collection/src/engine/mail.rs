@@ -281,6 +281,44 @@ fn partial_stem(name: &str) -> Option<&str> {
     (suffix.eq_ignore_ascii_case(PARTIAL_SUFFIX) && !stem.is_empty()).then_some(stem)
 }
 
+/// The mail item a standing line `m` (read as `f`) gives a loose file or archive member at
+/// `place` in the folder `path`: its key and From addresses, nothing read (`from_line`).
+fn line_item(m: &MailLine, f: FormatId, path: &MailboxPath, place: &str) -> MailItem {
+    let format = if f == FormatId::Emlx {
+        SourceFormat::Emlx
+    } else {
+        SourceFormat::Eml
+    };
+    let mut item = MailItem::new(m.key.clone(), path.clone(), MailboxRole::Unknown, format);
+    item.head_from.clone_from(&m.from);
+    item.place = place.to_string();
+    item.from_line = true;
+    item
+}
+
+/// Takes the first `room` bytes of a member and then refuses more, so only its start is
+/// unpacked.
+struct Prefix {
+    buf: Vec<u8>,
+    room: usize,
+}
+
+impl std::io::Write for Prefix {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let left = self.room - self.buf.len();
+        if left == 0 {
+            return Err(std::io::Error::other("enough"));
+        }
+        let take = left.min(data.len());
+        self.buf.extend_from_slice(&data[..take]);
+        Ok(take)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Whether a unit of `format` is read as a mail unit: an `.eml` or an `.emlx` the registry
 /// has a reader for.
 pub(super) fn is_mail_unit(registry: &Registry, format: FormatId) -> bool {
@@ -764,16 +802,7 @@ impl Run<'_> {
                 if let (Some(m), Some(f)) = (&e.mail, e.format)
                     && is_mail_unit(registry, f)
                 {
-                    let format = if f == FormatId::Emlx {
-                        SourceFormat::Emlx
-                    } else {
-                        SourceFormat::Eml
-                    };
-                    let mut item =
-                        MailItem::new(m.key.clone(), path.clone(), MailboxRole::Unknown, format);
-                    item.head_from.clone_from(&m.from);
-                    item.place.clone_from(&u.source_rel);
-                    item.from_line = true;
+                    let item = line_item(m, f, path, &u.source_rel);
                     walked.units[i].mail = Some(Box::new(item));
                 }
                 continue;
@@ -783,6 +812,202 @@ impl Run<'_> {
                 walked.units[i].mail = Some(Box::new(item));
             }
         }
+    }
+
+    /// Gives the mail members (`.eml`, `.emlx`) of the archive just listed (`open`) their mail
+    /// item, so they join the copy choice as loose files do: a member whose line stands takes
+    /// its key from the line (nothing is unpacked); any other is detected from its first bytes
+    /// and, when it is a mail, unpacked (bounded as its read is) for its header (counted). A
+    /// member has no mailbox: its folder is empty, so a member alone reads as it did before.
+    pub(super) fn key_members(
+        &self,
+        units: &mut [UnitItem],
+        open: &mut super::archive::Open,
+        archive: &super::archive::Archive,
+        walk_opts: &crate::walk::WalkOptions,
+    ) {
+        if walk_opts.mail_as_files {
+            return;
+        }
+        let registry = self.ctx.pipeline.registry();
+        let none = MailboxPath(Vec::new());
+        for u in units.iter_mut() {
+            let At::Member { index, .. } = u.at else {
+                continue;
+            };
+            if let Some(e) = self.entries.get(&u.address)
+                && e.kind == JournalKind::Unit
+                && e.stamp == u.stamp
+            {
+                if let (Some(m), Some(f)) = (&e.mail, e.format)
+                    && is_mail_unit(registry, f)
+                {
+                    u.mail = Some(Box::new(line_item(m, f, &none, &u.source_rel)));
+                }
+                continue;
+            }
+            if !self.member_head_is_mail(open, index, &u.leaf) {
+                continue;
+            }
+            if let Some(item) = self.member_item(open, archive, u) {
+                u.mail = Some(Box::new(item));
+            }
+        }
+    }
+
+    /// Whether the member `index` (named `name`) detects as a mail from its first bytes: a
+    /// small head first, where a magic number says what a binary format is; a text format is
+    /// told from the detector's whole text window ([`rezzer_detect::SNIFF_BYTES`]), so the
+    /// head gives the detection the whole member gives. The small head's size only moves cost,
+    /// never the result: a `Certain` detection comes from a magic number at the start.
+    fn member_head_is_mail(
+        &self,
+        open: &mut super::archive::Open,
+        index: usize,
+        name: &str,
+    ) -> bool {
+        /// Bytes of the small head: every magic number the detector checks lies in them.
+        const SMALL_HEAD: usize = 4096;
+        let ctx = self.ctx;
+        let registry = ctx.pipeline.registry();
+        let Some(size) = open.entries().get(index).map(|e| e.size) else {
+            return false;
+        };
+        let caps = zipguard::Caps {
+            max_entry_bytes: size,
+            max_ratio: u64::from(ctx.pipeline.config().limits.max_ratio),
+            remaining_total: u64::MAX,
+        };
+        for room in [SMALL_HEAD, rezzer_detect::SNIFF_BYTES + 1] {
+            let mut head = Prefix {
+                buf: Vec::new(),
+                room,
+            };
+            let _ = open.copy_to(index, &mut head, caps);
+            let (format, detection) = ctx.pipeline.detect_bytes(name, &head.buf);
+            if is_mail_unit(registry, format) {
+                return true;
+            }
+            let whole = (head.buf.len() as u64) >= size;
+            if whole || detection.confidence == rezzer_model::Confidence::Certain {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The mail item of the member `u` of `archive` (open as `open`), from its unpacked bytes
+    /// as its read detects them. `None` when it is no mail or cannot be unpacked.
+    fn member_item(
+        &self,
+        open: &mut super::archive::Open,
+        archive: &super::archive::Archive,
+        u: &UnitItem,
+    ) -> Option<MailItem> {
+        let limits = &self.ctx.pipeline.config().limits;
+        let mut item = self.with_member(open, archive, u, |bytes, name, format| {
+            crate::walk::loose_item_bytes(bytes, name, format, &MailboxPath(Vec::new()), limits)
+                .ok()
+        })?;
+        item.place.clone_from(&u.source_rel);
+        Some(item)
+    }
+
+    /// [`Run::member_item`] after the walk, its archives opened again.
+    fn member_item_again(&self, u: &UnitItem) -> Option<MailItem> {
+        let limits = &self.ctx.pipeline.config().limits;
+        let mut item = self.with_member_again(u, |bytes, name, format| {
+            crate::walk::loose_item_bytes(bytes, name, format, &MailboxPath(Vec::new()), limits)
+                .ok()
+        })?;
+        item.place.clone_from(&u.source_rel);
+        Some(item)
+    }
+
+    /// The SHA-256 of the message of the member `u`, as its read's line has it (counted).
+    fn hash_member(&self, u: &UnitItem) -> Option<String> {
+        self.with_member_again(u, |bytes, _, format| {
+            crate::walk::count_hashed();
+            crate::walk::loose_hash_bytes(bytes, format).ok()
+        })
+    }
+
+    /// Unpacks the member `u` of `archive` as its read does (the same limits, the same stamp
+    /// check) and gives `f` its bytes, name and mail format; `None` when it is no mail.
+    fn with_member<T>(
+        &self,
+        open: &mut super::archive::Open,
+        archive: &super::archive::Archive,
+        u: &UnitItem,
+        f: impl FnOnce(&[u8], &str, SourceFormat) -> Option<T>,
+    ) -> Option<T> {
+        let At::Member { index, .. } = u.at else {
+            return None;
+        };
+        let ctx = self.ctx;
+        let limits = &ctx.pipeline.config().limits;
+        let (mut member, _) = super::archive::unpack(
+            open,
+            index,
+            &u.stamp,
+            &u.leaf,
+            archive,
+            (limits.max_file_bytes, u64::from(limits.max_ratio)),
+            ctx.cut,
+            &ctx.tmp,
+            None,
+            ctx.request.password.is_some(),
+        )
+        .ok()?;
+        let name = member.name.clone();
+        let opened = ctx.open_member(&mut member).ok()?;
+        let source = opened.source();
+        if !is_mail_unit(ctx.pipeline.registry(), source.format) {
+            return None;
+        }
+        let format = if source.format == FormatId::Emlx {
+            SourceFormat::Emlx
+        } else {
+            SourceFormat::Eml
+        };
+        f(source.bytes(), &name, format)
+    }
+
+    /// [`Run::with_member`] after the walk: the archives from the outermost one down to the
+    /// member's are opened again, as a worker opens them.
+    fn with_member_again<T>(
+        &self,
+        u: &UnitItem,
+        f: impl FnOnce(&[u8], &str, SourceFormat) -> Option<T>,
+    ) -> Option<T> {
+        use super::archive::{Archive, Origin};
+        let ctx = self.ctx;
+        let At::Member {
+            archive: number, ..
+        } = u.at
+        else {
+            return None;
+        };
+        let mut chain = vec![number];
+        while let Some(Archive {
+            from: Origin::Nested { parent, .. },
+            ..
+        }) = self.archives.get(*chain.last()?)
+        {
+            chain.push(*parent);
+        }
+        chain.reverse();
+        let mut opens: Vec<super::archive::Open> = Vec::new();
+        for n in chain {
+            let archive = self.archives.get(n)?;
+            let opened = match opens.last_mut() {
+                None => ctx.open_archive(archive),
+                Some(parent) => ctx.open_nested(parent, archive, None),
+            };
+            opens.push(opened.ok()?);
+        }
+        let archive = self.archives.get(number)?;
+        self.with_member(opens.last_mut()?, archive, u, f)
     }
 
     /// The mail item of the loose mail file `u` of a plain folder with the mailbox path `path`,
@@ -953,12 +1178,19 @@ impl Run<'_> {
             }
             for i in &m.walked {
                 let u = &walked.units[*i];
-                if u.mail.as_ref().is_some_and(|x| x.from_line)
-                    && let Some(path) = self.plain_folders.get(&u.parent).cloned()
-                    && let Some(item) = self.loose_item_of(u, &path)
-                    && item.key == *key
-                {
-                    walked.units[*i].mail = Some(Box::new(item));
+                if u.mail.as_ref().is_some_and(|x| x.from_line) {
+                    let item = if matches!(u.at, At::Member { .. }) {
+                        self.member_item_again(u)
+                    } else {
+                        self.plain_folders
+                            .get(&u.parent)
+                            .and_then(|path| self.loose_item_of(u, path))
+                    };
+                    if let Some(item) = item
+                        && item.key == *key
+                    {
+                        walked.units[*i].mail = Some(Box::new(item));
+                    }
                 }
                 let u = &walked.units[*i];
                 let Some(mail) = u.mail.as_deref() else {
@@ -967,7 +1199,13 @@ impl Run<'_> {
                 let own = mail
                     .sha256
                     .is_none()
-                    .then(|| self.hash_copy(&u.at, mail.source_format))
+                    .then(|| {
+                        if matches!(u.at, At::Member { .. }) {
+                            self.hash_member(u)
+                        } else {
+                            self.hash_copy(&u.at, mail.source_format)
+                        }
+                    })
                     .flatten();
                 let others: Vec<Option<String>> = mail
                     .others
@@ -1017,6 +1255,7 @@ impl Run<'_> {
             .enumerate()
             .map(|(i, u)| (u.address.clone(), i))
             .collect();
+        let mut carried_set: Option<HashSet<String>> = None;
         for (key, m) in &groups {
             if standing.contains(key) {
                 // Nothing changes: the copies stay copies, the read copy stays unchanged.
@@ -1099,6 +1338,22 @@ impl Run<'_> {
                 ));
             }
             plan.reread.insert(primary.clone());
+            // The read copy before is gone from the source (not walked, not carried): should
+            // this read fail, the mail's document waits for it, named by its not-read line.
+            if let Some(gone) = self
+                .entries
+                .get(primary)
+                .and_then(|e| e.mail.as_ref())
+                .and_then(|l| l.same_as.clone())
+                .filter(|old| !at.contains_key(old.as_str()))
+                .filter(|old| self.entries.get(old).is_some_and(|e| !e.outputs.is_empty()))
+            {
+                let carried_keys = carried_set
+                    .get_or_insert_with(|| carried.keys.iter().cloned().collect::<HashSet<_>>());
+                if !carried_keys.contains(&gone) {
+                    self.inherit.insert(primary.clone(), gone);
+                }
+            }
             for address in &group.addresses {
                 let Some(&ci) = at.get(address) else {
                     continue;
@@ -1305,7 +1560,20 @@ impl Run<'_> {
                 return;
             };
             let limits = &ctx.pipeline.config().limits;
-            let (units, losses, unknown) = crate::walk::walk_box(folder, b, limits, walk_opts);
+            let crate::walk::BoxWalk {
+                units,
+                losses,
+                unknown,
+                hit,
+                cancelled,
+            } = crate::walk::walk_box(folder, b, limits, walk_opts);
+            // A cut walk is no whole mailbox: the lines it did not reach must not be dropped.
+            if hit {
+                walked.complete = false;
+            }
+            if cancelled {
+                walked.cancelled = true;
+            }
             // Its message lines are this walk's now; its child levels and plain files are not
             // carried anyway.
             for k in &carried.keys {

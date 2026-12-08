@@ -366,14 +366,42 @@ pub(crate) fn loose_item(
     path: &MailboxPath,
     limits: &Limits,
 ) -> Result<MailItem, String> {
+    let size = rezzer_pipeline::file_meta(file)
+        .map_err(|e| reason(&e))?
+        .size;
+    let mut reader = file;
+    loose_item_in(&mut reader, size, name, format, path, limits)
+}
+
+/// [`loose_item`] of a mail file's bytes (an unpacked archive member): the same key, the same
+/// header read (counted), so the walk and the read agree on it.
+pub(crate) fn loose_item_bytes(
+    bytes: &[u8],
+    name: &str,
+    format: SourceFormat,
+    path: &MailboxPath,
+    limits: &Limits,
+) -> Result<MailItem, String> {
+    let mut reader = io::Cursor::new(bytes);
+    loose_item_in(&mut reader, bytes.len() as u64, name, format, path, limits)
+}
+
+/// [`loose_item`] of the mail file `reader` of `size` bytes.
+fn loose_item_in<R: Read + Seek>(
+    reader: &mut R,
+    size: u64,
+    name: &str,
+    format: SourceFormat,
+    path: &MailboxPath,
+    limits: &Limits,
+) -> Result<MailItem, String> {
     let caps = Caps::default();
     count_header_read();
     let io = |e: io::Error| reason(&e);
-    let mut reader = file;
-    let span = emlx_span(file, format).map_err(io)?;
+    let span = emlx_span(reader, size, format).map_err(io)?;
     reader.seek(SeekFrom::Start(span.start)).map_err(io)?;
     let cap = caps.max_header_bytes;
-    let message = match read_head(&mut reader.take(span.len), cap).map_err(io)? {
+    let message = match read_head(&mut reader.by_ref().take(span.len), cap).map_err(io)? {
         Head::Block(block) => {
             Some(mimeparts::parse(&block, &caps).map_err(|_| WHY_NO_HEADER.to_string())?)
         }
@@ -404,6 +432,7 @@ pub(crate) fn loose_item(
             reader.seek(SeekFrom::Start(from)).map_err(io)?;
             let mut bytes = Vec::new();
             reader
+                .by_ref()
                 .take(end.saturating_sub(from).min(max.saturating_add(1)))
                 .read_to_end(&mut bytes)
                 .map_err(io)?;
@@ -441,7 +470,7 @@ struct Span {
 /// Where the message of a loose mail file starts and how long it is: the whole file for an
 /// `.eml`, the counted message after the count line for an `.emlx`, or everything after a count
 /// line that says 0 or more than the file holds (an error only without a count line).
-fn emlx_span(file: &std::fs::File, format: SourceFormat) -> io::Result<Span> {
+fn emlx_span<R: Read + Seek>(reader: &mut R, size: u64, format: SourceFormat) -> io::Result<Span> {
     if format != SourceFormat::Emlx {
         return Ok(Span {
             start: 0,
@@ -449,11 +478,12 @@ fn emlx_span(file: &std::fs::File, format: SourceFormat) -> io::Result<Span> {
             damaged: false,
         });
     }
-    let size = rezzer_pipeline::file_meta(file)?.size;
     let mut head = Vec::new();
-    let mut reader = file;
     reader.seek(SeekFrom::Start(0))?;
-    reader.take(EMLX_COUNT_LINE_BYTES).read_to_end(&mut head)?;
+    reader
+        .by_ref()
+        .take(EMLX_COUNT_LINE_BYTES)
+        .read_to_end(&mut head)?;
     let (count, start) = emlx_count_line(&head)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, WHY_NO_COUNT.to_string()))?;
     let start = start as u64;
@@ -483,8 +513,17 @@ pub(crate) fn hash_file(file: &std::fs::File) -> io::Result<String> {
 /// The SHA-256 of the message of a loose mail file (of an `.emlx`, the counted message), as the
 /// read's line has it; the copy choice counts it in [`messages_hashed`].
 pub(crate) fn loose_hash(file: &std::fs::File, format: SourceFormat) -> io::Result<String> {
-    let span = emlx_span(file, format)?;
+    let size = rezzer_pipeline::file_meta(file)?.size;
     let mut reader = file;
+    let span = emlx_span(&mut reader, size, format)?;
+    reader.seek(SeekFrom::Start(span.start))?;
+    hash_stream(reader.take(span.len))
+}
+
+/// [`loose_hash`] of a mail file's bytes (an unpacked archive member).
+pub(crate) fn loose_hash_bytes(bytes: &[u8], format: SourceFormat) -> io::Result<String> {
+    let mut reader = io::Cursor::new(bytes);
+    let span = emlx_span(&mut reader, bytes.len() as u64, format)?;
     reader.seek(SeekFrom::Start(span.start))?;
     hash_stream(reader.take(span.len))
 }
@@ -497,7 +536,7 @@ pub(crate) fn walk_box(
     b: &super::CarriedBox,
     limits: &Limits,
     opts: &WalkOptions,
-) -> (Vec<UnitItem>, Vec<WalkLoss>, Vec<String>) {
+) -> BoxWalk {
     let caps = Caps::default();
     let room = limits.max_container_entries;
     let got = if b.apple {
@@ -526,7 +565,24 @@ pub(crate) fn walk_box(
         }
         .walk_with(&mut walk_all)
     };
-    (got.units, got.losses, got.unknown)
+    BoxWalk {
+        units: got.units,
+        losses: got.losses,
+        unknown: got.unknown,
+        hit: got.hit,
+        cancelled: got.cancelled,
+    }
+}
+
+/// What [`walk_box`] gives: the mailbox's units and losses, the addresses of its levels whose
+/// contents are not all known, and whether the entry limit cut the walk (`hit`) or a stop
+/// ended it (`cancelled`): either way the walk did not see the whole mailbox.
+pub(crate) struct BoxWalk {
+    pub units: Vec<UnitItem>,
+    pub losses: Vec<WalkLoss>,
+    pub unknown: Vec<String>,
+    pub hit: bool,
+    pub cancelled: bool,
 }
 
 /// The folders of a Maildir that hold message files, in the order they are walked: a message
@@ -2653,6 +2709,45 @@ mod tests {
             &WalkOptions::default()
         ));
         assert!(!supported(&folder, &Caps::default(), &opts));
+    }
+
+    /// A carried mailbox walked again after all is cut by the entry limit like any walk, and
+    /// says so (`hit`), so the run does not take the cut walk as the whole mailbox.
+    #[test]
+    fn a_mailbox_walked_again_says_when_the_entry_limit_cut_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mail = dir.path().join("Mail");
+        for sub in ["cur", "new", "tmp"] {
+            std::fs::create_dir_all(mail.join(sub)).unwrap();
+        }
+        for i in 0..3 {
+            let name = format!("cur/1000000000.{i}.host:2,S");
+            let message = format!("From: a@example.org\nMessage-ID: <{i}@example.org>\n\nx\n");
+            std::fs::write(mail.join(name), message).unwrap();
+        }
+        let folder = Folder::open(&mail).unwrap().unwrap();
+        let b = super::super::CarriedBox {
+            address: "src/Mail".to_string(),
+            dirs: vec![OsString::from("Mail")],
+            path: MailboxPath(vec!["Mail".to_string()]),
+            apple: false,
+            account: None,
+        };
+        let walk = |max: u64| {
+            let limits = Limits {
+                max_container_entries: max,
+                ..Limits::default()
+            };
+            walk_box(&folder, &b, &limits, &WalkOptions::default())
+        };
+        let whole = walk(10);
+        assert_eq!(
+            (whole.units.len(), whole.hit, whole.cancelled),
+            (3, false, false)
+        );
+        let cut = walk(2);
+        assert!(cut.hit, "{} units", cut.units.len());
+        assert!(!cut.cancelled);
     }
 
     #[cfg(unix)]

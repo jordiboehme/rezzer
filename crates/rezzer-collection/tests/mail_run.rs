@@ -1368,3 +1368,221 @@ fn an_unrelated_sent_mail_leaves_old_documents_byte_equal() {
     assert_eq!(doc_of(&out, &key), before);
     one_owner(&r, &out);
 }
+
+/// A ZIP archive holding one member `name` with `bytes`.
+fn zip_with(name: &str, bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(bytes).unwrap();
+    w.finish().unwrap().into_inner()
+}
+
+/// I1: a mail in a ZIP archive and a copy of it in a folder are one group of the copy choice:
+/// one read, from the received copy, whichever copy the archive holds and whatever the names
+/// and the worker count; one owner of every output; a run after it reads and hashes nothing.
+#[test]
+fn a_zip_member_and_a_folder_copy_are_one_group() {
+    let (inbox, _, list) = review_copies("zip@example.org");
+    let key = key_of(&inbox);
+    for (in_zip, loose) in [(&list, &inbox), (&inbox, &list)] {
+        for (zip_name, folder) in [("a.zip", "Z"), ("z.zip", "A")] {
+            // The folder copy's name is in the document (`mail_folders`, the resource): the
+            // documents are byte-equal across worker counts for one naming.
+            let mut docs = Vec::new();
+            for workers in [1, 4] {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                put(&src, &format!("{folder}/m.eml"), loose.as_bytes());
+                put(&src, zip_name, &zip_with("m.eml", in_zip.as_bytes()));
+                let o = opts(&src, &out, workers);
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                let case = format!("{zip_name} {folder} {workers}");
+                assert_eq!(r.summary.read, 1, "{case}: {r:?}");
+                let doc = doc_of(&out, &key);
+                assert!(!doc.contains("LIST FOOTER"), "{case}: {doc}");
+                assert!(doc.contains("mail_copies: 2\n"), "{case}: {doc}");
+                one_owner(&r, &out);
+                let ((r, blocks), hashed) = counted(messages_hashed, || {
+                    counted(header_blocks_read, || {
+                        convert(&mail_pipeline(), &o).unwrap()
+                    })
+                });
+                assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+                assert_eq!(blocks.unwrap_or(0), 0, "{case}");
+                assert_eq!(hashed.unwrap_or(0), 0, "{case}");
+                assert_eq!(doc_of(&out, &key), doc, "{case}");
+                one_owner(&r, &out);
+                assert_eq!(
+                    line_of(&doc, "mail_folders"),
+                    format!("mail_folders: [\"{folder}\"]"),
+                    "{case}"
+                );
+                docs.push(doc);
+            }
+            assert!(docs.windows(2).all(|w| w[0] == w[1]), "{docs:#?}");
+        }
+    }
+}
+
+/// A mail in a ZIP archive with no copy: its document as before the copy choice knew archive
+/// members (folders, resource, tags), and a run after it reads nothing.
+#[test]
+fn a_zip_mail_alone_keeps_its_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, _) = review_copies("zip-alone@example.org");
+    put(&src, "Box/a.zip", &zip_with("in/m.eml", inbox.as_bytes()));
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let doc = doc_of(&out, &key_of(&inbox));
+    // As before (86a9abcc): no folders, the resource is the Message-ID alone.
+    assert_eq!(
+        line_of(&doc, "resource"),
+        "resource: \"mid:zip-alone@example.org\""
+    );
+    assert_eq!(tags_of(&doc), "tags: [\"rezzer\", \"mail\", \"eml\"]");
+    assert!(!doc.contains("mail_folders"), "{doc}");
+    assert!(!doc.contains("mail_copies"), "{doc}");
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 0, "{r:?}");
+    one_owner(&r, &out);
+}
+
+/// I1 on a re-run: a mail read from a ZIP member (in an archive nested in another one, too),
+/// then a copy delivered earlier comes to a folder: the folder copy becomes the primary, the
+/// member's line names it, one owner; the run after it reads nothing.
+#[test]
+fn a_folder_copy_that_comes_first_takes_over_from_a_zip_member() {
+    let (inbox, _, list) = review_copies("zip-later@example.org");
+    let key = key_of(&inbox);
+    for nested in [false, true] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            let inner = zip_with("m.eml", list.as_bytes());
+            let (archive, member) = if nested {
+                (zip_with("inner.zip", &inner), "src/a.zip/inner.zip/m.eml")
+            } else {
+                (inner, "src/a.zip/m.eml")
+            };
+            put(&src, "a.zip", &archive);
+            let o = opts(&src, &out, workers);
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            let case = format!("nested {nested} workers {workers}");
+            assert_eq!(r.summary.read, 1, "{case}: {r:?}");
+            assert!(doc_of(&out, &key).contains("LIST FOOTER"), "{case}");
+            put(&src, "B/m.eml", inbox.as_bytes());
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            assert_eq!(r.summary.read, 1, "{case}: {r:?}");
+            let doc = doc_of(&out, &key);
+            assert!(!doc.contains("LIST FOOTER"), "{case}: {doc}");
+            assert!(doc.contains("mail_copies: 2\n"), "{case}: {doc}");
+            // The member was hashed from its archive, opened again after the walk.
+            assert!(doc.contains("mail_copies_differ: true\n"), "{case}: {doc}");
+            assert!(!doc.contains("could not be read"), "{case}: {doc}");
+            let lines = final_lines(&r.run_dir);
+            assert_eq!(
+                lines[member].mail.as_ref().unwrap().same_as.as_deref(),
+                Some("src/B/m.eml"),
+                "{case}: {lines:#?}"
+            );
+            one_owner(&r, &out);
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+            one_owner(&r, &out);
+        }
+    }
+}
+
+/// I1 on a re-run: a mail read from a ZIP member (nested too) stays the primary when a later
+/// copy comes to a folder: the member's header is read again from its archive (its line has no
+/// delivery time), and the member is read again with the new count.
+#[test]
+fn a_zip_member_stays_the_primary_when_a_later_copy_comes() {
+    let (inbox, _, list) = review_copies("zip-first@example.org");
+    let key = key_of(&inbox);
+    for nested in [false, true] {
+        for workers in [1, 4] {
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            let inner = zip_with("m.eml", inbox.as_bytes());
+            let (archive, member) = if nested {
+                (zip_with("inner.zip", &inner), "src/a.zip/inner.zip/m.eml")
+            } else {
+                (inner, "src/a.zip/m.eml")
+            };
+            put(&src, "a.zip", &archive);
+            let o = opts(&src, &out, workers);
+            convert(&mail_pipeline(), &o).unwrap();
+            put(&src, "B/m.eml", list.as_bytes());
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            let case = format!("nested {nested} workers {workers}");
+            assert_eq!(r.summary.read, 1, "{case}: {r:?}");
+            let doc = doc_of(&out, &key);
+            assert!(!doc.contains("LIST FOOTER"), "{case}: {doc}");
+            assert!(doc.contains("mail_copies: 2\n"), "{case}: {doc}");
+            let lines = final_lines(&r.run_dir);
+            assert!(lines[member].mail.as_ref().unwrap().same_as.is_none());
+            assert_eq!(
+                lines["src/B/m.eml"]
+                    .mail
+                    .as_ref()
+                    .unwrap()
+                    .same_as
+                    .as_deref(),
+                Some(member),
+                "{case}"
+            );
+            one_owner(&r, &out);
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            assert_eq!(r.summary.read, 0, "{case}: {r:?}");
+        }
+    }
+}
+
+/// Concern 5: the read copy's file is gone and the copy that takes over cannot be read yet:
+/// the mail's document stays, named by the copy's not-read line, never moved aside; the read
+/// that finally works writes it.
+#[cfg(unix)]
+#[test]
+fn a_gone_primary_keeps_its_document_until_the_copy_reads() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let (inbox, _, list) = review_copies("gone-fail@example.org");
+    put(&src, "A/m.eml", inbox.as_bytes());
+    put(&src, "B/m.eml", list.as_bytes());
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    let key = key_of(&inbox);
+    let before = doc_of(&out, &key);
+    std::fs::remove_file(src.join("A/m.eml")).unwrap();
+    let b = src.join("B/m.eml");
+    std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&b).is_ok() {
+        // Running as a user that reads every file: nothing to pin here.
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+        return;
+    }
+    let r = convert(&mail_pipeline(), &o);
+    std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let r = r.unwrap();
+    assert_eq!(r.summary.not_read, 1, "{r:?}");
+    assert_eq!(doc_of(&out, &key), before);
+    assert_eq!(removed_files(&out), Vec::<String>::new());
+    let line = &final_lines(&r.run_dir)["src/B/m.eml"];
+    assert_eq!(line.kind, JournalKind::NotRead, "{line:?}");
+    assert!(
+        line.outputs
+            .iter()
+            .any(|o| o.path == format!("mail/{key}.md")),
+        "{line:?}"
+    );
+    one_owner(&r, &out);
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    assert!(doc_of(&out, &key).contains("LIST FOOTER"));
+    one_owner(&r, &out);
+}

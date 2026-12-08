@@ -970,6 +970,11 @@ struct Run<'a> {
     /// Containers the walk must not carry (the copy choice walks them after all).
     #[cfg(feature = "mail")]
     force_walk: HashSet<String>,
+    /// The copy chosen to be read, by address, whose mail's read copy is gone from the
+    /// source: the address of that old line. Should this read fail, its not-read line keeps
+    /// the old line's outputs, so the mail's document waits for the copy's read.
+    #[cfg(feature = "mail")]
+    inherit: HashMap<String, String>,
 }
 
 /// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
@@ -1642,6 +1647,8 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         carried_mboxes: HashMap::new(),
         #[cfg(feature = "mail")]
         force_walk: HashSet::new(),
+        #[cfg(feature = "mail")]
+        inherit: HashMap::new(),
     };
     let ended = r.work();
     let clean = matches!(ended, Ok(false));
@@ -3054,7 +3061,13 @@ impl Run<'_> {
             lose_archive(&archive, OpenFail::Why(why), shared, walked);
             return Ok(());
         }
-        if !stamp.is_empty() && self.container_unchanged(&archive.address, &stamp) {
+        // An archive that holds a mail is walked on every run, never carried whole: its mail
+        // members join the copy choice with the copies outside it (their lines give their keys,
+        // so an unchanged member is not unpacked).
+        if !stamp.is_empty()
+            && self.container_unchanged(&archive.address, &stamp)
+            && !self.holds_mail(&archive.address)
+        {
             if !nested {
                 self.carry(&archive.address, carried);
                 return Ok(());
@@ -3128,7 +3141,11 @@ impl Run<'_> {
             return Ok(());
         }
         shared.lines_left = shared.lines_left.saturating_sub(lines);
-        walked.units.extend(w.units);
+        #[cfg_attr(not(feature = "mail"), allow(unused_mut))]
+        let mut units = w.units;
+        #[cfg(feature = "mail")]
+        self.key_members(&mut units, &mut open, &archive, walk_opts);
+        walked.units.extend(units);
         walked.levels.extend(w.levels);
         walked.losses.extend(w.losses);
         self.containers
@@ -3339,6 +3356,18 @@ impl Run<'_> {
     }
 
     /// Takes every line at or under the unchanged container `address` over as it is.
+    /// Whether a line at or under `address` is a mail's (see [`Run::walk_archive`]).
+    fn holds_mail(&self, address: &str) -> bool {
+        self.entries
+            .range::<str, _>((
+                std::ops::Bound::Included(address),
+                std::ops::Bound::Unbounded,
+            ))
+            .take_while(|(k, _)| k.starts_with(address))
+            .filter(|(k, _)| at_or_under(k, address))
+            .any(|(_, e)| e.mail.is_some())
+    }
+
     fn carry(&mut self, address: &str, carried: &mut Carried) {
         for (k, e) in self
             .entries
@@ -3626,6 +3655,21 @@ impl Run<'_> {
             if matches!(previous.kind, JournalKind::Unit | JournalKind::NotRead) {
                 e.stamp = previous.stamp.clone();
             }
+        }
+        // A copy that takes over from a read copy that is gone: the mail's document stays,
+        // named here, until this copy is read.
+        #[cfg(feature = "mail")]
+        if let Some(old) = self
+            .inherit
+            .get(&item.address)
+            .and_then(|a| self.entries.get(a))
+        {
+            for o in &old.outputs {
+                if !e.outputs.iter().any(|x| x.path == o.path) {
+                    e.outputs.push(o.clone());
+                }
+            }
+            e.outputs.sort_by(|a, b| a.path.cmp(&b.path));
         }
         self.record(e)?;
         self.summary.not_read += 1;

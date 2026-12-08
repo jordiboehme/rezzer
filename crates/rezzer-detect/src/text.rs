@@ -14,8 +14,9 @@ use rezzer_model::{Confidence, FormatId};
 
 use crate::{Found, clean, extension, found};
 
-/// Bytes decoded for sniffing. The reader decodes the whole file later.
-const SNIFF_BYTES: usize = 1024 * 1024;
+/// Bytes decoded for sniffing. The reader decodes the whole file later. A caller that detects
+/// a prefix of more bytes than this gets the text detection the whole file gets.
+pub const SNIFF_BYTES: usize = 1024 * 1024;
 /// Lines looked at by the line-based checks.
 const HEAD_LINES: usize = 200;
 /// Records the extension fallback for CSV and TSV looks at.
