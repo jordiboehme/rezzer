@@ -1003,6 +1003,14 @@ struct Run<'a> {
     /// `mail::Run::donors`).
     #[cfg(feature = "mail")]
     old_parts: HashMap<String, (BTreeSet<String>, crate::journal::PartRank)>,
+    /// Not-read lines of units whose last line named derived parts or forwards, waiting for the
+    /// derived phase like the held mails (see `mail::Run::holds`).
+    #[cfg(feature = "mail")]
+    held_lines: Vec<Entry>,
+    /// The mailboxes the walk carried whole, by level address: a donor in one is read from a
+    /// side walk of it (see `mail::Run::side_walk`).
+    #[cfg(feature = "mail")]
+    carried_boxes: BTreeMap<String, crate::walk::CarriedBox>,
 }
 
 /// What the copy choice gives the work of a run (see `mail::Run::plan_copies`).
@@ -1033,6 +1041,14 @@ impl Seen {
     /// are unknown.
     fn unknown_at(&self, key: &str) -> bool {
         self.unknown.iter().any(|level| at_or_under(key, level))
+    }
+
+    /// Whether the run keeps the journal line `key`: the walk gave it, it is under a level
+    /// whose contents are unknown, or the walk was cut (then nothing is dropped, see
+    /// [`Run::end`]).
+    #[cfg(feature = "mail")]
+    fn keeps(&self, key: &str) -> bool {
+        !self.complete || self.present.contains(key) || self.unknown_at(key)
     }
 }
 
@@ -1702,6 +1718,10 @@ fn convert_run(pipeline: &Pipeline, opts: &ConvertOptions) -> Result<RunReport, 
         forced_addresses: HashSet::new(),
         #[cfg(feature = "mail")]
         old_parts: HashMap::new(),
+        #[cfg(feature = "mail")]
+        held_lines: Vec::new(),
+        #[cfg(feature = "mail")]
+        carried_boxes: BTreeMap::new(),
     };
     let ended = r.work();
     // The derived parts' spills are of this run only.
@@ -3630,7 +3650,7 @@ impl Run<'_> {
         // The derived phase: the parts of the mails read, each once (and those whose naming
         // mails changed, through a donor).
         #[cfg(feature = "mail")]
-        let (error, stopped) = self.after_mails(error, stopped, &walked);
+        let (error, stopped) = self.after_mails(error, stopped, &walked, &walk_opts);
         match error {
             Some(error) => Err(error),
             None if stopped || ctx.request.cancel.is_cancelled() => Ok(true),
@@ -3781,9 +3801,7 @@ impl Run<'_> {
             }
             e.outputs.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        self.record(e)?;
-        self.summary.not_read += 1;
-        Ok(())
+        self.record_not_read(e)
     }
 
     /// Journals a member settled as not read (see [`Done::Settled`]): its stamp, size and the
@@ -3803,6 +3821,19 @@ impl Run<'_> {
         if let Some(previous) = self.entries.get(&item.address) {
             e.outputs = previous.outputs.clone();
             e.pending = previous.pending.clone();
+        }
+        self.record_not_read(e)
+    }
+
+    /// Journals the not-read line `e` of a unit, or (a unit whose last line named derived
+    /// parts or forwards) keeps it for the end of the derived phase, so a stop before then
+    /// leaves the last line and the next run sees the change again (N1).
+    fn record_not_read(&mut self, e: Entry) -> Result<(), String> {
+        #[cfg(feature = "mail")]
+        if self.holds(&e.address) {
+            self.held_lines.push(e);
+            self.summary.not_read += 1;
+            return Ok(());
         }
         self.record(e)?;
         self.summary.not_read += 1;
@@ -4528,7 +4559,9 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     if let Some(key) = read.entry.mail.as_ref().map(|m| m.key.clone()) {
                         self.run.read_keys.insert(key);
                     }
-                    if read.mail.as_ref().is_some_and(|m| !m.keys.is_empty()) {
+                    if read.mail.as_ref().is_some_and(|m| !m.keys.is_empty())
+                        || self.run.holds(&read.entry.address)
+                    {
                         self.run.hold(*read);
                         return;
                     }

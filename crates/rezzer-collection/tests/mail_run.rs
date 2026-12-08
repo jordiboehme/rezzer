@@ -3318,3 +3318,686 @@ fn a_journal_error_after_the_derived_phase_leaves_no_unnamed_file() {
     let left = files_under(&out.join("attachment"));
     assert!(left.is_empty(), "{left:?}");
 }
+
+// ------------------------------------------------- partial re-runs against a fresh run
+
+/// A change of a source store in a test.
+type Step = Box<dyn Fn(&Path, bool)>;
+
+/// `rel` with the order of names swapped (`swap`): the first letter of the first path
+/// component, and of the last one when it is an `.eml` file, is mirrored (a and z), so the
+/// address order of the units flips.
+fn swapped(swap: bool, rel: &str) -> String {
+    if !swap {
+        return rel.to_string();
+    }
+    let flip = |s: &str| -> String {
+        let mut cs: Vec<char> = s.chars().collect();
+        if let Some(c) = cs.first_mut() {
+            if c.is_ascii_lowercase() {
+                *c = (b'a' + b'z' - *c as u8) as char;
+            } else if c.is_ascii_uppercase() {
+                *c = (b'A' + b'Z' - *c as u8) as char;
+            }
+        }
+        cs.into_iter().collect()
+    };
+    let mut parts: Vec<String> = rel.split('/').map(str::to_string).collect();
+    let n = parts.len();
+    parts[0] = flip(&parts[0]);
+    if n > 1 && parts[n - 1].ends_with(".eml") {
+        parts[n - 1] = flip(&parts[n - 1]);
+    }
+    parts.join("/")
+}
+
+fn sw_put(src: &Path, swap: bool, rel: &str, bytes: &[u8]) {
+    put(src, &swapped(swap, rel), bytes);
+}
+
+fn sw_rm(src: &Path, swap: bool, rel: &str) {
+    std::fs::remove_file(src.join(swapped(swap, rel))).unwrap();
+}
+
+/// [`owned_and_named`] as a result.
+fn owned_check(r: &RunReport, out: &Path) -> Result<(), String> {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owned_and_named(r, out)));
+    res.map_err(|e| {
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    })
+}
+
+fn short(d: &[String]) -> String {
+    d.iter()
+        .map(|s| s.chars().take(1500).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n====\n")
+}
+
+/// A stable run: it reads nothing, appends no line, counts 0 in every step and leaves the
+/// journal and the shared files byte-equal.
+fn stable_run(src: &Path, out: &Path, run_dir: &Path, workers: usize, tag: &str) -> Vec<String> {
+    let journal = || std::fs::read(run_dir.join(".rezzer/journal.jsonl")).unwrap();
+    let j = journal();
+    let t = shared_tree(out);
+    let mut o = opts(src, out, workers);
+    let appended: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    {
+        let appended = appended.clone();
+        o.hooks.journal_error = Some(Arc::new(move |k: &str| {
+            appended.lock().unwrap().push(k.to_string());
+            None
+        }));
+    }
+    let start = steps();
+    let r = convert(&mail_pipeline(), &o).unwrap();
+    let deltas: Vec<u64> = start
+        .iter()
+        .zip(steps().iter())
+        .map(|(a, b)| b.unwrap_or(0) - a.unwrap_or(0))
+        .collect();
+    let appended = appended.lock().unwrap().clone();
+    if r.summary.read != 0
+        || deltas.iter().any(|d| *d != 0)
+        || !appended.is_empty()
+        || journal() != j
+        || shared_tree(out) != t
+    {
+        return vec![format!(
+            "{tag}: stable run read {} steps {deltas:?} appended {appended:?} journal same {} \
+             tree same {}",
+            r.summary.read,
+            journal() == j,
+            shared_tree(out) == t
+        )];
+    }
+    Vec::new()
+}
+
+/// Every source gone: a run moves every shared file (a stale hash in a line keeps one).
+fn all_gone(src: &Path, out: &Path, workers: usize, tag: &str) -> Vec<String> {
+    std::fs::remove_dir_all(src).unwrap();
+    std::fs::create_dir_all(src).unwrap();
+    let r = convert(&mail_pipeline(), &opts(src, out, workers)).unwrap();
+    let left: Vec<String> = shared_tree(out).keys().cloned().collect();
+    if r.status != RunStatus::Done || !left.is_empty() {
+        return vec![format!(
+            "{tag}: all sources gone, left {left:?} status {:?}",
+            r.status
+        )];
+    }
+    Vec::new()
+}
+
+/// The setup, a first run, then each change and a run, at 1 and 4 workers and with the names
+/// swapped: after each change the shared files equal a fresh run's, each main document has one
+/// owner, and a stable run follows; at the end all sources go.
+fn rerun_case(setup: &dyn Fn(&Path, bool), changes: &[Step]) {
+    let mut fails = Vec::new();
+    for swap in [false, true] {
+        for workers in [1, 4] {
+            let tag = format!("w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            setup(&src, swap);
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag} run 1: {e}"));
+            }
+            for (n, ch) in changes.iter().enumerate() {
+                ch(&src, swap);
+                let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                if r.status != RunStatus::Done {
+                    fails.push(format!("{tag} change {n}: status {:?}", r.status));
+                }
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag} change {n}: {e}"));
+                }
+                let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+                if !d.is_empty() {
+                    fails.push(format!(
+                        "{tag} change {n}: differs from fresh:\n{}",
+                        short(&d)
+                    ));
+                }
+                let tag = format!("{tag} after change {n}");
+                fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+            }
+            fails.extend(all_gone(&src, &out, workers, &tag));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "{} failures:\n{}",
+        fails.len(),
+        fails.join("\n\n")
+    );
+}
+
+/// As [`rerun_case`], with a stop at every event of the last change's run, then a resume: the
+/// resumed run equals a fresh run, a stable run follows, and all sources gone move every file.
+fn stop_case(setup: &dyn Fn(&Path, bool), changes: &[Step]) {
+    use std::sync::Mutex;
+    let (last, before) = changes.split_last().unwrap();
+    let prepare = |src: &Path, out: &Path, swap: bool, workers: usize| {
+        setup(src, swap);
+        convert(&mail_pipeline(), &opts(src, out, workers)).unwrap();
+        for ch in before {
+            ch(src, swap);
+            convert(&mail_pipeline(), &opts(src, out, workers)).unwrap();
+        }
+        last(src, swap);
+    };
+    let mut fails = Vec::new();
+    for swap in [false, true] {
+        for workers in [1, 4] {
+            let events: Arc<Mutex<Vec<String>>> = Arc::default();
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                prepare(&src, &out, swap, workers);
+                let mut o = opts(&src, &out, workers);
+                let ev = events.clone();
+                o.hooks.events = Some(Arc::new(move |w: &str| {
+                    ev.lock().unwrap().push(w.to_string());
+                }));
+                convert(&mail_pipeline(), &o).unwrap();
+            }
+            let events = events.lock().unwrap().clone();
+            for (i, event) in events.iter().enumerate() {
+                let tag = format!("w{workers} swap {swap} stop at {i} ({event})");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                prepare(&src, &out, swap, workers);
+                let mut o = opts(&src, &out, workers);
+                let cancel = o.request.cancel.clone();
+                let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                o.hooks.events = Some(Arc::new(move |_: &str| {
+                    if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == i {
+                        cancel.cancel();
+                    }
+                }));
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: after the stop: {e}"));
+                }
+                let r2 = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                if r2.status != RunStatus::Done {
+                    fails.push(format!("{tag}: resume {:?}", r2.status));
+                    continue;
+                }
+                if let Err(e) = owned_check(&r2, &out) {
+                    fails.push(format!("{tag}: after the resume: {e}"));
+                }
+                let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+                if !d.is_empty() {
+                    fails.push(format!("{tag}: differs from fresh:\n{}", short(&d)));
+                }
+                fails.extend(stable_run(&src, &out, &r2.run_dir, workers, &tag));
+                fails.extend(all_gone(&src, &out, workers, &tag));
+            }
+        }
+    }
+    let n = fails.len();
+    fails.truncate(20);
+    assert!(fails.is_empty(), "{n} failures:\n{}", fails.join("\n\n"));
+}
+
+/// a.eml and b.eml hold the same bytes as `a.txt` and `b.txt`.
+fn two_sharing(src: &Path, swap: bool) {
+    let a = fw_mail("a@example.org", "ab", "A.", &[("a.txt", "Same.")], &[]);
+    let b = fw_mail("b@example.org", "bb", "B.", &[("b.txt", "Same.")], &[]);
+    sw_put(src, swap, "Box/a.eml", a.as_bytes());
+    sw_put(src, swap, "Box/b.eml", b.as_bytes());
+}
+
+/// a.eml changes and holds no attachment any more.
+fn a_drops_its_attachment(src: &Path, swap: bool) {
+    let a = fw_mail("a@example.org", "ab", "A now without.", &[], &[]);
+    sw_put(src, swap, "Box/a.eml", a.as_bytes());
+}
+
+fn inner_mail() -> String {
+    fw_mail(
+        "inner@example.org",
+        "ib",
+        "Inner.",
+        &[("in.txt", "Inner notes.")],
+        &[],
+    )
+}
+
+fn wrap_mail() -> String {
+    fw_mail("wrap@example.org", "wb", "Wrap.", &[], &[&inner_mail()])
+}
+
+/// N1: a mail drops a shared attachment, with a stop at every event of that run. Its new line
+/// waits for the derived phase, so a stop leaves the old line and the resume sees the change.
+#[test]
+fn a_stop_while_a_mail_drops_a_shared_attachment_resumes_to_a_fresh_run() {
+    stop_case(&Box::new(two_sharing), &[Box::new(a_drops_its_attachment)]);
+}
+
+/// N1 with a forward: the forwarder changes and holds no forward any more.
+#[test]
+fn a_stop_while_a_forwarder_drops_its_forward_resumes_to_a_fresh_run() {
+    stop_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Box/w.eml", wrap_mail().as_bytes());
+            let v = fw_mail("vrap@example.org", "vb", "Vrap.", &[], &[&inner_mail()]);
+            sw_put(src, swap, "Box/v.eml", v.as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            let w = fw_mail("wrap@example.org", "wb", "Wrap without.", &[], &[]);
+            sw_put(src, swap, "Box/w.eml", w.as_bytes());
+        })],
+    );
+}
+
+/// N1 for a mail that is no mail any more (read as text), with a stop at every event: its old
+/// line named the part.
+#[test]
+fn a_stop_while_a_mail_becomes_text_resumes_to_a_fresh_run() {
+    stop_case(
+        &Box::new(two_sharing),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Box/a.eml", b"just some text, no mail\n");
+        })],
+    );
+}
+
+/// N2: the forwarded unit turns into a file that is no mail; the forward gets its document
+/// back in the same run.
+#[test]
+fn a_forwarded_unit_that_becomes_text_gives_the_forward_back() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Box/w.eml", wrap_mail().as_bytes());
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Inbox/i.eml", b"just some text, no mail\n");
+        })],
+    );
+}
+
+/// N2 with a forwarded unit rewritten as another mail.
+#[test]
+fn a_forwarded_unit_that_becomes_another_mail_gives_the_forward_back() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Box/w.eml", wrap_mail().as_bytes());
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            let other = fw_mail("other@example.org", "ob", "Other.", &[], &[]);
+            sw_put(src, swap, "Inbox/i.eml", other.as_bytes());
+        })],
+    );
+}
+
+/// N3: a cut walk keeps the lines it did not reach, and they stand: an unchanged store with
+/// a cut walk does no work.
+#[test]
+fn a_cut_walk_reads_no_donor_on_an_unchanged_store() {
+    for limit in 2..7u64 {
+        let p = pipeline_with_entries(limit);
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        two_sharing(&src, false);
+        convert(&p, &opts(&src, &out, 2)).unwrap();
+        let zero = fw_mail("zero@example.org", "zb", "Zero.", &[], &[]);
+        put(&src, "Box/0.eml", zero.as_bytes());
+        convert(&p, &opts(&src, &out, 2)).unwrap();
+        for run in 0..2 {
+            let start = steps();
+            let r = convert(&p, &opts(&src, &out, 2)).unwrap();
+            let d: Vec<u64> = start
+                .iter()
+                .zip(steps().iter())
+                .map(|(a, b)| b.unwrap_or(0) - a.unwrap_or(0))
+                .collect();
+            assert_eq!(r.summary.read, 0, "limit {limit} run {run}");
+            assert!(d.iter().all(|n| *n == 0), "limit {limit} run {run}: {d:?}");
+        }
+    }
+}
+
+fn mail_ab(id: &str, name: &str) -> String {
+    let bnd = format!("{}b", &id[..1]);
+    let text = format!("{}.", id[..1].to_uppercase());
+    fw_mail(id, &bnd, &text, &[(name, "Same.")], &[])
+}
+
+/// Concern 2: a.eml goes; the only holder left is b in an mbox carried whole.
+#[test]
+fn a_gone_holder_leaves_a_holder_in_a_carried_mbox_alone() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/a.eml")
+        })],
+    );
+}
+
+/// Concern 2: a.eml drops the attachment; the other holder sits in an mbox carried whole.
+#[test]
+fn a_dropped_name_with_the_holder_in_a_carried_mbox() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[Box::new(a_drops_its_attachment)],
+    );
+}
+
+/// Concern 2: the other holder sits in an Apple Mail mailbox carried whole.
+#[test]
+fn a_gone_holder_leaves_a_holder_in_a_carried_apple_mailbox_alone() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            sw_put(src, swap, "Apple.mbox/Info.plist", plist());
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Apple.mbox/Messages/1.emlx", &emlx(&b));
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/a.eml")
+        })],
+    );
+}
+
+/// Concern 2: a holder comes and goes next to one in an mbox carried whole.
+#[test]
+fn a_holder_that_comes_and_goes_next_to_a_carried_mbox() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[
+            Box::new(|src: &Path, swap: bool| {
+                sw_put(
+                    src,
+                    swap,
+                    "Box/a.eml",
+                    mail_ab("a@example.org", "a.txt").as_bytes(),
+                );
+            }),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/a.eml")),
+        ],
+    );
+}
+
+/// Concern 2: the shallow holder goes, the deeper one sits in an mbox carried whole.
+#[test]
+fn a_gone_shallow_holder_reads_the_deeper_one_in_a_carried_mbox() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            let f = fw_mail(
+                "f@example.org",
+                "fb",
+                "Fwd.",
+                &[("deep.txt", "Same bytes.")],
+                &[],
+            );
+            let a = fw_mail(
+                "a@example.org",
+                "ab",
+                "A.",
+                &[("top.txt", "Same bytes.")],
+                &[],
+            );
+            sw_put(src, swap, "Box/a.eml", a.as_bytes());
+            let b = fw_mail("b@example.org", "bb", "B.", &[], &[&f]);
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/a.eml")
+        })],
+    );
+}
+
+/// Concern 2: a donor rewrites the file a line in a carried mbox names, then the last loose
+/// holder goes.
+#[test]
+fn a_line_in_a_carried_mbox_gets_the_new_hash() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            sw_put(
+                src,
+                swap,
+                "Box/c.eml",
+                mail_ab("c@example.org", "c.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/a.eml")),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/c.eml")),
+        ],
+    );
+}
+
+/// Concern 2 with a stop at every event: the side walk and the donor read resume right.
+#[test]
+fn a_stop_while_a_carried_mbox_gives_a_donor_resumes_to_a_fresh_run() {
+    stop_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a.txt").as_bytes(),
+            );
+            let b = mail_ab("b@example.org", "b.txt");
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/a.eml")
+        })],
+    );
+}
+
+fn forward_x() -> String {
+    fw_mail("f@example.org", "fb", "Body X.", &[], &[])
+}
+
+fn forward_y() -> String {
+    fw_mail("f@example.org", "fb", "Body Y is another text.", &[], &[])
+}
+
+/// Concern 4: one forward with other bytes held by w1 in an mbox carried whole and by the
+/// loose w2, which changes; both byte orders.
+#[test]
+fn a_forward_with_other_bytes_in_a_carried_mbox_keeps_the_fresh_copy() {
+    for (one, two) in [
+        (forward_x as fn() -> String, forward_y as fn() -> String),
+        (forward_y, forward_x),
+    ] {
+        rerun_case(
+            &Box::new(move |src: &Path, swap: bool| {
+                let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&one()]);
+                sw_put(src, swap, "Lists.mbox", mbox_of(&[&w1]).as_bytes());
+                let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            }),
+            &[Box::new(move |src: &Path, swap: bool| {
+                let w2 = fw_mail("w2@example.org", "w2b", "W2 changed.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            })],
+        );
+    }
+}
+
+/// Concern 4 in an Apple Mail mailbox carried whole.
+#[test]
+fn a_forward_with_other_bytes_in_a_carried_apple_mailbox_keeps_the_fresh_copy() {
+    for (one, two) in [
+        (forward_x as fn() -> String, forward_y as fn() -> String),
+        (forward_y, forward_x),
+    ] {
+        rerun_case(
+            &Box::new(move |src: &Path, swap: bool| {
+                let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&one()]);
+                sw_put(src, swap, "Apple.mbox/Info.plist", plist());
+                sw_put(src, swap, "Apple.mbox/Messages/1.emlx", &emlx(&w1));
+                let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            }),
+            &[Box::new(move |src: &Path, swap: bool| {
+                let w2 = fw_mail("w2@example.org", "w2b", "W2 changed.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            })],
+        );
+    }
+}
+
+fn forward_f() -> String {
+    fw_mail(
+        "f@example.org",
+        "fb",
+        "Body X.",
+        &[("fa.txt", "F notes.")],
+        &[],
+    )
+}
+
+fn forward_g() -> String {
+    fw_mail("g@example.org", "gb", "G.", &[], &[&forward_f()])
+}
+
+/// Concern 4 at other depths: w1 in an mbox carried whole forwards F at depth 1, the loose w2
+/// forwards G holding F, and w2 changes.
+#[test]
+fn a_forward_at_another_depth_in_a_carried_mbox_keeps_the_fresh_copy() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&forward_f()]);
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&w1]).as_bytes());
+            let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&forward_g()]);
+            sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            let w2 = fw_mail("w2@example.org", "w2b", "W2 changed.", &[], &[&forward_g()]);
+            sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+        })],
+    );
+}
+
+/// Concern 4 at other depths: the shallow loose holder goes, the deeper one sits in an mbox
+/// carried whole.
+#[test]
+fn a_gone_shallow_forward_holder_reads_the_deeper_one_in_a_carried_mbox() {
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&forward_f()]);
+            sw_put(src, swap, "Box/w1.eml", w1.as_bytes());
+            let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&forward_g()]);
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&w2]).as_bytes());
+        }),
+        &[Box::new(|src: &Path, swap: bool| {
+            sw_rm(src, swap, "Box/w1.eml")
+        })],
+    );
+}
+
+/// Concern 4 with both holders loose files (the walked donor path), both byte orders.
+#[test]
+fn a_forward_with_other_bytes_in_loose_files_keeps_the_fresh_copy() {
+    for (one, two) in [
+        (forward_x as fn() -> String, forward_y as fn() -> String),
+        (forward_y, forward_x),
+    ] {
+        rerun_case(
+            &Box::new(move |src: &Path, swap: bool| {
+                let w1 = fw_mail("w1@example.org", "w1b", "W1.", &[], &[&one()]);
+                sw_put(src, swap, "Box/w1.eml", w1.as_bytes());
+                let w2 = fw_mail("w2@example.org", "w2b", "W2.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            }),
+            &[Box::new(move |src: &Path, swap: bool| {
+                let w2 = fw_mail("w2@example.org", "w2b", "W2 changed.", &[], &[&two()]);
+                sw_put(src, swap, "Box/w2.eml", w2.as_bytes());
+            })],
+        );
+    }
+}
+
+/// The review's partial re-run cases that pass already, kept as a net: a deleted holder and
+/// then the last one, a rank change, and forwards that change hands with the forwarder in a
+/// folder, an mbox, an Apple Mail mailbox and a ZIP archive.
+#[test]
+fn partial_reruns_equal_a_fresh_run() {
+    rerun_case(
+        &Box::new(two_sharing),
+        &[
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/a.eml")),
+            Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Box/b.eml")),
+        ],
+    );
+    let inner_goes_and_comes: Vec<Step> = vec![
+        Box::new(|src: &Path, swap: bool| sw_rm(src, swap, "Inbox/i.eml")),
+        Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes())
+        }),
+    ];
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Lists.mbox", mbox_of(&[&wrap_mail()]).as_bytes());
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+        }),
+        &inner_goes_and_comes,
+    );
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(src, swap, "Apple.mbox/Info.plist", plist());
+            sw_put(src, swap, "Apple.mbox/Messages/1.emlx", &emlx(&wrap_mail()));
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+        }),
+        &inner_goes_and_comes,
+    );
+    rerun_case(
+        &Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "m.zip",
+                &zip_with("w.eml", wrap_mail().as_bytes()),
+            );
+            sw_put(src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+        }),
+        &inner_goes_and_comes,
+    );
+}

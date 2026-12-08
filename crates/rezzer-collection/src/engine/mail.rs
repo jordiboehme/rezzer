@@ -1283,6 +1283,7 @@ impl Run<'_> {
                 .into_iter()
                 .map(|b| (b.address.clone(), b))
                 .collect();
+        self.carried_boxes.clone_from(&boxes);
         self.align(walked);
         // At most twice: a carried mailbox walked after all gives lines that stand, so the
         // second pass finds nothing more to walk.
@@ -2582,7 +2583,27 @@ impl Run<'_> {
                     && present.contains(a.as_str())
             })
         };
+        // Only lines that stand name a document here (N2): a carried line, or the line of a
+        // walked unit that is unchanged. A unit read again (a forwarded mail that is text now,
+        // or another mail) may not name it any more.
+        let ctx = self.ctx;
+        let registry = ctx.pipeline.registry();
+        let password = ctx.request.password.is_some();
+        let mut standing: HashSet<&str> = carried.keys.iter().map(String::as_str).collect();
+        for u in &walked.units {
+            if super::unchanged(
+                self.entries.get(&u.address),
+                u,
+                &ctx.settings,
+                registry,
+                password,
+                &ctx.out_root,
+            ) {
+                standing.insert(u.address.as_str());
+            }
+        }
         let named: HashSet<&str> = lines()
+            .filter(|(a, _)| standing.contains(a.as_str()))
             .flat_map(|(_, e)| e.outputs.iter().map(|o| o.path.as_str()))
             .filter(|p| p.starts_with(MAIL_DIR))
             .collect();
@@ -2614,6 +2635,19 @@ impl Run<'_> {
         self.old_parts = part_sets(self.entries.values());
     }
 
+    /// Whether the read of the unit at `address` waits for the derived phase whatever it gives
+    /// (N1): its last line named derived parts or forwards, so its new line (one with fewer
+    /// of them, or none) is appended only after the derived phase, its donors and the restamp;
+    /// a stop before then leaves the old line, and the next run sees the change again.
+    pub(super) fn holds(&self, address: &str) -> bool {
+        self.entries.get(address).is_some_and(|e| {
+            e.kind == JournalKind::Unit
+                && e.mail
+                    .as_ref()
+                    .is_some_and(|m| !m.parts.is_empty() || !m.forward_keys.is_empty())
+        })
+    }
+
     /// Keeps the read mail `read` until its derived parts are read (spec S3: its line is
     /// appended only after every file it derived is written); its parts join the run's claims.
     pub(super) fn hold(&mut self, mut read: ReadUnit) {
@@ -2633,14 +2667,15 @@ impl Run<'_> {
         error: Option<String>,
         stopped: bool,
         walked: &Walked,
+        walk_opts: &crate::walk::WalkOptions,
     ) -> (Option<String>, bool) {
         if error.is_none() && !stopped && !self.ctx.request.cancel.is_cancelled() {
-            return match self.derived_phase(walked) {
+            return match self.derived_phase(walked, walk_opts) {
                 Ok(stopped) => (None, stopped),
                 Err(error) => (Some(error), false),
             };
         }
-        if self.held.is_empty() {
+        if self.held.is_empty() && self.held_lines.is_empty() {
             return (error, stopped);
         }
         let released = self.release_held(Vec::new());
@@ -2655,8 +2690,9 @@ impl Run<'_> {
             return parts;
         };
         for (a, e) in &self.entries {
-            // A line the run keeps (present, or under a level it could not list) stands.
-            let stands = seen.present.contains(a) || seen.unknown_at(a);
+            // A line the run keeps (present, under a level it could not list, or after a cut
+            // walk, which drops nothing: N3) stands.
+            let stands = seen.keeps(a);
             if held.contains(a) || !stands || e.kind != JournalKind::Unit {
                 continue;
             }
@@ -2714,11 +2750,9 @@ impl Run<'_> {
             let Some(c) = carried.get(id) else {
                 continue;
             };
-            if let Some((_, a)) = c
-                .lines
-                .iter()
-                .find(|(_, a)| walked.contains(a.as_str()) && !tried.contains(a))
-            {
+            if let Some((_, a)) = c.lines.iter().find(|(_, a)| {
+                !tried.contains(a) && (walked.contains(a.as_str()) || self.side_level(a).is_some())
+            }) {
                 donors.insert(a.clone());
             }
         }
@@ -2731,7 +2765,11 @@ impl Run<'_> {
     /// ends the nesting). A part whose naming lines changed while no mail of the run holds it
     /// is read again through a donor (see [`Run::donors`]). Then each held mail's line is
     /// finished and journalled, in address order. Gives whether the run stopped.
-    fn derived_phase(&mut self, walked: &Walked) -> Result<bool, String> {
+    fn derived_phase(
+        &mut self,
+        walked: &Walked,
+        walk_opts: &crate::walk::WalkOptions,
+    ) -> Result<bool, String> {
         let ctx = self.ctx;
         let held: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
         let carried = self.carried_parts(&held);
@@ -2739,6 +2777,8 @@ impl Run<'_> {
         let mut done: BTreeMap<String, Part> = BTreeMap::new();
         let mut read_claims: BTreeMap<String, Claim> = BTreeMap::new();
         let mut tried: HashSet<String> = HashSet::new();
+        // The units of the carried mailboxes walked aside for a donor, by level.
+        let mut side: BTreeMap<String, Vec<UnitItem>> = BTreeMap::new();
         let mut made: Vec<WrittenFile> = Vec::new();
         let mut announced = false;
         let ended: Result<bool, String> = loop {
@@ -2779,10 +2819,23 @@ impl Run<'_> {
                     announced = true;
                 }
                 tried.extend(donors.iter().cloned());
+                for a in &donors {
+                    if let Some(level) = self.side_level(a).filter(|_| !units.contains(a.as_str()))
+                        && !side.contains_key(&level)
+                    {
+                        let found = self.side_walk(&level, walk_opts);
+                        side.insert(level, found);
+                    }
+                }
+                if ctx.request.cancel.is_cancelled() {
+                    break Ok(true);
+                }
+                let mut once: HashSet<&str> = HashSet::new();
                 let items: Vec<&UnitItem> = walked
                     .units
                     .iter()
-                    .filter(|u| donors.contains(&u.address))
+                    .chain(side.values().flatten())
+                    .filter(|u| donors.contains(&u.address) && once.insert(u.address.as_str()))
                     .collect();
                 match self.read_units(items, true) {
                     (Some(error), _) => break Err(error),
@@ -2840,6 +2893,12 @@ impl Run<'_> {
             }
         }
         self.restamp_carried(&held, &done)?;
+        for e in std::mem::take(&mut self.held_lines) {
+            if let Err(error) = self.record(e) {
+                let _ = self.release_held(made);
+                return Err(error);
+            }
+        }
         let mut held = std::mem::take(&mut self.held);
         held.sort_by(|a, b| a.entry.address.cmp(&b.entry.address));
         let mut held = held.into_iter();
@@ -2876,7 +2935,7 @@ impl Run<'_> {
         };
         let mut lines = Vec::new();
         for (a, e) in &self.entries {
-            let stands = seen.present.contains(a) || seen.unknown_at(a);
+            let stands = seen.keeps(a);
             if held.contains(a) || !stands || e.kind != JournalKind::Unit || e.mail.is_none() {
                 continue;
             }
@@ -2902,6 +2961,49 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// The mailbox carried whole (a Maildir or Apple Mail mailbox, or an mbox file) the line
+    /// `address` sits in: a donor there is read from a side walk of it.
+    fn side_level(&self, address: &str) -> Option<String> {
+        let e = self.entries.get(address)?;
+        (self.carried_boxes.contains_key(&e.parent) || self.carried_mboxes.contains_key(&e.parent))
+            .then(|| e.parent.clone())
+    }
+
+    /// The units of the mailbox `level` carried whole, from a walk of that one level for a
+    /// donor (concerns 2 and 4): a part's best holder or a line that names it sits in it.
+    /// The walk changes nothing the run keeps: the walk, the carried lines, the container
+    /// stamps and the counts stay as they are; only its mbox file joins the run's list, so
+    /// its messages can be read. An unchanged store has no donor and never walks aside.
+    fn side_walk(&mut self, level: &str, walk_opts: &crate::walk::WalkOptions) -> Vec<UnitItem> {
+        let ctx = self.ctx;
+        ctx.event(|| format!("walk aside {level}"));
+        if let Some(b) = self.carried_boxes.get(level) {
+            let Ok(dir) = ctx.source_dir(&b.dirs) else {
+                return Vec::new();
+            };
+            let Some(folder) = dir.as_ref().or(ctx.src_root.as_ref()) else {
+                return Vec::new();
+            };
+            let limits = &ctx.pipeline.config().limits;
+            return crate::walk::walk_box(folder, b, limits, walk_opts).units;
+        }
+        let Some((item, place, suffix)) = self.carried_mboxes.get(level).cloned() else {
+            return Vec::new();
+        };
+        let forced = self.force_walk.insert(level.to_string());
+        let containers = self.containers.len();
+        let levels = self.mbox_levels.clone();
+        let mut aside = Walked::default();
+        let mut ignored = Carried::default();
+        self.walk_mbox(item, place, &suffix, walk_opts, &mut aside, &mut ignored);
+        if forced {
+            self.force_walk.remove(level);
+        }
+        self.containers.truncate(containers);
+        self.mbox_levels = levels;
+        aside.units
+    }
+
     /// The held mails get no line (the run stops before their parts are read): the files they
     /// and the derived phase made new (`made`) are recorded for the removal step, which moves
     /// each one that no line names by then (a resumed run reads the mails again and names
@@ -2910,6 +3012,7 @@ impl Run<'_> {
         for read in std::mem::take(&mut self.held) {
             made.extend(read.created);
         }
+        self.held_lines.clear();
         self.claims.clear();
         if made.is_empty() {
             return Ok(());
