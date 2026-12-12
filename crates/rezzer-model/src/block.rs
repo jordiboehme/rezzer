@@ -54,6 +54,10 @@ pub struct SpatialSpan {
     pub emphasis: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub strong: bool,
+    /// A check box drawn in the file stands at `start` (the span covers no text), with its
+    /// state, as [`crate::Inline::Text`] carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<crate::Mark>,
 }
 
 fn is_false(b: &bool) -> bool {

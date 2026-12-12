@@ -21,6 +21,7 @@ mod pay_slip;
 mod rows;
 mod sections;
 mod text;
+mod ticks;
 
 use std::collections::HashMap;
 use std::time::Duration;

@@ -55,6 +55,7 @@ fn txt(text: &str) -> Inline {
         emphasis: false,
         strong: false,
         strike: false,
+        mark: None,
     }
 }
 
@@ -429,12 +430,14 @@ fn inline_styles_links_images_breaks() {
                 emphasis: false,
                 strong: true,
                 strike: false,
+                mark: None,
             },
             Inline::Text {
                 text: "gone".into(),
                 emphasis: false,
                 strong: false,
                 strike: true,
+                mark: None,
             },
             Inline::LineBreak,
             Inline::Link {
@@ -1318,6 +1321,7 @@ fn styled(text: &str, emphasis: bool, strong: bool) -> Inline {
         emphasis,
         strong,
         strike: false,
+        mark: None,
     }
 }
 
@@ -1917,6 +1921,7 @@ fn wiki_link(target: &str, text: &str) -> Inline {
             emphasis: false,
             strong: false,
             strike: false,
+            mark: None,
         }],
     }
 }
@@ -2043,6 +2048,7 @@ fn wikilinks_with_formatting_in_the_text_are_text() {
             emphasis: false,
             strong: true,
             strike: false,
+            mark: None,
         }];
     }
     assert_wikilink_text(&render_inline(link), "[[x|label]]");
@@ -7509,6 +7515,7 @@ fn a_merged_cell_is_named_by_its_text_and_its_row_as_the_table_shows_it() {
         emphasis: false,
         strong: true,
         strike: false,
+        mark: None,
     }]);
     strong.col_span = 2;
     let md = table(
@@ -8263,4 +8270,76 @@ fn a_kept_grid_prints_aligned() {
     assert_eq!(col(fence[0], "Plim"), col(fence[3], "12,50"));
     assert_eq!(col(fence[0], "Total"), col(fence[3], "3,00"));
     assert_eq!(col(fence[3], "Aye"), col(fence[0], "(5) Mark") + 2);
+}
+
+/// The body of a document of `blocks`, as rendered.
+fn render_body(blocks: Vec<Block>) -> String {
+    let mut doc = Document::new(source());
+    doc.body = blocks;
+    let md = render(&doc, Completeness::Complete, &opts());
+    let (_, body) = md.split_once("\n---\n\n").expect("frontmatter");
+    body.to_string()
+}
+
+/// A check box is written as a task is, `[x]`, `[ ]` or `[?]`, never escaped; a paragraph that
+/// starts with one is a task of a task list, one with a box later in it stays a paragraph.
+#[test]
+fn a_check_box_is_written_with_its_state() {
+    let body = render_body(vec![
+        Block::paragraph(vec![
+            Inline::check_box(rezzer_model::Mark::Checked),
+            Inline::plain(" Wexa"),
+        ]),
+        Block::paragraph(vec![
+            Inline::plain("Plan "),
+            Inline::check_box(rezzer_model::Mark::Unchecked),
+            Inline::plain(" Vorn "),
+            Inline::check_box(rezzer_model::Mark::Unsure),
+            Inline::plain(" Tarn"),
+        ]),
+    ]);
+    assert!(body.contains("- [x] Wexa\n"), "{body}");
+    assert!(body.contains("\nPlan [ ] Vorn [?] Tarn\n"), "{body}");
+}
+
+/// A check box in a line kept as laid out is a span without text: it is written where it
+/// stands, a space before the text after it.
+#[test]
+fn a_check_box_in_a_line_kept_as_laid_out_is_written_where_it_stands() {
+    let span = |at: u32, m| rezzer_model::SpatialSpan {
+        start: at,
+        end: at,
+        mark: Some(m),
+        ..rezzer_model::SpatialSpan::default()
+    };
+    let body = render_body(vec![Block::Spatial {
+        lines: vec![rezzer_model::SpatialLine {
+            pieces: vec![
+                rezzer_model::SpatialPiece {
+                    col: 0,
+                    text: "Wexa".into(),
+                    spans: vec![span(0, rezzer_model::Mark::Unchecked)],
+                },
+                rezzer_model::SpatialPiece {
+                    col: 20,
+                    text: String::new(),
+                    spans: vec![span(0, rezzer_model::Mark::Checked)],
+                },
+            ],
+        }],
+        links: Vec::new(),
+        grid: None,
+        anchor: None,
+    }]);
+    assert!(body.contains("[ ] Wexa   [x]"), "{body}");
+}
+
+/// A run without a check box writes no `mark` key: the JSON of a document without boxes is
+/// as before.
+#[test]
+fn a_run_without_a_check_box_has_no_mark_in_its_json() {
+    let json = serde_json::to_string(&Inline::plain("Wexa")).expect("json");
+    assert_eq!(json, r#"{"type":"text","text":"Wexa"}"#);
+    let json = serde_json::to_string(&Inline::check_box(rezzer_model::Mark::Unsure)).expect("json");
+    assert_eq!(json, r#"{"type":"text","text":"","mark":"unsure"}"#);
 }

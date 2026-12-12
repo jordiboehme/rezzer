@@ -45,6 +45,7 @@ fn text(s: &str) -> Inline {
         emphasis: false,
         strong: true,
         strike: false,
+        mark: None,
     }
 }
 
@@ -662,6 +663,7 @@ fn empty_fields_are_left_out_of_json() {
         emphasis: false,
         strong: false,
         strike: false,
+        mark: None,
     })
     .unwrap();
     assert_eq!(t, serde_json::json!({"type": "text", "text": "a"}));
@@ -863,6 +865,7 @@ fn shared_helpers() {
             emphasis: false,
             strong: false,
             strike: false,
+            mark: None,
         }
     );
     assert_eq!(

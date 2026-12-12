@@ -241,6 +241,7 @@ pub(crate) fn annotation_item(a: &Annotation, depth: usize) -> Vec<Block> {
         emphasis: false,
         strong: true,
         strike: false,
+        mark: None,
     }];
     if let Some(author) = a.author.as_deref().filter(|s| !s.is_empty()) {
         meta.push(text(&format!(" by {author}")));

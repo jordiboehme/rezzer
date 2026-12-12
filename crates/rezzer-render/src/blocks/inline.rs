@@ -66,12 +66,14 @@ fn merge_text(list: &[Inline]) -> Vec<Inline> {
                 emphasis: e1,
                 strong: s1,
                 strike: k1,
+                mark: None,
             }),
             Inline::Text {
                 text,
                 emphasis,
                 strong,
                 strike,
+                mark: None,
             },
         ) = (out.last_mut(), inline)
             && *e1 == *emphasis
@@ -104,6 +106,17 @@ fn is_punct(c: char) -> bool {
 fn edge_char(inline: &Inline, first: bool) -> Option<char> {
     let pick = |a: char, b: char| Some(if first { a } else { b });
     match inline {
+        Inline::Text {
+            mark: Some(_),
+            text,
+            ..
+        } => {
+            if first {
+                Some('[')
+            } else {
+                text.chars().next_back().or(Some(']'))
+            }
+        }
         Inline::Text { text, .. } => {
             let c = if first {
                 text.chars().next()
@@ -245,7 +258,19 @@ pub(super) fn inline_into(
             emphasis,
             strong,
             strike,
-        } => styled_text(text, *emphasis, *strong, *strike, mode, dollars, out),
+            mark,
+        } => {
+            // A check box is written as Markdown writes a task: `[x]`, `[ ]` or `[?]`, its
+            // label after it.
+            if let Some(mark) = mark {
+                out.push_str(mark.markdown());
+                if text.is_empty() {
+                    return;
+                }
+                out.push(' ');
+            }
+            styled_text(text, *emphasis, *strong, *strike, mode, dollars, out)
+        }
         // A line break in a table cell is `<br>`: the lines of a cell are kept apart there (two
         // values, a stop over a stop), and a pipe table has no other way to show them.
         Inline::LineBreak => match mode {

@@ -25,6 +25,11 @@ pub enum Inline {
         strong: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         strike: bool,
+        /// A check box drawn in the file stands here, with its state: the text after it on
+        /// its line is its label. The text of such a run is empty; the Markdown writes the box
+        /// as `[x]`, `[ ]` or `[?]`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mark: Option<Mark>,
     },
     /// A hard line break inside a paragraph. Soft breaks are a space in the text.
     LineBreak,
@@ -76,6 +81,41 @@ impl Inline {
             emphasis: false,
             strong: false,
             strike: false,
+            mark: None,
+        }
+    }
+
+    /// A check box in the state `mark`: a run without text that carries it.
+    pub fn check_box(mark: Mark) -> Inline {
+        Inline::Text {
+            text: String::new(),
+            emphasis: false,
+            strong: false,
+            strike: false,
+            mark: Some(mark),
+        }
+    }
+}
+
+/// The state of a check box drawn in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// A tick or a cross is drawn in the box.
+    Checked,
+    /// The box is empty.
+    Unchecked,
+    /// Ink lies only partly in the box: it may be ticked.
+    Unsure,
+}
+
+impl Mark {
+    /// The box as Markdown writes it: `[x]`, `[ ]` or `[?]`.
+    pub fn markdown(self) -> &'static str {
+        match self {
+            Mark::Checked => "[x]",
+            Mark::Unchecked => "[ ]",
+            Mark::Unsure => "[?]",
         }
     }
 }

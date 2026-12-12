@@ -291,6 +291,7 @@ mod tests {
                     emphasis: false,
                     strong: false,
                     strike: false,
+                    mark: None,
                 }],
                 role: None,
                 anchor: None,

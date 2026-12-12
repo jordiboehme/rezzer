@@ -158,9 +158,13 @@ Pay slips, tax notices and similar forms are often printed in two layers: a temp
 - A header band of drawn cells over value lines: each value line is cut at the column edges of the band, and the lines are the rows of the table. An empty field stays an empty cell in its column
 - One grid over several sections with columns of their own is cut into one table for each section
 - Separators drawn as marks: some forms print an amount or a date in a row of boxes, one digit a box, and draw the decimal comma or the date points as small marks between the boxes. Rezzer puts the separator back into the number, written as the file writes amounts and dates as text elsewhere. A note at the top of the page says how many separators were found this way and how they are written, for example: `Found by: 1 decimal separator and 2 date separators on this page are drawn marks, not text; they are written as "," and "." as in 15 amounts and 2 dates written as text in this file.`
+- Check boxes: a small square drawn on the page, about as high as the text beside it, is a check box. Lines drawn in the box tick it. So do a letter `X`, a check sign and a box filled in black. The box is written where it stands as `[x]` (ticked), `[ ]` (empty) or `[?]` (ink only partly inside the box), its label after it, like `[x] Monthly plan`. A line that starts with a box is written as a task list item. In the JSON the run carries `mark` with `checked`, `unchecked` or `unsure`. A box under a form field is left to the form: its value is in the form fields
 - Each kind of note stands once on each page where it applies
 
 What stays under "Not read", with the reason:
+
+- A page whose check boxes are all empty: a choice marked in another way, for example with a stamp, may not be read
+- A check box with no text beside it and no row or column head: its state is written where it stands
 
 - A separator drawn as a mark when the file writes no amount or date as text, or writes them in two styles, so Rezzer cannot tell which sign it stands for
 - A box with text in three styles or more, or with its label below the value: its text stays as it is and is not paired
@@ -324,6 +328,7 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 
 - XFA forms are not read. The output says "XFA form data present, not read"
 - Scripts are listed, never run. When a script builds field names at run time, the dependency is marked "unknown, see script"
+- Round option buttons drawn on the page (not as form fields) are not read as check boxes. Check boxes are read only on pages whose text is set upright
 - Tables marked only by a rule at the top and at the bottom (as in many scientific papers) stay paragraphs. A note says "Possible table on page N not rebuilt" with the reason
 - A header row of several lines is found by bold text or font size, not by its fill color alone
 - A column title drawn as an icon is not read. Its cell stays empty and a note under "Not read" names the cell. On a page that draws more than 8,192 curved or slanted shapes the icons past them are not found. The table then notes that the drawings were looked at only in part. An empty cell of the first row that is struck out with a cross is named in the same way

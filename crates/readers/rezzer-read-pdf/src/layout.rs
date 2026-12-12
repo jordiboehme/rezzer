@@ -5378,6 +5378,7 @@ fn inlines(
             emphasis: p.italic,
             strong: p.bold,
             strike: false,
+            mark: None,
         };
         match p.uri {
             Some(target) => {
@@ -5420,8 +5421,8 @@ fn inlines(
         }
     }
     // White space after the last link ends the text: it is dropped, as the end of the text
-    // is.
-    Ok(out)
+    // is. A check box's placeholder becomes a run that carries its state.
+    Ok(crate::ticks::inlines(out))
 }
 
 /// The blocks of a running footer, in reading order. Footer lines that go on one another at

@@ -36,6 +36,7 @@ mod scan;
 mod symbol;
 mod tables;
 mod text;
+mod ticks;
 mod work;
 
 #[cfg(test)]
@@ -832,13 +833,11 @@ impl RegionPictures {
 fn separators(pages: &mut [PageItems], out: &mut Out) -> HashMap<u32, String> {
     // Only visible glyphs get placeholders: they are in the runs and the quotes.
     let placed = |p: &PageItems| {
-        p.runs
-            .iter()
-            .any(|r| r.text.contains(marks::is_placeholder))
+        p.runs.iter().any(|r| r.text.contains(marks::is_sep))
             || p.quotes
                 .iter()
                 .flat_map(|q| &q.text)
-                .any(|t| t.contains(marks::is_placeholder))
+                .any(|t| t.contains(marks::is_sep))
     };
     if !pages.iter().any(placed) {
         return HashMap::new();
@@ -2550,6 +2549,7 @@ fn notes(page: u32, items: &PageItems, out: &mut Out) {
             Note::Limit(what) => (what, LossReason::Limit, Severity::Warning),
             Note::Damaged(what) => (what, LossReason::Damaged, Severity::Warning),
             Note::Unsupported(what) => (what, LossReason::Unsupported, Severity::Info),
+            Note::Uncertain(what) => (what, LossReason::Uncertain, Severity::Info),
         };
         out.loss(format!("p{page}"), what.clone(), why, severity);
     }

@@ -76,11 +76,46 @@ pub fn glyph_boxes(
     sizes: &[f32],
     stop: &dyn Fn() -> bool,
 ) -> (Vec<bool>, bool) {
+    let found = glyph_boxes_found(rules, ink, sizes, stop);
+    (found.rules, found.short)
+}
+
+/// What [`glyph_boxes`] found on a page: which rules draw a box for one mark, the boxes they
+/// draw (a rectangle, or the box four lines close), the body size the bound was taken from,
+/// and whether the look stopped short (then no rule and no box is one).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GlyphBoxes {
+    pub rules: Vec<bool>,
+    /// Each box once per way it is drawn, in the order found: a box drawn as a rectangle and
+    /// again as four lines is in it twice.
+    pub boxes: Vec<Bounds>,
+    /// The median of the sizes of the page's glyphs; 0 for a page without text.
+    pub body: f32,
+    pub short: bool,
+}
+
+/// [`glyph_boxes`], with the boxes found and the body size (see [`GlyphBoxes`]).
+pub fn glyph_boxes_found(
+    rules: &[RuleIn],
+    ink: &[(f32, f32)],
+    sizes: &[f32],
+    stop: &dyn Fn() -> bool,
+) -> GlyphBoxes {
     let mut out = vec![false; rules.len()];
+    let mut found: Vec<Bounds> = Vec::new();
     let mut sorted: Vec<f32> = sizes.iter().copied().filter(|s| *s > 0.0).collect();
     sorted.sort_by(f32::total_cmp);
     let Some(&body) = sorted.get(sorted.len() / 2) else {
-        return (out, false);
+        return GlyphBoxes {
+            rules: out,
+            ..GlyphBoxes::default()
+        };
+    };
+    let stopped = |n: usize| GlyphBoxes {
+        rules: vec![false; n],
+        boxes: Vec::new(),
+        body,
+        short: true,
     };
     let budget = GLYPH_BOX_WORK.saturating_mul((rules.len() + ink.len()) as u64);
     let steps = std::cell::Cell::new(0u64);
@@ -136,6 +171,9 @@ pub fn glyph_boxes(
         let (y0, y1) = (r.y0.min(r.y1), r.y0.max(r.y1));
         if r.rect {
             out[k] = empty_mark(x0, y0, x1, y1);
+            if out[k] {
+                found.push(Bounds { x0, y0, x1, y1 });
+            }
         } else if flat(r) && x1 - x0 <= most + SNAP {
             flats.push(((y0 + y1) / 2.0, x0, x1, k));
         } else if !flat(r) && y1 - y0 <= most + SNAP {
@@ -185,7 +223,7 @@ pub fn glyph_boxes(
         for low in lows {
             looked += 1;
             if over() || (looked.is_multiple_of(256) && stop()) {
-                return (vec![false; rules.len()], true);
+                return stopped(rules.len());
             }
             // The flat lines over `low` with their left ends within the snap of its own, more
             // than half a snap and no more than the bound above it.
@@ -198,7 +236,7 @@ pub fn glyph_boxes(
             for high in highs {
                 add(1);
                 if over() {
-                    return (vec![false; rules.len()], true);
+                    return stopped(rules.len());
                 }
                 let lefts = if high.1 >= low.1 {
                     high.1 <= low.1 + SNAP
@@ -217,17 +255,28 @@ pub fn glyph_boxes(
                     for k in [low.3, high.3, left, right] {
                         out[k] = true;
                     }
+                    found.push(Bounds {
+                        x0,
+                        y0: low.0,
+                        x1,
+                        y1: high.0,
+                    });
                 }
             }
         }
     }
     if over() {
-        return (vec![false; rules.len()], true);
+        return stopped(rules.len());
     }
     for (copy, first) in copies {
         out[copy] = out[first];
     }
-    (out, false)
+    GlyphBoxes {
+        rules: out,
+        boxes: found,
+        body,
+        short: false,
+    }
 }
 
 /// A short line: its at, from and to, and its index among the rules.

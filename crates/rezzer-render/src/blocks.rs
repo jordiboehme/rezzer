@@ -473,7 +473,30 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         }
         Block::Paragraph {
             inlines: content, ..
-        } => paragraph(content),
+        } => {
+            // A line that starts with a check box is written as a task of a task list.
+            let first = content.iter().find(|i| !matches!(i, Inline::LineBreak));
+            let task = matches!(first, Some(Inline::Text { mark: Some(_), .. }))
+                && content
+                    .iter()
+                    .filter(|i| matches!(i, Inline::LineBreak))
+                    .count()
+                    == content
+                        .iter()
+                        .take_while(|i| matches!(i, Inline::LineBreak))
+                        .count()
+                        + content
+                            .iter()
+                            .rev()
+                            .take_while(|i| matches!(i, Inline::LineBreak))
+                            .count();
+            let text = paragraph(content);
+            if task && !text.is_empty() {
+                format!("- {text}")
+            } else {
+                text
+            }
+        }
         Block::List {
             ordered,
             start,
@@ -848,7 +871,7 @@ fn spatial_run(list: &[Block], run: &[usize]) -> String {
             _ => None,
         })
     };
-    let written = |p: &&rezzer_model::SpatialPiece| !p.text.trim().is_empty();
+    let written = |p: &&rezzer_model::SpatialPiece| piece_written(p);
     let left = parts()
         .flat_map(|(lines, _)| lines)
         .flat_map(|l| l.pieces.iter().filter(written))
@@ -877,7 +900,8 @@ fn spatial_run(list: &[Block], run: &[usize]) -> String {
                     u64::from(n > 0)
                 };
                 body.extend(std::iter::repeat_n(' ', pad as usize));
-                let text = piece.text.trim_end();
+                let marked = piece_with_marks(piece);
+                let text = marked.trim_end();
                 body.extend(text.chars().map(|c| {
                     if matches!(
                         c,
@@ -1020,7 +1044,7 @@ const MAX_LINE_INDENT: u64 = 32;
 /// text is escaped. A line without text is left out; a line break inside a piece is written
 /// as a space (a piece is one line).
 fn spatial_block(lines: &[rezzer_model::SpatialLine], links: &[String]) -> String {
-    let written = |p: &&rezzer_model::SpatialPiece| !p.text.trim().is_empty();
+    let written = |p: &&rezzer_model::SpatialPiece| piece_written(p);
     // The column the leftmost line starts at: the indent of a line is counted from it.
     let left = lines
         .iter()
@@ -1076,6 +1100,39 @@ fn spatial_block(lines: &[rezzer_model::SpatialLine], links: &[String]) -> Strin
     paragraph(&out)
 }
 
+/// Whether a piece of a spatial line is written: it holds text or a check box.
+fn piece_written(p: &rezzer_model::SpatialPiece) -> bool {
+    !p.text.trim().is_empty() || p.spans.iter().any(|s| s.mark.is_some())
+}
+
+/// The text of a piece with each check box in it written where it stands (`[x]`, a space
+/// before the text after it), as a fence shows it.
+fn piece_with_marks(p: &rezzer_model::SpatialPiece) -> std::borrow::Cow<'_, str> {
+    if !p.spans.iter().any(|s| s.mark.is_some()) {
+        return std::borrow::Cow::Borrowed(&p.text);
+    }
+    let chars: Vec<char> = p.text.chars().collect();
+    let mut out = String::with_capacity(p.text.len() + 8);
+    let mut at = 0usize;
+    for s in p.spans.iter() {
+        let Some(mark) = s.mark else {
+            continue;
+        };
+        let k = (s.start as usize).clamp(at, chars.len());
+        out.extend(&chars[at..k]);
+        at = k;
+        if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push_str(mark.markdown());
+        if at < chars.len() {
+            out.push(' ');
+        }
+    }
+    out.extend(&chars[at..]);
+    std::borrow::Cow::Owned(out)
+}
+
 /// The inlines of one piece of a spatial line: its text without the white space around it,
 /// each span as what it is. A span that is a footnote reference is written as the reference
 /// in place of the marker as printed; spans of one link that follow one another are one link.
@@ -1112,6 +1169,21 @@ fn spatial_piece(piece: &rezzer_model::SpatialPiece, links: &[String], out: &mut
             out.push(Inline::plain(text(at, start)));
             at = start;
         }
+        if let Some(mark) = span.mark {
+            // A check box: written with its state, a space before the text after it.
+            if out
+                .last()
+                .is_some_and(|i| matches!(i, Inline::Text { mark: Some(_), .. }))
+            {
+                out.push(Inline::plain(" "));
+            }
+            out.push(Inline::check_box(mark));
+            if start < last {
+                out.push(Inline::plain(" "));
+            }
+            linked = None;
+            continue;
+        }
         if end == start {
             continue;
         }
@@ -1126,6 +1198,7 @@ fn spatial_piece(piece: &rezzer_model::SpatialPiece, links: &[String], out: &mut
             emphasis: span.emphasis,
             strong: span.strong,
             strike: false,
+            mark: None,
         };
         let link = span
             .link
@@ -1294,6 +1367,7 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                     emphasis: true,
                     strong: false,
                     strike: false,
+                    mark: None,
                 });
             }
             if asset.needs_vision {

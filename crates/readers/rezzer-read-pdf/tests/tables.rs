@@ -4979,8 +4979,14 @@ fn a_grid_of_tall_cells_without_drawn_rows_keeps_its_read() {
         out.document.losses
     );
     assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
+    // The check boxes before the pieces are runs without text: the words keep their order.
     let text = paragraphs(page(&out, 1)).join("\n");
-    assert!(text.contains("Small levy Grant for"), "{text}");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Small levy Grant for"), "{text}");
+    assert!(
+        markdown(&out).contains("[ ] Small levy [ ] Grant for"),
+        "{text}"
+    );
 }
 
 /// The same grid with a rule through its third row: the lines of its cells run on like prose
@@ -4992,8 +4998,14 @@ fn a_grid_whose_text_runs_on_across_a_drawn_rule_keeps_its_read() {
     let out = read(&bytes);
     assert!(frame_refused_quietly(&out), "{:?}", out.document.losses);
     assert!(table_cells(&bytes).is_empty(), "{}", markdown(&out));
+    // The check boxes before the pieces are runs without text: the words keep their order.
     let text = paragraphs(page(&out, 1)).join("\n");
-    assert!(text.contains("Small levy Grant for"), "{text}");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("Small levy Grant for"), "{text}");
+    assert!(
+        markdown(&out).contains("[ ] Small levy [ ] Grant for"),
+        "{text}"
+    );
 }
 
 /// A real wide grid: 17 columns, each between dividers of its own, in three drawn rows whose

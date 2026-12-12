@@ -47,7 +47,7 @@ pub(crate) const SEP_TURNED: char = '\u{FDD1}';
 pub(crate) const SEP_LONG: char = '\u{FDD2}';
 
 /// Whether `c` is a placeholder [`insert`] puts between two digits.
-fn is_sep(c: char) -> bool {
+pub(crate) fn is_sep(c: char) -> bool {
     c == SEP || c == SEP_TURNED || c == SEP_LONG
 }
 
@@ -299,13 +299,13 @@ pub(crate) fn resolve(pages: &mut [PageItems], style: &SeparatorStyle) -> Vec<(u
             let at = runs[start].line;
             let end = start + runs[start..].partition_point(|r| r.line == at);
             let held = &mut runs[start..end];
-            if held.iter().any(|r| r.text.contains(is_placeholder)) {
+            if held.iter().any(|r| r.text.contains(is_sep)) {
                 any = true;
                 line.clear();
                 held.iter().for_each(|r| line.push_str(&r.text));
                 let mut decided = decide(&line, style, &mut seen).into_iter();
                 for r in held {
-                    if r.text.contains(is_placeholder) {
+                    if r.text.contains(is_sep) {
                         r.text = apply(&r.text, &mut decided);
                     }
                 }
@@ -497,7 +497,8 @@ fn apply(text: &str, decided: &mut dyn Iterator<Item = Option<char>>) -> String 
     for c in text.chars() {
         if is_sep(c) {
             out.extend(decided.next().flatten());
-        } else if !is_placeholder(c) {
+        } else if !is_placeholder(c) || crate::ticks::mark_of(c).is_some() {
+            // A check box's placeholder stays: it becomes the box where the runs become text.
             out.push(c);
         }
     }

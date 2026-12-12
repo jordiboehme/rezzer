@@ -14,6 +14,7 @@ pub mod cut;
 pub mod drawn;
 pub mod mono;
 pub mod style;
+pub mod ticks;
 
 use crate::input::{GivenRegion, PageIn, PrimId, RuleIn, TextRun};
 use crate::limits::Limits;

@@ -37,7 +37,7 @@ pub use facet::{
 };
 pub use format::{Completeness, FormatId};
 pub use geometry::{BoxKind, Geometry, MAX_BOXES, MAX_BOXES_PER_PAGE, PageGeometry, PlacedBox};
-pub use inline::{Anchor, Inline, StatusColor, link_target_written_len, plain_text};
+pub use inline::{Anchor, Inline, Mark, StatusColor, link_target_written_len, plain_text};
 pub use layout::{
     Certainty, Evidence, LayoutKind, RowKind, RowNote, RowRange, SheetCell, TableLayout,
     a1_position, join_ranges, sheet_cell, split_rows, table_key,

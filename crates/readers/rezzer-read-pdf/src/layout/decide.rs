@@ -1477,6 +1477,7 @@ fn spans_of(text: &str, lead: usize, parts: &[Part<'_>]) -> Vec<rezzer_model::Sp
                 footnote: p.note.map(str::to_string),
                 emphasis: p.emphasis,
                 strong: p.strong,
+                mark: None,
             })
         })
         .collect()
@@ -1564,10 +1565,11 @@ pub(super) fn spatial_lines<'m>(
                     }
                     let lead = text.len() - text.trim_start().len();
                     let spans = spans_of(&text, lead, &spans);
-                    let text = text.trim();
-                    (!text.is_empty()).then(|| SpatialPiece {
+                    // A check box's placeholder becomes a span that carries its state.
+                    let (text, spans) = crate::ticks::piece(text.trim(), spans);
+                    (!text.is_empty() || !spans.is_empty()).then_some(SpatialPiece {
                         col,
-                        text: text.to_string(),
+                        text,
                         spans,
                     })
                 })

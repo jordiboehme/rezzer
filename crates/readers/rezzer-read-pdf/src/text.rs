@@ -231,6 +231,8 @@ pub(crate) enum Note {
     Damaged(String),
     /// A part is not read on purpose.
     Unsupported(String),
+    /// A part is read, but the read may be off (a check box without a label).
+    Uncertain(String),
 }
 
 /// Why a page was not read at all.
@@ -617,6 +619,9 @@ struct FontInfo {
     /// The font's base name names a barcode font (see [`crate::barfont::barcode_name`]): its
     /// glyphs are bars, never text.
     barcode: bool,
+    /// The font is ZapfDingbats (see [`crate::ticks::is_dingbats`]): a glyph without text is
+    /// read as a check or ballot mark by its advance (see [`crate::ticks::dingbat_tick`]).
+    dingbats: bool,
 }
 
 /// A marked content sequence the walk met, in the order the interpreter meets it.
@@ -845,6 +850,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             drawn_marks_held: 0,
             shapes: Vec::new(),
             shapes_cut: false,
+            fills: Vec::new(),
             stencils,
             pictures: &mut self.pictures,
             page: n,
@@ -1065,12 +1071,19 @@ impl<'p, 'a> PageReader<'p, 'a> {
             });
         }
         // A box for one mark (a check box) is a shape beside the text: it parts no cell of a
-        // ruled table (see `RuleKind::MarkSide`).
+        // ruled table (see `RuleKind::MarkSide`). A cross or a check mark that stands alone is
+        // no text in a box: it may tick it.
+        let tick_glyphs = crate::ticks::tick_glyphs(&dev.glyphs, &texts);
         let (ink, sizes): (Vec<(f32, f32)>, Vec<f32>) = dev
             .glyphs
             .iter()
-            .filter(|g| !g.invisible)
-            .map(|g| {
+            .enumerate()
+            .filter(|(_, g)| !g.invisible)
+            .map(|(k, g)| {
+                if tick_glyphs.binary_search(&k).is_ok() {
+                    // Out of every box: a size below the page.
+                    return ((g.x, -1.0e6), g.size);
+                }
                 let size = g.size.max(0.1);
                 (
                     (
@@ -1083,9 +1096,10 @@ impl<'p, 'a> PageReader<'p, 'a> {
             .unzip();
         let rules: Vec<layoutregions::RuleIn> =
             dev.rules.iter().map(crate::engine::rule_in).collect();
-        let (mark, short) =
-            layoutregions::segment::drawn::glyph_boxes(&rules, &ink, &sizes, self.stop);
+        let glyph_boxes =
+            layoutregions::segment::drawn::glyph_boxes_found(&rules, &ink, &sizes, self.stop);
         drop((ink, sizes, rules));
+        let (mark, short) = (glyph_boxes.rules, glyph_boxes.short);
         if short {
             notes.push(Note::Limit(format!(
                 "the check boxes drawn as lines on page {n} are not looked for: the page draws \
@@ -1100,6 +1114,29 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 kind => kind,
             };
         }
+        // The check boxes: each gets a placeholder glyph with its state at its place.
+        let upright = page_turn(dev.glyphs.iter().filter(|g| !g.invisible)) == Turn::None;
+        crate::ticks::read_page(
+            &crate::ticks::TickInput {
+                n,
+                boxes: &glyph_boxes.boxes,
+                body: glyph_boxes.body,
+                shapes: &dev.shapes,
+                fills: &dev.fills,
+                tick_glyphs: &tick_glyphs,
+                upright,
+                widgets: &fields,
+            },
+            &mut dev.glyphs,
+            &mut dev.text,
+            &dev.actuals,
+            &mut notes,
+        );
+        dev.fills = Vec::new();
+        let texts = Texts {
+            text: &dev.text,
+            actuals: &dev.actuals,
+        };
         let found = regions::structure(n, &dev.rules, (width, height), &fields, &inked);
         drop(inked);
         drop(fields);
@@ -2606,6 +2643,7 @@ fn font_info(font: &Dict<'_>) -> FontInfo {
         collection,
         symbol: is_symbol(&name),
         barcode: crate::barfont::barcode_name(&name),
+        dingbats: crate::ticks::is_dingbats(&name),
     }
 }
 
@@ -3166,6 +3204,9 @@ struct TextDevice<'d> {
     /// [`MAX_SHAPES`], and whether more were drawn.
     shapes: Vec<[f32; 4]>,
     shapes_cut: bool,
+    /// The about square rectangles the page fills, in the order drawn, at most
+    /// [`crate::ticks::MAX_FILLS`] (see [`crate::ticks::TickInput::fills`]).
+    fills: Vec<crate::ticks::Fill>,
     images_mcid: Vec<Option<u32>>,
     /// The image object of each stencil mask dictionary the walk met, `None` when several
     /// objects share it.
@@ -4141,6 +4182,26 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 }
             });
         }
+        // The fills of about square rectangles, light or dark, for the look at check boxes: a
+        // square whose last fill is dark is a filled square, no box to tick. A square is at
+        // most twice as long as high here; the engine looks closer.
+        if !stroke || matches!(mode, DrawMode::FillAndStroke(..)) {
+            let light = match &props.paint {
+                hayro_interpret::Paint::Color(c) => {
+                    let [r, g, b, a] = c.to_rgba().to_rgba8();
+                    a < 128
+                        || 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
+                }
+                _ => true,
+            };
+            let fills = &mut self.fills;
+            cells_of(path, props.transform, &mut |c| {
+                let (w, h) = (c[2] - c[0], c[3] - c[1]);
+                if fills.len() < crate::ticks::MAX_FILLS && w.max(h) <= 2.0 * w.min(h) {
+                    fills.push(crate::ticks::Fill { b: c, light });
+                }
+            });
+        }
         let (rules, mark_rules, cap) = (&mut self.rules, &mut self.mark_rules, self.cap);
         let mut cut = false;
         let mut ruled = false;
@@ -4298,6 +4359,12 @@ impl<'a> Device<'a> for TextDevice<'_> {
             {
                 self.symbol += 1;
                 text = Some(read);
+            }
+            if text.is_none()
+                && info.dingbats
+                && let Some(tick) = crate::ticks::dingbat_tick(adv, size)
+            {
+                text = Some(tick.to_string());
             }
             match text {
                 Some(t) => {
