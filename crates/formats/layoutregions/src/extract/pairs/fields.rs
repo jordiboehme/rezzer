@@ -11,7 +11,7 @@
 //! that is nearer to another box. Only when a box owns a text under it and a text over it, as
 //! near as each other, does the side most boxes of the page own a text on break the tie. What a label is not: a heading
 //! (set as the page sets its headings, or bold where the labels near the boxes are mostly
-//! regular), a line of only numbers (a row of values), a line wider
+//! regular), a line without letters (a row of values, leader dots), a line wider
 //! than its box by a clear share, a text that stands mostly beside the box rather than over or
 //! under it. When it is not clear which box a text names, the box has no label: a wrong label
 //! is a wrong read.
@@ -47,7 +47,7 @@ pub struct Piece {
     pub words: usize,
     /// Its text ends in a colon.
     pub colon: bool,
-    /// Its text holds digits and no letters: an amount, a number or a date.
+    /// Its text holds no letters: an amount, a number, a date, or leader dots and signs.
     pub numeric: bool,
 }
 
@@ -174,7 +174,7 @@ struct Phrase {
 /// when no text is clearly its own.
 ///
 /// A phrase (pieces on one line, see [`WORD_GAP`]) of at most [`LABEL_WORDS`] words and
-/// [`LABEL_CHARS`] characters that is no heading and not only numbers may name a box: under or
+/// [`LABEL_CHARS`] characters that is no heading and holds letters may name a box: under or
 /// over it within [`LABEL_REACH`] of its size, with [`ACROSS_SHARE`] of it across the box, no
 /// wider than [`WIDE_SHARE`] times the box, with no other box between; or left of it on its
 /// line, within the reach or ending in a colon. Where more of the texts near the boxes are set

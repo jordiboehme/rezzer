@@ -232,8 +232,7 @@ pub(crate) fn field_values(
                     chars: t.chars().count(),
                     words: t.split_whitespace().count(),
                     colon: t.ends_with(':'),
-                    numeric: t.chars().any(|c| c.is_ascii_digit())
-                        && !t.chars().any(char::is_alphabetic),
+                    numeric: !t.chars().any(char::is_alphabetic),
                 }
             })
             .collect();
