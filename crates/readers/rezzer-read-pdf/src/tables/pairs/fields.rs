@@ -11,11 +11,14 @@
 //!
 //! A value a flattener drew without marking it as a field's is read as one when the page draws
 //! its field: a line under it, or a box of one line around it, that runs clearly past the
-//! value (see [`drawn_field`]), and the label the box owns is smaller than the value (an
-//! underlined heading over a caption is no field: its rule ends with its text).
+//! value (see [`drawn_field`]), and the label the box owns under or over it is smaller than
+//! the value and alone on its line (an underlined heading over a caption is no field: its
+//! rule ends with its text). The page must hold two such fields at least: one alone is no
+//! form.
 
 use layoutregions::extract::pairs::fields::{FieldBox as EngineBox, Piece, Side, field_labels};
 use layoutregions::file::HEADING_RATIO;
+use layoutregions::segment::ticks::LABEL_REACH;
 
 use super::*;
 use crate::tables::{Rule, RuleKind};
@@ -263,18 +266,44 @@ pub(crate) fn field_values(
         ids.windows(2)
             .all(|w| (flow.runs[w[0]].y - flow.runs[w[1]].y).abs() <= 0.2 * flow.runs[w[0]].size)
     };
-    let keep: Vec<bool> = boxes
+    // The label stands alone on its line across the box: a part of a longer line is no label.
+    let alone = |k: usize, l: &[usize]| {
+        let (b, first) = (&boxes[k].b, &flow.runs[l[0]]);
+        let reach = LABEL_REACH * first.size;
+        !flow.runs.iter().enumerate().any(|(i, r)| {
+            usable(r)
+                && !l.contains(&i)
+                && !value[k].contains(&i)
+                && (r.y - first.y).abs() <= 0.2 * first.size
+                && r.x < b[2] + reach
+                && r.x + r.w > b[0] - reach
+        })
+    };
+    let mut keep: Vec<bool> = boxes
         .iter()
         .enumerate()
         .map(|(k, f)| {
             !f.drawn
-                || found[k].as_ref().is_some_and(|(_, l)| {
-                    !value[k].is_empty()
+                || found[k].as_ref().is_some_and(|(side, l)| {
+                    *side != Side::Left
+                        && !value[k].is_empty()
                         && one_line(&value[k])
                         && size_of(&value[k]) >= HEADING_RATIO * size_of(l)
+                        && alone(k, l)
                 })
         })
         .collect();
+    // A form draws more than one field: a single field the drawing alone gives is no form.
+    let drawn_kept = boxes
+        .iter()
+        .zip(&keep)
+        .filter(|(f, k)| f.drawn && **k)
+        .count();
+    if drawn_kept < 2 {
+        for (k, f) in keep.iter_mut().zip(&boxes) {
+            *k &= !f.drawn;
+        }
+    }
     if keep.iter().any(|k| !k) {
         let mut k = 0;
         boxes.retain(|_| {
