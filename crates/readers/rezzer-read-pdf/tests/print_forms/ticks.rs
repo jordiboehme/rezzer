@@ -920,6 +920,37 @@ fn boxes_named_by_small_text_over_them_read_with_their_names() {
     }
 }
 
+/// Names set from the left edge of each box and wider than the box and the label reach (18
+/// points at 9 point text): each name reaches up to the next box of the row, the name of the
+/// last box as far as the gap to the box before it. Each box reads with its whole name.
+#[test]
+fn names_set_from_the_left_edge_of_their_boxes_read_whole() {
+    let names = [
+        ["Wexmarnish", "tarn"],
+        ["Vornsteading", "plan"],
+        ["Quillkeeping", "pay"],
+    ];
+    let mut content = String::new();
+    for (k, [a, b]) in names.iter().enumerate() {
+        let x = 80.0 + 50.0 * k as f32;
+        content += &check_box_of(x, 598.0, 8.0, Tick::Empty);
+        content += &show("F1", 5.5, x, 614.5, a);
+        content += &show("F1", 5.5, x, 608.5, b);
+    }
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 3, 0], "{md}");
+    in_order(
+        &md,
+        &[
+            "[ ] Wexmarnish tarn",
+            "[ ] Vornsteading plan",
+            "[ ] Quillkeeping pay",
+        ],
+    )
+    .unwrap_or_else(|e| panic!("{e}: {md}"));
+}
+
 /// Names over boxes set close together, the upper lines of three names one phrase (about two
 /// points apart at 5.5 point type, under 0.6 of the size) that reaches over the next box: each
 /// box takes the word of the upper line over it, `[ ] Wexa one`, not the lower line alone.

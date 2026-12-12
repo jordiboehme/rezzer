@@ -1084,19 +1084,24 @@ pub(crate) fn read_page(
                     (t.bounds.x0 - reach, t.bounds.x1 + reach),
                 ),
                 (Label::Over | Label::Under, Some(h)) => {
-                    // The phrase may reach to the next box of the row, not over it.
+                    // The name may reach to the next box of the row on each side, not over
+                    // it (forms set it from the box's left edge, often wider than the box).
+                    // Where no box stands on a side, it may reach as far as the gap to the box
+                    // on the other side (the pitch of the row), and at least the label reach.
                     let b = &t.bounds;
                     let row = |o: &&Bounds| o.y0.max(b.y0) < o.y1.min(b.y1);
-                    let lo = all
+                    let left = all
                         .iter()
                         .filter(|o| row(o) && o.x1 <= b.x0)
                         .map(|o| o.x1)
-                        .fold(b.x0 - reach, f32::max);
-                    let hi = all
+                        .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))));
+                    let right = all
                         .iter()
                         .filter(|o| row(o) && o.x0 >= b.x1)
                         .map(|o| o.x0)
-                        .fold(b.x1 + reach, f32::min);
+                        .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.min(x))));
+                    let lo = left.unwrap_or(b.x0 - right.map_or(reach, |r| (r - b.x1).max(reach)));
+                    let hi = right.unwrap_or(b.x1 + left.map_or(reach, |l| (b.x0 - l).max(reach)));
                     stacked(
                         glyphs,
                         &texts,
