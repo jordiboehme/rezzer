@@ -622,6 +622,9 @@ struct FontInfo {
     /// The font is ZapfDingbats (see [`crate::ticks::is_dingbats`]): a glyph without text is
     /// read as a check or ballot mark by its advance (see [`crate::ticks::dingbat_tick`]).
     dingbats: bool,
+    /// The height of the font's capitals as a share of its size, from its descriptor (see
+    /// [`crate::ticks::cap_share`]): how high a tick glyph of the font stands.
+    cap: Option<f32>,
 }
 
 /// A marked content sequence the walk met, in the order the interpreter meets it.
@@ -852,6 +855,9 @@ impl<'p, 'a> PageReader<'p, 'a> {
             shapes_cut: false,
             fills: Vec::new(),
             shape_strokes: Vec::new(),
+            strokes: Vec::new(),
+            strokes_cut: false,
+            tick_caps: HashMap::new(),
             stencils,
             pictures: &mut self.pictures,
             page: n,
@@ -1135,6 +1141,9 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 body: glyph_boxes.body,
                 shapes: &dev.shapes,
                 shape_strokes: &dev.shape_strokes,
+                strokes: &dev.strokes,
+                strokes_cut: dev.strokes_cut,
+                tick_caps: &dev.tick_caps,
                 fills: &dev.fills,
                 tick_glyphs: &tick_glyphs,
                 upright,
@@ -1147,6 +1156,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
         );
         dev.fills = Vec::new();
         dev.shape_strokes = Vec::new();
+        dev.strokes = Vec::new();
+        dev.tick_caps = HashMap::new();
         let texts = Texts {
             text: &dev.text,
             actuals: &dev.actuals,
@@ -2658,6 +2669,7 @@ fn font_info(font: &Dict<'_>) -> FontInfo {
         symbol: is_symbol(&name),
         barcode: crate::barfont::barcode_name(&name),
         dingbats: crate::ticks::is_dingbats(&name),
+        cap: crate::ticks::cap_share(desc.as_ref().and_then(|d| d.get::<f32>(b"CapHeight"))),
     }
 }
 
@@ -3224,6 +3236,14 @@ struct TextDevice<'d> {
     /// For each of `shapes`, whether it is open straight strokes (see
     /// [`crate::ticks::straight_strokes`]): the ink that may prove a tick.
     shape_strokes: Vec<bool>,
+    /// The straight strokes the page draws, each from end to end, at most
+    /// [`crate::ticks::MAX_STROKES`], and whether more were drawn (see
+    /// [`crate::ticks::TickInput::strokes`]).
+    strokes: Vec<[f32; 4]>,
+    strokes_cut: bool,
+    /// The cap height share of the font of each glyph that may tick a box, by the glyph's place
+    /// (see [`crate::ticks::glyph_ink`]).
+    tick_caps: HashMap<(u32, u32), f32>,
     images_mcid: Vec<Option<u32>>,
     /// The image object of each stencil mask dictionary the walk met, `None` when several
     /// objects share it.
@@ -4242,6 +4262,17 @@ impl<'a> Device<'a> for TextDevice<'_> {
             }
             _ => true,
         };
+        // The straight strokes, for the look at the marks in check boxes.
+        if stroke && inked && !self.strokes_cut {
+            let (strokes, cut) = (&mut self.strokes, &mut self.strokes_cut);
+            crate::ticks::straight_pieces(path, props.transform, &mut |l| {
+                if strokes.len() >= crate::ticks::MAX_STROKES {
+                    *cut = true;
+                } else {
+                    strokes.push(l);
+                }
+            });
+        }
         if !ruled && inked && !self.shapes_cut {
             if self.shapes.len() >= MAX_SHAPES {
                 self.shapes_cut = true;
@@ -4389,6 +4420,12 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 Some(t) => {
                     if !invisible {
                         self.mapped += 1;
+                    }
+                    if let Some(cap) = info.cap
+                        && self.tick_caps.len() < crate::ticks::MAX_STROKES
+                        && crate::ticks::is_tick(&t)
+                    {
+                        self.tick_caps.insert((gl.x.to_bits(), gl.y.to_bits()), cap);
                     }
                     self.push_glyph(&t, gl);
                 }

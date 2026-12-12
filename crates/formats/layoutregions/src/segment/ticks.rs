@@ -25,18 +25,21 @@ pub enum Tick {
     Unsure,
 }
 
-/// What a piece of ink is, as the host tells it: the kinds that prove a tick, and the rest.
-/// The fills of a box (its ground, and a dark square on it) the host reads itself: only it
-/// knows their colours and the order they are painted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a piece of ink is, as the host tells it: straight strokes, whose drawing the engine
+/// reads (see [`check_boxes`]), tick glyphs, and the rest. The fills of a box (its ground, and
+/// a dark square on it) the host reads itself: only it knows their colours and the order they
+/// are painted in.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InkKind {
-    /// Open straight strokes (a cross, a slash, a check mark drawn as a polyline).
-    Stroke,
+    /// One straight stroke from `(x0, y0)` to `(x1, y1)`: a piece of a cross, a slash or a
+    /// check mark, or of a hatching, an icon or the box's own frame. The strokes in a box
+    /// prove a tick only together, by their shape.
+    Stroke([f32; 4]),
     /// A glyph of a cross or a check mark.
     Glyph,
     /// Any other ink (a curve, a closed shape, a polygon fill): it may be an icon, a ring or
-    /// an edge of the box's drawing, so it proves no tick. Inside the box it makes it
-    /// [`Tick::Unsure`] at most; along the frame (see [`HUG`]) it is no mark.
+    /// an edge of the box's drawing, so it proves no tick. Inside the box it is ink of no tick
+    /// shape (see [`TickBox::other`]); along the frame (see [`HUG`]) it is no mark.
     Other,
 }
 
@@ -47,6 +50,21 @@ pub struct Ink {
     pub kind: InkKind,
 }
 
+impl Ink {
+    /// The straight stroke from `(x0, y0)` to `(x1, y1)`.
+    pub fn stroke(x0: f32, y0: f32, x1: f32, y1: f32) -> Ink {
+        Ink {
+            b: Bounds {
+                x0: x0.min(x1),
+                y0: y0.min(y1),
+                x1: x0.max(x1),
+                y1: y0.max(y1),
+            },
+            kind: InkKind::Stroke([x0, y0, x1, y1]),
+        }
+    }
+}
+
 /// A check box found on a page: its bounds, its state, and the marks (indices into the
 /// `marks` handed in) that made the state.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +72,10 @@ pub struct TickBox {
     pub bounds: Bounds,
     pub tick: Tick,
     pub marks: Vec<usize>,
+    /// The box holds ink of no tick shape (an icon, a curve, strokes that draw no cross, check
+    /// or slash): its state is [`Tick::Unsure`], and the square may be no check box at all.
+    /// The host keeps it only among other boxes of its set (see [`option_sets`]).
+    pub other: bool,
 }
 
 /// A box drawn around another, each side at most [`AGAIN`] outside it and this many body text
@@ -102,6 +124,46 @@ pub const BESIDE: f32 = 0.25;
 /// Ink more than this many times the box's longer side high or wide is a drawing over the
 /// box (a frame, a background), not its mark.
 pub const MARK_MOST: f32 = 1.5;
+
+/// A stroke is slanted when its shorter extent is at least this share of its longer one
+/// (about 14 degrees off the axes): the strokes of a cross, a slash or a check mark are. A
+/// stroke along an axis is a piece of a frame, a plus or a minus sign or an arrow head, which
+/// tick no box.
+pub const SLANT: f32 = 0.25;
+
+/// The strokes of a tick span at least this share of the box's side across and up: the forms'
+/// crosses span 0.55 to 0.7, a check mark two thirds. A small sign in the middle of a box (a
+/// dot of strokes, a short dash) is ink of no tick shape.
+pub const SPAN: f32 = 0.45;
+
+/// A stroke along an axis that runs at least this share of the box's side, near a side (within
+/// [`NEST`], as a box drawn twice), is the frame drawn again or a bevel: no ink in the box. A
+/// shorter piece near a side (an arrow head in a corner) is ink.
+pub const FRAME_RUN: f32 = 0.5;
+
+/// Strokes whose ends lie this share of the box's side apart meet: the two legs of a check
+/// mark, or two pieces of one stroke.
+pub const MEET: f32 = 0.1;
+
+/// Strokes whose directions differ by less than this sine (about 6 degrees) are parallel.
+pub const PARALLEL: f32 = 0.1;
+
+/// This many parallel strokes in a box are a hatching: a shade, no mark.
+pub const HATCH: usize = 3;
+
+/// Two strokes of a cross cross within this share of the box's side of its middle (across and
+/// up): a cross drawn in the box, also a little off its middle, marks it; two strokes crossing
+/// near a corner or an edge draw something else (a corner sign, a K).
+pub const MIDDLE: f32 = 0.3;
+
+/// The short leg of a check mark is at most this share of the long one: the forms draw it at
+/// half to two thirds. Two legs of about one length meeting low are a V, the sign of a list
+/// that opens, no tick.
+pub const LEG: f32 = 0.85;
+
+/// Strokes one box takes for the look at their shape; a box with more is ink of no tick shape.
+/// A tick has two or three strokes, a hatching a dozen.
+pub const MAX_LINES: usize = 64;
 
 /// Boxes one page looks at; past them the rest are not read as check boxes, and the host
 /// says so.
@@ -226,7 +288,9 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Ink]) -> (Vec<TickBox>,
         }
         let (i, j) = (square(b.x0), square(b.y0));
         let mut tick = Tick::Unchecked;
+        let mut other = false;
         let mut used = Vec::new();
+        let mut lines: Vec<([f32; 4], usize)> = Vec::new();
         for di in -2..=1 {
             for dj in -2..=1 {
                 let Some(list) = marks_at.get(&(i + di, j + dj)) else {
@@ -241,37 +305,65 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Ink]) -> (Vec<TickBox>,
                         continue;
                     }
                     let share = inside_share(&mk, &b);
-                    if kind == InkKind::Other {
-                        // A ring, a bevel or an inner edge along the frame is the box's own
-                        // drawing; any other shape in it proves no tick.
-                        let hug = HUG * short_side;
-                        let hugs = (mk.x0 - b.x0).abs() <= hug
-                            && (mk.y0 - b.y0).abs() <= hug
-                            && (b.x1 - mk.x1).abs() <= hug
-                            && (b.y1 - mk.y1).abs() <= hug;
-                        if !hugs && share >= BESIDE {
-                            used.push(m);
-                            tick = Tick::Unsure;
+                    match kind {
+                        InkKind::Other => {
+                            // A ring, a bevel or an inner edge along the frame is the box's
+                            // own drawing; any other shape in it proves no tick.
+                            let hug = HUG * short_side;
+                            let hugs = (mk.x0 - b.x0).abs() <= hug
+                                && (mk.y0 - b.y0).abs() <= hug
+                                && (b.x1 - mk.x1).abs() <= hug
+                                && (b.y1 - mk.y1).abs() <= hug;
+                            if !hugs && share >= BESIDE {
+                                used.push(m);
+                                other = true;
+                            }
                         }
-                        continue;
-                    }
-                    if share >= INSIDE {
-                        used.push(m);
-                        if tick == Tick::Unchecked {
-                            tick = Tick::Checked;
+                        InkKind::Stroke(line) => {
+                            if share >= BESIDE {
+                                lines.push((line, m));
+                            }
                         }
-                    } else if share >= BESIDE {
-                        used.push(m);
-                        tick = Tick::Unsure;
+                        InkKind::Glyph => {
+                            if share >= INSIDE {
+                                used.push(m);
+                                if tick == Tick::Unchecked {
+                                    tick = Tick::Checked;
+                                }
+                            } else if share >= BESIDE {
+                                used.push(m);
+                                tick = Tick::Unsure;
+                            }
+                        }
                     }
                 }
             }
         }
+        match drawn(&mut lines, &b, nest, again) {
+            Drawn::Nothing => {}
+            Drawn::Tick(share) => {
+                used.extend(lines.iter().map(|l| l.1));
+                if share < INSIDE {
+                    tick = Tick::Unsure;
+                } else if tick == Tick::Unchecked {
+                    tick = Tick::Checked;
+                }
+            }
+            Drawn::Other => {
+                used.extend(lines.iter().map(|l| l.1));
+                other = true;
+            }
+        }
+        if other {
+            tick = Tick::Unsure;
+        }
         used.sort_unstable();
+        used.dedup();
         out.push(TickBox {
             bounds: b,
             tick,
             marks: used,
+            other,
         });
     }
     out.sort_by(|a, b| {
@@ -283,26 +375,213 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Ink]) -> (Vec<TickBox>,
     (out, short)
 }
 
+/// What the straight strokes in a box draw (see [`drawn`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Drawn {
+    /// No stroke, or only the box's own frame and a hatching.
+    Nothing,
+    /// A cross, a check mark or a slash, with the share of its ink inside the box.
+    Tick(f32),
+    /// Strokes of no tick shape: an arrow, a plus, a polyline.
+    Other,
+}
+
+/// What the strokes `lines` (each with its index among the marks) draw in the box `b`, the
+/// frame drawn again within `nest` of its sides. Strokes of the frame and of a hatching (see
+/// [`HATCH`]) are dropped from `lines`; pieces of one stroke (on one line within `again`, see
+/// [`AGAIN`], their ends within [`MEET`]) are one. What is left is a tick
+/// when it is one slanted stroke (see [`SLANT`]), two that cross near the middle (see
+/// [`MIDDLE`]) or two that meet at their lowest point with the short leg on the left (see
+/// [`LEG`]), and spans the box (see [`SPAN`]).
+fn drawn(lines: &mut Vec<([f32; 4], usize)>, b: &Bounds, nest: f32, again: f32) -> Drawn {
+    let side = (b.x1 - b.x0).min(b.y1 - b.y0);
+    let slanted = |l: &[f32; 4]| {
+        let (dx, dy) = ((l[2] - l[0]).abs(), (l[3] - l[1]).abs());
+        dx.min(dy) >= SLANT * dx.max(dy)
+    };
+    // The frame drawn again, a bevel, an inner edge: along an axis, near a side, most of it.
+    let frame = |l: &[f32; 4]| {
+        let (dx, dy) = ((l[2] - l[0]).abs(), (l[3] - l[1]).abs());
+        if slanted(l) {
+            return false;
+        }
+        let near = |a: f32, s: f32| (a - s).abs() <= nest;
+        if dx >= dy {
+            let y = (l[1] + l[3]) / 2.0;
+            dx >= FRAME_RUN * side && (near(y, b.y0) || near(y, b.y1))
+        } else {
+            let x = (l[0] + l[2]) / 2.0;
+            dy >= FRAME_RUN * side && (near(x, b.x0) || near(x, b.x1))
+        }
+    };
+    lines.retain(|l| !frame(&l.0));
+    if lines.is_empty() {
+        return Drawn::Nothing;
+    }
+    if lines.len() > MAX_LINES {
+        return Drawn::Other;
+    }
+    work::add((lines.len() * lines.len()) as u64);
+    let meet = MEET * side;
+    let len = |l: &[f32; 4]| (l[2] - l[0]).hypot(l[3] - l[1]).max(f32::EPSILON);
+    // The sine between two strokes, and the distance of a point from the line of a stroke.
+    let sine = |a: &[f32; 4], c: &[f32; 4]| {
+        ((a[2] - a[0]) * (c[3] - c[1]) - (a[3] - a[1]) * (c[2] - c[0])).abs() / (len(a) * len(c))
+    };
+    let off = |l: &[f32; 4], x: f32, y: f32| {
+        ((l[2] - l[0]) * (y - l[1]) - (l[3] - l[1]) * (x - l[0])).abs() / len(l)
+    };
+    // Pieces of one stroke (a stroke drawn in parts, or drawn twice): parallel, on one line
+    // within half a hairline (the strokes of a hatching stand apart), touching or overlapping. They become one stroke from end to end.
+    let mut pieces: Vec<[f32; 4]> = lines.iter().map(|l| l.0).collect();
+    let mut k = 0;
+    while k < pieces.len() {
+        let mut joined = false;
+        for o in k + 1..pieces.len() {
+            let (a, c) = (pieces[k], pieces[o]);
+            if sine(&a, &c) > PARALLEL || off(&a, c[0], c[1]) > again || off(&a, c[2], c[3]) > again
+            {
+                continue;
+            }
+            // Along the stroke `a`: where each end of `c` lies.
+            let (ux, uy) = ((a[2] - a[0]) / len(&a), (a[3] - a[1]) / len(&a));
+            let at = |x: f32, y: f32| (x - a[0]) * ux + (y - a[1]) * uy;
+            let (c0, c1) = (at(c[0], c[1]), at(c[2], c[3]));
+            if c0.min(c1) > len(&a) + meet || c0.max(c1) < -meet {
+                continue;
+            }
+            let ends = [
+                (0.0, a[0], a[1]),
+                (len(&a), a[2], a[3]),
+                (c0, c[0], c[1]),
+                (c1, c[2], c[3]),
+            ];
+            let lo = ends
+                .iter()
+                .min_by(|p, q| p.0.total_cmp(&q.0))
+                .copied()
+                .unwrap_or(ends[0]);
+            let hi = ends
+                .iter()
+                .max_by(|p, q| p.0.total_cmp(&q.0))
+                .copied()
+                .unwrap_or(ends[1]);
+            pieces[k] = [lo.1, lo.2, hi.1, hi.2];
+            pieces.swap_remove(o);
+            joined = true;
+            break;
+        }
+        if !joined {
+            k += 1;
+        }
+    }
+    // A hatching: strokes with at least HATCH - 1 others parallel to them.
+    let hatched: Vec<bool> = pieces
+        .iter()
+        .map(|a| pieces.iter().filter(|c| sine(a, c) <= PARALLEL).count() >= HATCH)
+        .collect();
+    let mut hatch = hatched.iter();
+    pieces.retain(|_| !hatch.next().copied().unwrap_or(false));
+    if pieces.is_empty() {
+        return Drawn::Nothing;
+    }
+    // The extent of what is left: it must span the box, and its share inside says how sure.
+    let ext = Bounds {
+        x0: pieces
+            .iter()
+            .map(|l| l[0].min(l[2]))
+            .fold(f32::MAX, f32::min),
+        y0: pieces
+            .iter()
+            .map(|l| l[1].min(l[3]))
+            .fold(f32::MAX, f32::min),
+        x1: pieces
+            .iter()
+            .map(|l| l[0].max(l[2]))
+            .fold(f32::MIN, f32::max),
+        y1: pieces
+            .iter()
+            .map(|l| l[1].max(l[3]))
+            .fold(f32::MIN, f32::max),
+    };
+    let spans = ext.x1 - ext.x0 >= SPAN * side && ext.y1 - ext.y0 >= SPAN * side;
+    let shape = spans
+        && pieces.iter().all(slanted)
+        && match pieces.as_slice() {
+            [_] => true,
+            [a, c] => crosses(a, c, b) || check(a, c, meet),
+            _ => false,
+        };
+    if shape {
+        Drawn::Tick(inside_share(&ext, b))
+    } else {
+        Drawn::Other
+    }
+}
+
+/// Whether the strokes `a` and `c` cross each other within [`MIDDLE`] of the middle of `b`.
+fn crosses(a: &[f32; 4], c: &[f32; 4], b: &Bounds) -> bool {
+    let (rx, ry) = (a[2] - a[0], a[3] - a[1]);
+    let (sx, sy) = (c[2] - c[0], c[3] - c[1]);
+    let den = rx * sy - ry * sx;
+    if den.abs() <= f32::EPSILON {
+        return false;
+    }
+    let (qx, qy) = (c[0] - a[0], c[1] - a[1]);
+    let t = (qx * sy - qy * sx) / den;
+    let u = (qx * ry - qy * rx) / den;
+    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let (x, y) = (a[0] + t * rx, a[1] + t * ry);
+    let side = (b.x1 - b.x0).min(b.y1 - b.y0);
+    let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    (x - cx).abs() <= MIDDLE * side && (y - cy).abs() <= MIDDLE * side
+}
+
+/// Whether the strokes `a` and `c` are a check mark: they meet (ends within `meet`) at the
+/// lowest point of both, one leg goes up to the left and one up to the right, and the left one
+/// is the short one (see [`LEG`]).
+fn check(a: &[f32; 4], c: &[f32; 4], meet: f32) -> bool {
+    let ends = |l: &[f32; 4]| [((l[0], l[1]), (l[2], l[3])), ((l[2], l[3]), (l[0], l[1]))];
+    for (p, q) in ends(a) {
+        for (r, s) in ends(c) {
+            // `p` and `r` the ends that meet, `q` and `s` the free ends.
+            if (p.0 - r.0).hypot(p.1 - r.1) > meet {
+                continue;
+            }
+            let (jx, jy) = ((p.0 + r.0) / 2.0, (p.1 + r.1) / 2.0);
+            if q.1 <= jy || s.1 <= jy {
+                continue;
+            }
+            let ((lx, ly), (rx, ry)) = if q.0 < s.0 { (q, s) } else { (s, q) };
+            if lx >= jx || rx <= jx {
+                continue;
+            }
+            let left = (lx - jx).hypot(ly - jy);
+            let right = (rx - jx).hypot(ry - jy);
+            return left <= LEG * right;
+        }
+    }
+    false
+}
+
 /// Boxes of one size in a column whose gaps are at most this many body text sizes are one
 /// set of options: a column of options stands a line or two apart (a line is about 1.2
 /// sizes). A box farther down the column is of another part of the page. Boxes on one row are
 /// one set at any distance (options of a line stand a label apart).
 pub const LINK: f32 = 3.0;
 
-/// Which of the filled squares among `boxes` (`filled` says which are filled, in a dark
-/// colour) are boxes ticked by filling them, at the body size `body`. A filled square is a
-/// ticked box only within a set of options of its size (on its row, or down its column within
-/// [`LINK`]) in which the filled ones are fewer than the others: a row or a column of squares
-/// that are mostly filled is a list of bullets or a scale of dots, and a lone filled square is
-/// a bullet. One empty box of the size elsewhere on the page turns no bullet into a box.
+/// The sets of options among `boxes` at the body size `body`: for each box the index of the
+/// first box of its set. A set is the boxes of one size (within [`NEST`]) on one row, or down
+/// one column with gaps of at most [`LINK`]. A host reads a box by its set: a filled square is
+/// a ticked box among empty ones and a bullet among filled ones (see [`filled_ticks`]), and a
+/// square with ink of no tick shape is a box only among other boxes.
 ///
 /// Each box is linked to the next boxes along its row and down its column (up to eight, the
 /// boxes of a row of options with other sizes between), so the work grows with the boxes.
-pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
+pub fn option_sets(boxes: &[Bounds], body: f32) -> Vec<usize> {
     let n = boxes.len();
-    if !filled.iter().any(|f| *f) {
-        return vec![false; n];
-    }
     let nest = NEST * body;
     let same_size = |a: &Bounds, b: &Bounds| {
         ((a.x1 - a.x0) - (b.x1 - b.x0)).abs() <= nest
@@ -364,10 +643,24 @@ pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
             }
         }
     }
+    (0..n).map(|k| root(&mut set, k)).collect()
+}
+
+/// Which of the filled squares among `boxes` (`filled` says which are filled, in a dark
+/// colour) are boxes ticked by filling them, at the body size `body`. A filled square is a
+/// ticked box only within a set of options (see [`option_sets`]) in which the filled ones are
+/// fewer than the others: a row or a column of squares that are mostly filled is a list of
+/// bullets or a scale of dots, and a lone filled square is no set of options. One empty box of
+/// the size elsewhere on the page turns no bullet into a box.
+pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
+    let n = boxes.len();
+    if !filled.iter().any(|f| *f) {
+        return vec![false; n];
+    }
+    let set = option_sets(boxes, body);
     let mut count: HashMap<usize, (usize, usize)> = HashMap::new();
     for (k, &full) in filled.iter().enumerate().take(n) {
-        let r = root(&mut set, k);
-        let c = count.entry(r).or_default();
+        let c = count.entry(set[k]).or_default();
         c.0 += 1;
         if full {
             c.1 += 1;
@@ -375,7 +668,7 @@ pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
     }
     (0..n)
         .map(|k| {
-            let (all, full) = count[&root(&mut set, k)];
+            let (all, full) = count[&set[k]];
             filled[k] && 2 * full < all
         })
         .collect()
@@ -599,13 +892,15 @@ mod tests {
         Bounds { x0, y0, x1, y1 }
     }
 
-    /// `marks` as strokes.
+    /// `marks` as crosses: two strokes from corner to corner of each.
     fn strokes(marks: &[Bounds]) -> Vec<Ink> {
         marks
             .iter()
-            .map(|&b| Ink {
-                b,
-                kind: InkKind::Stroke,
+            .flat_map(|b| {
+                [
+                    Ink::stroke(b.x0, b.y0, b.x1, b.y1),
+                    Ink::stroke(b.x0, b.y1, b.x1, b.y0),
+                ]
             })
             .collect()
     }
@@ -688,7 +983,10 @@ mod tests {
         // A box inside it, past the nest, is its mark (see
         // `a_box_inside_a_box_is_no_box_of_its_own`).
         let far = b(102.5, 102.5, 105.5, 105.5);
-        assert_eq!(ticks_at(5.0, &[eight(), far], &[far]), [Tick::Checked]);
+        assert_eq!(
+            ticks_at(5.0, &[eight(), far], &[b(101.0, 101.0, 107.0, 107.0)]),
+            [Tick::Checked]
+        );
     }
 
     /// Ink of another kind than a stroke, a glyph or a fill: along the frame (each side within
@@ -769,6 +1067,217 @@ mod tests {
             filled_ticks(&column(27.1), &[false, true, false], 9.0),
             [false; 3]
         );
+    }
+
+    /// The state of the 8 point box at (100, 100) at body size 9 with the strokes `lines`, and
+    /// whether it holds ink of no tick shape.
+    fn drawn_in(lines: &[[f32; 4]]) -> (Tick, bool) {
+        let ink: Vec<Ink> = lines
+            .iter()
+            .map(|l| Ink::stroke(l[0], l[1], l[2], l[3]))
+            .collect();
+        let found = check_boxes(&[eight()], 9.0, &ink).0;
+        (found[0].tick, found[0].other)
+    }
+
+    const TICKED: (Tick, bool) = (Tick::Checked, false);
+    const EMPTY: (Tick, bool) = (Tick::Unchecked, false);
+    const OTHER: (Tick, bool) = (Tick::Unsure, true);
+
+    /// One slanted stroke, a cross and a check mark are ticks, also drawn in pieces or twice;
+    /// an arrow (a stroke with a head of two short lines), a plus, a V and a polyline are not.
+    #[test]
+    fn the_strokes_in_a_box_tick_it_by_their_shape() {
+        assert_eq!(drawn_in(&[[101.0, 101.0, 107.0, 107.0]]), TICKED);
+        assert_eq!(
+            drawn_in(&[[101.0, 101.0, 107.0, 107.0], [101.0, 107.0, 107.0, 101.0]]),
+            TICKED
+        );
+        // A cross of four pieces from its middle, and one drawn twice.
+        assert_eq!(
+            drawn_in(&[
+                [104.0, 104.0, 101.0, 101.0],
+                [104.0, 104.0, 107.0, 107.0],
+                [104.0, 104.0, 101.0, 107.0],
+                [104.0, 104.0, 107.0, 101.0],
+            ]),
+            TICKED
+        );
+        assert_eq!(
+            drawn_in(&[
+                [101.0, 101.0, 107.0, 107.0],
+                [101.0, 107.0, 107.0, 101.0],
+                [107.0, 107.0, 101.0, 101.0],
+            ]),
+            TICKED
+        );
+        let check = [[101.6, 104.0, 103.2, 101.6], [103.2, 101.6, 106.8, 107.2]];
+        assert_eq!(drawn_in(&check), TICKED);
+        // The same check mirrored: the short leg on the right is no check mark.
+        let m = |x: f32| 208.0 - x;
+        let mirrored = [
+            [m(101.6), 104.0, m(103.2), 101.6],
+            [m(103.2), 101.6, m(106.8), 107.2],
+        ];
+        assert_eq!(drawn_in(&mirrored), OTHER);
+        let arrow = [
+            [101.0, 101.0, 107.0, 107.0],
+            [104.0, 107.0, 107.0, 107.0],
+            [107.0, 107.0, 107.0, 104.0],
+        ];
+        assert_eq!(drawn_in(&arrow), OTHER);
+        let plus = [[104.0, 101.5, 104.0, 106.5], [101.5, 104.0, 106.5, 104.0]];
+        assert_eq!(drawn_in(&plus), OTHER);
+        let zigzag = [
+            [101.0, 101.0, 103.0, 107.0],
+            [103.0, 107.0, 105.0, 101.0],
+            [105.0, 101.0, 107.0, 107.0],
+        ];
+        assert_eq!(drawn_in(&zigzag), OTHER);
+        assert_eq!(drawn_in(&[]), EMPTY);
+    }
+
+    /// [`SLANT`] both ways: a cross of strokes 0.26 off the axes is a cross; 0.24 off, a plus
+    /// turned a little.
+    #[test]
+    fn the_strokes_of_a_tick_are_slanted() {
+        let cross = |r: f32| {
+            [
+                [101.0, 104.0 - 3.0 * r, 107.0, 104.0 + 3.0 * r],
+                [104.0 + 3.0 * r, 101.0, 104.0 - 3.0 * r, 107.0],
+            ]
+        };
+        assert_eq!(drawn_in(&cross(0.26)), TICKED);
+        assert_eq!(drawn_in(&cross(0.24)), OTHER);
+    }
+
+    /// [`SPAN`] both ways: a cross 0.46 of the side across is a tick, 0.44 a small sign.
+    #[test]
+    fn a_tick_spans_the_box() {
+        let cross = |share: f32| {
+            let h = 4.0 * share;
+            [
+                [104.0 - h, 104.0 - h, 104.0 + h, 104.0 + h],
+                [104.0 - h, 104.0 + h, 104.0 + h, 104.0 - h],
+            ]
+        };
+        assert_eq!(drawn_in(&cross(0.46)), TICKED);
+        assert_eq!(drawn_in(&cross(0.44)), OTHER);
+    }
+
+    /// [`FRAME_RUN`] both ways: a line along the bottom half a point in, over 0.51 of the side,
+    /// is the frame drawn again; over 0.49 it is a piece of ink beside a cross.
+    #[test]
+    fn a_line_along_a_side_is_the_frame() {
+        let with = |run: f32| {
+            [
+                [101.0, 101.0, 107.0, 107.0],
+                [101.0, 107.0, 107.0, 101.0],
+                [101.0, 100.5, 101.0 + 8.0 * run, 100.5],
+            ]
+        };
+        assert_eq!(drawn_in(&with(0.51)), TICKED);
+        assert_eq!(drawn_in(&with(0.49)), OTHER);
+        // The frame alone, drawn again inside: no ink.
+        assert_eq!(
+            drawn_in(&[
+                [100.5, 100.5, 107.5, 100.5],
+                [107.5, 100.5, 107.5, 107.5],
+                [107.5, 107.5, 100.5, 107.5],
+                [100.5, 107.5, 100.5, 100.5],
+            ]),
+            EMPTY
+        );
+    }
+
+    /// [`MEET`] both ways: the legs of a check mark 0.7 points apart (under 0.8 of 8) meet,
+    /// 0.9 points apart they do not; the pieces of a slash the same.
+    #[test]
+    fn strokes_meet_when_their_ends_are_close() {
+        let check = |gap: f32| {
+            [
+                [101.6, 104.0, 103.2, 101.6],
+                [103.2 + gap, 101.6, 106.8, 107.2],
+            ]
+        };
+        assert_eq!(drawn_in(&check(0.7)), TICKED);
+        assert_eq!(drawn_in(&check(0.9)), OTHER);
+        let slash = |gap: f32| {
+            let g = gap / std::f32::consts::SQRT_2;
+            [
+                [101.0, 101.0, 104.0, 104.0],
+                [104.0 + g, 104.0 + g, 107.0, 107.0],
+            ]
+        };
+        assert_eq!(drawn_in(&slash(0.7)), TICKED);
+        assert_eq!(drawn_in(&slash(0.9)), OTHER);
+    }
+
+    /// [`HATCH`] and [`PARALLEL`] both ways: three parallel strokes are a hatching, no ink; two
+    /// are ink of no tick shape, and so are three when one is turned by a sine of 0.12 (0.08
+    /// still is a hatching). A cross over a hatching ticks the box.
+    #[test]
+    fn parallel_strokes_are_a_hatching() {
+        let line = |c: f32, sine: f32| {
+            let cos = (1.0 - sine * sine).sqrt();
+            // Along the rising diagonal turned by `sine`, through (104 + c, 104 - c).
+            let r = std::f32::consts::FRAC_1_SQRT_2;
+            let (ux, uy) = ((cos - sine) * r, (cos + sine) * r);
+            let (mx, my) = (104.0 + c, 104.0 - c);
+            [mx - 2.5 * ux, my - 2.5 * uy, mx + 2.5 * ux, my + 2.5 * uy]
+        };
+        let hatch = |turn: f32| [line(-1.5, 0.0), line(0.0, 0.0), line(1.5, turn)];
+        assert_eq!(drawn_in(&hatch(0.0)), EMPTY);
+        assert_eq!(drawn_in(&hatch(0.08)), EMPTY);
+        assert_eq!(drawn_in(&hatch(0.12)), OTHER);
+        assert_eq!(drawn_in(&hatch(0.0)[..2]), OTHER);
+        let mut crossed = hatch(0.0).to_vec();
+        crossed.extend([[101.0, 107.0, 107.0, 101.0], [101.5, 101.0, 106.5, 107.0]]);
+        assert_eq!(drawn_in(&crossed), TICKED);
+    }
+
+    /// [`MIDDLE`] both ways: a cross whose strokes cross 2.3 points right of the box's middle
+    /// (under 0.3 of 8) is a cross; 2.5 points right, a sign at the edge.
+    #[test]
+    fn a_cross_crosses_near_the_middle() {
+        let cross = |d: f32| {
+            let (x0, x1) = (104.0 + d - 1.9, 104.0 + d + 1.9);
+            [[x0, 102.1, x1, 105.9], [x0, 105.9, x1, 102.1]]
+        };
+        assert_eq!(drawn_in(&cross(2.3)), TICKED);
+        assert_eq!(drawn_in(&cross(2.5)), OTHER);
+    }
+
+    /// [`LEG`] both ways: a check mark whose short leg is 0.84 of the long one is one; at 0.86
+    /// its legs are about even, a V.
+    #[test]
+    fn a_check_mark_has_a_short_leg() {
+        let check = |ratio: f32| {
+            let short = ratio * 4.0f32.hypot(6.5);
+            let (ux, uy) = (-1.0 / 5.0f32.sqrt(), 2.0 / 5.0f32.sqrt());
+            [
+                [103.5 + short * ux, 101.0 + short * uy, 103.5, 101.0],
+                [103.5, 101.0, 107.5, 107.5],
+            ]
+        };
+        assert_eq!(drawn_in(&check(0.84)), TICKED);
+        assert_eq!(drawn_in(&check(0.86)), OTHER);
+    }
+
+    /// [`MAX_LINES`] both ways: 64 short level dashes are a hatching; 65 are past the look.
+    #[test]
+    fn many_strokes_in_a_box_are_no_tick() {
+        let dashes = |n: usize| -> Vec<[f32; 4]> {
+            (0..n)
+                .map(|k| {
+                    let (row, col) = ((k / 4) as f32, (k % 4) as f32);
+                    let (x, y) = (100.8 + 1.8 * col, 101.0 + 0.3 * row);
+                    [x, y, x + 0.5, y]
+                })
+                .collect()
+        };
+        assert_eq!(drawn_in(&dashes(64)), EMPTY);
+        assert_eq!(drawn_in(&dashes(65)), OTHER);
     }
 
     /// A smaller box drawn inside a box (a square filled in it) is no box of its own.

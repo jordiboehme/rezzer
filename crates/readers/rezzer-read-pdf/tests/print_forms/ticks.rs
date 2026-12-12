@@ -156,6 +156,21 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
     let fu = b.add(format!(
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {cmap} 0 R >>"
     ));
+    // The same font with a descriptor whose cap height is the em square (`/FC`), and one
+    // whose cap height is past it (`/FD`), which is no cap height to measure by.
+    let described = |b: &mut common::Builder, cap: u32| {
+        let desc = b.add(format!(
+            "<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 \
+             /FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Ascent 718 /Descent -207 \
+             /CapHeight {cap} /StemV 88 >>"
+        ));
+        b.add(format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {cmap} 0 R \
+             /FontDescriptor {desc} 0 R >>"
+        ))
+    };
+    let fc = described(&mut b, 1000);
+    let fd = described(&mut b, 1200);
     let xm = b.stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 8 8.4] /Resources << >>",
         b"q 1 1 6 6.4 re W n 0.8 w 1.8 1.8 m 6.2 6.6 l 1.8 6.6 m 6.2 1.8 l s Q",
@@ -187,7 +202,7 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
         fields.extend(annots.iter().cloned());
         let kid = b.add(format!(
             "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {} {}] \
-             /Resources << /Font << /F1 {f1} 0 R /FZ {fz} 0 R /FU {fu} 0 R >> /XObject << /Xm {xm} 0 R >> >> \
+             /Resources << /Font << /F1 {f1} 0 R /FZ {fz} 0 R /FU {fu} 0 R /FC {fc} 0 R /FD {fd} 0 R >> /XObject << /Xm {xm} 0 R >> >> \
              /Contents {stream} 0 R /Annots [{}] >>",
             595.0 * s,
             842.0 * s,
@@ -437,7 +452,8 @@ fn a_box_without_a_label_says_so() {
 }
 
 /// A comb field (a box a character, the boxes touching) holding one `X` is a value, not a
-/// ticked box; a filled dark square before a line is a bullet, not an empty box.
+/// ticked box; a lone filled dark square before a line may be a bullet or a ticked box: it
+/// reads unsure, never empty or checked.
 #[test]
 fn comb_cells_and_filled_squares_are_no_check_boxes() {
     let mut content = text(60.0, 650.0, "Code");
@@ -452,9 +468,9 @@ fn comb_cells_and_filled_squares_are_no_check_boxes() {
     content += &text(60.0 + SIDE + 4.0, 620.0, "Wexa vorn");
     let out = read(&sheets(&[Sheet::new(content)]));
     let md = common::markdown(&out);
-    assert_eq!(states(&out), [0, 0, 0], "{md}");
+    assert_eq!(states(&out), [0, 0, 1], "{md}");
     assert!(!md.contains("[x]") && !md.contains("[ ]"), "{md}");
-    assert!(md.contains("Wexa vorn"), "{md}");
+    assert!(md.contains("[?] Wexa vorn"), "{md}");
 }
 
 /// A drawn box under a check box field of the form is the field's: the form lists its value,
@@ -493,13 +509,44 @@ fn a_check_stroke_or_a_filled_box_reads_checked() {
     }
 }
 
-/// A filled square with no empty box of its size on the page is a bullet, not a ticked box.
+/// A filled square with no box of its size beside it may be a ticked box or a bullet: with a
+/// label beside it, it reads unsure; without one it is no box.
 #[test]
-fn a_lone_filled_square_is_no_ticked_box() {
+fn a_lone_filled_square_reads_unsure_only_with_a_label() {
     let content =
         check_box(60.0, 649.5, Tick::Filled) + &text(60.0 + SIDE + 4.0, 650.0, "Wexa vorn");
     let out = read(&sheets(&[Sheet::new(content)]));
+    assert_eq!(states(&out), [0, 0, 1], "{}", common::markdown(&out));
+    let out = read(&sheets(&[Sheet::new(check_box(
+        300.0,
+        600.0,
+        Tick::Filled,
+    ))]));
     assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
+}
+
+/// A tick glyph is as high as its font's capitals: the cap height of the font's descriptor
+/// when it gives one within the em square, else 0.72 of the size. A check sign set high in its
+/// box lies inside it at the cap height of Helvetica (0.72) and sticks out at the cap height of
+/// the em square (`/FC`); a cap height past the em square (`/FD`) is not taken.
+#[test]
+fn a_tick_glyph_is_measured_by_its_fonts_cap_height() {
+    for (font, rise, want) in [
+        ("FU", 3.5, "[x]"),
+        ("FC", 3.5, "[?]"),
+        ("FC", 1.0, "[x]"),
+        ("FD", 3.5, "[x]"),
+    ] {
+        let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+            check_box(x, y, Tick::Empty)
+                + &if k == 3 {
+                    show(font, SIZE * 0.8, x + 1.0, y + rise, "3")
+                } else {
+                    String::new()
+                }
+        }))]));
+        assert_row(&out, ["[ ]", "[ ]", "[ ]", want]);
+    }
 }
 
 /// Boxes of other sizes than the measured forms' (two thirds of the text size, and one and a
@@ -633,39 +680,162 @@ fn a_bevel_along_the_frame_is_no_mark() {
     assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
 }
 
-/// A circle drawn in a square (an icon in a frame) is no proof of a tick: the box reads unsure,
-/// never checked.
+/// A circle drawn in a square (an icon in a frame) is no proof of a tick. Alone, with its text
+/// beside it, the square is no check box at all: it stays as drawn and its text is plain text.
+/// Among empty boxes of its size it is a box whose ink says nothing: it reads unsure, never
+/// checked.
 #[test]
-fn an_icon_in_a_square_reads_unsure() {
-    let (x, y, r) = (60.0f32, 649.5f32, 2.5f32);
-    let (cx, cy, k) = (x + 4.0, y + 4.0, 0.552 * r);
-    let content = format!(
-        "q 0 G 0.5 w {x} {y} 8 8 re S {} {cy} m {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c \
-         {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c S Q\n",
-        cx + r,
-        cx + r,
-        cy + k,
-        cx + k,
-        cy + r,
-        cy + r,
-        cx - k,
-        cy + r,
-        cx - r,
-        cy + k,
-        cx - r,
-        cx - r,
-        cy - k,
-        cx - k,
-        cy - r,
-        cy - r,
-        cx + k,
-        cy - r,
-        cx + r,
-        cy - k,
-        cx + r
-    ) + &text(x + SIDE + 4.0, 650.0, "Call the vorn office");
+fn an_icon_in_a_square_is_no_box_alone_and_unsure_among_boxes() {
+    let ring = |x: f32, y: f32| {
+        let (cx, cy, r) = (x + 4.0, y + 4.0, 2.5f32);
+        let k = 0.552 * r;
+        format!(
+            "q 0 G 0.5 w {x} {y} 8 8 re S {} {cy} m {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c \
+             {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c S Q\n",
+            cx + r,
+            cx + r,
+            cy + k,
+            cx + k,
+            cy + r,
+            cy + r,
+            cx - k,
+            cy + r,
+            cx - r,
+            cy + k,
+            cx - r,
+            cx - r,
+            cy - k,
+            cx - k,
+            cy - r,
+            cy - r,
+            cx + k,
+            cy - r,
+            cx + r,
+            cy - k,
+            cx + r
+        )
+    };
+    let content = ring(60.0, 649.5) + &text(60.0 + SIDE + 4.0, 650.0, "Call the vorn office");
     let out = read(&sheets(&[Sheet::new(content)]));
-    assert_eq!(states(&out), [0, 0, 1], "{}", common::markdown(&out));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 0, 0], "{md}");
+    assert!(md.contains("Call the vorn office"), "{md}");
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+        if k == 2 {
+            ring(x, y)
+        } else {
+            check_box(x, y, Tick::Empty)
+        }
+    }))]));
+    assert_row(&out, ["[ ]", "[ ]", "[?]", "[ ]"]);
+}
+
+/// An arrow of straight strokes in a square (the sign of a link to a web page: a slanted line
+/// and a head of two short lines at its end) is no tick shape. Alone, with its text, the
+/// square is no check box. The same for a larger arrow over most of the square and for a plus
+/// sign in a square (the button that opens a part of a list); among empty boxes such a square
+/// reads unsure.
+#[test]
+fn an_arrow_or_a_plus_in_a_square_is_no_tick() {
+    // The arrow of the side `s` from the corner at `(x, y)` shifted by `d`, its head `h` long.
+    let arrow = |x: f32, y: f32, d: f32, s: f32, h: f32| {
+        format!(
+            "q 0 G 0.5 w {x} {y} 8 8 re S Q\nq 0 G 0.7 w {} {} m {} {} l S {} {} m {} {} l {} {} \
+             l S Q\n",
+            x + d,
+            y + d,
+            x + d + s,
+            y + d + s,
+            x + d + s - h,
+            y + d + s,
+            x + d + s,
+            y + d + s,
+            x + d + s,
+            y + d + s - h
+        )
+    };
+    let plus = |x: f32, y: f32| {
+        format!(
+            "q 0 G 0.5 w {x} {y} 8 8 re S Q\nq 0 G 0.7 w {} {} m {} {} l {} {} m {} {} l S Q\n",
+            x + 4.0,
+            y + 1.5,
+            x + 4.0,
+            y + 6.5,
+            x + 1.5,
+            y + 4.0,
+            x + 6.5,
+            y + 4.0
+        )
+    };
+    type Draw = Box<dyn Fn(f32, f32) -> String>;
+    let icons: [(&str, Draw); 3] = [
+        (
+            "the measured arrow",
+            Box::new(move |x, y| arrow(x, y, 2.0, 4.0, 2.5)),
+        ),
+        (
+            "a larger arrow",
+            Box::new(move |x, y| arrow(x, y, 1.0, 6.0, 3.0)),
+        ),
+        ("a plus", Box::new(plus)),
+    ];
+    for (what, icon) in &icons {
+        let content = icon(60.0, 649.5) + &text(72.0, 650.0, "Open the vorn web page");
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [0, 0, 0], "{what}: {md}");
+        assert!(md.contains("Open the vorn web page"), "{what}: {md}");
+        let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+            if k == 1 {
+                icon(x, y)
+            } else {
+                check_box(x, y, Tick::Empty)
+            }
+        }))]));
+        assert_row(&out, ["[ ]", "[?]", "[ ]", "[ ]"]);
+    }
+}
+
+/// A box shaded by hatching (three or more parallel strokes, here as the measured forms draw
+/// it, steep the other way, and level) is a shaded box, no mark: it reads empty. A cross over
+/// the hatching still ticks it.
+#[test]
+fn hatched_boxes_are_shaded_not_ticked() {
+    let frame = |x: f32, y: f32| format!("q 0 G 1 g 0.25 w {x} {y} 8 8 re B Q\n");
+    let lines = |x: f32, y: f32, l: &[[f32; 4]]| {
+        let mut out = String::from("q 0 G 0.3 w ");
+        for [a, b, c, d] in l {
+            out += &format!("{} {} m {} {} l ", x + a, y + b, x + c, y + d);
+        }
+        out + "S Q\n"
+    };
+    let hatches: [&[[f32; 4]]; 3] = [
+        &[
+            [0.0, 4.0, 4.0, 8.0],
+            [0.0, 0.0, 8.0, 8.0],
+            [4.0, 0.0, 8.0, 4.0],
+        ],
+        &[
+            [1.5, 7.25, 3.5, 1.25],
+            [3.0, 7.25, 5.0, 1.25],
+            [4.5, 7.25, 6.5, 1.25],
+        ],
+        &[
+            [1.0, 2.5, 7.0, 2.5],
+            [1.0, 4.0, 7.0, 4.0],
+            [1.0, 5.5, 7.0, 5.5],
+        ],
+    ];
+    for hatch in hatches {
+        let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, _| {
+            frame(x, y) + &lines(x, y, hatch)
+        }))]));
+        assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
+        let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+            frame(x, y) + &lines(x, y, hatch) + &if k == 3 { cross(x, y) } else { String::new() }
+        }))]));
+        assert_row(&out, ["[ ]", "[ ]", "[ ]", "[x]"]);
+    }
 }
 
 /// Square bullets down a list are no ticked boxes, also when an empty check box of their size
@@ -685,23 +855,36 @@ fn square_bullets_beside_an_empty_box_are_no_ticked_boxes() {
     assert!(md.contains("[ ] Send me the plan"), "{md}");
 }
 
-/// Boxes shaded in a middle gray read unsure: a shade is not a clear mark and not a clear
-/// empty box. A shade near white reads empty; a box filled near black among white ones reads
-/// checked. The two ends of the ramp, both ways.
+/// A box's own fill is its ground, whatever its tone: shaded in a middle gray, near white or
+/// at 75 percent it reads empty. Filled at 85 percent black and darker it is a box filled in
+/// black, ticked among white ones: the limit of ink (0.8 dark) both ways. A smaller middle gray square
+/// inside a white box is ink separate from its ground, but no tick shape: unsure.
 #[test]
 fn a_shaded_box_reads_by_its_darkness() {
     let shaded = |levels: [f32; 4]| {
         row_drawn(move |x, y, k| format!("q 0 G {} g 0.25 w {x} {y} 8 8 re B Q\n", levels[k]))
     };
     let out = read(&sheets(&[Sheet::new(shaded([0.45, 0.45, 0.45, 1.0]))]));
-    assert_row(&out, ["[?]", "[?]", "[?]", "[ ]"]);
-    let out = read(&sheets(&[Sheet::new(shaded([0.85, 1.0, 1.0, 1.0]))]));
     assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
-    let out = read(&sheets(&[Sheet::new(shaded([0.7, 1.0, 1.0, 1.0]))]));
-    assert_row(&out, ["[?]", "[ ]", "[ ]", "[ ]"]);
-    let out = read(&sheets(&[Sheet::new(shaded([0.1, 1.0, 1.0, 1.0]))]));
-    assert_row(&out, ["[x]", "[ ]", "[ ]", "[ ]"]);
-    let out = read(&sheets(&[Sheet::new(shaded([0.3, 1.0, 1.0, 1.0]))]));
+    for (level, want) in [
+        (0.85, "[ ]"),
+        (0.7, "[ ]"),
+        (0.3, "[ ]"),
+        (0.25, "[ ]"),
+        (0.15, "[x]"),
+        (0.1, "[x]"),
+    ] {
+        let out = read(&sheets(&[Sheet::new(shaded([level, 1.0, 1.0, 1.0]))]));
+        assert_row(&out, [want, "[ ]", "[ ]", "[ ]"]);
+    }
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+        check_box(x, y, Tick::Empty)
+            + &if k == 0 {
+                format!("q 0.5 g {} {} 4 4 re f Q\n", x + 2.0, y + 2.0)
+            } else {
+                String::new()
+            }
+    }))]));
     assert_row(&out, ["[?]", "[ ]", "[ ]", "[ ]"]);
 }
 

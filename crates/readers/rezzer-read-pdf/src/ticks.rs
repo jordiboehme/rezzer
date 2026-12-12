@@ -320,13 +320,14 @@ pub(crate) fn darkness([r, g, b, a]: [u8; 4]) -> f32 {
     (1.0 - luma) * f32::from(a) / 255.0
 }
 
-/// A fill at most this dark is light, the ground of an empty box: the tints forms lay under
-/// boxes and fields stay at a quarter (75 percent gray and lighter).
+/// A square in a box at most this dark is a tint, no ink: the tints forms lay under boxes and
+/// fields stay at a quarter (75 percent gray and lighter).
 pub(crate) const LIGHT: f32 = 0.25;
 
 /// A fill at least this dark is ink: black, and the dark grays a print gives for black (80
-/// percent and darker). Between [`LIGHT`] and this a box is shaded, neither clearly empty nor
-/// clearly marked: it reads unsure, a soft ramp instead of one cut.
+/// percent and darker). A box's own fill short of it is a shade, the box's body; a square in a
+/// box between [`LIGHT`] and this is a middle tone on its ground, ink of no tick shape: it reads
+/// unsure, a soft ramp instead of one cut.
 pub(crate) const DARK: f32 = 0.8;
 
 /// A fill over at least this share of a box's inside is the box's ground (its own fill); a
@@ -362,14 +363,59 @@ pub(crate) fn straight_strokes(path: &kurbo::BezPath) -> bool {
     true
 }
 
+/// The straight pieces of `path` drawn with `transform`, each from one end to the other, handed
+/// to `keep`: its lines, and the line that closes a subpath. Curves are left out; they are ink
+/// of another kind.
+pub(crate) fn straight_pieces(
+    path: &kurbo::BezPath,
+    transform: kurbo::Affine,
+    keep: &mut dyn FnMut([f32; 4]),
+) {
+    use kurbo::{PathEl, Point};
+    let (mut start, mut at) = (Point::ZERO, Point::ZERO);
+    let mut line = |a: Point, b: Point| {
+        if a != b {
+            keep([a.x as f32, a.y as f32, b.x as f32, b.y as f32]);
+        }
+    };
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                start = transform * p;
+                at = start;
+            }
+            PathEl::LineTo(p) => {
+                let p = transform * p;
+                line(at, p);
+                at = p;
+            }
+            PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => at = transform * p,
+            PathEl::ClosePath => {
+                line(at, start);
+                at = start;
+            }
+        }
+    }
+}
+
+/// The height of a font's capitals as a share of its size, from the `CapHeight` of its
+/// descriptor (in thousandths of the size): taken when it lies within the em square. A larger
+/// value is in other units (a Type 3 font) or broken, and none is taken.
+pub(crate) fn cap_share(cap_height: Option<f32>) -> Option<f32> {
+    cap_height
+        .map(|c| c / 1000.0)
+        .filter(|c| *c > 0.0 && *c <= 1.0)
+}
+
 /// What the fills of a box say about it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Ground {
-    /// No fill, or a light one: the ink on it tells the state.
+    /// No fill, or one short of [`DARK`] in any tone: the box's body, and the ink on it tells
+    /// the state. A shade is no mark.
     Light,
     /// Filled dark all over: ticked by filling it, or a bullet (see [`ticks::filled_ticks`]).
     Dark,
-    /// Shaded in a middle tone, or a middle tone on it: unsure.
+    /// A square in a middle tone on its ground: ink apart from the ground, of no tick shape.
     Shaded,
     /// A dark fill on its light ground: ticked.
     Ink,
@@ -410,8 +456,6 @@ fn ground_of(b: &Bounds, fills: &[(usize, &Fill)], nest: f32) -> Ground {
     }
     if ground >= DARK {
         Ground::Dark
-    } else if ground > LIGHT {
-        Ground::Shaded
     } else if ink >= DARK {
         Ground::Ink
     } else if ink > LIGHT {
@@ -468,6 +512,11 @@ fn phrase(
     (!out.is_empty()).then_some(out)
 }
 
+/// Straight strokes one page keeps for the look at check boxes: a form of check boxes draws a
+/// few for each box and its frame, a ruled table a few for each cell. Past this many the page
+/// is a drawing, and its boxes are not read (the strokes that would tick them may be lost).
+pub(crate) const MAX_STROKES: usize = 32_768;
+
 /// Fills one page keeps for the look at check boxes: a check box is filled at most twice (a
 /// frame and its inside); past this many squares the rest count as not filled.
 pub(crate) const MAX_FILLS: usize = 8_192;
@@ -479,9 +528,17 @@ pub(crate) struct TickInput<'a> {
     pub boxes: &'a [Bounds],
     pub body: f32,
     /// The drawn paths of the page that are no rule (strokes, curves): the ink that may tick
-    /// a box, and for each whether it is straight strokes (see [`straight_strokes`]).
+    /// a box, and for each whether it is straight strokes (see [`straight_strokes`]). Those
+    /// are read by their strokes, which `strokes` holds.
     pub shapes: &'a [[f32; 4]],
     pub shape_strokes: &'a [bool],
+    /// The straight strokes the page draws, each from one end to the other, at most
+    /// [`MAX_STROKES`], and whether more were drawn: the engine reads a tick by their shape.
+    pub strokes: &'a [[f32; 4]],
+    pub strokes_cut: bool,
+    /// The cap height share of the font of a glyph that may tick a box, by its place (`x` and
+    /// `y` as bits), when the font's descriptor gives one (see [`cap_share`]).
+    pub tick_caps: &'a std::collections::HashMap<(u32, u32), f32>,
     /// The about square rectangles the page fills, in the order drawn: the ground of a box,
     /// and a square filled in it (see [`Ground`]).
     pub fills: &'a [Fill],
@@ -552,15 +609,21 @@ fn place_on_line(
         .unwrap_or(near)
 }
 
+/// The cap height of a font, as a share of its size, when its descriptor gives none: the
+/// standard fonts' (Helvetica 0.718, Times 0.662, ZapfDingbats' check marks about 0.7). The
+/// fonts that set tick glyphs without a descriptor are the standard ones.
+pub(crate) const CAP: f32 = 0.72;
+
 /// The ink box of an upright glyph: its advance (half its size when the font gives none) from
-/// its baseline to a cap height above it (0.72 of its size, as a cross or a check mark is set).
-pub(crate) fn glyph_ink(g: &Gl) -> Bounds {
+/// its baseline to the cap height of its font above it (`cap`, as a share of its size, or
+/// [`CAP`] when the font gives none), as a cross or a check mark is set.
+pub(crate) fn glyph_ink(g: &Gl, cap: Option<f32>) -> Bounds {
     let w = g.adv.unwrap_or(0.5 * g.size).max(0.0);
     Bounds {
         x0: g.x,
         y0: g.y,
         x1: g.x + w,
-        y1: g.y + 0.72 * g.size,
+        y1: g.y + cap.unwrap_or(CAP) * g.size,
     }
 }
 
@@ -594,62 +657,114 @@ pub(crate) fn read_page(
         .filter(|b| !in_widget(b))
         .copied()
         .collect();
+    // The shapes that are not straight strokes are ink of no tick shape; the straight strokes
+    // are read one by one, by the shape they draw together.
     let mut marks: Vec<ticks::Ink> = input
         .shapes
         .iter()
         .enumerate()
-        .map(|(k, s)| ticks::Ink {
+        .filter(|(k, _)| !input.shape_strokes.get(*k).copied().unwrap_or(false))
+        .map(|(_, s)| ticks::Ink {
             b: Bounds {
                 x0: s[0],
                 y0: s[1],
                 x1: s[2],
                 y1: s[3],
             },
-            kind: if input.shape_strokes.get(k).copied().unwrap_or(false) {
-                ticks::InkKind::Stroke
-            } else {
-                ticks::InkKind::Other
-            },
+            kind: ticks::InkKind::Other,
         })
         .collect();
+    marks.extend(
+        input
+            .strokes
+            .iter()
+            .map(|l| ticks::Ink::stroke(l[0], l[1], l[2], l[3])),
+    );
     let shapes = marks.len();
-    marks.extend(input.tick_glyphs.iter().map(|&k| ticks::Ink {
-        b: glyph_ink(&glyphs[k]),
-        kind: ticks::InkKind::Glyph,
+    marks.extend(input.tick_glyphs.iter().map(|&k| {
+        ticks::Ink {
+            b: glyph_ink(
+                &glyphs[k],
+                input
+                    .tick_caps
+                    .get(&(glyphs[k].x.to_bits(), glyphs[k].y.to_bits()))
+                    .copied(),
+            ),
+            kind: ticks::InkKind::Glyph,
+        }
     }));
     let glyph_marks = shapes..marks.len();
     let (mut found, short) = ticks::check_boxes(&boxes, input.body, &marks);
-    // The fills of each box: a light ground leaves the state to the ink on it, a shade makes
-    // it unsure, a dark square on a light ground ticks it. A box filled dark all over is
-    // ticked only in a set of options where fewer are filled; else it is a bullet, no box.
+    // The fills of each box: a ground of any tone is the box's body, and the ink on it tells
+    // the state; a dark square on a light ground ticks it, a middle gray one is ink of no tick
+    // shape. A box filled dark all over is read by its set of options (see below).
     let grounds: Vec<Ground> = found
         .iter()
         .map(|t| ground_of(&t.bounds, &fills, nest))
         .collect();
+    for (t, g) in found.iter_mut().zip(&grounds) {
+        match g {
+            Ground::Dark => {
+                // The fill is the mark: a glyph in a filled box is no tick of it.
+                t.marks.clear();
+                t.other = false;
+                t.tick = Tick::Checked;
+            }
+            Ground::Shaded => {
+                t.other = true;
+                t.tick = Tick::Unsure;
+            }
+            Ground::Ink if t.tick == Tick::Unchecked => t.tick = Tick::Checked,
+            Ground::Ink | Ground::Light => {}
+        }
+    }
+    // Each box by its set of options (the boxes of its size on its row or down its column). A
+    // box filled dark all over is ticked where fewer of its set are filled; a set mostly
+    // filled is a list of bullets, no boxes. Alone it may be either: it is a box, unsure, only
+    // when a label stands beside it (see below). A square with ink of no tick shape (an icon)
+    // is a box, unsure, only where its set holds a box read by a tick or by none; alone it is
+    // no box and stays as drawn.
+    let bounds: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
+    let sets = ticks::option_sets(&bounds, input.body);
     let filled = ticks::filled_ticks(
-        &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
+        &bounds,
         &grounds
             .iter()
             .map(|g| *g == Ground::Dark)
             .collect::<Vec<_>>(),
         input.body,
     );
+    let mut size: std::collections::HashMap<usize, usize> = Default::default();
+    let mut proven: std::collections::HashMap<usize, usize> = Default::default();
+    for ((t, g), set) in found.iter().zip(&grounds).zip(&sets) {
+        *size.entry(*set).or_default() += 1;
+        if !t.other && *g != Ground::Dark {
+            *proven.entry(*set).or_default() += 1;
+        }
+    }
     let mut keep = Vec::with_capacity(found.len());
-    for ((t, g), ticked) in found.iter_mut().zip(&grounds).zip(&filled) {
-        keep.push(*g != Ground::Dark || *ticked);
-        t.tick = match (*g, t.tick) {
-            (Ground::Dark, _) => Tick::Checked,
-            (Ground::Shaded, _) | (_, Tick::Unsure) => Tick::Unsure,
-            (Ground::Ink, _) | (_, Tick::Checked) => Tick::Checked,
-            (Ground::Light, Tick::Unchecked) => Tick::Unchecked,
-        };
-        if *g == Ground::Dark {
-            // The fill is the mark: a glyph in a filled box is no tick of it.
-            t.marks.clear();
+    let mut lone_filled = Vec::with_capacity(found.len());
+    for (((t, g), set), ticked) in found.iter_mut().zip(&grounds).zip(&sets).zip(&filled) {
+        let alone = size[set] == 1;
+        lone_filled.push(*g == Ground::Dark && alone);
+        if *g == Ground::Dark && alone {
+            t.tick = Tick::Unsure;
+            keep.push(true);
+        } else if *g == Ground::Dark {
+            keep.push(*ticked);
+        } else if t.other {
+            keep.push(proven.get(set).copied().unwrap_or(0) > 0);
+        } else {
+            keep.push(true);
         }
     }
     let mut k = 0;
     found.retain(|_| {
+        k += 1;
+        keep[k - 1]
+    });
+    let mut k = 0;
+    lone_filled.retain(|_| {
         k += 1;
         keep[k - 1]
     });
@@ -661,6 +776,15 @@ pub(crate) fn read_page(
         )));
     }
     if found.is_empty() {
+        return;
+    }
+    if input.strokes_cut {
+        notes.push(Note::Limit(format!(
+            "the {} check boxes on page {n} are not read: the page draws more than {} straight \
+             strokes, and the strokes that tick a box may be among those not looked at",
+            found.len(),
+            MAX_STROKES
+        )));
         return;
     }
     if !input.upright {
@@ -705,6 +829,15 @@ pub(crate) fn read_page(
     // a corner mark or a cell of a drawing. On a page where no box is ticked and no box has a
     // label, such squares are left as drawn: there is no choice on the page to read. Where
     // another box is ticked or labelled, the page is a form of choices and they are written.
+    // A filled square alone, with no label beside it, is no box (see above): it is dropped
+    // without a word, as a bullet is.
+    let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
+        .into_iter()
+        .zip(sides.into_iter().zip(heads))
+        .zip(lone_filled)
+        .filter(|((_, (s, _)), lone)| !lone || s.0 != Label::None)
+        .map(|(kept, _)| kept)
+        .unzip();
     let choices = found
         .iter()
         .zip(&sides)
@@ -946,15 +1079,16 @@ mod tests {
         ground_of(&b, &list, 2.25)
     }
 
-    /// [`LIGHT`] and [`DARK`] both ways for the box's own fill, a fill painted over, and
-    /// [`COVER`] both ways for a square in the box.
+    /// [`DARK`] both ways for the box's own fill, a fill painted over, [`LIGHT`] and [`DARK`]
+    /// both ways for a square in the box, and [`COVER`] both ways for it.
     #[test]
     fn the_fills_of_a_box_say_its_ground() {
         let own = [100.0, 100.0, 108.0, 108.0];
         assert_eq!(ground(&[]), Ground::Light);
+        // The box's own fill short of DARK is its body in any tone.
         assert_eq!(ground(&[(own, 0.24)]), Ground::Light);
-        assert_eq!(ground(&[(own, 0.26)]), Ground::Shaded);
-        assert_eq!(ground(&[(own, 0.79)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.26)]), Ground::Light);
+        assert_eq!(ground(&[(own, 0.79)]), Ground::Light);
         assert_eq!(ground(&[(own, 0.81)]), Ground::Dark);
         // Black under white, half a point inside: the white is painted over it.
         let inner = [100.5, 100.5, 107.5, 107.5];
@@ -974,8 +1108,12 @@ mod tests {
             ground(&[(own, 0.0), (square(side(0.51)), 1.0)]),
             Ground::Dark
         );
-        // A gray square in it: unsure.
+        // A gray square in it: a middle tone, between LIGHT and DARK both ways.
         assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.5)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.24)]), Ground::Light);
+        assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.26)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.79)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.81)]), Ground::Ink);
         // Drawn before the box's white ground, it is painted over.
         assert_eq!(ground(&[(square(3.0), 1.0), (own, 0.0)]), Ground::Light);
     }
