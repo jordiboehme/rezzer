@@ -920,6 +920,26 @@ fn boxes_named_by_small_text_over_them_read_with_their_names() {
     }
 }
 
+/// Names over boxes set close together, the upper lines of three names one phrase (about two
+/// points apart at 5.5 point type, under 0.6 of the size) that reaches over the next box: each
+/// box takes the word of the upper line over it, `[ ] Wexa one`, not the lower line alone.
+#[test]
+fn a_name_line_over_close_boxes_gives_each_box_its_word() {
+    let names = [["Wexa", "one"], ["Vorn", "two"], ["Tarn", "six"]];
+    let mut content = String::new();
+    for (k, [a, b]) in names.iter().enumerate() {
+        let x = 80.0 + 16.0 * k as f32;
+        content += &check_box_of(x, 598.0, 8.0, Tick::Empty);
+        content += &show("F1", 5.5, x + 4.0 - 1.4 * a.len() as f32, 614.5, a);
+        content += &show("F1", 5.5, x + 4.0 - 1.4 * b.len() as f32, 608.5, b);
+    }
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 3, 0], "{md}");
+    in_order(&md, &["[ ] Wexa one", "[ ] Vorn two", "[ ] Tarn six"])
+        .unwrap_or_else(|e| panic!("{e}: {md}"));
+}
+
 /// Four options at the baseline 650 as `row` sets them, each box drawn by `draw` (given the
 /// box's lower left corner and its index), the labels 4 points right of the boxes.
 fn row_drawn(draw: impl Fn(f32, f32, usize) -> String) -> String {

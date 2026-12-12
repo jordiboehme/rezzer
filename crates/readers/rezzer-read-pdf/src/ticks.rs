@@ -466,15 +466,50 @@ fn ground_of(b: &Bounds, fills: &[(usize, &Fill)], nest: f32) -> Ground {
 }
 
 /// The text of the glyphs of the phrase that holds the text glyph `k` on its line: its
-/// neighbours on the line as long as the gap to the next is under `gap`. `None` when the
-/// phrase reaches out of `x0..x1` (a heading over the box, not the head of its column).
+/// neighbours on the line as long as the gap to the next is under 0.6 of its size (see
+/// [`run_of`]). `None` when the phrase reaches out of `x0..x1` (a heading over the box, not
+/// the head of its column).
 fn phrase(
     glyphs: &[Gl],
     texts: &Texts<'_>,
     line_of: &std::collections::HashMap<i64, Vec<usize>>,
     band: f32,
     k: usize,
+    range: (f32, f32),
+) -> Option<String> {
+    // Words of a phrase stand a space apart (a quarter of a size); the heads of two columns
+    // stand farther apart than two spaces.
+    run_of(glyphs, texts, line_of, band, k, range, 0.6)
+}
+
+/// The word that holds the text glyph `k` on its line: its neighbours as long as the gap to
+/// the next is at most the gap [`run_of`] writes a space for. `None` when it reaches out of
+/// `x0..x1`.
+fn word(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    k: usize,
+    range: (f32, f32),
+) -> Option<String> {
+    run_of(glyphs, texts, line_of, band, k, range, SPACE)
+}
+
+/// A gap between two glyphs of a line wider than this share of the size is written as a
+/// space (a word space is about a quarter of a size, the gaps of kerning far less).
+const SPACE: f32 = 0.15;
+
+/// The text of the glyphs around the text glyph `k` on its line, as long as the gap to the
+/// next is at most `share` of its size; `None` when they reach out of `x0..x1`.
+fn run_of(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    k: usize,
     (x0, x1): (f32, f32),
+    share: f32,
 ) -> Option<String> {
     let g = &glyphs[k];
     let at = |y: f32| (y / band).floor() as i64;
@@ -488,9 +523,7 @@ fn phrase(
     line.dedup();
     let end = |o: &Gl| o.x + o.adv.unwrap_or(0.5 * o.size).max(0.0);
     let pos = line.iter().position(|&o| o == k)?;
-    // Words of a phrase stand a space apart (a quarter of a size); the heads of two columns
-    // stand farther apart than two spaces.
-    let gap = 0.6 * g.size;
+    let gap = share * g.size;
     let (mut first, mut last) = (pos, pos);
     while first > 0 && glyphs[line[first]].x - end(&glyphs[line[first - 1]]) <= gap {
         first -= 1;
@@ -504,7 +537,7 @@ fn phrase(
     let mut out = String::new();
     for i in first..=last {
         let o = &glyphs[line[i]];
-        if i > first && o.x - end(&glyphs[line[i - 1]]) > 0.15 * g.size {
+        if i > first && o.x - end(&glyphs[line[i - 1]]) > SPACE * g.size {
             out.push(' ');
         }
         out.push_str(texts.of(o).trim());
@@ -569,7 +602,11 @@ fn stacked(
         let Some(next) = next else {
             break;
         };
-        let Some(p) = phrase(glyphs, texts, line_of, band, next, range) else {
+        // A line of names of several boxes set close together is one phrase that reaches
+        // over the next box: then the word over this box is its part of the name.
+        let Some(p) = phrase(glyphs, texts, line_of, band, next, range)
+            .or_else(|| word(glyphs, texts, line_of, band, next, range))
+        else {
             break;
         };
         parts.push(p);
