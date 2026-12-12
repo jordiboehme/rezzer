@@ -529,37 +529,79 @@ fn a_lone_filled_square_is_a_bullet() {
     assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
 }
 
+/// One column of boxes at x 60 from the baseline 690 down, `step` points apart, each with its
+/// item right of it; the boxes whose flag in `filled` is set are filled black.
+fn column_of(filled: &[bool], items: &[&str], step: f32) -> ReadOutcome {
+    let mut content = String::new();
+    for (k, (fill, item)) in filled.iter().zip(items).enumerate() {
+        let y = 690.0 - step * k as f32;
+        let tick = if *fill { Tick::Filled } else { Tick::Empty };
+        content += &check_box(60.0, y - 0.5, tick);
+        content += &text(72.0, y, item);
+    }
+    read(&sheets(&[Sheet::new(content)]))
+}
+
 /// A column of filled square bullets right over one empty box of their size, at the same
 /// pitch, is a list of bullets and one box: more filled than empty is no set of options.
-/// A column of one filled box over two empty ones, each with its label, is a set of options.
+/// In a column of options, each with its label, a filled box under an empty one is ticked.
 #[test]
 fn filled_squares_tick_only_in_a_labelled_set_of_options() {
-    let column = |filled: usize, items: &[&str]| {
-        let mut content = String::new();
-        for (k, item) in items.iter().enumerate() {
-            let y = 690.0 - 14.0 * k as f32;
-            let tick = if k < filled {
-                Tick::Filled
-            } else {
-                Tick::Empty
-            };
-            content += &check_box(60.0, y - 0.5, tick);
-            content += &text(72.0, y, item);
-        }
-        read(&sheets(&[Sheet::new(content)]))
-    };
-    let out = column(
-        3,
+    let out = column_of(
+        &[true, true, true, false],
         &["Wexa one", "Wexa two", "Wexa three", "Send me the plan"],
+        14.0,
     );
     let md = common::markdown(&out);
     assert_eq!(states(&out), [0, 1, 0], "{md}");
     assert!(md.contains("[ ] Send me the plan"), "{md}");
     assert!(!md.contains("[x]"), "{md}");
-    let out = column(1, &["Quill 150", "Quill 300", "Quill 600"]);
+    let out = column_of(
+        &[false, true, false],
+        &["Quill 150", "Quill 300", "Quill 600"],
+        14.0,
+    );
     let md = common::markdown(&out);
     assert_eq!(states(&out), [1, 2, 0], "{md}");
-    in_order(&md, &["[x] Quill 150", "[ ] Quill 300", "[ ] Quill 600"])
+    in_order(&md, &["[ ] Quill 150", "[x] Quill 300", "[ ] Quill 600"])
+        .unwrap_or_else(|e| panic!("{e}: {md}"));
+}
+
+/// Down a column, a filled square with no empty box of its set above it reads unsure: square
+/// bullets over a column of option boxes at the same pitch look the same as the first options
+/// filled in. Two filled squares over two empty boxes, all labelled, at an even step of 13 or
+/// 14 points; and one filled box over two empty ones.
+#[test]
+fn a_filled_square_over_every_empty_box_of_its_column_reads_unsure() {
+    let items = [
+        "Read the vorn notes",
+        "Sign at the tarn",
+        "Plan A",
+        "Plan B",
+    ];
+    for step in [13.0, 14.0] {
+        let out = column_of(&[true, true, false, false], &items, step);
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [0, 2, 2], "{md}");
+        in_order(
+            &md,
+            &[
+                "[?] Read the vorn notes",
+                "[?] Sign at the tarn",
+                "[ ] Plan A",
+                "[ ] Plan B",
+            ],
+        )
+        .unwrap_or_else(|e| panic!("{e}: {md}"));
+    }
+    let out = column_of(
+        &[true, false, false],
+        &["Quill 150", "Quill 300", "Quill 600"],
+        14.0,
+    );
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 2, 1], "{md}");
+    in_order(&md, &["[?] Quill 150", "[ ] Quill 300", "[ ] Quill 600"])
         .unwrap_or_else(|e| panic!("{e}: {md}"));
 }
 
@@ -664,14 +706,25 @@ fn a_label_left_of_its_box_reads_before_it() {
     assert!(md.contains("Wexa vorn [x]"), "{md}");
 }
 
-/// An empty square without a label on a page with no other choice is left as drawn, and a note
-/// says so: it may be an ornament or a corner mark. Beside a labelled option it is a box of the
-/// form, written with its state and the note that it has no label.
+/// An empty square without a label on a page with no other choice is left as drawn: it may be
+/// an ornament or a corner mark. No note talks of check boxes on a page that shows none. Where
+/// another square of the page has a label (square bullets of a list), a note says that the
+/// empty square is not read as a check box. Beside a labelled option it is a box of the form,
+/// written with its state and the note that it has no label.
 #[test]
 fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
     let lone = check_box(300.0, 600.0, Tick::Empty);
     let out = read(&sheets(&[Sheet::new(lone.clone())]));
     assert_eq!(states(&out), [0, 0, 0]);
+    assert!(uncertain(&out).is_empty(), "{:?}", uncertain(&out));
+    let mut bullets = lone.clone();
+    for (k, item) in ["Wexa one", "Wexa two", "Wexa three"].iter().enumerate() {
+        let y = 690.0 - 14.0 * k as f32;
+        bullets += &check_box(60.0, y - 0.5, Tick::Filled);
+        bullets += &text(72.0, y, item);
+    }
+    let out = read(&sheets(&[Sheet::new(bullets)]));
+    assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
     assert_eq!(
         uncertain(&out),
         [
@@ -689,6 +742,45 @@ fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
         "{:?}",
         uncertain(&out)
     );
+}
+
+/// A line chart whose points are hollow squares, one line through them, the squares drawn
+/// after the line at a step of 12 points or before it at a step of 9: no check box, and no note
+/// about check boxes, since no square of the page has a label or a mark.
+#[test]
+fn square_markers_of_a_chart_get_no_note_about_check_boxes() {
+    for (step, line_first) in [(12.0f32, true), (9.0, false)] {
+        let points: Vec<(f32, f32)> = (0..10)
+            .map(|k| {
+                (
+                    100.0 + step * k as f32,
+                    450.0 + [0.0, 14.0, 6.0, 22.0, 30.0][k % 5],
+                )
+            })
+            .collect();
+        let mut line = String::from("q 0 G 0.5 w ");
+        for (k, (x, y)) in points.iter().enumerate() {
+            line += &format!("{x} {y} {} ", if k == 0 { "m" } else { "l" });
+        }
+        line += "S Q\n";
+        let mut squares = String::from("q 0 G 1 g 0.5 w ");
+        for (x, y) in &points {
+            squares += &format!("{} {} 6 6 re B ", x - 3.0, y - 3.0);
+        }
+        squares += "Q\n";
+        let content = if line_first {
+            line + &squares
+        } else {
+            squares + &line
+        };
+        let out = read(&sheets(&[Sheet::new(content)]));
+        assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
+        assert!(
+            !uncertain(&out).iter().any(|n| n.contains("check box")),
+            "{:?}",
+            uncertain(&out)
+        );
+    }
 }
 
 /// Four options at the baseline 650 as `row` sets them, each box drawn by `draw` (given the
@@ -1134,4 +1226,33 @@ fn an_x_of_a_word_is_no_tick() {
         let out = read(&sheets(&[Sheet::new(content)]));
         assert_eq!(states(&out), want, "gap {gap}: {}", common::markdown(&out));
     }
+}
+
+/// The head line over the columns of box pairs, printed as one run with the column heads at
+/// its end (`...: Yes  No`), joins the first statement under it: one line holds the head words
+/// and the first statement with its boxes, in their order. This pins today's read, a named
+/// limit: no word and no box moves, only the line break after the head line is lost. Each
+/// other statement keeps its own line.
+#[test]
+fn a_head_line_over_box_columns_joins_the_first_statement() {
+    let content = text(
+        60.0,
+        663.0,
+        "Answer the questions about the wexa:                                         Yes  No",
+    ) + &pairs(None);
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert!(
+        md.contains(
+            "Answer the questions about the wexa: Yes  No Is the wexa paid by the hour for the \
+             work in the vorn shop? [x] [ ]"
+        ),
+        "{md}"
+    );
+    for (s, t) in STATEMENTS.iter().zip(PAIRS).skip(1) {
+        let line = line_of(&md, s);
+        let want = if t == 0 { "[x] [ ]" } else { "[ ] [x]" };
+        assert!(line.starts_with(s) && line.contains(want), "{line}: {md}");
+    }
+    assert_eq!(states(&out), [4, 4, 0], "{md}");
 }

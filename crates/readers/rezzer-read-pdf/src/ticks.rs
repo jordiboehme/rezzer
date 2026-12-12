@@ -817,23 +817,37 @@ pub(crate) fn read_page(
     // down one column at an even pitch (see [`ticks::aligned`]), each box of it has a label or
     // heads, and it holds an empty box for each filled one at least. Else the filled squares
     // are bullets (a list beside one box of their size), no boxes; the labels are read again
-    // without them.
+    // without them. Down a column a filled box is ticked only under an empty box of its set
+    // (see [`ticks::fill_ticks`]); above every empty box it is unsure: bullets set over the
+    // options at their pitch look the same as the first options filled in.
     if dark.iter().any(|d| *d) {
         let mut members: std::collections::HashMap<usize, Vec<usize>> = Default::default();
         for (k, set) in sets.iter().enumerate() {
             members.entry(*set).or_default().push(k);
         }
+        let empty_box = |k: usize| !dark[k] && !found[k].other && found[k].tick == Tick::Unchecked;
         let options = |list: &Vec<usize>| {
             let bounds: Vec<Bounds> = list.iter().map(|&k| found[k].bounds).collect();
             let filled = list.iter().filter(|&&k| dark[k]).count();
-            let empty = list
-                .iter()
-                .filter(|&&k| !dark[k] && !found[k].other && found[k].tick == Tick::Unchecked)
-                .count();
+            let empty = list.iter().filter(|&&k| empty_box(k)).count();
             empty >= filled.max(1)
                 && list.iter().all(|&k| sides[k].0 != Label::None)
                 && ticks::aligned(&bounds, input.body)
         };
+        let mut unsure: Vec<usize> = Vec::new();
+        for list in members.values() {
+            if list.iter().any(|&k| dark[k]) && options(list) {
+                let bounds: Vec<Bounds> = list.iter().map(|&k| found[k].bounds).collect();
+                let empty: Vec<bool> = list.iter().map(|&k| empty_box(k)).collect();
+                let may = ticks::fill_ticks(&bounds, &empty);
+                unsure.extend(
+                    list.iter()
+                        .zip(may)
+                        .filter(|(k, may)| dark[**k] && !may)
+                        .map(|(k, _)| *k),
+                );
+            }
+        }
         let bullets: std::collections::HashSet<usize> = members
             .values()
             .filter(|list| list.iter().any(|&k| dark[k]) && !options(list))
@@ -841,6 +855,9 @@ pub(crate) fn read_page(
             .copied()
             .filter(|&k| dark[k])
             .collect();
+        for k in unsure {
+            found[k].tick = Tick::Unsure;
+        }
         if !bullets.is_empty() {
             let mut k = 0;
             found.retain(|_| {
@@ -857,7 +874,6 @@ pub(crate) fn read_page(
             );
         }
     }
-    drop(ink);
     // An empty square without a label is weak evidence of a check box: it may be an ornament,
     // a corner mark or a cell of a drawing. On a page where no box is ticked and no box has a
     // label, such squares are left as drawn: there is no choice on the page to read. Where
@@ -866,13 +882,26 @@ pub(crate) fn read_page(
         .iter()
         .zip(&sides)
         .any(|(t, s)| t.tick != Tick::Unchecked || s.0 != Label::None);
+    // A note says so only where another square the page draws has a label (a square bullet of
+    // a list, an icon beside its text): squares with text are a cue of a form, whose other
+    // boxes may have their labels out of reach. A page whose squares all stand without a label
+    // and a mark (the points of a chart) shows no check box, and a note about check boxes
+    // would only be noise. A square with a mark is never left out, so the labels of all the
+    // squares drawn, also those read as bullets or icons, are the evidence left to look at.
+    let said = !choices
+        && !found.is_empty()
+        && ticks::labels_and_heads(&bounds, &ink, input.body)
+            .0
+            .iter()
+            .any(|s| s.0 != Label::None);
+    drop(ink);
     let before = found.len();
     let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
         .into_iter()
         .zip(sides.into_iter().zip(heads))
         .filter(|(t, (s, _))| choices || t.tick != Tick::Unchecked || s.0 != Label::None)
         .unzip();
-    if found.len() < before {
+    if found.len() < before && said {
         // Said, so that a form whose labels stand out of reach (over the boxes, say) loses
         // its boxes with a reason.
         let left = before - found.len();

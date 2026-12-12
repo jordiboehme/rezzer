@@ -674,6 +674,34 @@ pub fn aligned(boxes: &[Bounds], body: f32) -> bool {
     steps.is_empty() || hi - lo <= NEST * body
 }
 
+/// Which boxes of one aligned set of options (see [`aligned`]) a fill may tick, `empty`
+/// telling which boxes of the set stand empty. On one row every box may: a filled box beside
+/// an empty one on its line is one choice of a pair. Down a column only a box with an empty
+/// box of the set above it may: square bullets set over a column of option boxes at the same
+/// pitch look like the first options filled in, so a filled square above every empty box is
+/// read unsure, not ticked.
+pub fn fill_ticks(boxes: &[Bounds], empty: &[bool]) -> Vec<bool> {
+    let Some(first) = boxes.first() else {
+        return Vec::new();
+    };
+    let row = boxes.iter().all(|b| {
+        overlap(b.y0, b.y1, first.y0, first.y1) >= 0.5 * (b.y1 - b.y0).min(first.y1 - first.y0)
+    });
+    if row {
+        return vec![true; boxes.len()];
+    }
+    // The middle of the highest empty box: a box whose middle stands under it has an empty
+    // box above it.
+    let mid = |b: &Bounds| (b.y0 + b.y1) / 2.0;
+    let top = boxes
+        .iter()
+        .zip(empty)
+        .filter(|(_, e)| **e)
+        .map(|(b, _)| mid(b))
+        .fold(f32::MIN, f32::max);
+    boxes.iter().map(|b| mid(b) < top).collect()
+}
+
 /// The label of a box (see [`labels`]): where it stands, and the text of its line nearest to
 /// the box.
 pub type Labelled = (Label, Option<usize>);
@@ -1065,6 +1093,31 @@ mod tests {
         assert!(!aligned(&column(2.5), 9.0));
         let grid = [at(60.0, 700.0), at(100.0, 700.0), at(60.0, 686.0)];
         assert!(!aligned(&grid, 9.0));
+    }
+
+    /// [`fill_ticks`] both ways: on a row a fill ticks any box, before the empty one or after
+    /// it; down a column only a box under an empty one, not one over every empty box.
+    #[test]
+    fn a_fill_ticks_a_box_of_a_column_only_under_an_empty_one() {
+        let at = |x: f32, y: f32| b(x, y, x + 8.0, y + 8.0);
+        let row = [at(60.0, 650.0), at(110.0, 650.0)];
+        assert_eq!(fill_ticks(&row, &[false, true]), [true, true]);
+        assert_eq!(fill_ticks(&row, &[true, false]), [true, true]);
+        let column = [
+            at(60.0, 700.0),
+            at(60.0, 687.0),
+            at(60.0, 674.0),
+            at(60.0, 661.0),
+        ];
+        assert_eq!(
+            fill_ticks(&column, &[false, false, true, true]),
+            [false, false, false, true]
+        );
+        assert_eq!(
+            fill_ticks(&column, &[true, false, true, false]),
+            [false, true, true, true]
+        );
+        assert_eq!(fill_ticks(&column, &[false; 4]), [false; 4]);
     }
 
     /// The state of the 8 point box at (100, 100) at body size 9 with the strokes `lines`, and
