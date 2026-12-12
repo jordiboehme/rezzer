@@ -336,6 +336,10 @@ fn fields(form: &Form, scripts: &[Script], kept: &Kept<'_>, out: &mut Out) {
             anchor: anchor(name),
             name: name.to_string(),
             label: f.alt_name.as_deref().map(str::to_string),
+            printed_label: u32::try_from(k)
+                .ok()
+                .and_then(|k| out.field_labels.get(&k))
+                .cloned(),
             kind: kind.to_string(),
             value: f.value.as_deref().map(|v| Value::Text {
                 value: v.to_string(),

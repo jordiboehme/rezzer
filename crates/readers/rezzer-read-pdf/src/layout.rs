@@ -601,6 +601,9 @@ pub(crate) struct Laid {
     /// The regions of the page: one per decision of the region engine, each primitive in one,
     /// each at the block it became.
     pub regions: PageRegions,
+    /// The printed label found for each widget's field on the page, by the field's index in
+    /// the form.
+    pub field_labels: Vec<(u32, String)>,
     /// The page as the region engine took it; none for a page not laid out.
     pub engine_in: Option<layoutregions::PageIn>,
     /// The regions that became rows of a tagged table begun on an earlier page: the region's
@@ -1697,19 +1700,9 @@ fn page_blocks_until(
             _ => HashMap::new(),
         }
     };
-    // The regions the page states: the tag tree's blocks and tables, and the form fields.
-    let mut given = engine::given_regions(&engine_in, &slots, &|t| tag_tables.contains(&t));
     // The pre-pass reading of the page, once (see [`today`]): the tables of the classes kept as
     // pre-passes are given regions of the reader's kind. Runs a given region already holds are
     // left to it, and a table that shares one is not given.
-    let held: HashSet<u32> = given
-        .iter()
-        .flat_map(|g| g.prims.iter())
-        .filter_map(|p| match *p {
-            layoutregions::PrimId::Text(i) => Some(i),
-            _ => None,
-        })
-        .collect();
     let reading = today::read(
         page,
         height,
@@ -1720,6 +1713,24 @@ fn page_blocks_until(
         geometry,
         &|| time_over(cx.budget).is_err(),
     );
+    // The regions the page states: the tag tree's blocks and tables, and the form fields. The
+    // value of a field the pre-pass reading paired with its label is that pair's.
+    let paired: HashSet<u32> = reading
+        .tables
+        .iter()
+        .filter(|t| t.by == tables::Detector::FieldValues)
+        .flat_map(|t| t.ids.iter().copied())
+        .collect();
+    let mut given =
+        engine::given_regions(&engine_in, &slots, &|t| tag_tables.contains(&t), &paired);
+    let held: HashSet<u32> = given
+        .iter()
+        .flat_map(|g| g.prims.iter())
+        .filter_map(|p| match *p {
+            layoutregions::PrimId::Text(i) => Some(i),
+            _ => None,
+        })
+        .collect();
     let today::Reading {
         tables: today_tables,
         titles: today_titles,
@@ -1731,6 +1742,7 @@ fn page_blocks_until(
         issues: today_issues,
         cells: today_cells,
         own_lines: today_own_lines,
+        labels: field_labels,
     } = reading;
     // The runs of blocks side by side that a wrapped paragraph shows: their lines stay lines.
     let mut own_lines: HashSet<u32> = today_own_lines.into_iter().collect();
@@ -2911,6 +2923,7 @@ fn page_blocks_until(
     let probe_block = std::mem::take(&mut built.probe_block);
     let probes_cut = built.probes_cut;
     let mut laid = built.laid(notes, regions);
+    laid.field_labels = field_labels;
     laid.earlier = earlier;
     laid.run_blocks = run_blocks;
     laid.media_at = media_at;
@@ -4325,6 +4338,7 @@ impl Built {
             title: None,
             dates: None,
             regions,
+            field_labels: Vec::new(),
             engine_in: None,
             earlier: Vec::new(),
             run_blocks: Vec::new(),

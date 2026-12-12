@@ -81,6 +81,8 @@ pub(super) struct Reading {
     /// The runs whose lines stay lines of their own, by their ids (see
     /// `tables::Found::own_lines`).
     pub own_lines: Vec<u32>,
+    /// The printed label found for each widget's field, by the field's index in the form.
+    pub labels: Vec<(u32, String)>,
 }
 
 /// Today's reading of the page whose flow (the tables of its tag tree taken out) is `flow`:
@@ -102,6 +104,13 @@ pub(super) fn read(
         return out;
     }
     let mut copy = flow.copied();
+    // The values of form fields with the labels printed for them, first: the box of a value
+    // is the strongest evidence the page has.
+    if let Some(items) = drawn.items {
+        let read = tables::field_values(&mut copy, &items.fields);
+        out.tables.extend(read.tables);
+        out.labels = read.labels;
+    }
     // The running headers and footers: one band of each per page; text the tag tree places is
     // content, wherever it stands.
     let footers: Vec<Run> = {

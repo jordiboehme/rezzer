@@ -44,6 +44,9 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
     for f in doc.facets.formulas.iter().filter(|f| f.dialect == PDF_JS) {
         calcs.entry(f.anchor.0.as_str()).or_insert(f);
     }
+    // The label each field's box has printed for it, in a column of its own when the page
+    // prints one for any field.
+    let printed = fields.iter().any(|f| f.printed_label.is_some());
     let rows: Vec<Vec<String>> = fields
         .iter()
         .map(|f| {
@@ -72,8 +75,16 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
                 .get(f.anchor.0.as_str())
                 .map(|c| reads_cell(c))
                 .unwrap_or_default();
-            vec![
-                name,
+            let mut row = vec![name];
+            if printed {
+                row.push(
+                    f.printed_label
+                        .as_deref()
+                        .map(cell_text)
+                        .unwrap_or_default(),
+                );
+            }
+            row.extend([
                 cell_text(&f.kind),
                 role,
                 f.value
@@ -84,18 +95,22 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
                 rule,
                 reads,
                 cell_text(&f.flags.join(", ")),
-            ]
+            ]);
+            row
         })
         .collect();
+    let cols: &[&str] = if printed {
+        &[
+            "Field", "Label", "Type", "Role", "Value", "Format", "Rule", "Reads", "Flags",
+        ]
+    } else {
+        &[
+            "Field", "Type", "Role", "Value", "Format", "Rule", "Reads", "Flags",
+        ]
+    };
     let mut parts = vec![
         heading_line(3, "Form"),
-        pipe_table(
-            &header(&[
-                "Field", "Type", "Role", "Value", "Format", "Rule", "Reads", "Flags",
-            ]),
-            &[],
-            &rows,
-        ),
+        pipe_table(&header(cols), &[], &rows),
     ];
     if let Some(g) = doc.facets.graphs.iter().find(|g| g.id == FORM_GRAPH) {
         parts.push(mermaid::render(g));

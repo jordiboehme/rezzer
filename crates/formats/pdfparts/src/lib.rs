@@ -50,7 +50,7 @@ use lopdf::{Document, ObjectId};
 pub use actions::Script;
 pub use annots::Annot;
 pub use extras::{EmbeddedFile, Layer, Thread};
-pub use forms::{Field, FieldKind, Form};
+pub use forms::{Field, FieldKind, Form, Widget};
 pub use meta::{Info, PdfDate};
 pub use nav::{ImageInfo, Link, LinkTarget, OutlineItem, PageInfo};
 pub use revisions::{Revision, Revisions};

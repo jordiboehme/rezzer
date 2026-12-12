@@ -18,7 +18,7 @@ format: pdf
 detected_by: "pdf header %PDF-"
 reader: "pdf/0.1.1"
 completeness: complete
-losses: 0
+losses: 1
 pages: 1
 tagged: false
 encrypted: false
@@ -57,11 +57,13 @@ modified: "2021-01-08T06:22:14-08:00"
 
 :status[Page 1]{grey}
 
-Radios
+Radios [ ] [ ] [ ] [ ]
 
-Checkboxes
+Checkboxes [ ] [ ] [ ] [ ]
 
-Radio Checkboxes
+Radio Checkboxes [ ] [ ] [ ] [ ]
+
+[ ] [ ] [ ]
 
 ## Logic
 
@@ -175,3 +177,9 @@ var t = this.getField("Field1");
 t.value = [this.getField("NoAct1").value,
            this.getField("Group2").value].join(";");
 ```
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| p1 | 14 check boxes on page 1 have no label beside them: their states are written where they stand | uncertain | info |

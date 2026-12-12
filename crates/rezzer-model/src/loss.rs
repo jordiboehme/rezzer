@@ -52,6 +52,10 @@ pub const STRIP_FOUND_BY: &str = "Found by: label and value pairs from rows of f
      between drawn rules; each label is the smaller text and pairs with the value beside it or \
      under it.";
 
+/// The found-by note before the first table of form field values of a page.
+pub const FIELD_FOUND_BY: &str = "Found by: the values of form fields, each paired with the \
+     label the page prints under, over or beside the field's box.";
+
 /// The found-by note before the first table on a page that a column of totals adds to.
 pub const SIDE_FOUND_BY: &str = "Found by: a column of amounts beside a table, drawn with \
      rules that line up with the table's rules; its amounts are read as one more column of the \

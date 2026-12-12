@@ -257,6 +257,9 @@ pub struct FormField {
     /// The user-facing label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The label the page prints for the field (by its box), when one is clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printed_label: Option<String>,
     /// `text`, `checkbox`, `radio`, `button`, `combo`, `list`, `signature` or `unknown`.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

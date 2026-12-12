@@ -35,6 +35,14 @@ pub(crate) fn page_in(
         .iter()
         .map(|b| box_in(b, false))
         .chain(drawn.widgets.iter().map(|b| box_in(b, true)))
+        // The boxes of the values flattened form fields drew are form fields too.
+        .chain(
+            items
+                .fields
+                .iter()
+                .filter(|f| f.field.is_none())
+                .map(|f| box_in(&f.b, true)),
+        )
         .collect();
     let pictures = drawn
         .images
@@ -335,6 +343,7 @@ pub(crate) fn given_regions(
     page: &PageIn,
     slots: &[crate::layout::Slot],
     table_kept: &dyn Fn(usize) -> bool,
+    paired: &std::collections::HashSet<u32>,
 ) -> Vec<GivenRegion> {
     use crate::layout::Slot;
     use std::collections::HashMap;
@@ -390,6 +399,11 @@ pub(crate) fn given_regions(
             .filter(|r| r.1 >= f.y0 && r.1 <= f.y1 && !held[r.2 as usize])
             .map(|r| r.2)
             .collect();
+        // A value paired with its printed label is read with it.
+        if !inside.is_empty() && inside.iter().all(|i| paired.contains(i)) {
+            continue;
+        }
+        inside.retain(|i| !paired.contains(i));
         inside.sort_unstable();
         let mut prims = vec![PrimId::Box(b as u32)];
         for i in inside {
@@ -466,7 +480,7 @@ mod given_tests {
             Slot::Para(17, Some("footnote")),
             Slot::Free,
         ];
-        let given = given_regions(&page, &slots, &|_| true);
+        let given = given_regions(&page, &slots, &|_| true, &Default::default());
         type Got = (
             Kind,
             Option<u8>,

@@ -2260,12 +2260,12 @@ fn a_block_of_fields_beside_a_refused_grid_pairs_on_its_own() {
     );
 }
 
-/// On a page with form fields, the boxes of the fields are the
-/// form's regions, given by the file. Boxed labels stand over the fields and each field shows
-/// its value, but no rule reads label and value pairs or a table over them: the page has no
-/// `label_value` region, and each value the fields show stands once in the text.
+/// On a page with form fields, the boxes of the fields are the form's regions, given by the
+/// file. Boxed labels stand over the fields and each field shows its value: no rule of the
+/// drawn boxes reads a table over them, but each value pairs with the label the page prints
+/// over its field (the form's own evidence), and each value stands once in the text.
 #[test]
-fn widget_page_gets_no_geometric_pairs() {
+fn widget_page_pairs_each_value_with_its_printed_label() {
     let labels = ["Personalnummer", "Eintritt", "Steuerklasse"];
     let values = ["00000", "01.01.2020", "4"];
     let mut page = common::FormPage::default();
@@ -2291,7 +2291,14 @@ fn widget_page_gets_no_geometric_pairs() {
         .flat_map(|p| &p.regions)
         .filter(|r| r.kind == rezzer_read_pdf::layoutregions::Kind::LabelValue)
         .collect();
-    assert!(pairs.is_empty(), "{pairs:#?}");
+    assert_eq!(pairs.len(), 1, "{pairs:#?}");
+    let found = pairs_of(blocks(&out));
+    for (l, v) in labels.iter().zip(values) {
+        assert!(
+            found.contains(&((*l).to_string(), v.to_string())),
+            "{l}: {v} in {found:?}"
+        );
+    }
     let text = all_text(&out);
     for v in values {
         assert_eq!(text.matches(v).count(), 1, "{v} in {text}");

@@ -37,6 +37,7 @@ mod symbol;
 mod tables;
 mod text;
 mod ticks;
+mod values;
 mod work;
 
 #[cfg(test)]
@@ -472,7 +473,10 @@ fn extract(
         .map(|p| p.number)
         .filter(|n| !refused.contains(n))
         .collect();
-    let widgets = widget_boxes(pdf);
+    let widgets = text::Widgets {
+        boxes: widget_boxes(pdf),
+        fields: page_widgets(pdf),
+    };
     let mut extracted = text::pages(pdf, &wanted, links, marked, &widgets, caps, stop);
     drop(widgets);
     let fonts: HashSet<u32> = pages
@@ -1311,6 +1315,9 @@ fn lay_out(
                     }
                     for (at, what, why, severity) in std::mem::take(&mut laid.located) {
                         out.loss(at, what, why, severity);
+                    }
+                    for (field, label) in std::mem::take(&mut laid.field_labels) {
+                        out.field_labels.entry(field).or_insert(label);
                     }
                     if let Some(note) = laid.found_by {
                         // The footnotes the layout found, said at the top of the page too.
@@ -2830,6 +2837,50 @@ fn invisible(
     }))
 }
 
+/// The widgets of the form's fields on each page that a viewer shows, with what each shows:
+/// the value of a text or choice field, a line of text for each of its lines, or the state of
+/// a check box or option button (on unless its appearance state is `Off`). Push buttons and
+/// signatures show no value of the field.
+fn page_widgets(pdf: &Pdf) -> HashMap<u32, Vec<text::PageWidget>> {
+    use pdfparts::FieldKind;
+    let mut out: HashMap<u32, Vec<text::PageWidget>> = HashMap::new();
+    let Some(form) = pdf.form() else {
+        return out;
+    };
+    for (k, f) in form.fields.iter().enumerate() {
+        let Ok(field) = u32::try_from(k) else {
+            break;
+        };
+        for w in f.widgets.iter().filter(|w| !w.hidden) {
+            let shows = match f.kind {
+                FieldKind::Text | FieldKind::Combo | FieldKind::List => {
+                    let Some(v) = f.value.as_deref() else {
+                        continue;
+                    };
+                    text::Shows::Text(
+                        v.split(['\r', '\n'])
+                            .filter(|l| !l.trim().is_empty())
+                            .map(str::to_string)
+                            .collect(),
+                    )
+                }
+                FieldKind::Checkbox | FieldKind::Radio => {
+                    text::Shows::Mark(w.state.as_deref().is_some_and(|s| s != "Off"))
+                }
+                _ => continue,
+            };
+            out.entry(w.page).or_default().push(text::PageWidget {
+                rect: w.rect,
+                field,
+                name: f.full_name.clone(),
+                shows,
+                size: w.size,
+            });
+        }
+    }
+    out
+}
+
 /// The boxes of the form fields of each page, in user space.
 fn widget_boxes(pdf: &Pdf) -> HashMap<u32, Vec<[f32; 4]>> {
     let mut out: HashMap<u32, Vec<[f32; 4]>> = HashMap::new();
@@ -2849,6 +2900,9 @@ pub(crate) struct Out {
     /// The title the head of page 1 gives; it is the document's title when the Info
     /// dictionary and XMP give none.
     pub found_title: Option<String>,
+    /// The label the page prints for each form field, by the field's index in the form: the
+    /// first one found.
+    pub field_labels: HashMap<u32, String>,
 }
 
 impl Out {
@@ -2859,6 +2913,7 @@ impl Out {
             blobs: Vec::new(),
             blob_room: 0,
             found_title: None,
+            field_labels: HashMap::new(),
         }
     }
 

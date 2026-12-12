@@ -4,7 +4,7 @@ source: crates/rezzer/tests/corpus.rs
 ---
 type: source
 title: "Example for a Form"
-description: "PDF, 1 page, \"Example for a Form\", 2022-06-26. 8 form fields, 1 region to look at."
+description: "PDF, 1 page, \"Example for a Form\", 2022-06-26. 1 table, 8 form fields, 1 region to look at."
 resource: "<corpus>/pdf/pypdf-libreoffice-form.pdf"
 tags: ["rezzer", "pdf", "form"]
 generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
@@ -51,33 +51,40 @@ title_from: "largest heading in the top third of page 1"
 
 ## Example for a Form
 
-First Name   Last Name\
+|  |  |
+| --- | --- |
+| First Name | Alice |
+
+                           Last Name\
 Birthday
 
-Picture page-1-region-1 (image/png, text kept as laid out at p1:b2, box 57, 694 to 268, 722) is not extracted. :status[Needs vision]{yellow}
+Picture page-1-region-1 (image/png, text kept as laid out at p1:b3, box 57, 694 to 268, 722) is not extracted. :status[Needs vision]{yellow}
 
 Gender:
 
-Female Male
+[ ] Female [ ] Male
 
 Nationality:
 
-Agree to privacy policy Other
+[ ] Agree to privacy policy\
+[ ] Other
+
+Bob
 
 ## Logic
 
 ### Form
 
-| Field | Type | Role | Value | Format | Rule | Reads | Flags |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| First Name | text | input | Alice |  |  |  |  |
-| Last Name | text | input |  |  |  |  |  |
-| female | radio | input | Off |  |  |  | no-toggle-to-off |
-| Birthday | text | input |  |  |  |  |  |
-| gdpr | checkbox | input | Off |  |  |  |  |
-| other | checkbox | input | Off |  |  |  |  |
-| First Name_2 | text | input | Bob |  |  |  | multiline |
-| Nationality | combo | input |  |  |  |  |  |
+| Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| First Name | First Name | text | input | Alice |  |  |  |  |
+| Last Name |  | text | input |  |  |  |  |  |
+| female |  | radio | input | Off |  |  |  | no-toggle-to-off |
+| Birthday |  | text | input |  |  |  |  |  |
+| gdpr |  | checkbox | input | Off |  |  |  |  |
+| other |  | checkbox | input | Off |  |  |  |  |
+| First Name_2 |  | text | input | Bob |  |  |  | multiline |
+| Nationality |  | combo | input |  |  |  |  |  |
 
 ## Embedded
 
@@ -85,7 +92,7 @@ Agree to privacy policy Other
 
 | Picture | File | Caption | Note |
 | --- | --- | --- | --- |
-| page-1-region-1 | not extracted |  | text kept as laid out at p1:b2, box 57, 694 to 268, 722 |
+| page-1-region-1 | not extracted |  | text kept as laid out at p1:b3, box 57, 694 to 268, 722 |
 
 ## Not read
 

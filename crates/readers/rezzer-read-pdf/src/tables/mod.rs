@@ -37,7 +37,9 @@ use layoutregions::extract::table::caption::{
     ByY, FIGURE_NEAR, MAX_CAPTION_SIZE, caption_inside, captions_near,
 };
 
-pub(crate) use pairs::{BoxTitle, Frame, box_pairs, field_frames, form_drawn, underlined_titles};
+pub(crate) use pairs::{
+    BoxTitle, Frame, box_pairs, field_frames, field_values, form_drawn, underlined_titles,
+};
 pub(crate) use tagged::{MARK_RISE, MARK_SIZE, Tables, marks, tagged};
 
 /// A drawn line or rectangle, in points in the visible page box like the runs, `y` upward.
@@ -145,6 +147,8 @@ pub(crate) enum Detector {
     Tagged,
     /// Drawn boxes of a label over its value.
     BoxPairs,
+    /// The values of form fields with the labels printed for them.
+    FieldValues,
     /// The totals of a column beside the sections of a ruled grid.
     SideTotals,
     /// A section of a grid of drawn rules.
@@ -173,8 +177,9 @@ pub(crate) enum Detector {
 impl Detector {
     /// Every detector, in the order the page runs them.
     #[cfg(test)]
-    pub(crate) const ALL: [Detector; 13] = [
+    pub(crate) const ALL: [Detector; 14] = [
         Detector::Tagged,
+        Detector::FieldValues,
         Detector::BoxPairs,
         Detector::SideTotals,
         Detector::Ruled,
@@ -194,6 +199,7 @@ impl Detector {
         match self {
             Detector::Tagged => "pdf.tagged_table",
             Detector::BoxPairs => "pdf.box_pairs",
+            Detector::FieldValues => "pdf.field_values",
             Detector::SideTotals => "pdf.side_totals",
             Detector::Ruled => "pdf.ruled",
             Detector::Banded => "pdf.banded",
@@ -214,6 +220,7 @@ impl Detector {
         match self {
             Detector::Tagged => "a table of the tag tree",
             Detector::BoxPairs => "drawn boxes that each hold a label over its value",
+            Detector::FieldValues => "the values of form fields with the labels printed for them",
             Detector::SideTotals => "a column of totals beside the sections of a ruled grid",
             Detector::Ruled => "a grid of drawn rules, read by its cells",
             Detector::Banded => {
@@ -243,7 +250,8 @@ impl Detector {
             Detector::LabelsOverValues
             | Detector::SideBlocks
             | Detector::KeyValues
-            | Detector::LinePairs => Kind::LabelValue,
+            | Detector::LinePairs
+            | Detector::FieldValues => Kind::LabelValue,
             // A ruled section a column of totals joins keeps its column titles over its rows:
             // a table, though the layout reads its rows as labels and values.
             Detector::Ruled | Detector::Banded | Detector::Grid => Kind::Table,

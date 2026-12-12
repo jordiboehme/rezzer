@@ -1780,6 +1780,7 @@ fn field(name: &str, calc: bool) -> FormField {
         anchor: Anchor(format!("field:{name}")),
         name: name.into(),
         label: None,
+        printed_label: None,
         kind: "text".into(),
         value: None,
         role: None,

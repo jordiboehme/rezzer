@@ -3137,6 +3137,7 @@ fn form_field(name: &str, role: Role, calc: Option<u32>, flags: &[&str]) -> Form
         anchor: Anchor(format!("field:{name}")),
         name: name.into(),
         label: None,
+        printed_label: None,
         kind: "text".into(),
         value: None,
         role: Some(role),

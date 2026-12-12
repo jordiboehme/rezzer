@@ -154,10 +154,56 @@ pub(crate) struct PageItems {
     /// The page's lines were too many to search for grids; a loss says so already, and the
     /// ruled detector does not search them again.
     pub lines_unsearched: bool,
+    /// The boxes of the page's form field values, in the frame of the runs: the box of each
+    /// value a flattened field draws (text in `/Tx` marked content) and of each widget whose
+    /// value stands in the page text. The text in such a box is a field's value.
+    pub fields: Vec<FieldBox>,
 }
 
-/// The boxes of the form fields of each page, in user space.
-pub(crate) type Widgets = HashMap<u32, Vec<[f32; 4]>>;
+/// The box of a form field's value on a page (see [`PageItems::fields`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FieldBox {
+    pub b: [f32; 4],
+    /// The field of a widget, by its index in the form's fields; `None` for a flattened one.
+    pub field: Option<u32>,
+}
+
+/// What a form field's widget shows on a page, as the text reader writes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Shows {
+    /// A text or a choice: the field's value, a line of text for each of its lines.
+    Text(Vec<String>),
+    /// A check box or an option button, on or off.
+    Mark(bool),
+}
+
+/// One widget of a form field on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PageWidget {
+    /// Its box in user space.
+    pub rect: [f32; 4],
+    /// The field, by its index in the form's fields.
+    pub field: u32,
+    /// The field's full name.
+    pub name: String,
+    pub shows: Shows,
+    /// The size `/DA` sets its text in; `None` for none or automatic (0).
+    pub size: Option<f32>,
+}
+
+/// The boxes of the form field widgets of each page, in user space, and the widgets of the
+/// form's fields with what they show.
+#[derive(Debug, Default)]
+pub(crate) struct Widgets {
+    pub boxes: HashMap<u32, Vec<[f32; 4]>>,
+    pub fields: HashMap<u32, Vec<PageWidget>>,
+}
+
+impl Widgets {
+    pub(crate) fn new() -> Widgets {
+        Widgets::default()
+    }
+}
 
 impl PageItems {
     /// Whether the page gave any text, visible or not.
@@ -213,8 +259,10 @@ impl PageItems {
         self.marks.shrink_to_fit();
         self.shapes.shrink_to_fit();
         self.boxes.shrink_to_fit();
+        self.fields.shrink_to_fit();
         total
             + (std::mem::size_of::<[f32; 4]>() * self.boxes.len()) as u64
+            + (std::mem::size_of::<FieldBox>() * self.fields.len()) as u64
             + 25 * self.images.len() as u64
             + (std::mem::size_of::<Rule>() * self.rules.len()) as u64
             + CELL_BYTES * (self.marks.len() + self.shapes.len()) as u64
@@ -468,8 +516,9 @@ pub(crate) fn pages_of(
         };
         let on_page = links.get(&n).map_or(&[][..], Vec::as_slice);
         let marks = marked.get(&n).map_or(&[][..], Vec::as_slice);
-        let fields = widgets.get(&n).map_or(&[][..], Vec::as_slice);
-        match reader.page(n, page, on_page, marks, fields) {
+        let fields = widgets.boxes.get(&n).map_or(&[][..], Vec::as_slice);
+        let shown = widgets.fields.get(&n).map_or(&[][..], Vec::as_slice);
+        match reader.page(n, page, on_page, marks, (fields, shown)) {
             Read::Page(items) => out.pages.push(*items),
             Read::Failed(f) => out.failed.push(f),
             Read::Stopped => {
@@ -715,7 +764,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         page: &Page<'a>,
         links: &[Link],
         marked: &[(usize, &[[f32; 8]])],
-        widgets: &[[f32; 4]],
+        (widgets, shown): (&[[f32; 4]], &[PageWidget]),
     ) -> Read {
         let fail = |why: String, kind: Fail| Read::Failed(Failure { page: n, why, kind });
         if let Some(why) = &self.kept_spent {
@@ -898,6 +947,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
             outlines_cut: false,
             bars_unread: Vec::new(),
             bar_texts: Vec::new(),
+            clips: Vec::new(),
+            tx: Vec::new(),
         };
         let run = panic::catch_unwind(AssertUnwindSafe(|| {
             interpret(TypedIter::new(&data), page.resources(), &mut ctx, &mut dev);
@@ -968,6 +1019,22 @@ impl<'p, 'a> PageReader<'p, 'a> {
                  object limit allows; their glyphs count as unmapped"
             )));
         }
+        // The values of form fields: the boxes flattened fields drew their values in, and the
+        // values of the widgets the page content does not show, written at their boxes.
+        let mut field_boxes = crate::values::flat_boxes(&dev.glyphs, &dev.tx);
+        dev.tx = Vec::new();
+        let widget_marks = crate::values::widget_values(
+            crate::values::WidgetPage {
+                n,
+                origin: (crop.x0 as f32, crop.y0 as f32),
+            },
+            shown,
+            &mut dev.glyphs,
+            &mut dev.text,
+            &dev.actuals,
+            &mut field_boxes,
+            &mut notes,
+        );
         // Which boxes of a mark's shape are marks depends on the size of the text: a mark
         // that stands by no digit (a dash, the mark of an empty field) is measured by the page's
         // text, one between two digits by theirs.
@@ -1148,6 +1215,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 tick_glyphs: &tick_glyphs,
                 upright,
                 widgets: &fields,
+                known: &widget_marks,
             },
             &mut dev.glyphs,
             &mut dev.text,
@@ -1275,7 +1343,11 @@ impl<'p, 'a> PageReader<'p, 'a> {
             for m in items.marks.iter_mut().chain(&mut items.shapes) {
                 *m = items.turn.place_box(*m, width, height);
             }
+            for f in &mut field_boxes {
+                f.b = items.turn.place_box(f.b, width, height);
+            }
         }
+        items.fields = field_boxes;
         items.origin = (crop.x0 as f32, crop.y0 as f32);
         if dev.rules_cut {
             notes.push(Note::Limit(format!(
@@ -2892,6 +2964,8 @@ fn match_mark(marks: &[Mark], from: usize, want: u64, mcid: Option<i32>) -> Mark
 
 /// An open marked content sequence on the device.
 struct Open {
+    /// A form field's value (`/Tx`): the clip it opened in, and the first glyph drawn in it.
+    field: Option<(Option<[f32; 4]>, usize)>,
     mcid: Option<u32>,
     layer: Option<usize>,
     actual: Option<Rc<str>>,
@@ -3314,6 +3388,11 @@ struct TextDevice<'d> {
     /// The Code 128 value each code printed with a font prints, read from the glyphs'
     /// geometry, for the codes that are one.
     bar_texts: Vec<(u32, String)>,
+    /// The boxes of the clips in force, innermost last (`None` for one that is no number).
+    clips: Vec<Option<[f32; 4]>>,
+    /// The values of form fields drawn in `/Tx` marked content: the clip the sequence opened
+    /// in and the range of its glyphs (see [`field_boxes`]).
+    tx: Vec<(Option<[f32; 4]>, std::ops::Range<usize>)>,
 }
 
 /// What the outlines of a font showed (see [`TextDevice::bar_run`]).
@@ -3425,6 +3504,15 @@ impl TextDevice<'_> {
     /// Keeps a glyph with its text. Rezzer's placeholders (U+FDD0 to U+FDEF) are dropped from
     /// it, whatever gave the text (a glyph name, a font table), so a placeholder in the text
     /// is always Rezzer's own.
+    /// Keeps the value of a form field that a `/Tx` sequence drew from glyph `from` on, in the
+    /// clip `clip` it opened in. At most one entry a glyph: the glyph cap bounds them.
+    fn field_value(&mut self, clip: Option<[f32; 4]>, from: usize) {
+        let to = self.glyphs.len();
+        if to > from {
+            self.tx.push((clip, from..to));
+        }
+    }
+
     fn push_glyph(&mut self, text: &str, g: Gl) {
         let start = u32::try_from(self.text.len()).unwrap_or(u32::MAX);
         let before = self.text.len();
@@ -4285,7 +4373,13 @@ impl<'a> Device<'a> for TextDevice<'_> {
         }
     }
 
-    fn push_clip_path(&mut self, _: &ClipPath) {
+    fn push_clip_path(&mut self, clip: &ClipPath) {
+        // The clip's box, for the value of a form field drawn in it (see `field_value`). A
+        // stack as deep as the clips the content pushes, which the interpreter bounds.
+        let b = kurbo::Shape::bounding_box(&clip.path);
+        let b = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
+        self.clips
+            .push(b.iter().all(|v| v.is_finite()).then_some(b));
         // Every form the interpreter runs starts with a clip; forms can be costly.
         self.calls += 1;
         if (self.stop)() {
@@ -4486,6 +4580,7 @@ impl<'a> Device<'a> for TextDevice<'_> {
 
     fn pop_clip(&mut self) {
         self.tick();
+        self.clips.pop();
     }
 
     fn pop_transparency_group(&mut self) {
@@ -4520,7 +4615,10 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 }
             }
         }
+        let field =
+            (tag == b"Tx").then(|| (self.clips.last().copied().flatten(), self.glyphs.len()));
         self.open.push(Open {
+            field,
             mcid: own_mcid.and_then(|m| u32::try_from(m).ok()),
             layer,
             actual,
@@ -4530,7 +4628,13 @@ impl<'a> Device<'a> for TextDevice<'_> {
 
     fn end_marked_content(&mut self) {
         self.tick();
-        self.open.pop();
+        if let Some(Open {
+            field: Some((clip, from)),
+            ..
+        }) = self.open.pop()
+        {
+            self.field_value(clip, from);
+        }
     }
 }
 

@@ -717,6 +717,9 @@ pub(crate) struct TickInput<'a> {
     /// The boxes of the page's form field widgets: a drawn box under a widget is the field's,
     /// and the field's value, which the form lists, is its state. Its drawing says nothing.
     pub widgets: &'a [[f32; 4]],
+    /// The check boxes and option buttons of the page's form fields, with their state (on or
+    /// off): boxes known by the form, written with their labels as drawn boxes are.
+    pub known: &'a [(Bounds, bool)],
 }
 
 /// The visible glyphs among `glyphs` that may tick a box: a cross or check mark ([`is_tick`])
@@ -932,6 +935,18 @@ pub(crate) fn read_page(
             ticks::MAX_TICK_BOXES
         )));
     }
+    // The boxes of the form's check boxes, with the state the form gives them.
+    for (b, on) in input.known {
+        found.push(ticks::TickBox {
+            bounds: *b,
+            tick: if *on { Tick::Checked } else { Tick::Unchecked },
+            marks: Vec::new(),
+            other: false,
+        });
+        sets.push(usize::MAX);
+        dark.push(false);
+    }
+    let known = |b: &Bounds| input.known.iter().any(|(k, _)| k == b);
     if found.is_empty() {
         return;
     }
@@ -1191,7 +1206,8 @@ pub(crate) fn read_page(
         .zip(sides.into_iter().zip(names))
         .enumerate()
         .filter(|(k, (t, (s, _)))| {
-            let keep = choices || t.tick != Tick::Unchecked || s.0 != Label::None;
+            let keep =
+                choices || t.tick != Tick::Unchecked || s.0 != Label::None || known(&t.bounds);
             if !keep && said.get(*k).copied().unwrap_or(false) {
                 left += 1;
             }
@@ -1216,7 +1232,13 @@ pub(crate) fn read_page(
         return;
     }
     let unlabelled = sides.iter().filter(|s| s.0 == Label::None).count();
-    let empty = found.iter().all(|t| t.tick == Tick::Unchecked);
+    // The boxes the page draws, not the form's: a form's check box that is off is read.
+    let drawn = found.iter().filter(|t| !known(&t.bounds)).count();
+    let empty = drawn > 0
+        && found
+            .iter()
+            .filter(|t| !known(&t.bounds))
+            .all(|t| t.tick == Tick::Unchecked);
     // The glyph of each box, with the place in the drawing it goes to. A box with its label
     // beside it stands at the label's edge without a width of its own (right before the label's
     // first glyph, or right after the last one when the label stands left of it), so it is
@@ -1304,7 +1326,7 @@ pub(crate) fn read_page(
         }));
     }
     if empty {
-        let count = found.len();
+        let count = drawn;
         let what = if count == 1 {
             "a check box".to_string()
         } else {

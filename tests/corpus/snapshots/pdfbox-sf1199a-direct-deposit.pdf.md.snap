@@ -104,22 +104,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 1 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-1-region-1 (image/png, text kept as laid out at p1:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-1-region-2 (image/png, text kept as laid out at p1:b31 to p1:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}
@@ -216,22 +216,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 2 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-2-region-1 (image/png, text kept as laid out at p2:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-2-region-2 (image/png, text kept as laid out at p2:b31 to p2:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}
@@ -328,22 +328,22 @@ SIGNATURE   DATE
 
 SIGNATURE   DATE
 
-**D** TYPE OF DEPOSITOR ACCOUNT   CHECKING   SAVINGS
+**D** TYPE OF DEPOSITOR ACCOUNT   [ ] CHECKING   [ ] SAVINGS
 
 **E** DEPOSITOR ACCOUNT NUMBER
 
 Possible table on page 3 not rebuilt (reason: most of its cells are empty)
 
 **F**   TYPE OF PAYMENT (Check only one)\
-     Social Security   Fed. Salary/Mil. Civilian Pay\
-     Supplemental Security Income   Mil. Active
+     [ ] Social Security   [ ] Fed. Salary/Mil. Civilian Pay\
+     [ ] Supplemental Security Income   [ ] Mil. Active
 
 Picture page-3-region-1 (image/png, text kept as laid out at p3:b30, box 310, 511 to 539, 542) is not extracted. :status[Needs vision]{yellow}
 
 ```text
-Railroad Retirement                    Mil. Retire.
-Civil Service Retirement (OPM)         Mil. Survivor
-VA Compensation or Pension             Other
+[ ] Railroad Retirement                  [ ] Mil. Retire.
+[ ] Civil Service Retirement (OPM)      [ ] Mil. Survivor
+[ ] VA Compensation or Pension          [ ] Other
 ```
 
 Picture page-3-region-2 (image/png, text kept as laid out at p3:b31 to p3:b33, box 326, 480 to 490, 507) is not extracted. :status[Needs vision]{yellow}

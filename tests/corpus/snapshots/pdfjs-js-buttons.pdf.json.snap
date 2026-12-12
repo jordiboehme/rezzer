@@ -46,7 +46,43 @@ source: crates/rezzer/tests/corpus.rs
           "anchor": "p1:b1",
           "inlines": [
             {
-              "text": "Radios",
+              "text": "Radios ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
               "type": "text"
             }
           ],
@@ -56,7 +92,43 @@ source: crates/rezzer/tests/corpus.rs
           "anchor": "p1:b2",
           "inlines": [
             {
-              "text": "Checkboxes",
+              "text": "Checkboxes ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
               "type": "text"
             }
           ],
@@ -67,6 +139,73 @@ source: crates/rezzer/tests/corpus.rs
           "inlines": [
             {
               "text": "Radio Checkboxes",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        },
+        {
+          "anchor": "p1:b4",
+          "inlines": [
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
+              "type": "text"
+            },
+            {
+              "text": " ",
+              "type": "text"
+            },
+            {
+              "mark": "unchecked",
+              "no_label": true,
+              "text": "",
               "type": "text"
             }
           ],
@@ -325,6 +464,14 @@ source: crates/rezzer/tests/corpus.rs
       }
     ]
   },
+  "losses": [
+    {
+      "location": "p1",
+      "severity": "info",
+      "what": "14 check boxes on page 1 have no label beside them: their states are written where they stand",
+      "why": "uncertain"
+    }
+  ],
   "model_version": 1,
   "overview": {
     "facts": [
@@ -409,12 +556,12 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b1",
       "bounds": [
         168.06,
         695.12,
         186.06,
-        713.12
+        714.05
       ],
       "certainty": "exact",
       "evidence": [
@@ -429,12 +576,12 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b1",
       "bounds": [
         192.24,
         695.91,
         210.24,
-        713.91
+        714.05
       ],
       "certainty": "exact",
       "evidence": [
@@ -449,12 +596,12 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b1",
       "bounds": [
         216.03,
         695.91,
         234.03,
-        713.91
+        714.05
       ],
       "certainty": "exact",
       "evidence": [
@@ -469,12 +616,12 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b1",
       "bounds": [
         239.41,
         695.52,
         257.41,
-        713.52
+        714.05
       ],
       "certainty": "exact",
       "evidence": [
@@ -489,7 +636,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b2",
       "bounds": [
         168.06,
         671.74,
@@ -509,7 +656,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b2",
       "bounds": [
         192.24,
         671.74,
@@ -529,7 +676,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b2",
       "bounds": [
         216.42,
         671.74,
@@ -549,7 +696,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b2",
       "bounds": [
         239.81,
         671.74,
@@ -589,7 +736,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b3",
       "bounds": [
         192.95,
         648.23,
@@ -609,7 +756,7 @@ source: crates/rezzer/tests/corpus.rs
       "score": 1000
     },
     {
-      "anchor": "p1",
+      "anchor": "p1:b3",
       "bounds": [
         216.49,
         648.48,
@@ -628,7 +775,7 @@ source: crates/rezzer/tests/corpus.rs
       "page": 1,
       "score": 1000
     },
-    "<6 more items>"
+    "<8 more items>"
   ],
   "source": {
     "detection": {

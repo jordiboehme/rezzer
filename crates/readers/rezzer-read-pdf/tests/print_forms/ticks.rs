@@ -475,9 +475,9 @@ fn comb_cells_and_filled_squares_are_no_check_boxes() {
     assert!(md.contains("Wexa vorn"), "{md}");
 }
 
-/// A drawn box under a check box field of the form is the field's: the form lists its value,
-/// and the drawing under the widget, which shows no tick while the field may be on, says
-/// nothing of it. The other boxes of the row read as ever.
+/// A drawn box under a check box field of the form is the field's: the drawing under the
+/// widget, which shows no tick while the field is on, says nothing of it, and the field's
+/// state is written with the box's label. The other boxes of the row read as ever.
 #[test]
 fn a_box_under_a_form_field_is_the_fields() {
     let e = Tick::Empty;
@@ -489,9 +489,11 @@ fn a_box_under_a_form_field_is_the_fields() {
     );
     let out = read(&sheets(&[sheet]));
     let md = common::markdown(&out);
-    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    // The drawn box under the widget is not read by its drawing (empty here); the widget's
+    // state (on) is its state, written with its label.
+    assert_eq!(states(&out), [2, 2, 0], "{md}");
     assert!(
-        !md.contains("[ ] Quill 300") && md.contains("Quill 300"),
+        !md.contains("[ ] Quill 300") && md.contains("[x] Quill 300"),
         "{md}"
     );
 }

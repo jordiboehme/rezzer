@@ -179,7 +179,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p1:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {
@@ -335,7 +335,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p2:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {
@@ -491,7 +491,7 @@ source: crates/rezzer/tests/corpus.rs
         {
           "anchor": "p3:b6",
           "grid": {
-            "col": 36
+            "col": 37
           },
           "lines": [
             {

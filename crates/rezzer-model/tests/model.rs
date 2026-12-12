@@ -355,6 +355,7 @@ fn full_document() -> Document {
         anchor: Anchor("field:total".into()),
         name: "total".into(),
         label: Some("Total".into()),
+        printed_label: None,
         kind: "text".into(),
         value: Some(Value::Text { value: "10".into() }),
         role: Some(Role::Result),

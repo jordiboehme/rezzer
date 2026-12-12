@@ -25,6 +25,7 @@ use crate::extract::text::address_shaped;
 use crate::line::{LABEL_STEP, LineRun};
 
 pub mod blocks;
+pub mod fields;
 pub mod strips;
 
 /// Why a box beside fields is not read as a field.

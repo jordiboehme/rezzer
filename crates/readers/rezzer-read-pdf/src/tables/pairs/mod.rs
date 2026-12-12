@@ -10,6 +10,7 @@
 //! text of a box or a cell as fields (see [`layoutregions::extract::pairs`]).
 
 mod boxes;
+mod fields;
 mod strips;
 mod titles;
 
@@ -28,6 +29,7 @@ use layoutregions::extract::pairs::{
 use super::*;
 
 pub(crate) use boxes::box_pairs;
+pub(crate) use fields::field_values;
 pub(in crate::tables) use strips::titles_over_values;
 pub(crate) use strips::{Frame, field_frames, form_drawn};
 pub(super) use strips::{
