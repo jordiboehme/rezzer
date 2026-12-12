@@ -261,8 +261,11 @@ pub(super) fn inline_into(
             mark,
         } => {
             // A check box is written as Markdown writes a task: `[x]`, `[ ]` or `[?]`, its
-            // label after it.
+            // label after it, and a space between it and a word before it (a label left of it).
             if let Some(mark) = mark {
+                if out.ends_with(|c: char| !c.is_whitespace()) {
+                    out.push(' ');
+                }
                 out.push_str(mark.markdown());
                 if text.is_empty() {
                     return;

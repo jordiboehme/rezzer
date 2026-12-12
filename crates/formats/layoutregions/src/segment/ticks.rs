@@ -293,10 +293,37 @@ pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Opti
         v.retain(|&k| on_line(b, &texts[k]));
         v
     };
-    boxes
+    // A box has a column head when a text stands above it within the reach, or a box of its
+    // column does that has one: the head of a column of a grid stands over its first row only.
+    // A text far above the box (the heading of a part of the page) is no head of it.
+    let mut top_first: Vec<usize> = (0..boxes.len()).collect();
+    top_first.sort_by(|&a, &b| boxes[b].y1.total_cmp(&boxes[a].y1));
+    let mut col_heads = vec![false; boxes.len()];
+    for (i, &k) in top_first.iter().enumerate() {
+        let b = &boxes[k];
+        let below = |t: &Bounds| t.y0 >= b.y1 && t.y0 - b.y1 <= reach;
+        let direct = (cell(b.x0)..=cell(b.x1))
+            .filter_map(|c| cols.get(&c))
+            .flatten()
+            .any(|&t| {
+                work::add(1);
+                let t = &texts[t];
+                below(t) && overlap(b.x0, b.x1, t.x0, t.x1) > 0.0
+            });
+        work::add(i as u64);
+        col_heads[k] = direct
+            || top_first[..i].iter().any(|&o| {
+                let ob = &boxes[o];
+                col_heads[o]
+                    && below(ob)
+                    && overlap(b.x0, b.x1, ob.x0, ob.x1) >= 0.5 * (b.x1 - b.x0).min(ob.x1 - ob.x0)
+            });
+    }
+    // First the label beside each box: `None` in the first place when it has none, with the
+    // nearest text of its line and whether a text stands left of it.
+    let beside: Vec<(Option<Label>, Option<usize>, bool)> = boxes
         .iter()
-        .enumerate()
-        .map(|(k, b)| {
+        .map(|b| {
             let line = line_texts(b);
             let half = 0.5 * (b.x1 - b.x0);
             // The distance of a text on the line from the box, right of it or left of it.
@@ -312,33 +339,35 @@ pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Opti
                 (Some(r), Some(l)) => Some(if r.0 <= l.0 { r.1 } else { l.1 }),
                 (r, l) => r.or(l).map(|n| n.1),
             };
-            if right.is_some_and(|r| r.0 <= reach) {
-                return (Label::Right, right.map(|r| r.1));
+            if let Some(r) = right.filter(|r| r.0 <= reach) {
+                return (Some(Label::Right), Some(r.1), left.is_some());
             }
-            if left.is_some_and(|l| l.0 <= reach) {
-                return (Label::Left, left.map(|l| l.1));
+            if let Some(l) = left.filter(|l| l.0 <= reach) {
+                return (Some(Label::Left), Some(l.1), true);
             }
-            // A grid: another box on the line of this one or in its column.
+            (None, near, left.is_some())
+        })
+        .collect();
+    // Then the grids: a box without a label beside it, with another such box on its line or in
+    // its column, a row head left of it and a column head over it. A box labelled beside it is
+    // an option of its own and makes no grid with its neighbour.
+    beside
+        .iter()
+        .enumerate()
+        .map(|(k, &(label, near, row_head))| {
+            if let Some(label) = label {
+                return (label, near);
+            }
+            let b = &boxes[k];
             work::add(boxes.len() as u64);
             let in_grid = boxes.iter().enumerate().any(|(o, ob)| {
                 o != k
+                    && beside[o].0.is_none()
                     && (on_line(b, ob)
                         || overlap(b.x0, b.x1, ob.x0, ob.x1)
                             >= 0.5 * (b.x1 - b.x0).min(ob.x1 - ob.x0))
             });
-            if !in_grid {
-                return (Label::None, near);
-            }
-            let row_head = left.is_some();
-            let col_head = (cell(b.x0)..=cell(b.x1))
-                .filter_map(|c| cols.get(&c))
-                .flatten()
-                .any(|&t| {
-                    work::add(1);
-                    let t = &texts[t];
-                    t.y0 >= b.y1 && overlap(b.x0, b.x1, t.x0, t.x1) > 0.0
-                });
-            if row_head || col_head {
+            if in_grid && row_head && col_heads[k] {
                 (Label::Heads, near)
             } else {
                 (Label::None, near)
@@ -547,18 +576,44 @@ mod tests {
             sides(&[eight()], &[text(110.0, 160.0, 120.0)]),
             [Label::None]
         );
-        // Two boxes in a column, a column head above, far from both: heads.
-        let second = b(100.0, 80.0, 108.0, 88.0);
+        // A grid of two rows of two boxes: row heads far left, column heads over the first row
+        // (4 points above it, in reach of 18). Each box has a row head and a column head,
+        // through the box above it for the second row: heads.
+        let grid = [
+            eight(),
+            b(200.0, 100.0, 208.0, 108.0),
+            b(100.0, 80.0, 108.0, 88.0),
+            b(200.0, 80.0, 208.0, 88.0),
+        ];
+        let heads = |above: f32| {
+            vec![
+                text(20.0, 50.0, 100.0),
+                text(20.0, 50.0, 80.0),
+                text(95.0, 115.0, 108.0 + above),
+                text(195.0, 215.0, 108.0 + above),
+            ]
+        };
+        assert_eq!(sides(&grid, &heads(4.0)), [Label::Heads; 4]);
+        // The column heads 19 points above the first row, past the reach: they head a part of
+        // the page, not the columns, and the boxes have no labels.
+        assert_eq!(sides(&grid, &heads(19.0)), [Label::None; 4]);
+        // Two boxes on a line, the second labelled by the text right of it, a text far left of
+        // the first and one just over it: the second is an option of its own, so the first is
+        // in no grid and has no label.
+        let pair = [eight(), b(140.0, 100.0, 148.0, 108.0)];
         assert_eq!(
-            sides(&[eight(), second], &[text(95.0, 115.0, 130.0)]),
-            [Label::Heads, Label::Heads]
+            sides(
+                &pair,
+                &[
+                    text(20.0, 50.0, 100.0),
+                    text(152.0, 180.0, 100.0),
+                    text(95.0, 115.0, 112.0)
+                ]
+            ),
+            [Label::None, Label::Right]
         );
-        // Two boxes on a line, the row head far left: heads.
-        let next = b(200.0, 100.0, 208.0, 108.0);
-        assert_eq!(
-            sides(&[eight(), next], &[text(20.0, 50.0, 100.0)]),
-            [Label::Heads, Label::Heads]
-        );
+        // Row heads alone: no grid of options.
+        assert_eq!(sides(&grid, &heads(4.0)[..2]), [Label::None; 4]);
     }
 
     /// Past [`MAX_TICK_BOXES`] the rest are left out and the look says so.

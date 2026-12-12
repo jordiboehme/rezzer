@@ -506,3 +506,33 @@ fn boxes_of_other_sizes_and_places_read_the_same() {
         assert_row(&out, ["[ ]", "[x]", "[ ]", "[x]"]);
     }
 }
+
+/// A box with its label left of it reads after the label, a space between them.
+#[test]
+fn a_label_left_of_its_box_reads_before_it() {
+    let content = text(60.0, 650.0, "Wexa vorn") + &check_box(110.0, 649.5, Tick::Strokes);
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert!(md.contains("Wexa vorn [x]"), "{md}");
+}
+
+/// An empty square without a label on a page with no other choice is left as drawn: it may be
+/// an ornament or a corner mark. Beside a labelled option it is a box of the form, written with
+/// its state and the note that it has no label.
+#[test]
+fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
+    let lone = check_box(300.0, 600.0, Tick::Empty);
+    let out = read(&sheets(&[Sheet::new(lone.clone())]));
+    assert_eq!(states(&out), [0, 0, 0]);
+    assert!(uncertain(&out).is_empty(), "{:?}", uncertain(&out));
+    let content = lone + &option(60.0, 650.0, Tick::Empty, "Quill 150");
+    let out = read(&sheets(&[Sheet::new(content)]));
+    assert_eq!(states(&out), [0, 2, 0]);
+    assert!(
+        uncertain(&out)
+            .iter()
+            .any(|n| n.starts_with("a check box on page 1 has no label")),
+        "{:?}",
+        uncertain(&out)
+    );
+}

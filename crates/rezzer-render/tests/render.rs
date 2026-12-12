@@ -8300,6 +8300,12 @@ fn a_check_box_is_written_with_its_state() {
     ]);
     assert!(body.contains("- [x] Wexa\n"), "{body}");
     assert!(body.contains("\nPlan [ ] Vorn [?] Tarn\n"), "{body}");
+    // A box after its label, the label run without a space at its end: one space between.
+    let body = render_body(vec![Block::paragraph(vec![
+        Inline::plain("Wexa"),
+        Inline::check_box(rezzer_model::Mark::Checked),
+    ])]);
+    assert!(body.contains("Wexa [x]"), "{body}");
 }
 
 /// A check box in a line kept as laid out is a span without text: it is written where it

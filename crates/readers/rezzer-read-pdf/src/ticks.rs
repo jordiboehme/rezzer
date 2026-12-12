@@ -282,6 +282,42 @@ pub(crate) fn tick_glyphs(glyphs: &[Gl], texts: &Texts<'_>) -> Vec<usize> {
         .collect()
 }
 
+/// The place in the drawing for the glyph of the box `b`, which stands on the line of the text
+/// glyph `near`: right after the glyph of that line that ends last left of the box, or right
+/// before the first one right of it when none is left of it. So the box is read where it
+/// stands in its line, also when the line is drawn in another order than it is read.
+fn place_on_line(
+    glyphs: &[Gl],
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    near: usize,
+    b: &Bounds,
+) -> usize {
+    let g = &glyphs[near];
+    // The bands that may hold a glyph within 0.3 of its size of the baseline of `near`.
+    let at = |y: f32| (y / band).floor() as i64;
+    let on_line: Vec<usize> = (at(g.y - 0.3 * g.size)..=at(g.y + 0.3 * g.size))
+        .filter_map(|r| line_of.get(&r))
+        .flatten()
+        .copied()
+        .filter(|&k| (glyphs[k].y - g.y).abs() <= 0.3 * g.size)
+        .collect();
+    let half = 0.5 * (b.x1 - b.x0);
+    let end = |o: &Gl| o.x + o.adv.unwrap_or(0.5 * o.size).max(0.0);
+    let left = on_line
+        .iter()
+        .filter(|&&k| end(&glyphs[k]) <= b.x0 + half)
+        .max_by(|&&a, &&c| end(&glyphs[a]).total_cmp(&end(&glyphs[c])).then(a.cmp(&c)));
+    if let Some(&k) = left {
+        return k + 1;
+    }
+    on_line
+        .iter()
+        .min_by(|&&a, &&c| glyphs[a].x.total_cmp(&glyphs[c].x).then(a.cmp(&c)))
+        .copied()
+        .unwrap_or(near)
+}
+
 /// The ink box of an upright glyph: its advance (half its size when the font gives none) from
 /// its baseline to a cap height above it (0.72 of its size, as a cross or a check mark is set).
 pub(crate) fn glyph_ink(g: &Gl) -> Bounds {
@@ -434,14 +470,43 @@ pub(crate) fn read_page(
         input.body,
     );
     drop(ink);
+    // An empty square without a label is weak evidence of a check box: it may be an ornament,
+    // a corner mark or a cell of a drawing. On a page where no box is ticked and no box has a
+    // label, such squares are left as drawn: there is no choice on the page to read. Where
+    // another box is ticked or labelled, the page is a form of choices and they are written.
+    let choices = found
+        .iter()
+        .zip(&sides)
+        .any(|(t, s)| t.tick != Tick::Unchecked || s.0 != Label::None);
+    let (found, sides): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .zip(sides)
+        .filter(|(t, s)| choices || t.tick != Tick::Unchecked || s.0 != Label::None)
+        .unzip();
+    if found.is_empty() {
+        return;
+    }
     let unlabelled = sides.iter().filter(|s| s.0 == Label::None).count();
     let empty = found.iter().all(|t| t.tick == Tick::Unchecked);
     // The glyph of each box, with the place in the drawing it goes to. A box with its label
     // beside it stands at the label's edge without a width of its own (right before the label's
     // first glyph, or right after the last one when the label stands left of it), so it is
     // read with its label and the runs keep the bounds they have without it: a table of
-    // options keeps its columns. A box without a label beside it stands where it is drawn,
-    // as wide as it is, on the baseline of the text of its line when there is one.
+    // options keeps its columns. A box of a grid of options (row and column heads) is the
+    // content of its cell: it stands where it is drawn, as wide as it is, so the grid keeps a
+    // column for it. Any other box stands at its left edge without a width, on the baseline of
+    // the text of its line when there is one: a run as wide as the box would join or part the
+    // runs of its line where the drawing does not (a value set beside it in a data layer).
+    // The text glyphs by the band of the page they stand in, a band as high as the body text,
+    // so the glyphs of the line of a box are found without a look at all glyphs.
+    let band = input.body.max(1.0);
+    let mut line_of: std::collections::HashMap<i64, Vec<usize>> = Default::default();
+    for &k in &glyph_of {
+        line_of
+            .entry((glyphs[k].y / band).floor() as i64)
+            .or_default()
+            .push(k);
+    }
     let mut added: Vec<(usize, Gl)> = Vec::new();
     for (t, (side, near)) in found.iter().zip(&sides) {
         let b = t.bounds;
@@ -452,11 +517,16 @@ pub(crate) fn read_page(
                 let end = g.x + g.adv.unwrap_or(0.5 * g.size).max(0.0);
                 (end, 0.0, g.y, g.size, g.mcid, k + 1)
             }
-            (_, Some((k, g))) => {
-                let at = if g.x >= b.x0 { k } else { k + 1 };
-                (b.x0, b.x1 - b.x0, g.y, g.size, g.mcid, at)
+            (side, Some((k, g))) => {
+                let at = place_on_line(glyphs, &line_of, band, k, &b);
+                let adv = if *side == Label::Heads {
+                    b.x1 - b.x0
+                } else {
+                    0.0
+                };
+                (b.x0, adv, g.y, g.size, g.mcid, at)
             }
-            (_, None) => (b.x0, b.x1 - b.x0, b.y0, input.body, None, glyphs.len()),
+            (_, None) => (b.x0, 0.0, b.y0, input.body, None, glyphs.len()),
         };
         let start = text.len() as u32;
         text.push(placeholder(t.tick));
