@@ -80,13 +80,13 @@ Bob
 | Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | First Name | First Name | text | input | Alice |  |  |  |  |
-| Last Name |  | text | input |  |  |  |  |  |
+| Last Name | Last Name | text | input |  |  |  |  |  |
 | female |  | radio | input | Off |  |  |  | no-toggle-to-off |
-| Birthday |  | text | input |  |  |  |  |  |
-| gdpr |  | checkbox | input | Off |  |  |  |  |
-| other |  | checkbox | input | Off |  |  |  |  |
+| Birthday | Birthday | text | input |  |  |  |  |  |
+| gdpr | Agree to privacy policy | checkbox | input | Off |  |  |  |  |
+| other | Other | checkbox | input | Off |  |  |  |  |
 | First Name_2 |  | text | input | Bob |  |  |  | multiline |
-| Nationality |  | combo | input |  |  |  |  |  |
+| Nationality | Nationality: | combo | input |  |  |  |  |  |
 
 ## Embedded
 

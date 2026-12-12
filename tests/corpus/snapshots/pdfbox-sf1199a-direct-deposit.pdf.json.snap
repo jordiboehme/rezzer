@@ -915,6 +915,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -930,6 +931,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -945,6 +947,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -960,6 +963,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE",
         "role": "input"
       },
       {
@@ -975,6 +979,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "SIGNATURE OF REPRESENTATIVE",
         "role": "input"
       },
       {
@@ -1020,6 +1025,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "CITY",
         "role": "input"
       },
       {
@@ -1062,6 +1068,7 @@ source: crates/rezzer/tests/corpus.rs
           2,
           3
         ],
+        "printed_label": "NAME OF PERSON(S) ENTITLED TO PAYMENT",
         "role": "input"
       },
       "<23 more items>"

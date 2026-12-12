@@ -107,7 +107,7 @@ pub(super) fn read(
     // The values of form fields with the labels printed for them, first: the box of a value
     // is the strongest evidence the page has.
     if let Some(items) = drawn.items {
-        let read = tables::field_values(&mut copy, &items.fields);
+        let read = tables::field_values(&mut copy, &items.fields, None);
         out.tables.extend(read.tables);
         out.labels = read.labels;
     }
@@ -266,6 +266,10 @@ pub(super) fn read(
             out.notes.push((family, w, LossReason::Uncertain));
         }
     }
+    // Values a flattener drew without marking them, on the lines of their fields: last, of
+    // what the tables left (a grid or a box of fields is read as a table).
+    let read = tables::field_values(&mut copy, &[], Some((drawn.rules, drawn.body_size)));
+    out.tables.extend(read.tables);
     out.left = copy;
     out
 }

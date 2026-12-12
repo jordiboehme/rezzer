@@ -341,9 +341,15 @@ fn fields(form: &Form, scripts: &[Script], kept: &Kept<'_>, out: &mut Out) {
                 .and_then(|k| out.field_labels.get(&k))
                 .cloned(),
             kind: kind.to_string(),
+            // A password field's value is never written.
             value: f.value.as_deref().map(|v| Value::Text {
-                value: v.to_string(),
+                value: if f.kind == pdfparts::FieldKind::Text && f.flags & (1 << 13) != 0 {
+                    "(hidden)".to_string()
+                } else {
+                    v.to_string()
+                },
             }),
+            display: f.display.as_deref().map(str::to_string),
             role: Some(role),
             format,
             calc_order: order,

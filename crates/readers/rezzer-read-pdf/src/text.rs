@@ -158,6 +158,9 @@ pub(crate) struct PageItems {
     /// value a flattened field draws (text in `/Tx` marked content) and of each widget whose
     /// value stands in the page text. The text in such a box is a field's value.
     pub fields: Vec<FieldBox>,
+    /// The label printed beside each of the page's form check boxes and option buttons, by
+    /// the field's index in the form (see `ticks::read_page`).
+    pub field_labels: Vec<(u32, String)>,
 }
 
 /// The box of a form field's value on a page (see [`PageItems::fields`]).
@@ -166,6 +169,9 @@ pub(crate) struct FieldBox {
     pub b: [f32; 4],
     /// The field of a widget, by its index in the form's fields; `None` for a flattened one.
     pub field: Option<u32>,
+    /// A widget without a value: its label is its, but what the page prints in its box is
+    /// not paired with it.
+    pub empty: bool,
 }
 
 /// What a form field's widget shows on a page, as the text reader writes it.
@@ -173,8 +179,9 @@ pub(crate) struct FieldBox {
 pub(crate) enum Shows {
     /// A text or a choice: the field's value, a line of text for each of its lines.
     Text(Vec<String>),
-    /// A check box or an option button, on or off.
-    Mark(bool),
+    /// A check box or an option button, on or off; `None` when its value and its look
+    /// disagree.
+    Mark(Option<bool>),
 }
 
 /// One widget of a form field on a page.
@@ -189,6 +196,10 @@ pub(crate) struct PageWidget {
     pub shows: Shows,
     /// The size `/DA` sets its text in; `None` for none or automatic (0).
     pub size: Option<f32>,
+    /// A password field: its value is never written.
+    pub secret: bool,
+    /// One of several widgets of its field (option buttons, check boxes of one field).
+    pub group: bool,
 }
 
 /// The boxes of the form field widgets of each page, in user space, and the widgets of the
@@ -260,7 +271,13 @@ impl PageItems {
         self.shapes.shrink_to_fit();
         self.boxes.shrink_to_fit();
         self.fields.shrink_to_fit();
+        self.field_labels.shrink_to_fit();
         total
+            + self
+                .field_labels
+                .iter()
+                .map(|(_, l)| l.len() as u64 + 32)
+                .sum::<u64>()
             + (std::mem::size_of::<[f32; 4]>() * self.boxes.len()) as u64
             + (std::mem::size_of::<FieldBox>() * self.fields.len()) as u64
             + 25 * self.images.len() as u64
@@ -1201,7 +1218,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
         }
         // The check boxes: each gets a placeholder glyph with its state at its place.
         let upright = page_turn(dev.glyphs.iter().filter(|g| !g.invisible)) == Turn::None;
-        crate::ticks::read_page(
+        let box_labels = crate::ticks::read_page(
             &crate::ticks::TickInput {
                 n,
                 boxes: &glyph_boxes.boxes,
@@ -1348,6 +1365,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             }
         }
         items.fields = field_boxes;
+        items.field_labels = box_labels;
         items.origin = (crop.x0 as f32, crop.y0 as f32);
         if dev.rules_cut {
             notes.push(Note::Limit(format!(

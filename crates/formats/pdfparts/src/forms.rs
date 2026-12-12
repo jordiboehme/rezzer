@@ -43,6 +43,9 @@ pub struct Field {
     /// `/V` as text: a string, a name such as `Yes` or `Off`, or the items of a list joined
     /// by `, `. `None` when it is not set or holds a signature.
     pub value: Option<Arc<str>>,
+    /// The text a choice field shows for its value, when its `/Opt` gives the value as an
+    /// export value with another text to show (each item of a list); `None` otherwise.
+    pub display: Option<Arc<str>>,
     /// `/Ff` as written.
     pub flags: u32,
     /// The flags in words, for example `read-only`, `required`, `multiline`.
@@ -571,6 +574,8 @@ impl<'a> Build<'a> {
             Err(_) => None,
         };
         let mut options = Vec::new();
+        // The export values whose shown text differs, with that text.
+        let mut shown_as: Vec<(Arc<str>, Arc<str>)> = Vec::new();
         if let Some(Object::Array(opt)) = here.opt.and_then(|o| resolve(doc, o)) {
             self.count(opt.len())?;
             for o in opt {
@@ -584,6 +589,7 @@ impl<'a> Build<'a> {
                                 (Some(e), Some(d)) => {
                                     let both = format!("{d} ({e})");
                                     self.charge(both.len())?;
+                                    shown_as.push((e.clone(), d.clone()));
                                     Some(both.into())
                                 }
                                 (_, d) => d,
@@ -599,6 +605,26 @@ impl<'a> Build<'a> {
                 }
             }
         }
+        // The shown text of the value: of the whole value, else of each item of a list.
+        let shown_of = |v: &str| shown_as.iter().find(|(e, _)| &**e == v).map(|(_, d)| d);
+        let display: Option<Arc<str>> = match value.as_deref() {
+            Some(v) if !shown_as.is_empty() => match shown_of(v) {
+                Some(d) => Some(d.clone()),
+                None => {
+                    let items: Vec<&str> = v.split(", ").collect();
+                    items.iter().any(|i| shown_of(i).is_some()).then(|| {
+                        items
+                            .iter()
+                            .map(|i| shown_of(i).map_or(*i, |d| &**d))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                            .into()
+                    })
+                }
+            },
+            _ => None,
+        };
+        self.charge(display.as_deref().map_or(0, str::len))?;
         let index = self.fields.len();
         let actions = self.actions(d, index, widgets)?;
         let mut on = Vec::new();
@@ -666,6 +692,7 @@ impl<'a> Build<'a> {
             alt_name,
             flag_words: flag_words(&kind, ff),
             kind,
+            display,
             value,
             flags: ff,
             options,

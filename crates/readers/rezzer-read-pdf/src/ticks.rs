@@ -41,6 +41,11 @@ fn alone(c: char) -> bool {
     matches!(c, CHECKED_ALONE | UNCHECKED_ALONE | UNSURE_ALONE)
 }
 
+/// Whether `c` is the placeholder of a check box (see [`placeholder`]).
+pub(crate) fn is_placeholder(c: char) -> bool {
+    ('\u{FDE0}'..='\u{FDE5}').contains(&c)
+}
+
 fn placeholder(t: Tick, labelled: bool) -> char {
     match (t, labelled) {
         (Tick::Checked, true) => CHECKED,
@@ -717,9 +722,10 @@ pub(crate) struct TickInput<'a> {
     /// The boxes of the page's form field widgets: a drawn box under a widget is the field's,
     /// and the field's value, which the form lists, is its state. Its drawing says nothing.
     pub widgets: &'a [[f32; 4]],
-    /// The check boxes and option buttons of the page's form fields, with their state (on or
-    /// off): boxes known by the form, written with their labels as drawn boxes are.
-    pub known: &'a [(Bounds, bool)],
+    /// The check boxes and option buttons of the page's form fields, with their state (on,
+    /// off, or `None` when the form disagrees with itself) and their field: boxes known by the
+    /// form, written with their labels as drawn boxes are.
+    pub known: &'a [crate::values::KnownBox],
 }
 
 /// The visible glyphs among `glyphs` that may tick a box: a cross or check mark ([`is_tick`])
@@ -808,7 +814,7 @@ pub(crate) fn read_page(
     text: &mut String,
     actuals: &[std::rc::Rc<str>],
     notes: &mut Vec<Note>,
-) {
+) -> Vec<(u32, String)> {
     let n = input.n;
     let nest = ticks::NEST * input.body;
     let mut fills: Vec<(usize, &Fill)> = input.fills.iter().enumerate().collect();
@@ -936,19 +942,23 @@ pub(crate) fn read_page(
         )));
     }
     // The boxes of the form's check boxes, with the state the form gives them.
-    for (b, on) in input.known {
+    for (b, on, _) in input.known {
         found.push(ticks::TickBox {
             bounds: *b,
-            tick: if *on { Tick::Checked } else { Tick::Unchecked },
+            tick: match on {
+                Some(true) => Tick::Checked,
+                Some(false) => Tick::Unchecked,
+                None => Tick::Unsure,
+            },
             marks: Vec::new(),
             other: false,
         });
         sets.push(usize::MAX);
         dark.push(false);
     }
-    let known = |b: &Bounds| input.known.iter().any(|(k, _)| k == b);
+    let known = |b: &Bounds| input.known.iter().any(|(k, _, _)| k == b);
     if found.is_empty() {
-        return;
+        return Vec::new();
     }
     if input.strokes_cut {
         notes.push(Note::Limit(format!(
@@ -957,7 +967,7 @@ pub(crate) fn read_page(
             found.len(),
             MAX_STROKES
         )));
-        return;
+        return Vec::new();
     }
     if !input.upright {
         notes.push(Note::Unsupported(format!(
@@ -965,7 +975,7 @@ pub(crate) fn read_page(
              upright",
             found.len()
         )));
-        return;
+        return Vec::new();
     }
     // The glyphs that tick a box are no text beside it.
     let used: std::collections::HashSet<usize> = found
@@ -1168,7 +1178,7 @@ pub(crate) fn read_page(
                 !bullets.contains(&(k - 1))
             });
             if found.is_empty() {
-                return;
+                return Vec::new();
             }
             (sides, names) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
         }
@@ -1229,7 +1239,7 @@ pub(crate) fn read_page(
         }));
     }
     if found.is_empty() {
-        return;
+        return Vec::new();
     }
     let unlabelled = sides.iter().filter(|s| s.0 == Label::None).count();
     // The boxes the page draws, not the form's: a form's check box that is off is read.
@@ -1248,6 +1258,31 @@ pub(crate) fn read_page(
     // column for it. Any other box stands at its left edge without a width, on the baseline of
     // the text of its line when there is one: a run as wide as the box would join or part the
     // runs of its line where the drawing does not (a value set beside it in a data layer).
+    // The label of each form box beside it, for the form's list of fields.
+    let mut labels: Vec<(u32, String)> = Vec::new();
+    {
+        let texts = Texts { text, actuals };
+        for ((t, (side, near)), name) in found.iter().zip(&sides).zip(&names) {
+            let Some(&(_, _, Some(field))) = input.known.iter().find(|(k, _, _)| *k == t.bounds)
+            else {
+                continue;
+            };
+            let words = match (side, near) {
+                (Label::Heads, _) => name.clone(),
+                (Label::Right | Label::Left, Some(k)) => Some(label_words(
+                    glyphs,
+                    &texts,
+                    glyph_of[*k],
+                    *side == Label::Right,
+                    &found,
+                )),
+                _ => None,
+            };
+            if let Some(w) = words.filter(|w| !w.is_empty()) {
+                labels.push((field, w));
+            }
+        }
+    }
     let mut added: Vec<(usize, Gl)> = Vec::new();
     for ((t, (side, near)), name) in found.iter().zip(&sides).zip(names) {
         let b = t.bounds;
@@ -1332,11 +1367,78 @@ pub(crate) fn read_page(
         } else {
             format!("{count} check boxes")
         };
+        // The page's form fields are read: the note names them only on a page without any.
+        let other = if input.known.is_empty() {
+            "a filled box, a stamp, a form field"
+        } else {
+            "a filled box, a stamp"
+        };
         notes.push(Note::Uncertain(format!(
-            "page {n} draws {what} and no mark in any: a choice marked in another way (a \
-             filled box, a stamp, a form field) is not read"
+            "page {n} draws {what} and no mark in any: a choice marked in another way ({other}) \
+             is not read"
         )));
     }
+    labels
+}
+
+/// The words of the label of a box that starts at glyph `k` (`right`: the label is right of
+/// the box and starts there; else it is left of it and ends there): the glyphs of its line
+/// that follow each other within [`ticks::WORD_GAP`] of their size, up to another box of
+/// `boxes`.
+fn label_words(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    k: usize,
+    right: bool,
+    boxes: &[ticks::TickBox],
+) -> String {
+    let Some(first) = glyphs.get(k) else {
+        return String::new();
+    };
+    let end = |g: &Gl| g.x + g.adv.unwrap_or(0.5 * g.size).max(0.0);
+    let mut line: Vec<&Gl> = glyphs
+        .iter()
+        .filter(|g| {
+            !g.invisible && g.dy == 0.0 && (g.y - first.y).abs() <= 0.2 * first.size.max(g.size)
+        })
+        .collect();
+    line.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let at = line
+        .iter()
+        .position(|g| std::ptr::eq(*g, first))
+        .unwrap_or(0);
+    let gap = ticks::WORD_GAP * first.size;
+    let stops = |x0: f32, x1: f32| {
+        boxes.iter().any(|b| {
+            b.bounds.x0 < x1.max(x0)
+                && b.bounds.x1 > x0.min(x1)
+                && b.bounds.y1 > first.y
+                && b.bounds.y0 < first.y + first.size
+        })
+    };
+    let mut ids = vec![at];
+    if right {
+        let mut x = end(first);
+        for (o, g) in line.iter().enumerate().skip(at + 1) {
+            if g.x > x + gap || stops(x, g.x) {
+                break;
+            }
+            x = x.max(end(g));
+            ids.push(o);
+        }
+    } else {
+        let mut x = first.x;
+        for o in (0..at).rev() {
+            let g = line[o];
+            if end(g) < x - gap || stops(end(g), x) {
+                break;
+            }
+            x = x.min(g.x);
+            ids.insert(0, o);
+        }
+    }
+    let all: String = ids.iter().map(|&o| texts.of(line[o])).collect();
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

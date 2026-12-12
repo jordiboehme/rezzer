@@ -5,12 +5,20 @@
 //! The values of form fields with the labels printed for them: the runs in the box of a
 //! field's value (see [`crate::text::FieldBox`]) are its value, and the engine finds the label
 //! the page prints for it (see [`layoutregions::extract::pairs::fields`]). Fields with a label
-//! read as tables of two columns, the fields that follow each other with no other text between
-//! them in one table. A field without a clear label keeps its value where it stands.
+//! and a value read as tables of two columns, the fields that follow each other with no other
+//! text between them in one table. A field without a clear label keeps its value where it
+//! stands; a field without a value keeps its label in the text, and the form lists the label.
+//!
+//! A value a flattener drew without marking it as a field's is read as one when the page draws
+//! its field: a line under it, or a box of one line around it, that runs clearly past the
+//! value (see [`drawn_field`]), and the label the box owns is smaller than the value (an
+//! underlined heading over a caption is no field: its rule ends with its text).
 
-use layoutregions::extract::pairs::fields::{FieldBox as EngineBox, Piece, field_labels};
+use layoutregions::extract::pairs::fields::{FieldBox as EngineBox, Piece, Side, field_labels};
+use layoutregions::file::HEADING_RATIO;
 
 use super::*;
+use crate::tables::{Rule, RuleKind};
 use crate::text::FieldBox;
 
 /// What [`field_values`] reads on a page: its tables, and the printed label of each widget's
@@ -21,6 +29,19 @@ pub(crate) struct FieldRead {
     pub labels: Vec<(u32, String)>,
 }
 
+/// How far, in sizes of the value, the line or box of a field drawn on the page runs past the
+/// value it holds: a field is drawn for a value longer than the one written in it, while an
+/// underline ends with its text.
+pub(crate) const RUNS_PAST: f32 = 2.0;
+
+/// How far under the baseline of a value, in its sizes, the line of its field stands at most:
+/// within its descent and the padding a form draws under it.
+pub(crate) const LINE_UNDER: f32 = 0.5;
+
+/// How high a box drawn around a value may be, in sizes of the value, to be the box of one
+/// line of a field.
+pub(crate) const ONE_LINE: f32 = 3.0;
+
 /// The middle of a run's ink, as the boxes of the page take it.
 fn middle(r: &Run) -> (f32, f32) {
     (r.x + r.w.max(0.0) / 2.0, r.y + 0.25 * r.size)
@@ -30,75 +51,259 @@ fn holds(b: &[f32; 4], (x, y): (f32, f32)) -> bool {
     x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]
 }
 
+/// The box of the field the page draws for the run `r`, among the page's `rules`: a line
+/// under it within [`LINE_UNDER`] of its size, or a box of one line ([`ONE_LINE`]) around
+/// it, either running [`RUNS_PAST`] sizes past it.
+pub(crate) fn drawn_field(r: &Run, rules: &[Rule]) -> Option<(usize, [f32; 4])> {
+    // Only the line of a field is looked at, or its box when the box holds the run alone
+    // (see the caller); the rest of the page's drawing is no evidence.
+    let (x0, x1, s) = (r.x, r.x + r.w.max(0.0), r.size.max(f32::EPSILON));
+    let wide =
+        |a: f32, b: f32| a <= x0 + 0.1 * s && b >= x1 - 0.1 * s && b - a >= x1 - x0 + RUNS_PAST * s;
+    rules.iter().enumerate().find_map(|(k, u)| match u.kind {
+        RuleKind::Line | RuleKind::Rect if u.y1 - u.y0 <= 0.2 * s => {
+            let y = (u.y0 + u.y1) / 2.0;
+            (y <= r.y && r.y - y <= LINE_UNDER * s && wide(u.x0, u.x1))
+                .then_some((k, [u.x0, y, u.x1, r.y + s]))
+        }
+        RuleKind::Rect => {
+            let h = u.y1 - u.y0;
+            (h >= s
+                && h <= ONE_LINE * s
+                && r.y - 0.2 * s >= u.y0
+                && r.y + 0.8 * s <= u.y1
+                && wide(u.x0, u.x1))
+            .then_some((k, [u.x0, u.y0, u.x1, u.y1]))
+        }
+        _ => None,
+    })
+}
+
+/// A field box of the read: its box, its field in the form, and whether only the drawing of
+/// the page gives it (it must earn its label, see the module).
+struct Known {
+    b: [f32; 4],
+    field: Option<u32>,
+    drawn: bool,
+    /// A widget without a value: never paired (see [`FieldBox::empty`]).
+    empty: bool,
+}
+
+/// The order the paired fields are read in: the boxes in rows (taken from the top down, a box
+/// joins the row when its height overlaps the height the row reaches over), the rows top
+/// down, each left to right. A total order: the rows are made first, then sorted.
+fn reading_order(boxes: &[[f32; 4]]) -> Vec<usize> {
+    let mut by_top: Vec<usize> = (0..boxes.len()).collect();
+    by_top.sort_by(|&a, &b| {
+        boxes[b][3]
+            .total_cmp(&boxes[a][3])
+            .then(boxes[a][0].total_cmp(&boxes[b][0]))
+            .then(a.cmp(&b))
+    });
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    // The height each row reaches over so far.
+    let mut reach: Option<(f32, f32)> = None;
+    for k in by_top {
+        let b = &boxes[k];
+        let joins = reach.is_some_and(|(lo, hi)| lo.max(b[1]) < hi.min(b[3]));
+        match rows.last_mut() {
+            Some(row) if joins => {
+                row.push(k);
+                reach = reach.map(|(lo, hi)| (lo.min(b[1]), hi.max(b[3])));
+            }
+            _ => {
+                rows.push(vec![k]);
+                reach = Some((b[1], b[3]));
+            }
+        }
+    }
+    rows.into_iter()
+        .flat_map(|mut row| {
+            row.sort_by(|&a, &b| boxes[a][0].total_cmp(&boxes[b][0]).then(a.cmp(&b)));
+            row
+        })
+        .collect()
+}
+
 /// Reads the values of the page's form `fields` in `flow` with their printed labels (see the
-/// module). The runs of the tables leave `flow`.
-pub(crate) fn field_values(flow: &mut Flow, fields: &[FieldBox]) -> FieldRead {
+/// module). With `drawn`, the page's drawn lines and boxes and the file's body size, the
+/// fields the page draws are read too. The runs of the tables leave `flow`.
+pub(crate) fn field_values(
+    flow: &mut Flow,
+    fields: &[FieldBox],
+    drawn: Option<(&[Rule], f32)>,
+) -> FieldRead {
     let mut out = FieldRead::default();
-    if fields.is_empty() || flow.runs.is_empty() {
+    let (rules, body) = drawn.unwrap_or((&[], f32::INFINITY));
+    if flow.runs.is_empty() || (fields.is_empty() && rules.is_empty()) {
         return out;
     }
     let usable = |r: &Run| !r.off_axis && inked(r);
-    // The runs of each field's value: the first box that holds a run's middle.
-    let mut value: Vec<Vec<usize>> = vec![Vec::new(); fields.len()];
-    let mut in_field = vec![false; flow.runs.len()];
-    for (i, r) in flow.runs.iter().enumerate() {
-        if !usable(r) {
-            continue;
-        }
-        if let Some(k) = fields.iter().position(|f| holds(&f.b, middle(r))) {
-            value[k].push(i);
-            in_field[i] = true;
+    // One box for each field: a flattened value's box inside a widget's box (the page prints
+    // what the widget holds) is the widget's.
+    let mut boxes: Vec<Known> = Vec::with_capacity(fields.len());
+    let inside = |a: &[f32; 4], b: &[f32; 4]| holds(b, ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0));
+    for (k, f) in fields.iter().enumerate() {
+        let nested = f.field.is_none()
+            && fields
+                .iter()
+                .enumerate()
+                .any(|(o, g)| o != k && g.field.is_some() && inside(&f.b, &g.b));
+        if !nested {
+            boxes.push(Known {
+                b: f.b,
+                field: f.field,
+                drawn: false,
+                empty: f.empty,
+            });
         }
     }
-    // Every other run with ink may be a label.
-    let mut piece_of: Vec<usize> = Vec::new();
-    let pieces: Vec<Piece> = flow
-        .runs
-        .iter()
-        .enumerate()
-        .filter(|(i, r)| !in_field[*i] && usable(r))
-        .map(|(i, r)| {
-            piece_of.push(i);
-            let t = r.text.trim();
-            Piece {
-                b: layoutregions::Bounds {
-                    x0: r.x,
-                    y0: r.y - 0.2 * r.size,
-                    x1: r.x + r.w.max(0.0),
-                    y1: r.y + crate::ticks::CAP * r.size,
-                },
-                size: r.size,
-                bold: r.bold,
-                chars: t.chars().count(),
-                words: t.split_whitespace().count(),
-                colon: t.ends_with(':'),
+    // The fields the page draws around values no known box holds, each rule once: only for a
+    // value set large enough to read as a heading, the wrong read this undoes.
+    let mut used = std::collections::HashSet::new();
+    for r in &flow.runs {
+        // A value set bold is a title, not what a hand or a tool wrote into a field.
+        if !usable(r)
+            || r.bold
+            || r.size < HEADING_RATIO * body
+            || fields.iter().any(|f| holds(&f.b, middle(r)))
+        {
+            continue;
+        }
+        let Some((k, b)) = drawn_field(r, rules) else {
+            continue;
+        };
+        // A box holds the value alone.
+        let alone = flow
+            .runs
+            .iter()
+            .filter(|o| usable(o) && holds(&b, middle(o)))
+            .all(|o| (o.y - r.y).abs() <= 0.2 * r.size);
+        if alone && used.insert(k) {
+            boxes.push(Known {
+                b,
+                field: None,
+                drawn: true,
+                empty: false,
+            });
+        }
+    }
+    if boxes.is_empty() {
+        return out;
+    }
+    // Reads the labels of `boxes`: the value runs of each box, the label pieces and what the
+    // engine found.
+    let read = |boxes: &[Known]| {
+        let mut value: Vec<Vec<usize>> = vec![Vec::new(); boxes.len()];
+        let mut in_field = vec![false; flow.runs.len()];
+        for (i, r) in flow.runs.iter().enumerate() {
+            if !usable(r) {
+                continue;
             }
-        })
-        .collect();
-    let boxes: Vec<EngineBox> = fields
+            if let Some(k) = boxes.iter().position(|f| holds(&f.b, middle(r))) {
+                value[k].push(i);
+                in_field[i] = true;
+            }
+        }
+        let mut piece_of: Vec<usize> = Vec::new();
+        // A run that holds a check box is the box's: its text is the box's label.
+        let pieces: Vec<Piece> = flow
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                !in_field[*i] && usable(r) && !r.text.chars().any(crate::ticks::is_placeholder)
+            })
+            .map(|(i, r)| {
+                piece_of.push(i);
+                let t = r.text.trim();
+                Piece {
+                    b: layoutregions::Bounds {
+                        x0: r.x,
+                        y0: r.y - 0.2 * r.size,
+                        x1: r.x + r.w.max(0.0),
+                        y1: r.y + crate::ticks::CAP * r.size,
+                    },
+                    size: r.size,
+                    bold: r.bold,
+                    chars: t.chars().count(),
+                    words: t.split_whitespace().count(),
+                    colon: t.ends_with(':'),
+                    numeric: t.chars().any(|c| c.is_ascii_digit())
+                        && !t.chars().any(char::is_alphabetic),
+                }
+            })
+            .collect();
+        let engine: Vec<EngineBox> = boxes
+            .iter()
+            .map(|f| EngineBox {
+                b: layoutregions::Bounds {
+                    x0: f.b[0],
+                    y0: f.b[1],
+                    x1: f.b[2],
+                    y1: f.b[3],
+                },
+            })
+            .collect();
+        let found: Vec<Option<(Side, Vec<usize>)>> = field_labels(&engine, &pieces)
+            .into_iter()
+            .map(|f| f.map(|(s, ids)| (s, ids.into_iter().map(|p| piece_of[p]).collect())))
+            .collect();
+        (value, found)
+    };
+    let (mut value, mut found) = read(&boxes);
+    // A field only the drawing gives is one when it holds one line and owns a label smaller
+    // than its value; else it is read again without it.
+    let size_of = |ids: &[usize]| {
+        ids.iter()
+            .map(|&i| flow.runs[i].size)
+            .fold(0.0f32, f32::max)
+    };
+    let one_line = |ids: &[usize]| {
+        ids.windows(2)
+            .all(|w| (flow.runs[w[0]].y - flow.runs[w[1]].y).abs() <= 0.2 * flow.runs[w[0]].size)
+    };
+    let keep: Vec<bool> = boxes
         .iter()
-        .zip(&value)
-        .map(|(f, v)| EngineBox {
-            b: layoutregions::Bounds {
-                x0: f.b[0],
-                y0: f.b[1],
-                x1: f.b[2],
-                y1: f.b[3],
-            },
-            value: v.iter().map(|&i| flow.runs[i].size).fold(0.0f32, f32::max),
+        .enumerate()
+        .map(|(k, f)| {
+            !f.drawn
+                || found[k].as_ref().is_some_and(|(_, l)| {
+                    !value[k].is_empty()
+                        && one_line(&value[k])
+                        && size_of(&value[k]) >= HEADING_RATIO * size_of(l)
+                })
         })
         .collect();
-    let found = field_labels(&boxes, &pieces);
-    // The paired fields in reading order: top down, the boxes of one row left to right.
-    let mut paired: Vec<(usize, Field)> = found
+    if keep.iter().any(|k| !k) {
+        let mut k = 0;
+        boxes.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+        if boxes.is_empty() {
+            return out;
+        }
+        (value, found) = read(&boxes);
+    }
+    // The label of every widget's field, also of one without a value: the form lists it.
+    for (k, f) in found.iter().enumerate() {
+        if let (Some(field), Some((_, ids))) = (boxes[k].field, f) {
+            let mut ids = ids.clone();
+            ids.sort_unstable();
+            out.labels.push((field, words(&flow.runs, &ids)));
+        }
+    }
+    // The paired fields in reading order (see [`reading_order`]).
+    let order = reading_order(&boxes.iter().map(|f| f.b).collect::<Vec<_>>());
+    let paired: Vec<(usize, Field)> = order
         .into_iter()
-        .enumerate()
-        .filter_map(|(k, f)| {
-            let (_, ids) = f?;
-            if value[k].is_empty() {
+        .filter_map(|k| {
+            let (_, ids) = found[k].as_ref()?;
+            if value[k].is_empty() || boxes[k].empty {
                 return None;
             }
-            let mut label: Vec<usize> = ids.into_iter().map(|p| piece_of[p]).collect();
+            let mut label = ids.clone();
             label.sort_unstable();
             Some((
                 k,
@@ -111,20 +316,6 @@ pub(crate) fn field_values(flow: &mut Flow, fields: &[FieldBox]) -> FieldRead {
         .collect();
     if paired.is_empty() {
         return out;
-    }
-    paired.sort_by(|a, b| {
-        let (p, q) = (&fields[a.0].b, &fields[b.0].b);
-        let same_row = p[1].max(q[1]) < p[3].min(q[3]);
-        if same_row {
-            p[0].total_cmp(&q[0])
-        } else {
-            q[3].total_cmp(&p[3])
-        }
-    });
-    for (k, f) in &paired {
-        if let Some(field) = fields[*k].field {
-            out.labels.push((field, words(&flow.runs, &f.label)));
-        }
     }
     // The fields that follow each other with no other text in the box around them go into
     // one table.
@@ -148,7 +339,7 @@ pub(crate) fn field_values(flow: &mut Flow, fields: &[FieldBox]) -> FieldRead {
     let mut around: Option<[f32; 4]> = None;
     for (n, (k, f)) in paired.iter().enumerate() {
         let Some(e) = extent(f).map(|e| {
-            let b = fields[*k].b;
+            let b = boxes[*k].b;
             [
                 e[0].min(b[0]),
                 e[1].min(b[1]),
@@ -193,7 +384,7 @@ pub(crate) fn field_values(flow: &mut Flow, fields: &[FieldBox]) -> FieldRead {
         let list: Vec<&Field> = g.iter().map(|&n| &paired[n].1).collect();
         let top = g
             .iter()
-            .map(|&n| fields[paired[n].0].b[3])
+            .map(|&n| boxes[paired[n].0].b[3])
             .fold(f32::MIN, f32::max);
         if let Some(p) = pairs_table(
             flow,
@@ -216,4 +407,99 @@ pub(crate) fn field_values(flow: &mut Flow, fields: &[FieldBox]) -> FieldRead {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A value of 11 points from x 62, 50 points wide, its baseline at 653.
+    fn value() -> Run {
+        Run {
+            page: 1,
+            text: "Wexa Mill".into(),
+            x: 62.0,
+            y: 653.0,
+            w: 50.0,
+            h: 11.0,
+            size: 11.0,
+            bold: false,
+            italic: false,
+            family: 0,
+            mcid: None,
+            uri: None,
+            line: 0,
+            off_axis: false,
+            note: false,
+            gaps: crate::layout::Gaps::default(),
+        }
+    }
+
+    fn line(x0: f32, x1: f32, y: f32) -> Rule {
+        Rule {
+            x0,
+            y0: y,
+            x1,
+            y1: y,
+            kind: RuleKind::Line,
+        }
+    }
+
+    /// [`RUNS_PAST`] and [`LINE_UNDER`] both ways: a line under the value that runs past it
+    /// by more than the share is its field, an underline that ends with the text is not, and
+    /// a line farther under it than the share is not.
+    #[test]
+    fn a_field_line_runs_past_its_value() {
+        let v = value();
+        let past = |sizes: f32| line(60.0, 112.0 + sizes * 11.0, 650.0);
+        assert!(drawn_field(&v, &[past(RUNS_PAST + 0.1)]).is_some());
+        assert!(drawn_field(&v, &[past(RUNS_PAST - 0.3)]).is_none());
+        let under = |sizes: f32| line(60.0, 300.0, 653.0 - sizes * 11.0);
+        assert!(drawn_field(&v, &[under(LINE_UNDER - 0.1)]).is_some());
+        assert!(drawn_field(&v, &[under(LINE_UNDER + 0.1)]).is_none());
+    }
+
+    /// [`ONE_LINE`] both ways: a box around the value a little lower than the share is its
+    /// field, a higher one is a box of more than a line.
+    #[test]
+    fn a_field_box_holds_one_line() {
+        let v = value();
+        let boxed = |sizes: f32| Rule {
+            x0: 60.0,
+            y0: 648.0,
+            x1: 300.0,
+            y1: 648.0 + sizes * 11.0,
+            kind: RuleKind::Rect,
+        };
+        assert!(drawn_field(&v, &[boxed(ONE_LINE - 0.1)]).is_some());
+        assert!(drawn_field(&v, &[boxed(ONE_LINE + 0.1)]).is_none());
+    }
+
+    /// Staggered boxes (each a little higher than the one before) read row by row, left to
+    /// right: the rows are made first, so the order is a total order.
+    #[test]
+    fn boxes_read_in_rows() {
+        let row = |y: f32| -> Vec<[f32; 4]> {
+            (0..4)
+                .map(|c| {
+                    let (x, y) = (40.0 + 130.0 * c as f32, y + 5.0 * c as f32);
+                    [x, y, x + 120.0, y + 14.0]
+                })
+                .collect()
+        };
+        let mut boxes = row(600.0);
+        boxes.extend(row(560.0));
+        // The second row first, in another order: the reading does not depend on it.
+        let mut shuffled: Vec<[f32; 4]> = boxes.iter().rev().copied().collect();
+        shuffled.swap(1, 6);
+        let names = |bs: &[[f32; 4]], order: Vec<usize>| -> Vec<[u32; 2]> {
+            order
+                .into_iter()
+                .map(|k| [bs[k][0] as u32, bs[k][1] as u32])
+                .collect()
+        };
+        let want = names(&boxes, (0..8).collect());
+        assert_eq!(names(&boxes, reading_order(&boxes)), want);
+        assert_eq!(names(&shuffled, reading_order(&shuffled)), want);
+    }
 }

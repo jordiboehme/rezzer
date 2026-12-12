@@ -31,6 +31,8 @@ struct Widget {
     shows: Option<String>,
     /// More keys of the widget (`/AS /Yes`, `/Ff 4096`, `/Opt [...]`).
     extra: String,
+    /// `/DA`; `None` for Helvetica at the value size.
+    da: Option<&'static str>,
 }
 
 impl Widget {
@@ -43,6 +45,7 @@ impl Widget {
             rect,
             shows: Some(field_text(value, rect[3] - rect[1])),
             extra: String::new(),
+            da: None,
         }
     }
 }
@@ -104,6 +107,9 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
     let f1 =
         b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     let fz = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>");
+    let f2 = b.add(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+    );
     let mut kids = Vec::new();
     let mut fields = Vec::new();
     for sheet in sheets {
@@ -161,9 +167,12 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
                 .as_deref()
                 .map(|v| format!("/V {v}"))
                 .unwrap_or_default();
+            let da =
+                w.da.map(str::to_string)
+                    .unwrap_or_else(|| format!("/Helv {VALUE} Tf 0 g"));
             let a = b.add(format!(
                 "<< /Type /Annot /Subtype /Widget /FT /{} /T ({}) {value} \
-                 /Rect [{x0} {y0} {x1} {y1}] /DA (/Helv {VALUE} Tf 0 g) {ap} {} >>",
+                 /Rect [{x0} {y0} {x1} {y1}] /DA ({da}) {ap} {} >>",
                 w.kind, w.name, w.extra
             ));
             annots.push(format!("{a} 0 R"));
@@ -171,7 +180,7 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
         fields.extend(annots.iter().cloned());
         let kid = b.add(format!(
             "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
-             /Resources << /Font << /F1 {f1} 0 R /FZ {fz} 0 R >> /XObject << {} >> >> \
+             /Resources << /Font << /F1 {f1} 0 R /F2 {f2} 0 R /FZ {fz} 0 R >> /XObject << {} >> >> \
              /Contents {stream} 0 R /Annots [{}] >>",
             xobjects.join(" "),
             annots.join(" ")
@@ -639,6 +648,7 @@ fn other_widgets_write_their_value_at_their_box() {
         rect: [60.0, y, 68.0, y + 8.0],
         shows: Some("q 0 g BT /ZaDb 8 Tf 1 1 Td (4) Tj ET Q".into()),
         extra: "/AS /Yes".into(),
+        da: None,
     });
     s.content += &text(BODY, 72.0, y + 1.0, "Send the plan by post");
     let out = read(&sheets(&[s]));
@@ -658,3 +668,5 @@ fn other_widgets_write_their_value_at_their_box() {
     );
     assert!(md.contains("[x] Send the plan by post"), "{md}");
 }
+
+mod review;

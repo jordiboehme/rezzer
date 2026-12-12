@@ -232,6 +232,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Last Name",
         "role": "input",
         "value": {
           "type": "text",
@@ -261,6 +262,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Birthday",
         "role": "input",
         "value": {
           "type": "text",
@@ -274,6 +276,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Agree to privacy policy",
         "role": "input",
         "value": {
           "type": "text",
@@ -287,6 +290,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Other",
         "role": "input",
         "value": {
           "type": "text",
@@ -325,6 +329,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Nationality:",
         "role": "input",
         "value": {
           "type": "text",

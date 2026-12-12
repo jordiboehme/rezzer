@@ -87,9 +87,13 @@ pub(crate) fn section(doc: &Document) -> Option<String> {
             row.extend([
                 cell_text(&f.kind),
                 role,
+                // A choice's export value, with the text it shows after it.
                 f.value
                     .as_ref()
-                    .map(|v| cell_text(&value_text(v)))
+                    .map(|v| match &f.display {
+                        Some(d) => cell_text(&format!("{} ({d})", value_text(v))),
+                        None => cell_text(&value_text(v)),
+                    })
                     .unwrap_or_default(),
                 f.format.as_deref().map(cell_text).unwrap_or_default(),
                 rule,

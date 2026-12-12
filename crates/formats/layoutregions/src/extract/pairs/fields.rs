@@ -4,17 +4,37 @@
 
 //! The printed labels of form fields whose boxes the host knows (the box of a widget, the box
 //! a flattened field drew its value in). A form prints the label of a field under its box,
-//! over it, or left of it on its line. Which side the page uses is read from the page itself:
-//! the side on which more boxes have a text of their own (a support count), so that the label
-//! under one box is not taken for the label over the box below it. A text names one box only,
-//! a label is one short line, and when it is not clear which box a text names, the box has no
-//! label: a wrong label is a wrong read.
+//! over it, or left of it on its line.
+//!
+//! Each text first goes to the one box it is nearest to, within the label reach (see
+//! [`field_labels`]): a text as near to two boxes names neither, and a box never takes a text
+//! that is nearer to another box. Only when a box owns a text under it and a text over it, as
+//! near as each other, does the side most boxes of the page own a text on break the tie. What a label is not: a heading
+//! (set as the page sets its headings, or bold where the labels near the boxes are mostly
+//! regular), a line of only numbers (a row of values), a line wider
+//! than its box by a clear share, a text that stands mostly beside the box rather than over or
+//! under it. When it is not clear which box a text names, the box has no label: a wrong label
+//! is a wrong read.
 
+use crate::file::{HEADING_PLAIN_RATIO, HEADING_RATIO};
 use crate::region::Bounds;
 use crate::segment::ticks::{LABEL_REACH, WORD_GAP};
 use crate::work;
 
 use super::{LABEL_CHARS, LABEL_WORDS};
+
+/// The share of a label's width (or of its box's, when the box is narrower) that must stand
+/// over or under the box for the label to be the box's: most of it. A label that stands
+/// mostly in the gap between two boxes, or touches a box only at its edge, names none.
+pub const ACROSS_SHARE: f32 = 0.75;
+
+/// Two distances from a text to two boxes are equal when they differ by at most this share of
+/// the text's size: the text is as near to both, and names neither.
+pub const TIE_SHARE: f32 = 0.25;
+
+/// A text under or over a box at least this many times as wide as the box is a line of its
+/// own (an instruction, a sentence), not the label of the box.
+pub const WIDE_SHARE: f32 = 1.5;
 
 /// One piece of text that may be a label: the ink box of a run that stands in no field's box,
 /// its size, and what its text holds.
@@ -27,6 +47,8 @@ pub struct Piece {
     pub words: usize,
     /// Its text ends in a colon.
     pub colon: bool,
+    /// Its text holds digits and no letters: an amount, a number or a date.
+    pub numeric: bool,
 }
 
 /// Where the label of a field stands.
@@ -37,11 +59,10 @@ pub enum Side {
     Left,
 }
 
-/// A field's box and the size of the value in it (`0` when it shows none).
+/// A field's box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FieldBox {
     pub b: Bounds,
-    pub value: f32,
 }
 
 fn overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
@@ -82,6 +103,7 @@ fn phrase(pieces: &[Piece], t: usize) -> Vec<usize> {
         x0 = x0.min(pieces[o].b.x0);
         out.insert(0, o);
     }
+    out.sort_unstable();
     out
 }
 
@@ -102,166 +124,225 @@ fn span(pieces: &[Piece], ids: &[usize]) -> Bounds {
         })
 }
 
-/// The gap from the box `b` to the bounds `t` on the side `side`, when `t` stands there.
+/// The gap from the box `b` to the bounds `t` on the side `side`, when `t` stands there: its
+/// middle is beyond the box's edge on that side. A text whose ink reaches a little into the
+/// box (a box drawn a little larger than its line) stands at no gap.
 fn gap(b: &Bounds, t: &Bounds, side: Side) -> Option<f32> {
-    let d = match side {
-        Side::Under => b.y0 - t.y1,
-        Side::Over => t.y0 - b.y1,
-        Side::Left => b.x0 - t.x1,
+    let (my, mx) = ((t.y0 + t.y1) / 2.0, (t.x0 + t.x1) / 2.0);
+    let (beyond, d) = match side {
+        Side::Under => (my < b.y0, b.y0 - t.y1),
+        Side::Over => (my > b.y1, t.y0 - b.y1),
+        Side::Left => (mx < b.x0 && t.x1 <= b.x0 + 0.5 * (t.y1 - t.y0), b.x0 - t.x1),
     };
-    (d >= 0.0).then_some(d)
+    beyond.then_some(d.max(0.0))
 }
 
-/// The label of each of `fields` among `pieces` (each piece's ink box; they are sorted by
-/// their `y0` here and named by their index in the order given): the pieces of its label,
-/// with the side it stands on, or `None` when no text is clearly its own.
+/// The share of `t` (or of `b`, when it is narrower) that stands across `b`.
+fn across(b: &Bounds, t: &Bounds) -> f32 {
+    let w = (t.x1 - t.x0).min(b.x1 - b.x0).max(f32::EPSILON);
+    overlap(b.x0, b.x1, t.x0, t.x1) / w
+}
+
+/// The most common size of `pieces`, weighed by their characters: the size of the page's
+/// body text, against which a heading is set larger.
+fn body_size(pieces: &[Piece]) -> f32 {
+    let mut sizes: Vec<(i32, usize)> = Vec::new();
+    for p in pieces {
+        let key = (p.size * 2.0).round() as i32;
+        match sizes.iter_mut().find(|s| s.0 == key) {
+            Some(s) => s.1 += p.chars,
+            None => sizes.push((key, p.chars)),
+        }
+    }
+    sizes
+        .iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map_or(0.0, |s| s.0 as f32 / 2.0)
+}
+
+/// One phrase that may be a label.
+struct Phrase {
+    ids: Vec<usize>,
+    b: Bounds,
+    size: f32,
+    colon: bool,
+    bold: bool,
+}
+
+/// The label of each of `fields` among `pieces` (each piece's ink box; they are named by their
+/// index in the order given): the pieces of its label, with the side it stands on, or `None`
+/// when no text is clearly its own.
 ///
-/// For each box the nearest text under it and over it within [`LABEL_REACH`] of the text's
-/// size, overlapping the box across, with no other box nearer on that side, is its text on
-/// that side. The side of the page is the side on which more boxes have a text; a tie gives no
-/// side. A box takes its text on the page's side, else the nearest text left of it on its
-/// line that ends within the reach or in a colon. A label is the text's phrase (see
-/// [`WORD_GAP`]): one line of at most [`LABEL_WORDS`] words and [`LABEL_CHARS`] characters, in
-/// no larger type than the value and not bold where the value is not, that reaches across no
-/// other box. A text that two boxes would take names neither; without a side of the page, a
-/// text that is also the text of another box on its other side names neither.
+/// A phrase (pieces on one line, see [`WORD_GAP`]) of at most [`LABEL_WORDS`] words and
+/// [`LABEL_CHARS`] characters that is no heading and not only numbers may name a box: under or
+/// over it within [`LABEL_REACH`] of its size, with [`ACROSS_SHARE`] of it across the box, no
+/// wider than [`WIDE_SHARE`] times the box, with no other box between; or left of it on its
+/// line, within the reach or ending in a colon. Where more of the texts near the boxes are set
+/// regular than bold, a bold one is the title of a part of the form and names none (a support
+/// count). Of the boxes it may name, it names the nearest,
+/// when no other box is as near (within [`TIE_SHARE`] of its size). A box that owns a text
+/// under it and one over it takes the nearer one, when it is clearly nearer, else the one on
+/// the side more boxes of the page own a text on. A box that owns no text under or over it
+/// takes the text it owns left of it.
 pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, Vec<usize>)>> {
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     order.sort_by(|&a, &b| pieces[a].b.y0.total_cmp(&pieces[b].b.y0).then(a.cmp(&b)));
     let sorted: Vec<Piece> = order.iter().map(|&i| pieces[i]).collect();
-    let tallest = sorted
-        .iter()
-        .map(|p| p.size)
-        .fold(0.0f32, f32::max)
-        .max(f32::EPSILON);
-    let reach_max = LABEL_REACH * tallest;
     work::add(fields.len() as u64 + pieces.len() as u64);
-    // The pieces whose `y0` lies within `lo..hi`.
-    let window = |lo: f32, hi: f32| {
-        let a = sorted.partition_point(|p| p.b.y0 < lo);
-        let b = sorted.partition_point(|p| p.b.y0 <= hi);
-        a..b
-    };
-    // The nearest text of box `k` on `side`, its phrase, when no other box stands nearer.
-    let text_on = |k: usize, side: Side| -> Option<Vec<usize>> {
-        let b = &fields[k].b;
-        let range = window(b.y0 - 2.0 * reach_max, b.y1 + 2.0 * reach_max);
-        work::add(range.len() as u64);
-        let (d, t) = range
-            .filter_map(|o| {
-                let t = &sorted[o];
-                let d = gap(b, &t.b, side)?;
-                let ok = match side {
-                    Side::Left => {
-                        on_line(&t.b, b)
-                            || (t.b.y0 >= b.y0 && t.b.y1 <= b.y1)
-                            || (t.b.y0 + t.b.y1) / 2.0 > b.y0 && (t.b.y0 + t.b.y1) / 2.0 < b.y1
-                    }
-                    _ => overlap(t.b.x0, t.b.x1, b.x0, b.x1) > 0.0,
-                };
-                (ok && (side == Side::Left || d <= LABEL_REACH * t.size)).then_some((d, o))
-            })
-            .min_by(|a, c| a.0.total_cmp(&c.0).then(a.1.cmp(&c.1)))?;
+    let body = body_size(&sorted);
+    // The phrases that may be labels, each once.
+    let mut seen = vec![false; sorted.len()];
+    let mut phrases: Vec<Phrase> = Vec::new();
+    for t in 0..sorted.len() {
+        if seen[t] {
+            continue;
+        }
         let ids = phrase(&sorted, t);
-        let p = span(&sorted, &ids);
-        // A box nearer on that side, across the text, is between.
+        for &i in &ids {
+            seen[i] = true;
+        }
+        let words: usize = ids.iter().map(|&i| sorted[i].words).sum();
+        let chars: usize = ids.iter().map(|&i| sorted[i].chars).sum::<usize>() + ids.len() - 1;
+        let size = ids.iter().map(|&i| sorted[i].size).fold(0.0f32, f32::max);
+        let bold = ids.iter().any(|&i| sorted[i].bold);
+        // Set as the page sets its headings (see `file::Levels`): a size larger than the body
+        // by the heading ratio, led by bold ink unless larger still.
+        let heading = body > 0.0
+            && size >= HEADING_RATIO * body
+            && (bold || size >= HEADING_PLAIN_RATIO * body);
+        let numeric = ids.iter().all(|&i| sorted[i].numeric);
+        if !(1..=LABEL_WORDS).contains(&words) || chars > LABEL_CHARS || heading || numeric {
+            continue;
+        }
+        let last = ids.last().copied().unwrap_or(t);
+        phrases.push(Phrase {
+            b: span(&sorted, &ids),
+            colon: sorted[last].colon,
+            ids,
+            size,
+            bold,
+        });
+    }
+    // The boxes a phrase may name, each with the side and the distance.
+    let reaches = |p: &Phrase, k: usize, side: Side| -> Option<f32> {
+        let b = &fields[k].b;
+        let d = gap(b, &p.b, side)?;
+        let reach = LABEL_REACH * p.size;
+        let ok = match side {
+            Side::Left => on_line(&p.b, b) && (d <= reach || p.colon),
+            _ => {
+                d <= reach
+                    && across(b, &p.b) >= ACROSS_SHARE
+                    && p.b.x1 - p.b.x0 < WIDE_SHARE * (b.x1 - b.x0)
+            }
+        };
+        if !ok {
+            return None;
+        }
+        // Another box nearer on that side, across the text, stands between.
         let between = fields.iter().enumerate().any(|(o, f)| {
             o != k
                 && gap(b, &f.b, side).is_some_and(|e| e < d)
                 && match side {
-                    Side::Left => on_line(&f.b, &p) || overlap(f.b.y0, f.b.y1, p.y0, p.y1) > 0.0,
-                    _ => overlap(f.b.x0, f.b.x1, p.x0, p.x1) > 0.0,
+                    Side::Left => overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0,
+                    _ => overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0,
                 }
         });
-        if between {
-            return None;
-        }
-        if side == Side::Left {
-            let last = ids.last().copied()?;
-            let near = d <= LABEL_REACH * sorted[t].size;
-            if !near && !sorted[last].colon {
-                return None;
+        // A text that reaches over another box names none.
+        let over_box = fields.iter().enumerate().any(|(o, f)| {
+            o != k
+                && overlap(f.b.x0, f.b.x1, p.b.x0, p.b.x1) > 0.0
+                && overlap(f.b.y0, f.b.y1, p.b.y0, p.b.y1) > 0.0
+        });
+        (!between && !over_box).then_some(d)
+    };
+    // What each box owns: on each side, the nearest phrase and its distance.
+    let mut owns: Vec<[Option<(usize, f32)>; 3]> = vec![[None; 3]; fields.len()];
+    let slot = |side: Side| match side {
+        Side::Under => 0,
+        Side::Over => 1,
+        Side::Left => 2,
+    };
+    let reach_max = phrases.iter().map(|p| p.size).fold(0.0f32, f32::max) * LABEL_REACH;
+    // The boxes each phrase may name.
+    let mut nears: Vec<Vec<(f32, usize, Side)>> = Vec::with_capacity(phrases.len());
+    for p in &phrases {
+        let mut near: Vec<(f32, usize, Side)> = Vec::new();
+        for (k, f) in fields.iter().enumerate() {
+            // Only boxes near the phrase on some side can take it (a left label may stand far).
+            if f.b.y0 > p.b.y1 + reach_max || f.b.y1 < p.b.y0 - reach_max {
+                continue;
             }
-        }
-        Some(ids)
-    };
-    // Whether a phrase may be the label of box `k`: one short line, in no larger type than
-    // the value, not bold where the value is not, reaching across no other box of its line.
-    let fits = |k: usize, ids: &[usize]| -> bool {
-        let words: usize = ids.iter().map(|&i| sorted[i].words).sum();
-        let chars: usize = ids.iter().map(|&i| sorted[i].chars).sum::<usize>() + ids.len();
-        let value = fields[k].value;
-        let p = span(&sorted, ids);
-        (1..=LABEL_WORDS).contains(&words)
-            && chars <= LABEL_CHARS + ids.len()
-            && value > 0.0
-            && ids.iter().all(|&i| sorted[i].size <= value + 0.25)
-            && !ids
-                .iter()
-                .any(|&i| sorted[i].bold && sorted[i].size >= value)
-            && !fields.iter().enumerate().any(|(o, f)| {
-                o != k
-                    && overlap(f.b.x0, f.b.x1, p.x0, p.x1) > 0.0
-                    && overlap(f.b.y0, f.b.y1, p.y0, p.y1) > 0.0
-            })
-    };
-    let under: Vec<Option<Vec<usize>>> = (0..fields.len())
-        .map(|k| text_on(k, Side::Under).filter(|ids| fits(k, ids)))
-        .collect();
-    let over: Vec<Option<Vec<usize>>> = (0..fields.len())
-        .map(|k| text_on(k, Side::Over).filter(|ids| fits(k, ids)))
-        .collect();
-    let count = |v: &[Option<Vec<usize>>]| v.iter().filter(|t| t.is_some()).count();
-    let (u, o) = (count(&under), count(&over));
-    let side = match u.cmp(&o) {
-        std::cmp::Ordering::Greater => Some(Side::Under),
-        std::cmp::Ordering::Less => Some(Side::Over),
-        std::cmp::Ordering::Equal => None,
-    };
-    let mut found: Vec<Option<(Side, Vec<usize>)>> = (0..fields.len())
-        .map(|k| match side {
-            Some(Side::Under) => under[k].clone().map(|t| (Side::Under, t)),
-            Some(Side::Over) => over[k].clone().map(|t| (Side::Over, t)),
-            _ => {
-                // No side of the page: a text the box has alone on one side, that no other box
-                // has on its other side.
-                match (&under[k], &over[k]) {
-                    (Some(t), None) if !over.iter().flatten().any(|x| x == t) => {
-                        Some((Side::Under, t.clone()))
-                    }
-                    (None, Some(t)) if !under.iter().flatten().any(|x| x == t) => {
-                        Some((Side::Over, t.clone()))
-                    }
-                    _ => None,
+            work::add(1);
+            for side in [Side::Under, Side::Over, Side::Left] {
+                if let Some(d) = reaches(p, k, side) {
+                    near.push((d, k, side));
                 }
             }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        nears.push(near);
+    }
+    // A support count: where more of the texts near the boxes are set regular than bold, the
+    // page sets its labels regular, and a bold one is a title of a part of the form.
+    let near_boxes = |bold: bool| {
+        phrases
+            .iter()
+            .zip(&nears)
+            .filter(|(p, n)| p.bold == bold && !n.is_empty())
+            .count()
+    };
+    let titles_bold = near_boxes(false) > near_boxes(true);
+    for (n, (p, near)) in phrases.iter().zip(&nears).enumerate() {
+        if titles_bold && p.bold {
+            continue;
+        }
+        let Some(&(d, k, side)) = near.first() else {
+            continue;
+        };
+        let tie = near
+            .iter()
+            .any(|&(e, o, _)| o != k && e - d <= TIE_SHARE * p.size);
+        if tie {
+            continue;
+        }
+        let s = &mut owns[k][slot(side)];
+        if s.is_none_or(|(_, e)| d < e) {
+            *s = Some((n, d));
+        }
+    }
+    // The side most boxes own a text on.
+    let under = owns.iter().filter(|o| o[0].is_some()).count();
+    let over = owns.iter().filter(|o| o[1].is_some()).count();
+    let found: Vec<Option<(Side, Vec<usize>)>> = owns
+        .iter()
+        .map(|o| {
+            let pick = match (o[0], o[1]) {
+                (Some(u), None) => Some((Side::Under, u.0)),
+                (None, Some(v)) => Some((Side::Over, v.0)),
+                // The nearer one; only when both are as near, the side of the page.
+                (Some(u), Some(v)) => {
+                    let tie = TIE_SHARE * phrases[u.0].size.max(phrases[v.0].size);
+                    if (u.1 - v.1).abs() > tie {
+                        Some(if u.1 < v.1 {
+                            (Side::Under, u.0)
+                        } else {
+                            (Side::Over, v.0)
+                        })
+                    } else if under > over {
+                        Some((Side::Under, u.0))
+                    } else if over > under {
+                        Some((Side::Over, v.0))
+                    } else {
+                        None
+                    }
+                }
+                (None, None) => o[2].map(|l| (Side::Left, l.0)),
+            };
+            pick.map(|(side, n)| (side, phrases[n].ids.iter().map(|&i| order[i]).collect()))
         })
         .collect();
-    // A box with no text on the page's side may have its label left of it, on its line.
-    for (k, f) in found.iter_mut().enumerate() {
-        let open = f.is_none() && under[k].is_none() && over[k].is_none();
-        if open && let Some(t) = text_on(k, Side::Left).filter(|ids| fits(k, ids)) {
-            *f = Some((Side::Left, t));
-        }
-    }
-    // A text names one box only.
-    let mut takers: std::collections::HashMap<usize, usize> = Default::default();
-    for (_, ids) in found.iter().flatten() {
-        for &i in ids {
-            *takers.entry(i).or_default() += 1;
-        }
-    }
-    for f in &mut found {
-        if f.as_ref()
-            .is_some_and(|(_, ids)| ids.iter().any(|i| takers[i] > 1))
-        {
-            *f = None;
-        }
-    }
     found
-        .into_iter()
-        .map(|f| f.map(|(s, ids)| (s, ids.into_iter().map(|i| order[i]).collect())))
-        .collect()
 }
 
 #[cfg(test)]
@@ -281,18 +362,18 @@ mod tests {
             chars: 6,
             words: 1,
             colon: false,
+            numeric: false,
         }
     }
 
     fn field(x0: f32, y0: f32, x1: f32, y1: f32) -> FieldBox {
         FieldBox {
             b: b(x0, y0, x1, y1),
-            value: 11.0,
         }
     }
 
     /// Three boxes one under the other, each label under its box: the label under a box also
-    /// stands over the box below it, and the side of the page decides.
+    /// stands over the box below it, but nearer to its own.
     #[test]
     fn stacked_boxes_take_the_labels_under_them() {
         let fields: Vec<FieldBox> = (0..3)
@@ -310,15 +391,25 @@ mod tests {
         }
     }
 
-    /// A text as near under one box as over the next names neither.
+    /// A text as near under one box as over the next names neither; [`TIE_SHARE`] both ways.
     #[test]
     fn a_text_between_two_boxes_names_neither() {
         let fields = [
             field(60.0, 670.0, 300.0, 684.0),
             field(60.0, 646.0, 300.0, 660.0),
         ];
-        let found = field_labels(&fields, &[label(60.0, 90.0, 662.5, 7.0)]);
-        assert_eq!(found, vec![None, None]);
+        // At 663.18 the ink (1.4 under the baseline, 5.04 over it) stands 1.78 points from
+        // each box.
+        let at = |shift: f32| label(60.0, 90.0, 663.18 + shift, 7.0);
+        assert_eq!(field_labels(&fields, &[at(0.0)]), vec![None, None]);
+        // Nearer to the upper box by a little less than the tie share, then a little more.
+        let small = (TIE_SHARE * 7.0 - 0.4) / 2.0;
+        assert_eq!(field_labels(&fields, &[at(small)]), vec![None, None]);
+        let clear = (TIE_SHARE * 7.0 + 0.4) / 2.0;
+        assert_eq!(
+            field_labels(&fields, &[at(clear)]),
+            vec![Some((Side::Under, vec![0])), None]
+        );
     }
 
     /// The reach is [`LABEL_REACH`] sizes of the label: a label just inside it names the box,
@@ -333,14 +424,83 @@ mod tests {
         assert!(field_labels(&fields, &[at(past)])[0].is_none());
     }
 
-    /// A line of the size of the value, bold, is no label (a heading over a box), and a text
-    /// that reaches across the next box names none.
+    /// A line set as a heading (larger than the body, bold) is no label; the same size not bold
+    /// is one, and so is a bold label of the body size.
     #[test]
-    fn a_heading_or_a_wide_line_is_no_label() {
+    fn a_heading_is_no_label() {
         let fields = [field(60.0, 650.0, 200.0, 664.0)];
-        let mut heading = label(60.0, 90.0, 667.0, 11.0);
-        heading.bold = true;
-        assert!(field_labels(&fields, &[heading])[0].is_none());
+        let body: Vec<Piece> = (0..3)
+            .map(|k| Piece {
+                chars: 40,
+                ..label(60.0, 200.0, 750.0 - 12.0 * k as f32, 7.0)
+            })
+            .collect();
+        let with = |p: Piece| {
+            let mut all = body.clone();
+            all.push(p);
+            field_labels(&fields, &all)[0].clone()
+        };
+        let heading = Piece {
+            bold: true,
+            ..label(60.0, 110.0, 667.0, 9.0)
+        };
+        assert_eq!(with(heading), None);
+        assert!(with(label(60.0, 110.0, 667.0, 9.0)).is_some());
+        let bold = Piece {
+            bold: true,
+            ..label(60.0, 110.0, 667.0, 7.0)
+        };
+        assert!(with(bold).is_some());
+    }
+
+    /// A bold text under a box is a title where the other labels near the boxes are regular,
+    /// and a label where most of them are bold too.
+    #[test]
+    fn a_bold_text_among_regular_labels_is_a_title() {
+        let fields: Vec<FieldBox> = (0..3)
+            .map(|k| {
+                field(
+                    60.0 + 200.0 * k as f32,
+                    650.0,
+                    240.0 + 200.0 * k as f32,
+                    664.0,
+                )
+            })
+            .collect();
+        let pieces = |bold: [bool; 3]| -> Vec<Piece> {
+            (0..3)
+                .map(|k| Piece {
+                    bold: bold[k],
+                    ..label(
+                        60.0 + 200.0 * k as f32,
+                        120.0 + 200.0 * k as f32,
+                        642.0,
+                        7.0,
+                    )
+                })
+                .collect()
+        };
+        let found = field_labels(&fields, &pieces([false, false, true]));
+        assert!(found[0].is_some() && found[1].is_some() && found[2].is_none());
+        let found = field_labels(&fields, &pieces([true, true, false]));
+        assert!(found.iter().all(Option::is_some), "{found:?}");
+    }
+
+    /// A line of only numbers (a row of values) is no label.
+    #[test]
+    fn a_row_of_values_is_no_label() {
+        let fields = [field(60.0, 650.0, 300.0, 664.0)];
+        let row = Piece {
+            numeric: true,
+            ..label(60.0, 140.0, 642.0, 7.0)
+        };
+        assert_eq!(field_labels(&fields, &[row])[0], None);
+        assert!(field_labels(&fields, &[label(60.0, 140.0, 642.0, 7.0)])[0].is_some());
+    }
+
+    /// A text that reaches across the next box names none.
+    #[test]
+    fn a_text_over_two_boxes_names_neither() {
         let two = [
             field(60.0, 650.0, 200.0, 664.0),
             field(220.0, 650.0, 400.0, 664.0),
@@ -349,7 +509,60 @@ mod tests {
         assert_eq!(field_labels(&two, &[wide]), vec![None, None]);
     }
 
-    /// A label left of its box on its line, in reach or ending in a colon.
+    /// [`WIDE_SHARE`] both ways: a line under a box a little wider than it is its label, one
+    /// more than the share wider is not.
+    #[test]
+    fn a_line_much_wider_than_its_box_is_no_label() {
+        let fields = [field(100.0, 650.0, 140.0, 664.0)];
+        let w = |share: f32| label(100.0, 100.0 + share * 40.0, 642.0, 7.0);
+        assert!(field_labels(&fields, &[w(WIDE_SHARE - 0.1)])[0].is_some());
+        assert!(field_labels(&fields, &[w(WIDE_SHARE + 0.1)])[0].is_none());
+    }
+
+    /// [`ACROSS_SHARE`] both ways: a label under the gap between two boxes of a row, mostly
+    /// across the first box, names it; one that stands more in the gap names neither.
+    #[test]
+    fn a_label_in_the_gap_names_neither() {
+        let fields = [
+            field(60.0, 650.0, 200.0, 664.0),
+            field(220.0, 650.0, 360.0, 664.0),
+        ];
+        let at = |share: f32| label(200.0 - share * 20.0, 220.0 - share * 20.0, 642.0, 7.0);
+        assert_eq!(
+            field_labels(&fields, &[at(ACROSS_SHARE + 0.05)])[0],
+            Some((Side::Under, vec![0]))
+        );
+        assert_eq!(
+            field_labels(&fields, &[at(ACROSS_SHARE - 0.05)]),
+            vec![None, None]
+        );
+        // A hairline over the edge.
+        assert_eq!(field_labels(&fields, &[at(0.05)]), vec![None, None]);
+    }
+
+    /// Labels over their boxes, the first missing, a line under the last box: each text goes
+    /// to the box it is nearest to, and the line under the last box does not move the labels.
+    #[test]
+    fn each_text_goes_to_its_nearest_box() {
+        let fields: Vec<FieldBox> = (0..3)
+            .map(|k| {
+                let y = 680.0 - 30.0 * k as f32;
+                field(60.0, y, 300.0, y + 14.0)
+            })
+            .collect();
+        let pieces = [
+            label(60.0, 90.0, 650.0 + 16.0, 7.0),
+            label(60.0, 90.0, 620.0 + 16.0, 7.0),
+            label(60.0, 90.0, 611.0, 7.0),
+        ];
+        let found = field_labels(&fields, &pieces);
+        assert_eq!(found[0], None);
+        assert_eq!(found[1], Some((Side::Over, vec![0])));
+        assert_eq!(found[2], Some((Side::Over, vec![1])));
+    }
+
+    /// A label left of its box on its line, in reach or ending in a colon; a box with a text
+    /// of its own over it takes that one.
     #[test]
     fn a_label_left_on_the_line() {
         let fields = [field(120.0, 650.0, 300.0, 664.0)];

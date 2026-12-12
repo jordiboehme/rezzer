@@ -356,6 +356,7 @@ fn full_document() -> Document {
         name: "total".into(),
         label: Some("Total".into()),
         printed_label: None,
+        display: None,
         kind: "text".into(),
         value: Some(Value::Text { value: "10".into() }),
         role: Some(Role::Result),

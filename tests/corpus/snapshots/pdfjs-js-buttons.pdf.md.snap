@@ -69,18 +69,18 @@ Radio Checkboxes [ ] [ ] [ ] [ ]
 
 ### Form
 
-| Field | Type | Role | Value | Format | Rule | Reads | Flags |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Field1 | text | input |  |  |  |  |  |
-| Group1 | radio | input |  |  |  |  | no-toggle-to-off |
-| Check1 | checkbox | input |  |  |  |  |  |
-| Check2 | checkbox | input |  |  |  |  |  |
-| Check3 | checkbox | input |  |  |  |  |  |
-| Check4 | checkbox | input |  |  |  |  |  |
-| Check5 | checkbox | input |  |  |  |  |  |
-| NoAct1 | checkbox | input |  |  |  |  |  |
-| Group2 | radio | input |  |  |  |  | no-toggle-to-off |
-| Button3 | button | input |  |  |  |  |  |
+| Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Field1 | Radios | text | input |  |  |  |  |  |
+| Group1 |  | radio | input |  |  |  |  | no-toggle-to-off |
+| Check1 |  | checkbox | input |  |  |  |  |  |
+| Check2 |  | checkbox | input |  |  |  |  |  |
+| Check3 |  | checkbox | input |  |  |  |  |  |
+| Check4 |  | checkbox | input |  |  |  |  |  |
+| Check5 |  | checkbox | input |  |  |  |  |  |
+| NoAct1 |  | checkbox | input |  |  |  |  |  |
+| Group2 |  | radio | input |  |  |  |  | no-toggle-to-off |
+| Button3 |  | button | input |  |  |  |  |  |
 
 ## Embedded
 

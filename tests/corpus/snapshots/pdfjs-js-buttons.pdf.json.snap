@@ -300,6 +300,7 @@ source: crates/rezzer/tests/corpus.rs
         "pages": [
           1
         ],
+        "printed_label": "Radios",
         "role": "input"
       },
       {

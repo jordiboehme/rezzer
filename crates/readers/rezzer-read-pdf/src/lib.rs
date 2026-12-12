@@ -2851,21 +2851,30 @@ fn page_widgets(pdf: &Pdf) -> HashMap<u32, Vec<text::PageWidget>> {
         let Ok(field) = u32::try_from(k) else {
             break;
         };
+        // A password field (`/Ff` bit 14) shows no value.
+        let secret = f.kind == FieldKind::Text && f.flags & (1 << 13) != 0;
         for w in f.widgets.iter().filter(|w| !w.hidden) {
             let shows = match f.kind {
                 FieldKind::Text | FieldKind::Combo | FieldKind::List => {
-                    let Some(v) = f.value.as_deref() else {
-                        continue;
+                    // A choice shows the text of the option chosen, not its export value.
+                    let v = if secret {
+                        f.value.as_ref().map(|_| "(hidden)")
+                    } else {
+                        f.display.as_deref().or(f.value.as_deref())
                     };
                     text::Shows::Text(
-                        v.split(['\r', '\n'])
+                        v.unwrap_or_default()
+                            .split(['\r', '\n'])
                             .filter(|l| !l.trim().is_empty())
                             .map(str::to_string)
                             .collect(),
                     )
                 }
                 FieldKind::Checkbox | FieldKind::Radio => {
-                    text::Shows::Mark(w.state.as_deref().is_some_and(|s| s != "Off"))
+                    // Option buttons, or check boxes of one field (each its own on state),
+                    // are a group: the value names the one that is on.
+                    let group = f.kind == FieldKind::Radio || f.widgets.len() > 1;
+                    text::Shows::Mark(mark_state(group, f.value.as_deref(), w.state.as_deref()))
                 }
                 _ => continue,
             };
@@ -2875,10 +2884,38 @@ fn page_widgets(pdf: &Pdf) -> HashMap<u32, Vec<text::PageWidget>> {
                 name: f.full_name.clone(),
                 shows,
                 size: w.size,
+                secret,
+                group: f.widgets.len() > 1,
             });
         }
     }
     out
+}
+
+/// The state of a check box or an option button widget from its field's value `/V` and its
+/// appearance state `/AS`: on, off, or `None` when they disagree. A lone check box is on when
+/// its value and its state are not `Off` (without a state, its value decides). A widget of a
+/// `group` (option buttons, or a field of several check boxes) is on when its state is not
+/// `Off`, unsure when the value names another one; without a state it is off only when the
+/// group's value is off.
+fn mark_state(group: bool, value: Option<&str>, state: Option<&str>) -> Option<bool> {
+    let off = |s: &str| s == "Off";
+    let value = value.filter(|v| !v.is_empty());
+    match group {
+        true => match (state, value) {
+            (Some(s), Some(v)) if !off(s) && s != v && !off(v) => None,
+            (Some(s), _) => Some(!off(s)),
+            (None, None) => Some(false),
+            (None, Some(v)) if off(v) => Some(false),
+            (None, Some(_)) => None,
+        },
+        false => match (state.map(|s| !off(s)), value.map(|v| !off(v))) {
+            (Some(a), Some(v)) if a != v => None,
+            (Some(a), _) => Some(a),
+            (None, Some(v)) => Some(v),
+            (None, None) => Some(false),
+        },
+    }
 }
 
 /// The boxes of the form fields of each page, in user space.

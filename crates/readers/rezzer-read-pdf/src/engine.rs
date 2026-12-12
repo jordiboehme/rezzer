@@ -40,7 +40,7 @@ pub(crate) fn page_in(
             items
                 .fields
                 .iter()
-                .filter(|f| f.field.is_none())
+                .filter(|f| f.field.is_none() && !f.empty)
                 .map(|f| box_in(&f.b, true)),
         )
         .collect();

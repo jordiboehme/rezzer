@@ -1,0 +1,492 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The shapes of the review of the form values: each a page on which a label, a value or a
+//! check box was read wrong, and how it must read.
+
+use super::*;
+
+/// A text of Helvetica Bold (`/F2`) at `size`.
+fn bold(size: f32, x: f32, y: f32, words: &str) -> String {
+    show("F2", size, x, y, words)
+}
+
+fn has_pair(out: &ReadOutcome, label: &str, value: &str) -> bool {
+    pairs(out).contains(&(label.into(), value.into()))
+}
+
+/// The values of the pairs whose label is `label`.
+fn values_of(out: &ReadOutcome, label: &str) -> Vec<String> {
+    pairs(out)
+        .into_iter()
+        .filter(|(l, _)| l == label)
+        .map(|(_, v)| v)
+        .collect()
+}
+
+/// The label of the pair whose value is `value`.
+fn label_of(out: &ReadOutcome, value: &str) -> Option<String> {
+    pairs(out)
+        .into_iter()
+        .find(|(_, v)| v == value)
+        .map(|(l, _)| l)
+}
+
+const LEFT: [(&str, &str, &str); 3] = [
+    ("Quill Lane 4", "Street:", "Text1"),
+    ("Vorn", "Town:", "Text2"),
+    ("Wexa Mill", "Provider:", "Text3"),
+];
+
+/// Three fields 24 points apart, each label left of its box on its baseline, live widgets or
+/// flattened values, under `over` (a line over the first box).
+fn left_labels(over: &str, live: bool) -> Sheet {
+    let mut s = Sheet {
+        content: over.to_string(),
+        ..Sheet::default()
+    };
+    for (k, (v, l, n)) in LEFT.iter().enumerate() {
+        let y = 690.0 - 24.0 * k as f32;
+        s.content += &text(SMALL, 40.0, y + 3.15, l);
+        s.content += &line(100.0, 300.0, y);
+        let at = [100.0, y, 300.0, y + 14.0];
+        if live {
+            s.widgets.push(Widget::text(n, at, v));
+        } else {
+            s.flats.push(Flat::text(at, v));
+        }
+    }
+    s
+}
+
+fn left_labels_hold(s: Sheet) {
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    for (v, l, _) in LEFT {
+        assert!(has_pair(&out, l, v), "{l} {v} in {:?}\n{md}", pairs(&out));
+    }
+    assert!(values_of(&out, "Delivery place").is_empty(), "{md}");
+    assert!(values_of(&out, "Write in block letters").is_empty(), "{md}");
+}
+
+/// A bold section heading over the first box is no label: each box keeps its label left of
+/// it (review finding 1, probe p01).
+#[test]
+fn a_heading_over_the_first_box_is_no_label() {
+    left_labels_hold(left_labels(&bold(9.0, 40.0, 712.0, "Delivery place"), true));
+    let out = read(&sheets(&[left_labels(
+        &bold(9.0, 40.0, 712.0, "Delivery place"),
+        true,
+    )]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Text1", "Label").as_deref(),
+        Some("Street:"),
+        "{md}"
+    );
+}
+
+/// An instruction line over the first box is no label (probe p01b).
+#[test]
+fn an_instruction_line_over_the_first_box_is_no_label() {
+    left_labels_hold(left_labels(
+        &text(SMALL, 40.0, 708.0, "Write in block letters"),
+        true,
+    ));
+}
+
+/// The same with flattened values (probe p01c).
+#[test]
+fn a_heading_over_flattened_values_is_no_label() {
+    left_labels_hold(left_labels(
+        &bold(9.0, 40.0, 712.0, "Delivery place"),
+        false,
+    ));
+}
+
+/// Labels over their boxes: a long first label, an unlabelled box or a line under the last
+/// box does not move every label one box down (finding 2, probes p23 and p04b).
+#[test]
+fn a_line_under_the_last_box_does_not_shift_the_labels_over() {
+    for first in [Some("Full name of the person who signs here"), None] {
+        let mut s = Sheet::default();
+        for (k, (v, l)) in [
+            ("Quill Arnsen", first),
+            ("Vorn", Some("Town")),
+            ("Wexa Mill", Some("Provider")),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let y = 680.0 - 30.0 * k as f32;
+            if let Some(l) = l {
+                s.content += &text(SMALL, 60.0, y + 16.0, l);
+            }
+            s.content += &line(60.0, 300.0, y);
+            s.widgets.push(Widget::text(
+                ["Text1", "Text2", "Text3"][k],
+                [60.0, y, 300.0, y + 14.0],
+                v,
+            ));
+        }
+        s.content += &text(SMALL, 60.0, 680.0 - 60.0 - 9.0, "Signed");
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        assert!(has_pair(&out, "Town", "Vorn"), "{:?}\n{md}", pairs(&out));
+        assert!(
+            has_pair(&out, "Provider", "Wexa Mill"),
+            "{:?}\n{md}",
+            pairs(&out)
+        );
+        assert!(values_of(&out, "Signed").is_empty(), "{md}");
+        assert_eq!(label_of(&out, "Quill Arnsen"), None, "{md}");
+    }
+}
+
+/// A row of amounts under a box is no label (finding 3, probe p16).
+#[test]
+fn a_row_of_values_under_a_box_is_no_label() {
+    let mut s = Sheet::default();
+    for (k, (v, l)) in [
+        ("Quill Lane 4", "Street"),
+        ("Vorn", "Town"),
+        ("Wexa Mill", "4,50  9,00  13,50"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 680.0 - 30.0 * k as f32;
+        s.content += &line(60.0, 300.0, y);
+        s.content += &under(60.0, y, l);
+        s.widgets.push(Widget::text(
+            ["Text1", "Text2", "Text3"][k],
+            [60.0, y, 300.0, y + 14.0],
+            v,
+        ));
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(has_pair(&out, "Street", "Quill Lane 4"), "{md}");
+    assert!(has_pair(&out, "Town", "Vorn"), "{md}");
+    assert_eq!(label_of(&out, "Wexa Mill"), None, "{md}");
+    assert_eq!(form_cell(&md, "Text3", "Label").unwrap_or_default(), "");
+}
+
+/// A value the page prints a few points under the widget's box, the same as the widget
+/// holds, is written once (finding 4, probe p05b).
+#[test]
+fn a_page_value_just_under_the_box_is_written_once() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 250.0, 650.0);
+    s.content += &text(SMALL, 60.0, 632.0, "Provider");
+    s.content += &text(VALUE, 62.0, 645.0, "Wexa Mill");
+    let mut w = Widget::text("Text9", [60.0, 650.0, 250.0, 664.0], "Wexa Mill");
+    w.shows = None;
+    s.widgets.push(w);
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(times(&out, "Wexa Mill"), 1, "{md}");
+}
+
+/// A label printed inside the widget's box, over the value, is its label: no note, and the
+/// value pairs with it (finding 5, probe p13).
+#[test]
+fn a_label_inside_the_widget_box_is_its_label() {
+    let mut s = Sheet::default();
+    s.content += "q 0.5 w 60 640 240 32 re S Q\n";
+    s.content += &text(6.0, 62.0, 664.0, "Name of the vornholder");
+    let mut w = Widget::text("Text1", [60.0, 640.0, 300.0, 672.0], "Quill Arnsen");
+    w.shows = None;
+    s.widgets.push(w);
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(
+        has_pair(&out, "Name of the vornholder", "Quill Arnsen"),
+        "{:?}\n{md}",
+        pairs(&out)
+    );
+    assert!(
+        !out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("Text1") || l.what.contains("vornholder")),
+        "{:#?}",
+        out.document.losses
+    );
+}
+
+/// A combo box with export values writes the text it shows at its box; the Form table keeps
+/// the export value and shows the text too (finding 6, probe p12).
+#[test]
+fn a_combo_writes_the_text_of_its_choice() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 250.0, 650.0);
+    s.content += &text(SMALL, 60.0, 642.0, "Provider");
+    let mut w = Widget::text("Drop1", [60.0, 650.0, 250.0, 664.0], "wx");
+    w.kind = "Ch";
+    w.extra = "/Ff 131072 /Opt [[(wx) (Wexa Mill)] [(vn) (Vorn Hall)]]".into();
+    w.shows = Some(field_text("Wexa Mill", 14.0));
+    s.widgets.push(w);
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(has_pair(&out, "Provider", "Wexa Mill"), "{md}");
+    let value = form_cell(&md, "Drop1", "Value").unwrap_or_default();
+    assert!(
+        value.contains("wx") && value.contains("Wexa Mill"),
+        "{value}\n{md}"
+    );
+}
+
+/// A check box widget.
+fn check(name: &'static str, rect: [f32; 4], v: Option<&str>, state: Option<&str>) -> Widget {
+    Widget {
+        name,
+        kind: "Btn",
+        value: v.map(|v| format!("/{v}")),
+        rect,
+        shows: Some("q 0 g BT /ZaDb 8 Tf 1 1 Td (4) Tj ET Q".into()),
+        extra: state.map(|s| format!("/AS /{s}")).unwrap_or_default(),
+        da: None,
+    }
+}
+
+/// A check box with `/V /Yes` and no `/AS` is ticked; one whose `/V` and `/AS` disagree is
+/// unsure, with a note (finding 7, probe c5).
+#[test]
+fn a_check_box_state_comes_from_its_value_when_it_has_no_look() {
+    let page = |w: Widget| {
+        let mut s = Sheet::default();
+        s.content += &text(BODY, 72.0, 651.0, "Send by post");
+        s.widgets.push(w);
+        read(&sheets(&[s]))
+    };
+    let out = page(check(
+        "Check1",
+        [60.0, 650.0, 68.0, 658.0],
+        Some("Yes"),
+        None,
+    ));
+    let md = common::markdown(&out);
+    assert!(md.contains("[x] Send by post"), "{md}");
+    let out = page(check(
+        "Check1",
+        [60.0, 650.0, 68.0, 658.0],
+        Some("Yes"),
+        Some("Off"),
+    ));
+    let md = common::markdown(&out);
+    assert!(md.contains("[?] Send by post"), "{md}");
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.why == LossReason::Uncertain && l.what.contains("Check1")),
+        "{:#?}",
+        out.document.losses
+    );
+}
+
+/// Fields of automatic size in a low box pair with their labels as in a high box: the size a
+/// value is set in at its box does not decide the pair (finding 8, probe p25).
+#[test]
+fn an_automatic_size_does_not_decide_the_pair() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 250.0, 650.0);
+    s.content += &text(8.0, 60.0, 641.0, "Provider");
+    s.content += &line(300.0, 500.0, 650.0);
+    s.content += &text(8.0, 300.0, 641.0, "Mail");
+    for (n, r, v) in [
+        ("Text9", [60.0, 650.0, 250.0, 660.0], "Wexa Mill"),
+        ("email", [300.0, 650.0, 500.0, 664.0], "a@vorn.example"),
+    ] {
+        let mut w = Widget::text(n, r, v);
+        w.shows = None;
+        w.da = Some("/Helv 0 Tf 0 g");
+        s.widgets.push(w);
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(has_pair(&out, "Provider", "Wexa Mill"), "{md}");
+    assert!(has_pair(&out, "Mail", "a@vorn.example"), "{md}");
+}
+
+/// A flattened value without `/Tx` marking, drawn on the rule of its box with a smaller
+/// label under it, is a value: no heading, paired with its label (finding 9, probe p08).
+#[test]
+fn a_flattened_value_without_marking_on_its_rule_is_a_value() {
+    let mut s = Sheet::default();
+    for (k, (v, l)) in STACKED.iter().enumerate() {
+        let y = 680.0 - 30.0 * k as f32;
+        s.content += &line(60.0, 300.0, y);
+        s.content += &under(60.0, y, l);
+        let mut f = Flat::text([60.0, y, 300.0, y + 14.0], v);
+        f.stream = f
+            .stream
+            .trim_start_matches("/Tx BMC ")
+            .trim_end_matches(" EMC")
+            .to_string();
+        s.flats.push(f);
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    for (v, l) in STACKED {
+        assert!(has_pair(&out, l, v), "{l} {v}\n{md}");
+        assert!(!headings(&out).iter().any(|h| h.contains(v)), "{md}");
+    }
+}
+
+/// Three drawn boxes, the third under a check box field that is on: the note on boxes with
+/// no mark does not say that a form field is not read (finding 10, probe c6).
+#[test]
+fn the_no_mark_note_does_not_name_a_form_field_that_is_read() {
+    let mut s = Sheet::default();
+    for (k, l) in ["Arnplan", "Belplan", "Corplan"].iter().enumerate() {
+        let y = 650.0 - 14.0 * k as f32;
+        s.content += &format!("q 0.5 w 60 {y} 8 8 re S Q\n");
+        s.content += &text(BODY, 72.0, y + 1.0, l);
+    }
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 622.0, 68.0, 630.0],
+        Some("Yes"),
+        Some("Yes"),
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(md.contains("[x] Corplan"), "{md}");
+    assert!(
+        !out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("a form field")),
+        "{:#?}",
+        out.document.losses
+    );
+}
+
+/// Many boxes in rows, each row a stair (each box a little higher than the one before): the
+/// pairs read row by row, left to right (finding 11, probe p26).
+#[test]
+fn staggered_rows_read_in_order() {
+    let mut s = Sheet::default();
+    let names: Vec<&'static str> = (1..=48)
+        .map(|n| &*Box::leak(format!("Text{n}").into_boxed_str()))
+        .collect();
+    let mut n = 0;
+    for r in 0..12 {
+        for col in 0..4 {
+            let x0 = 40.0 + 130.0 * col as f32;
+            let y = 520.0 - 36.0 * r as f32 + 5.0 * col as f32;
+            s.content += &line(x0, x0 + 120.0, y);
+            s.content += &under(x0, y, &format!("Lab{}", n + 1));
+            s.widgets.push(Widget::text(
+                names[n],
+                [x0, y, x0 + 120.0, y + 14.0],
+                &format!("Val{}", n + 1),
+            ));
+            n += 1;
+        }
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    let got: Vec<String> = pairs(&out).into_iter().map(|(_, v)| v).collect();
+    let want: Vec<String> = (1..=48).map(|n| format!("Val{n}")).collect();
+    assert_eq!(got, want, "{md}");
+}
+
+/// A check box field gets the label the page prints beside it in the Form table (finding 13).
+#[test]
+fn a_check_box_field_gets_its_label() {
+    let mut s = Sheet::default();
+    s.content += &text(BODY, 72.0, 651.0, "Send by post");
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 650.0, 68.0, 658.0],
+        Some("Yes"),
+        Some("Yes"),
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Check1", "Label").as_deref(),
+        Some("Send by post"),
+        "{md}"
+    );
+}
+
+/// An empty field gets its printed label in the Form table, but no pair in the text
+/// (finding 14, probe p19).
+#[test]
+fn an_empty_field_gets_its_label_in_the_form_table() {
+    let mut s = live_row(650.0, &[(60.0, 250.0, "Text9", "Wexa Mill", "Provider")]);
+    s.content += &line(300.0, 500.0, 650.0);
+    s.content += &under(300.0, 650.0, "Mail");
+    s.widgets.push(Widget {
+        name: "email",
+        kind: "Tx",
+        value: None,
+        rect: [300.0, 650.0, 500.0, 664.0],
+        shows: None,
+        extra: String::new(),
+        da: None,
+    });
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(has_pair(&out, "Provider", "Wexa Mill"), "{md}");
+    assert!(values_of(&out, "Mail").is_empty(), "{md}");
+    assert_eq!(
+        form_cell(&md, "email", "Label").as_deref(),
+        Some("Mail"),
+        "{md}"
+    );
+}
+
+/// A password field never writes its value (finding 15, probe p11).
+#[test]
+fn a_password_field_hides_its_value() {
+    let mut s = live_row(650.0, &[(60.0, 250.0, "Text9", "vornsecret", "Code word")]);
+    s.widgets[0].extra = "/Ff 8192".into();
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    let json = serde_json::to_string(&out.document).unwrap();
+    assert!(!md.contains("vornsecret"), "{md}");
+    assert!(!json.contains("vornsecret"));
+    assert!(md.contains("(hidden)"), "{md}");
+}
+
+/// A label under the gap between two boxes of a row, touching one of them by a hairline or
+/// standing partly in the gap, names neither (finding 16, probes p17, p17b, p17c).
+#[test]
+fn a_label_in_the_gap_between_two_boxes_names_neither() {
+    for x in [190.0, 196.0, 199.0] {
+        let mut s = Sheet::default();
+        s.content += &line(60.0, 200.0, 650.0);
+        s.content += &line(220.0, 360.0, 650.0);
+        s.content += &text(SMALL, x, 642.0, "Zorn");
+        s.widgets
+            .push(Widget::text("Text1", [60.0, 650.0, 200.0, 664.0], "Arn"));
+        s.widgets
+            .push(Widget::text("Text2", [220.0, 650.0, 360.0, 664.0], "Bel"));
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        assert!(values_of(&out, "Zorn").is_empty(), "at {x}: {md}");
+    }
+}
+
+/// A check box before a bold label is a task item: a space follows the box (finding 17).
+#[test]
+fn a_check_box_before_a_bold_label_keeps_its_space() {
+    let mut s = Sheet::default();
+    s.content += &bold(BODY, 72.0, 651.0, "Spouse");
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 650.0, 68.0, 658.0],
+        Some("Off"),
+        Some("Off"),
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(!md.contains("[ ]**"), "{md}");
+    assert!(md.contains("[ ] **Spouse**"), "{md}");
+}

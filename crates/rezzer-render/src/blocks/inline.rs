@@ -21,6 +21,10 @@ pub(crate) fn inlines(list: &[Inline], mode: Mode) -> String {
     for inline in merged {
         inline_into(inline, mode, 0, dollars, &mut out);
     }
+    // The space after a check box is for a text after it: none at the end.
+    if after_mark(&out) {
+        out.pop();
+    }
     out
 }
 
@@ -247,6 +251,11 @@ fn take_word(list: &mut [Inline], j: usize, leading: bool) -> Option<String> {
     }
 }
 
+/// Whether `out` ends with a check box and the space after it.
+fn after_mark(out: &str) -> bool {
+    ["[x] ", "[ ] ", "[?] "].iter().any(|m| out.ends_with(m))
+}
+
 pub(super) fn inline_into(
     inline: &Inline,
     mode: Mode,
@@ -265,21 +274,35 @@ pub(super) fn inline_into(
         } => {
             // A check box is written as Markdown writes a task: `[x]`, `[ ]` or `[?]`, its
             // label after it, and a space between it and a word before it (a label left of it).
+            // A space always follows the box, so that a task item stays one before a styled
+            // label; a text after it does not repeat the space.
             if let Some(mark) = mark {
                 if out.ends_with(|c: char| !c.is_whitespace()) {
                     out.push(' ');
                 }
                 out.push_str(mark.markdown());
+                out.push(' ');
                 if text.is_empty() {
                     return;
                 }
-                out.push(' ');
+            }
+            let text = if mark.is_none() && after_mark(out) {
+                text.trim_start()
+            } else {
+                text
+            };
+            if text.is_empty() {
+                return;
             }
             styled_text(text, *emphasis, *strong, *strike, mode, dollars, out)
         }
         // A line break in a table cell is `<br>`: the lines of a cell are kept apart there (two
         // values, a stop over a stop), and a pipe table has no other way to show them.
         Inline::LineBreak => match mode {
+            _ if after_mark(out) && mode != Mode::Line => {
+                out.pop();
+                inline_into(inline, mode, link_depth, dollars, out);
+            }
             Mode::Block => out.push_str("\\\n"),
             Mode::Cell => out.push_str("<br>"),
             Mode::Line => out.push(' '),

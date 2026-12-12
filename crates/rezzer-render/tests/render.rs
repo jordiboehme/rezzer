@@ -3138,6 +3138,7 @@ fn form_field(name: &str, role: Role, calc: Option<u32>, flags: &[&str]) -> Form
         name: name.into(),
         label: None,
         printed_label: None,
+        display: None,
         kind: "text".into(),
         value: None,
         role: Some(role),

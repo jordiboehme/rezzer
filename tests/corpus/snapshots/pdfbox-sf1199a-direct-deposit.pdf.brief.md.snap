@@ -470,43 +470,43 @@ Federal law provides a fine of not more than $10,000 or imprisonment for not mor
 
 ### Form
 
-| Field | Type | Role | Value | Format | Rule | Reads | Flags |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Checking/Savings | radio | input |  |  |  |  | no-toggle-to-off |
-| Type of Payment | radio | input |  |  |  |  | no-toggle-to-off |
-| signature.1.joint | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.1.employee | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.2.joint | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.2.employee | text | input |  |  |  |  | multiline, do-not-spell-check |
-| signature.representative | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Name | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Address | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| City, State, Zip | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Phone | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
-| Persons Entitled to Payment | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Prefix for Claim or Payrooo ID Number | text | input |  | number, 0 decimals, no thousands separator |  |  | do-not-spell-check, do-not-scroll |
-| Sufffix for Claim or Payroll ID | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Acct Number | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Active Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Retire Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Mil Survivor Write In | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Other Write In | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Allottment Type | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Allottment Amount | text | input |  | number, 2 decimals, "$" before the number |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 1 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 2 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 3 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Signature Date 4 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Govt Agency Name | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Govt Agency Address | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Name and Address of Financial Insititution | text | input |  |  |  |  | multiline, do-not-spell-check |
-| Route No 1 | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Check Digit | text | input |  | number, 0 decimals |  |  | do-not-spell-check, do-not-scroll |
-| Deposit Account Title | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Name | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Phone | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
-| Bank Rep Date | text | input |  | date mm/dd/yyyy |  |  | do-not-spell-check, do-not-scroll |
-| eopf.system.id | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Field | Label | Type | Role | Value | Format | Rule | Reads | Flags |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Checking/Savings |  | radio | input |  |  |  |  | no-toggle-to-off |
+| Type of Payment |  | radio | input |  |  |  |  | no-toggle-to-off |
+| signature.1.joint | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.1.employee | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.2.joint | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.2.employee | SIGNATURE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| signature.representative | SIGNATURE OF REPRESENTATIVE | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Name |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Address |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| City, State, Zip | CITY | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Phone |  | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
+| Persons Entitled to Payment | NAME OF PERSON(S) ENTITLED TO PAYMENT | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Prefix for Claim or Payrooo ID Number | Prefix | text | input |  | number, 0 decimals, no thousands separator |  |  | do-not-spell-check, do-not-scroll |
+| Sufffix for Claim or Payroll ID | Suffix | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Acct Number | DEPOSITOR ACCOUNT NUMBER | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Active Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Retire Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Mil Survivor Write In |  | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Other Write In | (s pecify) | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Allottment Type | TYPE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Allottment Amount | AMOUNT | text | input |  | number, 2 decimals, "$" before the number |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 1 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 2 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 3 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Signature Date 4 | DATE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Govt Agency Name | GOVERNMENT AGENCY NAME | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Govt Agency Address | GOVERNMENT AGENCY ADDRESS | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Name and Address of Financial Insititution |  | text | input |  |  |  |  | multiline, do-not-spell-check |
+| Route No 1 | ROUTING NUMBER | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Check Digit | DIGIT | text | input |  | number, 0 decimals |  |  | do-not-spell-check, do-not-scroll |
+| Deposit Account Title | DEPOSITOR ACCOUNT TITLE | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Name | PRINT OR TYPE REPRESENTATIVE’S NAME | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Phone | TELEPHONE NUMBER | text | input |  | phone number |  |  | do-not-spell-check, do-not-scroll |
+| Bank Rep Date | DATE | text | input |  | date mm/dd/yyyy |  |  | do-not-spell-check, do-not-scroll |
+| eopf.system.id | SF 1199A (Back) | text | input |  |  |  |  | do-not-spell-check, do-not-scroll |
 
 ## Changes
 

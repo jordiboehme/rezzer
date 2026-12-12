@@ -1781,6 +1781,7 @@ fn field(name: &str, calc: bool) -> FormField {
         name: name.into(),
         label: None,
         printed_label: None,
+        display: None,
         kind: "text".into(),
         value: None,
         role: None,
