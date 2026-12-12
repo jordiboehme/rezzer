@@ -719,9 +719,8 @@ pub(crate) fn read_page(
         }
     }
     // Each box by its set of options (the boxes of its size on its row or down its column). A
-    // box filled dark all over is ticked where its set holds an empty box (or one ticked by a
-    // mark); a set of filled squares only is a list of bullets, no boxes. Alone it may be either: it is a box, unsure, only
-    // when a label stands beside it (see below). A square with ink of no tick shape (an icon)
+    // box filled dark all over is a bullet alone or in a set of filled squares only; else its
+    // labels decide (see below). A square with ink of no tick shape (an icon)
     // is a box, unsure, only where its set holds a box read by a tick or by none; alone it is
     // no box and stays as drawn.
     let bounds: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
@@ -735,30 +734,29 @@ pub(crate) fn read_page(
         }
     }
     let mut keep = Vec::with_capacity(found.len());
-    let mut lone_filled = Vec::with_capacity(found.len());
-    for ((t, g), set) in found.iter_mut().zip(&grounds).zip(&sets) {
-        let alone = size[set] == 1;
+    for ((t, g), set) in found.iter().zip(&grounds).zip(&sets) {
         let others = proven.get(set).copied().unwrap_or(0) > 0;
-        lone_filled.push(*g == Ground::Dark && alone);
-        if *g == Ground::Dark && alone {
-            t.tick = Tick::Unsure;
-            keep.push(true);
-        } else if *g == Ground::Dark || t.other {
+        if *g == Ground::Dark {
+            // A filled square alone is a bullet; in a set it is read with its labels (below).
+            keep.push(size[set] > 1 && others);
+        } else if t.other {
             keep.push(others);
         } else {
             keep.push(true);
         }
     }
-    let mut k = 0;
-    found.retain(|_| {
-        k += 1;
-        keep[k - 1]
-    });
-    let mut k = 0;
-    lone_filled.retain(|_| {
-        k += 1;
-        keep[k - 1]
-    });
+    fn kept<T>(v: &mut Vec<T>, keep: &[bool]) {
+        let mut k = 0;
+        v.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+    }
+    let mut sets = sets;
+    let mut dark: Vec<bool> = grounds.iter().map(|g| *g == Ground::Dark).collect();
+    kept(&mut found, &keep);
+    kept(&mut sets, &keep);
+    kept(&mut dark, &keep);
     if short {
         notes.push(Note::Limit(format!(
             "check boxes on page {n} past the first {} are not read as check boxes: the page \
@@ -810,25 +808,60 @@ pub(crate) fn read_page(
             }
         })
         .collect();
-    let (sides, heads) = ticks::labels_and_heads(
+    let (mut sides, mut heads) = ticks::labels_and_heads(
         &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
         &ink,
         input.body,
     );
+    // A filled square is a ticked box only in a set of options: its set stands on one row, or
+    // down one column at an even pitch (see [`ticks::aligned`]), each box of it has a label or
+    // heads, and it holds an empty box for each filled one at least. Else the filled squares
+    // are bullets (a list beside one box of their size), no boxes; the labels are read again
+    // without them.
+    if dark.iter().any(|d| *d) {
+        let mut members: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+        for (k, set) in sets.iter().enumerate() {
+            members.entry(*set).or_default().push(k);
+        }
+        let options = |list: &Vec<usize>| {
+            let bounds: Vec<Bounds> = list.iter().map(|&k| found[k].bounds).collect();
+            let filled = list.iter().filter(|&&k| dark[k]).count();
+            let empty = list
+                .iter()
+                .filter(|&&k| !dark[k] && !found[k].other && found[k].tick == Tick::Unchecked)
+                .count();
+            empty >= filled.max(1)
+                && list.iter().all(|&k| sides[k].0 != Label::None)
+                && ticks::aligned(&bounds, input.body)
+        };
+        let bullets: std::collections::HashSet<usize> = members
+            .values()
+            .filter(|list| list.iter().any(|&k| dark[k]) && !options(list))
+            .flatten()
+            .copied()
+            .filter(|&k| dark[k])
+            .collect();
+        if !bullets.is_empty() {
+            let mut k = 0;
+            found.retain(|_| {
+                k += 1;
+                !bullets.contains(&(k - 1))
+            });
+            if found.is_empty() {
+                return;
+            }
+            (sides, heads) = ticks::labels_and_heads(
+                &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
+                &ink,
+                input.body,
+            );
+        }
+    }
     drop(ink);
     // An empty square without a label is weak evidence of a check box: it may be an ornament,
     // a corner mark or a cell of a drawing. On a page where no box is ticked and no box has a
     // label, such squares are left as drawn: there is no choice on the page to read. Where
     // another box is ticked or labelled, the page is a form of choices and they are written.
-    // A filled square alone, with no label beside it, is no box (see above): it is dropped
-    // without a word, as a bullet is.
-    let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
-        .into_iter()
-        .zip(sides.into_iter().zip(heads))
-        .zip(lone_filled)
-        .filter(|((_, (s, _)), lone)| !lone || s.0 != Label::None)
-        .map(|(kept, _)| kept)
-        .unzip();
     let choices = found
         .iter()
         .zip(&sides)

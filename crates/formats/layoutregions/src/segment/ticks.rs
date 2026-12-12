@@ -646,6 +646,34 @@ pub fn option_sets(boxes: &[Bounds], body: f32) -> Vec<usize> {
     (0..n).map(|k| root(&mut set, k)).collect()
 }
 
+/// Whether the boxes `boxes` of one set of options (see [`option_sets`]) are aligned at the
+/// body size `body`: all on one row (each shares half its height with the first), or all down
+/// one column (each shares half its width with the first) at an even pitch, the steps from one
+/// box to the next within [`NEST`] of each other (as a box drawn again). A list of bullets set
+/// over a box of their size at another step, or boxes of a grid, are not one row or column of
+/// options.
+pub fn aligned(boxes: &[Bounds], body: f32) -> bool {
+    let Some(first) = boxes.first() else {
+        return false;
+    };
+    let half = |a0: f32, a1: f32, b0: f32, b1: f32| {
+        overlap(a0, a1, b0, b1) >= 0.5 * (a1 - a0).min(b1 - b0)
+    };
+    if boxes.iter().all(|b| half(b.y0, b.y1, first.y0, first.y1)) {
+        return true;
+    }
+    if !boxes.iter().all(|b| half(b.x0, b.x1, first.x0, first.x1)) {
+        return false;
+    }
+    let mut ys: Vec<f32> = boxes.iter().map(|b| b.y0).collect();
+    ys.sort_by(f32::total_cmp);
+    let steps: Vec<f32> = ys.windows(2).map(|w| w[1] - w[0]).collect();
+    let (lo, hi) = steps
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+    steps.is_empty() || hi - lo <= NEST * body
+}
+
 /// The label of a box (see [`labels`]): where it stands, and the text of its line nearest to
 /// the box.
 pub type Labelled = (Label, Option<usize>);
@@ -1021,6 +1049,22 @@ mod tests {
         };
         assert_eq!(option_sets(&column(26.9), 9.0), [0, 0, 0]);
         assert_eq!(option_sets(&column(27.1), 9.0), [0, 1, 2]);
+    }
+
+    /// [`aligned`] both ways: a row at any gaps; a column whose steps differ by 2 points (under
+    /// 0.25 sizes, 2.25) is even, by 2.5 points not; a grid is neither.
+    #[test]
+    fn a_set_of_options_is_one_row_or_an_even_column() {
+        let at = |x: f32, y: f32| b(x, y, x + 8.0, y + 8.0);
+        assert!(aligned(
+            &[at(60.0, 650.0), at(100.0, 650.0), at(300.0, 650.5)],
+            9.0
+        ));
+        let column = |jog: f32| [at(60.0, 700.0), at(60.0, 686.0), at(60.0, 672.0 - jog)];
+        assert!(aligned(&column(2.0), 9.0));
+        assert!(!aligned(&column(2.5), 9.0));
+        let grid = [at(60.0, 700.0), at(100.0, 700.0), at(60.0, 686.0)];
+        assert!(!aligned(&grid, 9.0));
     }
 
     /// The state of the 8 point box at (100, 100) at body size 9 with the strokes `lines`, and

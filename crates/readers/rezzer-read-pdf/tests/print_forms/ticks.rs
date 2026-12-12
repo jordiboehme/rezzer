@@ -452,8 +452,7 @@ fn a_box_without_a_label_says_so() {
 }
 
 /// A comb field (a box a character, the boxes touching) holding one `X` is a value, not a
-/// ticked box; a lone filled dark square before a line may be a bullet or a ticked box: it
-/// reads unsure, never empty or checked.
+/// ticked box; a lone filled dark square before a line is a bullet, not a box.
 #[test]
 fn comb_cells_and_filled_squares_are_no_check_boxes() {
     let mut content = text(60.0, 650.0, "Code");
@@ -468,9 +467,12 @@ fn comb_cells_and_filled_squares_are_no_check_boxes() {
     content += &text(60.0 + SIDE + 4.0, 620.0, "Wexa vorn");
     let out = read(&sheets(&[Sheet::new(content)]));
     let md = common::markdown(&out);
-    assert_eq!(states(&out), [0, 0, 1], "{md}");
-    assert!(!md.contains("[x]") && !md.contains("[ ]"), "{md}");
-    assert!(md.contains("[?] Wexa vorn"), "{md}");
+    assert_eq!(states(&out), [0, 0, 0], "{md}");
+    assert!(
+        !md.contains("[x]") && !md.contains("[ ]") && !md.contains("[?]"),
+        "{md}"
+    );
+    assert!(md.contains("Wexa vorn"), "{md}");
 }
 
 /// A drawn box under a check box field of the form is the field's: the form lists its value,
@@ -509,20 +511,56 @@ fn a_check_stroke_or_a_filled_box_reads_checked() {
     }
 }
 
-/// A filled square with no box of its size beside it may be a ticked box or a bullet: with a
-/// label beside it, it reads unsure; without one it is no box.
+/// A filled square with no box of its size beside it is a bullet, with text beside it or not:
+/// no box.
 #[test]
-fn a_lone_filled_square_reads_unsure_only_with_a_label() {
+fn a_lone_filled_square_is_a_bullet() {
     let content =
         check_box(60.0, 649.5, Tick::Filled) + &text(60.0 + SIDE + 4.0, 650.0, "Wexa vorn");
     let out = read(&sheets(&[Sheet::new(content)]));
-    assert_eq!(states(&out), [0, 0, 1], "{}", common::markdown(&out));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 0, 0], "{md}");
+    assert!(md.contains("Wexa vorn") && !md.contains("[?]"), "{md}");
     let out = read(&sheets(&[Sheet::new(check_box(
         300.0,
         600.0,
         Tick::Filled,
     ))]));
     assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
+}
+
+/// A column of filled square bullets right over one empty box of their size, at the same
+/// pitch, is a list of bullets and one box: more filled than empty is no set of options.
+/// A column of one filled box over two empty ones, each with its label, is a set of options.
+#[test]
+fn filled_squares_tick_only_in_a_labelled_set_of_options() {
+    let column = |filled: usize, items: &[&str]| {
+        let mut content = String::new();
+        for (k, item) in items.iter().enumerate() {
+            let y = 690.0 - 14.0 * k as f32;
+            let tick = if k < filled {
+                Tick::Filled
+            } else {
+                Tick::Empty
+            };
+            content += &check_box(60.0, y - 0.5, tick);
+            content += &text(72.0, y, item);
+        }
+        read(&sheets(&[Sheet::new(content)]))
+    };
+    let out = column(
+        3,
+        &["Wexa one", "Wexa two", "Wexa three", "Send me the plan"],
+    );
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 1, 0], "{md}");
+    assert!(md.contains("[ ] Send me the plan"), "{md}");
+    assert!(!md.contains("[x]"), "{md}");
+    let out = column(1, &["Quill 150", "Quill 300", "Quill 600"]);
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    in_order(&md, &["[x] Quill 150", "[ ] Quill 300", "[ ] Quill 600"])
+        .unwrap_or_else(|e| panic!("{e}: {md}"));
 }
 
 /// A tick glyph is as high as its font's capitals: the cap height of the font's descriptor
