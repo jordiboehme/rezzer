@@ -467,8 +467,8 @@ fn ground_of(b: &Bounds, fills: &[(usize, &Fill)], nest: f32) -> Ground {
 
 /// The text of the glyphs of the phrase that holds the text glyph `k` on its line: its
 /// neighbours on the line as long as the gap to the next is under 0.6 of its size (see
-/// [`run_of`]). `None` when the phrase reaches out of `x0..x1` (a heading over the box, not
-/// the head of its column).
+/// [`run_of`]), with the left and right end of its ink. `None` when the phrase reaches out of
+/// `x0..x1` (a heading over the box, not the head of its column).
 fn phrase(
     glyphs: &[Gl],
     texts: &Texts<'_>,
@@ -476,41 +476,24 @@ fn phrase(
     band: f32,
     k: usize,
     range: (f32, f32),
-) -> Option<String> {
+) -> Option<(String, f32, f32)> {
     // Words of a phrase stand a space apart (a quarter of a size); the heads of two columns
     // stand farther apart than two spaces.
-    run_of(glyphs, texts, line_of, band, k, range, 0.6)
-}
-
-/// The word that holds the text glyph `k` on its line: its neighbours as long as the gap to
-/// the next is at most the gap [`run_of`] writes a space for. `None` when it reaches out of
-/// `x0..x1`.
-fn word(
-    glyphs: &[Gl],
-    texts: &Texts<'_>,
-    line_of: &std::collections::HashMap<i64, Vec<usize>>,
-    band: f32,
-    k: usize,
-    range: (f32, f32),
-) -> Option<String> {
-    run_of(glyphs, texts, line_of, band, k, range, SPACE)
+    run_of(glyphs, texts, line_of, band, k, range, ticks::WORD_GAP)
 }
 
 /// A gap between two glyphs of a line wider than this share of the size is written as a
 /// space (a word space is about a quarter of a size, the gaps of kerning far less).
 const SPACE: f32 = 0.15;
 
-/// The text of the glyphs around the text glyph `k` on its line, as long as the gap to the
-/// next is at most `share` of its size; `None` when they reach out of `x0..x1`.
-fn run_of(
+/// The text glyphs of the line of the text glyph `k` (their baselines within 0.3 of its size
+/// of its own), left to right.
+fn line_with(
     glyphs: &[Gl],
-    texts: &Texts<'_>,
     line_of: &std::collections::HashMap<i64, Vec<usize>>,
     band: f32,
     k: usize,
-    (x0, x1): (f32, f32),
-    share: f32,
-) -> Option<String> {
+) -> Vec<usize> {
     let g = &glyphs[k];
     let at = |y: f32| (y / band).floor() as i64;
     let mut line: Vec<usize> = (at(g.y - 0.3 * g.size)..=at(g.y + 0.3 * g.size))
@@ -521,6 +504,23 @@ fn run_of(
         .collect();
     line.sort_by(|&a, &c| glyphs[a].x.total_cmp(&glyphs[c].x).then(a.cmp(&c)));
     line.dedup();
+    line
+}
+
+/// The text of the glyphs around the text glyph `k` on its line, as long as the gap to the
+/// next is at most `share` of its size, with the left and right end of their ink; `None` when
+/// they reach out of `x0..x1`.
+fn run_of(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    k: usize,
+    (x0, x1): (f32, f32),
+    share: f32,
+) -> Option<(String, f32, f32)> {
+    let g = &glyphs[k];
+    let line = line_with(glyphs, line_of, band, k);
     let end = |o: &Gl| o.x + o.adv.unwrap_or(0.5 * o.size).max(0.0);
     let pos = line.iter().position(|&o| o == k)?;
     let gap = share * g.size;
@@ -531,7 +531,8 @@ fn run_of(
     while last + 1 < line.len() && glyphs[line[last + 1]].x - end(&glyphs[line[last]]) <= gap {
         last += 1;
     }
-    if glyphs[line[first]].x < x0 || end(&glyphs[line[last]]) > x1 {
+    let (left, right) = (glyphs[line[first]].x, end(&glyphs[line[last]]));
+    if left < x0 || right > x1 {
         return None;
     }
     let mut out = String::new();
@@ -542,13 +543,49 @@ fn run_of(
         }
         out.push_str(texts.of(o).trim());
     }
-    (!out.is_empty()).then_some(out)
+    (!out.is_empty()).then_some((out, left, right))
+}
+
+/// Two lines of one name stand at most this many of their sizes apart, baseline to baseline:
+/// type is set solid to loosely leaded (1 to 1.4 sizes). A heading over the names, or a row of
+/// values of a table over them, stands farther (a line and a gap: 11 points over 6 point
+/// names is 1.8 sizes). A share of the size, so that it holds at every scale.
+const NAME_PITCH: f32 = 1.5;
+
+/// The lines of one name start at one left edge, or have one middle, within this share of
+/// their size: a form sets them flush with the box or centred over it, and a centring by
+/// rounded widths moves a line by a fraction of a size. A line that starts or ends elsewhere
+/// is no part of the name: it is another block.
+const NAME_ALIGN: f32 = 0.5;
+
+/// A third line of a name stands at the pitch of the first two within this share of the size:
+/// the lines of one block share their leading, and a fifth of a size allows for rounded
+/// positions. A line at another pitch is another block.
+const PITCH_SLACK: f32 = 0.2;
+
+/// The name of a box over it or under it (see [`stacked`]).
+struct Stacked {
+    /// The phrase next to the box alone.
+    first: String,
+    /// The whole name, the lines joined in reading order. `None` when a line beyond looks like
+    /// the next line of the name (its size and pitch) but is not set as one (it does not split
+    /// into one phrase for each box, or it is not aligned with the name): the name is unsure.
+    whole: Option<String>,
 }
 
 /// The label of a box over it (`over`) or under it, from the text glyph `k` next to the box:
-/// the phrase of `k` (see [`phrase`], within `range`) and the phrases of the lines farther
-/// from the box that overlap it across and stand within `reach` of it, in reading order. Forms
-/// set the names of small boxes in small type in two or three lines over them.
+/// the phrase of `k` (see [`phrase`], within `range`) and the lines farther from the box that
+/// continue it as one block (each phrase within `more`), in reading order. Forms set the names of small boxes in small
+/// type in two or three lines over them.
+///
+/// A line continues the name when its glyph across the box has the size and weight of the
+/// name, stands at most [`NAME_PITCH`] sizes from the line before (at the pitch of the first
+/// two lines within [`PITCH_SLACK`], from the third line on), and its phrase lies within
+/// `range` (one phrase for each box: a line set with plain word spaces over several boxes, a
+/// heading, names no single box, and no other phrase of the line stands across the box) and
+/// starts or centres within [`NAME_ALIGN`] sizes of the line before. Each line stands within
+/// `reach` of the box, as the first. A line of another size or weight, or farther, ends the name. A line at the size and
+/// pitch of the name that fails the rest makes it unsure.
 #[allow(clippy::too_many_arguments)]
 fn stacked(
     glyphs: &[Gl],
@@ -556,66 +593,84 @@ fn stacked(
     line_of: &std::collections::HashMap<i64, Vec<usize>>,
     band: f32,
     k: usize,
-    range: (f32, f32),
+    (range, more): ((f32, f32), (f32, f32)),
     b: &Bounds,
     over: bool,
     reach: f32,
-) -> Option<String> {
-    let mut parts = vec![phrase(glyphs, texts, line_of, band, k, range)?];
+) -> Option<Stacked> {
+    let (first, mut left, mut right) = phrase(glyphs, texts, line_of, band, k, range)?;
+    let mut parts = vec![first.clone()];
     let mut at = k;
+    let mut pitch: Option<f32> = None;
     let at_band = |y: f32| (y / band).floor() as i64;
-    loop {
+    let whole = loop {
         let g = &glyphs[at];
         // The next line away from the box: a glyph across the box whose baseline stands past
-        // this line by more than the band of [`phrase`], with its ink within the reach.
+        // this line by more than the band of [`phrase`] and at most the pitch of a name.
         let (from, to) = if over {
-            (g.y + 0.3 * g.size, b.y1 + reach)
+            (g.y + 0.3 * g.size, g.y + NAME_PITCH * g.size)
         } else {
-            (b.y0 - reach, g.y - 0.3 * g.size)
+            (g.y - NAME_PITCH * g.size, g.y - 0.3 * g.size)
         };
-        if from >= to {
-            break;
-        }
-        let next = (at_band(from - band)..=at_band(to + band))
+        let next = (at_band(from)..=at_band(to))
             .filter_map(|r| line_of.get(&r))
             .flatten()
             .copied()
             .filter(|&o| {
                 let og = &glyphs[o];
                 let end = og.x + og.adv.unwrap_or(0.5 * og.size).max(0.0);
-                let ink = if over {
-                    og.y - 0.2 * og.size
+                // Its ink within the label reach of the box, as the name next to it.
+                let near = if over {
+                    og.y - 0.2 * og.size <= b.y1 + reach
                 } else {
-                    og.y + 0.8 * og.size
+                    og.y + 0.8 * og.size >= b.y0 - reach
                 };
-                let beyond = if over {
-                    og.y > from && ink <= to
-                } else {
-                    og.y < to && ink >= from
-                };
-                beyond && og.x < b.x1 && end > b.x0
+                og.y > from && og.y < to && near && og.x < b.x1 && end > b.x0
             })
             .min_by(|&a, &c| {
                 let d = |o: usize| (glyphs[o].y - g.y).abs();
                 d(a).total_cmp(&d(c)).then(a.cmp(&c))
             });
         let Some(next) = next else {
-            break;
+            break Some(parts);
         };
-        // A line of names of several boxes set close together is one phrase that reaches
-        // over the next box: then the word over this box is its part of the name.
-        let Some(p) = phrase(glyphs, texts, line_of, band, next, range)
-            .or_else(|| word(glyphs, texts, line_of, band, next, range))
-        else {
-            break;
+        let ng = &glyphs[next];
+        let step = (ng.y - g.y).abs();
+        if !layoutregions::line::same_size(ng.size, g.size)
+            || ng.bold != g.bold
+            || pitch.is_some_and(|p| (step - p).abs() > PITCH_SLACK * g.size)
+        {
+            break Some(parts);
+        }
+        let Some((p, l, r)) = phrase(glyphs, texts, line_of, band, next, more) else {
+            break None;
         };
+        let slack = NAME_ALIGN * g.size;
+        if (l - left).abs() > slack && ((l + r) / 2.0 - (left + right) / 2.0).abs() > slack {
+            break None;
+        }
+        // One phrase over the box: another phrase of the line across it (a row of values set
+        // closer than the names) leaves the name unsure.
+        let other = line_with(glyphs, line_of, band, next).into_iter().any(|o| {
+            let og = &glyphs[o];
+            let end = og.x + og.adv.unwrap_or(0.5 * og.size).max(0.0);
+            (end <= l || og.x >= r) && og.x < b.x1 && end > b.x0
+        });
+        if other {
+            break None;
+        }
         parts.push(p);
+        (left, right) = (l, r);
+        pitch = Some(step);
         at = next;
-    }
-    if over {
-        parts.reverse();
-    }
-    Some(parts.join(" "))
+    };
+    let whole = whole.map(|mut parts| {
+        if over {
+            parts.reverse();
+        }
+        parts.join(" ")
+    });
+    Some(Stacked { first, whole })
 }
 
 /// Straight strokes one page keeps for the look at check boxes: a form of check boxes draws a
@@ -914,6 +969,16 @@ pub(crate) fn read_page(
             }
         })
         .collect();
+    // The text glyphs by the band of the page they stand in, a band as high as the body text,
+    // so the glyphs of the line of a box are found without a look at all glyphs.
+    let band = input.body.max(1.0);
+    let mut line_of: std::collections::HashMap<i64, Vec<usize>> = Default::default();
+    for &k in &glyph_of {
+        line_of
+            .entry((glyphs[k].y / band).floor() as i64)
+            .or_default()
+            .push(k);
+    }
     // The labels of boxes: beside them, as heads of a grid, or over or under each box of a
     // row or an even column of options that no drawn line meets (see
     // [`ticks::labels_over_or_under`]).
@@ -923,9 +988,79 @@ pub(crate) fn read_page(
             let touched = ticks::touched(bounds, input.strokes, input.body);
             ticks::labels_over_or_under(bounds, &ink, input.body, &mut sides, &mut heads, &touched);
         }
-        (sides, heads)
+        // The name of each box of a grid (the head of its column) and of each box named over or
+        // under it (see [`stacked`]). A set of options whose name of one box is unsure has no
+        // names: its boxes fall back to no label, with the note.
+        let reach = ticks::LABEL_REACH * input.body;
+        let mut names: Vec<Option<String>> = Vec::with_capacity(bounds.len());
+        let mut unsure: std::collections::HashSet<usize> = Default::default();
+        let sets = ticks::option_sets(bounds, input.body);
+        for (k, ((side, head), t)) in sides.iter().zip(&heads).zip(bounds).enumerate() {
+            let b = t;
+            // The name may reach to the next box of the row on each side, not over it (forms
+            // set it from the box's left edge, often wider than the box). Where no box stands
+            // on a side, it may reach as far as the gap to the box on the other side (the
+            // pitch of the row), and at least the label reach.
+            let row = |o: &&Bounds| o.y0.max(b.y0) < o.y1.min(b.y1);
+            let left = bounds
+                .iter()
+                .filter(|o| row(o) && o.x1 <= b.x0)
+                .map(|o| o.x1)
+                .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))));
+            let right = bounds
+                .iter()
+                .filter(|o| row(o) && o.x0 >= b.x1)
+                .map(|o| o.x0)
+                .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.min(x))));
+            let lo = left.unwrap_or(b.x0 - right.map_or(reach, |r| (r - b.x1).max(reach)));
+            let hi = right.unwrap_or(b.x1 + left.map_or(reach, |l| (b.x0 - l).max(reach)));
+            let name = match (side.0, head) {
+                // The head of a column within the label reach of the box, with the lines over
+                // it that continue it; when a line over it is unsure, the head alone.
+                (Label::Heads, Some(h)) => stacked(
+                    glyphs,
+                    &texts,
+                    &line_of,
+                    band,
+                    glyph_of[*h],
+                    ((b.x0 - reach, b.x1 + reach), (lo, hi)),
+                    b,
+                    true,
+                    reach,
+                )
+                .map(|s| s.whole.unwrap_or(s.first)),
+                (Label::Over | Label::Under, Some(h)) => {
+                    let name = stacked(
+                        glyphs,
+                        &texts,
+                        &line_of,
+                        band,
+                        glyph_of[*h],
+                        ((lo, hi), (lo, hi)),
+                        b,
+                        side.0 == Label::Over,
+                        reach,
+                    )
+                    .and_then(|s| s.whole);
+                    if name.is_none() {
+                        unsure.insert(sets[k]);
+                    }
+                    name
+                }
+                _ => None,
+            };
+            names.push(name);
+        }
+        for (k, set) in sets.iter().enumerate() {
+            if unsure.contains(set) && matches!(sides[k].0, Label::Over | Label::Under) {
+                sides[k].0 = Label::None;
+                heads[k] = None;
+                names[k] = None;
+            }
+        }
+        (sides, names)
     };
-    let (mut sides, mut heads) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
+    let (mut sides, mut names) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
     // A filled square is a ticked box only in a set of options: its set stands on one row, or
     // down one column at an even pitch (see [`ticks::aligned`]), each box of it has a label or
     // heads, and it holds an empty box for each filled one at least. Else the filled squares
@@ -980,7 +1115,7 @@ pub(crate) fn read_page(
             if found.is_empty() {
                 return;
             }
-            (sides, heads) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
+            (sides, names) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
         }
     }
     // An empty square without a label is weak evidence of a check box: it may be an ornament,
@@ -1011,9 +1146,9 @@ pub(crate) fn read_page(
     drop(ink);
     let before = found.len();
     let mut left = 0;
-    let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
+    let (found, (sides, names)): (Vec<_>, (Vec<_>, Vec<_>)) = found
         .into_iter()
-        .zip(sides.into_iter().zip(heads))
+        .zip(sides.into_iter().zip(names))
         .enumerate()
         .filter(|(k, (t, (s, _)))| {
             let keep = choices || t.tick != Tick::Unchecked || s.0 != Label::None;
@@ -1051,73 +1186,6 @@ pub(crate) fn read_page(
     // column for it. Any other box stands at its left edge without a width, on the baseline of
     // the text of its line when there is one: a run as wide as the box would join or part the
     // runs of its line where the drawing does not (a value set beside it in a data layer).
-    // The text glyphs by the band of the page they stand in, a band as high as the body text,
-    // so the glyphs of the line of a box are found without a look at all glyphs.
-    let band = input.body.max(1.0);
-    let mut line_of: std::collections::HashMap<i64, Vec<usize>> = Default::default();
-    for &k in &glyph_of {
-        line_of
-            .entry((glyphs[k].y / band).floor() as i64)
-            .or_default()
-            .push(k);
-    }
-    let texts = Texts {
-        text: &*text,
-        actuals,
-    };
-    // The head of the column of each box of a grid, which names it after the box, and the
-    // text over or under a box of a row or a column of options.
-    let all: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
-    let names: Vec<Option<String>> = sides
-        .iter()
-        .zip(&heads)
-        .zip(&found)
-        .map(|((side, head), t)| {
-            let reach = ticks::LABEL_REACH * input.body;
-            match (side.0, head) {
-                (Label::Heads, Some(h)) => phrase(
-                    glyphs,
-                    &texts,
-                    &line_of,
-                    band,
-                    glyph_of[*h],
-                    (t.bounds.x0 - reach, t.bounds.x1 + reach),
-                ),
-                (Label::Over | Label::Under, Some(h)) => {
-                    // The name may reach to the next box of the row on each side, not over
-                    // it (forms set it from the box's left edge, often wider than the box).
-                    // Where no box stands on a side, it may reach as far as the gap to the box
-                    // on the other side (the pitch of the row), and at least the label reach.
-                    let b = &t.bounds;
-                    let row = |o: &&Bounds| o.y0.max(b.y0) < o.y1.min(b.y1);
-                    let left = all
-                        .iter()
-                        .filter(|o| row(o) && o.x1 <= b.x0)
-                        .map(|o| o.x1)
-                        .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))));
-                    let right = all
-                        .iter()
-                        .filter(|o| row(o) && o.x0 >= b.x1)
-                        .map(|o| o.x0)
-                        .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.min(x))));
-                    let lo = left.unwrap_or(b.x0 - right.map_or(reach, |r| (r - b.x1).max(reach)));
-                    let hi = right.unwrap_or(b.x1 + left.map_or(reach, |l| (b.x0 - l).max(reach)));
-                    stacked(
-                        glyphs,
-                        &texts,
-                        &line_of,
-                        band,
-                        glyph_of[*h],
-                        (lo, hi),
-                        b,
-                        side.0 == Label::Over,
-                        reach,
-                    )
-                }
-                _ => None,
-            }
-        })
-        .collect();
     let mut added: Vec<(usize, Gl)> = Vec::new();
     for ((t, (side, near)), name) in found.iter().zip(&sides).zip(names) {
         let b = t.bounds;

@@ -951,24 +951,243 @@ fn names_set_from_the_left_edge_of_their_boxes_read_whole() {
     .unwrap_or_else(|e| panic!("{e}: {md}"));
 }
 
-/// Names over boxes set close together, the upper lines of three names one phrase (about two
-/// points apart at 5.5 point type, under 0.6 of the size) that reaches over the next box: each
-/// box takes the word of the upper line over it, `[ ] Wexa one`, not the lower line alone.
-#[test]
-fn a_name_line_over_close_boxes_gives_each_box_its_word() {
-    let names = [["Wexa", "one"], ["Vorn", "two"], ["Tarn", "six"]];
-    let mut content = String::new();
-    for (k, [a, b]) in names.iter().enumerate() {
-        let x = 80.0 + 16.0 * k as f32;
-        content += &check_box_of(x, 598.0, 8.0, Tick::Empty);
-        content += &show("F1", 5.5, x + 4.0 - 1.4 * a.len() as f32, 614.5, a);
-        content += &show("F1", 5.5, x + 4.0 - 1.4 * b.len() as f32, 608.5, b);
+/// The note of a page whose `count` boxes have no label (see [`uncertain`]).
+fn no_label(count: usize) -> String {
+    format!(
+        "{count} check boxes on page 1 have no label beside them: their states are written \
+         where they stand"
+    )
+}
+
+/// Asserts that no box of the Markdown `md` is followed by one of `words`: a word of a heading,
+/// of a row of values or of the names of other boxes is no name of a box.
+fn no_box_named(md: &str, words: &[&str], what: &str) {
+    for b in ["[ ] ", "[x] ", "[?] "] {
+        for w in words {
+            assert!(!md.contains(&format!("{b}{w}")), "{what}: {b}{w}: {md}");
+        }
     }
-    let out = read(&sheets(&[Sheet::new(content)]));
+}
+
+/// Three 8 point boxes in a row at `y`, from x 60 sixty points apart, the middle one crossed,
+/// each with the 6 point lines of `names` over it (the lowest line 3 points over the box, the
+/// others `pitch` points apart), set from the box's left edge.
+fn named_row(y: f32, names: &[&[&str]], pitch: f32) -> String {
+    let mut out = String::new();
+    for (k, lines) in names.iter().enumerate() {
+        let x = 60.0 + 60.0 * k as f32;
+        let tick = if k == 1 { Tick::Strokes } else { Tick::Empty };
+        out += &check_box_of(x, y, 8.0, tick);
+        for (i, line) in lines.iter().rev().enumerate() {
+            out += &show("F1", 6.0, x, y + 11.0 + pitch * i as f32, line);
+        }
+    }
+    out
+}
+
+/// Names over close boxes whose upper line is one phrase over all of them, its words a plain
+/// space apart (about two points at 5.5 point type, under 0.6 of the size): the line may be a
+/// heading as well as the upper lines of the names, so no box takes a word of it; the boxes
+/// read without names and with the note. Set apart by more than 0.6 of the size, the line
+/// splits into one phrase over each box, and each box reads its whole name.
+#[test]
+fn a_name_line_set_as_one_phrase_over_close_boxes_names_no_box() {
+    let names = [["Wexa", "one"], ["Vorn", "two"], ["Tarn", "six"]];
+    for (step, whole) in [(16.0f32, false), (26.0, true)] {
+        let mut content = String::new();
+        for (k, [a, b]) in names.iter().enumerate() {
+            let x = 80.0 + step * k as f32;
+            let tick = if k == 1 { Tick::Strokes } else { Tick::Empty };
+            content += &check_box_of(x, 598.0, 8.0, tick);
+            content += &show("F1", 5.5, x + 4.0 - 1.4 * a.len() as f32, 614.5, a);
+            content += &show("F1", 5.5, x + 4.0 - 1.4 * b.len() as f32, 608.5, b);
+        }
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [1, 2, 0], "step {step}: {md}");
+        if whole {
+            in_order(&md, &["[ ] Wexa one", "[x] Vorn two", "[ ] Tarn six"])
+                .unwrap_or_else(|e| panic!("step {step}: {e}: {md}"));
+        } else {
+            no_box_named(&md, &["Wexa", "Vorn", "Tarn", "one", "two", "six"], "close");
+            assert!(uncertain(&out).contains(&no_label(3).as_str()), "{md}");
+        }
+    }
+}
+
+/// A heading over a row of boxes that each have their own name in small type: the heading is
+/// no part of a name. In 9 point type 11 points over the names, the boxes read their own names.
+/// In the type of the names at their line pitch, the heading may be the upper line of the
+/// names, but it runs over all boxes with plain word spaces: no box takes a word of it, the
+/// boxes read without names and with the note.
+#[test]
+fn a_heading_over_named_boxes_is_no_part_of_their_names() {
+    let heading = "Choose every plan that you want for the coming year here";
+    let names: [&[&str]; 3] = [&["Basic"], &["Plus"], &["Max"]];
+    let words: Vec<&str> = heading.split(' ').collect();
+    let large = named_row(650.0, &names, 0.0) + &text(60.0, 672.0, heading);
+    let out = read(&sheets(&[Sheet::new(large)]));
     let md = common::markdown(&out);
-    assert_eq!(states(&out), [0, 3, 0], "{md}");
-    in_order(&md, &["[ ] Wexa one", "[ ] Vorn two", "[ ] Tarn six"])
-        .unwrap_or_else(|e| panic!("{e}: {md}"));
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    in_order(&md, &["[ ] Basic", "[x] Plus", "[ ] Max"]).unwrap_or_else(|e| panic!("{e}: {md}"));
+    no_box_named(&md, &words, "large heading");
+    let small = named_row(650.0, &names, 0.0) + &show("F1", 6.0, 60.0, 668.0, heading);
+    let out = read(&sheets(&[Sheet::new(small)]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    no_box_named(&md, &words, "small heading");
+    no_box_named(&md, &["Basic", "Plus", "Max"], "small heading");
+    assert!(uncertain(&out).contains(&no_label(3).as_str()), "{md}");
+}
+
+/// A row of values of a table over a row of names over a row of boxes: the values are no part
+/// of the names. 11 points over 6 point names (1.8 sizes) they are another block, and each box
+/// reads its own name. At the pitch of a name but set off its edge and its middle, the values
+/// leave the names unsure: the boxes read without names and with the note.
+#[test]
+fn a_row_of_values_over_the_names_is_no_part_of_them() {
+    let values = ["12.00", "Paid", "None"];
+    let row = |pitch: f32, shift: f32| {
+        let mut out = named_row(655.0, &[&["Basic"], &["Plus"], &["Max"]], 0.0);
+        for (k, v) in values.iter().enumerate() {
+            out += &show("F1", 6.0, 60.0 + 60.0 * k as f32 + shift, 666.0 + pitch, v);
+        }
+        out
+    };
+    let out = read(&sheets(&[Sheet::new(row(11.0, 0.0))]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    in_order(&md, &["[ ] Basic", "[x] Plus", "[ ] Max"]).unwrap_or_else(|e| panic!("{e}: {md}"));
+    no_box_named(&md, &values, "far values");
+    let out = read(&sheets(&[Sheet::new(row(7.0, 4.0))]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    no_box_named(&md, &values, "near values");
+    no_box_named(&md, &["Basic", "Plus", "Max"], "near values");
+    assert!(uncertain(&out).contains(&no_label(3).as_str()), "{md}");
+}
+
+/// Two rows of boxes, the second 20 points under the first and shifted 10 points right, its
+/// last box crossed. The names under the first row stand within the reach over the second row
+/// too, and the names over the second row (the mirror, each set from the gap between the two
+/// boxes so that it runs under a box of the first row) within the reach under the first: each
+/// may name a box of either row, so they name none. No box takes the name of a box of the
+/// other row; both rows read without names and with the note.
+#[test]
+fn a_name_between_two_rows_of_boxes_names_no_box() {
+    let names = ["Alpha", "Beta", "Gamma"];
+    for under_first in [true, false] {
+        let mut content = String::new();
+        for (k, name) in names.iter().enumerate() {
+            let x = 60.0 + 60.0 * k as f32;
+            content += &check_box_of(x, 670.0, 8.0, Tick::Empty);
+            let tick = if k == 2 { Tick::Strokes } else { Tick::Empty };
+            content += &check_box_of(x + 10.0, 650.0, 8.0, tick);
+            content += &if under_first {
+                show("F1", 6.0, x, 663.0, name)
+            } else {
+                show("F1", 6.0, x + 6.0, 661.0, name)
+            };
+        }
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        let what = if under_first {
+            "under row 1"
+        } else {
+            "over row 2"
+        };
+        assert_eq!(states(&out), [1, 5, 0], "{what}: {md}");
+        no_box_named(&md, &names, what);
+        assert!(
+            uncertain(&out).contains(&no_label(6).as_str()),
+            "{what}: {md}"
+        );
+    }
+}
+
+/// The lines of a name join as one block, both ways: the second line 1.45 sizes over the first
+/// joins, 1.55 not (NAME_PITCH 1.5; the box then reads the lower line alone, the upper one is
+/// another block); a second line 0.45 sizes off the edge and the middle of the first joins,
+/// 0.55 leaves the name unsure (NAME_ALIGN 0.5: no names, the note); a third line 0.15 sizes
+/// off the pitch of the first two joins, 0.25 not (PITCH_SLACK 0.2).
+#[test]
+fn the_lines_of_a_name_join_by_their_pitch_and_edge() {
+    let read_row = |content: String| {
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [1, 2, 0], "{md}");
+        (
+            md,
+            uncertain(&out)
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let names: [&[&str]; 3] = [&["Wexa", "Norv"], &["Tarn", "Norv"], &["Quill", "Norv"]];
+    for (pitch, joined) in [(1.45f32, true), (1.55, false)] {
+        let (md, notes) = read_row(named_row(650.0, &names, pitch * 6.0));
+        let want = if joined {
+            ["[ ] Wexa Norv", "[x] Tarn Norv", "[ ] Quill Norv"]
+        } else {
+            ["[ ] Norv", "[x] Norv", "[ ] Norv"]
+        };
+        in_order(&md, &want).unwrap_or_else(|e| panic!("pitch {pitch}: {e}: {md}"));
+        assert!(
+            !notes.iter().any(|n| n.contains("no label")),
+            "pitch {pitch}: {notes:?}"
+        );
+    }
+    // The upper line `Vorn` as wide as the lower `Norv`, moved right: its edge and its middle
+    // move by the same.
+    for (shift, joined) in [(0.45f32, true), (0.55, false)] {
+        let mut content = String::new();
+        for k in 0..3 {
+            let x = 60.0 + 60.0 * k as f32;
+            let tick = if k == 1 { Tick::Strokes } else { Tick::Empty };
+            content += &check_box_of(x, 650.0, 8.0, tick);
+            content += &show("F1", 6.0, x, 661.0, "Norv");
+            content += &show("F1", 6.0, x + shift * 6.0, 668.0, "Vorn");
+        }
+        let (md, notes) = read_row(content);
+        if joined {
+            in_order(&md, &["[ ] Vorn Norv", "[x] Vorn Norv", "[ ] Vorn Norv"])
+                .unwrap_or_else(|e| panic!("shift {shift}: {e}: {md}"));
+            assert!(
+                !notes.iter().any(|n| n.contains("no label")),
+                "shift {shift}: {notes:?}"
+            );
+        } else {
+            no_box_named(&md, &["Vorn", "Norv"], "shifted");
+            assert!(notes.contains(&no_label(3)), "shift {shift}: {md}");
+        }
+    }
+    for (off, joined) in [(0.15f32, true), (0.25, false)] {
+        let mut content = String::new();
+        for k in 0..3 {
+            let x = 60.0 + 60.0 * k as f32;
+            let tick = if k == 1 { Tick::Strokes } else { Tick::Empty };
+            content += &check_box_of(x, 650.0, 8.0, tick);
+            content += &show("F1", 6.0, x, 661.0, "Norv");
+            content += &show("F1", 6.0, x, 667.6, "Vorn");
+            content += &show("F1", 6.0, x, 674.2 + off * 6.0, "Tarn");
+        }
+        let (md, notes) = read_row(content);
+        let want = if joined {
+            [
+                "[ ] Tarn Vorn Norv",
+                "[x] Tarn Vorn Norv",
+                "[ ] Tarn Vorn Norv",
+            ]
+        } else {
+            ["[ ] Vorn Norv", "[x] Vorn Norv", "[ ] Vorn Norv"]
+        };
+        in_order(&md, &want).unwrap_or_else(|e| panic!("off {off}: {e}: {md}"));
+        assert!(
+            !notes.iter().any(|n| n.contains("no label")),
+            "off {off}: {notes:?}"
+        );
+    }
 }
 
 /// Four options at the baseline 650 as `row` sets them, each box drawn by `draw` (given the

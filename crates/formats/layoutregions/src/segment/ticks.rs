@@ -902,7 +902,8 @@ pub fn labels_and_heads(
 /// their own texts over them, or else under them, when each box of it without a label beside
 /// it has one and no line meets it: the nearest text on that side within [`LABEL_REACH`] that
 /// overlaps the box across, whose phrase (see [`WORD_GAP`]) reaches over no other box of the
-/// set and that has no box between.
+/// set, that has no box between, and whose phrase has no other box within the reach on its
+/// other side (a text names one box only: a text between two rows of boxes names none).
 /// Such a box gets [`Label::Over`] or [`Label::Under`], and its head is that text. A label
 /// beside a box keeps it. The markers of a chart, met by the line of their series, and a lone
 /// square under a heading are no such set.
@@ -942,8 +943,50 @@ pub fn labels_over_or_under(
         let d = if over { t.y0 - b.y1 } else { b.y0 - t.y1 };
         (d >= 0.0).then_some(d)
     };
+    // The texts by the row of the reach they stand in, for the phrase of a text.
+    let mut rows: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (k, t) in texts.iter().enumerate() {
+        for r in cell(t.y0)..=cell(t.y1).min(cell(t.y0).saturating_add(4)) {
+            rows.entry(r).or_default().push(k);
+        }
+    }
+    // The left and right end of the phrase of the text `t`: its neighbours on its line within
+    // [`WORD_GAP`] of its height, one after the other.
+    let span = |t: usize| -> (f32, f32) {
+        let first = &texts[t];
+        let h = (first.y1 - first.y0).max(f32::EPSILON);
+        let on = |o: &Bounds| overlap(o.y0, o.y1, first.y0, first.y1) >= 0.5 * h.min(o.y1 - o.y0);
+        let mut line: Vec<usize> = (cell(first.y0)..=cell(first.y1))
+            .filter_map(|r| rows.get(&r))
+            .flatten()
+            .copied()
+            .filter(|&o| on(&texts[o]))
+            .collect();
+        work::add(line.len() as u64);
+        line.sort_by(|&a, &c| texts[a].x0.total_cmp(&texts[c].x0).then(a.cmp(&c)));
+        line.dedup();
+        let g = WORD_GAP * h;
+        let (mut x0, mut x1) = (first.x0, first.x1);
+        let at = line.iter().position(|&o| o == t).unwrap_or(0);
+        // Right of the text: each next glyph that starts within the gap of the end so far.
+        for &o in &line[at..] {
+            if texts[o].x0 > x1 + g {
+                break;
+            }
+            x1 = x1.max(texts[o].x1);
+        }
+        // Left of it: each glyph before that ends within the gap of the start so far.
+        for &o in line[..at].iter().rev() {
+            if texts[o].x1 < x0 - g {
+                break;
+            }
+            x0 = x0.min(texts[o].x0);
+        }
+        (x0, x1)
+    };
     // The nearest text on the side `over` of box `k` within the reach that overlaps it across,
-    // when no box stands nearer on that side across it.
+    // when no box stands nearer on that side across it and no other box near it on its other
+    // side.
     let own = |k: usize, over: bool| -> Option<usize> {
         let b = &boxes[k];
         let near = |list: &HashMap<i64, Vec<usize>>, of: &[Bounds], skip: Option<usize>| {
@@ -962,10 +1005,25 @@ pub fn labels_over_or_under(
                 .min_by(|a, c| a.0.total_cmp(&c.0).then(a.1.cmp(&c.1)))
         };
         let text = near(&cols, texts, None)?;
-        match near(&box_cols, boxes, Some(k)) {
-            Some(other) if other.0 <= text.0 => None,
-            _ => Some(text.1),
+        if near(&box_cols, boxes, Some(k)).is_some_and(|other| other.0 <= text.0) {
+            return None;
         }
+        // A text names one box only. One that stands within the reach of another box on its
+        // other side (the name under a box of the row before, or over a box of the row after)
+        // may be the name of either: it names none, and the set falls back to no names.
+        let (x0, x1) = span(text.1);
+        let t = &texts[text.1];
+        let (lo, hi) = (cell(x0), cell(x1).min(cell(x0).saturating_add(64)));
+        let shared = (lo..=hi)
+            .filter_map(|c| box_cols.get(&c))
+            .flatten()
+            .any(|&o| {
+                work::add(1);
+                o != k
+                    && overlap(boxes[o].x0, boxes[o].x1, x0, x1) > 0.0
+                    && gap(t, &boxes[o], over).is_some_and(|d| d <= reach)
+            });
+        (!shared).then_some(text.1)
     };
     // Whether the phrase of the text `t` (its neighbours on its line within [`WORD_GAP`] of
     // their size, one after the other) reaches across one of the boxes `others`. The phrase
@@ -1452,6 +1510,40 @@ mod tests {
             run(&row, &beside, &free).0,
             [Label::Right, Label::Heads, Label::Heads]
         );
+    }
+
+    /// A text names one box only: the words over a row of boxes name them when the nearest box
+    /// over the words (a second row, shifted so that it makes no column with the first) stands
+    /// 18.1 points over them (reach 18 at size 9), and name none at 17.9, where they may be the
+    /// names under that row as well. The words then name no box of either row.
+    #[test]
+    fn a_text_within_the_reach_of_a_box_on_its_other_side_names_none() {
+        let row = |x: f32, y: f32| -> Vec<Bounds> {
+            (0..3)
+                .map(|k| b(x + 60.0 * k as f32, y, x + 8.0 + 60.0 * k as f32, y + 8.0))
+                .collect()
+        };
+        let words: Vec<Bounds> = (0..3)
+            .map(|k| {
+                b(
+                    96.0 + 60.0 * k as f32,
+                    110.0,
+                    112.0 + 60.0 * k as f32,
+                    115.0,
+                )
+            })
+            .collect();
+        for (gap, named) in [(18.1f32, true), (17.9, false)] {
+            let mut boxes = row(100.0, 100.0);
+            boxes.extend(row(106.0, 115.0 + gap));
+            let (mut sides, mut heads) = labels_and_heads(&boxes, &words, 9.0);
+            let free = [false; 6];
+            labels_over_or_under(&boxes, &words, 9.0, &mut sides, &mut heads, &free);
+            let sides: Vec<Label> = sides.iter().map(|s| s.0).collect();
+            let want = if named { Label::Over } else { Label::None };
+            assert_eq!(sides[..3], [want; 3], "gap {gap}");
+            assert_eq!(sides[3..], [Label::None; 3], "gap {gap}");
+        }
     }
 
     /// [`touched`] both ways: a line from outside through a box's middle meets it, also one that
