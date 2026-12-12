@@ -1105,6 +1105,30 @@ fn a_name_between_two_rows_of_boxes_names_no_box() {
     }
 }
 
+/// A short title in the type of the names, at their line pitch and set from the left edge of
+/// the first box, over that box only: it has the shape of an upper line of the first name, but
+/// the other names have one line. The names of the row are unsure: the boxes read without
+/// names and with the note. The same title over the first head of a grid of options (a row head
+/// left of the boxes on their line) leaves each box its head line alone.
+#[test]
+fn a_title_over_the_first_name_only_is_no_part_of_it() {
+    let names: [&[&str]; 3] = [&["Basic"], &["Plus"], &["Max"]];
+    let title = show("F1", 6.0, 60.0, 668.0, "Wexmarn");
+    let out = read(&sheets(&[Sheet::new(
+        named_row(650.0, &names, 0.0) + &title,
+    )]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    no_box_named(&md, &["Wexmarn", "Basic", "Plus", "Max"], "row");
+    assert!(uncertain(&out).contains(&no_label(3).as_str()), "{md}");
+    let grid = named_row(650.0, &names, 0.0) + &title + &text(20.0, 650.5, "Tarn");
+    let out = read(&sheets(&[Sheet::new(grid)]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [1, 2, 0], "{md}");
+    in_order(&md, &["[ ] Basic", "[x] Plus", "[ ] Max"]).unwrap_or_else(|e| panic!("{e}: {md}"));
+    no_box_named(&md, &["Wexmarn"], "grid");
+}
+
 /// The lines of a name join as one block, both ways: the second line 1.45 sizes over the first
 /// joins, 1.55 not (NAME_PITCH 1.5; the box then reads the lower line alone, the upper one is
 /// another block); a second line 0.45 sizes off the edge and the middle of the first joins,

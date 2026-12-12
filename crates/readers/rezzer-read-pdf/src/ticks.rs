@@ -571,6 +571,8 @@ struct Stacked {
     /// the next line of the name (its size and pitch) but is not set as one (it does not split
     /// into one phrase for each box, or it is not aligned with the name): the name is unsure.
     whole: Option<String>,
+    /// The lines of the whole name.
+    lines: usize,
 }
 
 /// The label of a box over it (`over`) or under it, from the text glyph `k` next to the box:
@@ -664,13 +666,18 @@ fn stacked(
         pitch = Some(step);
         at = next;
     };
+    let lines = whole.as_ref().map_or(1, Vec::len);
     let whole = whole.map(|mut parts| {
         if over {
             parts.reverse();
         }
         parts.join(" ")
     });
-    Some(Stacked { first, whole })
+    Some(Stacked {
+        first,
+        whole,
+        lines,
+    })
 }
 
 /// Straight strokes one page keeps for the look at check boxes: a form of check boxes draws a
@@ -995,6 +1002,9 @@ pub(crate) fn read_page(
         let mut names: Vec<Option<String>> = Vec::with_capacity(bounds.len());
         let mut unsure: std::collections::HashSet<usize> = Default::default();
         let sets = ticks::option_sets(bounds, input.body);
+        // The lines of the name of each box, and the head line alone of a box of a grid.
+        let mut lines = vec![0usize; bounds.len()];
+        let mut firsts: Vec<Option<String>> = vec![None; bounds.len()];
         for (k, ((side, head), t)) in sides.iter().zip(&heads).zip(bounds).enumerate() {
             let b = t;
             // The name may reach to the next box of the row on each side, not over it (forms
@@ -1028,7 +1038,12 @@ pub(crate) fn read_page(
                     true,
                     reach,
                 )
-                .map(|s| s.whole.unwrap_or(s.first)),
+                .map(|s| {
+                    lines[k] = if s.whole.is_some() { s.lines } else { 1 };
+                    let whole = s.whole.unwrap_or_else(|| s.first.clone());
+                    firsts[k] = Some(s.first);
+                    whole
+                }),
                 (Label::Over | Label::Under, Some(h)) => {
                     let name = stacked(
                         glyphs,
@@ -1041,7 +1056,10 @@ pub(crate) fn read_page(
                         side.0 == Label::Over,
                         reach,
                     )
-                    .and_then(|s| s.whole);
+                    .and_then(|s| {
+                        lines[k] = s.lines;
+                        s.whole
+                    });
                     if name.is_none() {
                         unsure.insert(sets[k]);
                     }
@@ -1050,6 +1068,28 @@ pub(crate) fn read_page(
                 _ => None,
             };
             names.push(name);
+        }
+        // The names of one set have as many lines each: a set whose names differ in their
+        // lines may have taken a title or a value over one box as a line of its name. Its
+        // names over or under are unsure, and its heads are read by their head line alone.
+        let mut counts: std::collections::HashMap<(usize, bool), (usize, usize)> =
+            Default::default();
+        for (k, set) in sets.iter().enumerate() {
+            if lines[k] > 0 {
+                let c = counts
+                    .entry((*set, sides[k].0 == Label::Heads))
+                    .or_insert((lines[k], lines[k]));
+                *c = (c.0.min(lines[k]), c.1.max(lines[k]));
+            }
+        }
+        for (k, set) in sets.iter().enumerate() {
+            let heads_set = sides[k].0 == Label::Heads;
+            let mixed = counts.get(&(*set, heads_set)).is_some_and(|c| c.0 != c.1);
+            if mixed && heads_set {
+                names[k] = firsts[k].take();
+            } else if mixed {
+                unsure.insert(*set);
+            }
         }
         for (k, set) in sets.iter().enumerate() {
             if unsure.contains(set) && matches!(sides[k].0, Label::Over | Label::Under) {
