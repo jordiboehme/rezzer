@@ -42,6 +42,7 @@ fn txt(s: &str) -> Inline {
         strong: false,
         strike: false,
         mark: None,
+        no_label: false,
     }
 }
 

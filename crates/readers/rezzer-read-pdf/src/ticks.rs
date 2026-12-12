@@ -18,26 +18,48 @@ use crate::text::{Gl, Note, Texts};
 
 /// The placeholders of a box in the text of a run, one per state: noncharacters, which the text
 /// of a file never brings in (see [`crate::marks::is_placeholder`]).
+/// The next three are the same states of a box that has no label.
 pub(crate) const CHECKED: char = '\u{FDE0}';
 pub(crate) const UNCHECKED: char = '\u{FDE1}';
 pub(crate) const UNSURE: char = '\u{FDE2}';
+const CHECKED_ALONE: char = '\u{FDE3}';
+const UNCHECKED_ALONE: char = '\u{FDE4}';
+const UNSURE_ALONE: char = '\u{FDE5}';
 
 /// The state a placeholder stands for.
 pub(crate) fn mark_of(c: char) -> Option<Mark> {
     match c {
-        CHECKED => Some(Mark::Checked),
-        UNCHECKED => Some(Mark::Unchecked),
-        UNSURE => Some(Mark::Unsure),
+        CHECKED | CHECKED_ALONE => Some(Mark::Checked),
+        UNCHECKED | UNCHECKED_ALONE => Some(Mark::Unchecked),
+        UNSURE | UNSURE_ALONE => Some(Mark::Unsure),
         _ => None,
     }
 }
 
-fn placeholder(t: Tick) -> char {
-    match t {
-        Tick::Checked => CHECKED,
-        Tick::Unchecked => UNCHECKED,
-        Tick::Unsure => UNSURE,
+/// Whether the placeholder `c` stands for a box without a label.
+fn alone(c: char) -> bool {
+    matches!(c, CHECKED_ALONE | UNCHECKED_ALONE | UNSURE_ALONE)
+}
+
+fn placeholder(t: Tick, labelled: bool) -> char {
+    match (t, labelled) {
+        (Tick::Checked, true) => CHECKED,
+        (Tick::Unchecked, true) => UNCHECKED,
+        (Tick::Unsure, true) => UNSURE,
+        (Tick::Checked, false) => CHECKED_ALONE,
+        (Tick::Unchecked, false) => UNCHECKED_ALONE,
+        (Tick::Unsure, false) => UNSURE_ALONE,
     }
+}
+
+/// The run of the box the placeholder `c` stands for.
+fn check_box_of(c: char) -> Option<Inline> {
+    let m = mark_of(c)?;
+    Some(if alone(c) {
+        Inline::check_box_without_label(m)
+    } else {
+        Inline::check_box(m)
+    })
 }
 
 /// Whether `text` is the text of a glyph that ticks a box: a cross (`X`, `x`) or a check or
@@ -105,6 +127,7 @@ pub(crate) fn inlines(list: Vec<Inline>) -> Vec<Inline> {
                 strong,
                 strike,
                 mark: None,
+                no_label: _,
             } if text.chars().any(|c| mark_of(c).is_some()) => {
                 let piece = |t: String| Inline::Text {
                     text: t,
@@ -112,15 +135,16 @@ pub(crate) fn inlines(list: Vec<Inline>) -> Vec<Inline> {
                     strong,
                     strike,
                     mark: None,
+                    no_label: false,
                 };
                 let mut rest = String::new();
                 let mut after_box = false;
                 for c in text.chars() {
-                    if let Some(m) = mark_of(c) {
+                    if let Some(run) = check_box_of(c) {
                         if !rest.is_empty() {
                             out.push(piece(std::mem::take(&mut rest)));
                         }
-                        out.push(Inline::check_box(m));
+                        out.push(run);
                         after_box = true;
                         continue;
                     }
@@ -150,6 +174,7 @@ pub(crate) fn inlines(list: Vec<Inline>) -> Vec<Inline> {
                             strong,
                             strike,
                             mark,
+                            no_label: _,
                         } => {
                             text.retain(|c| mark_of(c).is_none());
                             inner.push(Inline::Text {
@@ -158,6 +183,7 @@ pub(crate) fn inlines(list: Vec<Inline>) -> Vec<Inline> {
                                 strong,
                                 strike,
                                 mark,
+                                no_label: false,
                             });
                         }
                         other => inner.push(other),
@@ -188,13 +214,13 @@ pub(crate) fn piece(text: &str, spans: Vec<SpatialSpan>) -> (String, Vec<Spatial
     // The new offset of each old character offset, and the boxes at their new offsets.
     let mut at: Vec<u32> = Vec::with_capacity(text.len() + 1);
     let mut out = String::with_capacity(text.len());
-    let mut boxes: Vec<(u32, Mark)> = Vec::new();
+    let mut boxes: Vec<(u32, Mark, bool)> = Vec::new();
     let mut n = 0u32;
     let mut after_box = false;
     for c in text.chars() {
         at.push(n);
         if let Some(m) = mark_of(c) {
-            boxes.push((n, m));
+            boxes.push((n, m, alone(c)));
             after_box = true;
             continue;
         }
@@ -217,22 +243,229 @@ pub(crate) fn piece(text: &str, spans: Vec<SpatialSpan>) -> (String, Vec<Spatial
         })
         .filter(|s| s.start < s.end)
         .collect();
-    all.extend(boxes.into_iter().map(|(k, m)| SpatialSpan {
+    all.extend(boxes.into_iter().map(|(k, m, no_label)| SpatialSpan {
         start: k,
         end: k,
         mark: Some(m),
+        no_label,
         ..SpatialSpan::default()
     }));
     all.sort_by_key(|s| (s.start, s.end));
     (out, all)
 }
 
-/// A rectangle a page fills, as the device sees it: its box and whether its fill is light
-/// (see [`TickInput::fills`]).
+/// The rows of a table with each check box that its column's header names (the box run, then
+/// the head's text, which is the header's text) written with its state alone: the header of
+/// the column names it already. `header_rows` rows lead; with none, the first row is the head
+/// of the table as Markdown writes it, unless it holds a box. Only a name equal to the head's
+/// text goes.
+pub(crate) fn unname_by_heads(rows: &mut [Vec<rezzer_model::Cell>], header_rows: usize) {
+    if rows.is_empty() {
+        return;
+    }
+    let last = header_rows.saturating_sub(1);
+    let header_rows = header_rows.max(1);
+    // A head holds no box: a first row of boxes is a row of options, not the head.
+    let boxed = |c: &rezzer_model::Cell| {
+        c.inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Text { mark: Some(_), .. }))
+    };
+    if rows[last].iter().any(boxed) {
+        return;
+    }
+    // The text of the header of each column, by the column the cell starts in.
+    let mut heads: Vec<String> = Vec::new();
+    for c in &rows[last] {
+        heads.push(rezzer_model::plain_text(&c.inlines).trim().to_string());
+        for _ in 1..c.col_span {
+            heads.push(String::new());
+        }
+    }
+    for row in rows.iter_mut().skip(header_rows) {
+        let mut col = 0usize;
+        for cell in row.iter_mut() {
+            let at = col;
+            col += cell.col_span.max(1) as usize;
+            let starts = matches!(
+                cell.inlines.first(),
+                Some(Inline::Text { mark: Some(_), .. })
+            );
+            if !starts || cell.inlines.len() < 2 {
+                continue;
+            }
+            let name = rezzer_model::plain_text(&cell.inlines[1..]);
+            if heads
+                .get(at)
+                .is_some_and(|h| !h.is_empty() && *h == name.trim())
+            {
+                cell.inlines.truncate(1);
+            }
+        }
+    }
+}
+
+/// A rectangle a page fills, as the device sees it: its box and how dark its colour is on
+/// white paper (see [`darkness`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Fill {
     pub b: [f32; 4],
-    pub light: bool,
+    pub dark: f32,
+}
+
+/// How dark a colour `[r, g, b, alpha]` is on white paper: 0 for white or see-through, 1 for
+/// opaque black (its lightness by the weights of the eye, times its opacity).
+pub(crate) fn darkness([r, g, b, a]: [u8; 4]) -> f32 {
+    let luma = (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0;
+    (1.0 - luma) * f32::from(a) / 255.0
+}
+
+/// A fill at most this dark is light, the ground of an empty box: the tints forms lay under
+/// boxes and fields stay at a quarter (75 percent gray and lighter).
+pub(crate) const LIGHT: f32 = 0.25;
+
+/// A fill at least this dark is ink: black, and the dark grays a print gives for black (80
+/// percent and darker). Between [`LIGHT`] and this a box is shaded, neither clearly empty nor
+/// clearly marked: it reads unsure, a soft ramp instead of one cut.
+pub(crate) const DARK: f32 = 0.8;
+
+/// A fill over at least this share of a box's inside is the box's ground (its own fill); a
+/// smaller fill inside it is ink on that ground.
+pub(crate) const COVER: f32 = 0.5;
+
+/// Fills at most this many times as long as high are kept for the look at check boxes. The
+/// engine takes boxes only up to [`ticks::SQUARE`]; the fills of a box drawn a little off its
+/// frame stay with room to spare, while the many long bars of a page (rules, fields) are no
+/// box's fill and are not kept.
+pub(crate) const SQUARISH: f32 = 2.0;
+
+/// Whether the filled rectangle `c` is kept for the look at check boxes (see [`SQUARISH`]).
+pub(crate) fn squarish(c: [f32; 4]) -> bool {
+    let (w, h) = (c[2] - c[0], c[3] - c[1]);
+    w.max(h) <= SQUARISH * w.min(h)
+}
+
+/// Whether `path` is open straight strokes only: lines, each piece open or a single segment
+/// closed. A cross, a slash or a check mark drawn as lines is; a curve, a polygon or a ring
+/// is not, and proves no tick.
+pub(crate) fn straight_strokes(path: &kurbo::BezPath) -> bool {
+    use kurbo::PathEl;
+    let mut points = 0usize;
+    for el in path.elements() {
+        match el {
+            PathEl::MoveTo(_) => points = 1,
+            PathEl::LineTo(_) => points += 1,
+            PathEl::ClosePath if points <= 2 => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// What the fills of a box say about it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Ground {
+    /// No fill, or a light one: the ink on it tells the state.
+    Light,
+    /// Filled dark all over: ticked by filling it, or a bullet (see [`ticks::filled_ticks`]).
+    Dark,
+    /// Shaded in a middle tone, or a middle tone on it: unsure.
+    Shaded,
+    /// A dark fill on its light ground: ticked.
+    Ink,
+}
+
+/// What the fills of the box `b` say (see [`Ground`]): `fills` are the page's fills with their
+/// place in the drawing, sorted by their left edge. The box's own fills are those with each
+/// side within `nest` of the box's or inside it, over [`COVER`] of it (a fill drawn later
+/// paints over an earlier one); a smaller fill inside the box, painted after its ground, is ink
+/// on it.
+fn ground_of(b: &Bounds, fills: &[(usize, &Fill)], nest: f32) -> Ground {
+    let from = fills.partition_point(|f| f.1.b[0] < b.x0 - nest);
+    let mut near: Vec<(usize, &Fill)> = fills[from..]
+        .iter()
+        .take_while(|f| f.1.b[0] <= b.x1)
+        .copied()
+        .collect();
+    near.sort_by_key(|f| f.0);
+    let area = ((b.x1 - b.x0) * (b.y1 - b.y0)).max(f32::EPSILON);
+    let mut ground = 0.0f32;
+    let mut ink = 0.0f32;
+    for (_, f) in near {
+        let r = f.b;
+        let cover = (r[2] - r[0]) * (r[3] - r[1]) / area;
+        let own = (r[0] - b.x0).abs() <= nest
+            && (r[1] - b.y0).abs() <= nest
+            && (r[2] - b.x1).abs() <= nest
+            && (r[3] - b.y1).abs() <= nest
+            && cover >= COVER;
+        let inside = r[0] >= b.x0 && r[1] >= b.y0 && r[2] <= b.x1 && r[3] <= b.y1;
+        if own || (inside && cover >= COVER) {
+            // A ground painted over what was drawn in the box before it.
+            ground = f.dark;
+            ink = 0.0;
+        } else if inside {
+            ink = ink.max(f.dark);
+        }
+    }
+    if ground >= DARK {
+        Ground::Dark
+    } else if ground > LIGHT {
+        Ground::Shaded
+    } else if ink >= DARK {
+        Ground::Ink
+    } else if ink > LIGHT {
+        Ground::Shaded
+    } else {
+        Ground::Light
+    }
+}
+
+/// The text of the glyphs of the phrase that holds the text glyph `k` on its line: its
+/// neighbours on the line as long as the gap to the next is under `gap`. `None` when the
+/// phrase reaches out of `x0..x1` (a heading over the box, not the head of its column).
+fn phrase(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    k: usize,
+    (x0, x1): (f32, f32),
+) -> Option<String> {
+    let g = &glyphs[k];
+    let at = |y: f32| (y / band).floor() as i64;
+    let mut line: Vec<usize> = (at(g.y - 0.3 * g.size)..=at(g.y + 0.3 * g.size))
+        .filter_map(|r| line_of.get(&r))
+        .flatten()
+        .copied()
+        .filter(|&o| (glyphs[o].y - g.y).abs() <= 0.3 * g.size)
+        .collect();
+    line.sort_by(|&a, &c| glyphs[a].x.total_cmp(&glyphs[c].x).then(a.cmp(&c)));
+    line.dedup();
+    let end = |o: &Gl| o.x + o.adv.unwrap_or(0.5 * o.size).max(0.0);
+    let pos = line.iter().position(|&o| o == k)?;
+    // Words of a phrase stand a space apart (a quarter of a size); the heads of two columns
+    // stand farther apart than two spaces.
+    let gap = 0.6 * g.size;
+    let (mut first, mut last) = (pos, pos);
+    while first > 0 && glyphs[line[first]].x - end(&glyphs[line[first - 1]]) <= gap {
+        first -= 1;
+    }
+    while last + 1 < line.len() && glyphs[line[last + 1]].x - end(&glyphs[line[last]]) <= gap {
+        last += 1;
+    }
+    if glyphs[line[first]].x < x0 || end(&glyphs[line[last]]) > x1 {
+        return None;
+    }
+    let mut out = String::new();
+    for i in first..=last {
+        let o = &glyphs[line[i]];
+        if i > first && o.x - end(&glyphs[line[i - 1]]) > 0.15 * g.size {
+            out.push(' ');
+        }
+        out.push_str(texts.of(o).trim());
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Fills one page keeps for the look at check boxes: a check box is filled at most twice (a
@@ -246,10 +479,11 @@ pub(crate) struct TickInput<'a> {
     pub boxes: &'a [Bounds],
     pub body: f32,
     /// The drawn paths of the page that are no rule (strokes, curves): the ink that may tick
-    /// a box.
+    /// a box, and for each whether it is straight strokes (see [`straight_strokes`]).
     pub shapes: &'a [[f32; 4]],
-    /// The about square rectangles the page fills, in the order drawn: a box whose last
-    /// fill inside it is dark is a filled square (a bullet), no box to tick.
+    pub shape_strokes: &'a [bool],
+    /// The about square rectangles the page fills, in the order drawn: the ground of a box,
+    /// and a square filled in it (see [`Ground`]).
     pub fills: &'a [Fill],
     /// The glyphs that may tick a box (see [`tick_glyphs`]), by their index in the glyphs.
     pub tick_glyphs: &'a [usize],
@@ -342,25 +576,9 @@ pub(crate) fn read_page(
     notes: &mut Vec<Note>,
 ) {
     let n = input.n;
-    // A box whose last fill inside it is dark is a filled square.
     let nest = ticks::NEST * input.body;
     let mut fills: Vec<(usize, &Fill)> = input.fills.iter().enumerate().collect();
     fills.sort_by(|a, b| a.1.b[0].total_cmp(&b.1.b[0]).then(a.0.cmp(&b.0)));
-    let dark = |b: &Bounds| {
-        let from = fills.partition_point(|f| f.1.b[0] < b.x0 - nest);
-        fills[from..]
-            .iter()
-            .take_while(|f| f.1.b[0] <= b.x0 + nest)
-            .filter(|f| {
-                // The fill of this box: each side within the nest of the box's.
-                let r = f.1.b;
-                (r[1] - b.y0).abs() <= nest
-                    && (r[2] - b.x1).abs() <= nest
-                    && (r[3] - b.y1).abs() <= nest
-            })
-            .max_by_key(|f| f.0)
-            .is_some_and(|f| !f.1.light)
-    };
     // A box under a form field widget is the field's: the middle of one lies in the other.
     let in_widget = |b: &Bounds| {
         let (cx, cy) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
@@ -370,57 +588,70 @@ pub(crate) fn read_page(
                 || (wx >= b.x0 && wx <= b.x1 && wy >= b.y0 && wy <= b.y1)
         })
     };
-    let (light, filled): (Vec<Bounds>, Vec<Bounds>) = input
+    let boxes: Vec<Bounds> = input
         .boxes
         .iter()
         .filter(|b| !in_widget(b))
-        .partition(|b| !dark(b));
-    let mut boxes = light;
-    boxes.extend(filled.iter().copied());
-    let mut marks: Vec<Bounds> = input
+        .copied()
+        .collect();
+    let mut marks: Vec<ticks::Ink> = input
         .shapes
         .iter()
-        .map(|s| Bounds {
-            x0: s[0],
-            y0: s[1],
-            x1: s[2],
-            y1: s[3],
+        .enumerate()
+        .map(|(k, s)| ticks::Ink {
+            b: Bounds {
+                x0: s[0],
+                y0: s[1],
+                x1: s[2],
+                y1: s[3],
+            },
+            kind: if input.shape_strokes.get(k).copied().unwrap_or(false) {
+                ticks::InkKind::Stroke
+            } else {
+                ticks::InkKind::Other
+            },
         })
         .collect();
     let shapes = marks.len();
-    marks.extend(input.tick_glyphs.iter().map(|&k| glyph_ink(&glyphs[k])));
-    let glyph_marks = shapes..marks.len();
-    // A dark fill is ink too: a filled box is its own mark, and a square filled inside a box
-    // ticks it.
-    marks.extend(filled.iter().copied());
-    marks.extend(input.fills.iter().filter(|f| !f.light).map(|f| Bounds {
-        x0: f.b[0],
-        y0: f.b[1],
-        x1: f.b[2],
-        y1: f.b[3],
+    marks.extend(input.tick_glyphs.iter().map(|&k| ticks::Ink {
+        b: glyph_ink(&glyphs[k]),
+        kind: ticks::InkKind::Glyph,
     }));
+    let glyph_marks = shapes..marks.len();
     let (mut found, short) = ticks::check_boxes(&boxes, input.body, &marks);
-    // A filled square the size of a check box of the page that is not filled (each side within
-    // the nest) is that box filled in: a choice marked by filling its box, its fill its mark.
-    // A filled square with no such box beside it is a bullet or a mark of the drawing.
-    let is_filled = |b: &Bounds| filled.iter().any(|f| f == b);
-    let mut sizes: Vec<(f32, f32)> = found
+    // The fills of each box: a light ground leaves the state to the ink on it, a shade makes
+    // it unsure, a dark square on a light ground ticks it. A box filled dark all over is
+    // ticked only in a set of options where fewer are filled; else it is a bullet, no box.
+    let grounds: Vec<Ground> = found
         .iter()
-        .filter(|t| !is_filled(&t.bounds))
-        .map(|t| (t.bounds.x1 - t.bounds.x0, t.bounds.y1 - t.bounds.y0))
+        .map(|t| ground_of(&t.bounds, &fills, nest))
         .collect();
-    sizes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    found.retain(|t| {
-        let b = &t.bounds;
-        if !is_filled(b) {
-            return true;
-        }
-        let (w, h) = (b.x1 - b.x0, b.y1 - b.y0);
-        let from = sizes.partition_point(|s| s.0 < w - nest);
-        sizes[from..]
+    let filled = ticks::filled_ticks(
+        &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
+        &grounds
             .iter()
-            .take_while(|s| s.0 <= w + nest)
-            .any(|s| (s.1 - h).abs() <= nest)
+            .map(|g| *g == Ground::Dark)
+            .collect::<Vec<_>>(),
+        input.body,
+    );
+    let mut keep = Vec::with_capacity(found.len());
+    for ((t, g), ticked) in found.iter_mut().zip(&grounds).zip(&filled) {
+        keep.push(*g != Ground::Dark || *ticked);
+        t.tick = match (*g, t.tick) {
+            (Ground::Dark, _) => Tick::Checked,
+            (Ground::Shaded, _) | (_, Tick::Unsure) => Tick::Unsure,
+            (Ground::Ink, _) | (_, Tick::Checked) => Tick::Checked,
+            (Ground::Light, Tick::Unchecked) => Tick::Unchecked,
+        };
+        if *g == Ground::Dark {
+            // The fill is the mark: a glyph in a filled box is no tick of it.
+            t.marks.clear();
+        }
+    }
+    let mut k = 0;
+    found.retain(|_| {
+        k += 1;
+        keep[k - 1]
     });
     if short {
         notes.push(Note::Limit(format!(
@@ -464,7 +695,7 @@ pub(crate) fn read_page(
             }
         })
         .collect();
-    let sides = ticks::labels(
+    let (sides, heads) = ticks::labels_and_heads(
         &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
         &ink,
         input.body,
@@ -478,11 +709,28 @@ pub(crate) fn read_page(
         .iter()
         .zip(&sides)
         .any(|(t, s)| t.tick != Tick::Unchecked || s.0 != Label::None);
-    let (found, sides): (Vec<_>, Vec<_>) = found
+    let before = found.len();
+    let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
         .into_iter()
-        .zip(sides)
-        .filter(|(t, s)| choices || t.tick != Tick::Unchecked || s.0 != Label::None)
+        .zip(sides.into_iter().zip(heads))
+        .filter(|(t, (s, _))| choices || t.tick != Tick::Unchecked || s.0 != Label::None)
         .unzip();
+    if found.len() < before {
+        // Said, so that a form whose labels stand out of reach (over the boxes, say) loses
+        // its boxes with a reason.
+        let left = before - found.len();
+        notes.push(Note::Uncertain(if left == 1 {
+            format!(
+                "an empty square on page {n} is not read as a check box: no label beside it \
+                 and no mark in any box of the page"
+            )
+        } else {
+            format!(
+                "{left} empty squares on page {n} are not read as check boxes: no label beside \
+                 them and no mark in any box of the page"
+            )
+        }));
+    }
     if found.is_empty() {
         return;
     }
@@ -507,8 +755,32 @@ pub(crate) fn read_page(
             .or_default()
             .push(k);
     }
+    let texts = Texts {
+        text: &*text,
+        actuals,
+    };
+    // The head of the column of each box of a grid, which names it after the box.
+    let names: Vec<Option<String>> = sides
+        .iter()
+        .zip(&heads)
+        .zip(&found)
+        .map(|((side, head), t)| {
+            let reach = ticks::LABEL_REACH * input.body;
+            match (side.0, head) {
+                (Label::Heads, Some(h)) => phrase(
+                    glyphs,
+                    &texts,
+                    &line_of,
+                    band,
+                    glyph_of[*h],
+                    (t.bounds.x0 - reach, t.bounds.x1 + reach),
+                ),
+                _ => None,
+            }
+        })
+        .collect();
     let mut added: Vec<(usize, Gl)> = Vec::new();
-    for (t, (side, near)) in found.iter().zip(&sides) {
+    for ((t, (side, near)), name) in found.iter().zip(&sides).zip(names) {
         let b = t.bounds;
         let near = near.map(|k| glyph_of[k]);
         let (x, adv, y, size, mcid, at) = match (side, near.map(|k| (k, &glyphs[k]))) {
@@ -529,7 +801,11 @@ pub(crate) fn read_page(
             (_, None) => (b.x0, 0.0, b.y0, input.body, None, glyphs.len()),
         };
         let start = text.len() as u32;
-        text.push(placeholder(t.tick));
+        text.push(placeholder(t.tick, *side != Label::None));
+        if let Some(name) = name {
+            text.push(' ');
+            text.push_str(&name);
+        }
         let len = text.len() as u32 - start;
         // A glyph that ticks the box is no text of its own: the box's glyph says it.
         for &m in t.marks.iter().filter(|&&m| glyph_marks.contains(&m)) {
@@ -626,6 +902,82 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 0, Some(Mark::Unsure)), (5, 5, Some(Mark::Checked))]
         );
+    }
+
+    /// Black is 1, white and see-through 0, a middle gray about a half.
+    #[test]
+    fn darkness_on_white_paper() {
+        assert_eq!(darkness([0, 0, 0, 255]), 1.0);
+        assert_eq!(darkness([255, 255, 255, 255]), 0.0);
+        assert_eq!(darkness([0, 0, 0, 0]), 0.0);
+        assert!((darkness([128, 128, 128, 255]) - 0.498).abs() < 0.01);
+    }
+
+    /// [`SQUARISH`] both ways.
+    #[test]
+    fn only_about_square_fills_are_kept() {
+        assert!(squarish([0.0, 0.0, 19.9, 10.0]));
+        assert!(!squarish([0.0, 0.0, 20.1, 10.0]));
+    }
+
+    /// A cross, a slash and a check mark are straight strokes; a triangle, a box and a curve
+    /// are not.
+    #[test]
+    fn straight_strokes_are_open_lines() {
+        let path = |s: &str| kurbo::BezPath::from_svg(s).expect("path");
+        assert!(straight_strokes(&path("M1 1 L7 7 M1 7 L7 1")));
+        assert!(straight_strokes(&path("M1 1 L7 7 Z")));
+        assert!(straight_strokes(&path("M1 4 L3 1 L7 7")));
+        assert!(!straight_strokes(&path("M1 1 L7 1 L4 7 Z")));
+        assert!(!straight_strokes(&path("M1 4 C1 8 7 8 7 4")));
+    }
+
+    /// The ground of an 8 point box at 9 points (nest 2.25) by its fills, in drawing order.
+    fn ground(fills: &[([f32; 4], f32)]) -> Ground {
+        let fills: Vec<Fill> = fills.iter().map(|&(b, dark)| Fill { b, dark }).collect();
+        let mut list: Vec<(usize, &Fill)> = fills.iter().enumerate().collect();
+        list.sort_by(|a, b| a.1.b[0].total_cmp(&b.1.b[0]).then(a.0.cmp(&b.0)));
+        let b = Bounds {
+            x0: 100.0,
+            y0: 100.0,
+            x1: 108.0,
+            y1: 108.0,
+        };
+        ground_of(&b, &list, 2.25)
+    }
+
+    /// [`LIGHT`] and [`DARK`] both ways for the box's own fill, a fill painted over, and
+    /// [`COVER`] both ways for a square in the box.
+    #[test]
+    fn the_fills_of_a_box_say_its_ground() {
+        let own = [100.0, 100.0, 108.0, 108.0];
+        assert_eq!(ground(&[]), Ground::Light);
+        assert_eq!(ground(&[(own, 0.24)]), Ground::Light);
+        assert_eq!(ground(&[(own, 0.26)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.79)]), Ground::Shaded);
+        assert_eq!(ground(&[(own, 0.81)]), Ground::Dark);
+        // Black under white, half a point inside: the white is painted over it.
+        let inner = [100.5, 100.5, 107.5, 107.5];
+        assert_eq!(ground(&[(own, 1.0), (inner, 0.0)]), Ground::Light);
+        // A black square in the box over 0.49 of it is ink; over 0.51 of it, the box's ground
+        // (it is no square drawn on the box, the box is filled).
+        let square = |side: f32| {
+            let o = 104.0 - side / 2.0;
+            [o, o, o + side, o + side]
+        };
+        let side = |share: f32| (share * 64.0f32).sqrt();
+        assert_eq!(
+            ground(&[(own, 0.0), (square(side(0.49)), 1.0)]),
+            Ground::Ink
+        );
+        assert_eq!(
+            ground(&[(own, 0.0), (square(side(0.51)), 1.0)]),
+            Ground::Dark
+        );
+        // A gray square in it: unsure.
+        assert_eq!(ground(&[(own, 0.0), (square(3.0), 0.5)]), Ground::Shaded);
+        // Drawn before the box's white ground, it is painted over.
+        assert_eq!(ground(&[(square(3.0), 1.0), (own, 0.0)]), Ground::Light);
     }
 
     /// The advances of the four tick glyphs of ZapfDingbats, and one a thousandth off.

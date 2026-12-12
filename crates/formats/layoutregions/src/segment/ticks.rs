@@ -25,6 +25,28 @@ pub enum Tick {
     Unsure,
 }
 
+/// What a piece of ink is, as the host tells it: the kinds that prove a tick, and the rest.
+/// The fills of a box (its ground, and a dark square on it) the host reads itself: only it
+/// knows their colours and the order they are painted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InkKind {
+    /// Open straight strokes (a cross, a slash, a check mark drawn as a polyline).
+    Stroke,
+    /// A glyph of a cross or a check mark.
+    Glyph,
+    /// Any other ink (a curve, a closed shape, a polygon fill): it may be an icon, a ring or
+    /// an edge of the box's drawing, so it proves no tick. Inside the box it makes it
+    /// [`Tick::Unsure`] at most; along the frame (see [`HUG`]) it is no mark.
+    Other,
+}
+
+/// A piece of ink of the page that may tick a box: its bounds and its kind.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    pub b: Bounds,
+    pub kind: InkKind,
+}
+
 /// A check box found on a page: its bounds, its state, and the marks (indices into the
 /// `marks` handed in) that made the state.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,12 +56,23 @@ pub struct TickBox {
     pub marks: Vec<usize>,
 }
 
-/// A box drawn inside another, each side within this many body text sizes of the other's,
-/// is the same box drawn twice (a frame and its fill a quarter point inside it, as forms draw
-/// their check boxes): it is one box, the outer one. Relative, so that the form printed larger
-/// or smaller nests the same; a box of its own inside a box (a box in a cell) is smaller by
-/// at least a line of text, four times this.
+/// A box drawn around another, each side at most [`AGAIN`] outside it and this many body text
+/// sizes inside it, is the same box drawn twice (a frame stroked a hair outside its fill, as
+/// forms draw their check boxes): it is one box, the outer one. Relative, so that the form
+/// printed larger or smaller nests the same. A box wholly inside a kept box is dropped in any
+/// case (it is that box's fill or mark); this bound decides for a box that sticks out a hair.
 pub const NEST: f32 = 0.25;
+
+/// How far (in body text sizes) a box drawn again may stick out of the box it is drawn
+/// around and still be the same box: half the width of a hairline stroke, which is about a
+/// fortieth of a size. A box that sticks out more is drawn beside it.
+pub const AGAIN: f32 = 0.025;
+
+/// Ink that is not a stroke or a tick glyph (a curve, a closed shape) whose box lies
+/// with every side within this share of the box's side from the box's frame hugs the frame: an
+/// inner edge, a ring or a bevel of the box's drawing, no mark. A mark drawn in a box keeps
+/// clear of the frame by more than a tenth of the side.
+pub const HUG: f32 = 0.1;
 
 /// A check box is about square: its long side is at most this many times its short side. A
 /// box for a mark that is longer (a field for a short value, a cell of a comb field drawn
@@ -81,7 +114,7 @@ pub const MAX_TICK_BOXES: usize = 4_096;
 ///
 /// The work grows with the boxes and the marks: the marks are looked up by the square of the
 /// largest box they may belong to.
-pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBox>, bool) {
+pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Ink]) -> (Vec<TickBox>, bool) {
     if body <= 0.0 || boxes.is_empty() {
         return (Vec::new(), false);
     }
@@ -104,6 +137,7 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBo
             .then(a.y0.total_cmp(&b.y0))
     });
     let nest = NEST * body;
+    let again = AGAIN * body;
     let mut kept: Vec<Bounds> = Vec::new();
     // The kept boxes by the square of the largest box they can be, for the nest and comb looks.
     let reach = (super::drawn::GLYPH_BOX * body).max(f32::EPSILON);
@@ -125,10 +159,10 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBo
     for b in boxes {
         let nested = near(&by_square, &b).into_iter().any(|k| {
             let o = &kept[k];
-            b.x0 >= o.x0 - nest * 0.1
-                && b.y0 >= o.y0 - nest * 0.1
-                && b.x1 <= o.x1 + nest * 0.1
-                && b.y1 <= o.y1 + nest * 0.1
+            b.x0 >= o.x0 - again
+                && b.y0 >= o.y0 - again
+                && b.x1 <= o.x1 + again
+                && b.y1 <= o.y1 + again
                 && b.x0 - o.x0 <= nest
                 && b.y0 - o.y0 <= nest
                 && o.x1 - b.x1 <= nest
@@ -173,6 +207,7 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBo
     // of or below the box (it is at most [`MARK_MOST`] boxes wide, and a box at most a square).
     let mut marks_at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
     for (k, m) in marks.iter().enumerate() {
+        let m = &m.b;
         if m.x1 - m.x0 > MARK_MOST * reach || m.y1 - m.y0 > MARK_MOST * reach {
             continue;
         }
@@ -199,13 +234,27 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBo
                 };
                 work::add(list.len() as u64);
                 for &m in list {
-                    let mk = &marks[m];
+                    let Ink { b: mk, kind } = marks[m];
                     if mk.x1 - mk.x0 > MARK_MOST * long_side
                         || mk.y1 - mk.y0 > MARK_MOST * long_side
                     {
                         continue;
                     }
-                    let share = inside_share(mk, &b);
+                    let share = inside_share(&mk, &b);
+                    if kind == InkKind::Other {
+                        // A ring, a bevel or an inner edge along the frame is the box's own
+                        // drawing; any other shape in it proves no tick.
+                        let hug = HUG * short_side;
+                        let hugs = (mk.x0 - b.x0).abs() <= hug
+                            && (mk.y0 - b.y0).abs() <= hug
+                            && (b.x1 - mk.x1).abs() <= hug
+                            && (b.y1 - mk.y1).abs() <= hug;
+                        if !hugs && share >= BESIDE {
+                            used.push(m);
+                            tick = Tick::Unsure;
+                        }
+                        continue;
+                    }
                     if share >= INSIDE {
                         used.push(m);
                         if tick == Tick::Unchecked {
@@ -233,6 +282,108 @@ pub fn check_boxes(boxes: &[Bounds], body: f32, marks: &[Bounds]) -> (Vec<TickBo
     });
     (out, short)
 }
+
+/// Boxes of one size in a column whose gaps are at most this many body text sizes are one
+/// set of options: a column of options stands a line or two apart (a line is about 1.2
+/// sizes). A box farther down the column is of another part of the page. Boxes on one row are
+/// one set at any distance (options of a line stand a label apart).
+pub const LINK: f32 = 3.0;
+
+/// Which of the filled squares among `boxes` (`filled` says which are filled, in a dark
+/// colour) are boxes ticked by filling them, at the body size `body`. A filled square is a
+/// ticked box only within a set of options of its size (on its row, or down its column within
+/// [`LINK`]) in which the filled ones are fewer than the others: a row or a column of squares
+/// that are mostly filled is a list of bullets or a scale of dots, and a lone filled square is
+/// a bullet. One empty box of the size elsewhere on the page turns no bullet into a box.
+///
+/// Each box is linked to the next boxes along its row and down its column (up to eight, the
+/// boxes of a row of options with other sizes between), so the work grows with the boxes.
+pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
+    let n = boxes.len();
+    if !filled.iter().any(|f| *f) {
+        return vec![false; n];
+    }
+    let nest = NEST * body;
+    let same_size = |a: &Bounds, b: &Bounds| {
+        ((a.x1 - a.x0) - (b.x1 - b.x0)).abs() <= nest
+            && ((a.y1 - a.y0) - (b.y1 - b.y0)).abs() <= nest
+    };
+    let linked = |a: &Bounds, b: &Bounds| {
+        let row = overlap(a.y0, a.y1, b.y0, b.y1) >= 0.5 * (a.y1 - a.y0).min(b.y1 - b.y0);
+        let column = overlap(a.x0, a.x1, b.x0, b.x1) >= 0.5 * (a.x1 - a.x0).min(b.x1 - b.x0)
+            && (a.y0 - b.y1).max(b.y0 - a.y1) <= LINK * body;
+        same_size(a, b) && (row || column)
+    };
+    let mut set: Vec<usize> = (0..n).collect();
+    let root = |set: &mut Vec<usize>, mut k: usize| {
+        while set[k] != k {
+            set[k] = set[set[k]];
+            k = set[k];
+        }
+        k
+    };
+    // A box links to the next box of its size along its row and down its column: the boxes by
+    // the band of their middle, each band in order along it.
+    let band = (LINK * body).max(f32::EPSILON);
+    let mid = |b: &Bounds| ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    let mut rows: HashMap<i64, Vec<usize>> = HashMap::new();
+    let mut cols: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (k, b) in boxes.iter().enumerate() {
+        let (x, y) = mid(b);
+        rows.entry((y / band).floor() as i64).or_default().push(k);
+        cols.entry((x / band).floor() as i64).or_default().push(k);
+    }
+    work::add(n as u64);
+    for (lists, along) in [(&rows, true), (&cols, false)] {
+        for &key in lists.keys() {
+            // The band and its neighbour above, so that boxes near a band's edge meet.
+            let mut list: Vec<usize> = (key..=key + 1)
+                .filter_map(|r| lists.get(&r))
+                .flatten()
+                .copied()
+                .collect();
+            let at = |k: &usize| {
+                if along {
+                    mid(&boxes[*k]).0
+                } else {
+                    mid(&boxes[*k]).1
+                }
+            };
+            list.sort_by(|a, b| at(a).total_cmp(&at(b)).then(a.cmp(b)));
+            work::add(list.len() as u64);
+            // Each box with the next ones until one of its size is linked.
+            for (i, &a) in list.iter().enumerate() {
+                for &b in list[i + 1..].iter().take(8) {
+                    work::add(1);
+                    if linked(&boxes[a], &boxes[b]) {
+                        let (ra, rb) = (root(&mut set, a), root(&mut set, b));
+                        set[ra.max(rb)] = ra.min(rb);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let mut count: HashMap<usize, (usize, usize)> = HashMap::new();
+    for (k, &full) in filled.iter().enumerate().take(n) {
+        let r = root(&mut set, k);
+        let c = count.entry(r).or_default();
+        c.0 += 1;
+        if full {
+            c.1 += 1;
+        }
+    }
+    (0..n)
+        .map(|k| {
+            let (all, full) = count[&root(&mut set, k)];
+            filled[k] && 2 * full < all
+        })
+        .collect()
+}
+
+/// The label of a box (see [`labels`]): where it stands, and the text of its line nearest to
+/// the box.
+pub type Labelled = (Label, Option<usize>);
 
 /// Where the label of a check box stands (see [`labels`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,6 +415,17 @@ pub const LABEL_REACH: f32 = 2.0;
 /// The texts are looked up by the row and the column of the square of [`LABEL_REACH`] they
 /// stand in, so the work grows with the texts and the boxes.
 pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Option<usize>)> {
+    labels_and_heads(boxes, texts, body).0
+}
+
+/// [`labels`], and for each box the text that heads its column in a grid of options (the
+/// nearest text over the box within [`LABEL_REACH`], or the head of the box over it in its
+/// column), by its index in `texts`: the name of a box with [`Label::Heads`].
+pub fn labels_and_heads(
+    boxes: &[Bounds],
+    texts: &[Bounds],
+    body: f32,
+) -> (Vec<Labelled>, Vec<Option<usize>>) {
     let reach = (LABEL_REACH * body).max(f32::EPSILON);
     let cell = |v: f32| (v / reach).floor() as i64;
     let mut rows: HashMap<i64, Vec<usize>> = HashMap::new();
@@ -298,26 +460,49 @@ pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Opti
     // A text far above the box (the heading of a part of the page) is no head of it.
     let mut top_first: Vec<usize> = (0..boxes.len()).collect();
     top_first.sort_by(|&a, &b| boxes[b].y1.total_cmp(&boxes[a].y1));
-    let mut col_heads = vec![false; boxes.len()];
-    for (i, &k) in top_first.iter().enumerate() {
+    let mut col_heads: Vec<Option<usize>> = vec![None; boxes.len()];
+    // The boxes looked at so far, by the column of the reach they stand in.
+    let mut done: HashMap<i64, Vec<usize>> = HashMap::new();
+    for &k in &top_first {
         let b = &boxes[k];
         let below = |t: &Bounds| t.y0 >= b.y1 && t.y0 - b.y1 <= reach;
+        // The nearest text over the box, the lowest one first.
         let direct = (cell(b.x0)..=cell(b.x1))
             .filter_map(|c| cols.get(&c))
             .flatten()
-            .any(|&t| {
+            .filter(|&&t| {
                 work::add(1);
                 let t = &texts[t];
                 below(t) && overlap(b.x0, b.x1, t.x0, t.x1) > 0.0
-            });
-        work::add(i as u64);
-        col_heads[k] = direct
-            || top_first[..i].iter().any(|&o| {
+            })
+            .min_by(|&&a, &&c| texts[a].y0.total_cmp(&texts[c].y0).then(a.cmp(&c)))
+            .copied();
+        // The head of the nearest box over it in its column, within the reach: the boxes
+        // looked at so far are higher, the last of a column the lowest.
+        let mut chained = None;
+        for c in cell(b.x0)..=cell(b.x1) {
+            for &o in done.get(&c).map_or(&[][..], |v| v.as_slice()).iter().rev() {
+                work::add(1);
                 let ob = &boxes[o];
-                col_heads[o]
-                    && below(ob)
+                if ob.y0 - b.y1 > reach {
+                    break;
+                }
+                if below(ob)
                     && overlap(b.x0, b.x1, ob.x0, ob.x1) >= 0.5 * (b.x1 - b.x0).min(ob.x1 - ob.x0)
-            });
+                    && col_heads[o].is_some()
+                {
+                    chained = col_heads[o];
+                    break;
+                }
+            }
+            if chained.is_some() {
+                break;
+            }
+        }
+        col_heads[k] = direct.or(chained);
+        for c in cell(b.x0)..=cell(b.x1).min(cell(b.x0).saturating_add(4)) {
+            done.entry(c).or_default().push(k);
+        }
     }
     // First the label beside each box: `None` in the first place when it has none, with the
     // nearest text of its line and whether a text stands left of it.
@@ -351,7 +536,7 @@ pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Opti
     // Then the grids: a box without a label beside it, with another such box on its line or in
     // its column, a row head left of it and a column head over it. A box labelled beside it is
     // an option of its own and makes no grid with its neighbour.
-    beside
+    let sides = beside
         .iter()
         .enumerate()
         .map(|(k, &(label, near, row_head))| {
@@ -367,13 +552,14 @@ pub fn labels(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<(Label, Opti
                         || overlap(b.x0, b.x1, ob.x0, ob.x1)
                             >= 0.5 * (b.x1 - b.x0).min(ob.x1 - ob.x0))
             });
-            if in_grid && row_head && col_heads[k] {
+            if in_grid && row_head && col_heads[k].is_some() {
                 (Label::Heads, near)
             } else {
                 (Label::None, near)
             }
         })
-        .collect()
+        .collect();
+    (sides, col_heads)
 }
 
 fn area(b: &Bounds) -> f32 {
@@ -413,9 +599,20 @@ mod tests {
         Bounds { x0, y0, x1, y1 }
     }
 
-    /// The states of the check boxes of `boxes` with `marks` at body size 9.
+    /// `marks` as strokes.
+    fn strokes(marks: &[Bounds]) -> Vec<Ink> {
+        marks
+            .iter()
+            .map(|&b| Ink {
+                b,
+                kind: InkKind::Stroke,
+            })
+            .collect()
+    }
+
+    /// The states of the check boxes of `boxes` with the strokes `marks` at body size 9.
     fn ticks(boxes: &[Bounds], marks: &[Bounds]) -> Vec<Tick> {
-        check_boxes(boxes, 9.0, marks)
+        check_boxes(boxes, 9.0, &strokes(marks))
             .0
             .into_iter()
             .map(|t| t.tick)
@@ -424,7 +621,7 @@ mod tests {
 
     /// The states of the check boxes of `boxes` with `marks` at body size `body`.
     fn ticks_at(body: f32, boxes: &[Bounds], marks: &[Bounds]) -> Vec<Tick> {
-        check_boxes(boxes, body, marks)
+        check_boxes(boxes, body, &strokes(marks))
             .0
             .into_iter()
             .map(|t| t.tick)
@@ -471,9 +668,20 @@ mod tests {
         // 2 points in on each side at 9 points: past 0.25 sizes (2.25) on no side, one box.
         let near = b(102.0, 102.0, 106.0, 106.0);
         assert_eq!(check_boxes(&[eight(), near], 9.0, &[]).0.len(), 1);
-        // A frame drawn again a fifth of a point larger on one side: still one box.
+        // A box larger on every side holds the box: one box, the larger.
         let again = b(100.0, 100.0, 108.2, 108.0);
         assert_eq!(check_boxes(&[eight(), again], 9.0, &[]).0.len(), 1);
+        // AGAIN both ways: a box a point inside on three sides that sticks out 0.2 points on
+        // the fourth (under 0.225 at 9 points) is the box drawn again; 0.3 points out, it is
+        // drawn beside it.
+        let stick = |out: f32| b(100.0 - out, 101.0, 107.0, 107.0);
+        assert_eq!(check_boxes(&[eight(), stick(0.2)], 9.0, &[]).0.len(), 1);
+        assert_eq!(check_boxes(&[eight(), stick(0.3)], 9.0, &[]).0.len(), 2);
+        // NEST both ways for a box that sticks out a hair on one side: 2 points in on the
+        // top and right (under 2.25) is the same box, 2.5 points in is another.
+        let poke = |inset: f32| b(99.9, 100.0, 108.0 - inset, 108.0 - inset);
+        assert_eq!(check_boxes(&[eight(), poke(2.0)], 9.0, &[]).0.len(), 1);
+        assert_eq!(check_boxes(&[eight(), poke(2.5)], 9.0, &[]).0.len(), 2);
         // A box 3 points over (past 0.25 sizes) and out of it: a box of its own.
         let over = b(103.0, 100.0, 111.0, 108.0);
         assert_eq!(check_boxes(&[eight(), over], 9.0, &[]).0.len(), 2);
@@ -481,6 +689,86 @@ mod tests {
         // `a_box_inside_a_box_is_no_box_of_its_own`).
         let far = b(102.5, 102.5, 105.5, 105.5);
         assert_eq!(ticks_at(5.0, &[eight(), far], &[far]), [Tick::Checked]);
+    }
+
+    /// Ink of another kind than a stroke, a glyph or a fill: along the frame (each side within
+    /// [`HUG`] of the side, 0.8 points of 8) it is the box's drawing and no mark; in the box
+    /// it makes it unsure, never checked. Both ways.
+    #[test]
+    fn other_ink_is_unsure_and_ink_along_the_frame_no_mark() {
+        let other = |b: Bounds| {
+            [Ink {
+                b,
+                kind: InkKind::Other,
+            }]
+        };
+        let got = |m: &[Ink]| -> Vec<Tick> {
+            check_boxes(&[eight()], 9.0, m)
+                .0
+                .into_iter()
+                .map(|t| t.tick)
+                .collect()
+        };
+        assert_eq!(
+            got(&other(b(100.7, 100.7, 107.3, 107.3))),
+            [Tick::Unchecked]
+        );
+        assert_eq!(got(&other(b(100.9, 100.9, 107.1, 107.1))), [Tick::Unsure]);
+        assert_eq!(got(&other(b(101.5, 101.5, 106.5, 106.5))), [Tick::Unsure]);
+        assert_eq!(
+            got(&strokes(&[b(101.5, 101.5, 106.5, 106.5)])),
+            [Tick::Checked]
+        );
+    }
+
+    /// A filled square is a ticked box only in a set of options of its size where fewer are
+    /// filled: one of four on a row is; bullets down a column are not, also with an empty box
+    /// further down; [`LINK`] both ways for a column.
+    #[test]
+    fn a_filled_square_is_a_tick_only_among_empty_boxes() {
+        let at = |x: f32, y: f32| b(x, y, x + 8.0, y + 8.0);
+        let row = [
+            at(60.0, 650.0),
+            at(160.0, 650.0),
+            at(260.0, 650.0),
+            at(360.0, 650.0),
+        ];
+        assert_eq!(
+            filled_ticks(&row, &[false, true, false, false], 9.0),
+            [false, true, false, false]
+        );
+        // Two of four filled: not fewer than the others.
+        assert_eq!(
+            filled_ticks(&row, &[true, true, false, false], 9.0),
+            [false; 4]
+        );
+        // Bullets down a column, an empty box 54 points under the last.
+        let list = [
+            at(60.0, 690.0),
+            at(60.0, 676.0),
+            at(60.0, 662.0),
+            at(60.0, 600.0),
+        ];
+        assert_eq!(
+            filled_ticks(&list, &[true, true, true, false], 9.0),
+            [false; 4]
+        );
+        // A column of options: gaps of 26.9 points (under 3 sizes, 27) are one set, 27.1 not.
+        let column = |gap: f32| {
+            [
+                at(60.0, 700.0),
+                at(60.0, 692.0 - gap),
+                at(60.0, 684.0 - 2.0 * gap),
+            ]
+        };
+        assert_eq!(
+            filled_ticks(&column(26.9), &[false, true, false], 9.0),
+            [false, true, false]
+        );
+        assert_eq!(
+            filled_ticks(&column(27.1), &[false, true, false], 9.0),
+            [false; 3]
+        );
     }
 
     /// A smaller box drawn inside a box (a square filled in it) is no box of its own.
@@ -543,7 +831,7 @@ mod tests {
             let sc = |v: &Bounds| b(v.x0 * s, v.y0 * s, v.x1 * s, v.y1 * s);
             let boxes = [sc(&eight()), sc(&b(200.0, 100.0, 208.0, 108.0))];
             let marks = [sc(&b(101.5, 101.5, 106.5, 106.5))];
-            let got: Vec<Tick> = check_boxes(&boxes, 9.0 * s, &marks)
+            let got: Vec<Tick> = check_boxes(&boxes, 9.0 * s, &strokes(&marks))
                 .0
                 .into_iter()
                 .map(|t| t.tick)
@@ -614,6 +902,29 @@ mod tests {
         );
         // Row heads alone: no grid of options.
         assert_eq!(sides(&grid, &heads(4.0)[..2]), [Label::None; 4]);
+        // A text over the right half of the box and on: right of it. One that starts in its
+        // left half is no text beside it (half a box both ways).
+        assert_eq!(
+            sides(&[eight()], &[text(104.1, 140.0, 100.0)]),
+            [Label::Right]
+        );
+        assert_eq!(
+            sides(&[eight()], &[text(103.9, 140.0, 100.0)]),
+            [Label::None]
+        );
+        // The column heads name each box of a grid; the second row by the box over it.
+        let (_, named) = labels_and_heads(&grid, &heads(4.0), 9.0);
+        assert_eq!(named, [Some(2), Some(3), Some(2), Some(3)]);
+        // A box of the second row moved right by 4.1 points shares less than half its width
+        // with the box over it: not in its column, and no head comes down to it. 3.9 points:
+        // it is.
+        let moved = |dx: f32| {
+            let mut g = grid;
+            g[2] = b(100.0 + dx, 80.0, 108.0 + dx, 88.0);
+            labels_and_heads(&g, &heads(4.0), 9.0).1[2]
+        };
+        assert_eq!(moved(3.9), Some(2));
+        assert_eq!(moved(4.1), None);
     }
 
     /// Past [`MAX_TICK_BOXES`] the rest are left out and the look says so.

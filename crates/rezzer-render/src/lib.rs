@@ -468,6 +468,7 @@ pub fn render(doc: &Document, completeness: Completeness, opts: &RenderOptions) 
             strong: false,
             strike: false,
             mark: None,
+            no_label: false,
         }]);
         if lines + describe::content_lines(&description) < MIN_CONTENT_LINES {
             parts.push(closing_line(content, opts.sections.is_some()).to_string());

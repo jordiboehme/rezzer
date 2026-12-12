@@ -851,6 +851,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             shapes: Vec::new(),
             shapes_cut: false,
             fills: Vec::new(),
+            shape_strokes: Vec::new(),
             stencils,
             pictures: &mut self.pictures,
             page: n,
@@ -1074,30 +1075,41 @@ impl<'p, 'a> PageReader<'p, 'a> {
         // ruled table (see `RuleKind::MarkSide`). A cross or a check mark that stands alone is
         // no text in a box: it may tick it.
         let tick_glyphs = crate::ticks::tick_glyphs(&dev.glyphs, &texts);
-        let (ink, sizes): (Vec<(f32, f32)>, Vec<f32>) = dev
-            .glyphs
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| !g.invisible)
-            .map(|(k, g)| {
-                if tick_glyphs.binary_search(&k).is_ok() {
-                    // Out of every box: a size below the page.
-                    return ((g.x, -1.0e6), g.size);
-                }
-                let size = g.size.max(0.1);
-                (
+        let ink_of = |hide: bool| -> (Vec<(f32, f32)>, Vec<f32>) {
+            dev.glyphs
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| !g.invisible)
+                .map(|(k, g)| {
+                    if hide && tick_glyphs.binary_search(&k).is_ok() {
+                        // Out of every box: a size below the page.
+                        return ((g.x, -1.0e6), g.size);
+                    }
+                    let size = g.size.max(0.1);
                     (
-                        g.x + g.dx * 0.25 * size,
-                        g.y + g.dy * 0.25 * size + 0.25 * size,
-                    ),
-                    g.size,
-                )
-            })
-            .unzip();
+                        (
+                            g.x + g.dx * 0.25 * size,
+                            g.y + g.dy * 0.25 * size + 0.25 * size,
+                        ),
+                        g.size,
+                    )
+                })
+                .unzip()
+        };
         let rules: Vec<layoutregions::RuleIn> =
             dev.rules.iter().map(crate::engine::rule_in).collect();
-        let glyph_boxes =
+        // The rules of boxes for one mark are found with every glyph as text: a ruled cell
+        // that holds an `x` stays a cell of its table. The check boxes are found with the
+        // glyphs that may tick a box taken out, so a box holding one is found as a box.
+        let (ink, sizes) = ink_of(false);
+        let mut glyph_boxes =
             layoutregions::segment::drawn::glyph_boxes_found(&rules, &ink, &sizes, self.stop);
+        if !tick_glyphs.is_empty() {
+            let (ink, sizes) = ink_of(true);
+            glyph_boxes.boxes =
+                layoutregions::segment::drawn::glyph_boxes_found(&rules, &ink, &sizes, self.stop)
+                    .boxes;
+        }
         drop((ink, sizes, rules));
         let (mark, short) = (glyph_boxes.rules, glyph_boxes.short);
         if short {
@@ -1122,6 +1134,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 boxes: &glyph_boxes.boxes,
                 body: glyph_boxes.body,
                 shapes: &dev.shapes,
+                shape_strokes: &dev.shape_strokes,
                 fills: &dev.fills,
                 tick_glyphs: &tick_glyphs,
                 upright,
@@ -1133,6 +1146,7 @@ impl<'p, 'a> PageReader<'p, 'a> {
             &mut notes,
         );
         dev.fills = Vec::new();
+        dev.shape_strokes = Vec::new();
         let texts = Texts {
             text: &dev.text,
             actuals: &dev.actuals,
@@ -3207,6 +3221,9 @@ struct TextDevice<'d> {
     /// The about square rectangles the page fills, in the order drawn, at most
     /// [`crate::ticks::MAX_FILLS`] (see [`crate::ticks::TickInput::fills`]).
     fills: Vec<crate::ticks::Fill>,
+    /// For each of `shapes`, whether it is open straight strokes (see
+    /// [`crate::ticks::straight_strokes`]): the ink that may prove a tick.
+    shape_strokes: Vec<bool>,
     images_mcid: Vec<Option<u32>>,
     /// The image object of each stencil mask dictionary the walk met, `None` when several
     /// objects share it.
@@ -4186,19 +4203,18 @@ impl<'a> Device<'a> for TextDevice<'_> {
         // square whose last fill is dark is a filled square, no box to tick. A square is at
         // most twice as long as high here; the engine looks closer.
         if !stroke || matches!(mode, DrawMode::FillAndStroke(..)) {
-            let light = match &props.paint {
+            // How dark the fill is on white paper: a pattern or a shading is a shade, no ink.
+            let dark = match &props.paint {
                 hayro_interpret::Paint::Color(c) => {
                     let [r, g, b, a] = c.to_rgba().to_rgba8();
-                    a < 128
-                        || 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
+                    crate::ticks::darkness([r, g, b, a])
                 }
-                _ => true,
+                _ => 0.0,
             };
             let fills = &mut self.fills;
             cells_of(path, props.transform, &mut |c| {
-                let (w, h) = (c[2] - c[0], c[3] - c[1]);
-                if fills.len() < crate::ticks::MAX_FILLS && w.max(h) <= 2.0 * w.min(h) {
-                    fills.push(crate::ticks::Fill { b: c, light });
+                if fills.len() < crate::ticks::MAX_FILLS && crate::ticks::squarish(c) {
+                    fills.push(crate::ticks::Fill { b: c, dark });
                 }
             });
         }
@@ -4231,6 +4247,9 @@ impl<'a> Device<'a> for TextDevice<'_> {
                 self.shapes_cut = true;
             } else if let Some(b) = shape_box(path, props.transform) {
                 self.shapes.push(b);
+                self.shape_strokes.push(
+                    matches!(mode, DrawMode::Stroke(_)) && crate::ticks::straight_strokes(path),
+                );
             }
         }
     }

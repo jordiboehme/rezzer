@@ -30,6 +30,10 @@ pub enum Inline {
         /// as `[x]`, `[ ]` or `[?]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mark: Option<Mark>,
+        /// The check box of this run has no label: no text beside it on its line and no
+        /// heads of a grid name it. Its state is written where it stands.
+        #[serde(default, skip_serializing_if = "is_false")]
+        no_label: bool,
     },
     /// A hard line break inside a paragraph. Soft breaks are a space in the text.
     LineBreak,
@@ -82,6 +86,7 @@ impl Inline {
             strong: false,
             strike: false,
             mark: None,
+            no_label: false,
         }
     }
 
@@ -93,6 +98,20 @@ impl Inline {
             strong: false,
             strike: false,
             mark: Some(mark),
+            no_label: false,
+        }
+    }
+
+    /// A check box in the state `mark` that has no label beside it (see
+    /// [`Inline::Text::no_label`]).
+    pub fn check_box_without_label(mark: Mark) -> Inline {
+        Inline::Text {
+            text: String::new(),
+            emphasis: false,
+            strong: false,
+            strike: false,
+            mark: Some(mark),
+            no_label: true,
         }
     }
 }

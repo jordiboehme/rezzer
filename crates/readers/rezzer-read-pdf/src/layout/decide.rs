@@ -1478,6 +1478,7 @@ fn spans_of(text: &str, lead: usize, parts: &[Part<'_>]) -> Vec<rezzer_model::Sp
                 emphasis: p.emphasis,
                 strong: p.strong,
                 mark: None,
+                no_label: false,
             })
         })
         .collect()

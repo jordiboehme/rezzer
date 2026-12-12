@@ -58,6 +58,9 @@ pub struct SpatialSpan {
     /// state, as [`crate::Inline::Text`] carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mark: Option<crate::Mark>,
+    /// The check box of this span has no label (see [`crate::Inline::Text`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_label: bool,
 }
 
 fn is_false(b: &bool) -> bool {

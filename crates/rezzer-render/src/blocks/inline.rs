@@ -67,6 +67,7 @@ fn merge_text(list: &[Inline]) -> Vec<Inline> {
                 strong: s1,
                 strike: k1,
                 mark: None,
+                no_label: _,
             }),
             Inline::Text {
                 text,
@@ -74,6 +75,7 @@ fn merge_text(list: &[Inline]) -> Vec<Inline> {
                 strong,
                 strike,
                 mark: None,
+                no_label: _,
             },
         ) = (out.last_mut(), inline)
             && *e1 == *emphasis
@@ -259,6 +261,7 @@ pub(super) fn inline_into(
             strong,
             strike,
             mark,
+            no_label: _,
         } => {
             // A check box is written as Markdown writes a task: `[x]`, `[ ]` or `[?]`, its
             // label after it, and a space between it and a word before it (a label left of it).

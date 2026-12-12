@@ -292,6 +292,7 @@ mod tests {
                     strong: false,
                     strike: false,
                     mark: None,
+                    no_label: false,
                 }],
                 role: None,
                 anchor: None,

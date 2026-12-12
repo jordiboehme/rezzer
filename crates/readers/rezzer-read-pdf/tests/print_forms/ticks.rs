@@ -143,6 +143,19 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
     let f1 =
         b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     let fz = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>");
+    // A font whose code `3` its CMap maps to the check sign U+2713, as a font of check marks
+    // with a ToUnicode table does.
+    let cmap = b.stream(
+        "",
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+          /CMapName /Adobe-Identity-UCS def /CMapType 2 def \
+          1 begincodespacerange <00> <FF> endcodespacerange \
+          1 beginbfchar <33> <2713> endbfchar \
+          endcmap CMapName currentdict /CMap defineresource pop end end",
+    );
+    let fu = b.add(format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode {cmap} 0 R >>"
+    ));
     let xm = b.stream(
         "/Type /XObject /Subtype /Form /BBox [0 0 8 8.4] /Resources << >>",
         b"q 1 1 6 6.4 re W n 0.8 w 1.8 1.8 m 6.2 6.6 l 1.8 6.6 m 6.2 1.8 l s Q",
@@ -174,7 +187,7 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
         fields.extend(annots.iter().cloned());
         let kid = b.add(format!(
             "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {} {}] \
-             /Resources << /Font << /F1 {f1} 0 R /FZ {fz} 0 R >> /XObject << /Xm {xm} 0 R >> >> \
+             /Resources << /Font << /F1 {f1} 0 R /FZ {fz} 0 R /FU {fu} 0 R >> /XObject << /Xm {xm} 0 R >> >> \
              /Contents {stream} 0 R /Annots [{}] >>",
             595.0 * s,
             842.0 * s,
@@ -414,6 +427,9 @@ fn a_box_without_a_label_says_so() {
     let out = read(&sheets(&[Sheet::new(check_box(300.0, 600.0, Tick::Form))]));
     assert_eq!(states(&out), [1, 0, 0]);
     assert!(common::markdown(&out).contains("[x]"));
+    // The run of the box says it has no label.
+    let json = serde_json::to_string(&out.document).expect("json");
+    assert_eq!(json.matches("\"no_label\":true").count(), 1, "{json}");
     assert_eq!(
         uncertain(&out),
         ["a check box on page 1 has no label beside it: its state is written where it stands"]
@@ -516,15 +532,21 @@ fn a_label_left_of_its_box_reads_before_it() {
     assert!(md.contains("Wexa vorn [x]"), "{md}");
 }
 
-/// An empty square without a label on a page with no other choice is left as drawn: it may be
-/// an ornament or a corner mark. Beside a labelled option it is a box of the form, written with
-/// its state and the note that it has no label.
+/// An empty square without a label on a page with no other choice is left as drawn, and a note
+/// says so: it may be an ornament or a corner mark. Beside a labelled option it is a box of the
+/// form, written with its state and the note that it has no label.
 #[test]
 fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
     let lone = check_box(300.0, 600.0, Tick::Empty);
     let out = read(&sheets(&[Sheet::new(lone.clone())]));
     assert_eq!(states(&out), [0, 0, 0]);
-    assert!(uncertain(&out).is_empty(), "{:?}", uncertain(&out));
+    assert_eq!(
+        uncertain(&out),
+        [
+            "an empty square on page 1 is not read as a check box: no label beside it and no \
+          mark in any box of the page"
+        ]
+    );
     let content = lone + &option(60.0, 650.0, Tick::Empty, "Quill 150");
     let out = read(&sheets(&[Sheet::new(content)]));
     assert_eq!(states(&out), [0, 2, 0]);
@@ -535,4 +557,313 @@ fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
         "{:?}",
         uncertain(&out)
     );
+}
+
+/// Four options at the baseline 650 as `row` sets them, each box drawn by `draw` (given the
+/// box's lower left corner and its index), the labels 4 points right of the boxes.
+fn row_drawn(draw: impl Fn(f32, f32, usize) -> String) -> String {
+    let labels = ["Quill 150", "Quill 300", "Quill 600", "Quill 1000"];
+    let mut out = text(60.0, 670.0, "Plan");
+    for (k, label) in labels.iter().enumerate() {
+        let x = 60.0 + 100.0 * k as f32;
+        out += &draw(x, 649.5, k);
+        out += &text(x + SIDE + 4.0, 650.0, label);
+    }
+    out
+}
+
+/// Two strokes crossed in the box at `(x, y)`, in the page content.
+fn cross(x: f32, y: f32) -> String {
+    format!(
+        "q 0 G 0.8 w {} {} m {} {} l {} {} m {} {} l S Q\n",
+        x + 1.6,
+        y + 1.6,
+        x + 6.4,
+        y + 6.4,
+        x + 1.6,
+        y + 6.4,
+        x + 6.4,
+        y + 1.6
+    )
+}
+
+/// A box drawn as a black square with a white square half a point inside it (a frame drawn by
+/// fills) is an empty box: the black under the white is the frame, no mark. A cross on one of
+/// them still ticks it.
+#[test]
+fn a_frame_drawn_by_fills_is_no_mark() {
+    let frame = |x: f32, y: f32| {
+        format!(
+            "q 0 g {x} {y} 8 8 re f 1 g {} {} 7 7 re f Q\n",
+            x + 0.5,
+            y + 0.5
+        )
+    };
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, _| frame(x, y)))]));
+    assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+        frame(x, y) + &if k == 2 { cross(x, y) } else { String::new() }
+    }))]));
+    assert_row(&out, ["[ ]", "[ ]", "[x]", "[ ]"]);
+}
+
+/// A box drawn with a bevel (a gray L along the top and left inner edges) is an empty box: the
+/// bevel hugs the frame, it is part of how the box is drawn.
+#[test]
+fn a_bevel_along_the_frame_is_no_mark() {
+    let bevel = |x: f32, y: f32| {
+        format!(
+            "q 0 G 1 g 0.25 w {x} {y} 8 8 re B 0.5 g {} {} m {} {} l {} {} l {} {} l {} {} l \
+             {} {} l h f Q\n",
+            x + 0.5,
+            y + 0.5,
+            x + 0.5,
+            y + 7.5,
+            x + 7.5,
+            y + 7.5,
+            x + 7.5,
+            y + 6.5,
+            x + 1.5,
+            y + 6.5,
+            x + 1.5,
+            y + 0.5
+        )
+    };
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, _| bevel(x, y)))]));
+    assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
+}
+
+/// A circle drawn in a square (an icon in a frame) is no proof of a tick: the box reads unsure,
+/// never checked.
+#[test]
+fn an_icon_in_a_square_reads_unsure() {
+    let (x, y, r) = (60.0f32, 649.5f32, 2.5f32);
+    let (cx, cy, k) = (x + 4.0, y + 4.0, 0.552 * r);
+    let content = format!(
+        "q 0 G 0.5 w {x} {y} 8 8 re S {} {cy} m {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c \
+         {} {} {} {} {cx} {} c {} {} {} {} {} {cy} c S Q\n",
+        cx + r,
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cy + r,
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cy - r,
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r
+    ) + &text(x + SIDE + 4.0, 650.0, "Call the vorn office");
+    let out = read(&sheets(&[Sheet::new(content)]));
+    assert_eq!(states(&out), [0, 0, 1], "{}", common::markdown(&out));
+}
+
+/// Square bullets down a list are no ticked boxes, also when an empty check box of their size
+/// stands further down the page.
+#[test]
+fn square_bullets_beside_an_empty_box_are_no_ticked_boxes() {
+    let mut content = String::new();
+    for (k, item) in ["Wexa one", "Wexa two", "Wexa three"].iter().enumerate() {
+        let y = 690.0 - 14.0 * k as f32;
+        content += &format!("q 0 g 60 {} 8 8 re f Q\n", y - 0.5);
+        content += &text(72.0, y, item);
+    }
+    content += &(check_box(60.0, 599.5, Tick::Empty) + &text(72.0, 600.0, "Send me the plan"));
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 1, 0], "{md}");
+    assert!(md.contains("[ ] Send me the plan"), "{md}");
+}
+
+/// Boxes shaded in a middle gray read unsure: a shade is not a clear mark and not a clear
+/// empty box. A shade near white reads empty; a box filled near black among white ones reads
+/// checked. The two ends of the ramp, both ways.
+#[test]
+fn a_shaded_box_reads_by_its_darkness() {
+    let shaded = |levels: [f32; 4]| {
+        row_drawn(move |x, y, k| format!("q 0 G {} g 0.25 w {x} {y} 8 8 re B Q\n", levels[k]))
+    };
+    let out = read(&sheets(&[Sheet::new(shaded([0.45, 0.45, 0.45, 1.0]))]));
+    assert_row(&out, ["[?]", "[?]", "[?]", "[ ]"]);
+    let out = read(&sheets(&[Sheet::new(shaded([0.85, 1.0, 1.0, 1.0]))]));
+    assert_row(&out, ["[ ]", "[ ]", "[ ]", "[ ]"]);
+    let out = read(&sheets(&[Sheet::new(shaded([0.7, 1.0, 1.0, 1.0]))]));
+    assert_row(&out, ["[?]", "[ ]", "[ ]", "[ ]"]);
+    let out = read(&sheets(&[Sheet::new(shaded([0.1, 1.0, 1.0, 1.0]))]));
+    assert_row(&out, ["[x]", "[ ]", "[ ]", "[ ]"]);
+    let out = read(&sheets(&[Sheet::new(shaded([0.3, 1.0, 1.0, 1.0]))]));
+    assert_row(&out, ["[?]", "[ ]", "[ ]", "[ ]"]);
+}
+
+/// A box drawn as four lines (no rectangle) is read as one drawn as a rectangle.
+#[test]
+fn a_box_of_four_lines_reads_its_mark() {
+    let lines = |x: f32, y: f32| {
+        format!(
+            "q 0 G 0.5 w {x} {y} m {} {y} l S {} {y} m {} {} l S {} {} m {x} {} l S \
+             {x} {} m {x} {y} l S Q\n",
+            x + 8.0,
+            x + 8.0,
+            x + 8.0,
+            y + 8.0,
+            x + 8.0,
+            y + 8.0,
+            y + 8.0,
+            y + 8.0
+        )
+    };
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+        lines(x, y) + &if k == 1 { cross(x, y) } else { String::new() }
+    }))]));
+    assert_row(&out, ["[ ]", "[x]", "[ ]", "[ ]"]);
+}
+
+/// A check sign from a font that maps it to U+2713 ticks its box.
+#[test]
+fn a_mapped_check_sign_reads_checked() {
+    let out = read(&sheets(&[Sheet::new(row_drawn(|x, y, k| {
+        check_box(x, y, Tick::Empty)
+            + &if k == 3 {
+                show("FU", SIZE * 0.8, x + 1.0, y + 1.7, "3")
+            } else {
+                String::new()
+            }
+    }))]));
+    assert_row(&out, ["[ ]", "[ ]", "[ ]", "[x]"]);
+}
+
+/// One stroke across two boxes side by side is the mark of neither for sure: both read unsure.
+#[test]
+fn a_stroke_across_two_boxes_reads_unsure() {
+    let mut content = check_box(60.0, 649.5, Tick::Empty) + &check_box(71.0, 649.5, Tick::Empty);
+    content += "q 0 G 0.8 w 63 651 m 75 656 l S Q\n";
+    content += &text(83.0, 650.0, "Wexa vorn");
+    let out = read(&sheets(&[Sheet::new(content)]));
+    assert_eq!(states(&out), [0, 0, 2], "{}", common::markdown(&out));
+}
+
+/// Statements with a pair of boxes each at the end of their line, at a common pitch.
+const STATEMENTS: [&str; 4] = [
+    "Is the wexa paid by the hour for the work in the vorn shop?",
+    "Does the wexa have a second quill with another tarn firm?",
+    "Is the wexa a member of a brisk guild or a steady union?",
+    "Has the wexa been away for more than six weeks this year?",
+];
+
+/// The pairs: which box of each pair is crossed, the first or the second.
+const PAIRS: [usize; 4] = [0, 1, 1, 0];
+
+/// The page of [`STATEMENTS`], with the column heads `heads` over the boxes when given.
+fn pairs(heads: Option<[&str; 2]>) -> String {
+    let mut out = String::new();
+    if let Some([a, b]) = heads {
+        out += &text(339.0, 663.0, a);
+        out += &text(362.0, 663.0, b);
+    }
+    for (k, (s, t)) in STATEMENTS.iter().zip(PAIRS).enumerate() {
+        let y = 650.0 - 13.0 * k as f32;
+        out += &text(60.0, y, s);
+        for c in 0..2 {
+            let tick = if c == t { Tick::Strokes } else { Tick::Empty };
+            out += &check_box(340.0 + 22.0 * c as f32, y - 0.5, tick);
+        }
+    }
+    out
+}
+
+/// The line of the Markdown that holds `statement`, which must hold no other statement.
+fn line_of<'a>(md: &'a str, statement: &str) -> &'a str {
+    let line = md
+        .lines()
+        .find(|l| l.contains(statement))
+        .unwrap_or_else(|| panic!("no line with {statement}: {md}"));
+    for other in STATEMENTS.iter().filter(|o| **o != statement) {
+        assert!(!line.contains(other), "two statements on one line: {md}");
+    }
+    line
+}
+
+/// A pair of boxes at the end of each statement line, without heads over them: each statement
+/// keeps its own line, its boxes after it, never before the next statement.
+#[test]
+fn box_pairs_stay_on_their_statement_lines() {
+    let out = read(&sheets(&[Sheet::new(pairs(None))]));
+    let md = common::markdown(&out);
+    for (s, t) in STATEMENTS.iter().zip(PAIRS) {
+        let line = line_of(&md, s);
+        let want = if t == 0 { "[x] [ ]" } else { "[ ] [x]" };
+        let after = &line[line.find(s).expect("statement") + s.len()..];
+        assert!(after.contains(want), "{line}: {md}");
+    }
+    assert_eq!(states(&out), [4, 4, 0], "{md}");
+}
+
+/// The same pairs under the column heads `Yes` and `No`: each box is named by the head of its
+/// column after it, on the statement's line (in a row of a table or in the line).
+#[test]
+fn box_pairs_under_heads_are_named_by_their_column() {
+    let out = read(&sheets(&[Sheet::new(pairs(Some(["Yes", "No"])))]));
+    let md = common::markdown(&out);
+    for (s, t) in STATEMENTS.iter().zip(PAIRS) {
+        let line = line_of(&md, s);
+        let want = if t == 0 {
+            ["[x] Yes", "[ ] No"]
+        } else {
+            ["[ ] Yes", "[x] No"]
+        };
+        let after = &line[line.find(s).expect("statement") + s.len()..];
+        in_order(after, &want).unwrap_or_else(|e| panic!("{e}: {md}"));
+    }
+}
+
+/// A ruled table whose narrow cells hold an `x` each (a matrix of entries, each cell drawn as a
+/// rectangle) stays a table: its cells are cells of the table, not boxes for one mark.
+#[test]
+fn a_ruled_table_of_x_entries_keeps_its_cells() {
+    let rows = ["Tarn", "Vorn", "Wexa"];
+    let (xs, top, h) = ([60.0f32, 140.0, 152.0, 164.0], 680.0f32, 12.0f32);
+    let mut content = String::from("q 0 G 0.5 w\n");
+    for k in 0..rows.len() {
+        let y = top - h * (k + 1) as f32;
+        for c in 0..3 {
+            content += &format!("{} {y} {} {h} re S\n", xs[c], xs[c + 1] - xs[c]);
+        }
+    }
+    content += "Q\n";
+    for (k, r) in rows.iter().enumerate() {
+        let y = top - h * (k + 1) as f32 + 3.0;
+        content += &text(62.0, y, r);
+        let c = if k == 1 { 152.0 } else { 140.0 };
+        content += &text(c + 3.0, y, "x");
+    }
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert!(md.contains("| Vorn |  | x |"), "{md}");
+    assert_eq!(states(&out), [0, 0, 0], "{md}");
+}
+
+/// An `x` right after a letter on its baseline is a letter of a word, no tick: a letter within
+/// a size before it (8.1 points at 9) makes it a word, and the box holds text (a field with a
+/// value, no check box); 9.9 points before it, the `x` stands alone and ticks its box.
+#[test]
+fn an_x_of_a_word_is_no_tick() {
+    for (gap, want) in [(8.1f32, [0, 0, 0]), (9.9, [1, 0, 0])] {
+        let x = 100.0;
+        let content = check_box(x, 649.5, Tick::Empty)
+            + &text(x + 1.0 - gap, 650.7, "a")
+            + &text(x + 1.0, 650.7, "x")
+            + &text(x + SIDE + 4.0, 650.0, "Wexa vorn");
+        let out = read(&sheets(&[Sheet::new(content)]));
+        assert_eq!(states(&out), want, "gap {gap}: {}", common::markdown(&out));
+    }
 }

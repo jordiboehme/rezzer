@@ -474,9 +474,19 @@ fn block(b: &Block, ctx: &Ctx, depth: usize, level: u8) -> String {
         Block::Paragraph {
             inlines: content, ..
         } => {
-            // A line that starts with a check box is written as a task of a task list.
+            // A line that starts with a check box, the one box of the paragraph, is written as
+            // a task of a task list: the text after it is its label. A paragraph with more
+            // boxes is a line of options (or a block a box happens to open), no task, and a
+            // box with no text after it labels nothing.
             let first = content.iter().find(|i| !matches!(i, Inline::LineBreak));
+            let boxes = content
+                .iter()
+                .filter(|i| matches!(i, Inline::Text { mark: Some(_), .. }))
+                .count();
+            let labelled = !plain_text(content).trim().is_empty();
             let task = matches!(first, Some(Inline::Text { mark: Some(_), .. }))
+                && boxes == 1
+                && labelled
                 && content
                     .iter()
                     .filter(|i| matches!(i, Inline::LineBreak))
@@ -1199,6 +1209,7 @@ fn spatial_piece(piece: &rezzer_model::SpatialPiece, links: &[String], out: &mut
             strong: span.strong,
             strike: false,
             mark: None,
+            no_label: false,
         };
         let link = span
             .link
@@ -1368,6 +1379,7 @@ fn media_inlines(id: &str, place: Option<&str>, ctx: &Ctx) -> Vec<Inline> {
                     strong: false,
                     strike: false,
                     mark: None,
+                    no_label: false,
                 });
             }
             if asset.needs_vision {

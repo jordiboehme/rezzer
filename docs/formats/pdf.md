@@ -158,14 +158,16 @@ Pay slips, tax notices and similar forms are often printed in two layers: a temp
 - A header band of drawn cells over value lines: each value line is cut at the column edges of the band, and the lines are the rows of the table. An empty field stays an empty cell in its column
 - One grid over several sections with columns of their own is cut into one table for each section
 - Separators drawn as marks: some forms print an amount or a date in a row of boxes, one digit a box, and draw the decimal comma or the date points as small marks between the boxes. Rezzer puts the separator back into the number, written as the file writes amounts and dates as text elsewhere. A note at the top of the page says how many separators were found this way and how they are written, for example: `Found by: 1 decimal separator and 2 date separators on this page are drawn marks, not text; they are written as "," and "." as in 15 amounts and 2 dates written as text in this file.`
-- Check boxes: a small square drawn on the page, about as high as the text beside it, is a check box. Lines drawn in the box tick it. So do a letter `X`, a check sign and a box filled in black. The box is written where it stands as `[x]` (ticked), `[ ]` (empty) or `[?]` (ink only partly inside the box), its label after it, like `[x] Monthly plan`. A line that starts with a box is written as a task list item. In the JSON the run carries `mark` with `checked`, `unchecked` or `unsure`. A box under a form field is left to the form: its value is in the form fields
+- Check boxes: a small square drawn on the page, about as high as the text beside it, is a check box. Straight lines drawn in the box tick it (a cross, a slash, a check mark). So do a letter `X`, a check sign, a dark square drawn in the box and a box filled in black among empty boxes of its row or column. The box is written where it stands as `[x]` (ticked), `[ ]` (empty) or `[?]` (unsure), its label after it, like `[x] Monthly plan`. A box is unsure when ink lies only partly inside it, when it is shaded in a middle gray, or when other ink than lines (a circle, an icon) stands in it. The frame of a box, its light fill and a bevel along its edges are no mark. A filled square is a ticked box only among more empty boxes of its size; square bullets are not boxes
+- In a grid of options, each box is named by the head of its column after it, like `Paid by the hour? [x] Yes [ ] No`. In a table whose header names the column already, the cell holds only the box. A line that ends in a box ends there: the next line is the next statement
+- A paragraph that starts with its only box is written as a task list item. In the JSON the run carries `mark` with `checked`, `unchecked` or `unsure`, and `no_label: true` when no text beside it and no heads name the box. A box under a form field is left to the form: its value is in the form fields
 - Each kind of note stands once on each page where it applies
 
 What stays under "Not read", with the reason:
 
 - A page whose check boxes are all empty: a choice marked in another way, for example with a stamp, may not be read
 - A check box with no text beside it and no row or column head: its state is written where it stands
-
+- Empty squares with no text beside them on a page where no box is ticked or labelled: they are not read as check boxes, and a note says how many
 - A separator drawn as a mark when the file writes no amount or date as text, or writes them in two styles, so Rezzer cannot tell which sign it stands for
 - A box with text in three styles or more, or with its label below the value: its text stays as it is and is not paired
 - A field cell whose lines are an address: it is left out of the pairs of its row and read as a whole

@@ -4743,6 +4743,9 @@ impl Built {
                 let caption = title
                     .map(|t| rezzer_model::plain_text(&t).trim().to_string())
                     .filter(|t| !t.is_empty());
+                let mut rows = rows;
+                let heads = plan.header_rows.min(rows.len());
+                crate::ticks::unname_by_heads(&mut rows, heads);
                 self.blocks.push(Block::Table {
                     caption,
                     header_rows: plan.header_rows.min(rows.len()),
@@ -5205,6 +5208,8 @@ fn inlines(
     // Where the ink of the last run with text ends, on its line, and that run.
     let mut ink_end = f32::MIN;
     let mut before: Option<&Run> = None;
+    // The last run with text holds a check box.
+    let mut box_end = false;
     for (k, r) in runs.iter().enumerate() {
         if k % CHECK_EVERY == 0 {
             time_over(budget)?;
@@ -5242,7 +5247,12 @@ fn inlines(
             };
             before = Some(r);
         }
-        let broken = new_line && breaks.binary_search(&(r.page, r.line)).is_ok();
+        // A line that ends in a check box ends there: the box is the answer of its line, and
+        // the next line is the next statement, never its label.
+        let broken = new_line && (box_end || breaks.binary_search(&(r.page, r.line)).is_ok());
+        if !r.text.trim().is_empty() {
+            box_end = r.text.chars().any(|c| crate::ticks::mark_of(c).is_some());
+        }
         // A hyphen at the end of a line joins the word that wraps; one with white space before
         // it is a dash (`01.10.2026 -` over `31.10.2026`), and the space after it stays, as it
         // does after the minus of an amount before a word (`12,50-` over `gutgeschrieben`). An
@@ -5379,6 +5389,7 @@ fn inlines(
             strong: p.bold,
             strike: false,
             mark: None,
+            no_label: false,
         };
         match p.uri {
             Some(target) => {

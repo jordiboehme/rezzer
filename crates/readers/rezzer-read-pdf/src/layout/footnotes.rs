@@ -588,6 +588,7 @@ fn link_inlines(inlines: &mut Vec<Inline>, legend: &Legend) {
             strong,
             strike,
             mark: None,
+            no_label: _,
         } = inline
         else {
             out.push(inline);
@@ -599,6 +600,7 @@ fn link_inlines(inlines: &mut Vec<Inline>, legend: &Legend) {
             strong,
             strike,
             mark: None,
+            no_label: false,
         };
         let mut from = 0;
         for (start, word, mark, len) in word_marks(&text) {

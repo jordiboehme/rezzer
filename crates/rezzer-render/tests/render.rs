@@ -56,6 +56,7 @@ fn txt(text: &str) -> Inline {
         strong: false,
         strike: false,
         mark: None,
+        no_label: false,
     }
 }
 
@@ -431,6 +432,7 @@ fn inline_styles_links_images_breaks() {
                 strong: true,
                 strike: false,
                 mark: None,
+                no_label: false,
             },
             Inline::Text {
                 text: "gone".into(),
@@ -438,6 +440,7 @@ fn inline_styles_links_images_breaks() {
                 strong: false,
                 strike: true,
                 mark: None,
+                no_label: false,
             },
             Inline::LineBreak,
             Inline::Link {
@@ -1322,6 +1325,7 @@ fn styled(text: &str, emphasis: bool, strong: bool) -> Inline {
         strong,
         strike: false,
         mark: None,
+        no_label: false,
     }
 }
 
@@ -1922,6 +1926,7 @@ fn wiki_link(target: &str, text: &str) -> Inline {
             strong: false,
             strike: false,
             mark: None,
+            no_label: false,
         }],
     }
 }
@@ -2049,6 +2054,7 @@ fn wikilinks_with_formatting_in_the_text_are_text() {
             strong: true,
             strike: false,
             mark: None,
+            no_label: false,
         }];
     }
     assert_wikilink_text(&render_inline(link), "[[x|label]]");
@@ -7516,6 +7522,7 @@ fn a_merged_cell_is_named_by_its_text_and_its_row_as_the_table_shows_it() {
         strong: true,
         strike: false,
         mark: None,
+        no_label: false,
     }]);
     strong.col_span = 2;
     let md = table(
@@ -8348,4 +8355,39 @@ fn a_run_without_a_check_box_has_no_mark_in_its_json() {
     assert_eq!(json, r#"{"type":"text","text":"Wexa"}"#);
     let json = serde_json::to_string(&Inline::check_box(rezzer_model::Mark::Unsure)).expect("json");
     assert_eq!(json, r#"{"type":"text","text":"","mark":"unsure"}"#);
+}
+
+/// A paragraph with several boxes, or a box without text after it, is no task: only one box
+/// at the start of a paragraph makes it the task of its label.
+#[test]
+fn only_one_box_with_its_label_makes_a_task() {
+    let body = render_body(vec![
+        Block::paragraph(vec![
+            Inline::check_box(rezzer_model::Mark::Unchecked),
+            Inline::plain(" Wexa "),
+            Inline::check_box(rezzer_model::Mark::Checked),
+            Inline::plain(" Vorn"),
+        ]),
+        Block::paragraph(vec![
+            Inline::check_box(rezzer_model::Mark::Unsure),
+            Inline::check_box(rezzer_model::Mark::Unchecked),
+        ]),
+        Block::paragraph(vec![Inline::check_box(rezzer_model::Mark::Unchecked)]),
+    ]);
+    assert!(body.contains("\n[ ] Wexa [x] Vorn\n"), "{body}");
+    assert!(!body.contains("- ["), "{body}");
+    assert!(!body.contains("* ["), "{body}");
+}
+
+/// A box without a label says so in the JSON of its run; one with a label writes no key.
+#[test]
+fn a_box_without_a_label_says_so_in_its_json() {
+    let json = serde_json::to_string(&Inline::check_box_without_label(
+        rezzer_model::Mark::Checked,
+    ))
+    .expect("json");
+    assert_eq!(
+        json,
+        r#"{"type":"text","text":"","mark":"checked","no_label":true}"#
+    );
 }
