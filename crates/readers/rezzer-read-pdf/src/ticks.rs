@@ -512,6 +512,75 @@ fn phrase(
     (!out.is_empty()).then_some(out)
 }
 
+/// The label of a box over it (`over`) or under it, from the text glyph `k` next to the box:
+/// the phrase of `k` (see [`phrase`], within `range`) and the phrases of the lines farther
+/// from the box that overlap it across and stand within `reach` of it, in reading order. Forms
+/// set the names of small boxes in small type in two or three lines over them.
+#[allow(clippy::too_many_arguments)]
+fn stacked(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    line_of: &std::collections::HashMap<i64, Vec<usize>>,
+    band: f32,
+    k: usize,
+    range: (f32, f32),
+    b: &Bounds,
+    over: bool,
+    reach: f32,
+) -> Option<String> {
+    let mut parts = vec![phrase(glyphs, texts, line_of, band, k, range)?];
+    let mut at = k;
+    let at_band = |y: f32| (y / band).floor() as i64;
+    loop {
+        let g = &glyphs[at];
+        // The next line away from the box: a glyph across the box whose baseline stands past
+        // this line by more than the band of [`phrase`], with its ink within the reach.
+        let (from, to) = if over {
+            (g.y + 0.3 * g.size, b.y1 + reach)
+        } else {
+            (b.y0 - reach, g.y - 0.3 * g.size)
+        };
+        if from >= to {
+            break;
+        }
+        let next = (at_band(from - band)..=at_band(to + band))
+            .filter_map(|r| line_of.get(&r))
+            .flatten()
+            .copied()
+            .filter(|&o| {
+                let og = &glyphs[o];
+                let end = og.x + og.adv.unwrap_or(0.5 * og.size).max(0.0);
+                let ink = if over {
+                    og.y - 0.2 * og.size
+                } else {
+                    og.y + 0.8 * og.size
+                };
+                let beyond = if over {
+                    og.y > from && ink <= to
+                } else {
+                    og.y < to && ink >= from
+                };
+                beyond && og.x < b.x1 && end > b.x0
+            })
+            .min_by(|&a, &c| {
+                let d = |o: usize| (glyphs[o].y - g.y).abs();
+                d(a).total_cmp(&d(c)).then(a.cmp(&c))
+            });
+        let Some(next) = next else {
+            break;
+        };
+        let Some(p) = phrase(glyphs, texts, line_of, band, next, range) else {
+            break;
+        };
+        parts.push(p);
+        at = next;
+    }
+    if over {
+        parts.reverse();
+    }
+    Some(parts.join(" "))
+}
+
 /// Straight strokes one page keeps for the look at check boxes: a form of check boxes draws a
 /// few for each box and its frame, a ruled table a few for each cell. Past this many the page
 /// is a drawing, and its boxes are not read (the strokes that would tick them may be lost).
@@ -808,11 +877,18 @@ pub(crate) fn read_page(
             }
         })
         .collect();
-    let (mut sides, mut heads) = ticks::labels_and_heads(
-        &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
-        &ink,
-        input.body,
-    );
+    // The labels of boxes: beside them, as heads of a grid, or over or under each box of a
+    // row or an even column of options that no drawn line meets (see
+    // [`ticks::labels_over_or_under`]).
+    let label = |bounds: &[Bounds]| {
+        let (mut sides, mut heads) = ticks::labels_and_heads(bounds, &ink, input.body);
+        if sides.iter().any(|s| s.0 == Label::None) {
+            let touched = ticks::touched(bounds, input.strokes, input.body);
+            ticks::labels_over_or_under(bounds, &ink, input.body, &mut sides, &mut heads, &touched);
+        }
+        (sides, heads)
+    };
+    let (mut sides, mut heads) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
     // A filled square is a ticked box only in a set of options: its set stands on one row, or
     // down one column at an even pitch (see [`ticks::aligned`]), each box of it has a label or
     // heads, and it holds an empty box for each filled one at least. Else the filled squares
@@ -867,11 +943,7 @@ pub(crate) fn read_page(
             if found.is_empty() {
                 return;
             }
-            (sides, heads) = ticks::labels_and_heads(
-                &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
-                &ink,
-                input.body,
-            );
+            (sides, heads) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
         }
     }
     // An empty square without a label is weak evidence of a check box: it may be an ornament,
@@ -882,29 +954,40 @@ pub(crate) fn read_page(
         .iter()
         .zip(&sides)
         .any(|(t, s)| t.tick != Tick::Unchecked || s.0 != Label::None);
-    // A note says so only where another square the page draws has a label (a square bullet of
-    // a list, an icon beside its text): squares with text are a cue of a form, whose other
-    // boxes may have their labels out of reach. A page whose squares all stand without a label
-    // and a mark (the points of a chart) shows no check box, and a note about check boxes
-    // would only be noise. A square with a mark is never left out, so the labels of all the
-    // squares drawn, also those read as bullets or icons, are the evidence left to look at.
-    let said = !choices
-        && !found.is_empty()
-        && ticks::labels_and_heads(&bounds, &ink, input.body)
-            .0
-            .iter()
-            .any(|s| s.0 != Label::None);
+    // A square left out is said in a note when a text stands within the label reach of it on
+    // any side, so that a form whose labels are not read loses its boxes with a reason. It is
+    // not said when a drawn line ends in the square or runs through it, as the line of a
+    // chart's series meets its markers (their names under them are no labels), nor when no
+    // text stands near it (an ornament, a corner mark): a note about check boxes on a page
+    // that shows none would only be noise.
+    let said: Vec<bool> = if choices {
+        Vec::new()
+    } else {
+        let bounds: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
+        let touched = ticks::touched(&bounds, input.strokes, input.body);
+        ticks::text_near(&bounds, &ink, input.body)
+            .into_iter()
+            .zip(touched)
+            .map(|(near, touched)| near && !touched)
+            .collect()
+    };
     drop(ink);
     let before = found.len();
+    let mut left = 0;
     let (found, (sides, heads)): (Vec<_>, (Vec<_>, Vec<_>)) = found
         .into_iter()
         .zip(sides.into_iter().zip(heads))
-        .filter(|(t, (s, _))| choices || t.tick != Tick::Unchecked || s.0 != Label::None)
+        .enumerate()
+        .filter(|(k, (t, (s, _)))| {
+            let keep = choices || t.tick != Tick::Unchecked || s.0 != Label::None;
+            if !keep && said.get(*k).copied().unwrap_or(false) {
+                left += 1;
+            }
+            keep
+        })
+        .map(|(_, x)| x)
         .unzip();
-    if found.len() < before && said {
-        // Said, so that a form whose labels stand out of reach (over the boxes, say) loses
-        // its boxes with a reason.
-        let left = before - found.len();
+    if found.len() < before && left > 0 {
         notes.push(Note::Uncertain(if left == 1 {
             format!(
                 "an empty square on page {n} is not read as a check box: no label beside it \
@@ -945,7 +1028,9 @@ pub(crate) fn read_page(
         text: &*text,
         actuals,
     };
-    // The head of the column of each box of a grid, which names it after the box.
+    // The head of the column of each box of a grid, which names it after the box, and the
+    // text over or under a box of a row or a column of options.
+    let all: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
     let names: Vec<Option<String>> = sides
         .iter()
         .zip(&heads)
@@ -961,6 +1046,32 @@ pub(crate) fn read_page(
                     glyph_of[*h],
                     (t.bounds.x0 - reach, t.bounds.x1 + reach),
                 ),
+                (Label::Over | Label::Under, Some(h)) => {
+                    // The phrase may reach to the next box of the row, not over it.
+                    let b = &t.bounds;
+                    let row = |o: &&Bounds| o.y0.max(b.y0) < o.y1.min(b.y1);
+                    let lo = all
+                        .iter()
+                        .filter(|o| row(o) && o.x1 <= b.x0)
+                        .map(|o| o.x1)
+                        .fold(b.x0 - reach, f32::max);
+                    let hi = all
+                        .iter()
+                        .filter(|o| row(o) && o.x0 >= b.x1)
+                        .map(|o| o.x0)
+                        .fold(b.x1 + reach, f32::min);
+                    stacked(
+                        glyphs,
+                        &texts,
+                        &line_of,
+                        band,
+                        glyph_of[*h],
+                        (lo, hi),
+                        b,
+                        side.0 == Label::Over,
+                        reach,
+                    )
+                }
                 _ => None,
             }
         })

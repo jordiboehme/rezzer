@@ -707,10 +707,10 @@ fn a_label_left_of_its_box_reads_before_it() {
 }
 
 /// An empty square without a label on a page with no other choice is left as drawn: it may be
-/// an ornament or a corner mark. No note talks of check boxes on a page that shows none. Where
-/// another square of the page has a label (square bullets of a list), a note says that the
-/// empty square is not read as a check box. Beside a labelled option it is a box of the form,
-/// written with its state and the note that it has no label.
+/// an ornament or a corner mark. With no text near it, no note talks of check boxes on a page
+/// that shows none; square bullets elsewhere on the page change nothing. With a word right over
+/// it, a note says that the square is not read as a check box. Beside a labelled option it is
+/// a box of the form, written with its state and the note that it has no label.
 #[test]
 fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
     let lone = check_box(300.0, 600.0, Tick::Empty);
@@ -724,6 +724,11 @@ fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
         bullets += &text(72.0, y, item);
     }
     let out = read(&sheets(&[Sheet::new(bullets)]));
+    assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
+    assert!(uncertain(&out).is_empty(), "{:?}", uncertain(&out));
+    let out = read(&sheets(&[Sheet::new(
+        lone.clone() + &text(298.0, 611.0, "Vorn"),
+    )]));
     assert_eq!(states(&out), [0, 0, 0], "{}", common::markdown(&out));
     assert_eq!(
         uncertain(&out),
@@ -746,7 +751,7 @@ fn a_lone_empty_square_without_a_label_is_left_as_drawn() {
 
 /// A line chart whose points are hollow squares, one line through them, the squares drawn
 /// after the line at a step of 12 points or before it at a step of 9: no check box, and no note
-/// about check boxes, since no square of the page has a label or a mark.
+/// about check boxes, since the line meets the squares and no text stands near them.
 #[test]
 fn square_markers_of_a_chart_get_no_note_about_check_boxes() {
     for (step, line_first) in [(12.0f32, true), (9.0, false)] {
@@ -780,6 +785,138 @@ fn square_markers_of_a_chart_get_no_note_about_check_boxes() {
             "{:?}",
             uncertain(&out)
         );
+    }
+}
+
+/// The points of a line chart drawn as hollow squares at `points`, `side` points wide, the line
+/// of the series through them when `line` says so, and the name of each point `names` under it
+/// in 6 point type.
+fn chart(points: &[(f32, f32)], side: f32, line: bool, names: &[&str]) -> String {
+    let mut out = String::new();
+    if line {
+        out += "q 0 G 0.5 w ";
+        for (k, (x, y)) in points.iter().enumerate() {
+            out += &format!("{x} {y} {} ", if k == 0 { "m" } else { "l" });
+        }
+        out += "S Q\n";
+    }
+    out += "q 0 G 1 g 0.5 w ";
+    for (x, y) in points {
+        out += &format!("{} {} {side} {side} re B ", x - side / 2.0, y - side / 2.0);
+    }
+    out += "Q\n";
+    for ((x, y), name) in points.iter().zip(names) {
+        out += &show("F1", 6.0, x - 5.0, y - side / 2.0 - 6.5, name);
+    }
+    out
+}
+
+/// A line chart with the name of each point under it (months), the line of the series through
+/// the points: no check box and no note, also where several points stand on one row with
+/// their names under them. The line tells the squares are points of a drawing, not boxes.
+#[test]
+fn chart_points_with_names_under_them_are_no_boxes_and_get_no_note() {
+    let points: Vec<(f32, f32)> = [0.0, 0.0, 20.0, 0.0, 30.0, 0.0]
+        .iter()
+        .enumerate()
+        .map(|(k, dy)| (100.0 + 30.0 * k as f32, 450.0 + dy))
+        .collect();
+    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"];
+    let out = read(&sheets(&[Sheet::new(chart(&points, 6.0, true, &names))]));
+    let md = common::markdown(&out);
+    assert_eq!(states(&out), [0, 0, 0], "{md}");
+    assert!(
+        !uncertain(&out).iter().any(|n| n.contains("check box")),
+        "{:?}",
+        uncertain(&out)
+    );
+}
+
+/// Squares with a text near them that is no label, and no line through them, are said in a
+/// note: a word right over a lone square, one heading over a pair of squares (no text of each
+/// box's own), and a word right of each square of a pair but a line lower, off its line.
+#[test]
+fn squares_with_text_near_them_and_no_line_get_the_note() {
+    let pair = |x: f32| check_box(x, 600.0, Tick::Empty) + &check_box(x + 14.0, 600.0, Tick::Empty);
+    let cases = [
+        (
+            "a word over a lone square",
+            check_box(300.0, 600.0, Tick::Empty) + &text(298.0, 611.0, "Vorn"),
+            1,
+        ),
+        (
+            "one heading over a pair",
+            pair(300.0) + &text(296.0, 611.0, "Wexa vorn"),
+            2,
+        ),
+        (
+            "a word off the line of each square",
+            check_box(300.0, 600.0, Tick::Empty)
+                + &text(312.0, 592.0, "Tarn")
+                + &check_box(300.0, 586.0, Tick::Empty)
+                + &text(312.0, 578.0, "Vorn"),
+            2,
+        ),
+    ];
+    for (what, content, count) in cases {
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [0, 0, 0], "{what}: {md}");
+        let want = if count == 1 {
+            "an empty square on page 1 is not read as a check box: no label beside it and no mark \
+             in any box of the page"
+                .to_string()
+        } else {
+            format!(
+                "{count} empty squares on page 1 are not read as check boxes: no label beside \
+                 them and no mark in any box of the page"
+            )
+        };
+        assert_eq!(uncertain(&out), [want.as_str()], "{what}: {md}");
+    }
+}
+
+/// The names of small boxes in small type over them, two lines each, as a wage statement sets
+/// the boxes of one item: three 8 point squares in a row, each named by its own text, no label
+/// beside them and no mark in any. Each box is read with its name after it, the lines of the
+/// name joined. Also with the names under the boxes, and at another size and step.
+#[test]
+fn boxes_named_by_small_text_over_them_read_with_their_names() {
+    let names = [
+        ["Wexa", "keeper"],
+        ["Vorn", "plan"],
+        ["Tarn-side", "quill pay"],
+    ];
+    for (over, side, step) in [
+        (true, 8.0f32, 60.0f32),
+        (false, 8.0, 60.0),
+        (true, 6.0, 45.0),
+    ] {
+        let mut content = String::new();
+        for (k, [a, b]) in names.iter().enumerate() {
+            let x = 80.0 + step * k as f32;
+            content += &check_box_of(x, 598.0, side, Tick::Empty);
+            let (top, low) = if over {
+                (598.0 + side + 8.5, 598.0 + side + 2.5)
+            } else {
+                (598.0 - 6.5, 598.0 - 12.5)
+            };
+            // Each line set about centred over the box.
+            content += &show("F1", 5.5, x + side / 2.0 - 1.4 * a.len() as f32, top, a);
+            content += &show("F1", 5.5, x + side / 2.0 - 1.4 * b.len() as f32, low, b);
+        }
+        let out = read(&sheets(&[Sheet::new(content)]));
+        let md = common::markdown(&out);
+        assert_eq!(states(&out), [0, 3, 0], "over {over}, side {side}: {md}");
+        in_order(
+            &md,
+            &[
+                "[ ] Wexa keeper",
+                "[ ] Vorn plan",
+                "[ ] Tarn-side quill pay",
+            ],
+        )
+        .unwrap_or_else(|e| panic!("over {over}, side {side}: {e}: {md}"));
     }
 }
 

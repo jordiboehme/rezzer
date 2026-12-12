@@ -716,6 +716,12 @@ pub enum Label {
     /// In a grid of options: the box shares a row or a column with another box, and its row
     /// head stands left of it on its line or its column head above it.
     Heads,
+    /// In a row of options or a column of them at an even step (see [`aligned`]): the box's
+    /// own text stands right over it, as forms set the names of small boxes in small type
+    /// above them (see [`labels_over_or_under`]).
+    Over,
+    /// The same with the box's own text right under it.
+    Under,
     /// No text names the box.
     None,
 }
@@ -725,6 +731,12 @@ pub enum Label {
 /// is another option's or a row head. Relative, so that the form at another scale pairs
 /// the same.
 pub const LABEL_REACH: f32 = 2.0;
+
+/// Glyphs of one line stand in one phrase when the gap between them is at most this share of
+/// their size: words stand a space apart (about a quarter of a size), and the names of two
+/// boxes or the heads of two columns stand farther apart than two spaces. A text over a box
+/// whose phrase reaches over the next box is no name of the box alone.
+pub const WORD_GAP: f32 = 0.6;
 
 /// Where the label of each of `boxes` (check boxes, as [`check_boxes`] gives them) stands among
 /// `texts` (the bounds of the page's glyphs) at the body size `body`: right of it on its line
@@ -881,6 +893,288 @@ pub fn labels_and_heads(
         })
         .collect();
     (sides, col_heads)
+}
+
+/// Gives a label over or under to boxes that have none beside them (see [`labels_and_heads`]):
+/// `sides` and `heads` as that gives them, `texts` the bounds of the page's glyphs and
+/// `touched` the boxes a drawn line meets (see [`touched`]). A set of options (see
+/// [`option_sets`]) of two boxes or more that is aligned (see [`aligned`]) names its boxes by
+/// their own texts over them, or else under them, when each box of it without a label beside
+/// it has one and no line meets it: the nearest text on that side within [`LABEL_REACH`] that
+/// overlaps the box across, whose phrase (see [`WORD_GAP`]) reaches over no other box of the
+/// set and that has no box between.
+/// Such a box gets [`Label::Over`] or [`Label::Under`], and its head is that text. A label
+/// beside a box keeps it. The markers of a chart, met by the line of their series, and a lone
+/// square under a heading are no such set.
+///
+/// The texts are looked up by the column of the reach they stand in, so the work grows with
+/// the texts and the boxes.
+pub fn labels_over_or_under(
+    boxes: &[Bounds],
+    texts: &[Bounds],
+    body: f32,
+    sides: &mut [Labelled],
+    heads: &mut [Option<usize>],
+    touched: &[bool],
+) {
+    if !sides.iter().any(|s| s.0 == Label::None) {
+        return;
+    }
+    let reach = (LABEL_REACH * body).max(f32::EPSILON);
+    let cell = |v: f32| (v / reach).floor() as i64;
+    let mut cols: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (k, t) in texts.iter().enumerate() {
+        for c in cell(t.x0)..=cell(t.x1).min(cell(t.x0).saturating_add(4)) {
+            cols.entry(c).or_default().push(k);
+        }
+    }
+    let mut box_cols: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (k, b) in boxes.iter().enumerate() {
+        for c in cell(b.x0)..=cell(b.x1).min(cell(b.x0).saturating_add(4)) {
+            box_cols.entry(c).or_default().push(k);
+        }
+    }
+    work::add(texts.len() as u64 + boxes.len() as u64);
+    let across = |a: &Bounds, b: &Bounds| overlap(a.x0, a.x1, b.x0, b.x1) > 0.0;
+    // The gap from the box `b` to the bounds `t` on the side `over` (above it or under it),
+    // when `t` stands on that side.
+    let gap = |b: &Bounds, t: &Bounds, over: bool| {
+        let d = if over { t.y0 - b.y1 } else { b.y0 - t.y1 };
+        (d >= 0.0).then_some(d)
+    };
+    // The nearest text on the side `over` of box `k` within the reach that overlaps it across,
+    // when no box stands nearer on that side across it.
+    let own = |k: usize, over: bool| -> Option<usize> {
+        let b = &boxes[k];
+        let near = |list: &HashMap<i64, Vec<usize>>, of: &[Bounds], skip: Option<usize>| {
+            (cell(b.x0)..=cell(b.x1))
+                .filter_map(|c| list.get(&c))
+                .flatten()
+                .copied()
+                .filter(|&o| Some(o) != skip)
+                .filter_map(|o| {
+                    work::add(1);
+                    let t = &of[o];
+                    gap(b, t, over)
+                        .filter(|d| *d <= reach && across(b, t))
+                        .map(|d| (d, o))
+                })
+                .min_by(|a, c| a.0.total_cmp(&c.0).then(a.1.cmp(&c.1)))
+        };
+        let text = near(&cols, texts, None)?;
+        match near(&box_cols, boxes, Some(k)) {
+            Some(other) if other.0 <= text.0 => None,
+            _ => Some(text.1),
+        }
+    };
+    // Whether the phrase of the text `t` (its neighbours on its line within [`WORD_GAP`] of
+    // their size, one after the other) reaches across one of the boxes `others`. The phrase
+    // grows only until it does, so the work is the glyphs between a box and the next.
+    let reaches = |t: usize, others: &[usize]| {
+        let first = &texts[t];
+        let h = (first.y1 - first.y0).max(f32::EPSILON);
+        let on = |o: &Bounds| overlap(o.y0, o.y1, first.y0, first.y1) >= 0.5 * h.min(o.y1 - o.y0);
+        let (mut x0, mut x1) = (first.x0, first.x1);
+        loop {
+            if others
+                .iter()
+                .any(|&o| overlap(boxes[o].x0, boxes[o].x1, x0, x1) > 0.0)
+            {
+                return true;
+            }
+            let g = WORD_GAP * h;
+            let (mut lo, mut hi) = (x0, x1);
+            for c in cell(x0 - g)..=cell(x1 + g) {
+                for &o in cols.get(&c).map_or(&[][..], |v| v.as_slice()) {
+                    work::add(1);
+                    let ob = &texts[o];
+                    if on(ob) && ob.x1 >= x0 - g && ob.x0 <= x1 + g {
+                        lo = lo.min(ob.x0);
+                        hi = hi.max(ob.x1);
+                    }
+                }
+            }
+            if lo >= x0 && hi <= x1 {
+                return false;
+            }
+            (x0, x1) = (lo, hi);
+        }
+    };
+    let sets = option_sets(boxes, body);
+    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, set) in sets.iter().enumerate() {
+        members.entry(*set).or_default().push(k);
+    }
+    let mut roots: Vec<usize> = members.keys().copied().collect();
+    roots.sort_unstable();
+    for root in roots {
+        let list = &members[&root];
+        let open: Vec<usize> = list
+            .iter()
+            .copied()
+            .filter(|&k| sides[k].0 == Label::None)
+            .collect();
+        if list.len() < 2 || open.is_empty() || open.iter().any(|&k| touched[k]) {
+            continue;
+        }
+        let bounds: Vec<Bounds> = list.iter().map(|&k| boxes[k]).collect();
+        if !aligned(&bounds, body) {
+            continue;
+        }
+        for (over, label) in [(true, Label::Over), (false, Label::Under)] {
+            let found: Vec<Option<usize>> = open.iter().map(|&k| own(k, over)).collect();
+            // Each its own text: one whose phrase reaches over no other box of the set.
+            let mine = open.iter().zip(&found).all(|(&k, t)| {
+                t.is_some_and(|t| {
+                    let others: Vec<usize> = list.iter().copied().filter(|&o| o != k).collect();
+                    !reaches(t, &others)
+                })
+            });
+            if open.len() >= 2 && mine {
+                for (&k, t) in open.iter().zip(found) {
+                    sides[k].0 = label;
+                    heads[k] = t;
+                }
+                break;
+            }
+        }
+    }
+}
+
+/// Which of `boxes` a drawn line meets: a straight stroke among `strokes` (each from one end
+/// to the other) that ends outside the box and passes within [`MIDDLE`] of its side of its
+/// middle. The line of a chart's series runs through the middles of its markers or ends in
+/// them; the frame of a box, a rule under it and the strokes of a tick inside it do not.
+///
+/// Each stroke is cut to the area of the boxes, and the boxes are looked up by the square of
+/// the reach their middle stands in, at each reach along the stroke: the work grows with the
+/// boxes, the strokes and the reaches the strokes run over the boxes' area.
+pub fn touched(boxes: &[Bounds], strokes: &[[f32; 4]], body: f32) -> Vec<bool> {
+    let mut out = vec![false; boxes.len()];
+    if boxes.is_empty() {
+        return out;
+    }
+    let reach = (LABEL_REACH * body).max(1.0);
+    let square = |x: f32, y: f32| ((x / reach).floor() as i64, (y / reach).floor() as i64);
+    let mid = |b: &Bounds| ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+    let mut at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut area = boxes[0];
+    for (k, b) in boxes.iter().enumerate() {
+        let (x, y) = mid(b);
+        at.entry(square(x, y)).or_default().push(k);
+        area = Bounds {
+            x0: area.x0.min(b.x0),
+            y0: area.y0.min(b.y0),
+            x1: area.x1.max(b.x1),
+            y1: area.y1.max(b.y1),
+        };
+    }
+    work::add(boxes.len() as u64 + strokes.len() as u64);
+    let again = AGAIN * body;
+    for &line in strokes {
+        let [x0, y0, x1, y1] = line;
+        let Some((f0, f1)) = clip(line, &area) else {
+            continue;
+        };
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let steps = ((f1 - f0) * dx.hypot(dy) / reach).ceil().max(0.0) as usize;
+        let mut seen: std::collections::HashSet<(i64, i64)> = Default::default();
+        for s in 0..=steps {
+            let f = f0 + (f1 - f0) * s as f32 / steps.max(1) as f32;
+            let (i, j) = square(x0 + f * dx, y0 + f * dy);
+            work::add(1);
+            for c in (-1..=1).flat_map(|di| (-1..=1).map(move |dj| (i + di, j + dj))) {
+                if !seen.insert(c) {
+                    continue;
+                }
+                let Some(list) = at.get(&c) else {
+                    continue;
+                };
+                work::add(list.len() as u64);
+                for &k in list {
+                    let b = &boxes[k];
+                    let outside = |x: f32, y: f32| {
+                        x < b.x0 - again || x > b.x1 + again || y < b.y0 - again || y > b.y1 + again
+                    };
+                    let (cx, cy) = mid(b);
+                    let side = (b.x1 - b.x0).min(b.y1 - b.y0);
+                    if (outside(x0, y0) || outside(x1, y1))
+                        && distance_to_segment(cx, cy, line) <= MIDDLE * side
+                    {
+                        out[k] = true;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Which of `boxes` have a text among `texts` within [`LABEL_REACH`] on any side (over, under
+/// or beside, at the body size `body`): a square that may be a check box whose label is not
+/// read. The texts are looked up by the square of the reach they start in.
+pub fn text_near(boxes: &[Bounds], texts: &[Bounds], body: f32) -> Vec<bool> {
+    let reach = (LABEL_REACH * body).max(f32::EPSILON);
+    let cell = |v: f32| (v / reach).floor() as i64;
+    let mut at: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (k, t) in texts.iter().enumerate() {
+        at.entry((cell(t.x0), cell(t.y0))).or_default().push(k);
+    }
+    work::add(texts.len() as u64 + boxes.len() as u64);
+    // The texts are glyphs, each smaller than a reach: one that reaches into the area around
+    // the box starts in it or in the square before it.
+    boxes
+        .iter()
+        .map(|b| {
+            let (x0, y0, x1, y1) = (b.x0 - reach, b.y0 - reach, b.x1 + reach, b.y1 + reach);
+            (cell(x0) - 1..=cell(x1)).any(|i| {
+                (cell(y0) - 1..=cell(y1)).any(|j| {
+                    at.get(&(i, j)).is_some_and(|list| {
+                        work::add(list.len() as u64);
+                        list.iter().any(|&t| {
+                            let t = &texts[t];
+                            t.x0 <= x1 && t.x1 >= x0 && t.y0 <= y1 && t.y1 >= y0
+                        })
+                    })
+                })
+            })
+        })
+        .collect()
+}
+
+/// The part of the segment `l` (from one end to the other) inside `area`, as the shares of
+/// its way from the first end where it comes in and goes out; `None` when it misses it.
+fn clip([x0, y0, x1, y1]: [f32; 4], area: &Bounds) -> Option<(f32, f32)> {
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for (p, q) in [
+        (x0 - x1, x0 - area.x0),
+        (x1 - x0, area.x1 - x0),
+        (y0 - y1, y0 - area.y0),
+        (y1 - y0, area.y1 - y0),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else if p < 0.0 {
+            lo = lo.max(q / p);
+        } else {
+            hi = hi.min(q / p);
+        }
+    }
+    (lo <= hi).then_some((lo, hi))
+}
+
+/// The distance of the point `(x, y)` from the segment `l` (from one end to the other).
+fn distance_to_segment(x: f32, y: f32, [x0, y0, x1, y1]: [f32; 4]) -> f32 {
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len2 = dx * dx + dy * dy;
+    let f = if len2 > 0.0 {
+        (((x - x0) * dx + (y - y0) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (x - (x0 + f * dx)).hypot(y - (y0 + f * dy))
 }
 
 fn area(b: &Bounds) -> f32 {
@@ -1093,6 +1387,110 @@ mod tests {
         assert!(!aligned(&column(2.5), 9.0));
         let grid = [at(60.0, 700.0), at(100.0, 700.0), at(60.0, 686.0)];
         assert!(!aligned(&grid, 9.0));
+    }
+
+    /// [`labels_over_or_under`] both ways, on a row of three 8 point boxes 60 points apart at
+    /// body size 9 (reach 18): each with its own word over it reads [`Label::Over`], under it
+    /// [`Label::Under`]; a word 17.9 points over each is in reach, 18.1 not; one box without a
+    /// word, a word over two boxes, a line through one box, a lone box and a label beside keep
+    /// the labels as they were.
+    #[test]
+    fn a_set_of_boxes_takes_its_own_texts_over_or_under_it() {
+        let row: Vec<Bounds> = (0..3)
+            .map(|k| {
+                b(
+                    100.0 + 60.0 * k as f32,
+                    100.0,
+                    108.0 + 60.0 * k as f32,
+                    108.0,
+                )
+            })
+            .collect();
+        let word = |x: f32, y0: f32| b(x - 4.0, y0, x + 12.0, y0 + 5.0);
+        let run = |boxes: &[Bounds], texts: &[Bounds], touched: &[bool]| {
+            let (mut sides, mut heads) = labels_and_heads(boxes, texts, 9.0);
+            labels_over_or_under(boxes, texts, 9.0, &mut sides, &mut heads, touched);
+            (sides.iter().map(|s| s.0).collect::<Vec<_>>(), heads)
+        };
+        let free = [false; 3];
+        let over: Vec<Bounds> = (0..3)
+            .map(|k| word(100.0 + 60.0 * k as f32, 110.0))
+            .collect();
+        let (sides, heads) = run(&row, &over, &free);
+        assert_eq!(sides, [Label::Over; 3]);
+        assert_eq!(heads, [Some(0), Some(1), Some(2)]);
+        let under: Vec<Bounds> = (0..3)
+            .map(|k| word(100.0 + 60.0 * k as f32, 92.0))
+            .collect();
+        assert_eq!(run(&row, &under, &free).0, [Label::Under; 3]);
+        let at = |gap: f32| -> Vec<Bounds> {
+            (0..3)
+                .map(|k| word(100.0 + 60.0 * k as f32, 108.0 + gap))
+                .collect()
+        };
+        assert_eq!(run(&row, &at(17.9), &free).0, [Label::Over; 3]);
+        assert_eq!(run(&row, &at(18.1), &free).0, [Label::None; 3]);
+        assert_eq!(run(&row, &over[..2], &free).0, [Label::None; 3]);
+        let wide = [over[0], over[1], b(150.0, 110.0, 230.0, 115.0)];
+        assert_eq!(run(&row, &wide, &free).0, [Label::None; 3]);
+        // The words over the first two boxes one phrase: a gap of 2.9 points between them at
+        // a height of 5 (under WORD_GAP 0.6, 3) joins them, 3.1 not.
+        let joined = |gap: f32| {
+            let mut t = over.clone();
+            t.push(b(172.0 + gap, 110.0, 225.0, 115.0));
+            run(&row, &t, &free).0
+        };
+        assert_eq!(joined(2.9), [Label::None; 3]);
+        assert_eq!(joined(3.1), [Label::Over; 3]);
+        assert_eq!(run(&row, &over, &[false, true, false]).0, [Label::None; 3]);
+        assert_eq!(run(&row[..1], &over[..1], &free[..1]).0, [Label::None]);
+        // A label right of the first box keeps it. The text of its line is the row head of the
+        // other two, which the grid names by their heads first.
+        let mut beside = over.clone();
+        beside[0] = b(111.0, 100.5, 140.0, 107.5);
+        assert_eq!(
+            run(&row, &beside, &free).0,
+            [Label::Right, Label::Heads, Label::Heads]
+        );
+    }
+
+    /// [`touched`] both ways: a line from outside through a box's middle meets it, also one that
+    /// ends in its middle; a line 0.29 of the side from the middle meets it, 0.31 not (MIDDLE
+    /// 0.3); a cross inside the box, its frame and a rule under it do not.
+    #[test]
+    fn a_line_that_runs_through_or_ends_in_a_box_meets_it() {
+        let boxes = [b(100.0, 100.0, 108.0, 108.0)];
+        let meets = |l: [f32; 4]| touched(&boxes, &[l], 9.0)[0];
+        assert!(meets([80.0, 90.0, 130.0, 120.0]));
+        assert!(meets([80.0, 104.0, 104.0, 104.0]));
+        assert!(meets([80.0, 104.0 + 0.29 * 8.0, 130.0, 104.0 + 0.29 * 8.0]));
+        assert!(!meets([
+            80.0,
+            104.0 + 0.31 * 8.0,
+            130.0,
+            104.0 + 0.31 * 8.0
+        ]));
+        assert!(!meets([101.6, 101.6, 106.4, 106.4]));
+        assert!(!meets([100.0, 100.0, 108.0, 100.0]));
+        assert!(!meets([90.0, 99.0, 130.0, 99.0]));
+        // A long line far from the box, and a page wide one through it.
+        assert!(!meets([0.0, 500.0, 600.0, 500.0]));
+        assert!(meets([0.0, 0.0, 600.0, 600.0]));
+    }
+
+    /// [`text_near`] both ways: a text 17.9 points from a box (reach 18 at size 9) on any side
+    /// is near, 18.1 not.
+    #[test]
+    fn a_text_within_the_reach_on_any_side_is_near() {
+        let boxes = [b(100.0, 100.0, 108.0, 108.0)];
+        let near = |t: Bounds| text_near(&boxes, &[t], 9.0)[0];
+        for gap in [17.9f32, 18.1] {
+            let want = gap < 18.0;
+            assert_eq!(near(b(108.0 + gap, 100.0, 120.0 + gap, 108.0)), want);
+            assert_eq!(near(b(90.0 - gap, 100.0, 100.0 - gap, 108.0)), want);
+            assert_eq!(near(b(100.0, 108.0 + gap, 108.0, 115.0 + gap)), want);
+            assert_eq!(near(b(100.0, 93.0 - gap, 108.0, 100.0 - gap)), want);
+        }
     }
 
     /// [`fill_ticks`] both ways: on a row a fill ticks any box, before the empty one or after
