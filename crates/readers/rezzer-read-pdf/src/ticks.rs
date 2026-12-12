@@ -413,7 +413,7 @@ enum Ground {
     /// No fill, or one short of [`DARK`] in any tone: the box's body, and the ink on it tells
     /// the state. A shade is no mark.
     Light,
-    /// Filled dark all over: ticked by filling it, or a bullet (see [`ticks::filled_ticks`]).
+    /// Filled dark all over: ticked by filling it, or a bullet (see [`ticks::option_sets`]).
     Dark,
     /// A square in a middle tone on its ground: ink apart from the ground, of no tick shape.
     Shaded,
@@ -719,21 +719,13 @@ pub(crate) fn read_page(
         }
     }
     // Each box by its set of options (the boxes of its size on its row or down its column). A
-    // box filled dark all over is ticked where fewer of its set are filled; a set mostly
-    // filled is a list of bullets, no boxes. Alone it may be either: it is a box, unsure, only
+    // box filled dark all over is ticked where its set holds an empty box (or one ticked by a
+    // mark); a set of filled squares only is a list of bullets, no boxes. Alone it may be either: it is a box, unsure, only
     // when a label stands beside it (see below). A square with ink of no tick shape (an icon)
     // is a box, unsure, only where its set holds a box read by a tick or by none; alone it is
     // no box and stays as drawn.
     let bounds: Vec<Bounds> = found.iter().map(|t| t.bounds).collect();
     let sets = ticks::option_sets(&bounds, input.body);
-    let filled = ticks::filled_ticks(
-        &bounds,
-        &grounds
-            .iter()
-            .map(|g| *g == Ground::Dark)
-            .collect::<Vec<_>>(),
-        input.body,
-    );
     let mut size: std::collections::HashMap<usize, usize> = Default::default();
     let mut proven: std::collections::HashMap<usize, usize> = Default::default();
     for ((t, g), set) in found.iter().zip(&grounds).zip(&sets) {
@@ -744,16 +736,15 @@ pub(crate) fn read_page(
     }
     let mut keep = Vec::with_capacity(found.len());
     let mut lone_filled = Vec::with_capacity(found.len());
-    for (((t, g), set), ticked) in found.iter_mut().zip(&grounds).zip(&sets).zip(&filled) {
+    for ((t, g), set) in found.iter_mut().zip(&grounds).zip(&sets) {
         let alone = size[set] == 1;
+        let others = proven.get(set).copied().unwrap_or(0) > 0;
         lone_filled.push(*g == Ground::Dark && alone);
         if *g == Ground::Dark && alone {
             t.tick = Tick::Unsure;
             keep.push(true);
-        } else if *g == Ground::Dark {
-            keep.push(*ticked);
-        } else if t.other {
-            keep.push(proven.get(set).copied().unwrap_or(0) > 0);
+        } else if *g == Ground::Dark || t.other {
+            keep.push(others);
         } else {
             keep.push(true);
         }

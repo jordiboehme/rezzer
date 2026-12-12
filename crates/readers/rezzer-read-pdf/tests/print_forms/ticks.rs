@@ -549,6 +549,53 @@ fn a_tick_glyph_is_measured_by_its_fonts_cap_height() {
     }
 }
 
+/// A pair of boxes, the first filled in black: the filled one is the choice, as one filled box
+/// among more empty ones is. Two of four filled in a row of options are two choices.
+#[test]
+fn a_filled_box_beside_an_empty_one_reads_checked() {
+    let content = text(60.0, 670.0, "Paid by the hour?")
+        + &option(60.0, 650.0, Tick::Filled, "Yes")
+        + &option(110.0, 650.0, Tick::Empty, "No");
+    let out = read(&sheets(&[Sheet::new(content)]));
+    let md = common::markdown(&out);
+    assert!(md.contains("[x] Yes [ ] No"), "{md}");
+    assert_eq!(states(&out), [1, 1, 0], "{md}");
+    let f = Tick::Filled;
+    let out = read(&sheets(&[Sheet::new(row([
+        f,
+        Tick::Empty,
+        f,
+        Tick::Empty,
+    ]))]));
+    assert_row(&out, ["[x]", "[ ]", "[x]", "[ ]"]);
+}
+
+/// A page that draws more straight strokes than are looked at (32,768) has its check boxes
+/// left unread, with a note: a stroke that ticks a box may be among those not kept. Short of
+/// the bound they are read.
+#[test]
+fn a_page_of_too_many_strokes_leaves_its_boxes_unread() {
+    let with = |strokes: usize| {
+        let mut content = row([Tick::Empty, Tick::Strokes, Tick::Empty, Tick::Empty]);
+        content += "q 0 G 0.1 w ";
+        for k in 0..strokes {
+            let (x, y) = (60.0 + (k % 400) as f32, 100.0 + (k / 400) as f32 * 0.5);
+            content += &format!("{x} {y} m {} {} l ", x + 0.4, y + 0.3);
+        }
+        content += "S Q\n";
+        read(&sheets(&[Sheet::new(content)]))
+    };
+    let out = with(32_768 - 100);
+    assert_row(&out, ["[ ]", "[x]", "[ ]", "[ ]"]);
+    let out = with(32_768);
+    assert_eq!(states(&out), [0, 0, 0]);
+    let json = serde_json::to_string(&out.document.losses).expect("json");
+    assert!(
+        json.contains("check boxes on page 1 are not read: the page draws more than 32768"),
+        "{json}"
+    );
+}
+
 /// Boxes of other sizes than the measured forms' (two thirds of the text size, and one and a
 /// third), set otherwise on their line (their middle on the middle of the text, the label 8
 /// points away): the box and the page's text tell their size, no number of one form.

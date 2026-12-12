@@ -4421,8 +4421,8 @@ impl<'a> Device<'a> for TextDevice<'_> {
                     if !invisible {
                         self.mapped += 1;
                     }
+                    // At most one entry a glyph: the glyph cap bounds them.
                     if let Some(cap) = info.cap
-                        && self.tick_caps.len() < crate::ticks::MAX_STROKES
                         && crate::ticks::is_tick(&t)
                     {
                         self.tick_caps.insert((gl.x.to_bits(), gl.y.to_bits()), cap);

@@ -575,7 +575,7 @@ pub const LINK: f32 = 3.0;
 /// The sets of options among `boxes` at the body size `body`: for each box the index of the
 /// first box of its set. A set is the boxes of one size (within [`NEST`]) on one row, or down
 /// one column with gaps of at most [`LINK`]. A host reads a box by its set: a filled square is
-/// a ticked box among empty ones and a bullet among filled ones (see [`filled_ticks`]), and a
+/// a ticked box where its set holds an empty box, and a bullet in a set of filled squares; a
 /// square with ink of no tick shape is a box only among other boxes.
 ///
 /// Each box is linked to the next boxes along its row and down its column (up to eight, the
@@ -644,34 +644,6 @@ pub fn option_sets(boxes: &[Bounds], body: f32) -> Vec<usize> {
         }
     }
     (0..n).map(|k| root(&mut set, k)).collect()
-}
-
-/// Which of the filled squares among `boxes` (`filled` says which are filled, in a dark
-/// colour) are boxes ticked by filling them, at the body size `body`. A filled square is a
-/// ticked box only within a set of options (see [`option_sets`]) in which the filled ones are
-/// fewer than the others: a row or a column of squares that are mostly filled is a list of
-/// bullets or a scale of dots, and a lone filled square is no set of options. One empty box of
-/// the size elsewhere on the page turns no bullet into a box.
-pub fn filled_ticks(boxes: &[Bounds], filled: &[bool], body: f32) -> Vec<bool> {
-    let n = boxes.len();
-    if !filled.iter().any(|f| *f) {
-        return vec![false; n];
-    }
-    let set = option_sets(boxes, body);
-    let mut count: HashMap<usize, (usize, usize)> = HashMap::new();
-    for (k, &full) in filled.iter().enumerate().take(n) {
-        let c = count.entry(set[k]).or_default();
-        c.0 += 1;
-        if full {
-            c.1 += 1;
-        }
-    }
-    (0..n)
-        .map(|k| {
-            let (all, full) = count[&set[k]];
-            filled[k] && 2 * full < all
-        })
-        .collect()
 }
 
 /// The label of a box (see [`labels`]): where it stands, and the text of its line nearest to
@@ -1019,38 +991,26 @@ mod tests {
         );
     }
 
-    /// A filled square is a ticked box only in a set of options of its size where fewer are
-    /// filled: one of four on a row is; bullets down a column are not, also with an empty box
-    /// further down; [`LINK`] both ways for a column.
+    /// The sets of options: a row of boxes of one size is one set at any gap; a box of another
+    /// size on the row is not of it; bullets down a column are one set, an empty box 54 points
+    /// under the last is another; [`LINK`] both ways for a column.
     #[test]
-    fn a_filled_square_is_a_tick_only_among_empty_boxes() {
+    fn boxes_of_one_size_on_a_row_or_down_a_column_are_a_set() {
         let at = |x: f32, y: f32| b(x, y, x + 8.0, y + 8.0);
         let row = [
             at(60.0, 650.0),
             at(160.0, 650.0),
             at(260.0, 650.0),
-            at(360.0, 650.0),
+            b(360.0, 650.0, 372.0, 662.0),
         ];
-        assert_eq!(
-            filled_ticks(&row, &[false, true, false, false], 9.0),
-            [false, true, false, false]
-        );
-        // Two of four filled: not fewer than the others.
-        assert_eq!(
-            filled_ticks(&row, &[true, true, false, false], 9.0),
-            [false; 4]
-        );
-        // Bullets down a column, an empty box 54 points under the last.
+        assert_eq!(option_sets(&row, 9.0), [0, 0, 0, 3]);
         let list = [
             at(60.0, 690.0),
             at(60.0, 676.0),
             at(60.0, 662.0),
             at(60.0, 600.0),
         ];
-        assert_eq!(
-            filled_ticks(&list, &[true, true, true, false], 9.0),
-            [false; 4]
-        );
+        assert_eq!(option_sets(&list, 9.0), [0, 0, 0, 3]);
         // A column of options: gaps of 26.9 points (under 3 sizes, 27) are one set, 27.1 not.
         let column = |gap: f32| {
             [
@@ -1059,14 +1019,8 @@ mod tests {
                 at(60.0, 684.0 - 2.0 * gap),
             ]
         };
-        assert_eq!(
-            filled_ticks(&column(26.9), &[false, true, false], 9.0),
-            [false, true, false]
-        );
-        assert_eq!(
-            filled_ticks(&column(27.1), &[false, true, false], 9.0),
-            [false; 3]
-        );
+        assert_eq!(option_sets(&column(26.9), 9.0), [0, 0, 0]);
+        assert_eq!(option_sets(&column(27.1), 9.0), [0, 1, 2]);
     }
 
     /// The state of the 8 point box at (100, 100) at body size 9 with the strokes `lines`, and
