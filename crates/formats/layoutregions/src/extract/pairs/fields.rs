@@ -65,6 +65,18 @@ pub struct Piece {
     pub claim: Option<(usize, f32)>,
 }
 
+/// Where a piece went (see [`field_labels_owned`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Went {
+    /// No box weighed it: it is no label here (a heading, a long line, a title), or no box
+    /// is near it.
+    Free,
+    /// To the box of this index.
+    Box(usize),
+    /// Two boxes stood as near: it went to neither.
+    Neither,
+}
+
 /// The label of a field: the side it stands on and its pieces, or `None`.
 pub type Label = Option<(Side, Vec<usize>)>;
 
@@ -210,13 +222,10 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Label> {
     field_labels_owned(fields, pieces).0
 }
 
-/// [`field_labels`], and for each piece the box it went to (before each box picks among the
-/// texts it owns), or `None` when it went to none: a box that claims a piece (see
-/// [`Piece::claim`]) keeps it only when the piece went to it.
-pub fn field_labels_owned(
-    fields: &[FieldBox],
-    pieces: &[Piece],
-) -> (Vec<Label>, Vec<Option<usize>>) {
+/// [`field_labels`], and for each piece where it went (before each box picks among the texts
+/// it owns): a box that claims a piece (see [`Piece::claim`]) keeps it unless it went to
+/// another box or to neither.
+pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>, Vec<Went>) {
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     order.sort_by(|&a, &b| pieces[a].b.y0.total_cmp(&pieces[b].b.y0).then(a.cmp(&b)));
     let sorted: Vec<Piece> = order.iter().map(|&i| pieces[i]).collect();
@@ -396,7 +405,7 @@ pub fn field_labels_owned(
         over: sure.iter().filter_map(|s| s[1]).collect(),
     };
     let page = support.side();
-    let mut owner: Vec<Option<usize>> = vec![None; pieces.len()];
+    let mut owner: Vec<Went> = vec![Went::Free; pieces.len()];
     for (n, (p, near)) in phrases.iter().zip(&nears).enumerate() {
         if !may(p) {
             continue;
@@ -416,12 +425,12 @@ pub fn field_labels_owned(
             )
             .map(|a| if a { first } else { second }),
         };
+        for &i in &p.ids {
+            owner[order[i]] = pick.map_or(Went::Neither, |c| Went::Box(c.1));
+        }
         let Some((d, k, side)) = pick else {
             continue;
         };
-        for &i in &p.ids {
-            owner[order[i]] = Some(k);
-        }
         let s = &mut owns[k][slot(side)];
         if s.is_none_or(|(_, e)| d < e) {
             *s = Some((n, d));
@@ -940,11 +949,11 @@ mod tests {
             field_labels_owned(&fields, &[p])
         };
         let (found, owner) = with(3.0);
-        assert_eq!((found[0].clone(), owner[0]), (None, Some(1)));
+        assert_eq!((found[0].clone(), owner[0]), (None, Went::Box(1)));
         let (found, owner) = with(10.0);
         assert_eq!(found[0], Some((Side::Under, vec![0])));
-        assert_eq!(owner[0], Some(0));
+        assert_eq!(owner[0], Went::Box(0));
         let (found, owner) = with(5.96);
-        assert_eq!((found[0].clone(), owner[0]), (None, None));
+        assert_eq!((found[0].clone(), owner[0]), (None, Went::Neither));
     }
 }

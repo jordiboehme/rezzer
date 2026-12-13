@@ -17,7 +17,7 @@
 //! form.
 
 use layoutregions::extract::pairs::fields::{
-    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, field_labels_owned,
+    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, Went, field_labels_owned,
 };
 use layoutregions::file::HEADING_RATIO;
 use layoutregions::segment::ticks::LABEL_REACH;
@@ -32,8 +32,8 @@ use crate::text::FieldBox;
 pub(crate) struct FieldRead {
     pub tables: Vec<Planned>,
     pub labels: Vec<(u32, String)>,
-    /// The check box fields whose claimed label (see `ticks::BoxLabel`) went to a text field
-    /// or to no field: they keep no label.
+    /// The check box fields whose claimed label (see `ticks::BoxLabel`) went to a text field,
+    /// or to neither of two fields as near: they keep no label.
     pub lost: Vec<u32>,
 }
 
@@ -350,11 +350,12 @@ pub(crate) fn field_values(
             .into_iter()
             .map(|f| f.map(|(s, ids)| (s, ids.into_iter().map(|p| piece_of[p]).collect())))
             .collect();
-        // The claimed fields whose text went to another box or to none.
+        // The claimed fields whose text went to another box, or to neither of two as near.
         let mut lost: Vec<u32> = Vec::new();
         for (p, &i) in piece_of.iter().enumerate() {
             if let Some((k, _, field)) = claim_of(&flow.runs[i])
-                && owner[p] != Some(k)
+                && owner[p] != Went::Box(k)
+                && owner[p] != Went::Free
                 && !lost.contains(&field)
             {
                 lost.push(field);

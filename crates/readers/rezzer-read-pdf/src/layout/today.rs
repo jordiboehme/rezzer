@@ -101,6 +101,14 @@ pub(super) fn read(
 ) -> Reading {
     let mut out = Reading::default();
     if !geometry || flow.runs.is_empty() {
+        // The check boxes keep the labels beside them: no field pass weighs them here.
+        if let Some(items) = drawn.items {
+            out.labels = items
+                .field_labels
+                .iter()
+                .map(|l| (l.field, l.words.clone()))
+                .collect();
+        }
         return out;
     }
     let mut copy = flow.copied();
@@ -262,6 +270,13 @@ pub(super) fn read(
     for (k, w) in found.skipped.into_iter().enumerate() {
         out.notes.push((by(k, mark.skipped), w, LossReason::Limit));
     }
+    // Where the notes of `found.uncertain` start among the notes: a note on a row of fields
+    // the last pass reads is taken out there (see below).
+    let uncertain_at = out.notes.len();
+    for (k, w) in found.uncertain.into_iter().enumerate() {
+        out.notes
+            .push((by(k, mark.uncertain), w, LossReason::Uncertain));
+    }
     // The grids, bands and regions refused without a note: one loss per kind and family.
     let (ruled_quiet, borderless_quiet): (Vec<_>, Vec<_>) = found
         .quiet
@@ -286,17 +301,16 @@ pub(super) fn read(
     // would say the opposite of the read.
     let after: std::collections::HashSet<u32> = copy.ids.iter().copied().collect();
     let read_now = |i: &u32| before.contains(i) && !after.contains(i);
-    let dropped: std::collections::HashSet<usize> = found
+    let mut dropped: Vec<usize> = found
         .row_notes
         .iter()
         .filter(|(_, ids)| !ids.is_empty() && ids.iter().all(read_now))
-        .map(|(k, _)| *k)
+        .map(|(k, _)| uncertain_at + *k)
         .collect();
-    for (k, w) in found.uncertain.into_iter().enumerate() {
-        if !dropped.contains(&k) {
-            out.notes
-                .push((by(k, mark.uncertain), w, LossReason::Uncertain));
-        }
+    dropped.sort_unstable();
+    dropped.dedup();
+    for k in dropped.into_iter().rev() {
+        out.notes.remove(k);
     }
     out.left = copy;
     out
