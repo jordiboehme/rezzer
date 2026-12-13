@@ -1451,6 +1451,8 @@ pub(crate) fn read_page(
     // letters (a number or a sign beside a box is no name of it).
     let (mut names, parts): (Vec<_>, Vec<_>) = named.into_iter().unzip();
     let mut labels: Vec<BoxLabel> = Vec::new();
+    // The glyphs of the names the boxes keep, taken out of the page's glyphs below.
+    let mut gone = vec![false; glyphs.len()];
     {
         let texts = Texts { text, actuals };
         // A name over or under a box that a text field shows nearer, or as near, is no name
@@ -1508,13 +1510,12 @@ pub(crate) fn read_page(
             }
         }
         // A box that keeps its name over or under it writes it after its state: the page's
-        // print of the name is no text of its own, as a glyph that ticks a box is not. A box
-        // that loses it is written alone, and the page's print stays.
+        // print of the name is no text and no ink of its own, as a glyph that ticks a box is
+        // not. A box that loses it is written alone, and the page's print stays.
         for (k, list) in parts.iter().enumerate() {
             if kept[k] {
                 for &i in list.iter().flat_map(|p| &p.1) {
-                    glyphs[i].len = 0;
-                    glyphs[i].actual = None;
+                    gone[i] = true;
                 }
             } else {
                 names[k] = None;
@@ -1579,6 +1580,24 @@ pub(crate) fn read_page(
                 link: None,
             },
         ));
+    }
+    // The glyphs of the names kept go, and each place moves back by those gone before it.
+    if gone.iter().any(|g| *g) {
+        let mut before = Vec::with_capacity(gone.len() + 1);
+        let mut n = 0;
+        for g in &gone {
+            before.push(n);
+            n += usize::from(*g);
+        }
+        before.push(n);
+        for a in &mut added {
+            a.0 -= before[a.0.min(gone.len())];
+        }
+        let mut k = 0;
+        glyphs.retain(|_| {
+            k += 1;
+            !gone.get(k - 1).copied().unwrap_or(false)
+        });
     }
     // From the last place to the first, so each place still names the glyph it was taken at.
     added.sort_by_key(|a| std::cmp::Reverse(a.0));
