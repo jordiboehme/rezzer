@@ -832,7 +832,8 @@ pub(crate) fn glyph_ink(g: &Gl, cap: Option<f32>) -> Bounds {
 /// box: the text the box claims.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoxLabel {
-    pub field: u32,
+    /// `None` for a box the page only draws: it claims its text, and lists no label.
+    pub field: Option<u32>,
     pub words: String,
     pub claim: Option<([f32; 4], f32, [f32; 4])>,
     /// A name over or under the box that a text field shows nearer, or as near (see
@@ -861,7 +862,9 @@ fn ink_of(glyphs: &[Gl], ids: &[usize]) -> Option<[f32; 4]> {
 }
 
 /// Whether each of `boxes` keeps its name over or under it (`parts`: the lines of the name
-/// with their glyphs, the line next to the box first; none for a box named otherwise). One
+/// with their glyphs, the line next to the box first; none for a box named otherwise), and the
+/// box right under each column head of a grid its head (`heads`: the box, the head's text and
+/// its glyphs). One
 /// text names one field: the page's text fields among `fields` (see `crate::text::FieldBox`)
 /// weigh the name as the layout weighs a label (see `tables::field_values`): each line is a
 /// piece the box claims at the gap of the line next to it, against what the page shows of
@@ -874,6 +877,7 @@ fn names_kept(
     boxes: &[Bounds],
     sides: &[Label],
     parts: &[Vec<(String, Vec<usize>)>],
+    heads: &[(usize, &str, &[usize])],
     fields: &[crate::text::FieldBox],
     rules: &[crate::tables::Rule],
 ) -> Vec<bool> {
@@ -896,6 +900,12 @@ fn names_kept(
             if let Some(ink) = ink_of(glyphs, ids) {
                 lines.push((k, ink, words, ids, gap.max(0.0)));
             }
+        }
+    }
+    // A column head, claimed by the box right under it at the gap over that box.
+    for &(k, words, ids) in heads {
+        if let Some(ink) = ink_of(glyphs, ids) {
+            lines.push((k, ink, words, ids, (ink[1] - boxes[k].y1).max(0.0)));
         }
     }
     if lines.is_empty() {
@@ -1459,6 +1469,29 @@ pub(crate) fn read_page(
     // letters (a number or a sign beside a box is no name of it).
     let (mut names, parts): (Vec<_>, Vec<_>) = named.into_iter().unzip();
     let (parts, head_ids): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+    // The box right under each column head of a grid, the nearest of the boxes it names: it
+    // claims the head for them all.
+    let claimant: Vec<Option<usize>> = {
+        let gap_of = |o: usize| ink_of(glyphs, &head_ids[o]).map(|i| i[1] - found[o].bounds.y1);
+        let mut first: std::collections::HashMap<usize, usize> = Default::default();
+        for k in (0..found.len()).filter(|&k| sides[k].0 == Label::Heads) {
+            let Some(&h) = head_ids[k].first() else {
+                continue;
+            };
+            let at = first.entry(h).or_insert(k);
+            if gap_of(k).zip(gap_of(*at)).is_some_and(|(g, best)| g < best) {
+                *at = k;
+            }
+        }
+        (0..found.len())
+            .map(|k| {
+                let h = head_ids[k].first()?;
+                (sides[k].0 == Label::Heads)
+                    .then(|| first.get(h).copied())
+                    .flatten()
+            })
+            .collect()
+    };
     let mut labels: Vec<BoxLabel> = Vec::new();
     // The glyphs of the names the boxes keep, taken out of the page's glyphs below.
     let mut gone = vec![false; glyphs.len()];
@@ -1466,38 +1499,41 @@ pub(crate) fn read_page(
         let texts = Texts { text, actuals };
         // A name over or under a box that a text field shows nearer, or as near, is no name
         // of the box (one text names one field).
-        let kept = names_kept(
+        let heads: Vec<(usize, &str, &[usize])> = (0..found.len())
+            .filter(|&k| claimant[k] == Some(k))
+            .filter_map(|k| Some((k, names[k].as_deref()?, head_ids[k].as_slice())))
+            .collect();
+        let mut kept = names_kept(
             glyphs,
             &texts,
             &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
             &sides.iter().map(|s| s.0).collect::<Vec<_>>(),
             &parts,
+            &heads,
             input.fields,
             input.rules,
         );
+        // A column head a text field takes names no box of its column.
+        for k in 0..found.len() {
+            if let Some(c) = claimant[k] {
+                kept[k] = kept[c];
+            }
+        }
         for (k, ((t, (side, near)), name)) in found.iter().zip(&sides).zip(&names).enumerate() {
-            let Some(&(_, _, Some(field))) = input.known.iter().find(|(k, _, _)| *k == t.bounds)
-            else {
-                continue;
-            };
+            // A box the page only draws has no field, but its claim keeps its text from a
+            // text field all the same.
+            let field = input
+                .known
+                .iter()
+                .find(|(k, _, _)| *k == t.bounds)
+                .and_then(|k| k.2);
             let b = t.bounds;
             let (words, claim) = match (side, near) {
                 // The head of a column is claimed by the box right under it, the nearest of
-                // its column: a text field as near or nearer takes it from that box.
+                // its column: a text field as near or nearer takes it from them all.
                 (Label::Heads, _) => {
-                    let head = &head_ids[k];
-                    let gap_of =
-                        |o: usize| ink_of(glyphs, &head_ids[o]).map(|i| i[1] - found[o].bounds.y1);
-                    let nearest = !head.is_empty()
-                        && (0..found.len())
-                            .filter(|&o| o != k && head_ids[o].first() == head.first())
-                            .all(|o| {
-                                gap_of(o)
-                                    .zip(gap_of(k))
-                                    .is_none_or(|(g, h)| h < g || (h == g && k < o))
-                            });
-                    let claim = ink_of(glyphs, head)
-                        .filter(|_| nearest)
+                    let claim = ink_of(glyphs, &head_ids[k])
+                        .filter(|_| claimant[k] == Some(k))
                         .map(|ink| (ink, (ink[1] - b.y1).max(0.0)));
                     (name.clone(), claim)
                 }
@@ -1527,7 +1563,9 @@ pub(crate) fn read_page(
                 }
                 _ => (None, None),
             };
-            if let Some(w) = words.filter(|w| w.chars().any(char::is_alphabetic)) {
+            if let Some(w) = words.filter(|w| w.chars().any(char::is_alphabetic))
+                && (field.is_some() || claim.is_some())
+            {
                 labels.push(BoxLabel {
                     field,
                     words: w,

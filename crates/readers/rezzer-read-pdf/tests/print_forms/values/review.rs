@@ -1024,9 +1024,18 @@ fn a_far_line_of_a_box_name_that_no_field_takes_stays_with_the_name() {
         ("Check2", ["Vorn", "tarnel"]),
         ("Check3", ["Tarn-side", "quill pay"]),
     ];
-    for scale in [1.0f32, 1.3] {
-        let at = |v: f32| 590.0 + (v - 590.0) * scale;
+    // Also mirrored: the names under their boxes, the text field under them.
+    for (scale, under) in [(1.0f32, false), (1.3, false), (0.9, true)] {
         let size = 5.5 * scale;
+        let at = |v: f32| 590.0 + (v - 590.0) * scale;
+        // A baseline mirrored about the middle of the boxes keeps the ink's gaps.
+        let base = |v: f32| {
+            if under {
+                at(1168.0 - v) - 0.52 * size
+            } else {
+                at(v)
+            }
+        };
         let mut s = Sheet::default();
         for (k, (field, [a, b])) in names.iter().enumerate() {
             let x = 80.0 + 60.0 * scale * k as f32;
@@ -1038,23 +1047,33 @@ fn a_far_line_of_a_box_name_that_no_field_takes_stays_with_the_name() {
                 Some("Off"),
             ));
             let mid = |w: &str| x + side / 2.0 - 1.4 * scale * w.len() as f32;
-            s.content += &text(size, mid(a), at(596.5), a);
-            s.content += &text(size, mid(b), at(590.5), b);
+            s.content += &text(size, mid(a), base(596.5), a);
+            s.content += &text(size, mid(b), base(590.5), b);
         }
+        let rect = if under {
+            [60.0, at(553.5), 300.0, at(565.5)]
+        } else {
+            [60.0, at(602.5), 300.0, at(614.5)]
+        };
         s.widgets.push(Widget {
             name: "Text1",
             kind: "Tx",
             value: None,
-            rect: [60.0, at(602.5), 300.0, at(614.5)],
+            rect,
             shows: None,
             extra: String::new(),
             da: None,
         });
         let out = read(&sheets(&[s]));
         let md = common::markdown(&out);
-        let at = format!("scale {scale}\n{md}");
+        let at = format!("scale {scale}, under {under}\n{md}");
         for (field, [a, b]) in names {
-            let name = format!("{a} {b}");
+            // Under the box, the line next to it is read first.
+            let name = if under {
+                format!("{b} {a}")
+            } else {
+                format!("{a} {b}")
+            };
             assert!(md.contains(&format!("[ ] {name}")), "{at}");
             assert_eq!(
                 form_cell(&md, field, "Label").as_deref(),
@@ -1113,5 +1132,106 @@ fn a_column_head_of_check_boxes_labels_no_text_field() {
             Some(head),
             "{md}"
         );
+    }
+}
+
+/// The grid of check boxes of [`a_column_head_of_check_boxes_labels_no_text_field`] with the
+/// text field's rule 1 point over the column heads (probe u5d): the text field takes the
+/// heads, and the boxes of their columns are written alone, in the text and in the Form table
+/// (one text labels one field). Also at another scale.
+#[test]
+fn a_column_head_a_text_field_takes_names_no_box() {
+    for scale in [1.0f32, 1.3] {
+        let at = |v: f32| 692.0 + (v - 692.0) * scale;
+        let ax = |v: f32| 40.0 + (v - 40.0) * scale;
+        let size = SMALL * scale;
+        let mut s = Sheet::default();
+        for (x, head) in [(200.0, "Yarn"), (240.0, "Norn")] {
+            s.content += &text(size, ax(x), at(700.0), head);
+        }
+        s.content += &line(ax(190.0), ax(280.0), at(706.0));
+        s.widgets.push(Widget::text(
+            "Text9",
+            [ax(190.0), at(706.0), ax(280.0), at(706.0) + 14.0],
+            "Zorn",
+        ));
+        let mut boxes = Vec::new();
+        for (r, row) in ["Arnplan", "Belplan", "Corplan"].iter().enumerate() {
+            let y = 684.0 - 14.0 * r as f32;
+            s.content += &text(size, ax(60.0), at(y + 1.0), row);
+            for (c, x) in [200.0, 240.0].iter().enumerate() {
+                let name = ["C00", "C01", "C10", "C11", "C20", "C21"][2 * r + c];
+                boxes.push(name);
+                s.widgets.push(check(
+                    name,
+                    [ax(*x), at(y), ax(*x) + 8.0 * scale, at(y) + 8.0 * scale],
+                    Some("Off"),
+                    Some("Off"),
+                ));
+            }
+        }
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}\n{md}");
+        for name in boxes {
+            assert_eq!(
+                form_cell(&md, name, "Label").unwrap_or_default(),
+                "",
+                "{name}: {at}"
+            );
+        }
+        for head in ["Yarn", "Norn"] {
+            assert!(!md.contains(&format!("] {head}")), "{at}");
+            assert_eq!(times(&out, head), 1, "{at}");
+        }
+        assert!(
+            ["Yarn", "Norn"].contains(
+                &form_cell(&md, "Text9", "Label")
+                    .unwrap_or_default()
+                    .as_str()
+            ),
+            "{at}"
+        );
+    }
+}
+
+/// Two squares the page only draws (no form field), each with its name 0.6 points over it,
+/// and a text field whose rule stands as near over the first name (probe u4g): the name
+/// labels neither, and the square is written alone. With the text field 7 points away, the
+/// square keeps its name and the text field gets none. Also at another scale.
+#[test]
+fn a_drawn_check_box_name_as_near_to_a_text_field_labels_neither() {
+    for (scale, far) in [(1.0f32, false), (1.0, true), (1.3, false)] {
+        let at = |v: f32| 700.0 + (v - 700.0) * scale;
+        let ax = |v: f32| 40.0 + (v - 40.0) * scale;
+        let size = SMALL * scale;
+        let mut s = Sheet::default();
+        for (j, name) in ["Arnplan", "Belplan"].iter().enumerate() {
+            let x = ax(60.0 + 100.0 * j as f32);
+            let side = 8.0 * scale;
+            s.content += &format!("q 0.5 w {x} {} {side} {side} re S Q\n", at(700.0));
+            s.content += &text(size, x, at(710.0), name);
+        }
+        // The name's ink tops 0.56 points under the rule (tie) or 7 points (far).
+        let rule = at(710.0) + 0.72 * size + if far { 7.0 * scale } else { 0.56 * scale };
+        s.content += &line(ax(55.0), ax(130.0), rule);
+        s.widgets.push(Widget::text(
+            "T1",
+            [ax(55.0), rule, ax(130.0), rule + 14.0],
+            "Quill",
+        ));
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}, far {far}\n{md}");
+        assert_eq!(
+            form_cell(&md, "T1", "Label").unwrap_or_default(),
+            "",
+            "{at}"
+        );
+        assert_eq!(label_of(&out, "Quill"), None, "{at}");
+        assert_eq!(times(&out, "Arnplan"), 1, "{at}");
+        assert_eq!(times(&out, "Belplan"), 1, "{at}");
+        assert!(md.contains("[ ] Belplan"), "{at}");
+        assert_eq!(md.contains("[ ] Arnplan"), far, "{at}");
     }
 }

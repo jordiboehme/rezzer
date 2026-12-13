@@ -272,13 +272,23 @@ pub(crate) fn field_values(
     let read = |boxes: &[Known]| {
         // The claim on a run: the check box (its place among `boxes`) whose label holds the
         // run's middle, the gap to it and the box's field.
+        // A check box the page only draws is no field: it weighs after the boxes, by its
+        // place among `drawn`.
+        let drawn: Vec<[f32; 4]> = claims
+            .iter()
+            .filter_map(|c| c.claim.map(|c| c.2))
+            .filter(|b| !boxes.iter().any(|f| f.mark && f.b == *b))
+            .collect();
         let claim_of = |r: &Run| {
             claims.iter().find_map(|c| {
                 let (ink, gap, b) = c.claim?;
                 if !holds(&ink, middle(r)) {
                     return None;
                 }
-                let k = boxes.iter().position(|f| f.mark && f.b == b)?;
+                let k = boxes
+                    .iter()
+                    .position(|f| f.mark && f.b == b)
+                    .or_else(|| Some(boxes.len() + drawn.iter().position(|d| *d == b)?))?;
                 Some((k, gap, c.field))
             })
         };
@@ -357,15 +367,26 @@ pub(crate) fn field_values(
                 }
             })
             .collect();
+        let mut engine = engine;
+        engine.extend(drawn.iter().map(|b| EngineBox {
+            b: layoutregions::Bounds {
+                x0: b[0],
+                y0: b[1],
+                x1: b[2],
+                y1: b[3],
+            },
+            mark: true,
+        }));
         let (found, owner) = field_labels_owned(&engine, &pieces);
         let found: Vec<Option<(Side, Vec<usize>)>> = found
             .into_iter()
+            .take(boxes.len())
             .map(|f| f.map(|(s, ids)| (s, ids.into_iter().map(|p| piece_of[p]).collect())))
             .collect();
         // The claimed fields whose text went to another box, or to neither of two as near.
         let mut lost: Vec<u32> = Vec::new();
         for (p, &i) in piece_of.iter().enumerate() {
-            if let Some((k, _, field)) = claim_of(&flow.runs[i])
+            if let Some((k, _, Some(field))) = claim_of(&flow.runs[i])
                 && owner[p] != Went::Box(k)
                 && owner[p] != Went::Free
                 && !lost.contains(&field)

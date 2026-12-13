@@ -120,8 +120,8 @@ pub(super) fn read(
             items
                 .field_labels
                 .iter()
-                .filter(|l| !l.lost && !read.lost.contains(&l.field))
-                .map(|l| (l.field, l.words.clone())),
+                .filter(|l| !l.lost && l.field.is_none_or(|f| !read.lost.contains(&f)))
+                .filter_map(|l| Some((l.field?, l.words.clone()))),
         );
         if geometry {
             out.tables.extend(read.tables);
