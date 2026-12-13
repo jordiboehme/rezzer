@@ -472,8 +472,8 @@ fn ground_of(b: &Bounds, fills: &[(usize, &Fill)], nest: f32) -> Ground {
 
 /// The text of the glyphs of the phrase that holds the text glyph `k` on its line: its
 /// neighbours on the line as long as the gap to the next is under 0.6 of its size (see
-/// [`run_of`]), with the left and right end of its ink. `None` when the phrase reaches out of
-/// `x0..x1` (a heading over the box, not the head of its column).
+/// [`run_of`]), with the left and right end of its ink and its glyphs. `None` when the phrase
+/// reaches out of `x0..x1` (a heading over the box, not the head of its column).
 fn phrase(
     glyphs: &[Gl],
     texts: &Texts<'_>,
@@ -481,7 +481,7 @@ fn phrase(
     band: f32,
     k: usize,
     range: (f32, f32),
-) -> Option<(String, f32, f32)> {
+) -> Option<Phrase> {
     // Words of a phrase stand a space apart (a quarter of a size); the heads of two columns
     // stand farther apart than two spaces.
     run_of(glyphs, texts, line_of, band, k, range, ticks::WORD_GAP)
@@ -513,8 +513,8 @@ fn line_with(
 }
 
 /// The text of the glyphs around the text glyph `k` on its line, as long as the gap to the
-/// next is at most `share` of its size, with the left and right end of their ink; `None` when
-/// they reach out of `x0..x1`.
+/// next is at most `share` of its size, with the left and right end of their ink and the
+/// glyphs; `None` when they reach out of `x0..x1`.
 fn run_of(
     glyphs: &[Gl],
     texts: &Texts<'_>,
@@ -523,7 +523,7 @@ fn run_of(
     k: usize,
     (x0, x1): (f32, f32),
     share: f32,
-) -> Option<(String, f32, f32)> {
+) -> Option<Phrase> {
     let g = &glyphs[k];
     let line = line_with(glyphs, line_of, band, k);
     let end = |o: &Gl| o.x + o.adv.unwrap_or(0.5 * o.size).max(0.0);
@@ -548,8 +548,11 @@ fn run_of(
         }
         out.push_str(texts.of(o).trim());
     }
-    (!out.is_empty()).then_some((out, left, right))
+    (!out.is_empty()).then(|| (out, left, right, line[first..=last].to_vec()))
 }
+
+/// The text of a phrase of a line, the left and right end of its ink, and its glyphs.
+type Phrase = (String, f32, f32, Vec<usize>);
 
 /// Two lines of one name stand at most this many of their sizes apart, baseline to baseline:
 /// type is set solid to loosely leaded (1 to 1.4 sizes). A heading over the names, or a row of
@@ -578,6 +581,9 @@ struct Stacked {
     whole: Option<String>,
     /// The lines of the whole name.
     lines: usize,
+    /// The text and the glyphs of each line of the whole name, the line next to the box
+    /// first; empty when the name is unsure.
+    parts: Vec<(String, Vec<usize>)>,
 }
 
 /// The label of a box over it (`over`) or under it, from the text glyph `k` next to the box:
@@ -605,8 +611,9 @@ fn stacked(
     over: bool,
     reach: f32,
 ) -> Option<Stacked> {
-    let (first, mut left, mut right) = phrase(glyphs, texts, line_of, band, k, range)?;
+    let (first, mut left, mut right, first_ids) = phrase(glyphs, texts, line_of, band, k, range)?;
     let mut parts = vec![first.clone()];
+    let mut ids = vec![first_ids];
     let mut at = k;
     let mut pitch: Option<f32> = None;
     let at_band = |y: f32| (y / band).floor() as i64;
@@ -649,7 +656,7 @@ fn stacked(
         {
             break Some(parts);
         }
-        let Some((p, l, r)) = phrase(glyphs, texts, line_of, band, next, more) else {
+        let Some((p, l, r, more_ids)) = phrase(glyphs, texts, line_of, band, next, more) else {
             break None;
         };
         let slack = NAME_ALIGN * g.size;
@@ -667,11 +674,16 @@ fn stacked(
             break None;
         }
         parts.push(p);
+        ids.push(more_ids);
         (left, right) = (l, r);
         pitch = Some(step);
         at = next;
     };
     let lines = whole.as_ref().map_or(1, Vec::len);
+    let parts = match &whole {
+        Some(w) => w.iter().cloned().zip(ids).collect(),
+        None => Vec::new(),
+    };
     let whole = whole.map(|mut parts| {
         if over {
             parts.reverse();
@@ -682,6 +694,7 @@ fn stacked(
         first,
         whole,
         lines,
+        parts,
     })
 }
 
@@ -726,6 +739,11 @@ pub(crate) struct TickInput<'a> {
     /// off, or `None` when the form disagrees with itself) and their field: boxes known by the
     /// form, written with their labels as drawn boxes are.
     pub known: &'a [crate::values::KnownBox],
+    /// The boxes of the page's form fields, flattened ones too, and the lines and boxes the
+    /// page draws: a text field that shows nearer to a name over or under a box than the box
+    /// takes it (see [`names_kept`]).
+    pub fields: &'a [crate::text::FieldBox],
+    pub rules: &'a [crate::tables::Rule],
 }
 
 /// The visible glyphs among `glyphs` that may tick a box: a cross or check mark ([`is_tick`])
@@ -804,14 +822,163 @@ pub(crate) fn glyph_ink(g: &Gl, cap: Option<f32>) -> Bounds {
     }
 }
 
-/// The label printed beside a form's check box or option button (see [`read_page`]): its
-/// field by its index in the form, its words, and for a label beside the box (not a name over
-/// or under it) the ink of its words, its gap to the box and the box: the text the box claims.
+/// The label printed beside a form's check box or option button, or its name over or under
+/// it (see [`read_page`]): its field by its index in the form, its words, and while the page
+/// still prints the text apart from the box, the ink of its words, its gap to the box and the
+/// box: the text the box claims.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoxLabel {
     pub field: u32,
     pub words: String,
     pub claim: Option<([f32; 4], f32, [f32; 4])>,
+    /// A name over or under the box that a text field shows nearer, or as near (see
+    /// [`names_kept`]): the box keeps no label, and the claim only keeps the text from the
+    /// text field when the layout weighs it as near to both.
+    pub lost: bool,
+}
+
+/// The ink of the glyphs `ids`, from a fifth of a size under the baseline to the cap height
+/// over it, as the layout takes the ink of a run.
+fn ink_of(glyphs: &[Gl], ids: &[usize]) -> Option<[f32; 4]> {
+    ids.iter()
+        .map(|&k| {
+            let g = &glyphs[k];
+            let end = g.x + g.adv.unwrap_or(0.5 * g.size).max(0.0);
+            [g.x, g.y - 0.2 * g.size, end, g.y + CAP * g.size]
+        })
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+}
+
+/// Whether each of `boxes` keeps its name over or under it (`parts`: the lines of the name
+/// with their glyphs, the line next to the box first; none for a box named otherwise). One
+/// text names one field: the page's text fields among `fields` (see `crate::text::FieldBox`)
+/// weigh the name as the layout weighs a label (see `tables::field_values`): each line is a
+/// piece the box claims at the gap of the line next to it, against what the page shows of
+/// each text field (`rules`, and the ink of its value). A box keeps its name when no line of
+/// it goes to a text field or to neither of two as near.
+#[allow(clippy::too_many_arguments)]
+fn names_kept(
+    glyphs: &[Gl],
+    texts: &Texts<'_>,
+    boxes: &[Bounds],
+    sides: &[Label],
+    parts: &[Vec<(String, Vec<usize>)>],
+    fields: &[crate::text::FieldBox],
+    rules: &[crate::tables::Rule],
+) -> Vec<bool> {
+    use layoutregions::extract::pairs::fields::{FieldBox as EngineBox, Piece, Went};
+    let mut kept = vec![true; boxes.len()];
+    // The pieces of each name: the box, the ink of the line, its text, its glyphs, the gap.
+    type Line<'a> = (usize, [f32; 4], &'a str, &'a [usize], f32);
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    for (k, (b, list)) in boxes.iter().zip(parts).enumerate() {
+        let over = match sides[k] {
+            Label::Over => true,
+            Label::Under => false,
+            _ => continue,
+        };
+        let Some(next) = list.first().and_then(|(_, ids)| ink_of(glyphs, ids)) else {
+            continue;
+        };
+        let gap = if over { next[1] - b.y1 } else { b.y0 - next[3] };
+        for (words, ids) in list {
+            if let Some(ink) = ink_of(glyphs, ids) {
+                lines.push((k, ink, words, ids, gap.max(0.0)));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return kept;
+    }
+    // Only the text fields a name may label: within the label reach of its ink.
+    let near = |f: &[f32; 4]| {
+        lines.iter().any(|(_, ink, _, ids, _)| {
+            let size = ids.iter().map(|&i| glyphs[i].size).fold(0.0f32, f32::max);
+            let reach = ticks::LABEL_REACH * size;
+            f[0] < ink[2] + reach
+                && f[2] > ink[0] - reach
+                && f[1] < ink[3] + reach
+                && f[3] > ink[1] - reach
+        })
+    };
+    let text_fields: Vec<[f32; 4]> = fields
+        .iter()
+        .filter(|f| !f.mark && near(&f.b))
+        .map(|f| f.b)
+        .collect();
+    crate::work::add(fields.len() as u64 + lines.len() as u64);
+    if text_fields.is_empty() {
+        return kept;
+    }
+    // The ink of the value in each text field, as the layout takes it from the runs in it.
+    let value_ink = |f: &[f32; 4]| {
+        crate::work::add(glyphs.len() as u64);
+        let inside: Vec<usize> = glyphs
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| {
+                let w = g.adv.unwrap_or(0.5 * g.size).max(0.0);
+                let (x, y) = (g.x + 0.5 * w, g.y + 0.25 * g.size);
+                !g.invisible
+                    && g.len > 0
+                    && !texts.of(g).trim().is_empty()
+                    && x >= f[0]
+                    && x <= f[2]
+                    && y >= f[1]
+                    && y <= f[3]
+            })
+            .map(|(i, _)| i)
+            .collect();
+        ink_of(glyphs, &inside)
+    };
+    let bounds = |b: [f32; 4]| Bounds {
+        x0: b[0],
+        y0: b[1],
+        x1: b[2],
+        y1: b[3],
+    };
+    let mut engine: Vec<EngineBox> = boxes
+        .iter()
+        .map(|b| EngineBox { b: *b, mark: true })
+        .collect();
+    engine.extend(
+        crate::tables::shown_boxes(&text_fields, value_ink, rules)
+            .into_iter()
+            .map(|b| EngineBox {
+                b: bounds(b),
+                mark: false,
+            }),
+    );
+    let pieces: Vec<Piece> = lines
+        .iter()
+        .map(|&(k, ink, words, ids, gap)| {
+            let t = words.trim();
+            Piece {
+                b: bounds(ink),
+                size: ids.iter().map(|&i| glyphs[i].size).fold(0.0f32, f32::max),
+                bold: ids.iter().any(|&i| glyphs[i].bold),
+                chars: t.chars().count(),
+                words: t.split_whitespace().count(),
+                colon: t.ends_with(':'),
+                numeric: !t.chars().any(char::is_alphabetic),
+                claim: Some((k, gap)),
+            }
+        })
+        .collect();
+    let (_, owner) = layoutregions::extract::pairs::fields::field_labels_owned(&engine, &pieces);
+    for (&(k, ..), went) in lines.iter().zip(owner) {
+        if went != Went::Box(k) && went != Went::Free {
+            kept[k] = false;
+        }
+    }
+    kept
 }
 
 /// Reads the check boxes of a page and puts each into its glyphs: a glyph that ticks a box
@@ -1040,6 +1207,8 @@ pub(crate) fn read_page(
         // The lines of the name of each box, and the head line alone of a box of a grid.
         let mut lines = vec![0usize; bounds.len()];
         let mut firsts: Vec<Option<String>> = vec![None; bounds.len()];
+        // The lines of the name over or under each box, with their glyphs.
+        let mut parts: Vec<Vec<(String, Vec<usize>)>> = vec![Vec::new(); bounds.len()];
         for (k, ((side, head), t)) in sides.iter().zip(&heads).zip(bounds).enumerate() {
             let b = t;
             // The name may reach to the next box of the row on each side, not over it (forms
@@ -1093,6 +1262,7 @@ pub(crate) fn read_page(
                     )
                     .and_then(|s| {
                         lines[k] = s.lines;
+                        parts[k] = s.parts;
                         s.whole
                     });
                     if name.is_none() {
@@ -1131,11 +1301,13 @@ pub(crate) fn read_page(
                 sides[k].0 = Label::None;
                 heads[k] = None;
                 names[k] = None;
+                parts[k].clear();
             }
         }
-        (sides, names)
+        (sides, names, parts)
     };
-    let (mut sides, mut names) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
+    let (mut sides, mut names, mut parts) =
+        label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
     // A filled square is a ticked box only in a set of options: its set stands on one row, or
     // down one column at an even pitch (see [`ticks::aligned`]), each box of it has a label or
     // heads, and it holds an empty box for each filled one at least. Else the filled squares
@@ -1190,7 +1362,7 @@ pub(crate) fn read_page(
             if found.is_empty() {
                 return Vec::new();
             }
-            (sides, names) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
+            (sides, names, parts) = label(&found.iter().map(|t| t.bounds).collect::<Vec<_>>());
         }
     }
     // An empty square without a label is weak evidence of a check box: it may be an ornament,
@@ -1221,9 +1393,9 @@ pub(crate) fn read_page(
     drop(ink);
     let before = found.len();
     let mut left = 0;
-    let (found, (sides, names)): (Vec<_>, (Vec<_>, Vec<_>)) = found
+    let (found, (sides, named)): (Vec<_>, (Vec<_>, Vec<_>)) = found
         .into_iter()
-        .zip(sides.into_iter().zip(names))
+        .zip(sides.into_iter().zip(names.into_iter().zip(parts)))
         .enumerate()
         .filter(|(k, (t, (s, _)))| {
             let keep =
@@ -1270,10 +1442,22 @@ pub(crate) fn read_page(
     // runs of its line where the drawing does not (a value set beside it in a data layer).
     // The label of each form box beside it, for the form's list of fields: a text with
     // letters (a number or a sign beside a box is no name of it).
+    let (mut names, parts): (Vec<_>, Vec<_>) = named.into_iter().unzip();
     let mut labels: Vec<BoxLabel> = Vec::new();
     {
         let texts = Texts { text, actuals };
-        for ((t, (side, near)), name) in found.iter().zip(&sides).zip(&names) {
+        // A name over or under a box that a text field shows nearer, or as near, is no name
+        // of the box (one text names one field).
+        let kept = names_kept(
+            glyphs,
+            &texts,
+            &found.iter().map(|t| t.bounds).collect::<Vec<_>>(),
+            &sides.iter().map(|s| s.0).collect::<Vec<_>>(),
+            &parts,
+            input.fields,
+            input.rules,
+        );
+        for (k, ((t, (side, near)), name)) in found.iter().zip(&sides).zip(&names).enumerate() {
             let Some(&(_, _, Some(field))) = input.known.iter().find(|(k, _, _)| *k == t.bounds)
             else {
                 continue;
@@ -1287,6 +1471,24 @@ pub(crate) fn read_page(
                     let gap = if right { ink[0] - b.x1 } else { b.x0 - ink[2] };
                     (Some(w), Some((ink, gap.max(0.0))))
                 }
+                // A name the box keeps is written with it alone (see below); one it loses
+                // stays where the page prints it, claimed for the layout's weighing.
+                (Label::Over | Label::Under, _) => {
+                    let ids: Vec<usize> = parts[k].iter().flat_map(|p| p.1.clone()).collect();
+                    let next = parts[k].first().and_then(|p| ink_of(glyphs, &p.1));
+                    let claim = match (kept[k], ink_of(glyphs, &ids), next) {
+                        (false, Some(ink), Some(next)) => {
+                            let gap = if *side == Label::Over {
+                                next[1] - b.y1
+                            } else {
+                                b.y0 - next[3]
+                            };
+                            Some((ink, gap.max(0.0)))
+                        }
+                        _ => None,
+                    };
+                    (name.clone(), claim)
+                }
                 _ => (None, None),
             };
             if let Some(w) = words.filter(|w| w.chars().any(char::is_alphabetic)) {
@@ -1294,7 +1496,21 @@ pub(crate) fn read_page(
                     field,
                     words: w,
                     claim: claim.map(|(ink, gap)| (ink, gap, [b.x0, b.y0, b.x1, b.y1])),
+                    lost: !kept[k],
                 });
+            }
+        }
+        // A box that keeps its name over or under it writes it after its state: the page's
+        // print of the name is no text of its own, as a glyph that ticks a box is not. A box
+        // that loses it is written alone, and the page's print stays.
+        for (k, list) in parts.iter().enumerate() {
+            if kept[k] {
+                for &i in list.iter().flat_map(|p| &p.1) {
+                    glyphs[i].len = 0;
+                    glyphs[i].actual = None;
+                }
+            } else {
+                names[k] = None;
             }
         }
     }

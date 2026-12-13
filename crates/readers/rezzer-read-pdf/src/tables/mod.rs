@@ -38,7 +38,8 @@ use layoutregions::extract::table::caption::{
 };
 
 pub(crate) use pairs::{
-    BoxTitle, Frame, box_pairs, field_frames, field_values, form_drawn, underlined_titles,
+    BoxTitle, Frame, box_pairs, field_frames, field_values, form_drawn, shown_boxes,
+    underlined_titles,
 };
 pub(crate) use tagged::{MARK_RISE, MARK_SIZE, Tables, marks, tagged};
 

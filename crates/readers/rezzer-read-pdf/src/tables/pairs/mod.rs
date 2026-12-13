@@ -29,7 +29,7 @@ use layoutregions::extract::pairs::{
 use super::*;
 
 pub(crate) use boxes::box_pairs;
-pub(crate) use fields::field_values;
+pub(crate) use fields::{field_values, shown_boxes};
 pub(in crate::tables) use strips::titles_over_values;
 pub(crate) use strips::{Frame, field_frames, form_drawn};
 pub(super) use strips::{

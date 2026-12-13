@@ -1235,6 +1235,8 @@ impl<'p, 'a> PageReader<'p, 'a> {
                 upright,
                 widgets: &fields,
                 known: &widget_marks,
+                fields: &field_boxes,
+                rules: &dev.rules,
             },
             &mut dev.glyphs,
             &mut dev.text,

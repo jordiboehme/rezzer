@@ -818,3 +818,197 @@ fn a_field_read_from_the_drawing_is_not_named_as_not_read() {
         );
     }
 }
+
+const NAMES: [(&str, &str, &str, &str); 3] = [
+    ("Arnplan", "Quill", "Text1", "Check1"),
+    ("Belplan", "Vorn", "Text2", "Check2"),
+    ("Corplan", "Wexa", "Text3", "Check3"),
+];
+
+/// A row of three text fields, each on its rule, and a row of three check boxes, each with
+/// its name printed right over it (`under` false: the boxes under the text fields) or right
+/// under it (`under`: the boxes over the text fields), the name `near` points from its check
+/// box and `far` points from what the page shows of its text field. All at `scale` around a
+/// point of the page; the values keep their size.
+fn names_by_boxes(scale: f32, under: bool, near: f32, far: f32) -> Sheet {
+    let at = |v: f32| 692.0 + (v - 692.0) * scale;
+    let ax = |v: f32| 40.0 + (v - 40.0) * scale;
+    let size = SMALL * scale;
+    let (descent, cap) = (0.2 * size, 0.72 * size);
+    let mut s = Sheet::default();
+    for (k, (name, value, text_field, check_box)) in NAMES.iter().enumerate() {
+        let x = ax(60.0 + 120.0 * k as f32);
+        let w = 100.0 * scale;
+        let side = 8.0 * scale;
+        let bx = x + 30.0 * scale;
+        let on = k == 1;
+        let state = Some(if on { "Yes" } else { "Off" });
+        if under {
+            // The box over its name, the text field under the name.
+            let top = at(698.0);
+            let b = [bx, top - side, bx + side, top];
+            let base = b[1] - near - cap;
+            s.widgets.push(check(check_box, b, state, state));
+            s.content += &text(size, x + 20.0 * scale, base, name);
+            // The page shows the text field down to its rule and up to the ink of its value
+            // (the value 3.15 over the rule, its cap 0.72 of the value size).
+            let ink_top = base - descent - far;
+            let rule = ink_top - 3.15 - 0.72 * VALUE;
+            s.content += &line(x, x + w, rule);
+            s.widgets.push(Widget::text(
+                text_field,
+                [x, rule, x + w, rule + 14.0],
+                value,
+            ));
+        } else {
+            // The text field on its rule, the name under it, the box under the name.
+            let rule = at(692.0);
+            s.content += &line(x, x + w, rule);
+            s.widgets.push(Widget::text(
+                text_field,
+                [x, rule, x + w, rule + 14.0],
+                value,
+            ));
+            let base = rule - far - cap;
+            s.content += &text(size, x + 20.0 * scale, base, name);
+            let top = base - descent - near;
+            let b = [bx, top - side, bx + side, top];
+            s.widgets.push(check(check_box, b, state, state));
+        }
+    }
+    s
+}
+
+/// A check box name printed over or under its box, clearly nearer to the box than to a text
+/// field, is the check box's label alone: the text field gets no label, and the name is
+/// written once (re-review 3 T1, probe t1c: 0.6 points from the box, 7 from the text field).
+/// The same with the name under its box and at another scale.
+#[test]
+fn a_check_box_name_over_or_under_it_labels_no_text_field() {
+    for (scale, under) in [(1.0, false), (1.0, true), (1.4, false), (0.8, true)] {
+        let s = names_by_boxes(scale, under, 0.6 * scale, 7.0 * scale);
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}, under {under}\n{md}");
+        for (name, value, text_field, check_box) in NAMES {
+            assert_eq!(
+                form_cell(&md, check_box, "Label").as_deref(),
+                Some(name),
+                "{at}"
+            );
+            assert_eq!(
+                form_cell(&md, text_field, "Label").unwrap_or_default(),
+                "",
+                "{at}"
+            );
+            assert_eq!(label_of(&out, value), None, "{at}");
+            assert_eq!(times(&out, name), 1, "{at}");
+        }
+        for (k, state) in [(0, "[ ]"), (1, "[x]"), (2, "[ ]")] {
+            assert!(md.contains(&format!("{state} {}", NAMES[k].0)), "{at}");
+        }
+    }
+}
+
+/// The same name clearly nearer to the text field than to the check box is the text field's
+/// label: the pair stands, the check box is written alone, and the name once.
+#[test]
+fn a_check_box_name_nearer_to_a_text_field_is_the_text_fields() {
+    for (scale, under) in [(1.0, false), (1.0, true), (1.4, false)] {
+        let s = names_by_boxes(scale, under, 7.0 * scale, 0.6 * scale);
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}, under {under}\n{md}");
+        for (name, value, text_field, check_box) in NAMES {
+            assert_eq!(
+                form_cell(&md, check_box, "Label").unwrap_or_default(),
+                "",
+                "{at}"
+            );
+            assert_eq!(
+                form_cell(&md, text_field, "Label").as_deref(),
+                Some(name),
+                "{at}"
+            );
+            assert!(has_pair(&out, name, value), "{at}");
+            assert_eq!(times(&out, name), 1, "{at}");
+            assert!(!md.contains(&format!("] {name}")), "{at}");
+        }
+    }
+}
+
+/// A check box name as near to its box as to a text field labels neither, and is written
+/// once (re-review 3 T1, the tie of probes t1 and t1b).
+#[test]
+fn a_check_box_name_as_near_to_a_text_field_labels_neither() {
+    for (scale, under) in [(1.0, false), (1.0, true), (1.4, false)] {
+        let s = names_by_boxes(scale, under, 4.8 * scale, 4.8 * scale);
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}, under {under}\n{md}");
+        for (name, value, text_field, check_box) in NAMES {
+            assert_eq!(
+                form_cell(&md, check_box, "Label").unwrap_or_default(),
+                "",
+                "{at}"
+            );
+            assert_eq!(
+                form_cell(&md, text_field, "Label").unwrap_or_default(),
+                "",
+                "{at}"
+            );
+            assert_eq!(label_of(&out, value), None, "{at}");
+            assert_eq!(times(&out, name), 1, "{at}");
+            assert!(!md.contains(&format!("] {name}")), "{at}");
+        }
+    }
+}
+
+/// A page with a check box labelled beside it, a check box named over it and a text field
+/// labelled under it: each field gets its own label in the Form table, on the tagged page
+/// (where no field pass weighs the labels) as on its untagged copy (re-review 3 T2).
+#[test]
+fn each_field_kind_keeps_its_label_on_a_tagged_page_and_its_untagged_copy() {
+    let mut s = Sheet::default();
+    s.content += &text(BODY, 72.0, 681.0, "Send by post");
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 680.0, 68.0, 688.0],
+        Some("Yes"),
+        Some("Yes"),
+    ));
+    // A name over a box names it in a set of boxes (a lone box with a word over it is not
+    // read as named): two boxes, each with its name over it, on a row of their own.
+    for (name, x, words) in [("Check2", 200.0, "Pick up"), ("Check3", 260.0, "Drop off")] {
+        s.content += &text(BODY, x - 4.0, 661.0, words);
+        s.widgets.push(check(
+            name,
+            [x, 650.0, x + 8.0, 658.0],
+            Some("Off"),
+            Some("Off"),
+        ));
+    }
+    s.content += &line(60.0, 300.0, 600.0);
+    s.content += &under(60.0, 600.0, "Delivery town");
+    s.widgets
+        .push(Widget::text("Text1", [60.0, 600.0, 300.0, 614.0], "Quill"));
+    for tagged in [false, true] {
+        let out = read(&sheets_tagged(std::slice::from_ref(&s), tagged));
+        let md = common::markdown(&out);
+        let at = format!("tagged {tagged}\n{md}");
+        assert!(md.contains(&format!("tagged: {tagged}")), "{at}");
+        for (field, label) in [
+            ("Check1", "Send by post"),
+            ("Check2", "Pick up"),
+            ("Check3", "Drop off"),
+            ("Text1", "Delivery town"),
+        ] {
+            assert_eq!(
+                form_cell(&md, field, "Label").as_deref(),
+                Some(label),
+                "{field}: {at}"
+            );
+        }
+        assert_eq!(times(&out, "Pick up"), 1, "{at}");
+    }
+}

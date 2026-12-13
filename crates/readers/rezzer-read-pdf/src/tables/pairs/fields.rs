@@ -95,6 +95,18 @@ fn shown(b: &[f32; 4], ink: Option<[f32; 4]>, edges: &[(f32, f32, f32)]) -> [f32
     if y1 > y0 { [b[0], y0, b[2], y1] } else { *b }
 }
 
+/// What the page shows of each of the field boxes `boxes` (see [`shown`]) among the page's
+/// drawn lines and boxes `rules`, the ink of the value of each box given by `ink`: the boxes
+/// the check box reader weighs a name over or under a box against, as the field pass does.
+pub(crate) fn shown_boxes(
+    boxes: &[[f32; 4]],
+    ink: impl Fn(&[f32; 4]) -> Option<[f32; 4]>,
+    rules: &[Rule],
+) -> Vec<[f32; 4]> {
+    let edges = level_edges(rules);
+    boxes.iter().map(|b| shown(b, ink(b), &edges)).collect()
+}
+
 /// The middle of a run's ink, as the boxes of the page take it.
 fn middle(r: &Run) -> (f32, f32) {
     (r.x + r.w.max(0.0) / 2.0, r.y + 0.25 * r.size)

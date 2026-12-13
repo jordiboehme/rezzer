@@ -100,17 +100,6 @@ pub(super) fn read(
     stop: &dyn Fn() -> bool,
 ) -> Reading {
     let mut out = Reading::default();
-    if !geometry || flow.runs.is_empty() {
-        // The check boxes keep the labels beside them: no field pass weighs them here.
-        if let Some(items) = drawn.items {
-            out.labels = items
-                .field_labels
-                .iter()
-                .map(|l| (l.field, l.words.clone()))
-                .collect();
-        }
-        return out;
-    }
     let mut copy = flow.copied();
     // The values of form fields with the labels printed for them, first: the box of a value
     // is the strongest evidence the page has.
@@ -122,7 +111,8 @@ pub(super) fn read(
             drawn.rules,
             None,
         );
-        out.tables.extend(read.tables);
+        // The labels of the fields: on a page the tag tree places, only these, for the
+        // form's list (its tables stay the tag tree's).
         out.labels = read.labels;
         // The labels of the check boxes, but a text a text field is nearer to, or as near
         // to, is not a check box's label (one text names one field).
@@ -130,9 +120,15 @@ pub(super) fn read(
             items
                 .field_labels
                 .iter()
-                .filter(|l| !read.lost.contains(&l.field))
+                .filter(|l| !l.lost && !read.lost.contains(&l.field))
                 .map(|l| (l.field, l.words.clone())),
         );
+        if geometry {
+            out.tables.extend(read.tables);
+        }
+    }
+    if !geometry || flow.runs.is_empty() {
+        return out;
     }
     // The running headers and footers: one band of each per page; text the tag tree places is
     // content, wherever it stands.

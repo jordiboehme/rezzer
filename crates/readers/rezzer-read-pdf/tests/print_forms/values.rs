@@ -101,9 +101,21 @@ fn line(x0: f32, x1: f32, y: f32) -> String {
 
 /// The file of `sheets`.
 fn sheets(sheets: &[Sheet]) -> Vec<u8> {
+    sheets_tagged(sheets, false)
+}
+
+/// The file of `sheets`; with `tagged`, a tagged file: the content of each page is one
+/// marked content sequence, the paragraph of the page in the tag tree.
+fn sheets_tagged(sheets: &[Sheet], tagged: bool) -> Vec<u8> {
     let mut b = common::Builder::default();
     let catalog = b.reserve();
     let tree = b.reserve();
+    let (root, doc) = if tagged {
+        (b.reserve(), b.reserve())
+    } else {
+        (0, 0)
+    };
+    let mut paras = Vec::new();
     let f1 =
         b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
     let fz = b.add("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>");
@@ -139,7 +151,17 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
             xobjects.push(format!("/Fm{k} {x} 0 R"));
             content += &format!("q 1 0 0 1 {} {} cm /Fm{k} Do Q\n", f.at[0], f.at[1]);
         }
-        let stream = b.stream("", content.as_bytes());
+        let (marked, parents) = if tagged {
+            let n = paras.len();
+            (
+                format!("/P <</MCID 0>> BDC\n{content}EMC\n"),
+                format!("/StructParents {n}"),
+            )
+        } else {
+            (content, String::new())
+        };
+        let stream = b.stream("", marked.as_bytes());
+        let page = b.reserve();
         let mut annots = Vec::new();
         for w in &sheet.widgets {
             let [x0, y0, x1, y1] = w.rect;
@@ -178,14 +200,22 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
             annots.push(format!("{a} 0 R"));
         }
         fields.extend(annots.iter().cloned());
-        let kid = b.add(format!(
-            "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
-             /Resources << /Font << /F1 {f1} 0 R /F2 {f2} 0 R /FZ {fz} 0 R >> /XObject << {} >> >> \
-             /Contents {stream} 0 R /Annots [{}] >>",
-            xobjects.join(" "),
-            annots.join(" ")
-        ));
-        kids.push(format!("{kid} 0 R"));
+        b.set(
+            page,
+            format!(
+                "<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 595 842] \
+                 /Resources << /Font << /F1 {f1} 0 R /F2 {f2} 0 R /FZ {fz} 0 R >> /XObject << {} >> >> \
+                 /Contents {stream} 0 R /Annots [{}] {parents} >>",
+                xobjects.join(" "),
+                annots.join(" ")
+            ),
+        );
+        if tagged {
+            paras.push(b.add(format!(
+                "<< /Type /StructElem /S /P /P {doc} 0 R /Pg {page} 0 R /K 0 >>"
+            )));
+        }
+        kids.push(format!("{page} 0 R"));
     }
     b.set(
         tree,
@@ -203,9 +233,34 @@ fn sheets(sheets: &[Sheet]) -> Vec<u8> {
             fields.join(" ")
         )
     };
+    let marks = if tagged {
+        let refs: Vec<String> = paras.iter().map(|p| format!("{p} 0 R")).collect();
+        let nums: Vec<String> = refs
+            .iter()
+            .enumerate()
+            .map(|(n, r)| format!("{n} [{r}]"))
+            .collect();
+        b.set(
+            doc,
+            format!(
+                "<< /Type /StructElem /S /Document /P {root} 0 R /K [{}] >>",
+                refs.join(" ")
+            ),
+        );
+        b.set(
+            root,
+            format!(
+                "<< /Type /StructTreeRoot /K [{doc} 0 R] /ParentTree << /Nums [{}] >> >>",
+                nums.join(" ")
+            ),
+        );
+        format!("/MarkInfo << /Marked true >> /StructTreeRoot {root} 0 R")
+    } else {
+        String::new()
+    };
     b.set(
         catalog,
-        format!("<< /Type /Catalog /Pages {tree} 0 R {form} >>"),
+        format!("<< /Type /Catalog /Pages {tree} 0 R {form} {marks} >>"),
     );
     b.finish(catalog)
 }

@@ -881,7 +881,8 @@ fn squares_with_text_near_them_and_no_line_get_the_note() {
 /// The names of small boxes in small type over them, two lines each, as a wage statement sets
 /// the boxes of one item: three 8 point squares in a row, each named by its own text, no label
 /// beside them and no mark in any. Each box is read with its name after it, the lines of the
-/// name joined. Also with the names under the boxes, and at another size and step.
+/// name joined, and the name is written once. Also with the names under the boxes, and at
+/// another size and step.
 #[test]
 fn boxes_named_by_small_text_over_them_read_with_their_names() {
     let names = [
@@ -919,6 +920,11 @@ fn boxes_named_by_small_text_over_them_read_with_their_names() {
             ],
         )
         .unwrap_or_else(|e| panic!("over {over}, side {side}: {e}: {md}"));
+        // The box writes its name: the page's print of it is not written again.
+        let body = common::body_text(&out.document.body);
+        for w in ["Wexa", "keeper", "Tarn-side", "quill pay"] {
+            assert_eq!(body.matches(w).count(), 1, "over {over}, side {side}: {md}");
+        }
     }
 }
 
