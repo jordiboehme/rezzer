@@ -584,6 +584,8 @@ struct Stacked {
     /// The text and the glyphs of each line of the whole name, the line next to the box
     /// first; empty when the name is unsure.
     parts: Vec<(String, Vec<usize>)>,
+    /// The glyphs of the phrase next to the box.
+    near: Vec<usize>,
 }
 
 /// The label of a box over it (`over`) or under it, from the text glyph `k` next to the box:
@@ -613,6 +615,7 @@ fn stacked(
 ) -> Option<Stacked> {
     let (first, mut left, mut right, first_ids) = phrase(glyphs, texts, line_of, band, k, range)?;
     let mut parts = vec![first.clone()];
+    let near = first_ids.clone();
     let mut ids = vec![first_ids];
     let mut at = k;
     let mut pitch: Option<f32> = None;
@@ -695,6 +698,7 @@ fn stacked(
         whole,
         lines,
         parts,
+        near,
     })
 }
 
@@ -1216,6 +1220,8 @@ pub(crate) fn read_page(
         let mut firsts: Vec<Option<String>> = vec![None; bounds.len()];
         // The lines of the name over or under each box, with their glyphs.
         let mut parts: Vec<Vec<(String, Vec<usize>)>> = vec![Vec::new(); bounds.len()];
+        // The glyphs of the column head of each box of a grid.
+        let mut head_ids: Vec<Vec<usize>> = vec![Vec::new(); bounds.len()];
         for (k, ((side, head), t)) in sides.iter().zip(&heads).zip(bounds).enumerate() {
             let b = t;
             // The name may reach to the next box of the row on each side, not over it (forms
@@ -1253,6 +1259,7 @@ pub(crate) fn read_page(
                     lines[k] = if s.whole.is_some() { s.lines } else { 1 };
                     let whole = s.whole.unwrap_or_else(|| s.first.clone());
                     firsts[k] = Some(s.first);
+                    head_ids[k] = s.near;
                     whole
                 }),
                 (Label::Over | Label::Under, Some(h)) => {
@@ -1311,6 +1318,7 @@ pub(crate) fn read_page(
                 parts[k].clear();
             }
         }
+        let parts: Vec<_> = parts.into_iter().zip(head_ids).collect();
         (sides, names, parts)
     };
     let (mut sides, mut names, mut parts) =
@@ -1450,6 +1458,7 @@ pub(crate) fn read_page(
     // The label of each form box beside it, for the form's list of fields: a text with
     // letters (a number or a sign beside a box is no name of it).
     let (mut names, parts): (Vec<_>, Vec<_>) = named.into_iter().unzip();
+    let (parts, head_ids): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
     let mut labels: Vec<BoxLabel> = Vec::new();
     // The glyphs of the names the boxes keep, taken out of the page's glyphs below.
     let mut gone = vec![false; glyphs.len()];
@@ -1473,7 +1482,25 @@ pub(crate) fn read_page(
             };
             let b = t.bounds;
             let (words, claim) = match (side, near) {
-                (Label::Heads, _) => (name.clone(), None),
+                // The head of a column is claimed by the box right under it, the nearest of
+                // its column: a text field as near or nearer takes it from that box.
+                (Label::Heads, _) => {
+                    let head = &head_ids[k];
+                    let gap_of =
+                        |o: usize| ink_of(glyphs, &head_ids[o]).map(|i| i[1] - found[o].bounds.y1);
+                    let nearest = !head.is_empty()
+                        && (0..found.len())
+                            .filter(|&o| o != k && head_ids[o].first() == head.first())
+                            .all(|o| {
+                                gap_of(o)
+                                    .zip(gap_of(k))
+                                    .is_none_or(|(g, h)| h < g || (h == g && k < o))
+                            });
+                    let claim = ink_of(glyphs, head)
+                        .filter(|_| nearest)
+                        .map(|ink| (ink, (ink[1] - b.y1).max(0.0)));
+                    (name.clone(), claim)
+                }
                 (Label::Right | Label::Left, Some(k)) => {
                     let right = *side == Label::Right;
                     let (w, ink) = label_words(glyphs, &texts, glyph_of[*k], right, &found);

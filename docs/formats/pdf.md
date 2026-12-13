@@ -340,6 +340,8 @@ QR Code: [https://example.org/t/dNuKThV1](https://example.org/t/dNuKThV1)
 - A printed form number or similar text right beside a field can become its label. Its parts can be taken too: a hint in brackets, or the first of several column heads over one field
 - Labels in a tight form where every field has a text under it and a text over it at about the same distance, and nothing on the page shows which side the labels are on, stay empty
 - On a tight form whose sections print their labels on different sides (under the fields in one part, over them in another), the labels of the smaller section can stay empty
+- A check box that the page only draws (no form field) is written alone when its name over or under it stands as near to a text field, but the text field may then take that name as its label
+- A column head over a grid of check boxes is weighed against a text field only for the box right under it: when a text field takes the head, the lower boxes of the column are still named by it
 - Scripts are listed, never run. When a script builds field names at run time, the dependency is marked "unknown, see script"
 - Round option buttons drawn on the page (not as form fields) are not read as check boxes. Check boxes are read only on pages whose text is set upright
 - A check box without a label can change the order of words in a block that is read as running text

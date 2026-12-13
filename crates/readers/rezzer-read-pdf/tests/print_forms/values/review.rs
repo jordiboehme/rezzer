@@ -1071,3 +1071,47 @@ fn a_far_line_of_a_box_name_that_no_field_takes_stays_with_the_name() {
         );
     }
 }
+
+/// A grid of check boxes with row heads and the column heads `Yes` and `No` right over its
+/// top row, and a text field 7 points over the column heads: a column head names its column
+/// of boxes and labels no text field (the box right under it claims it).
+#[test]
+fn a_column_head_of_check_boxes_labels_no_text_field() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 300.0, 692.0);
+    s.widgets
+        .push(Widget::text("Text1", [60.0, 692.0, 300.0, 706.0], "Quill"));
+    // The heads' ink tops 7 points under the rule, their ink bottoms 0.6 over the top boxes.
+    let base = 692.0 - 7.0 - 0.72 * SMALL;
+    s.content += &text(SMALL, 200.0, base, "Yes");
+    s.content += &text(SMALL, 240.0, base, "Nope");
+    let top = base - 0.2 * SMALL - 0.6;
+    for (r, row) in ["Arn tarn", "Bel tarn"].iter().enumerate() {
+        let y = top - 8.0 - 14.0 * r as f32;
+        s.content += &text(SMALL, 60.0, y + 1.0, row);
+        for (c, x) in [201.0, 242.0].iter().enumerate() {
+            let name = ["Check1", "Check2", "Check3", "Check4"][2 * r + c];
+            s.widgets.push(check(
+                name,
+                [*x, y, x + 8.0, y + 8.0],
+                Some("Off"),
+                Some("Off"),
+            ));
+        }
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Text1", "Label").unwrap_or_default(),
+        "",
+        "{md}"
+    );
+    assert_eq!(label_of(&out, "Quill"), None, "{md}");
+    for (field, head) in [("Check1", "Yes"), ("Check2", "Nope")] {
+        assert_eq!(
+            form_cell(&md, field, "Label").as_deref(),
+            Some(head),
+            "{md}"
+        );
+    }
+}
