@@ -172,6 +172,8 @@ pub(crate) struct FieldBox {
     /// A widget without a value: its label is its, but what the page prints in its box is
     /// not paired with it.
     pub empty: bool,
+    /// A check box or an option button: a text field takes none of its texts.
+    pub mark: bool,
 }
 
 /// What a form field's widget shows on a page, as the text reader writes it.

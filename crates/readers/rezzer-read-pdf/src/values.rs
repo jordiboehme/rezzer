@@ -90,6 +90,7 @@ pub(crate) fn flat_boxes(
             b: fits.unwrap_or(inked),
             field: None,
             empty: false,
+            mark: false,
         });
     }
     out
@@ -261,6 +262,7 @@ pub(crate) fn widget_values(
                     b,
                     field: None,
                     empty: true,
+                    mark: true,
                 });
                 marks.push((
                     Bounds {
@@ -293,6 +295,7 @@ pub(crate) fn widget_values(
                 b,
                 field: Some(w.field),
                 empty: true,
+                mark: false,
             });
             continue;
         }
@@ -301,16 +304,40 @@ pub(crate) fn widget_values(
                 b,
                 field: Some(w.field),
                 empty: false,
+                mark: false,
             });
             continue;
         }
-        // The value printed on a line near the box: once, the box reaching over it.
+        // The value printed on a line near the box: once, the box reaching over it. Only when
+        // no other field could own the line as its label (it stands within the reach of no
+        // other field's box); else both are kept, with a note.
+        let mut twin = None;
         if !w.secret
             && let Some(line) = lines_near(glyphs, &b)
                 .into_iter()
                 .find(|l| texts_of(l, &texts).0 == value)
             && let Some(i) = ink(&line.iter().map(|g| **g).collect::<Vec<_>>())
         {
+            let reach = LABEL_REACH * line.iter().map(|g| g.size).fold(0.0f32, f32::max);
+            let near = |o: &[f32; 4]| {
+                o[0] - reach < i[2]
+                    && o[2] + reach > i[0]
+                    && o[1] - reach < i[3]
+                    && o[3] + reach > i[1]
+            };
+            let other = shown
+                .iter()
+                .filter(|o| !std::ptr::eq(*o, w))
+                .map(|o| {
+                    [
+                        o.rect[0] - ox,
+                        o.rect[1] - oy,
+                        o.rect[2] - ox,
+                        o.rect[3] - oy,
+                    ]
+                })
+                .chain(fields.iter().map(|f| f.b))
+                .any(|o| near(&o));
             let grown = [
                 b[0].min(i[0]),
                 b[1].min(i[1]),
@@ -325,14 +352,28 @@ pub(crate) fn widget_values(
                     || line.iter().any(|l| std::ptr::eq(*l, g))
                     || !holds(&grown, middle(g))
             });
-            if clear {
+            if other {
+                twin = Some(texts_of(&line, &texts).1);
+            } else if clear {
                 fields.push(FieldBox {
                     b: grown,
                     field: Some(w.field),
                     empty: false,
+                    mark: false,
                 });
                 continue;
             }
+        }
+        if let Some(twin) = twin {
+            notes.push(Note::Uncertain(format!(
+                "the form field {} on page {n} holds {}, and the page prints {} just outside its \
+                 box, as near to another field: both are kept",
+                crate::objects::quote(&w.name),
+                crate::objects::quote(
+                    &lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ")
+                ),
+                crate::objects::quote(&twin)
+            )));
         }
         let (size, baselines) = place_lines(&b, lines.len(), w.size, PLACING);
         if !page.is_empty() {
@@ -347,6 +388,7 @@ pub(crate) fn widget_values(
                         b,
                         field: Some(w.field),
                         empty: false,
+                        mark: false,
                     });
                     continue;
                 }
@@ -365,6 +407,7 @@ pub(crate) fn widget_values(
             b,
             field: Some(w.field),
             empty: false,
+            mark: false,
         });
         for (line, y) in lines.iter().zip(baselines) {
             let start = u32::try_from(text.len()).unwrap_or(u32::MAX);

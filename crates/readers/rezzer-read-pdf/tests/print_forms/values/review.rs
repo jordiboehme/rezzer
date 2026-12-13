@@ -490,3 +490,230 @@ fn a_check_box_before_a_bold_label_keeps_its_space() {
     assert!(!md.contains("[ ]**"), "{md}");
     assert!(md.contains("[ ] **Spouse**"), "{md}");
 }
+
+// The shapes of the second review.
+
+const GRID_VALUES: [[&str; 3]; 3] = [
+    ["Arn", "Bel", "Cor"],
+    ["Dax", "Eln", "Fop"],
+    ["Gur", "Hal", "Ivo"],
+];
+const GRID_LABELS: [[&str; 3]; 3] = [
+    ["Vorname", "Zuname", "Rufe"],
+    ["Gasse", "Haus", "Ort"],
+    ["Mund", "Fern", "Post"],
+];
+const GRID_NAMES: [&str; 9] = [
+    "Text1", "Text2", "Text3", "Text4", "Text5", "Text6", "Text7", "Text8", "Text9",
+];
+
+/// `rows` by `cols` fields `pitch` points apart, each 14 points high on its rule, with its
+/// label's baseline `at` points over the rule (under it when negative): live widgets or
+/// flattened values.
+fn grid(rows: usize, cols: usize, pitch: f32, at: f32, live: bool) -> Sheet {
+    let mut s = Sheet::default();
+    for r in 0..rows {
+        for c in 0..cols {
+            let (x0, y) = (60.0 + 110.0 * c as f32, 680.0 - pitch * r as f32);
+            s.content += &line(x0, x0 + 100.0, y);
+            s.content += &text(SMALL, x0, y + at, GRID_LABELS[r][c]);
+            let b = [x0, y, x0 + 100.0, y + 14.0];
+            if live {
+                s.widgets
+                    .push(Widget::text(GRID_NAMES[3 * r + c], b, GRID_VALUES[r][c]));
+            } else {
+                s.flats.push(Flat::text(b, GRID_VALUES[r][c]));
+            }
+        }
+    }
+    s
+}
+
+fn grid_reads_right(rows: usize, cols: usize, pitch: f32, at: f32, live: bool) {
+    let out = read(&sheets(&[grid(rows, cols, pitch, at, live)]));
+    let md = common::markdown(&out);
+    for r in 0..rows {
+        for c in 0..cols {
+            assert!(
+                has_pair(&out, GRID_LABELS[r][c], GRID_VALUES[r][c]),
+                "pitch {pitch}, at {at}, live {live}: {} {} in {:?}\n{md}",
+                GRID_LABELS[r][c],
+                GRID_VALUES[r][c],
+                pairs(&out)
+            );
+        }
+    }
+}
+
+/// A tight form with the labels under the rules: the label under a field stands nearer to
+/// the box of the field below than to its own rule, but every label is read with the field
+/// over it (re-review R1, probes p03, q1 and q2).
+#[test]
+fn a_tight_grid_with_labels_under_reads_right() {
+    for live in [true, false] {
+        grid_reads_right(3, 3, 24.0, -8.0, live);
+        grid_reads_right(3, 1, 24.0, -8.0, live);
+        grid_reads_right(3, 1, 22.0, -8.0, live);
+    }
+}
+
+/// The same with the labels over the boxes (re-review R1).
+#[test]
+fn a_tight_grid_with_labels_over_reads_right() {
+    for live in [true, false] {
+        grid_reads_right(3, 3, 24.0, 16.0, live);
+    }
+}
+
+/// A tight stack with a text over the first box and one under the last: no side is
+/// supported, so the texts between the boxes label nothing (re-review R1).
+#[test]
+fn a_page_without_support_leaves_the_labels_empty() {
+    let mut s = Sheet::default();
+    for (k, v) in ["Arn", "Bel", "Cor"].iter().enumerate() {
+        let y = 680.0 - 24.0 * k as f32;
+        s.content += &line(60.0, 300.0, y);
+        s.widgets
+            .push(Widget::text(GRID_NAMES[k], [60.0, y, 300.0, y + 14.0], v));
+    }
+    s.content += &text(SMALL, 60.0, 696.0, "Vorname");
+    s.content += &text(SMALL, 60.0, 672.0, "Zuname");
+    s.content += &text(SMALL, 60.0, 648.0, "Rufe");
+    s.content += &text(SMALL, 60.0, 624.0, "Gasse");
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(label_of(&out, "Bel"), None, "{:?}\n{md}", pairs(&out));
+    assert!(values_of(&out, "Zuname").is_empty(), "{md}");
+    assert!(values_of(&out, "Rufe").is_empty(), "{md}");
+}
+
+/// Three fields with their labels under them, `title` over the first box.
+fn titled(title: String) -> Sheet {
+    let mut s = Sheet {
+        content: title,
+        ..Sheet::default()
+    };
+    for (k, (v, l)) in [
+        ("Quill Lane 4", "Street"),
+        ("Vorn", "Town"),
+        ("Wexa Mill", "Provider"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let y = 680.0 - 40.0 * k as f32;
+        s.content += &line(60.0, 300.0, y);
+        s.content += &text(SMALL, 60.0, y - 12.0, l);
+        s.widgets
+            .push(Widget::text(GRID_NAMES[k], [60.0, y, 300.0, y + 14.0], v));
+    }
+    s
+}
+
+/// A title just over the first box, not aligned with it, is no label when the box has its
+/// own aligned label on the side the page prints its labels (re-review R2).
+#[test]
+fn an_unaligned_title_over_the_first_box_is_no_label() {
+    let out = read(&sheets(&[titled(text(SMALL, 200.0, 695.6, "Payment"))]));
+    let md = common::markdown(&out);
+    assert!(
+        has_pair(&out, "Street", "Quill Lane 4"),
+        "{:?}\n{md}",
+        pairs(&out)
+    );
+    assert!(values_of(&out, "Payment").is_empty(), "{md}");
+}
+
+/// A title over two boxes of a row is no label of either (re-review R2).
+#[test]
+fn a_title_over_two_boxes_is_no_label() {
+    let mut s = Sheet {
+        content: text(SMALL, 134.0, 695.6, "Payment terms"),
+        ..Sheet::default()
+    };
+    for (k, (x0, x1, v, l)) in [
+        (60.0, 170.0, "Quill Lane 4", "Street"),
+        (174.0, 290.0, "Vorn", "Town"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.content += &line(*x0, *x1, 680.0);
+        s.content += &text(SMALL, *x0, 668.0, l);
+        s.widgets
+            .push(Widget::text(GRID_NAMES[k], [*x0, 680.0, *x1, 694.0], v));
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert!(
+        has_pair(&out, "Street", "Quill Lane 4"),
+        "{:?}\n{md}",
+        pairs(&out)
+    );
+    assert!(values_of(&out, "Payment terms").is_empty(), "{md}");
+}
+
+/// The title at the start of a row of option boxes names that row, not the text field over
+/// it (re-review R3, the shape of the pdf.js buttons file at the body size).
+#[test]
+fn the_title_of_a_row_of_boxes_is_no_label_of_a_text_field() {
+    let mut s = Sheet {
+        content: text(BODY, 74.5, 702.0, "Radios"),
+        ..Sheet::default()
+    };
+    s.widgets.push(Widget {
+        name: "Field1",
+        kind: "Tx",
+        value: None,
+        rect: [73.3, 713.0, 370.0, 726.0],
+        shows: None,
+        extra: String::new(),
+        da: None,
+    });
+    for (k, n) in ["Check1", "Check2", "Check3", "Check4"].iter().enumerate() {
+        let x = 130.0 + 14.0 * k as f32;
+        s.widgets.push(check(
+            n,
+            [x, 700.0, x + 10.5, 710.5],
+            Some("Off"),
+            Some("Off"),
+        ));
+    }
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Field1", "Label").unwrap_or_default(),
+        "",
+        "{md}"
+    );
+}
+
+/// A page text just under a box that equals the value of the field, but stands as near to
+/// the next field as a label, is not taken as the page's copy of the value: both are kept,
+/// with a note (re-review R4, probe q8).
+#[test]
+fn a_value_equal_to_the_next_label_is_not_swallowed() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 250.0, 650.0);
+    s.content += &text(SMALL, 60.0, 666.0, "Town");
+    s.content += &text(SMALL, 60.0, 641.0, "Vorn");
+    s.content += &line(60.0, 250.0, 620.0);
+    s.widgets
+        .push(Widget::text("Text1", [60.0, 650.0, 250.0, 664.0], "Vorn"));
+    s.widgets.push(Widget::text(
+        "Text2",
+        [60.0, 620.0, 250.0, 634.0],
+        "Wexa Mill",
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(times(&out, "Vorn"), 2, "{md}");
+    assert!(
+        out.document
+            .losses
+            .iter()
+            .any(|l| l.what.contains("Text1") && l.what.contains("Vorn")),
+        "{:#?}",
+        out.document.losses
+    );
+}

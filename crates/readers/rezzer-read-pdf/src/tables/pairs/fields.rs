@@ -16,7 +16,9 @@
 //! rule ends with its text). The page must hold two such fields at least: one alone is no
 //! form.
 
-use layoutregions::extract::pairs::fields::{FieldBox as EngineBox, Piece, Side, field_labels};
+use layoutregions::extract::pairs::fields::{
+    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, field_labels,
+};
 use layoutregions::file::HEADING_RATIO;
 use layoutregions::segment::ticks::LABEL_REACH;
 
@@ -44,6 +46,51 @@ pub(crate) const LINE_UNDER: f32 = 0.5;
 /// How high a box drawn around a value may be, in sizes of the value, to be the box of one
 /// line of a field.
 pub(crate) const ONE_LINE: f32 = 3.0;
+
+/// How near to the edge of a field's box, in shares of its height, a line the page draws is
+/// that edge: a quarter. A form draws the line of a field on the edge of its box, a little in
+/// or out for the width of the line and the padding; a line a quarter of the height in is in
+/// what the box holds, not on its edge.
+pub(crate) const EDGE_SHARE: f32 = 0.25;
+
+/// The level lines the page draws, each `(x0, x1, y)`, by `y`: a level line, and the top and
+/// the bottom of a box.
+fn level_edges(rules: &[Rule]) -> Vec<(f32, f32, f32)> {
+    let mut out: Vec<(f32, f32, f32)> = Vec::new();
+    for u in rules {
+        match u.kind {
+            RuleKind::Rect | RuleKind::MarkBox => {
+                out.push((u.x0, u.x1, u.y0));
+                out.push((u.x0, u.x1, u.y1));
+            }
+            _ if u.x1 - u.x0 > u.y1 - u.y0 => out.push((u.x0, u.x1, (u.y0 + u.y1) / 2.0)),
+            _ => {}
+        }
+    }
+    out.sort_by(|a, b| a.2.total_cmp(&b.2));
+    out
+}
+
+/// What the page shows of the field box `b` (see [`EngineBox`]): its edges where the page
+/// draws a line on them ([`EDGE_SHARE`], across most of the box), else the ink of its value
+/// `ink`, and only else the box.
+fn shown(b: &[f32; 4], ink: Option<[f32; 4]>, edges: &[(f32, f32, f32)]) -> [f32; 4] {
+    let tol = EDGE_SHARE * (b[3] - b[1]);
+    let w = b[2] - b[0];
+    let edge = |y: f32| {
+        let lo = edges.partition_point(|e| e.2 < y - tol);
+        let hi = edges.partition_point(|e| e.2 <= y + tol);
+        crate::work::add((hi - lo) as u64);
+        edges[lo..hi]
+            .iter()
+            .filter(|e| (e.1.min(b[2]) - e.0.max(b[0])) >= ACROSS_SHARE * w)
+            .map(|e| e.2)
+            .min_by(|a, c| (a - y).abs().total_cmp(&(c - y).abs()))
+    };
+    let y0 = edge(b[1]).or(ink.map(|i| i[1])).unwrap_or(b[1]);
+    let y1 = edge(b[3]).or(ink.map(|i| i[3])).unwrap_or(b[3]);
+    if y1 > y0 { [b[0], y0, b[2], y1] } else { *b }
+}
 
 /// The middle of a run's ink, as the boxes of the page take it.
 fn middle(r: &Run) -> (f32, f32) {
@@ -90,6 +137,8 @@ struct Known {
     drawn: bool,
     /// A widget without a value: never paired (see [`FieldBox::empty`]).
     empty: bool,
+    /// A check box or an option button (see [`FieldBox::mark`]).
+    mark: bool,
 }
 
 /// The order the paired fields are read in: the boxes in rows (taken from the top down, a box
@@ -129,18 +178,19 @@ fn reading_order(boxes: &[[f32; 4]]) -> Vec<usize> {
 }
 
 /// Reads the values of the page's form `fields` in `flow` with their printed labels (see the
-/// module). With `drawn`, the page's drawn lines and boxes and the file's body size, the
-/// fields the page draws are read too. The runs of the tables leave `flow`.
+/// module), among the page's drawn lines and boxes `rules`. With `infer`, the file's body
+/// size, the fields the page draws are read too. The runs of the tables leave `flow`.
 pub(crate) fn field_values(
     flow: &mut Flow,
     fields: &[FieldBox],
-    drawn: Option<(&[Rule], f32)>,
+    rules: &[Rule],
+    infer: Option<f32>,
 ) -> FieldRead {
     let mut out = FieldRead::default();
-    let (rules, body) = drawn.unwrap_or((&[], f32::INFINITY));
-    if flow.runs.is_empty() || (fields.is_empty() && rules.is_empty()) {
+    if flow.runs.is_empty() || (fields.is_empty() && infer.is_none()) {
         return out;
     }
+    let edges = level_edges(rules);
     let usable = |r: &Run| !r.off_axis && inked(r);
     // One box for each field: a flattened value's box inside a widget's box (the page prints
     // what the widget holds) is the widget's.
@@ -158,12 +208,17 @@ pub(crate) fn field_values(
                 field: f.field,
                 drawn: false,
                 empty: f.empty,
+                mark: f.mark,
             });
         }
     }
     // The fields the page draws around values no known box holds, each rule once: only for a
     // value set large enough to read as a heading, the wrong read this undoes.
     let mut used = std::collections::HashSet::new();
+    let (rules, body) = match infer {
+        Some(body) => (rules, body),
+        None => (&[][..], f32::INFINITY),
+    };
     for r in &flow.runs {
         // A value set bold is a title, not what a hand or a tool wrote into a field.
         if !usable(r)
@@ -188,6 +243,7 @@ pub(crate) fn field_values(
                 field: None,
                 drawn: true,
                 empty: false,
+                mark: false,
             });
         }
     }
@@ -238,13 +294,37 @@ pub(crate) fn field_values(
             .collect();
         let engine: Vec<EngineBox> = boxes
             .iter()
-            .map(|f| EngineBox {
-                b: layoutregions::Bounds {
-                    x0: f.b[0],
-                    y0: f.b[1],
-                    x1: f.b[2],
-                    y1: f.b[3],
-                },
+            .zip(&value)
+            .map(|(f, v)| {
+                let ink = v
+                    .iter()
+                    .map(|&i| {
+                        let r = &flow.runs[i];
+                        [
+                            r.x,
+                            r.y - 0.2 * r.size,
+                            r.x + r.w.max(0.0),
+                            r.y + crate::ticks::CAP * r.size,
+                        ]
+                    })
+                    .reduce(|a, b| {
+                        [
+                            a[0].min(b[0]),
+                            a[1].min(b[1]),
+                            a[2].max(b[2]),
+                            a[3].max(b[3]),
+                        ]
+                    });
+                let s = shown(&f.b, ink, &edges);
+                EngineBox {
+                    b: layoutregions::Bounds {
+                        x0: s[0],
+                        y0: s[1],
+                        x1: s[2],
+                        y1: s[3],
+                    },
+                    mark: f.mark,
+                }
             })
             .collect();
         let found: Vec<Option<(Side, Vec<usize>)>> = field_labels(&engine, &pieces)
@@ -529,5 +609,25 @@ mod tests {
         let want = names(&boxes, (0..8).collect());
         assert_eq!(names(&boxes, reading_order(&boxes)), want);
         assert_eq!(names(&shuffled, reading_order(&shuffled)), want);
+    }
+
+    /// [`EDGE_SHARE`] both ways: a line a little less than the share of the box's height from
+    /// its lower edge is that edge, one a little farther is not (the value's ink is then the
+    /// lower edge); a line across less than most of the box is no edge of it; with no line and
+    /// no ink, the box is what the page shows.
+    #[test]
+    fn a_line_on_the_edge_of_a_box_is_its_edge() {
+        let b = [60.0, 650.0, 300.0, 664.0];
+        let ink = Some([62.0, 652.0, 120.0, 661.0]);
+        let tol = EDGE_SHARE * 14.0;
+        let at = |dy: f32, x1: f32| shown(&b, ink, &level_edges(&[line(60.0, x1, 650.0 - dy)]));
+        assert_eq!(
+            at(tol - 0.2, 300.0),
+            [60.0, 650.0 - tol + 0.2, 300.0, 661.0]
+        );
+        assert_eq!(at(tol + 0.2, 300.0), [60.0, 652.0, 300.0, 661.0]);
+        let short = 60.0 + (ACROSS_SHARE - 0.05) * 240.0;
+        assert_eq!(at(0.0, short), [60.0, 652.0, 300.0, 661.0]);
+        assert_eq!(shown(&b, None, &[]), b);
     }
 }
