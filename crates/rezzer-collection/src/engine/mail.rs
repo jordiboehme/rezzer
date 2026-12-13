@@ -2771,7 +2771,14 @@ impl Run<'_> {
         walk_opts: &crate::walk::WalkOptions,
     ) -> Result<bool, String> {
         let ctx = self.ctx;
-        let held: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
+        // The held reads and the held not-read lines (N1) do not stand: their units are not
+        // what their old lines say.
+        let held: HashSet<String> = self
+            .held
+            .iter()
+            .map(|r| r.entry.address.clone())
+            .chain(self.held_lines.iter().map(|e| e.address.clone()))
+            .collect();
         let carried = self.carried_parts(&held);
         let units: HashSet<&str> = walked.units.iter().map(|u| u.address.as_str()).collect();
         let mut done: BTreeMap<String, Part> = BTreeMap::new();
@@ -2930,6 +2937,15 @@ impl Run<'_> {
             .flat_map(|p| p.written.iter())
             .map(|w| (w.path.as_str(), w.sha256.as_str()))
             .collect();
+        // A held not-read line keeps the outputs of the unit's last line: it names the files
+        // as they are now.
+        for e in &mut self.held_lines {
+            for o in &mut e.outputs {
+                if let Some(sha) = fresh.get(o.path.as_str()).filter(|s| !s.is_empty()) {
+                    o.sha256 = (*sha).to_string();
+                }
+            }
+        }
         let Some(seen) = &self.seen else {
             return Ok(());
         };

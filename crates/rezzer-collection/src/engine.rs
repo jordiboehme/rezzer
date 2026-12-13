@@ -3767,6 +3767,25 @@ impl Run<'_> {
 
     /// Journals a unit that was walked but not read.
     fn not_read(&mut self, item: &UnitItem, why: String) -> Result<(), String> {
+        let e = self.not_read_entry(item, why);
+        self.record_not_read(e)
+    }
+
+    /// A donor (a unit read for its derived parts alone) that cannot be read: its not-read
+    /// line waits with the held lines (F1), keeps its outputs and its last stamp, and so the
+    /// next run reads it in full and claims its parts. Without it the part would keep the
+    /// names of a holder that is gone, and nothing would read the donor again.
+    #[cfg(feature = "mail")]
+    fn donor_not_read(&mut self, item: &UnitItem, why: String) {
+        let e = self.not_read_entry(item, why);
+        self.held_lines.push(e);
+        // The donor stood (counted unchanged); it is not read now.
+        self.summary.unchanged = self.summary.unchanged.saturating_sub(1);
+        self.summary.not_read += 1;
+    }
+
+    /// The not-read line of a unit that was walked but not read.
+    fn not_read_entry(&self, item: &UnitItem, why: String) -> Entry {
         let mut e = self.ctx.entry(
             JournalKind::NotRead,
             item.address.clone(),
@@ -3801,7 +3820,7 @@ impl Run<'_> {
             }
             e.outputs.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        self.record_not_read(e)
+        e
     }
 
     /// Journals a member settled as not read (see [`Done::Settled`]): its stamp, size and the
@@ -4433,16 +4452,22 @@ impl<'a: 'w, 'w> Feeder<'_, 'a, 'w> {
         }
     }
 
-    /// Whether the units are read for their parts alone (see [`Job::parts_only`]).
-    fn parts_only(&self) -> bool {
+    /// The reason `why` the unit `item` is not read, for its not-read line; none when that
+    /// line is not journalled here: after a journal write failed, or for a donor (a read for
+    /// the parts alone), whose line waits for the end of the derived phase (F1).
+    #[cfg_attr(not(feature = "mail"), allow(clippy::unused_self))]
+    fn lost(&mut self, item: &UnitItem, why: String) -> Option<String> {
+        if self.journal_broken {
+            return None;
+        }
         #[cfg(feature = "mail")]
-        {
-            self.parts_only
+        if self.parts_only {
+            self.run.donor_not_read(item, why);
+            return None;
         }
         #[cfg(not(feature = "mail"))]
-        {
-            false
-        }
+        let _ = item;
+        Some(why)
     }
 
     fn fail(&mut self, error: String) {
@@ -4480,9 +4505,9 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     // An mbox that is no longer the file the walk split: its messages are
                     // not-read lines here, on the calling thread; the run goes on.
                     Err(why) => {
-                        if self.journal_broken || self.parts_only() {
+                        let Some(why) = self.lost(item, why) else {
                             continue;
-                        }
+                        };
                         let recorded = self.run.not_read(item, why);
                         if self.journal(recorded) {
                             self.run.ctx.opts.progress.advance(1, &self.run.summary);
@@ -4504,18 +4529,18 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                 // A member that cannot be unpacked (a limit, a damaged entry, an archive that
                 // changed) is a not-read line here, on the calling thread; the run goes on.
                 Err(Unpacked::NotRead(why)) => {
-                    if self.journal_broken || self.parts_only() {
+                    let Some(why) = self.lost(item, why) else {
                         continue;
-                    }
+                    };
                     let recorded = self.run.not_read(item, why);
                     if self.journal(recorded) {
                         self.run.ctx.opts.progress.advance(1, &self.run.summary);
                     }
                 }
                 Err(Unpacked::Settled(why)) => {
-                    if self.journal_broken || self.parts_only() {
+                    let Some(why) = self.lost(item, why) else {
                         continue;
-                    }
+                    };
                     let recorded = self.run.not_read_settled(item, why, "file");
                     if self.journal(recorded) {
                         self.run.ctx.opts.progress.advance(1, &self.run.summary);
@@ -4541,6 +4566,11 @@ impl<'a: 'w, 'w> Feed for Feeder<'_, 'a, 'w> {
                     }
                 }
                 Done::Unclaimed { then, .. } => self.take(*then),
+                Done::NotRead(item, why) | Done::Settled(item, why, _) => {
+                    if !self.journal_broken {
+                        self.run.donor_not_read(item, why);
+                    }
+                }
                 Done::Cut | Done::Skipped => self.stopped = true,
                 Done::Stop(error) => self.fail(error),
                 _ => {}
