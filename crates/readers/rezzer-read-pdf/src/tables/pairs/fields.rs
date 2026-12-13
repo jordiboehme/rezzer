@@ -17,7 +17,7 @@
 //! form.
 
 use layoutregions::extract::pairs::fields::{
-    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, field_labels,
+    ACROSS_SHARE, FieldBox as EngineBox, Piece, Side, field_labels_owned,
 };
 use layoutregions::file::HEADING_RATIO;
 use layoutregions::segment::ticks::LABEL_REACH;
@@ -32,6 +32,9 @@ use crate::text::FieldBox;
 pub(crate) struct FieldRead {
     pub tables: Vec<Planned>,
     pub labels: Vec<(u32, String)>,
+    /// The check box fields whose claimed label (see `ticks::BoxLabel`) went to a text field
+    /// or to no field: they keep no label.
+    pub lost: Vec<u32>,
 }
 
 /// How far, in sizes of the value, the line or box of a field drawn on the page runs past the
@@ -178,11 +181,13 @@ fn reading_order(boxes: &[[f32; 4]]) -> Vec<usize> {
 }
 
 /// Reads the values of the page's form `fields` in `flow` with their printed labels (see the
-/// module), among the page's drawn lines and boxes `rules`. With `infer`, the file's body
+/// module), among the page's drawn lines and boxes `rules`. The labels the check box reader
+/// gave the page's check boxes (`claims`) compete for their text: one text names one field. With `infer`, the file's body
 /// size, the fields the page draws are read too. The runs of the tables leave `flow`.
 pub(crate) fn field_values(
     flow: &mut Flow,
     fields: &[FieldBox],
+    claims: &[crate::ticks::BoxLabel],
     rules: &[Rule],
     infer: Option<f32>,
 ) -> FieldRead {
@@ -253,6 +258,18 @@ pub(crate) fn field_values(
     // Reads the labels of `boxes`: the value runs of each box, the label pieces and what the
     // engine found.
     let read = |boxes: &[Known]| {
+        // The claim on a run: the check box (its place among `boxes`) whose label holds the
+        // run's middle, the gap to it and the box's field.
+        let claim_of = |r: &Run| {
+            claims.iter().find_map(|c| {
+                let (ink, gap, b) = c.claim?;
+                if !holds(&ink, middle(r)) {
+                    return None;
+                }
+                let k = boxes.iter().position(|f| f.mark && f.b == b)?;
+                Some((k, gap, c.field))
+            })
+        };
         let mut value: Vec<Vec<usize>> = vec![Vec::new(); boxes.len()];
         let mut in_field = vec![false; flow.runs.len()];
         for (i, r) in flow.runs.iter().enumerate() {
@@ -289,6 +306,7 @@ pub(crate) fn field_values(
                     words: t.split_whitespace().count(),
                     colon: t.ends_with(':'),
                     numeric: !t.chars().any(char::is_alphabetic),
+                    claim: claim_of(r).map(|(k, gap, _)| (k, gap)),
                 }
             })
             .collect();
@@ -327,13 +345,24 @@ pub(crate) fn field_values(
                 }
             })
             .collect();
-        let found: Vec<Option<(Side, Vec<usize>)>> = field_labels(&engine, &pieces)
+        let (found, owner) = field_labels_owned(&engine, &pieces);
+        let found: Vec<Option<(Side, Vec<usize>)>> = found
             .into_iter()
             .map(|f| f.map(|(s, ids)| (s, ids.into_iter().map(|p| piece_of[p]).collect())))
             .collect();
-        (value, found)
+        // The claimed fields whose text went to another box or to none.
+        let mut lost: Vec<u32> = Vec::new();
+        for (p, &i) in piece_of.iter().enumerate() {
+            if let Some((k, _, field)) = claim_of(&flow.runs[i])
+                && owner[p] != Some(k)
+                && !lost.contains(&field)
+            {
+                lost.push(field);
+            }
+        }
+        (value, found, lost)
     };
-    let (mut value, mut found) = read(&boxes);
+    let (mut value, mut found, mut lost) = read(&boxes);
     // A field only the drawing gives is one when it holds one line and owns a label smaller
     // than its value; else it is read again without it.
     let size_of = |ids: &[usize]| {
@@ -392,8 +421,9 @@ pub(crate) fn field_values(
         if boxes.is_empty() {
             return out;
         }
-        (value, found) = read(&boxes);
+        (value, found, lost) = read(&boxes);
     }
+    out.lost = lost;
     // The label of every widget's field, also of one without a value: the form lists it.
     for (k, f) in found.iter().enumerate() {
         if let (Some(field), Some((_, ids))) = (boxes[k].field, f) {

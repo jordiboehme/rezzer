@@ -374,6 +374,10 @@ pub(crate) struct Found {
     /// Text a detector left as it stands, unsure what it is: the layout writes each as an
     /// Info `Uncertain` loss.
     pub uncertain: Vec<String>,
+    /// The notes of `uncertain` on rows of fields left as text: each note's place there and
+    /// the ids of the runs it names (see [`Flow::ids`]). A later pass that reads those runs
+    /// as fields drops the note.
+    pub row_notes: Vec<(usize, Vec<u32>)>,
     /// For each run of the flow, whether a grid or band of `quiet` holds it: its loss speaks
     /// for the run already. Empty when none holds a run.
     pub quietly: Vec<bool>,

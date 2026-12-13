@@ -1753,6 +1753,7 @@ fn strip_tables(
         held,
         tables,
         &mut found.uncertain,
+        &mut found.row_notes,
         &mut found.doubts,
         &mut bodies,
         &mut found.apart,

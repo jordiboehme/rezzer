@@ -59,7 +59,14 @@ pub struct Piece {
     pub colon: bool,
     /// Its text holds no letters: an amount, a number, a date, or leader dots and signs.
     pub numeric: bool,
+    /// A box that claims the piece as its label by another reading (a check box whose label
+    /// stands beside it, see `segment::ticks`): the box's index and the gap to it. The piece
+    /// still names one box only: the nearer of that box and the boxes it may name here.
+    pub claim: Option<(usize, f32)>,
 }
+
+/// The label of a field: the side it stands on and its pieces, or `None`.
+pub type Label = Option<(Side, Vec<usize>)>;
 
 /// Where the label of a field stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,7 +206,17 @@ struct Phrase {
 /// against a title (not aligned with it, or over two boxes of its row), else the one
 /// [`decide`] picks. A box that owns no text under or over it takes the text it owns left of
 /// it.
-pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, Vec<usize>)>> {
+pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Label> {
+    field_labels_owned(fields, pieces).0
+}
+
+/// [`field_labels`], and for each piece the box it went to (before each box picks among the
+/// texts it owns), or `None` when it went to none: a box that claims a piece (see
+/// [`Piece::claim`]) keeps it only when the piece went to it.
+pub fn field_labels_owned(
+    fields: &[FieldBox],
+    pieces: &[Piece],
+) -> (Vec<Label>, Vec<Option<usize>>) {
     let mut order: Vec<usize> = (0..pieces.len()).collect();
     order.sort_by(|&a, &b| pieces[a].b.y0.total_cmp(&pieces[b].b.y0).then(a.cmp(&b)));
     let sorted: Vec<Piece> = order.iter().map(|&i| pieces[i]).collect();
@@ -336,6 +353,13 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
                 }
             }
         }
+        // A box that claims the text by another reading competes for it beside it.
+        if let Some((k, d)) = p.ids.iter().find_map(|&i| sorted[i].claim)
+            && k < fields.len()
+            && !near.iter().any(|c| c.1 == k)
+        {
+            near.push((d, k, Side::Left));
+        }
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         nears.push(near);
     }
@@ -372,6 +396,7 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
         over: sure.iter().filter_map(|s| s[1]).collect(),
     };
     let page = support.side();
+    let mut owner: Vec<Option<usize>> = vec![None; pieces.len()];
     for (n, (p, near)) in phrases.iter().zip(&nears).enumerate() {
         if !may(p) {
             continue;
@@ -381,12 +406,22 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
         };
         let pick = match near.iter().find(|c| c.1 != first.1) {
             None => Some(first),
-            Some(&second) => decide((first.0, first.2), (second.0, second.2), p.size, page)
-                .map(|a| if a { first } else { second }),
+            // Between a check box and a text field the distance alone decides: the support
+            // is the text fields'.
+            Some(&second) => decide(
+                (first.0, first.2),
+                (second.0, second.2),
+                p.size,
+                page.filter(|_| !fields[first.1].mark && !fields[second.1].mark),
+            )
+            .map(|a| if a { first } else { second }),
         };
         let Some((d, k, side)) = pick else {
             continue;
         };
+        for &i in &p.ids {
+            owner[order[i]] = Some(k);
+        }
         let s = &mut owns[k][slot(side)];
         if s.is_none_or(|(_, e)| d < e) {
             *s = Some((n, d));
@@ -407,7 +442,8 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
         });
         aligned && !spans
     };
-    owns.iter()
+    let found = owns
+        .iter()
         .enumerate()
         .map(|(k, o)| {
             let pick = match (o[0], o[1]) {
@@ -434,7 +470,8 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
             };
             pick.map(|(side, n)| (side, phrases[n].ids.iter().map(|&i| order[i]).collect()))
         })
-        .collect()
+        .collect();
+    (found, owner)
 }
 
 /// What the text fields that own a text beyond doubt show about the page: for each such field,
@@ -510,6 +547,7 @@ mod tests {
             words: 1,
             colon: false,
             numeric: false,
+            claim: None,
         }
     }
 
@@ -880,5 +918,33 @@ mod tests {
         let found = field_labels(&fields, &pieces);
         assert_eq!(found[0], Some((Side::Under, vec![0])), "{found:?}");
         assert_eq!(found[1], None, "{found:?}");
+    }
+
+    /// A text a check box claims (its label beside it) and a text field may name goes to the
+    /// nearer of the two; as near to both, to neither.
+    #[test]
+    fn a_claimed_text_goes_to_the_nearer_field() {
+        let fields = [
+            field(60.0, 680.0, 300.0, 694.0),
+            FieldBox {
+                b: b(200.0, 668.0, 208.0, 676.0),
+                mark: true,
+            },
+        ];
+        // The text stands 5.96 under the text field.
+        let with = |gap: f32| {
+            let p = Piece {
+                claim: Some((1, gap)),
+                ..label(211.0, 240.0, 669.0, 7.0)
+            };
+            field_labels_owned(&fields, &[p])
+        };
+        let (found, owner) = with(3.0);
+        assert_eq!((found[0].clone(), owner[0]), (None, Some(1)));
+        let (found, owner) = with(10.0);
+        assert_eq!(found[0], Some((Side::Under, vec![0])));
+        assert_eq!(owner[0], Some(0));
+        let (found, owner) = with(5.96);
+        assert_eq!((found[0].clone(), owner[0]), (None, None));
     }
 }

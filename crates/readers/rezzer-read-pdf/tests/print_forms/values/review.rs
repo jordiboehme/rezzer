@@ -717,3 +717,104 @@ fn a_value_equal_to_the_next_label_is_not_swallowed() {
         out.document.losses
     );
 }
+
+// The shapes of the third review.
+
+/// A text field over a row of two check boxes, each with its option name after it: the
+/// option names are the check boxes' labels, and none of them also labels the text field
+/// (re-review S1, the shape of a question with Yes and No under a field, the names bold as
+/// there).
+#[test]
+fn an_option_name_of_a_check_box_labels_no_text_field() {
+    let mut s = Sheet::default();
+    s.content += &line(60.0, 300.0, 680.0);
+    s.widgets
+        .push(Widget::text("Text1", [60.0, 680.0, 300.0, 694.0], "Quill"));
+    s.content += &bold(BODY, 71.0, 669.0, "Arnplan");
+    s.content += &bold(BODY, 211.0, 669.0, "Belplan");
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 668.0, 68.0, 676.0],
+        Some("Off"),
+        Some("Off"),
+    ));
+    s.widgets.push(check(
+        "Check2",
+        [200.0, 668.0, 208.0, 676.0],
+        Some("Off"),
+        Some("Off"),
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Check1", "Label").as_deref(),
+        Some("Arnplan"),
+        "{md}"
+    );
+    assert_eq!(
+        form_cell(&md, "Check2", "Label").as_deref(),
+        Some("Belplan"),
+        "{md}"
+    );
+    assert_eq!(
+        form_cell(&md, "Text1", "Label").unwrap_or_default(),
+        "",
+        "{md}"
+    );
+    assert_eq!(label_of(&out, "Quill"), None, "{md}");
+}
+
+/// A check box whose only text beside it holds no letters gets no label in the Form table
+/// (re-review S2).
+#[test]
+fn a_check_box_label_without_letters_is_no_label() {
+    let mut s = Sheet::default();
+    s.content += &bold(BODY, 50.0, 651.0, "3");
+    s.widgets.push(check(
+        "Check1",
+        [60.0, 650.0, 68.0, 658.0],
+        Some("Off"),
+        Some("Off"),
+    ));
+    let out = read(&sheets(&[s]));
+    let md = common::markdown(&out);
+    assert_eq!(
+        form_cell(&md, "Check1", "Label").unwrap_or_default(),
+        "",
+        "{md}"
+    );
+}
+
+/// Unmarked values on their rules, read as fields, are not also named as a row of fields
+/// left as text (re-review S3, probes p08 and q7).
+#[test]
+fn a_field_read_from_the_drawing_is_not_named_as_not_read() {
+    for (pitch, n) in [(30.0, 3), (24.0, 2)] {
+        let mut s = Sheet::default();
+        for (k, (v, l)) in STACKED.iter().take(n).enumerate() {
+            let y = 680.0 - pitch * k as f32;
+            s.content += &line(60.0, 300.0, y);
+            s.content += &under(60.0, y, l);
+            let mut f = Flat::text([60.0, y, 300.0, y + 14.0], v);
+            f.stream = f
+                .stream
+                .trim_start_matches("/Tx BMC ")
+                .trim_end_matches(" EMC")
+                .to_string();
+            s.flats.push(f);
+        }
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        for (v, l) in STACKED.iter().take(n) {
+            assert!(has_pair(&out, l, v), "pitch {pitch}: {l} {v}\n{md}");
+        }
+        assert!(
+            !out.document
+                .losses
+                .iter()
+                .any(|l| l.what.contains("row of fields")),
+            "pitch {pitch}: {:#?}",
+            out.document.losses
+        );
+    }
+}

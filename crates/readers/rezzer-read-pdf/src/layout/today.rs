@@ -107,9 +107,24 @@ pub(super) fn read(
     // The values of form fields with the labels printed for them, first: the box of a value
     // is the strongest evidence the page has.
     if let Some(items) = drawn.items {
-        let read = tables::field_values(&mut copy, &items.fields, drawn.rules, None);
+        let read = tables::field_values(
+            &mut copy,
+            &items.fields,
+            &items.field_labels,
+            drawn.rules,
+            None,
+        );
         out.tables.extend(read.tables);
         out.labels = read.labels;
+        // The labels of the check boxes, but a text a text field is nearer to, or as near
+        // to, is not a check box's label (one text names one field).
+        out.labels.extend(
+            items
+                .field_labels
+                .iter()
+                .filter(|l| !read.lost.contains(&l.field))
+                .map(|l| (l.field, l.words.clone())),
+        );
     }
     // The running headers and footers: one band of each per page; text the tag tree places is
     // content, wherever it stands.
@@ -247,10 +262,6 @@ pub(super) fn read(
     for (k, w) in found.skipped.into_iter().enumerate() {
         out.notes.push((by(k, mark.skipped), w, LossReason::Limit));
     }
-    for (k, w) in found.uncertain.into_iter().enumerate() {
-        out.notes
-            .push((by(k, mark.uncertain), w, LossReason::Uncertain));
-    }
     // The grids, bands and regions refused without a note: one loss per kind and family.
     let (ruled_quiet, borderless_quiet): (Vec<_>, Vec<_>) = found
         .quiet
@@ -268,8 +279,25 @@ pub(super) fn read(
     }
     // Values a flattener drew without marking them, on the lines of their fields: last, of
     // what the tables left (a grid or a box of fields is read as a table).
-    let read = tables::field_values(&mut copy, &[], drawn.rules, Some(drawn.body_size));
+    let before: std::collections::HashSet<u32> = copy.ids.iter().copied().collect();
+    let read = tables::field_values(&mut copy, &[], &[], drawn.rules, Some(drawn.body_size));
     out.tables.extend(read.tables);
+    // A row of fields left as text whose runs this pass read as fields is read: its note
+    // would say the opposite of the read.
+    let after: std::collections::HashSet<u32> = copy.ids.iter().copied().collect();
+    let read_now = |i: &u32| before.contains(i) && !after.contains(i);
+    let dropped: std::collections::HashSet<usize> = found
+        .row_notes
+        .iter()
+        .filter(|(_, ids)| !ids.is_empty() && ids.iter().all(read_now))
+        .map(|(k, _)| *k)
+        .collect();
+    for (k, w) in found.uncertain.into_iter().enumerate() {
+        if !dropped.contains(&k) {
+            out.notes
+                .push((by(k, mark.uncertain), w, LossReason::Uncertain));
+        }
+    }
     out.left = copy;
     out
 }

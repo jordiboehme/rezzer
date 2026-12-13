@@ -159,8 +159,8 @@ pub(crate) struct PageItems {
     /// value stands in the page text. The text in such a box is a field's value.
     pub fields: Vec<FieldBox>,
     /// The label printed beside each of the page's form check boxes and option buttons, by
-    /// the field's index in the form (see `ticks::read_page`).
-    pub field_labels: Vec<(u32, String)>,
+    /// the field's index in the form, with the text it claims (see `ticks::read_page`).
+    pub field_labels: Vec<crate::ticks::BoxLabel>,
 }
 
 /// The box of a form field's value on a page (see [`PageItems::fields`]).
@@ -278,7 +278,7 @@ impl PageItems {
             + self
                 .field_labels
                 .iter()
-                .map(|(_, l)| l.len() as u64 + 32)
+                .map(|l| (l.words.len() + std::mem::size_of::<crate::ticks::BoxLabel>()) as u64)
                 .sum::<u64>()
             + (std::mem::size_of::<[f32; 4]>() * self.boxes.len()) as u64
             + (std::mem::size_of::<FieldBox>() * self.fields.len()) as u64

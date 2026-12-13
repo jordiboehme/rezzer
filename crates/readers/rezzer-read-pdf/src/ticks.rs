@@ -804,6 +804,16 @@ pub(crate) fn glyph_ink(g: &Gl, cap: Option<f32>) -> Bounds {
     }
 }
 
+/// The label printed beside a form's check box or option button (see [`read_page`]): its
+/// field by its index in the form, its words, and for a label beside the box (not a name over
+/// or under it) the ink of its words, its gap to the box and the box: the text the box claims.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BoxLabel {
+    pub field: u32,
+    pub words: String,
+    pub claim: Option<([f32; 4], f32, [f32; 4])>,
+}
+
 /// Reads the check boxes of a page and puts each into its glyphs: a glyph that ticks a box
 /// becomes the box's placeholder, at the box's place, and an empty box gets a placeholder glyph
 /// of its own. The text of the placeholders is added to `text`. What could not be read, and a
@@ -814,7 +824,7 @@ pub(crate) fn read_page(
     text: &mut String,
     actuals: &[std::rc::Rc<str>],
     notes: &mut Vec<Note>,
-) -> Vec<(u32, String)> {
+) -> Vec<BoxLabel> {
     let n = input.n;
     let nest = ticks::NEST * input.body;
     let mut fills: Vec<(usize, &Fill)> = input.fills.iter().enumerate().collect();
@@ -1258,8 +1268,9 @@ pub(crate) fn read_page(
     // column for it. Any other box stands at its left edge without a width, on the baseline of
     // the text of its line when there is one: a run as wide as the box would join or part the
     // runs of its line where the drawing does not (a value set beside it in a data layer).
-    // The label of each form box beside it, for the form's list of fields.
-    let mut labels: Vec<(u32, String)> = Vec::new();
+    // The label of each form box beside it, for the form's list of fields: a text with
+    // letters (a number or a sign beside a box is no name of it).
+    let mut labels: Vec<BoxLabel> = Vec::new();
     {
         let texts = Texts { text, actuals };
         for ((t, (side, near)), name) in found.iter().zip(&sides).zip(&names) {
@@ -1267,19 +1278,23 @@ pub(crate) fn read_page(
             else {
                 continue;
             };
-            let words = match (side, near) {
-                (Label::Heads, _) => name.clone(),
-                (Label::Right | Label::Left, Some(k)) => Some(label_words(
-                    glyphs,
-                    &texts,
-                    glyph_of[*k],
-                    *side == Label::Right,
-                    &found,
-                )),
-                _ => None,
+            let b = t.bounds;
+            let (words, claim) = match (side, near) {
+                (Label::Heads, _) => (name.clone(), None),
+                (Label::Right | Label::Left, Some(k)) => {
+                    let right = *side == Label::Right;
+                    let (w, ink) = label_words(glyphs, &texts, glyph_of[*k], right, &found);
+                    let gap = if right { ink[0] - b.x1 } else { b.x0 - ink[2] };
+                    (Some(w), Some((ink, gap.max(0.0))))
+                }
+                _ => (None, None),
             };
-            if let Some(w) = words.filter(|w| !w.is_empty()) {
-                labels.push((field, w));
+            if let Some(w) = words.filter(|w| w.chars().any(char::is_alphabetic)) {
+                labels.push(BoxLabel {
+                    field,
+                    words: w,
+                    claim: claim.map(|(ink, gap)| (ink, gap, [b.x0, b.y0, b.x1, b.y1])),
+                });
             }
         }
     }
@@ -1384,16 +1399,16 @@ pub(crate) fn read_page(
 /// The words of the label of a box that starts at glyph `k` (`right`: the label is right of
 /// the box and starts there; else it is left of it and ends there): the glyphs of its line
 /// that follow each other within [`ticks::WORD_GAP`] of their size, up to another box of
-/// `boxes`.
+/// `boxes`, and the ink of those glyphs.
 fn label_words(
     glyphs: &[Gl],
     texts: &Texts<'_>,
     k: usize,
     right: bool,
     boxes: &[ticks::TickBox],
-) -> String {
+) -> (String, [f32; 4]) {
     let Some(first) = glyphs.get(k) else {
-        return String::new();
+        return (String::new(), [0.0; 4]);
     };
     let end = |g: &Gl| g.x + g.adv.unwrap_or(0.5 * g.size).max(0.0);
     let mut line: Vec<&Gl> = glyphs
@@ -1438,7 +1453,22 @@ fn label_words(
         }
     }
     let all: String = ids.iter().map(|&o| texts.of(line[o])).collect();
-    all.split_whitespace().collect::<Vec<_>>().join(" ")
+    let ink = ids
+        .iter()
+        .map(|&o| {
+            let g = line[o];
+            [g.x, g.y - 0.2 * g.size, end(g), g.y + CAP * g.size]
+        })
+        .reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })
+        .unwrap_or([first.x, first.y, first.x, first.y]);
+    (all.split_whitespace().collect::<Vec<_>>().join(" "), ink)
 }
 
 #[cfg(test)]

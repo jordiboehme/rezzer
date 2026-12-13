@@ -2924,9 +2924,6 @@ fn page_blocks_until(
     let probes_cut = built.probes_cut;
     let mut laid = built.laid(notes, regions);
     laid.field_labels = field_labels;
-    if let Some(items) = drawn.items {
-        laid.field_labels.extend(items.field_labels.iter().cloned());
-    }
     laid.earlier = earlier;
     laid.run_blocks = run_blocks;
     laid.media_at = media_at;

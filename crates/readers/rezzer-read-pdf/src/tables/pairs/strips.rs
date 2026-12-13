@@ -287,6 +287,7 @@ pub(in crate::tables) fn field_strips(
     kept: &mut [bool],
     tables: &mut Vec<Planned>,
     unsure: &mut Vec<String>,
+    row_notes: &mut Vec<(usize, Vec<u32>)>,
     doubts: &mut Doubts,
     bodies: &mut Vec<(Vec<usize>, Vec<String>)>,
     apart: &mut Vec<Vec<Vec<usize>>>,
@@ -299,12 +300,16 @@ pub(in crate::tables) fn field_strips(
         labels: &[],
     };
     // Each loss also gives its reason to the runs it keeps as text (see `Found::doubts`).
+    // The note's place in `unsure` goes to `row_notes` with the ids of its runs.
     let say = |unsure: &mut Vec<String>,
                doubts: &mut Doubts,
+               row_notes: &mut Vec<(usize, Vec<u32>)>,
                names: &[String],
                why: &'static str,
                runs: &[usize]| {
-        doubts.push((runs.iter().map(|&i| flow.ids[i]).collect(), why));
+        let ids: Vec<u32> = runs.iter().map(|&i| flow.ids[i]).collect();
+        row_notes.push((unsure.len(), ids.clone()));
+        doubts.push((ids, why));
         let names = if names.is_empty() {
             String::new()
         } else {
@@ -379,6 +384,7 @@ pub(in crate::tables) fn field_strips(
             say(
                 unsure,
                 doubts,
+                row_notes,
                 &names,
                 layoutregions::extract::pairs::strips::IN_NUMBER,
                 &ids,
@@ -440,9 +446,9 @@ pub(in crate::tables) fn field_strips(
                     .iter()
                     .flat_map(|c| label_names(&flow.runs, c))
                     .collect();
-                say(unsure, doubts, &names, NOT_FIELDS, &ids);
+                say(unsure, doubts, row_notes, &names, NOT_FIELDS, &ids);
             } else if let Some(why) = field_why {
-                say(unsure, doubts, &styled_heads, why, &ids);
+                say(unsure, doubts, row_notes, &styled_heads, why, &ids);
             } else {
                 continue;
             }
@@ -469,7 +475,7 @@ pub(in crate::tables) fn field_strips(
         let to_tables = fields.is_empty() && !address && totals_rows(&flow.runs, &ids);
         if !to_tables {
             for (why, names) in &left_out {
-                say(unsure, doubts, names, why, &ids);
+                say(unsure, doubts, row_notes, names, why, &ids);
             }
         }
         // A strip without dividers whose text is left out is one cell, which only its layout
@@ -704,7 +710,7 @@ pub(in crate::tables) fn field_strips(
                     }
                 }
             }
-            say(unsure, doubts, &names, LONE, &runs);
+            say(unsure, doubts, row_notes, &names, LONE, &runs);
             for &i in &runs {
                 kept[i] = true;
             }
@@ -769,7 +775,7 @@ pub(in crate::tables) fn field_strips(
                         let names: Vec<String> =
                             list.iter().map(|f| words(&flow.runs, &f.label)).collect();
                         let kept_runs: Vec<usize> = runs.iter().chain(&below).copied().collect();
-                        say(unsure, doubts, &names, UNDER_UNCLEAR, &kept_runs);
+                        say(unsure, doubts, row_notes, &names, UNDER_UNCLEAR, &kept_runs);
                         for &i in runs.iter().chain(&below) {
                             kept[i] = true;
                         }
@@ -802,7 +808,7 @@ pub(in crate::tables) fn field_strips(
                     .chain(below.iter().filter(|i| !held.contains(i)))
                     .copied()
                     .collect();
-                say(unsure, doubts, &names, UNDER_UNCLEAR, &kept_runs);
+                say(unsure, doubts, row_notes, &names, UNDER_UNCLEAR, &kept_runs);
                 for &i in runs
                     .iter()
                     .chain(below.iter().filter(|i| !held.contains(i)))
