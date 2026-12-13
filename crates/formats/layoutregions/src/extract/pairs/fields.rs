@@ -9,8 +9,8 @@
 //! Distances are taken to what the page shows of a field (see [`FieldBox`]): its drawn edges,
 //! else the ink of its value. Each text goes to the one box it is nearest to, within the label
 //! reach (see [`field_labels`]), when it is clearly nearer ([`CLEAR_SHARE`]). When it is not,
-//! the page decides: the texts that name a box beyond doubt show on which side of their boxes
-//! the page prints its labels, and at what gap. A text near two boxes goes to the one on that
+//! the page decides: the fields that own a text beyond doubt show on which side of their
+//! boxes the page prints its labels, and at what gap (a support count of fields). A text near two boxes goes to the one on that
 //! side at that gap; the less clear the support, the smaller the margin it may overrule (a
 //! soft ramp). With no support, a text clearly nearer to one box still goes to it, and a text
 //! as near to two boxes names neither. What a label is not: a heading (set as the page sets
@@ -303,13 +303,28 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
         // Only boxes near the phrase on some side can take it (a left label may stand far).
         let close = meets(p.b.y0 - reach_max, p.b.y1 + reach_max);
         // The title at the start of a row of check boxes: the first box after it on its line
-        // is a mark. It names that row, and no text field.
-        let heads_marks = close
+        // is a mark, with no other text between them, and more marks follow it on the line (a
+        // row, not a column of boxes that only meets the line). It names that row, and no text
+        // field.
+        let after: Vec<&FieldBox> = close
             .iter()
             .map(|&k| &fields[k])
             .filter(|f| on_line(&p.b, &f.b) && f.b.x0 >= p.b.x1 - 0.5 * (p.b.y1 - p.b.y0))
+            .collect();
+        let heads_marks = after
+            .iter()
             .min_by(|a, b| a.b.x0.total_cmp(&b.b.x0))
-            .is_some_and(|f| f.mark);
+            .is_some_and(|f| {
+                let h = (p.b.y1 - p.b.y0).max(f32::EPSILON);
+                let lo = sorted.partition_point(|q| q.b.y0 < p.b.y0 - h);
+                let hi = sorted.partition_point(|q| q.b.y0 <= p.b.y1);
+                work::add((hi - lo) as u64);
+                f.mark
+                    && after.iter().filter(|g| g.mark).count() >= 2
+                    && !sorted[lo..hi.max(lo)]
+                        .iter()
+                        .any(|q| on_line(&q.b, &p.b) && q.b.x0 >= p.b.x1 && q.b.x1 <= f.b.x0)
+            });
         let mut near: Vec<(f32, usize, Side)> = Vec::new();
         for &k in &close {
             if heads_marks && !fields[k].mark {
@@ -335,25 +350,27 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
     };
     let titles_bold = near_boxes(false) > near_boxes(true);
     let may = |p: &Phrase| !(titles_bold && p.bold);
-    // The texts that name a text field beyond doubt: no other box may take them, or they are
-    // clearly nearer to theirs.
-    let mut support = Support::default();
+    // The text fields that own a text beyond doubt (no other box may take it, or it is clearly
+    // nearer to this one), on each side with the gap of the nearest: each field counts once
+    // a side, however many texts stand there.
+    let mut sure: Vec<[Option<f32>; 2]> = vec![[None; 2]; fields.len()];
     for (p, near) in phrases.iter().zip(&nears) {
         let Some(&(d, k, side)) = near.first() else {
             continue;
         };
-        if !may(p) || fields[k].mark {
+        if !may(p) || fields[k].mark || side == Side::Left {
             continue;
         }
         let other = near.iter().find(|c| c.1 != k);
         if other.is_none_or(|&(e, _, _)| e - d >= CLEAR_SHARE * p.size) {
-            match side {
-                Side::Under => support.under.push(d),
-                Side::Over => support.over.push(d),
-                Side::Left => {}
-            }
+            let s = &mut sure[k][slot(side)];
+            *s = Some(s.map_or(d, |e| e.min(d)));
         }
     }
+    let support = Support {
+        under: sure.iter().filter_map(|s| s[0]).collect(),
+        over: sure.iter().filter_map(|s| s[1]).collect(),
+    };
     let page = support.side();
     for (n, (p, near)) in phrases.iter().zip(&nears).enumerate() {
         if !may(p) {
@@ -420,8 +437,8 @@ pub fn field_labels(fields: &[FieldBox], pieces: &[Piece]) -> Vec<Option<(Side, 
         .collect()
 }
 
-/// What the texts that name a text field beyond doubt show about the page: the gaps of those
-/// under their boxes and of those over them.
+/// What the text fields that own a text beyond doubt show about the page: for each such field,
+/// the gap of its text, of those under their boxes and of those over them.
 #[derive(Debug, Default)]
 struct Support {
     under: Vec<f32>,
@@ -448,7 +465,7 @@ impl Support {
 /// place: `Some(true)` for `a`, `Some(false)` for `b`, `None` when it is not clear.
 ///
 /// A place [`CLEAR_SHARE`] nearer wins. Else the page's support (see [`Support::side`]) decides:
-/// a place on its side at its gap (within the clear share) wins when it is the nearer, and as
+/// a place on its side at its gap (as near as it, within [`TIE_SHARE`]) wins when it is the nearer, and as
 /// the farther one when the share of the support is at least half plus half the margin's part
 /// of the clear share: a soft ramp, from any majority at no margin to all of the support at a
 /// margin near the clear share. A place the support does not reach leaves the text unsure.
@@ -465,7 +482,7 @@ fn decide(
         return Some(true);
     }
     if let Some((side, share, gap)) = page {
-        let steady = |c: (f32, Side)| c.1 == side && (c.0 - gap).abs() <= CLEAR_SHARE * size;
+        let steady = |c: (f32, Side)| c.1 == side && (c.0 - gap).abs() <= TIE_SHARE * size;
         match (steady(a), steady(b)) {
             (true, false) => return Some(true),
             (false, true) => return (share >= 0.5 + 0.5 * margin / CLEAR_SHARE).then_some(false),
@@ -772,18 +789,30 @@ mod tests {
     }
 
     /// The title at the start of a row of check boxes names no text field over it; the same
-    /// text with no check box after it does.
+    /// text with no check box after it does, and so does a text with another text between it
+    /// and the boxes on its line (they are another column's), or with one box after it only
+    /// (a column of boxes that meets its line).
     #[test]
     fn the_title_of_a_row_of_marks_names_no_text_field() {
         let text = field(60.0, 680.0, 300.0, 694.0);
-        let mark = FieldBox {
-            b: b(130.0, 668.0, 140.0, 678.0),
+        let mark = |x: f32| FieldBox {
+            b: b(x, 668.0, x + 10.0, 678.0),
             mark: true,
         };
         let title = label(62.0, 90.0, 671.0, 7.0);
-        assert_eq!(field_labels(&[text, mark], &[title])[0], None);
+        let row = [text, mark(130.0), mark(150.0)];
+        assert_eq!(field_labels(&row, &[title])[0], None);
         assert_eq!(
             field_labels(&[text], &[title])[0],
+            Some((Side::Under, vec![0]))
+        );
+        let other = label(100.0, 120.0, 671.0, 7.0);
+        assert_eq!(
+            field_labels(&row, &[title, other])[0],
+            Some((Side::Under, vec![0]))
+        );
+        assert_eq!(
+            field_labels(&[text, mark(130.0)], &[title])[0],
             Some((Side::Under, vec![0]))
         );
     }
@@ -805,5 +834,51 @@ mod tests {
         };
         assert_eq!(with(60.0 + reach - 0.5), Some((Side::Over, vec![3])));
         assert_eq!(with(60.0 + reach + 0.5), Some((Side::Under, vec![2])));
+    }
+
+    /// A field with many texts under it counts once in the support: two fields with a label
+    /// over them outweigh one field with three texts under it, and a label just over its box,
+    /// as near under the box above, goes to its own box (the shape of a form of boxed fields
+    /// with a stack of option names under one field).
+    #[test]
+    fn each_field_counts_once_in_the_support() {
+        let fields = [
+            field(60.0, 674.0, 300.0, 686.0),
+            field(60.0, 650.0, 300.0, 662.0),
+            field(400.0, 674.0, 540.0, 686.0),
+            field(400.0, 600.0, 540.0, 612.0),
+        ];
+        let mut pieces = vec![
+            label(60.0, 90.0, 690.0, 7.0),
+            label(60.0, 90.0, 666.0, 7.0),
+            label(400.0, 430.0, 690.0, 7.0),
+        ];
+        for x in [400.0, 440.0, 480.0] {
+            pieces.push(label(x, x + 20.0, 592.96, 7.0));
+        }
+        let found = field_labels(&fields, &pieces);
+        assert_eq!(found[1], Some((Side::Over, vec![1])), "{found:?}");
+        assert_eq!(found[0], Some((Side::Over, vec![0])), "{found:?}");
+    }
+
+    /// A text the page's side would take only at another gap than the page's labels stand at
+    /// (more than [`TIE_SHARE`] off) is not supported: the nearer place wins by distance.
+    #[test]
+    fn a_place_at_another_gap_is_not_supported() {
+        let fields = [
+            field(79.0, 606.0, 266.0, 624.0),
+            field(79.0, 576.0, 223.0, 594.0),
+            field(400.0, 606.0, 540.0, 624.0),
+            field(400.0, 576.0, 540.0, 594.0),
+        ];
+        // At 6 points the ink stands 1.2 under the baseline and 4.32 over it.
+        let pieces = [
+            label(82.0, 92.0, 599.7, 6.0),
+            label(400.0, 430.0, 624.0 + 1.73 + 1.2, 6.0),
+            label(400.0, 430.0, 594.0 + 1.73 + 1.2, 6.0),
+        ];
+        let found = field_labels(&fields, &pieces);
+        assert_eq!(found[0], Some((Side::Under, vec![0])), "{found:?}");
+        assert_eq!(found[1], None, "{found:?}");
     }
 }
