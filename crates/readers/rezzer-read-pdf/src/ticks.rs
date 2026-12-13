@@ -973,8 +973,15 @@ fn names_kept(
         })
         .collect();
     let (_, owner) = layoutregions::extract::pairs::fields::field_labels_owned(&engine, &pieces);
+    // The line next to the box decides as a label beside it does: it goes to the box, or to
+    // no field. A farther line of the name is the box's unless another field takes it: as
+    // near to the box and a text field, it names no other field, and one text still names
+    // one field.
+    let mut first = vec![true; boxes.len()];
     for (&(k, ..), went) in lines.iter().zip(owner) {
-        if went != Went::Box(k) && went != Went::Free {
+        let next = std::mem::replace(&mut first[k], false);
+        let other = matches!(went, Went::Box(o) if o != k);
+        if other || (next && went == Went::Neither) {
             kept[k] = false;
         }
     }

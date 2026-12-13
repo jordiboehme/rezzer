@@ -362,12 +362,16 @@ pub fn field_labels_owned(fields: &[FieldBox], pieces: &[Piece]) -> (Vec<Label>,
                 }
             }
         }
-        // A box that claims the text by another reading competes for it beside it.
+        // A box that claims the text by another reading competes for it beside it, at the
+        // gap of that reading when it is the nearer (a far line of a name over a box is as
+        // near to it as the name is).
         if let Some((k, d)) = p.ids.iter().find_map(|&i| sorted[i].claim)
             && k < fields.len()
-            && !near.iter().any(|c| c.1 == k)
         {
-            near.push((d, k, Side::Left));
+            match near.iter_mut().find(|c| c.1 == k) {
+                Some(c) => c.0 = c.0.min(d),
+                None => near.push((d, k, Side::Left)),
+            }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         nears.push(near);
@@ -955,5 +959,29 @@ mod tests {
         assert_eq!(owner[0], Went::Box(0));
         let (found, owner) = with(5.96);
         assert_eq!((found[0].clone(), owner[0]), (None, Went::Neither));
+    }
+
+    /// A check box that reaches a text over it by its own gap and claims it by another reading
+    /// (a far line of its name) competes at the nearer of the two gaps.
+    #[test]
+    fn a_claim_nearer_than_the_box_counts() {
+        let fields = [
+            field(60.0, 680.0, 300.0, 694.0),
+            FieldBox {
+                b: b(200.0, 660.0, 208.0, 668.0),
+                mark: true,
+            },
+        ];
+        // The text stands 4.0 over the check box and 3.4 under the text field: as near to both.
+        let with = |claim: Option<f32>| {
+            let p = Piece {
+                claim: claim.map(|d| (1, d)),
+                ..label(201.0, 207.0, 673.0, 5.0)
+            };
+            field_labels_owned(&fields, &[p]).1[0]
+        };
+        assert_eq!(with(None), Went::Neither);
+        assert_eq!(with(Some(1.0)), Went::Box(1));
+        assert_eq!(with(Some(6.0)), Went::Neither);
     }
 }

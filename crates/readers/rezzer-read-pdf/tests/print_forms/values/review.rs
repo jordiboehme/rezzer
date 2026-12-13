@@ -1012,3 +1012,62 @@ fn each_field_kind_keeps_its_label_on_a_tagged_page_and_its_untagged_copy() {
         assert_eq!(times(&out, "Pick up"), 1, "{at}");
     }
 }
+
+/// Names of two lines over a row of three check boxes, as a wage statement sets them, and an
+/// empty text field right over the upper lines: the upper line stands about as near to the
+/// text field as the name stands to its box, but no field takes it. Each box keeps its whole
+/// name, written once, and the text field gets none of it.
+#[test]
+fn a_far_line_of_a_box_name_that_no_field_takes_stays_with_the_name() {
+    let names = [
+        ("Check1", ["Wexa", "keeper"]),
+        ("Check2", ["Vorn", "tarnel"]),
+        ("Check3", ["Tarn-side", "quill pay"]),
+    ];
+    for scale in [1.0f32, 1.3] {
+        let at = |v: f32| 590.0 + (v - 590.0) * scale;
+        let size = 5.5 * scale;
+        let mut s = Sheet::default();
+        for (k, (field, [a, b])) in names.iter().enumerate() {
+            let x = 80.0 + 60.0 * scale * k as f32;
+            let side = 8.0 * scale;
+            s.widgets.push(check(
+                field,
+                [x, at(580.0), x + side, at(588.0)],
+                Some("Off"),
+                Some("Off"),
+            ));
+            let mid = |w: &str| x + side / 2.0 - 1.4 * scale * w.len() as f32;
+            s.content += &text(size, mid(a), at(596.5), a);
+            s.content += &text(size, mid(b), at(590.5), b);
+        }
+        s.widgets.push(Widget {
+            name: "Text1",
+            kind: "Tx",
+            value: None,
+            rect: [60.0, at(602.5), 300.0, at(614.5)],
+            shows: None,
+            extra: String::new(),
+            da: None,
+        });
+        let out = read(&sheets(&[s]));
+        let md = common::markdown(&out);
+        let at = format!("scale {scale}\n{md}");
+        for (field, [a, b]) in names {
+            let name = format!("{a} {b}");
+            assert!(md.contains(&format!("[ ] {name}")), "{at}");
+            assert_eq!(
+                form_cell(&md, field, "Label").as_deref(),
+                Some(name.as_str()),
+                "{at}"
+            );
+            assert_eq!(times(&out, a), 1, "{at}");
+            assert_eq!(times(&out, b), 1, "{at}");
+        }
+        assert_eq!(
+            form_cell(&md, "Text1", "Label").unwrap_or_default(),
+            "",
+            "{at}"
+        );
+    }
+}
