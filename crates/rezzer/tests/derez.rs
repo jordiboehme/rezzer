@@ -25,7 +25,7 @@ use rezzer_pipeline::Request;
 
 /// One sample per format, below `tests/corpus`. A format the binary lists that is missing
 /// here fails the test.
-const SAMPLES: [(&str, &str); 9] = [
+const SAMPLES: [(&str, &str); 10] = [
     ("text", "web-text/text-utf8-gutenberg-faust.txt"),
     (
         "markdown",
@@ -38,12 +38,8 @@ const SAMPLES: [(&str, &str); 9] = [
     ("xlsb", "office/testEXCEL_various.xlsb"),
     ("ods", "office/merged.ods"),
     ("pdf", "pdf/pdfjs-structure-simple.pdf"),
+    ("html", "html/w3c-blog-post.html"),
 ];
-
-/// Formats the build reads that have no corpus file yet: HTML, whose corpus folder
-/// `tests/corpus/html/` is not there yet. Once that folder exists, the test fails until the
-/// format has its entry in `SAMPLES` and leaves this list.
-const NO_SAMPLE_YET: [(&str, &str); 1] = [("html", "html")];
 
 /// The formats of `rezzer formats`, with HOME and the config dir in a temp dir.
 fn listed_formats() -> Vec<String> {
@@ -136,14 +132,6 @@ fn every_format_gives_its_own_grid() {
     let corpus = corpus_files();
     let mut failures = Vec::new();
     for format in &formats {
-        if let Some(&(_, folder)) = NO_SAMPLE_YET.iter().find(|(f, _)| f == format) {
-            if corpus_dir().join(folder).exists() {
-                failures.push(format!(
-                    "{format}: the corpus has {folder}/ now; give it a sample"
-                ));
-            }
-            continue;
-        }
         let Some(&(_, sample)) = SAMPLES.iter().find(|(f, _)| f == format) else {
             failures.push(format!("{format}: no sample"));
             continue;

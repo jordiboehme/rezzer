@@ -2,17 +2,18 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-//! Hostile input through the whole pipeline (text, Markdown, CSV, spreadsheet and PDF readers,
-//! no cache): the run ends cleanly, inside its limits, and says what it could not do. The files
-//! are made in memory or in a temp dir, or come from `tests/corpus/office/malformed/`;
-//! nothing is executed.
+//! Hostile input through the whole pipeline (text, Markdown, CSV, spreadsheet, PDF and HTML
+//! readers, no cache): the run ends cleanly, inside its limits, and says what it could not do.
+//! The files are made in memory or in a temp dir, or come from
+//! `tests/corpus/office/malformed/`; nothing is executed.
 #![cfg(all(
     feature = "fmt-text",
     feature = "fmt-markdown",
     feature = "fmt-csv",
     feature = "fmt-xlsx",
     feature = "fmt-ods",
-    feature = "fmt-pdf"
+    feature = "fmt-pdf",
+    feature = "fmt-html"
 ))]
 
 use std::alloc::{GlobalAlloc, Layout};
@@ -2121,4 +2122,371 @@ fn huge_script_is_bounded() {
     assert_readings(reads, 123);
     assert!(took < SAFETY, "took {took:?}");
     assert_rss_bounded("huge_script_is_bounded");
+}
+
+// Hostile HTML pages (spec section 21), each built here. Every page has a sentinel paragraph
+// before and after its hostile part. The read must end inside its caps, and it is Partial
+// exactly where a cap cut content the page shows: the text after the hostile part, or the
+// structure of the page (spec section 18 counts the tree depth cap as a cut even though the
+// deeper content is kept, flat). The shapes of later tasks are added there: a `select` with
+// 100,001 options (C2a), 101 JSON-LD blocks and one nested 100,000 deep (C3a), `itemref`
+// cycles (C3b) and the MHTML shapes (C5).
+
+/// The HTML reader alone under the default limits, measured by a [`still_clock`]: the
+/// result, the readings of the clock, the wall time and the peak heap of the read.
+fn read_html(name: &str, bytes: Vec<u8>, mime: Option<&str>) -> (RunResult, u64, Duration, usize) {
+    let mut registry = Registry::new();
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
+    let config = Config {
+        cache: false,
+        ..Config::default()
+    };
+    let clock = still_clock();
+    let p = Pipeline::new(config, registry).with_clock(clock.clone());
+    let start = Instant::now();
+    let (result, peak) = peak_heap(|| p.run_bytes(name, bytes, mime, &request()));
+    (result, clock.reads(), start.elapsed(), peak)
+}
+
+/// The text of the body of a read, blocks joined with new lines.
+fn html_text(result: &RunResult) -> String {
+    use rezzer_model::Block;
+    let doc = result.document.as_ref().expect("a document");
+    let mut out = String::new();
+    let mut stack: Vec<&Block> = doc.body.iter().rev().collect();
+    while let Some(block) = stack.pop() {
+        match block {
+            Block::Heading { inlines, .. } | Block::Paragraph { inlines, .. } => {
+                out.push_str(&rezzer_model::plain_text(inlines));
+                out.push('\n');
+            }
+            Block::Section { blocks, .. }
+            | Block::Quote { blocks, .. }
+            | Block::Callout { blocks, .. } => stack.extend(blocks.iter().rev()),
+            Block::List { items, .. } => {
+                for item in items.iter().rev() {
+                    stack.extend(item.iter().rev());
+                }
+            }
+            Block::Code { text, .. } => {
+                out.push_str(text);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+const BEFORE: &str = "<p>Before the hostile part.</p>";
+const AFTER: &str = "<p>After the hostile part.</p>";
+
+/// A page with `body` between the two sentinel paragraphs.
+fn page(head: &str, body: &str) -> Vec<u8> {
+    format!("<!DOCTYPE html><html><head>{head}</head><body>{BEFORE}{body}{AFTER}</body></html>")
+        .into_bytes()
+}
+
+/// What a hostile read gave: the result, its body text and its losses.
+struct HostileRead {
+    result: RunResult,
+    text: String,
+    losses: Vec<String>,
+    json: String,
+}
+
+impl HostileRead {
+    fn completeness(&self) -> Completeness {
+        self.result.completeness
+    }
+    fn has_loss(&self, part: &str) -> bool {
+        self.losses.iter().any(|l| l.contains(part))
+    }
+    fn page(&self) -> &rezzer_model::Page {
+        let doc = self.result.document.as_ref().expect("a document");
+        doc.facets.page.as_ref().expect("the page facet")
+    }
+}
+
+/// Reads one hostile page, checks that it ends in time and within [`RSS_BOUND`] of heap with
+/// its sentinel before the hostile part, and that it is Partial when the sentinel after it is
+/// missing. The heap is measured per page: the pages run one after another in one process,
+/// and the allocator keeps pages it freed, so the process RSS would add them up.
+fn hostile_read(
+    name: &str,
+    file: &str,
+    bytes: Vec<u8>,
+    mime: Option<&str>,
+    reads: u64,
+) -> HostileRead {
+    let (result, seen, took, peak) = read_html(file, bytes, mime);
+    let losses = losses(&result);
+    eprintln!(
+        "{name}: {:?}, {seen} clock readings, peak heap {} MiB in {took:?}: {:?}",
+        result.completeness,
+        peak >> 20,
+        losses
+    );
+    assert!(took < SAFETY, "{name}: took {took:?}");
+    assert!(
+        (peak as u64) < RSS_BOUND,
+        "{name}: peak heap {} MiB",
+        peak >> 20
+    );
+    let doc = result.document.as_ref().expect("a document");
+    let json = serde_json::to_string(doc).unwrap();
+    let text = html_text(&result);
+    assert!(
+        text.contains("Before the hostile part."),
+        "{name}: {text:.200}"
+    );
+    if !text.contains("After the hostile part.") {
+        assert_eq!(result.completeness, Completeness::Partial, "{name}");
+    }
+    // The readings were measured once (2026-12-14, macOS, debug) with `--no-capture`. They
+    // come from the HTML reader: measure them again when it changes.
+    assert_readings(seen, reads);
+    HostileRead {
+        result,
+        text,
+        losses,
+        json,
+    }
+}
+
+#[test]
+fn hostile_html_pages_end_within_their_caps() {
+    // A million nested `div`s: html5ever's scope checks walk the open elements for each new
+    // one, so the work cap stops the parser early and the rest of the page is not read.
+    let bytes = page("", &"<div>".repeat(1_000_000));
+    let r = hostile_read("nested_divs", "divs.html", bytes, None, 5_061);
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the parser's work reached its cap"),
+        "{:?}",
+        r.losses
+    );
+
+    // 100,000 nested tables: the open-element and formatting caps drop the start tags past
+    // them, so the text after them is kept, flat; the depth cap flattens the rest, and makes
+    // the read Partial.
+    let r = hostile_read(
+        "nested_tables",
+        "tables.html",
+        page("", &"<table><tr><td>".repeat(100_000)),
+        None,
+        301_577,
+    );
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("cap open_elements was reached"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.has_loss("deeper than the cap of 256"), "{:?}", r.losses);
+
+    // 100,000 misnested `a` and `b` pairs: the adoption agency work hits the work cap.
+    let r = hostile_read(
+        "misnested_a_b",
+        "misnested.html",
+        page("", &"<a href=\"#x\"><b>w ".repeat(100_000)),
+        None,
+        10_789,
+    );
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("the parser's work reached its cap"),
+        "{:?}",
+        r.losses
+    );
+
+    // An id of 1 MiB and a link to it: the link's address is over the formatting attribute
+    // cap and dropped, its text stays; neither long value reaches the output.
+    let id = "i".repeat(MB);
+    let r = hostile_read(
+        "huge_id",
+        "id.html",
+        page(
+            "",
+            &format!("<p id=\"{id}\">Target.</p><a href=\"#{id}\">to it</a>"),
+        ),
+        None,
+        57,
+    );
+    drop(id);
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("Target.") && r.text.contains("to it"));
+    assert!(r.has_loss("attributes over 4096 bytes"), "{:?}", r.losses);
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // 1,000,001 in-page links make two million nodes: the node cap stops the tree first.
+    let bytes = page(
+        "",
+        &format!(
+            "<p id=\"t\">T</p>{}",
+            "<a href=\"#t\">x</a>".repeat(1_000_001)
+        ),
+    );
+    let r = hostile_read("many_in_page_links", "links.html", bytes, None, 2_008_088);
+    assert_eq!(r.completeness(), Completeness::Partial);
+    assert!(!r.text.contains("After the hostile part."));
+    assert!(r.has_loss("more than the cap of 1000000"), "{:?}", r.losses);
+    assert!(r.page().link_list.len() <= 100_000);
+
+    // A `data:` picture of 100 MiB: over the cap, never decoded, the element is kept. The page
+    // is written into one buffer, so the test holds no second copy while the reader runs.
+    let mut bytes = Vec::with_capacity(100 * MB + 256);
+    bytes.extend_from_slice(b"<!DOCTYPE html><html><head></head><body>");
+    bytes.extend_from_slice(BEFORE.as_bytes());
+    bytes.extend_from_slice(b"<img alt=\"big\" src=\"data:image/png;base64,");
+    bytes.resize(bytes.len() + 100 * MB, b'A');
+    bytes.extend_from_slice(b"\">");
+    bytes.extend_from_slice(AFTER.as_bytes());
+    bytes.extend_from_slice(b"</body></html>");
+    let r = hostile_read("huge_data_picture", "picture.html", bytes, None, 1_620);
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(
+        r.has_loss("is over the cap of 67108864 bytes"),
+        "{:?}",
+        r.losses
+    );
+    assert!(r.json.len() < 64 * 1024, "{}", r.json.len());
+
+    // A style element of 9 MiB: the hiding check stops at its byte cap, the page is read.
+    let r = hostile_read(
+        "huge_style",
+        "style.html",
+        page(
+            &format!(
+                "<style>{}</style>",
+                ".a{color:red}\n".repeat(9 * MB / 14 + 1)
+            ),
+            "",
+        ),
+        None,
+        165,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("After the hostile part."));
+    assert!(r.has_loss("cap css_bytes"), "{:?}", r.losses);
+
+    // A billion-laughs subset in an XHTML and in an HTML page: the subset is dropped, the
+    // reference stays literal text.
+    let mut laughs = String::from("<!ENTITY lol \"lol\">");
+    for i in 2..=9 {
+        let prev = if i == 2 {
+            "lol".to_string()
+        } else {
+            format!("lol{}", i - 1)
+        };
+        laughs.push_str(&format!(
+            "<!ENTITY lol{i} \"{}\">",
+            format!("&{prev};").repeat(10)
+        ));
+    }
+    let r = hostile_read(
+        "xhtml_laughs",
+        "laughs.xhtml",
+        format!(
+            "<?xml version=\"1.0\"?>\n<!DOCTYPE html [{laughs}]>\n<html \
+             xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>L</title></head><body>\
+             {BEFORE}<p>&lol9;</p>{AFTER}</body></html>"
+        )
+        .into_bytes(),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().parser, "xml-then-html");
+    assert!(r.text.contains("&lol9;") && !r.text.contains("lollol"));
+    assert!(
+        r.has_loss("internal subset of the doctype was ignored"),
+        "{:?}",
+        r.losses
+    );
+    let r = hostile_read(
+        "html_laughs",
+        "laughs.html",
+        format!(
+            "<!DOCTYPE html [{laughs}]>\n<html><head><title>L</title></head><body>{BEFORE}\
+             <p>&lol9;</p>{AFTER}</body></html>"
+        )
+        .into_bytes(),
+        None,
+        25,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_eq!(r.page().parser, "html");
+    assert!(r.text.contains("&lol9;") && !r.text.contains("lollol"));
+    assert!(
+        r.has_loss("internal subset of the doctype was ignored"),
+        "{:?}",
+        r.losses
+    );
+
+    // A `meta charset` after the first 1,024 bytes is ignored, as the standard says: the
+    // UTF-8 bytes read as UTF-8, not as windows-1252.
+    let mut late = format!("<!DOCTYPE html><html><head><!-- {} -->", "x".repeat(1_100));
+    late.push_str("<meta charset=\"windows-1252\"></head><body>");
+    late.push_str(&format!("{BEFORE}<p>caf\u{e9}</p>{AFTER}</body></html>"));
+    let r = hostile_read(
+        "late_meta_charset",
+        "late.html",
+        late.into_bytes(),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert_ne!(r.page().encoding_from, "meta");
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+
+    // An encoding label of 10,000 bytes. In a `meta` it runs past the first 1,024 bytes, so
+    // the prescan finds no declaration; as a transport parameter it makes the declared type
+    // longer than `MAX_MIME_BYTES`, so detection drops the type. Neither long label reaches
+    // the output.
+    let label = "x".repeat(10_000);
+    let long_run = "x".repeat(65);
+    let r = hostile_read(
+        "long_meta_label",
+        "label.html",
+        page(&format!("<meta charset=\"{label}\">"), "<p>caf\u{e9}</p>"),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+    assert!(!r.json.contains(&long_run));
+    let mime = format!("text/html; charset={label}");
+    let r = hostile_read(
+        "long_transport_label",
+        "label.html",
+        page("", "<p>caf\u{e9}</p>"),
+        Some(&mime),
+        22,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    assert!(r.text.contains("caf\u{e9}"), "{}", r.text);
+    assert!(!r.json.contains(&long_run));
+    // A label of 900 bytes inside the first 1,024: the note keeps its first 64 bytes.
+    let r = hostile_read(
+        "cut_meta_label",
+        "label.html",
+        page(
+            &format!("<meta charset=\"{}\">", "y".repeat(900)),
+            "<p>caf\u{e9}</p>",
+        ),
+        None,
+        24,
+    );
+    assert_eq!(r.completeness(), Completeness::Complete);
+    let cut = format!(
+        "the encoding label \"{}\" names no encoding",
+        "y".repeat(64)
+    );
+    assert!(r.has_loss(&cut), "{:?}", r.losses);
+    assert!(!r.json.contains(&"y".repeat(65)));
 }

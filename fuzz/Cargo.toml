@@ -32,6 +32,7 @@ layoutregions = { path = "../crates/formats/layoutregions" }
 fileattrs = { path = "../crates/formats/fileattrs" }
 htmlparts = { path = "../crates/formats/htmlparts" }
 mimeparts = { path = "../crates/formats/mimeparts" }
+rezzer-read-html = { path = "../crates/readers/rezzer-read-html" }
 # Builds the small packages of the part reader targets (stored entries only).
 zip = { version = "=9.6.1", default-features = false }
 
@@ -218,6 +219,13 @@ bench = false
 [[bin]]
 name = "mimeparts_parse"
 path = "fuzz_targets/mimeparts_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html_read"
+path = "fuzz_targets/html_read.rs"
 test = false
 doc = false
 bench = false

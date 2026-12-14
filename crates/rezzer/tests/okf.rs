@@ -512,7 +512,9 @@ fn body_tokens(root: &Path, file: &Path, body: &str) -> usize {
     let mut chars = body.chars().count();
     for (_, dest) in body_links(body) {
         let path = dest.split('#').next().unwrap();
-        if path.ends_with(".md") || has_scheme(path) || path.is_empty() {
+        // A root-relative address (`/en-US/docs`, kept as an HTML page wrote it) is no
+        // asset: the import leaves it as written and reports it as outside the folder.
+        if path.ends_with(".md") || has_scheme(path) || path.is_empty() || path.starts_with('/') {
             continue;
         }
         let name = path.rsplit('/').next().unwrap();
@@ -1249,7 +1251,22 @@ fn crystalline_imports_without_errors() {
     }
 
     // Every relative link of an imported engram leads to a file in the domain: the import
-    // copied each picture and attachment it links, and rewrote the links.
+    // copied each picture and attachment it links, and rewrote the links. A link the source
+    // itself made to a page next to it (an HTML page without a base keeps `ch04.html` as
+    // written) leads to no file Rezzer wrote; the import reports it as missing, and it is
+    // left out here unless it is a Markdown file or points into Rezzer's asset or part folders.
+    let missing: BTreeSet<(String, String)> = import["not_taken"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["reason"] == "missing")
+        .filter_map(|n| {
+            Some((
+                n["note"].as_str()?.to_string(),
+                n["target"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
     let mut attachments = 0;
     for file in files_under(&dom) {
         if file.extension().is_none_or(|e| e != "md") || file.ends_with("MANIFEST.md") {
@@ -1268,6 +1285,16 @@ fn crystalline_imports_without_errors() {
             };
             if !base.join(&target).exists() {
                 let relative = file.strip_prefix(&dom).unwrap().display().to_string();
+                let rezzers = [".assets/", ".parts/", "attachment-", "assets/"]
+                    .iter()
+                    .any(|m| target.contains(m));
+                // A part links its siblings as `x.md`: a missing one is Rezzer's.
+                if !rezzers
+                    && !target.ends_with(".md")
+                    && missing.contains(&(relative.clone(), target.clone()))
+                {
+                    continue;
+                }
                 problems.push(format!("{relative}: link {target} leads to no file"));
             }
         }

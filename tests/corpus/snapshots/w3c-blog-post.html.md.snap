@@ -1,0 +1,273 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+---
+type: source
+title: "Crafting WCAG 3 for more accessible user experiences | 2026 | Blog | W3C"
+description: "HTML, 32 paragraphs, \"Crafting WCAG 3 for more accessible user experiences | 2026 | Blog | W3C\". 5 parts not read."
+resource: "<corpus>/html/w3c-blog-post.html"
+tags: ["rezzer", "html"]
+generated: { by: rezzer/0.1.1, at: 2026-01-01T00:00:00Z }
+source_date: <modified>
+temporal_confidence: inferred
+status: stable
+source_sha256: "e013692e99e8b4d6afdcefc4dee8c1d3a54efc4205abc6d9b6cb78bc32ed8064"
+source_size: 35325
+file_modified: <modified>
+format: html
+detected_by: "html doctype"
+encoding: "UTF-8"
+reader: "html/0.1.1"
+completeness: complete
+losses: 5
+language: "en"
+---
+
+# Crafting WCAG 3 for more accessible user experiences \| 2026 \| Blog \| W3C
+
+## Overview
+
+| Part | Kind | Size | Role | Reads from |
+| --- | --- | --- | --- | --- |
+| Outside the main content | other | 32 paragraphs |  |  |
+
+- Images: 7
+- Scripts: 3
+- Embedded: 10
+- Not read: 5
+
+## Crafting WCAG 3 for more accessible user experiences
+
+Part of [Accessibility](/blog/category/accessibility/)
+
+Read this page in:
+
+- [中文（简体）](/zh-hans/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/)
+- [日本語](/ja/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/)
+
+### Author(s) and publish date
+
+- By::
+  - ![](https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48) Shawn Lawton Henry, W3C Web Accessibility Initiative (WAI) Director
+- Published:: 25 September 2026 (2026-09-25T12:50:00+00:00)
+
+In this post, I cover some of the stakes and challenges in [developing W3C Accessibility Guidelines (WCAG) 3](https://www.w3.org/WAI/standards-guidelines/wcag/wcag3-intro/). I use "websites" as an example, yet this information generally applies to apps, software, documents, and other digital content and technologies.
+
+### Summary
+
+You could say that ideally WCAG would cover all the accessibility needs of people with disabilities, accessibility would be easy to implement in all situations, and comprehensive standards would be implemented in all websites. Alas, our world is not ideal.
+
+If WCAG required that all possible accessibility needs and wants are fully met, it would not be a practical standard that could be implemented by all websites.
+
+If WCAG did not sufficiently address accessibility needs, it would not meet its primary goal. Thus WCAG needs to balance user needs with implementation practicalities. This is an incredible challenge.
+
+The [W3C Accessibility Guidelines Working Group](https://www.w3.org/groups/wg/ag/) is addressing this by covering as many user needs as possible in WCAG 3 and providing guidance on prioritizing implementation. We know that some websites will not go beyond the minimum requirements. We also know that some websites will go beyond the requirements and want to be recognized for providing more accessible websites.
+
+We continue work on ways to encourage all websites to be as accessible as possible.
+
+### Different stakeholder needs and wants
+
+People with disabilities need the web to be accessible. It's imperative for equitable access to the digital world.
+
+Most websites have accessibility barriers. To help address this, many countries and regions have laws, regulations, or policies that require websites to be accessible. Most are based on WCAG 2.
+
+Policymakers want a stable standard that can be used to create practical regulations.
+
+Some website owners and developers do not want to be required to make their website accessible. Some push for accessibility standards to have minimal requirements. (Factors that are not related to this blog post include awareness, education, accessibility of authoring tools, and more.)
+
+These are some of the competing interests in developing accessibility standards.
+
+### Balancing stakeholder positions
+
+Competing interests are a major challenge faced by the W3C Accessibility Guidelines Working Group as it develops WCAG 3.
+
+We want WCAG to cover disabled peoples' accessibility needs.
+
+We want WCAG to be adopted and implemented.
+
+As said in the summary above, if WCAG required that all possible accessibility needs and wants are fully met, it would not be a practical standard that could be implemented by all websites. If WCAG did not sufficiently address accessibility needs, it would not meet its primary goal.
+
+An example of finding that balance is providing content in [sign languages](https://www.w3.org/WAI/media/av/sign-languages/). Sign is the first language of some people, and some are not as fluent in written text. In that ideal world, perhaps having all text and audio content also available in sign languages would be most accessible. Yet that is not a practical requirement — not with today's technology and resources. Most would agree that providing audio content also in text (captions and transcripts) is a practical requirement. Yet text is not as accessible as sign for some people. Providing content in local sign language is more important in some situations, such as emergency evacuations. How WCAG addresses these issues is one example of the challenges.
+
+To address multiple stakeholder interests, working group participants bring experience from multiple perspectives, including people with a wide range of disabilities, government, implementers, multinational corporations, small businesses, and more.
+
+Over the last few years, the group has explored many different approaches. We are particularly excited about the latest approach. Fundamentally, it **simplifies conformance to the standards and provides flexibility for defining policies**. It also encourages going beyond conformance to address additional accessibility needs.
+
+I'll say more later; first let me explain a bit about conformance.
+
+### WCAG is the ruler
+
+One way to think about the standard and policies is as a measuring ruler and rules.
+
+- **Ruler** — The WCAG standard documents accessibility requirements. WCAG can be used to measure accessibility.
+  - **Conformance** — When a website meets specified WCAG requirements, it "conforms" to WCAG.
+- **Rules** — Laws, regulations, and policies define which WCAG requirements must be met. Policies can include and exclude WCAG requirements.
+  - **Compliance** — When a website meets a law, it "complies" with that law.
+
+W3C provides the ruler with WCAG.
+
+W3C does not write the rules. Yet we know that WCAG is used in laws, and that factors into WCAG development.
+
+### Defining and measuring challenges
+
+WCAG as the ruler and policies as the rules is a nice simple analogy. Yet even defining the ruler is complex.
+
+With digital accessibility, some things apply in all situations and can be fairly easily measured. Yet many things are difficult to define and measure.
+
+Many depend on context. And context impacts the importance. For example, an accessibility annoyance in a form to pay my community chorus dues is not nearly as important as an accessibility barrier in a form to apply for medical treatments.
+
+The W3C community has iterated through different approaches to covering accessibility needs that are difficult to address as requirements in a standard that is often required. (more below)
+
+### A fundamental shift
+
+The W3C Accessibility Guidelines Working Group has spent time and effort exploring different approaches to conformance for WCAG 3, especially considering that WCAG is used in policies. Much of the previous work on draft conformance was trying to address more things within WCAG and provide flexibility within conformance.
+
+The September 2026 draft of WCAG 3 takes a fundamentally different approach. It further separates conformance to WCAG from details that can be addressed by policies. It defines reporting tiers to encourage greater accessibility towards conformance and beyond conformance. It provides several aspects for policymakers to choose WCAG requirements for different situations.
+
+Specifically, this WCAG 3 draft provides:
+
+- a single level of conformance
+  - called "core requirements"
+  - builds on WCAG 2.2 Level A and AA success criteria
+  - provides a baseline for policymakers
+- supplemental requirements, assertions, and recommended practices
+  - cover areas that cannot be objectively measured or do not apply to every situation
+  - encourage organizations to improve their approach to accessibility
+  - encourage websites to go beyond conformance
+- "tags" that can be used
+  - by regulators to define policies that include and exclude specific requirements for specific situations (for example, more requirements for essential government services and fewer requirements for less important websites)
+  - by websites to report progress towards conformance and beyond conformance
+- multiple reporting tiers to encourage greater accessibility
+
+This approach simplifies what is considered WCAG conformance and provides flexibility for more specific website reporting and policy development.
+
+### Continued WCAG 3 development
+
+We now have an approach that shows promise in balancing the challenges introduced above.
+
+The Working Group welcomes constructive input as it continues to explore and refine the approach and the details to craft a WCAG 3 standard that:
+
+- defines ways for websites to be more accessible to more people with disabilities
+- makes it easier for website owners and developers to understand what they need to do
+- provides policymakers with an international standard that is flexible to meet different policy contexts
+- encourages website owners and developers to improve accessibility by acknowledging success towards conformance to WCAG 3 and beyond conformance
+- works in context now and in the future
+
+### WCAG is a tool
+
+With all this focus on WCAG, I want to clarify that the goal of accessibility is to meet the needs of disabled people in the real world. WCAG is an important tool for accessibility, yet just meeting WCAG is not the end goal. And meeting only the WCAG 2 Level A and AA success criteria (or only the core requirements of WCAG 3) is not enough. WCAG and policies help motivate, measure, and report on accessibility. **Accessible user experiences is the goal.**
+
+W3C provides resources to [understand disabled people's experiences](https://www.w3.org/WAI/people/) and to encourage [user-centered accessibility](https://www.w3.org/WAI/planning/involving-users/).
+
+We plan for the WCAG 3 documents to further support a user-centered accessibility approach.
+
+### Learn more and share
+
+To learn more about WCAG 3, start from the [WCAG 3 Introduction](https://www.w3.org/WAI/standards-guidelines/wcag/wcag3-intro/). It includes review questions and how to submit comments.
+
+We look forward to your input on crafting WCAG 3 to encourage more accessible user experiences in the real world.
+
+Finally, a huge thanks to the Accessibility Guidelines Working Group Co-Chairs, participants, and everyone who contributes constructive perspectives for developing WCAG 3.
+
+### Related to this post
+
+#### Tags
+
+- [wcag3](/blog/tags/wcag3/)
+
+#### Groups
+
+- [Accessibility Guidelines Working Group](https://www.w3.org/groups/wg/ag/)
+
+### Related RSS feed
+
+![](/assets/website-2021/svg/rss.svg) [Subscribe to our blog feed](/blog/feed)
+
+## Outside the main content
+
+### Other content outside the main region
+
+Before the main content
+
+[Skip to content](#crafting-wcag-3-for-more-accessible-user-experiences)
+
+### Banner
+
+Before the main content
+
+- [日本語ホームページJapanese website](https://www.w3.org/ja/)
+- [简体中文首页Chinese website](https://www.w3.org/zh-hans/)
+
+[![W3C](https://www.w3.org/assets/logos/w3c-2025/svg/w3c.svg) Visit the W3C homepage](https://www.w3.org/)
+
+- [Standards \& groups](https://www.w3.org/standards/)
+- [Get involved](https://www.w3.org/get-involved/)
+- [Resources](https://www.w3.org/resources/)
+- [News \& events](https://www.w3.org/news-events/)
+- [Support us](https://www.w3.org/support-us/)
+- [About](https://www.w3.org/about/)
+- [![](https://www.w3.org/assets/website-2021/svg/search.svg)Search](https://www.w3.org/help/search/)
+- [My account ![](https://www.w3.org/assets/website-2021/svg/avatar.svg)](https://www.w3.org/users/myprofile/)
+
+### Navigation: Breadcrumb
+
+Before the main content
+
+1. [Home](/)
+2. [Blog](/blog/)
+3. [2026](/blog/2026/)
+4. [Crafting WCAG 3 for more accessible user experiences](/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/)
+
+### Other content outside the main region
+
+After the main content
+
+### Comments (0)
+
+Comments for this post are closed.
+
+### Footer
+
+After the main content
+
+- [Home](https://www.w3.org/)
+- [Contact](https://www.w3.org/contact/)
+- [Help](https://www.w3.org/help/)
+- [Support us](https://www.w3.org/support-us/)
+- [Legal \& Policies](https://www.w3.org/policies/)
+- [Corporation](https://www.w3.org/about/corporation/)
+- [System Status](https://status.w3.org/)
+
+* [![](https://www.w3.org/assets/website-2021/svg/mastodon.svg) W3C on Mastodon](https://w3c.social/@w3c)
+* [![](https://www.w3.org/assets/website-2021/svg/github.svg) W3C on GitHub](https://github.com/w3c/)
+
+Copyright © 2026 [World Wide Web Consortium](https://www.w3.org/).\
+W3C (World Wide Web Consortium)^(®) [liability](https://www.w3.org/policies/#disclaimers), [trademark](https://www.w3.org/policies/#trademarks) and [permissive license](https://www.w3.org/copyright/document-license/ "W3C Document License") rules apply.
+
+## Embedded
+
+| Kind | Name | Detail | Target |
+| --- | --- | --- | --- |
+| remote-resource | remote picture 1 |  | `https://www.w3.org/assets/logos/w3c-2025/svg/w3c.svg` |
+| remote-resource | remote picture 2 |  | `https://www.w3.org/assets/website-2021/svg/search.svg` |
+| remote-resource | remote picture 3 |  | `https://www.w3.org/assets/website-2021/svg/avatar.svg` |
+| remote-resource | remote picture 4 |  | `https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48` |
+| local-resource | local picture 1 | /assets/website-2021/svg/rss.svg | `/assets/website-2021/svg/rss.svg` |
+| remote-resource | remote picture 5 |  | `https://www.w3.org/assets/website-2021/svg/mastodon.svg` |
+| remote-resource | remote picture 6 |  | `https://www.w3.org/assets/website-2021/svg/github.svg` |
+| remote-resource | remote style sheet 1 |  | `https://www.w3.org/assets/website-2021/styles/core.css?ver=1.6` |
+| remote-resource | remote style sheet 2 |  | `https://www.w3.org/assets/website-2021/styles/advanced.css?ver=1.6` |
+| remote-resource | remote style sheet 3 |  | `https://www.w3.org/assets/website-2021/styles/print.css?ver=1.6` |
+| script | https://www.w3.org/assets/website-2021/js/libraries/fontfaceobserver.js?ver=1.6 | remote | `https://www.w3.org/assets/website-2021/js/libraries/fontfaceobserver.js?ver=1.6` |
+| script | script 2 | 743 bytes inline |  |
+| script | script 3 | 204 bytes inline |  |
+
+## Not read
+
+| Where | What | Why | Severity |
+| --- | --- | --- | --- |
+| body | 7 hidden parts of the page were left out; the first with text: "Standards \& groups Understand the various specifications, their maturity levels ..." | unsupported | info |
+| style sheets | 3 style sheets at remote addresses were not fetched; their hiding rules are not applied; their addresses are listed | not implemented | info |
+| body | the page has 3 scripts; content they build when the page is shown is not here | not implemented | info |
+| picture 1 | 6 pictures at remote addresses were not fetched; 6 addresses are listed | not implemented | info |
+| picture 5 | 1 pictures in files next to the page or on the machine that saved it are not read; 1 addresses are listed as written | not implemented | info |

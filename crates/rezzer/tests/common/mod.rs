@@ -15,7 +15,7 @@ pub const GENERATED_AT: &str = "2026-01-01T00:00:00Z";
 
 /// Folders whose files run through the pipeline with facts. `office/malformed/` is not walked:
 /// the hostile tests read those files.
-pub const PIPELINE_FOLDERS: [&str; 3] = ["web-text", "office", "pdf"];
+pub const PIPELINE_FOLDERS: [&str; 4] = ["web-text", "office", "pdf", "html"];
 
 pub fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")

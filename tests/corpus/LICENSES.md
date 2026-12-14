@@ -1063,3 +1063,67 @@ NOTICE of the Mustang project (section 4(d) of the license), source: https://raw
     Based on https://xmlgraphics.apache.org/fop under the APL2.0
     Based on https://github.com/saucecontrol/Compact-ICC-Profiles/ under the Public Domain
     http://ftp.gnu.org/gnu/freefont/
+
+## HTML corpus (`html/`)
+
+The HTML pages were fetched on 2026-12-14 from the addresses in `MANIFEST.md` and are stored
+byte for byte unchanged. Only the page itself was fetched, none of the files it points to.
+
+### MDN Web Docs (CC BY-SA 2.5): `html/mdn-details-element.html`
+
+"<details> HTML details disclosure element", MDN Web Docs,
+https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/details ,
+by Mozilla Contributors, licensed under CC-BY-SA 2.5
+(https://creativecommons.org/licenses/by-sa/2.5/ ; MDN: "CC-BY-SA, v2.5 or any later version",
+https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license).
+The page footer says: "Portions of this content are (c)1998-2026 by individual mozilla.org
+contributors." The code samples on MDN are public domain (CC0). The file is not changed. The
+share-alike term applies to this file and to adaptations of it, not to Rezzer code that only
+reads it.
+
+### W3C Document License: `html/w3c-blog-post.html`
+
+"Crafting WCAG 3 for more accessible user experiences", W3C blog, 25 September 2026,
+https://www.w3.org/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/ .
+Copyright (c) 2026 World Wide Web Consortium, https://www.w3.org/ . Used under the W3C Document
+License, https://www.w3.org/copyright/document-license-2023/ , which the page links as its
+"permissive license" (rel=license). The license allows copying and distributing the document in
+any medium for any purpose, with a link to the original, its copyright notice and its status (a
+blog post has none). It grants no right to make modifications, so the file is kept unchanged;
+its own footer carries the copyright notice and the license link.
+
+### The Rust Programming Language (MIT OR Apache-2.0): `html/rust-book-chapter.html`
+
+Chapter 3.2 "Data Types" of "The Rust Programming Language", https://doc.rust-lang.org/book/ch03-02-data-types.html ,
+source https://github.com/rust-lang/book (LICENSE-MIT and LICENSE-APACHE). The text is used
+under the MIT license; text below from
+https://raw.githubusercontent.com/rust-lang/book/main/LICENSE-MIT (fetched 2026-12-14). The
+page is mdBook output: its page template and inline scripts come from mdBook
+(https://github.com/rust-lang/mdBook , MPL-2.0), and its inline icons are Font Awesome Free
+6.2.0 (icons CC BY 4.0, code MIT; the notice is in a comment inside each icon in the file).
+
+    Copyright (c) 2010 The Rust Project Developers
+    
+    Permission is hereby granted, free of charge, to any
+    person obtaining a copy of this software and associated
+    documentation files (the "Software"), to deal in the
+    Software without restriction, including without
+    limitation the rights to use, copy, modify, merge,
+    publish, distribute, sublicense, and/or sell copies of
+    the Software, and to permit persons to whom the Software
+    is furnished to do so, subject to the following
+    conditions:
+    
+    The above copyright notice and this permission notice
+    shall be included in all copies or substantial portions
+    of the Software.
+    
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+    ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+    TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+    PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+    SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+    CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+    OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+    IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.

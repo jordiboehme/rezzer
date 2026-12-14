@@ -314,48 +314,55 @@ fn steps() -> u64 {
 
 #[test]
 fn counted_work_is_linear_on_a_large_page() {
-    let page = |n: usize| {
-        let mut p = String::from(
-            "<html><head><title>Big</title></head><body><nav><a href=\"/\">Home</a></nav><main><h1>Big</h1>",
-        );
-        for i in 0..n {
-            p.push_str(&format!(
-                "<section id=\"s{i}\"><h2>Part {i}</h2><p>Text {i} with <a href=\"#s{i}\">a \
-                 link</a> and <em>stress</em>.</p><table><tr><th>K</th><th>V</th></tr>\
-                 <tr><td>k{i}</td><td>{i}</td></tr></table><ul><li>one</li><li>two</li></ul>\
-                 </section>"
-            ));
-        }
-        p.push_str("</main></body></html>");
-        p
-    };
-    let work = |n: usize| {
-        let bytes = page(n);
-        let before = steps();
-        let out = read(bytes.as_bytes());
-        let spent = steps() - before;
-        assert_eq!(
-            out.completeness,
-            Completeness::Complete,
-            "{:?}",
-            out.document.losses
-        );
+    // With a level 1 heading at the start of the main content and without one: the title
+    // fallback scans the blocks for the first heading, and without one it scans them all,
+    // so it must do so once and not once per block.
+    for h1 in ["<h1>Big</h1>", ""] {
+        let page = |n: usize| {
+            let mut p = format!(
+                "<html><head><title>Big</title></head><body><nav><a href=\"/\">Home</a></nav>\
+                 <main>{h1}"
+            );
+            for i in 0..n {
+                p.push_str(&format!(
+                    "<section id=\"s{i}\"><h2>Part {i}</h2><p>Text {i} with <a href=\"#s{i}\">a \
+                     link</a> and <em>stress</em>.</p><table><tr><th>K</th><th>V</th></tr>\
+                     <tr><td>k{i}</td><td>{i}</td></tr></table><ul><li>one</li><li>two</li></ul>\
+                     </section>"
+                ));
+            }
+            p.push_str("</main></body></html>");
+            p
+        };
+        let work = |n: usize| {
+            let bytes = page(n);
+            let before = steps();
+            let out = read(bytes.as_bytes());
+            let spent = steps() - before;
+            assert_eq!(
+                out.completeness,
+                Completeness::Complete,
+                "{:?}",
+                out.document.losses
+            );
+            assert!(
+                body_texts(&out.document)
+                    .iter()
+                    .any(|t| *t == format!("Part {}", n - 1)),
+                "the last part is read"
+            );
+            spent
+        };
+        let one = work(300);
+        let four = work(1200);
+        assert!(one > 0, "the read counts its work");
+        let ratio = four as f64 / one as f64;
+        eprintln!("{h1:?}: 1x {one} steps, 4x {four} steps: ratio {ratio:.2}");
         assert!(
-            body_texts(&out.document)
-                .iter()
-                .any(|t| *t == format!("Part {}", n - 1)),
-            "the last part is read"
+            ratio < 4.5,
+            "{h1:?}: 1x {one} steps, 4x {four} steps: ratio {ratio}"
         );
-        spent
-    };
-    let one = work(300);
-    let four = work(1200);
-    assert!(one > 0, "the read counts its work");
-    let ratio = four as f64 / one as f64;
-    assert!(
-        ratio < 4.5,
-        "1x {one} steps, 4x {four} steps: ratio {ratio}"
-    );
+    }
 }
 
 #[test]

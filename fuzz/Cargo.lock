@@ -1584,6 +1584,7 @@ dependencies = [
  "rezzer-limits",
  "rezzer-model",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-markdown",
  "rezzer-read-pdf",
  "rezzer-read-sheet",
@@ -1594,6 +1595,20 @@ dependencies = [
  "textenc",
  "zip",
  "zipguard",
+]
+
+[[package]]
+name = "rezzer-html"
+version = "0.1.1"
+dependencies = [
+ "barcodes",
+ "htmlparts",
+ "mimeparts",
+ "png",
+ "rezzer-limits",
+ "rezzer-model",
+ "sha2",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1636,6 +1651,17 @@ dependencies = [
  "sheetlayout",
  "sheetparts",
  "textenc",
+]
+
+[[package]]
+name = "rezzer-read-html"
+version = "0.1.1"
+dependencies = [
+ "htmlparts",
+ "mimeparts",
+ "rezzer-html",
+ "rezzer-limits",
+ "rezzer-model",
 ]
 
 [[package]]

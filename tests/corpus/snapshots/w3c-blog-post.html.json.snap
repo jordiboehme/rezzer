@@ -1,0 +1,591 @@
+---
+source: crates/rezzer/tests/corpus.rs
+---
+{
+  "body": [
+    {
+      "inlines": [
+        {
+          "anchor": "id:main",
+          "type": "anchor_mark"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:crafting-wcag-3-for-more-accessible-user-experiences",
+      "inlines": [
+        {
+          "text": "Crafting WCAG 3 for more accessible user experiences",
+          "type": "text"
+        }
+      ],
+      "level": 1,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Part of ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "Accessibility",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "/blog/category/accessibility/",
+          "type": "link"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "Read this page in:",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "中文（简体）",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/zh-hans/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "inlines": [
+                  {
+                    "text": "日本語",
+                    "type": "text"
+                  }
+                ],
+                "internal": false,
+                "target": "/ja/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/",
+                "type": "link"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "anchor": "h:authors-and-publish-date",
+      "inlines": [
+        {
+          "text": "Author(s) and publish date",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "items": [
+        [
+          {
+            "inlines": [
+              {
+                "text": "By::",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          },
+          {
+            "items": [
+              [
+                {
+                  "inlines": [
+                    {
+                      "alt": "",
+                      "target": "https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48",
+                      "type": "image"
+                    },
+                    {
+                      "text": " Shawn Lawton Henry, W3C Web Accessibility Initiative (WAI) Director",
+                      "type": "text"
+                    }
+                  ],
+                  "type": "paragraph"
+                }
+              ]
+            ],
+            "ordered": false,
+            "type": "list"
+          }
+        ],
+        [
+          {
+            "inlines": [
+              {
+                "text": "Published:: 25 September 2026 (2026-09-25T12:50:00+00:00)",
+                "type": "text"
+              }
+            ],
+            "type": "paragraph"
+          }
+        ]
+      ],
+      "ordered": false,
+      "type": "list"
+    },
+    {
+      "inlines": [
+        {
+          "text": "In this post, I cover some of the stakes and challenges in ",
+          "type": "text"
+        },
+        {
+          "inlines": [
+            {
+              "text": "developing W3C Accessibility Guidelines (WCAG) 3",
+              "type": "text"
+            }
+          ],
+          "internal": false,
+          "target": "https://www.w3.org/WAI/standards-guidelines/wcag/wcag3-intro/",
+          "type": "link"
+        },
+        {
+          "text": ". I use \"websites\" as an example, yet this information generally applies to apps, software, documents, and other digital content and technologies.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "anchor": "h:summary",
+      "inlines": [
+        {
+          "text": "Summary",
+          "type": "text"
+        }
+      ],
+      "level": 2,
+      "type": "heading"
+    },
+    {
+      "inlines": [
+        {
+          "text": "You could say that ideally WCAG would cover all the accessibility needs of people with disabilities, accessibility would be easy to implement in all situations, and comprehensive standards would be implemented in all websites. Alas, our world is not ideal.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "If WCAG required that all possible accessibility needs and wants are fully met, it would not be a practical standard that could be implemented by all websites.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "inlines": [
+        {
+          "text": "If WCAG did not sufficiently address accessibility needs, it would not meet its primary goal. Thus WCAG needs to balance user needs with implementation practicalities. This is an incredible challenge.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    "<53 more items>"
+  ],
+  "facets": {
+    "embedded": [
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 1",
+        "target": "https://www.w3.org/assets/logos/w3c-2025/svg/w3c.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 2",
+        "target": "https://www.w3.org/assets/website-2021/svg/search.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 3",
+        "target": "https://www.w3.org/assets/website-2021/svg/avatar.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 4",
+        "target": "https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48"
+      },
+      {
+        "detail": "/assets/website-2021/svg/rss.svg",
+        "kind": "local-resource",
+        "name": "local picture 1",
+        "target": "/assets/website-2021/svg/rss.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 5",
+        "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote picture 6",
+        "target": "https://www.w3.org/assets/website-2021/svg/github.svg"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 1",
+        "target": "https://www.w3.org/assets/website-2021/styles/core.css?ver=1.6"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 2",
+        "target": "https://www.w3.org/assets/website-2021/styles/advanced.css?ver=1.6"
+      },
+      {
+        "kind": "remote-resource",
+        "name": "remote style sheet 3",
+        "target": "https://www.w3.org/assets/website-2021/styles/print.css?ver=1.6"
+      },
+      {
+        "detail": "remote",
+        "kind": "script",
+        "name": "https://www.w3.org/assets/website-2021/js/libraries/fontfaceobserver.js?ver=1.6",
+        "target": "https://www.w3.org/assets/website-2021/js/libraries/fontfaceobserver.js?ver=1.6"
+      },
+      {
+        "detail": "743 bytes inline",
+        "kind": "script",
+        "name": "script 2"
+      },
+      "<1 more items>"
+    ],
+    "page": {
+      "counts": {
+        "comments": 1,
+        "scripts": 3
+      },
+      "declared_encoding": "utf-8",
+      "doctype": "html",
+      "encoding_from": "meta",
+      "landmarks": [
+        {
+          "anchor": "chrome:outside",
+          "characters": 512,
+          "kind": "outside",
+          "moved": true,
+          "section": "h:outside-the-main-content"
+        },
+        {
+          "anchor": "chrome:1",
+          "characters": 15,
+          "kind": "other",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:other-content-outside-the-main-region"
+        },
+        {
+          "anchor": "chrome:2",
+          "characters": 156,
+          "kind": "header",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:banner"
+        },
+        {
+          "anchor": "chrome:3",
+          "characters": 64,
+          "kind": "navigation",
+          "label": "Breadcrumb",
+          "moved": true,
+          "place": "Before the main content",
+          "section": "h:navigation-breadcrumb"
+        },
+        {
+          "characters": 9213,
+          "kind": "main"
+        },
+        {
+          "anchor": "chrome:4",
+          "characters": 46,
+          "kind": "other",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:other-content-outside-the-main-region-1"
+        },
+        {
+          "anchor": "chrome:5",
+          "characters": 231,
+          "kind": "footer",
+          "moved": true,
+          "place": "After the main content",
+          "section": "h:footer"
+        }
+      ],
+      "link_list": [
+        {
+          "anchor": "h:crafting-wcag-3-for-more-accessible-user-experiences",
+          "href": "#main",
+          "target": "#main",
+          "text": "Skip to content"
+        },
+        {
+          "href": "https://www.w3.org/ja/",
+          "target": "https://www.w3.org/ja/",
+          "text": "日本語ホームページJapanese website"
+        },
+        {
+          "href": "https://www.w3.org/zh-hans/",
+          "target": "https://www.w3.org/zh-hans/",
+          "text": "简体中文首页Chinese website"
+        },
+        {
+          "href": "https://www.w3.org/",
+          "target": "https://www.w3.org/",
+          "text": "W3C Visit the W3C homepage"
+        },
+        {
+          "href": "https://www.w3.org/standards/",
+          "target": "https://www.w3.org/standards/",
+          "text": "Standards & groups"
+        },
+        {
+          "href": "https://www.w3.org/get-involved/",
+          "target": "https://www.w3.org/get-involved/",
+          "text": "Get involved"
+        },
+        {
+          "href": "https://www.w3.org/resources/",
+          "target": "https://www.w3.org/resources/",
+          "text": "Resources"
+        },
+        {
+          "href": "https://www.w3.org/news-events/",
+          "target": "https://www.w3.org/news-events/",
+          "text": "News & events"
+        },
+        {
+          "href": "https://www.w3.org/support-us/",
+          "target": "https://www.w3.org/support-us/",
+          "text": "Support us"
+        },
+        {
+          "href": "https://www.w3.org/about/",
+          "target": "https://www.w3.org/about/",
+          "text": "About"
+        },
+        {
+          "href": "https://www.w3.org/help/search/",
+          "target": "https://www.w3.org/help/search/",
+          "text": "Search"
+        },
+        {
+          "href": "https://www.w3.org/users/myprofile/",
+          "target": "https://www.w3.org/users/myprofile/",
+          "text": "My account"
+        },
+        "<29 more items>"
+      ],
+      "link_stats": {
+        "by_scheme": [
+          [
+            "https",
+            31
+          ]
+        ],
+        "external": 31,
+        "internal": 10,
+        "top_hosts": [
+          [
+            "www.w3.org",
+            28
+          ],
+          [
+            "github.com",
+            1
+          ],
+          [
+            "status.w3.org",
+            1
+          ],
+          [
+            "w3c.social",
+            1
+          ]
+        ]
+      },
+      "parser": "html",
+      "pictures": [
+        {
+          "alt": "W3C",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/logos/w3c-2025/svg/w3c.svg"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "24",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/search.svg",
+          "width": "24"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "24",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/avatar.svg",
+          "width": "24"
+        },
+        {
+          "decorative": [
+            "alt"
+          ],
+          "kind": "remote",
+          "target": "https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "30",
+          "kind": "local",
+          "target": "/assets/website-2021/svg/rss.svg",
+          "width": "30"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "20",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/mastodon.svg",
+          "width": "20"
+        },
+        {
+          "decorative": [
+            "alt",
+            "aria-hidden"
+          ],
+          "height": "20",
+          "kind": "remote",
+          "target": "https://www.w3.org/assets/website-2021/svg/github.svg",
+          "width": "20"
+        }
+      ]
+    }
+  },
+  "losses": [
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "7 hidden parts of the page were left out; the first with text: \"Standards & groups Understand the various specifications, their maturity levels ...\"",
+      "why": "unsupported"
+    },
+    {
+      "location": "style sheets",
+      "severity": "info",
+      "what": "3 style sheets at remote addresses were not fetched; their hiding rules are not applied; their addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "body",
+      "severity": "info",
+      "what": "the page has 3 scripts; content they build when the page is shown is not here",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 1",
+      "severity": "info",
+      "what": "6 pictures at remote addresses were not fetched; 6 addresses are listed",
+      "why": "not_implemented"
+    },
+    {
+      "location": "picture 5",
+      "severity": "info",
+      "what": "1 pictures in files next to the page or on the machine that saved it are not read; 1 addresses are listed as written",
+      "why": "not_implemented"
+    }
+  ],
+  "model_version": 1,
+  "overview": {
+    "facts": [
+      [
+        "Images",
+        "7"
+      ],
+      [
+        "Scripts",
+        "3"
+      ],
+      [
+        "Embedded",
+        "10"
+      ],
+      [
+        "Not read",
+        "5"
+      ]
+    ],
+    "parts": [
+      {
+        "id": "h:outside-the-main-content",
+        "kind": "other",
+        "name": "Outside the main content",
+        "size": "32 paragraphs"
+      }
+    ]
+  },
+  "properties": {
+    "language": "en",
+    "title": "Crafting WCAG 3 for more accessible user experiences | 2026 | Blog | W3C"
+  },
+  "source": {
+    "detection": {
+      "confidence": "certain",
+      "evidence": "html doctype"
+    },
+    "encoding": "UTF-8",
+    "format": "html",
+    "modified": "<modified>",
+    "name": "w3c-blog-post.html",
+    "path": "<corpus>/html/w3c-blog-post.html",
+    "reader": {
+      "id": "html",
+      "version": "0.1.1"
+    },
+    "sha256": "e013692e99e8b4d6afdcefc4dee8c1d3a54efc4205abc6d9b6cb78bc32ed8064",
+    "size": 35325
+  }
+}

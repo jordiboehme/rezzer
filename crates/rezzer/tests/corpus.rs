@@ -3,12 +3,13 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The public test corpus in `tests/corpus/`, run through the real pipeline (text, Markdown,
-//! CSV, spreadsheet and PDF readers, no cache, `generated.at` fixed). Each corpus file has a
-//! `<file>.facts.json` next to it; `corpus_facts` checks them all and reports every failure
-//! at once, `corpus_golden` keeps `insta` snapshots of the model JSON and the Markdown of the
-//! text files, of [`GOLDEN_OFFICE`] and of [`GOLDEN_PDF`]. The named spreadsheet and PDF
-//! tests below check what the files prove: knowledge, not formatting. The large files of
-//! `remote.tsv` are not walked; ignored tests read them after `scripts/fetch-corpus.sh`.
+//! CSV, spreadsheet, PDF and HTML readers, no cache, `generated.at` fixed). Each corpus file
+//! has a `<file>.facts.json` next to it; `corpus_facts` checks them all and reports every
+//! failure at once, `corpus_golden` keeps `insta` snapshots of the model JSON and the Markdown
+//! of the text files, of [`GOLDEN_OFFICE`], of [`GOLDEN_PDF`] and of [`GOLDEN_HTML`]. The named
+//! spreadsheet and PDF tests below check what the files prove: knowledge, not formatting. The
+//! large files of `remote.tsv` are not walked; ignored tests read them after
+//! `scripts/fetch-corpus.sh`.
 //!
 //! A fact is `{ "pointer": "/json/pointer", "equals"?: v, "len"?: n, "min_len"?: n,
 //! "contains"?: "text", "absent"?: true }`. `absent`: the pointer must not exist. `pointer` points into the Document JSON; `contains` is a substring
@@ -20,7 +21,8 @@
     feature = "fmt-csv",
     feature = "fmt-xlsx",
     feature = "fmt-ods",
-    feature = "fmt-pdf"
+    feature = "fmt-pdf",
+    feature = "fmt-html"
 ))]
 
 mod common;
@@ -81,6 +83,16 @@ const GOLDEN_PDF: [&str; 9] = [
     "pypdf-libreoffice-form.pdf",
     "scan-truman-letter-nara.pdf",
     "mustang-gnuaccounting-invoice-508.pdf",
+];
+
+/// The HTML pages with golden files: a reference page with a disclosure widget, code
+/// examples and a sidebar inside its main region, a blog post in an article with a banner,
+/// breadcrumbs and a footer around it, and a book chapter (mdBook) with Rust code blocks,
+/// tables and a table of contents in a navigation region.
+const GOLDEN_HTML: [&str; 3] = [
+    "mdn-details-element.html",
+    "w3c-blog-post.html",
+    "rust-book-chapter.html",
 ];
 
 struct Output {
@@ -282,14 +294,16 @@ fn snapshot_json(out: &Output, corpus: &str) -> String {
     redact(&serde_json::to_string_pretty(&value).unwrap(), corpus)
 }
 
-/// Whether `file` has golden snapshots: every text file, and the spreadsheets and PDFs named
-/// in [`GOLDEN_OFFICE`] and [`GOLDEN_PDF`].
+/// Whether `file` has golden snapshots: every text file, and the spreadsheets, PDFs and HTML
+/// pages named in [`GOLDEN_OFFICE`], [`GOLDEN_PDF`] and [`GOLDEN_HTML`].
 fn golden(file: &Path) -> bool {
     let name = file.file_name().unwrap().to_string_lossy().to_string();
     let office = file.parent().is_some_and(|p| p.ends_with("office"));
     let pdf = file.parent().is_some_and(|p| p.ends_with("pdf"));
+    let html = file.parent().is_some_and(|p| p.ends_with("html"));
     !(office && !GOLDEN_OFFICE.contains(&name.as_str())
-        || pdf && !GOLDEN_PDF.contains(&name.as_str()))
+        || pdf && !GOLDEN_PDF.contains(&name.as_str())
+        || html && !GOLDEN_HTML.contains(&name.as_str()))
 }
 
 /// Every `.brief.md` snapshot belongs to a corpus file with golden snapshots: one left behind

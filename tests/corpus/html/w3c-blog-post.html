@@ -1,0 +1,429 @@
+<!doctype html>
+<html dir="ltr" lang="en" class="no-js">
+<head>
+    <title>Crafting WCAG 3 for more accessible user experiences | 2026 | Blog | W3C</title>
+
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<link rel="home" href="https://www.w3.org/"/>
+<link rel="icon" type="image/png" href="https://www.w3.org/assets/logos/w3c-2025/favicons/favicon-32.png"/>
+<link rel="apple-touch-icon" type="image/png" href="https://www.w3.org/assets/logos/w3c-2025/favicons/favicon-180.png"/>
+
+<link rel="stylesheet" href="https://www.w3.org/assets/website-2021/styles/core.css?ver=1.6" media="screen"/>
+
+<!--
+CSS Mustard Cut
+Print (Edge doesn't apply to print otherwise)
+Edge, Chrome 39+, Opera 26+, Safari 9+, iOS 9+, Android ~5+, Android UCBrowser ~11.8+
+FF 47+
+-->
+<link rel="stylesheet" id="advanced-stylesheet"
+      href="https://www.w3.org/assets/website-2021/styles/advanced.css?ver=1.6" media="
+            only print,
+            only all and (pointer: fine), only all and (pointer: coarse), only all and (pointer: none),
+            only all and (min--moz-device-pixel-ratio:0) and (display-mode:browser), (min--moz-device-pixel-ratio:0) and (display-mode:fullscreen)
+        ">
+<link rel="stylesheet" href="https://www.w3.org/assets/website-2021/styles/print.css?ver=1.6" media="print"/>
+
+<script src="https://www.w3.org/assets/website-2021/js/libraries/fontfaceobserver.js?ver=1.6"></script>
+
+<script>
+    var myFont = new FontFaceObserver('Noto Sans');
+
+    Promise.all([myFont.load()]).then(function () {
+        document.documentElement.className += " fonts-loaded";
+    });
+
+    (function () {
+        var linkEl = document.getElementById('advanced-stylesheet');
+        if (window.matchMedia && window.matchMedia(linkEl.media).matches) {
+            var script = document.createElement('script');
+            script.src = 'https://www.w3.org/assets/website-2021/js/main.js?ver=1.6';
+            script.defer = true;
+            document.querySelector('head').appendChild(script);
+            (function (H) {
+                H.className = H.className.replace(/\bno-js\b/, 'js')
+            })(document.documentElement);
+        }
+    })();
+</script>
+
+
+    <meta name="description" content="In this post, W3C&#039;s Web Accessibility Initiative (WAI) Director Shawn Lawton Henry covers some of the stakes and challenges in developing W3C Accessibility Guidelines (WCAG) 3 that is under active development."/>
+    <meta name="thumbnail" content="https://www.w3.org/assets/website-2021/images/w3c-opengraph-image.png"/>
+    <meta property="og:url" content="https://www.w3.org/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/"/>
+    <meta property="og:type" content="website"/>
+    <meta property="og:title" content="Crafting WCAG 3 for more accessible user experiences"/>
+    <meta property="og:image" content="https://www.w3.org/assets/website-2021/images/w3c-opengraph-image.png"/>
+    <meta property="og:image:width" content="1200"/>
+    <meta property="og:image:height" content="630"/>
+    <meta property="og:description" content="In this post, W3C&#039;s Web Accessibility Initiative (WAI) Director Shawn Lawton Henry covers some of the stakes and challenges in developing W3C Accessibility Guidelines (WCAG) 3 that is under active development."/>
+    <meta property="og:site_name" content="W3C"/>
+    <meta name="twitter:card" content="summary_large_image"/>
+    <meta name="twitter:site" content="w3c"/>
+    <meta name="twitter:url" content="https://www.w3.org/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/"/>
+    <meta name="twitter:title" content="Crafting WCAG 3 for more accessible user experiences"/>
+    <meta name="twitter:description" content="In this post, W3C&#039;s Web Accessibility Initiative (WAI) Director Shawn Lawton Henry covers some of the stakes and challenges in developing W3C Accessibility Guidelines (WCAG) 3 that is under active development."/>
+    <meta name="twitter:image" content="https://www.w3.org/assets/website-2021/images/w3c-opengraph-image.png"/>
+    
+    
+                        <link href="/blog/feed/" title="W3C - Blog" rel="alternate" type="application/rss+xml" />
+                    <link href="/categories/accessibility/feed/" title="W3C - Accessibility" rel="alternate" type="application/rss+xml" />
+                    <link href="/groups/wg/ag/feed/" title="W3C - Accessibility Guidelines Working Group" rel="alternate" type="application/rss+xml" />
+            
+    </head>
+
+<body class="post">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="global-header">
+    <span role="status" aria-live="polite"></span>
+                            
+            <nav id="lang-nav" aria-label="Language options">
+        <div class="l-center">
+            <div class="l-cluster">
+                <ul class="clean-list">
+                        <li><a href="https://www.w3.org/ja/" hreflang="ja" lang="ja">日本語ホームページ<span class="visuallyhidden" lang="en">Japanese website</span></a></li>
+                        <li><a href="https://www.w3.org/zh-hans/" hreflang="zh-hans" lang="zh-hans">简体中文首页<span class="visuallyhidden" lang="en">Chinese website</span></a></li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+    <nav id="global-nav" aria-label="Main">
+    <div class="global-nav__inner l-center">
+        <a class="logo-link" href="https://www.w3.org/" hreflang="en">
+            <span class="logo">
+                <img src="https://www.w3.org/assets/logos/w3c-2025/svg/w3c.svg" alt="W3C" role="img"/>
+            </span>
+            <span class="visuallyhidden">Visit the W3C homepage</span>
+        </a>
+        <button type="button" class="button button--ghost with-icon--after with-icon--larger" data-trigger="mobile-nav"
+                style="display: none;"></button>
+        <ul data-component="nav-double-intro">
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/standards/" class="nav-link">Standards &amp; groups</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">Standards &amp; groups</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>Understand the various specifications, their maturity levels on the web standards track, their adoption, and the groups that develop them.</p>
+                                            <a href="https://www.w3.org/standards/">Explore web standards</a>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/standards/about/">About W3C web standards</a></li>
+                                        <li><a href="https://www.w3.org/TR/">W3C standards &amp; drafts</a></li>
+                                        <li><a href="https://www.w3.org/standards/types/">Types of documents W3C publishes</a></li>
+                                        <li><a href="https://www.w3.org/groups/">W3C groups</a></li>
+                                        <li><a href="https://www.w3.org/standards/translations/">Translations of W3C standards &amp; notes</a></li>
+                                        <li><a href="https://www.w3.org/standards/review/">Reviews &amp; public feedback</a></li>
+                                        <li><a href="https://www.w3.org/get-involved/promote/">Promote web standards</a></li>
+                                        <li><a href="https://www.w3.org/liaisons/">Liaisons</a></li>
+                                        <li><a href="https://www.w3.org/groups/other/tag/">Technical Architecture Group (TAG)</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/get-involved/" class="nav-link">Get involved</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">Get involved</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>W3C works at the nexus of core technology, industry needs, and societal needs.</p>
+                                            <a href="https://www.w3.org/get-involved/">Find ways to get involved</a>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/membership/">Become a member</a></li>
+                                        <li><a href="https://www.w3.org/Member/">Member home (restricted)</a></li>
+                                        <li><a href="https://www.w3.org/membership/list/">List of W3C members</a></li>
+                                        <li><a href="https://www.w3.org/email/">Mailing lists</a></li>
+                                        <li><a href="https://www.w3.org/guide/">Participant guidebook</a></li>
+                                        <li><a href="https://www.w3.org/about/positive-work-environment/">Positive work environment</a></li>
+                                        <li><a href="https://www.w3.org/invited-experts/">Invited Experts</a></li>
+                                        <li><a href="https://www.w3.org/support-us/">Support us</a></li>
+                                        <li><a href="https://www.w3.org/mission/accessibility/">Accessibility</a></li>
+                                        <li><a href="https://www.w3.org/mission/internationalization/">Internationalization</a></li>
+                                        <li><a href="https://www.w3.org/mission/privacy/">Privacy</a></li>
+                                        <li><a href="https://www.w3.org/mission/security/">Security</a></li>
+                                        <li><a href="https://www.w3.org/mission/sustainability/">Web sustainability</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/resources/" class="nav-link">Resources</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">Resources</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>Master web fundamentals, use our developer tools, or contribute code.</p>
+                                            <a href="https://www.w3.org/resources/">Learn from W3C resources</a>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/developers/">Developers</a></li>
+                                        <li><a href="https://www.w3.org/developers/tools/">Validators &amp; tools</a></li>
+                                        <li><a href="https://www.w3.org/WAI/fundamentals/">Accessibility fundamentals</a></li>
+                                        <li><a href="https://www.w3.org/International/i18n-drafts/nav/about">Internationalization (i18n)</a></li>
+                                        <li><a href="https://www.w3.org/standards/translations/">Translations of W3C standards &amp; notes</a></li>
+                                        <li><a href="https://www.w3.org/policies/code-of-conduct/">Code of conduct</a></li>
+                                        <li><a href="https://www.w3.org/reports/">Reports</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/news-events/" class="nav-link">News &amp; events</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">News &amp; events</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>Recent content across news, blogs, press releases, media; upcoming events.</p>
+                                            <a href="https://www.w3.org/news-events/">Explore news &amp; events</a>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/news/">News</a></li>
+                                        <li><a href="https://www.w3.org/blog/">Blog</a></li>
+                                        <li class="break-after"><a href="https://www.w3.org/press-releases/">Press releases</a></li>
+                                        <li><a href="https://www.w3.org/about/press-media/">Press &amp; media</a></li>
+                                        <li><a href="https://www.w3.org/events/">Events</a></li>
+                                        <li><a href="https://www.w3.org/news-events/tpac/">Annual W3C Conference (TPAC)</a></li>
+                                        <li><a href="https://www.w3.org/policies/code-of-conduct/">Code of conduct</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/support-us/" class="nav-link">Support us</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">Support us</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>Make a huge difference to our operations as a public-interest non-profit, and help us to achieve our vision.</p>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/support-us/">Ways you can support us</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+                <li class="top-nav-item has-children">
+                    <a href="https://www.w3.org/about/" class="nav-link">About</a>
+                    <div class="nav__submenu" data-nav="submenu" style="display: none;">
+                        <div class="l-center">
+                            <div class="nav__submenu__intro">
+                                <h2 class="nav__submenu__intro__heading">About</h2>
+                                <div class="nav__submenu__intro__text">
+                                        <p>Understand our values and principles, learn our history, look into our policies, meet our people.</p>
+                                            <a href="https://www.w3.org/about/">Find out more about us</a>
+                                </div>
+                            </div>
+                            <ul>
+                                        <li><a href="https://www.w3.org/mission/">Our mission</a></li>
+                                        <li><a href="https://www.w3.org/support-us/">Support us</a></li>
+                                        <li><a href="https://www.w3.org/about/leadership/">Leadership</a></li>
+                                        <li><a href="https://www.w3.org/staff/">Staff</a></li>
+                                        <li class="break-after"><a href="https://www.w3.org/careers/">Careers</a></li>
+                                        <li><a href="https://www.w3.org/about/press-media/">Media kit</a></li>
+                                        <li><a href="https://www.w3.org/about/diversity/">Diversity</a></li>
+                                        <li><a href="https://www.w3.org/about/corporation/">Corporation</a></li>
+                                        <li><a href="https://www.w3.org/policies/">Policies &amp; legal information</a></li>
+                                        <li><a href="https://www.w3.org/contact/">Contact us</a></li>
+                                        <li><a href="https://www.w3.org/help/">Help</a></li>
+                                </ul>
+                        </div>
+                    </div>
+                </li>
+            <li class="top-nav-item">
+                                                                                    <a hreflang="en" href="https://www.w3.org/help/search/" class="nav-link icon-link">
+                    <img class="icon" src="https://www.w3.org/assets/website-2021/svg/search.svg" width="24" height="24" alt aria-hidden="true"><span class="hide-at-max-width">Search</span>
+                </a>
+            </li>
+            <li class="top-nav-item">
+                <a hreflang="en" href="https://www.w3.org/users/myprofile/" id="account-login-link" class="account-login icon-link with-icon--after">
+                    My account
+                    <span class="avatar avatar--small icon"><img src="https://www.w3.org/assets/website-2021/svg/avatar.svg" width="24" height="24" alt aria-hidden="true"/></span>
+                </a>
+            </li>
+        </ul>
+    </div>
+</nav>
+</header>
+    
+<nav id="breadcrumb" aria-label="Breadcrumb">
+    <div class="l-center">
+        <div class="l-cluster">
+            <ol class="breadcrumbs clean-list">
+                                                                                <li><a href="/">Home</a></li>
+
+        <li><a href="/blog/">Blog</a></li>
+
+        <li><a href="/blog/2026/">2026</a></li>
+
+        <li><a href="/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/" aria-current="page">Crafting WCAG 3 for more accessible user experiences</a></li>
+
+                            </ol>
+        </div>
+    </div>
+</nav>
+<main id="main" >
+                            
+
+                        
+
+                        
+
+                        
+
+        	<div class="content">
+		<article>
+			<h1>Crafting WCAG 3 for more accessible user experiences</h1>
+							<div class="sub-head">Part of <a href="/blog/category/accessibility/">Accessibility</a></div>
+			
+							<nav class="l-box l-box--no-border translations" aria-label="Translations">
+    <div class="l-sidebar">
+        <div>
+            <div class="sidebar">
+                <span lang="en">Read this page in:</span>
+            </div>
+            <div class="not-sidebar">
+    <div class="l-cluster">
+        <ul class="clean-list translation-list">
+                            <li>
+                    <a href="/zh-hans/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/"
+                       hreflang="zh-Hans"
+                       lang="zh-Hans"
+                       dir="auto"
+                    >
+                        中文（简体）
+                    </a>
+                </li>
+                            <li>
+                    <a href="/ja/blog/2026/crafting-wcag-3-for-more-accessible-user-experiences/"
+                       hreflang="ja"
+                       lang="ja"
+                       dir="auto"
+                    >
+                        日本語
+                    </a>
+                </li>
+                    </ul>
+    </div>
+</div>
+
+        </div>
+    </div>
+</nav>
+
+			
+							<section class="meta">
+					<h2 class="visuallyhidden">Author(s) and publish date</h2>
+					<dl>
+													<dt>By:
+</dt>
+							<dd class="l-cluster">
+								<ul class="clean-list" role="presentation">
+																		<li>
+										<span class="with-icon--before with-icon--larger">
+											<span class="avatar avatar--small icon">
+																									<img alt="" src="https://www.w3.org/avatars/7c2eb59f10e453d36470a61782a87d4d/?s=48" loading="lazy">
+																							</span>
+											Shawn Lawton Henry, W3C Web Accessibility Initiative (WAI) Director
+										</span>
+									</li>
+																	</ul>
+							</dd>
+																			<dt>Published:
+</dt>
+																					<dd>
+								<time datetime="2026-09-25T12:50:00+00:00"
+									  title="25 September 2026 at 12:50:00">
+									25 September 2026
+								</time>
+							</dd>
+											</dl>
+									</section>
+																					                <p>In this post, I cover some of the stakes and challenges in <a href="https://www.w3.org/WAI/standards-guidelines/wcag/wcag3-intro/">developing W3C Accessibility Guidelines (WCAG) 3</a>. I use "websites" as an example, yet this information generally applies to apps, software, documents, and other digital content and technologies.</p><h2>Summary</h2><p>You could say that ideally WCAG would cover all the accessibility needs of people with disabilities, accessibility would be easy to implement in all situations, and comprehensive standards would be implemented in all websites. Alas, our world is not ideal.</p><p>If WCAG required that all possible accessibility needs and wants are fully met, it would not be a practical standard that could be implemented by all websites.</p><p>If WCAG did not sufficiently address accessibility needs, it would not meet its primary goal. Thus WCAG needs to balance user needs with implementation practicalities. This is an incredible challenge.</p><p>The <a href="https://www.w3.org/groups/wg/ag/">W3C Accessibility Guidelines Working Group</a> is addressing this by covering as many user needs as possible in WCAG&nbsp;3 and providing guidance on prioritizing implementation. We know that some websites will not go beyond the minimum requirements. We also know that some websites will go beyond the requirements and want to be recognized for providing more accessible websites.</p><p>We continue work on ways to encourage all websites to be as accessible as possible.</p><h2>Different stakeholder needs and wants</h2><p>People with disabilities need the web to be accessible. It's imperative for equitable access to the digital world.</p><p>Most websites have accessibility barriers. To help address this, many countries and regions have laws, regulations, or policies that require websites to be accessible. Most are based on WCAG&nbsp;2.</p><p>Policymakers want a stable standard that can be used to create practical regulations.</p><p>Some website owners and developers do not want to be required to make their website accessible. Some push for accessibility standards to have minimal requirements. (Factors that are not related to this blog post include awareness, education, accessibility of authoring tools, and more.)</p><p>These are some of the competing interests in developing accessibility standards.</p><h2>Balancing stakeholder positions</h2><p>Competing interests are a major challenge faced by the W3C Accessibility Guidelines Working Group as it develops WCAG&nbsp;3.</p><p>We want WCAG to cover disabled peoples' accessibility needs.</p><p>We want WCAG to be adopted and implemented.</p><p>As said in the summary above, if WCAG required that all possible accessibility needs and wants are fully met, it would not be a practical standard that could be implemented by all websites. If WCAG did not sufficiently address accessibility needs, it would not meet its primary goal.</p><p>An example of finding that balance is providing content in <a href="https://www.w3.org/WAI/media/av/sign-languages/">sign languages</a>. Sign is the first language of some people, and some are not as fluent in written text. In that ideal world, perhaps having all text and audio content also available in sign languages would be most accessible. Yet that is not a practical requirement — not with today's technology and resources. Most would agree that providing audio content also in text (captions and transcripts) is a practical requirement. Yet text is not as accessible as sign for some people. Providing content in local sign language is more important in some situations, such as emergency evacuations. How WCAG addresses these issues is one example of the challenges.</p><p>To address multiple stakeholder interests, working group participants bring experience from multiple perspectives, including people with a wide range of disabilities, government, implementers, multinational corporations, small businesses, and more.</p><p>Over the last few years, the group has explored many different approaches. We are particularly excited about the latest approach. Fundamentally, it <strong>simplifies conformance to the standards and provides flexibility for defining policies</strong>. It also encourages going beyond conformance to address additional accessibility needs.</p><p>I'll say more later; first let me explain a bit about conformance.</p><h2>WCAG is the ruler</h2><p>One way to think about the standard and policies is as a measuring ruler and rules.</p><ul><li><strong>Ruler</strong> — The WCAG standard documents accessibility requirements. WCAG can be used to measure accessibility.<ul><li><strong>Conformance</strong> — When a website meets specified WCAG requirements, it "conforms" to WCAG.</li></ul></li><li><strong>Rules</strong> — Laws, regulations, and policies define which WCAG requirements must be met. Policies can include and exclude WCAG requirements.<ul><li><strong>Compliance</strong> — When a website meets a law, it "complies" with that law.</li></ul></li></ul><p>W3C provides the ruler with WCAG.</p><p>W3C does not write the rules. Yet we know that WCAG is used in laws, and that factors into WCAG development.</p><h2>Defining and measuring challenges</h2><p>WCAG as the ruler and policies as the rules is a nice simple analogy. Yet even defining the ruler is complex.</p><p>With digital accessibility, some things apply in all situations and can be fairly easily measured. Yet many things are difficult to define and measure.</p><p>Many depend on context. And context impacts the importance. For example, an accessibility annoyance in a form to pay my community chorus dues is not nearly as important as an accessibility barrier in a form to apply for medical treatments.</p><p>The W3C community has iterated through different approaches to covering accessibility needs that are difficult to address as requirements in a standard that is often required. (more below)</p><h2>A fundamental shift</h2><p>The W3C Accessibility Guidelines Working Group has spent time and effort exploring different approaches to conformance for WCAG&nbsp;3, especially considering that WCAG is used in policies. Much of the previous work on draft conformance was trying to address more things within WCAG and provide flexibility within conformance.</p><p>The September 2026 draft of WCAG&nbsp;3 takes a fundamentally different approach. It further separates conformance to WCAG from details that can be addressed by policies. It defines reporting tiers to encourage greater accessibility towards conformance and beyond conformance. It provides several aspects for policymakers to choose WCAG requirements for different situations.</p><p>Specifically, this WCAG&nbsp;3 draft provides:</p><ul><li>a single level of conformance<ul><li>called "core requirements"</li><li>builds on WCAG&nbsp;2.2 Level A and AA success criteria</li><li>provides a baseline for policymakers</li></ul></li><li>supplemental requirements, assertions, and recommended practices<ul><li>cover areas that cannot be objectively measured or do not apply to every situation</li><li>encourage organizations to improve their approach to accessibility</li><li>encourage websites to go beyond conformance</li></ul></li><li>"tags" that can be used<ul><li>by regulators to define policies that include and exclude specific requirements for specific situations (for example, more requirements for essential government services and fewer requirements for less important websites)</li><li>by websites to report progress towards conformance and beyond conformance</li></ul></li><li>multiple reporting tiers to encourage greater accessibility</li></ul><p>This approach simplifies what is considered WCAG conformance and provides flexibility for more specific website reporting and policy development.</p><h2>Continued WCAG&nbsp;3 development</h2><p>We now have an approach that shows promise in balancing the challenges introduced above.</p><p>The Working Group welcomes constructive input as it continues to explore and refine the approach and the details to craft a WCAG&nbsp;3 standard that:</p><ul><li>defines ways for websites to be more accessible to more people with disabilities</li><li>makes it easier for website owners and developers to understand what they need to do</li><li>provides policymakers with an international standard that is flexible to meet different policy contexts</li><li>encourages website owners and developers to improve accessibility by acknowledging success towards conformance to WCAG&nbsp;3 and beyond conformance</li><li>works in context now and in the future</li></ul><h2>WCAG is a tool</h2><p>With all this focus on WCAG, I want to clarify that the goal of accessibility is to meet the needs of disabled people in the real world. WCAG is an important tool for accessibility, yet just meeting WCAG is not the end goal. And meeting only the WCAG&nbsp;2 Level A and AA success criteria (or only the core requirements of WCAG&nbsp;3) is not enough. WCAG and policies help motivate, measure, and report on accessibility. <strong>Accessible user experiences is the goal.</strong></p><p>W3C provides resources to <a href="https://www.w3.org/WAI/people/">understand disabled people's experiences</a> and to encourage <a href="https://www.w3.org/WAI/planning/involving-users/">user-centered accessibility</a>.</p><p>We plan for the WCAG&nbsp;3 documents to further support a user-centered accessibility approach.</p><h2>Learn more and share</h2><p>To learn more about WCAG&nbsp;3, start from the <a href="https://www.w3.org/WAI/standards-guidelines/wcag/wcag3-intro/">WCAG&nbsp;3 Introduction</a>. It includes review questions and how to submit comments.</p><p>We look forward to your input on crafting WCAG&nbsp;3 to encourage more accessible user experiences in the real world.</p><p>Finally, a huge thanks to the Accessibility Guidelines Working Group Co-Chairs, participants, and everyone who contributes constructive perspectives for developing WCAG&nbsp;3.</p>
+        
+																												</article>
+									<div class="related">
+					<nav class="related__inner" aria-labelledby="related-label">
+						<h2 id="related-label" class="h4">Related to this post</h2>
+													<h3>Tags</h3>
+							<ul class="clean-list">
+																	<li><a href="/blog/tags/wcag3/">wcag3</a></li>
+															</ul>
+																									<h3>Groups</h3>
+							<ul class="clean-list">
+																	<li><a href="https://www.w3.org/groups/wg/ag/">Accessibility Guidelines Working Group</a></li>
+															</ul>
+																	</nav>
+				</div>
+						</div>
+
+	    <section class="rss">
+	<h2 class="h4">Related RSS feed</h2>
+	<div class="with-icon--before with-icon--larger">
+		<img class="icon icon--larger" src="/assets/website-2021/svg/rss.svg" width="30" height="30" alt="" aria-hidden="true">
+		<a href="/blog/feed">Subscribe to our blog feed</a>
+	</div>
+</section>
+
+    </main>
+	    
+	    
+    <section class="comments">
+    <div class="l-center">
+        <h2 id="comments">Comments <span>(0)</span></h2>
+                            <p>Comments for this post are closed.</p>
+            </div>
+</section>
+    <footer class="global-footer">
+    <div class="l-center">
+        <div class="global-footer__links">
+            <div class="l-cluster">
+                <ul class="clean-list">
+                        <li><a href="https://www.w3.org/" hreflang="en"><span lang="en" dir="ltr">Home</span></a></li>
+                        <li><a href="https://www.w3.org/contact/" hreflang="en"><span lang="en" dir="ltr">Contact</span></a></li>
+                        <li><a href="https://www.w3.org/help/" hreflang="en"><span lang="en" dir="ltr">Help</span></a></li>
+                        <li><a href="https://www.w3.org/support-us/" hreflang="en"><span lang="en" dir="ltr">Support us</span></a></li>
+                        <li><a href="https://www.w3.org/policies/" hreflang="en"><span lang="en" dir="ltr">Legal &amp; Policies</span></a></li>
+                        <li><a href="https://www.w3.org/about/corporation/" hreflang="en"><span lang="en" dir="ltr">Corporation</span></a></li>
+                        <li><a href="https://status.w3.org/" hreflang="en"><span lang="en" dir="ltr">System Status</span></a></li>
+                </ul>
+            </div>
+            <ul class="clean-list">
+                <li>
+                    <a class="with-icon--larger" href="https://w3c.social/@w3c" hreflang="en">
+                        <img class="icon icon--larger" src="https://www.w3.org/assets/website-2021/svg/mastodon.svg" width="20" height="20" alt aria-hidden="true" loading="lazy"/>
+                        <span class="visuallyhidden"><span lang="en" dir="ltr">W3C on Mastodon</span></span>
+                    </a>
+                </li>
+                <li>
+                    <a class="with-icon--larger" href="https://github.com/w3c/" hreflang="en">
+                        <img class="icon icon--larger" src="https://www.w3.org/assets/website-2021/svg/github.svg" width="20" height="20" alt aria-hidden="true" loading="lazy"/>
+                        <span class="visuallyhidden"><span lang="en" dir="ltr">W3C on GitHub</span></span>
+                    </a>
+                </li>
+            </ul>
+        </div>
+        <p class="copyright"><span lang="en" dir="ltr">Copyright &copy; 2026 <a href="https://www.w3.org/">World Wide Web Consortium</a>.<br> <abbr title="World Wide Web Consortium">W3C</abbr><sup>&reg;</sup> <a href="https://www.w3.org/policies/#disclaimers">liability</a>, <a href="https://www.w3.org/policies/#trademarks">trademark</a> and <a rel="license" href="https://www.w3.org/copyright/document-license/" title="W3C Document License">permissive license</a> rules apply.</span></p>
+    </div>
+</footer>
+    <script>
+        var commentsScript = document.createElement('script');
+        commentsScript.src = "/assets/website-2021/js/comments.js";
+        document.querySelector('body').appendChild(commentsScript);
+    </script>
+</body>
+
+</html>
