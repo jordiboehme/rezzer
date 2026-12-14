@@ -552,6 +552,8 @@ impl<'a> Build<'a> {
         let value: Option<Arc<str>> = match (here.v, here.v.and_then(|v| resolve(doc, v))) {
             (Some(v), Some(Object::String(..) | Object::Name(_))) => self.text(v)?,
             (_, Some(Object::Integer(i))) => Some(i.to_string().into()),
+            // The shortest text that reads back as the same f64: every digit of the file, and
+            // no digits it does not have (`0.1` stays `0.1`).
             (_, Some(Object::Real(r))) => Some(r.to_string().into()),
             (_, Some(Object::Array(items))) => {
                 self.count(items.len())?;
