@@ -2504,6 +2504,13 @@ impl CarriedPart {
     }
 }
 
+/// Whether the line `e` names derived parts as a holder: a mail unit line, or the not-read
+/// line of a holder, which keeps the parts of the unit's last line (G1): the unit was not read,
+/// so what it last gave is still the best knowledge of what it holds.
+fn names_parts(e: &Entry) -> bool {
+    matches!(e.kind, JournalKind::Unit | JournalKind::NotRead) && e.mail.is_some()
+}
+
 /// The names and the best rank the lines of the journal give each derived part (see
 /// [`MailLine::parts`]), over the lines `lines`.
 fn part_sets<'e>(
@@ -2511,7 +2518,7 @@ fn part_sets<'e>(
 ) -> HashMap<String, (BTreeSet<String>, PartRank)> {
     let mut sets: HashMap<String, (BTreeSet<String>, PartRank)> = HashMap::new();
     for e in lines {
-        let Some(m) = e.mail.as_ref().filter(|_| e.kind == JournalKind::Unit) else {
+        let Some(m) = e.mail.as_ref().filter(|_| names_parts(e)) else {
             continue;
         };
         for p in &m.parts {
@@ -2641,7 +2648,7 @@ impl Run<'_> {
     /// a stop before then leaves the old line, and the next run sees the change again.
     pub(super) fn holds(&self, address: &str) -> bool {
         self.entries.get(address).is_some_and(|e| {
-            e.kind == JournalKind::Unit
+            names_parts(e)
                 && e.mail
                     .as_ref()
                     .is_some_and(|m| !m.parts.is_empty() || !m.forward_keys.is_empty())
@@ -2682,9 +2689,10 @@ impl Run<'_> {
         (error.or(released.err()), stopped)
     }
 
-    /// What the present mail lines this run does not read again (`held` are read) record about
-    /// each derived part (see [`CarriedPart`]).
-    fn carried_parts(&self, held: &HashSet<String>) -> HashMap<String, CarriedPart> {
+    /// What the present mail lines this run does not read again (`reads` are read) record about
+    /// each derived part (see [`CarriedPart`]). A holder that is not read in this run counts with
+    /// the parts of its last line (G1): it may still hold them, and a fresh run would name them.
+    fn carried_parts(&self, reads: &HashSet<String>) -> HashMap<String, CarriedPart> {
         let mut parts: HashMap<String, CarriedPart> = HashMap::new();
         let Some(seen) = &self.seen else {
             return parts;
@@ -2693,7 +2701,7 @@ impl Run<'_> {
             // A line the run keeps (present, under a level it could not list, or after a cut
             // walk, which drops nothing: N3) stands.
             let stands = seen.keeps(a);
-            if held.contains(a) || !stands || e.kind != JournalKind::Unit {
+            if reads.contains(a) || !stands || !names_parts(e) {
                 continue;
             }
             for p in e.mail.iter().flat_map(|m| m.parts.iter()) {
@@ -2771,19 +2779,18 @@ impl Run<'_> {
         walk_opts: &crate::walk::WalkOptions,
     ) -> Result<bool, String> {
         let ctx = self.ctx;
-        // The held reads and the held not-read lines (N1) do not stand: their units are not
-        // what their old lines say.
-        let held: HashSet<String> = self
-            .held
-            .iter()
-            .map(|r| r.entry.address.clone())
-            .chain(self.held_lines.iter().map(|e| e.address.clone()))
-            .collect();
-        let carried = self.carried_parts(&held);
+        // The held reads do not stand: their units are not what their old lines say. A held
+        // not-read line (N1) keeps the parts of its unit's last line, so its names stay (G1);
+        // its unit is never a donor (it was just found not readable), and its line is not
+        // restamped as a unit line: its own line is recorded after the restamp.
+        let reads: HashSet<String> = self.held.iter().map(|r| r.entry.address.clone()).collect();
+        let not_read: HashSet<String> = self.held_lines.iter().map(|e| e.address.clone()).collect();
+        let held: HashSet<String> = reads.union(&not_read).cloned().collect();
+        let carried = self.carried_parts(&reads);
         let units: HashSet<&str> = walked.units.iter().map(|u| u.address.as_str()).collect();
         let mut done: BTreeMap<String, Part> = BTreeMap::new();
         let mut read_claims: BTreeMap<String, Claim> = BTreeMap::new();
-        let mut tried: HashSet<String> = HashSet::new();
+        let mut tried: HashSet<String> = not_read;
         // The units of the carried mailboxes walked aside for a donor, by level.
         let mut side: BTreeMap<String, Vec<UnitItem>> = BTreeMap::new();
         let mut made: Vec<WrittenFile> = Vec::new();
@@ -2899,6 +2906,9 @@ impl Run<'_> {
                 return Err(error);
             }
         }
+        // The restamp lines come first and the held not-read lines after them: a donor found
+        // not readable in this phase may get a restamp line for its old unit line too (`held`
+        // was built before the donors ran), and its not-read line must be its last line.
         self.restamp_carried(&held, &done)?;
         for e in std::mem::take(&mut self.held_lines) {
             if let Err(error) = self.record(e) {

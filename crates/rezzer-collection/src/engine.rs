@@ -3804,6 +3804,13 @@ impl Run<'_> {
             if matches!(previous.kind, JournalKind::Unit | JournalKind::NotRead) {
                 e.stamp = previous.stamp.clone();
             }
+            // A holder of derived parts or forwards keeps the mail of its last line (G1): it may
+            // still hold them, so their names stay in this run, and the read that finally
+            // replaces the line compares against them (a part it no longer holds is seen).
+            #[cfg(feature = "mail")]
+            if self.holds(&item.address) {
+                e.mail = previous.mail.clone();
+            }
         }
         // A copy that takes over from a read copy that is gone: the mail's document stays,
         // named here, until this copy is read.

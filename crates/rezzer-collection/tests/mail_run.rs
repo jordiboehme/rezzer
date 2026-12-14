@@ -4120,14 +4120,21 @@ fn a_donor_whose_mbox_changes_at_open_is_read_in_full_next_run() {
 }
 
 /// F2: a holder of a shared part becomes not read (its mbox changes at open, after b dropped
-/// its attachment). Its not-read line waits for the end of the derived phase like a held read,
-/// so a stop at any event from `derived phase` on leaves its old line, and the resume equals a
-/// fresh run.
+/// its attachment), while a.eml renames the attachment, so the derived phase writes it anew
+/// with b's last name kept (G1). b's not-read line keeps its last parts and waits for the end
+/// of the derived phase like a held read, so a stop at any event from `derived phase` on
+/// leaves a line that makes the resume read b again, and the resume equals a fresh run.
 #[test]
 fn a_stop_after_a_holder_is_not_read_resumes_to_a_fresh_run() {
     stop_case_with(
         &a_loose_b_in_an_mbox,
         &[Box::new(|src: &Path, swap: bool| {
+            sw_put(
+                src,
+                swap,
+                "Box/a.eml",
+                mail_ab("a@example.org", "a2.txt").as_bytes(),
+            );
             let b = fw_mail("b@example.org", "bb", "B without.", &[], &[]);
             sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
         })],
@@ -4144,33 +4151,44 @@ fn assert_no_failures(fails: Vec<String>) {
 }
 
 /// G2: b in Lists.mbox changes (with or without its attachment), and its mbox gets a new
-/// modification time at open, so b gets a held not-read line. The derived phase rewrites the
-/// shared attachment. The not-read line names that file and must carry its new hash: when all
-/// sources go right after that run, every file moves.
+/// modification time at open, so b gets a held not-read line that keeps b's last name. When a.eml
+/// renames the attachment as well, the derived phase rewrites the shared attachment. The
+/// not-read line names that file and must carry its new hash: when all sources go right after
+/// that run, every file moves.
 #[test]
 fn a_held_not_read_line_names_the_new_hash_of_a_rewritten_attachment() {
     let mut fails = Vec::new();
-    for keep in [true, false] {
-        for swap in [false, true] {
-            for workers in [1, 4] {
-                let tag = format!("keep {keep} w{workers} swap {swap}");
-                let dir = tempfile::tempdir().unwrap();
-                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
-                a_loose_b_in_an_mbox(&src, swap);
-                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
-                let atts: &[(&str, &str)] = if keep { &[("b.txt", "Same.")] } else { &[] };
-                let b = fw_mail("b@example.org", "bb", "B changed.", atts, &[]);
-                sw_put(&src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
-                let mut o = opts(&src, &out, workers);
-                let h = mbox_changes_at_open("Lists.mbox", "touch")(&src, swap);
-                o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
-                let r = convert(&mail_pipeline(), &o).unwrap();
-                if let Err(e) = owned_check(&r, &out) {
-                    fails.push(format!("{tag}: the run: {e}"));
+    let mut cases = Vec::new();
+    for rename in [true, false] {
+        for keep in [true, false] {
+            for swap in [false, true] {
+                for workers in [1, 4] {
+                    cases.push((rename, keep, swap, workers));
                 }
-                fails.extend(all_gone(&src, &out, workers, &tag));
             }
         }
+    }
+    for (rename, keep, swap, workers) in cases {
+        let tag = format!("rename {rename} keep {keep} w{workers} swap {swap}");
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        a_loose_b_in_an_mbox(&src, swap);
+        convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        if rename {
+            let a = mail_ab("a@example.org", "a2.txt");
+            sw_put(&src, swap, "Box/a.eml", a.as_bytes());
+        }
+        let atts: &[(&str, &str)] = if keep { &[("b.txt", "Same.")] } else { &[] };
+        let b = fw_mail("b@example.org", "bb", "B changed.", atts, &[]);
+        sw_put(&src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        let mut o = opts(&src, &out, workers);
+        let h = mbox_changes_at_open("Lists.mbox", "touch")(&src, swap);
+        o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: the run: {e}"));
+        }
+        fails.extend(all_gone(&src, &out, workers, &tag));
     }
     assert_no_failures(fails);
 }
@@ -4318,4 +4336,86 @@ fn an_emlx_donor_that_changes_during_its_read_is_read_in_full_next_run() {
         &*at,
         &after,
     ));
+}
+
+// ------------------------------------------------- a holder that is not read keeps its name
+
+/// The attachment documents of the output, by path.
+fn attachment_docs(out: &Path) -> BTreeMap<String, Vec<u8>> {
+    shared_tree(out)
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("attachment/"))
+        .collect()
+}
+
+/// G1: a.eml and b in Lists.mbox share an attachment as `a.txt` and `b.txt`. b's text changes
+/// but it keeps the attachment, and the mbox gets a new modification time at open, so b is not
+/// read. b still holds the attachment, so the attachment keeps both names in that run (its
+/// document does not change). With a.eml gone as well, b is not tried as a donor (it was just
+/// found not readable): it has one not-read line, and a's name stays for that run. The next
+/// run reads b in full and equals a fresh run; a stable run and all sources gone follow.
+#[test]
+fn a_holder_that_is_not_read_keeps_its_name_on_the_attachment() {
+    let mut fails = Vec::new();
+    let mut cases = Vec::new();
+    for a_goes in [false, true] {
+        for swap in [false, true] {
+            for workers in [1, 4] {
+                cases.push((a_goes, swap, workers));
+            }
+        }
+    }
+    for (a_goes, swap, workers) in cases {
+        let tag = format!("a goes {a_goes} w{workers} swap {swap}");
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        a_loose_b_in_an_mbox(&src, swap);
+        convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        let before = attachment_docs(&out);
+        if a_goes {
+            sw_rm(&src, swap, "Box/a.eml");
+        }
+        let b = fw_mail(
+            "b@example.org",
+            "bb",
+            "B changed.",
+            &[("b.txt", "Same.")],
+            &[],
+        );
+        sw_put(&src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+        let mut o = opts(&src, &out, workers);
+        let h = mbox_changes_at_open("Lists.mbox", "touch")(&src, swap);
+        o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
+        let r = convert(&mail_pipeline(), &o).unwrap();
+        if r.summary.not_read != 1 {
+            fails.push(format!("{tag}: the run: summary {:?}", r.summary));
+        }
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: the run: {e}"));
+        }
+        let d = tree_diff(&attachment_docs(&out), &before);
+        if !d.is_empty() {
+            fails.push(format!(
+                "{tag}: the run changed the attachment:\n{}",
+                short(&d)
+            ));
+        }
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        if r.status != RunStatus::Done {
+            fails.push(format!("{tag}: next run {:?}", r.status));
+        }
+        if let Err(e) = owned_check(&r, &out) {
+            fails.push(format!("{tag}: next run: {e}"));
+        }
+        let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+        if !d.is_empty() {
+            fails.push(format!(
+                "{tag}: next run differs from fresh:\n{}",
+                short(&d)
+            ));
+        }
+        fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+        fails.extend(all_gone(&src, &out, workers, &tag));
+    }
+    assert_no_failures(fails);
 }
