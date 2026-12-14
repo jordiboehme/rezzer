@@ -37,8 +37,8 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Seek, SeekFrom};
 
 use mailstore::{
-    DirEntry, DirKind, MailboxPath, MailboxRole, emlx_count_line, id_key, mailbox_role,
-    normalize_id, parse_gmail_labels,
+    DirEntry, DirKind, GmailLabel, MailboxPath, MailboxRole, emlx_count_line, gmail_label, id_key,
+    mailbox_role, normalize_id, parse_gmail_labels,
 };
 use mailstore::{MboxCaps, MboxEntry, MboxEvent, Splitter};
 use mimeparts::Caps;
@@ -95,6 +95,9 @@ pub struct MailItem {
     /// Set by the copy choice on the copy that is read: the folders of every copy the run met,
     /// sorted, each once.
     pub folders: Vec<MailboxPath>,
+    /// Set by the copy choice on the copy that is read: the labels of every copy the run met,
+    /// as written, sorted, each once (they join the document's labels as the folders do).
+    pub copy_labels: Vec<String>,
     /// Set by the copy choice on the copy that is read: the signature of its copies in other
     /// units (`MailLine::group`); `None` when there are none.
     pub group: Option<String>,
@@ -145,10 +148,30 @@ impl MailItem {
             place: String::new(),
             others: Vec::new(),
             folders: Vec::new(),
+            copy_labels: Vec::new(),
             group: None,
             known_direction: None,
             from_line: false,
         }
+    }
+
+    /// Sets the labels of the copy from its `X-Gmail-Labels` value (`None` without one).
+    /// A `Sent` label is the Gmail account's own filing of a mail it sent, as strong as a Sent
+    /// mailbox (plan's call 4): the copy gets the Sent role, whatever its mailbox, so its From
+    /// addresses are the account's and the copy order and the lines see it as a Sent copy.
+    pub(crate) fn set_labels(&mut self, raw: Option<&str>) {
+        self.labels = raw.map(parse_gmail_labels).unwrap_or_default();
+        self.role = label_role(self.role, &self.labels);
+    }
+}
+
+/// `role`, or [`MailboxRole::Sent`] when one of `labels` (as written) is the Gmail `Sent`
+/// label (see [`MailItem::set_labels`]).
+pub(crate) fn label_role(role: MailboxRole, labels: &[String]) -> MailboxRole {
+    if labels.iter().any(|l| gmail_label(l) == GmailLabel::Sent) {
+        MailboxRole::Sent
+    } else {
+        role
     }
 }
 
@@ -473,10 +496,7 @@ fn loose_item_in<R: Read + Seek>(
         .and_then(|d| d.utc_seconds);
     item.sha256 = sha256;
     item.head_from = env.map_or_else(Vec::new, |e| addresses(&e.from, caps.max_list_items));
-    item.labels = env
-        .and_then(|e| e.gmail_labels.as_deref())
-        .map(parse_gmail_labels)
-        .unwrap_or_default();
+    item.set_labels(env.and_then(|e| e.gmail_labels.as_deref()));
     Ok(item)
 }
 
@@ -1152,11 +1172,7 @@ impl Maildir<'_> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = sha256;
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.labels = env
-            .gmail_labels
-            .as_deref()
-            .map(parse_gmail_labels)
-            .unwrap_or_default();
+        item.set_labels(env.gmail_labels.as_deref());
         Ok(item)
     }
 }
@@ -1860,11 +1876,7 @@ impl AppleBox<'_> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(sha256);
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.labels = env
-            .gmail_labels
-            .as_deref()
-            .map(parse_gmail_labels)
-            .unwrap_or_default();
+        item.set_labels(env.gmail_labels.as_deref());
         item.account = self.account.map(str::to_string);
         Ok(item)
     }
@@ -2405,11 +2417,7 @@ impl<'f> MboxReader<'f> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(entry.sha256.clone());
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.labels = env
-            .gmail_labels
-            .as_deref()
-            .map(parse_gmail_labels)
-            .unwrap_or_default();
+        item.set_labels(env.gmail_labels.as_deref());
         item.account.clone_from(&self.account);
         item.notes.clone_from(&found.notes);
         Ok(item)

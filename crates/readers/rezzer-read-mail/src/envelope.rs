@@ -452,7 +452,7 @@ fn facts(
         folders,
         account: ctx.account.clone(),
         direction: None,
-        labels: Vec::new(),
+        labels: labels(env, ctx),
         source_format: ctx.source_format.name().to_string(),
         resource: Some(resource),
         in_reply_to,
@@ -662,6 +662,33 @@ fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> St
         Some(folder) => format!("{folder}#{fragment}"),
         None => fragment,
     }
+}
+
+/// The labels of the mail, folded, sorted, each once (plan's call 4, [`gmail_label`]): the
+/// `X-Gmail-Labels` of the read message and the labels of the other copies in `ctx`. `Sent`
+/// gives `sent`, a label of the user `label-<x>` gives `<x>` (the renderer writes the
+/// `label-`); labels that change after the read, Gmail's own guesses and sync markers give
+/// none. A forwarded mail (depth above 0) takes no labels from its own header: they file it in
+/// a mailbox the run never saw, so they would be guesses.
+fn labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
+    let own = env
+        .gmail_labels
+        .as_deref()
+        .filter(|_| ctx.depth == 0)
+        .map(parse_gmail_labels)
+        .unwrap_or_default();
+    let mut out: Vec<String> = own
+        .iter()
+        .chain(&ctx.labels)
+        .filter_map(|label| match gmail_label(label) {
+            GmailLabel::Sent => Some("sent".to_string()),
+            GmailLabel::Tag(tag) => tag.strip_prefix("label-").map(str::to_string),
+            GmailLabel::Skip => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `sent` or `received`, or none: the direction an earlier read fixed; else `sent` in a Sent

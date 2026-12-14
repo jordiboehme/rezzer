@@ -43,8 +43,8 @@ use rezzer_pipeline::Meta;
 pub use folder::{Classify, walk_folder, walk_folder_mail, walk_folder_with};
 #[cfg(feature = "mail")]
 pub(crate) use mailbox::{
-    BoxWalk, MBOX_MESSAGE_NAME, count_hashed, count_member_unpack, hash_file, loose_hash,
-    loose_hash_bytes, loose_item, loose_item_bytes, mbox_file_segment, mbox_message,
+    BoxWalk, MBOX_MESSAGE_NAME, count_hashed, count_member_unpack, hash_file, label_role,
+    loose_hash, loose_hash_bytes, loose_item, loose_item_bytes, mbox_file_segment, mbox_message,
     single_message, walk_box,
 };
 #[cfg(feature = "mail")]

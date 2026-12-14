@@ -4776,3 +4776,332 @@ fn a_document_left_by_a_not_read_forwarder_does_not_outlive_its_sources() {
     }
     assert_no_failures(fails);
 }
+
+// ------------------------------------------------- labels, Takeout and the store as one source
+
+/// The tags of `doc`, as written in its `tags:` line, without quotes.
+fn tag_list(doc: &str) -> Vec<String> {
+    tags_of(doc)
+        .trim_start_matches("tags:")
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|t| t.trim().trim_matches('"').to_string())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// The `label-` tags of `doc`.
+fn label_tags(doc: &str) -> Vec<String> {
+    tag_list(doc)
+        .into_iter()
+        .filter(|t| t.starts_with("label-"))
+        .collect()
+}
+
+/// The path of a Google Takeout mbox below a run root.
+const TAKEOUT: &str = "Takeout/Mail/All mail Including Spam and Trash.mbox";
+
+/// Plan's call 4: the user's labels and the system labels that file a mail become `label-`
+/// tags; labels that change after the read (`Opened`, `Important`) and Gmail's own guesses
+/// (`Category ...`) give none. A user label that only starts with a skipped name is the
+/// user's (both ways of the whole-name match).
+#[test]
+fn takeout_labels_become_label_tags() {
+    let labelled = msg(
+        "labelled@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox,Work/2020,Opened,Category Updates,Important\r\n",
+        "Filed.",
+    );
+    let near = msg(
+        "near@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: \"Important stuff\",Opened stuff,IMAP_Junk\r\n",
+        "Near misses.",
+    );
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        put(&src, TAKEOUT, mbox_of(&[&labelled, &near]).as_bytes());
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 2, "{r:?}");
+        let doc = doc_of(&out, &key_of(&labelled));
+        assert_eq!(
+            label_tags(&doc),
+            ["label-inbox", "label-work-2020"],
+            "{doc}"
+        );
+        let doc = doc_of(&out, &key_of(&near));
+        assert_eq!(
+            label_tags(&doc),
+            ["label-important-stuff", "label-opened-stuff"],
+            "{doc}"
+        );
+        one_owner(&r, &out);
+    }
+}
+
+/// Plan's call 4: the Gmail `Sent` label gives the copy the Sent role: `label-sent`, a line
+/// in Sent, and its From address is the account's, so another mail from it is not
+/// `received`. A user label `Sent, old` is no Sent label.
+#[test]
+fn takeout_sent_label_marks_sent() {
+    let sent = msg(
+        "sent@example.org",
+        "me@example.org",
+        "",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "Sent by me.",
+    );
+    let note = msg(
+        "note@example.org",
+        "Me@Example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "A note to myself.",
+    );
+    let other = msg(
+        "other@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox,\"Sent, old\"\r\n",
+        "From Anne.",
+    );
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        put(&src, TAKEOUT, mbox_of(&[&sent, &note, &other]).as_bytes());
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 3, "{r:?}");
+        let doc = doc_of(&out, &key_of(&sent));
+        let tags = tag_list(&doc);
+        assert!(tags.contains(&"sent".to_string()), "{doc}");
+        assert_eq!(label_tags(&doc), ["label-sent", "label-work"], "{doc}");
+        let in_sent = |key: &str| {
+            mail_lines(&r.run_dir)
+                .into_iter()
+                .find(|(_, e)| e.mail.as_ref().is_some_and(|m| m.key == key))
+                .map(|(_, e)| e.mail.unwrap().in_sent)
+        };
+        assert_eq!(in_sent(&key_of(&sent)), Some(true));
+        assert_eq!(in_sent(&key_of(&note)), Some(false));
+        assert_eq!(in_sent(&key_of(&other)), Some(false));
+        let doc = doc_of(&out, &key_of(&note));
+        let tags = tag_list(&doc);
+        assert!(!tags.contains(&"received".to_string()), "{doc}");
+        assert!(!tags.contains(&"sent".to_string()), "{doc}");
+        let doc = doc_of(&out, &key_of(&other));
+        let tags = tag_list(&doc);
+        assert!(tags.contains(&"received".to_string()), "{doc}");
+        assert_eq!(label_tags(&doc), ["label-inbox", "label-sent-old"], "{doc}");
+        one_owner(&r, &out);
+    }
+}
+
+/// An Apple Mail store: the folder tag is the mailbox path below the account
+/// (`Archive/2019`); neither the account's UUID folder nor the UUID folder of the mailbox's
+/// storage ever appears in a tag.
+#[test]
+fn apple_store_folder_tags_skip_the_account() {
+    let account = "0A1B2C3D-0000-4000-8000-00000000000C";
+    let storage = "0A1B2C3D-0000-4000-8000-00000000000D";
+    let m = msg(
+        "archived@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Old news.",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let base = format!("V10/{account}/Archive.mbox");
+    put(&src, &format!("{base}/Info.plist"), plist());
+    put(&src, &format!("{base}/2019.mbox/Info.plist"), plist());
+    put(
+        &src,
+        &format!("{base}/2019.mbox/{storage}/Data/Messages/1.emlx"),
+        &emlx(&m),
+    );
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 2)).unwrap();
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    let doc = doc_of(&out, &key_of(&m));
+    let tags = tag_list(&doc);
+    let folders: Vec<&String> = tags.iter().filter(|t| t.starts_with("folder-")).collect();
+    assert_eq!(folders, ["folder-archive-2019"], "{doc}");
+    for uuid in [account, storage] {
+        let part = uuid.split('-').next().unwrap().to_lowercase();
+        assert!(
+            tags.iter().all(|t| !t.contains(&part)),
+            "{uuid} in a tag: {doc}"
+        );
+    }
+    one_owner(&r, &out);
+}
+
+/// Spec: a store is one source, so a reply in Sent and its original in the Inbox meet in one
+/// run: the reply's line and document name the original's key, and both documents exist.
+#[test]
+fn reply_in_sent_meets_its_original_in_inbox() {
+    let account = "0A1B2C3D-0000-4000-8000-00000000000E";
+    let original = msg(
+        "question@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "A question.",
+    );
+    let reply = msg(
+        "answer@example.org",
+        "me@example.org",
+        "",
+        "In-Reply-To: <question@example.org>\r\nReferences: <question@example.org>\r\n",
+        "An answer.",
+    );
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        for (mailbox, m) in [("INBOX", &original), ("Sent Messages", &reply)] {
+            let base = format!("V10/{account}/{mailbox}.mbox");
+            put(&src, &format!("{base}/Info.plist"), plist());
+            put(&src, &format!("{base}/Messages/1.emlx"), &emlx(m));
+        }
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 2, "{r:?}");
+        let (orig_key, reply_key) = (key_of(&original), key_of(&reply));
+        let orig_doc = doc_of(&out, &orig_key);
+        let reply_doc = doc_of(&out, &reply_key);
+        assert!(
+            reply_doc.contains(&format!("- replies_to [[mail/{orig_key}]]")),
+            "{reply_doc}"
+        );
+        let line = mail_lines(&r.run_dir)
+            .into_iter()
+            .find_map(|(_, e)| e.mail.filter(|m| m.key == reply_key))
+            .unwrap();
+        assert_eq!(line.replies_to.as_deref(), Some(orig_key.as_str()));
+        assert!(line.in_sent);
+        let tags = tag_list(&reply_doc);
+        assert!(tags.contains(&"sent".to_string()), "{reply_doc}");
+        assert!(tags.contains(&"folder-sent-messages".to_string()));
+        let tags = tag_list(&orig_doc);
+        assert!(tags.contains(&"received".to_string()), "{orig_doc}");
+        assert!(tags.contains(&"folder-inbox".to_string()));
+        one_owner(&r, &out);
+    }
+}
+
+/// One mail in two Takeout mboxes: `A.mbox` holds the copy that is read (delivered first),
+/// `B.mbox` a later copy with other labels.
+fn labelled_copies(a_labels: &str, b_labels: &str) -> (String, String) {
+    let copy = |received: &str, labels: &str| {
+        msg(
+            "copied@example.org",
+            "anne@example.org",
+            received,
+            &format!("X-Gmail-Labels: {labels}\r\n"),
+            "The plan.",
+        )
+    };
+    (
+        copy("Tue, 2 Jan 2024 08:00:00 +0000", a_labels),
+        copy("Tue, 2 Jan 2024 09:00:00 +0000", b_labels),
+    )
+}
+
+fn put_labelled(src: &Path, swap: bool, a_labels: &str, b_labels: &str) {
+    let (a, b) = labelled_copies(a_labels, b_labels);
+    sw_put(src, swap, "a/A.mbox", mbox_of(&[&a]).as_bytes());
+    sw_put(src, swap, "b/B.mbox", mbox_of(&[&b]).as_bytes());
+}
+
+/// The labels of every copy reach the one document, and a label change of a copy that is not
+/// read (a new label, the Sent label coming and going) or of the read copy gives what a fresh
+/// run gives, at 1 and 4 workers and in both name orders.
+#[test]
+fn a_label_change_of_a_copy_gives_the_fresh_document() {
+    let (a, _) = labelled_copies("Inbox", "Work");
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    put_labelled(&src, false, "Inbox", "Work");
+    convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    let doc = doc_of(&out, &key_of(&a));
+    assert_eq!(label_tags(&doc), ["label-inbox", "label-work"], "{doc}");
+    let steps: Vec<Step> = vec![
+        Box::new(|src, swap| put_labelled(src, swap, "Inbox", "Work,Sent")),
+        Box::new(|src, swap| put_labelled(src, swap, "Inbox", "Work,Projects")),
+        Box::new(|src, swap| put_labelled(src, swap, "Inbox,Later", "Work,Projects")),
+        Box::new(|src, swap| put_labelled(src, swap, "Inbox", "Work")),
+    ];
+    rerun_case(
+        &|src, swap| put_labelled(src, swap, "Inbox", "Work"),
+        &steps,
+    );
+}
+
+/// A loose `.eml` and a loose one-message file with a `From ` line, each with the Gmail `Sent`
+/// label (a plain folder is no layout, yet the label marks the copy), next to a Maildir whose
+/// note comes from the same address. When the note changes while the loose files' lines stand,
+/// their From addresses stay the account's: the note gets what a fresh run gives (no
+/// `received`).
+#[test]
+fn a_standing_loose_sent_copy_keeps_its_account_address() {
+    let sent = |id: &str, from: &str| msg(id, from, "", "X-Gmail-Labels: Sent\r\n", "Sent by me.");
+    let note = |body: &str| {
+        msg(
+            "note@example.org",
+            "me@example.org",
+            "Tue, 2 Jan 2024 08:00:00 +0000",
+            "",
+            body,
+        )
+    };
+    let setup = move |src: &Path, swap: bool| {
+        maildir(src, &swapped(swap, "inbox"));
+        sw_put(src, swap, "inbox/cur/1.host:2,S", note("First.").as_bytes());
+        let one = sent("one@example.org", "me@example.org");
+        sw_put(src, swap, "loose/sent.eml", one.as_bytes());
+        let two = sent("two@example.org", "other.me@example.org");
+        sw_put(
+            src,
+            swap,
+            "loose/from-line.eml",
+            mbox_of(&[&two]).as_bytes(),
+        );
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    setup(&src, false);
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 3, "{r:?}");
+    let doc = doc_of(&out, &key_of(&note("First.")));
+    assert!(!tag_list(&doc).contains(&"received".to_string()), "{doc}");
+    for e in mail_lines(&r.run_dir).into_iter().map(|(_, e)| e) {
+        let m = e.mail.unwrap();
+        assert_eq!(m.in_sent, m.key != key_of(&note("First.")), "{m:?}");
+    }
+    let steps: Vec<Step> = vec![
+        Box::new(move |src, swap| {
+            sw_put(
+                src,
+                swap,
+                "inbox/cur/1.host:2,S",
+                note("Second.").as_bytes(),
+            )
+        }),
+        Box::new(move |src, swap| {
+            let n = msg(
+                "note2@example.org",
+                "other.me@example.org",
+                "Tue, 2 Jan 2024 08:00:00 +0000",
+                "",
+                "Third.",
+            );
+            sw_put(src, swap, "inbox/cur/2.host:2,S", n.as_bytes())
+        }),
+    ];
+    rerun_case(&setup, &steps);
+}

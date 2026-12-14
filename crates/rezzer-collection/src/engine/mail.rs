@@ -146,6 +146,8 @@ pub(crate) struct CopyGroup {
     pub addresses: Vec<String>,
     /// The folders of every copy, sorted, each once.
     pub folders: Vec<MailboxPath>,
+    /// The labels of every copy, as written, sorted, each once.
+    pub labels: Vec<String>,
     /// The bytes of the copies are not all equal (only copies with a known hash compare).
     pub differ: bool,
     /// The SHA-256 of the sorted copy addresses and the primary's address
@@ -246,6 +248,12 @@ pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String]) -> MailPlan {
             .collect();
         folders.sort();
         folders.dedup();
+        let mut labels: Vec<String> = members
+            .iter()
+            .flat_map(|m| m.item.labels.iter().cloned())
+            .collect();
+        labels.sort();
+        labels.dedup();
         let signature = group_signature(&addresses, primary.address);
         plan.primaries
             .insert(key.to_string(), primary.address.to_string());
@@ -255,6 +263,7 @@ pub(crate) fn plan_mail(units: &[UnitItem], setting: &[String]) -> MailPlan {
             CopyGroup {
                 addresses,
                 folders,
+                labels,
                 differ: hashes.windows(2).any(|w| w[0] != w[1]),
                 signature,
                 count: u32::try_from(members.len()).unwrap_or(u32::MAX),
@@ -337,14 +346,21 @@ fn partial_stem(name: &str) -> Option<&str> {
 }
 
 /// The mail item a standing line `m` (read as `f`) gives a loose file or archive member at
-/// `place` in the folder `path`: its key and From addresses, nothing read (`from_line`).
+/// `place` in the folder `path`: its key, From addresses and Sent role (a loose copy is Sent
+/// only by its Gmail `Sent` label, which its line keeps as `in_sent`), nothing read
+/// (`from_line`).
 fn line_item(m: &MailLine, f: FormatId, path: &MailboxPath, place: &str) -> MailItem {
     let format = if f == FormatId::Emlx {
         SourceFormat::Emlx
     } else {
         SourceFormat::Eml
     };
-    let mut item = MailItem::new(m.key.clone(), path.clone(), MailboxRole::Unknown, format);
+    let role = if m.in_sent {
+        MailboxRole::Sent
+    } else {
+        MailboxRole::Unknown
+    };
+    let mut item = MailItem::new(m.key.clone(), path.clone(), role, format);
     item.head_from.clone_from(&m.from);
     item.place = place.to_string();
     item.from_line = true;
@@ -657,6 +673,13 @@ impl Ctx<'_> {
                 ctx.mailbox = Some(m.folder.clone());
             }
             ctx.role = m.role;
+            // The labels of every copy (the copy choice), else this copy's own; the read adds
+            // the labels of the bytes it reads.
+            ctx.labels = if m.copy_labels.is_empty() {
+                m.labels.clone()
+            } else {
+                m.copy_labels.clone()
+            };
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
             ctx.known_direction.clone_from(&m.known_direction);
@@ -1199,7 +1222,8 @@ impl Run<'_> {
                 return None;
             }
             let mut item = *w.units.remove(0).mail?;
-            item.role = MailboxRole::Unknown;
+            // A plain folder is no layout; a Gmail `Sent` label still marks the copy.
+            item.role = crate::walk::label_role(MailboxRole::Unknown, &item.labels);
             item.source_format = SourceFormat::Eml;
             item.account = None;
             item
@@ -1498,6 +1522,7 @@ impl Run<'_> {
                 differ: group.differ,
             });
             mail.folders.clone_from(&group.folders);
+            mail.copy_labels.clone_from(&group.labels);
             let copy_addresses: Vec<&str> = group
                 .addresses
                 .iter()

@@ -493,6 +493,31 @@ fn direction_rules() {
     );
 }
 
+/// Plan's call 4: the labels of the read message and of the other copies, folded, sorted,
+/// each once; `Sent` is `sent`; skipped labels give nothing; a forwarded mail takes no labels
+/// from its own header.
+#[test]
+fn labels_come_from_every_copy() {
+    let labelled = with_header("X-Gmail-Labels: Work/2020,Opened,Inbox,\"Category Updates\",Sent");
+    let alone = facts(&read(&crlf(&labelled))).labels.clone();
+    assert_eq!(alone, ["inbox", "sent", "work-2020"]);
+    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    ctx.labels = vec!["Later".into(), "Important".into(), "Inbox".into()];
+    let joined = facts(&read_with(&crlf(&labelled), &ctx)).labels.clone();
+    assert_eq!(joined, ["inbox", "later", "sent", "work-2020"]);
+    // Without a label of its own, the other copies' labels still count.
+    let plain = facts(&read_with(&crlf(A11), &ctx)).labels.clone();
+    assert_eq!(plain, ["inbox", "later"]);
+    // A forwarded mail: its own header's labels file it in a mailbox the run never saw.
+    let mut inner = MessageContext::alone(SourceFormat::Eml);
+    inner.depth = 1;
+    assert!(
+        facts(&read_with(&crlf(&labelled), &inner))
+            .labels
+            .is_empty()
+    );
+}
+
 #[test]
 fn description_is_a_fixed_template() {
     let description = |mail: &str| {

@@ -3076,7 +3076,8 @@ impl Run<'_> {
             let mut unit = w.units.remove(0);
             if let Some(m) = unit.mail.as_deref_mut() {
                 m.folder = path;
-                m.role = mailstore::MailboxRole::Unknown;
+                // A plain folder is no layout; a Gmail `Sent` label still marks the copy.
+                m.role = crate::walk::label_role(mailstore::MailboxRole::Unknown, &m.labels);
                 m.source_format = rezzer_read_mail::SourceFormat::Eml;
                 m.account = None;
                 m.place.clone_from(&item.source_rel);

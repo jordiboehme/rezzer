@@ -100,6 +100,10 @@ pub struct MessageContext<'a> {
     pub account: Option<String>,
     /// The account's own addresses, lowercased.
     pub account_addresses: &'a [String],
+    /// The `X-Gmail-Labels` labels of the copies the run met, as written; empty for a caller
+    /// that met one copy. They join the read message's own labels in
+    /// [`rezzer_model::MailFacts::labels`], as the folders of every copy join `folders`.
+    pub labels: Vec<String>,
     /// How many copies of the message the run met; `None` for one copy.
     pub copies: Option<MailCopies>,
     /// The parts a partial `.emlx` keeps outside the file. `Sync`, so a caller can hand the
@@ -134,6 +138,7 @@ impl MessageContext<'static> {
             mailbox: None,
             account: None,
             account_addresses: &[],
+            labels: Vec::new(),
             copies: None,
             partial: None,
             depth: 0,
