@@ -4691,3 +4691,88 @@ fn a_forwarder_that_is_not_read_keeps_the_document_no_unit_has() {
     }
     assert_no_failures(fails);
 }
+
+/// J1: w in Lists.mbox is the only mail that forwards the inner mail. w changes (keeps or
+/// drops the forward) and the inner mail becomes a second message of the same Lists.mbox,
+/// which gets a new modification time at open: neither is read. The unit with the inner
+/// mail's key is not read either, so w's not-read line hands `mail/<K>.md` to the removal
+/// step instead of dropping it: no file stays on disk with no line naming it. The next run
+/// reads both and equals a fresh run; a stable run and all sources gone follow.
+#[test]
+fn a_forwarder_and_its_unit_both_not_read_leave_no_unnamed_document() {
+    let mut fails = Vec::new();
+    for keep in [true, false] {
+        for (workers, swap) in [(1, false), (4, true)] {
+            let tag = format!("keep {keep} w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            sw_put(
+                &src,
+                swap,
+                "Lists.mbox",
+                mbox_of(&[&wrap_mail()]).as_bytes(),
+            );
+            convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            let inner = inner_mail();
+            let fw: Vec<&str> = if keep { vec![inner.as_str()] } else { vec![] };
+            let w = fw_mail("wrap@example.org", "wb", "Wrap changed.", &[], &fw);
+            sw_put(&src, swap, "Lists.mbox", mbox_of(&[&w, &inner]).as_bytes());
+            let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_000_000_000);
+            if r.status != RunStatus::Done || r.summary.not_read != 2 {
+                fails.push(format!("{tag}: run 2 {:?} {:?}", r.status, r.summary));
+            }
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: run 2: {e}"));
+            }
+            fails.extend(next_run_equals_fresh(&src, &out, workers, &tag));
+        }
+    }
+    assert_no_failures(fails);
+}
+
+/// J1, for good: as above, run 2 reads neither w nor the inner mail. In run 3 the inner mail
+/// is gone from Lists.mbox and w is read in full (it keeps or drops the forward). The document
+/// the not-read line handed on must not outlive its sources: run 3 names every file and equals
+/// a fresh run, a stable run reads nothing, and with all sources gone nothing is left.
+#[test]
+fn a_document_left_by_a_not_read_forwarder_does_not_outlive_its_sources() {
+    let mut fails = Vec::new();
+    for keep3 in [false, true] {
+        for (workers, swap) in [(1, false), (4, true)] {
+            let tag = format!("keep3 {keep3} w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            sw_put(
+                &src,
+                swap,
+                "Lists.mbox",
+                mbox_of(&[&wrap_mail()]).as_bytes(),
+            );
+            convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            let inner = inner_mail();
+            let w = fw_mail("wrap@example.org", "wb", "Wrap changed.", &[], &[]);
+            sw_put(&src, swap, "Lists.mbox", mbox_of(&[&w, &inner]).as_bytes());
+            let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_000_000_000);
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: run 2: {e}"));
+            }
+            let fw: Vec<&str> = if keep3 { vec![inner.as_str()] } else { vec![] };
+            let w3 = fw_mail("wrap@example.org", "wb", "Wrap again.", &[], &fw);
+            sw_put(&src, swap, "Lists.mbox", mbox_of(&[&w3]).as_bytes());
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            if r.status != RunStatus::Done {
+                fails.push(format!("{tag}: run 3 {:?}", r.status));
+            }
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: run 3: {e}"));
+            }
+            let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+            if !d.is_empty() {
+                fails.push(format!("{tag}: run 3 differs from fresh:\n{}", short(&d)));
+            }
+            fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+            fails.extend(all_gone(&src, &out, workers, &tag));
+        }
+    }
+    assert_no_failures(fails);
+}

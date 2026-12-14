@@ -45,7 +45,7 @@ use super::{
     reader_of,
 };
 use crate::journal::{
-    Entry, JournalKind, LineAttachment, LinePart, MailLine, PartRank, unit_outputs,
+    Entry, JournalKind, LineAttachment, LinePart, MailLine, Output, PartRank, unit_outputs,
 };
 use crate::walk::{At, LevelCopy, MailItem, UnitItem, Walked, stamp_base};
 use mailstore::{MailboxPath, MailboxRole};
@@ -2572,9 +2572,20 @@ impl Run<'_> {
         if gone.is_empty() {
             return;
         }
+        // The files leave `outputs` but go to `pending`, not away (J1): the removal step moves
+        // a pending file only when no line that stays names it. When the unit is read this run
+        // its line names the file and nothing moves; when the unit is not read either, the file
+        // would otherwise stay on disk with no line naming it, for good once its sources go.
         let theirs = |path: &str| gone.iter().any(|k| is_own(k, path));
-        e.outputs.retain(|o| !theirs(&o.path));
-        e.pending.retain(|o| !theirs(&o.path));
+        let (left, kept): (Vec<Output>, Vec<Output>) =
+            e.outputs.drain(..).partition(|o| theirs(&o.path));
+        e.outputs = kept;
+        for o in left {
+            if !e.pending.iter().any(|p| p.path == o.path) {
+                e.pending.push(o);
+            }
+        }
+        e.pending.sort_by(|a, b| a.path.cmp(&b.path));
     }
 
     /// The keys of the mail units of this run: walked, carried, and kept under levels the run
