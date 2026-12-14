@@ -346,21 +346,14 @@ fn partial_stem(name: &str) -> Option<&str> {
 }
 
 /// The mail item a standing line `m` (read as `f`) gives a loose file or archive member at
-/// `place` in the folder `path`: its key, From addresses and Sent role (a loose copy is Sent
-/// only by its Gmail `Sent` label, which its line keeps as `in_sent`), nothing read
-/// (`from_line`).
+/// `place` in the folder `path`: its key and From addresses, nothing read (`from_line`).
 fn line_item(m: &MailLine, f: FormatId, path: &MailboxPath, place: &str) -> MailItem {
     let format = if f == FormatId::Emlx {
         SourceFormat::Emlx
     } else {
         SourceFormat::Eml
     };
-    let role = if m.in_sent {
-        MailboxRole::Sent
-    } else {
-        MailboxRole::Unknown
-    };
-    let mut item = MailItem::new(m.key.clone(), path.clone(), role, format);
+    let mut item = MailItem::new(m.key.clone(), path.clone(), MailboxRole::Unknown, format);
     item.head_from.clone_from(&m.from);
     item.place = place.to_string();
     item.from_line = true;
@@ -1222,8 +1215,9 @@ impl Run<'_> {
                 return None;
             }
             let mut item = *w.units.remove(0).mail?;
-            // A plain folder is no layout; a Gmail `Sent` label still marks the copy.
-            item.role = crate::walk::label_role(MailboxRole::Unknown, &item.labels);
+            // A plain folder is no layout, and a loose file no Takeout mbox: no labels.
+            item.role = MailboxRole::Unknown;
+            item.labels.clear();
             item.source_format = SourceFormat::Eml;
             item.account = None;
             item

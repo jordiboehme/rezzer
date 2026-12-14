@@ -464,20 +464,48 @@ fn direction_rules() {
         direction(&shouting, MailboxRole::Other, &account, None),
         None
     );
-    // A Gmail `Sent` label gives `sent` in any mailbox.
+    // A Gmail `Sent` label gives `sent` in a Takeout mbox (an mbox message outside a
+    // Thunderbird account), at depth 0 only; elsewhere the header is any sender's (spec line
+    // 108).
     let labelled = with_header("X-Gmail-Labels: Inbox,Sent,\"Work, 2020\"");
+    let labelled_in = |format: SourceFormat, account: Option<&str>, depth: u32| {
+        let mut ctx = MessageContext::alone(format);
+        ctx.role = MailboxRole::Other;
+        ctx.account = account.map(str::to_string);
+        ctx.depth = depth;
+        facts(&read_with(&crlf(&labelled), &ctx)).direction.clone()
+    };
     assert_eq!(
-        direction(&labelled, MailboxRole::Other, &none, None).as_deref(),
+        labelled_in(SourceFormat::Mbox, None, 0).as_deref(),
         Some("sent")
     );
     assert_eq!(
-        direction(&labelled, MailboxRole::Unknown, &none, None).as_deref(),
-        Some("sent")
+        labelled_in(SourceFormat::Mbox, None, 1).as_deref(),
+        Some("received")
+    );
+    assert_eq!(
+        labelled_in(SourceFormat::Mbox, Some("Local Folders"), 0).as_deref(),
+        Some("received")
+    );
+    for format in [SourceFormat::Eml, SourceFormat::Emlx, SourceFormat::Maildir] {
+        assert_eq!(
+            labelled_in(format, None, 0).as_deref(),
+            Some("received"),
+            "{format:?}"
+        );
+    }
+    assert_eq!(
+        direction(&labelled, MailboxRole::Unknown, &none, None),
+        None
     );
     let other_labels = with_header("X-Gmail-Labels: Inbox,\"Sent, old\"");
+    let mut ctx = MessageContext::alone(SourceFormat::Mbox);
+    ctx.role = MailboxRole::Other;
     assert_eq!(
-        direction(&other_labels, MailboxRole::Unknown, &none, None),
-        None
+        facts(&read_with(&crlf(&other_labels), &ctx))
+            .direction
+            .as_deref(),
+        Some("received")
     );
     // A direction an earlier read fixed wins, `None` included.
     assert_eq!(direction(A2, MailboxRole::Sent, &none, Some(None)), None);
@@ -499,9 +527,23 @@ fn direction_rules() {
 #[test]
 fn labels_come_from_every_copy() {
     let labelled = with_header("X-Gmail-Labels: Work/2020,Opened,Inbox,\"Category Updates\",Sent");
-    let alone = facts(&read(&crlf(&labelled))).labels.clone();
+    let takeout = MessageContext::alone(SourceFormat::Mbox);
+    let alone = facts(&read_with(&crlf(&labelled), &takeout)).labels.clone();
     assert_eq!(alone, ["inbox", "sent", "work-2020"]);
-    let mut ctx = MessageContext::alone(SourceFormat::Eml);
+    // Outside a Takeout mbox the header is any sender's: no labels of its own.
+    for format in [SourceFormat::Eml, SourceFormat::Emlx, SourceFormat::Maildir] {
+        let ctx = MessageContext::alone(format);
+        let own = facts(&read_with(&crlf(&labelled), &ctx)).labels.clone();
+        assert!(own.is_empty(), "{format:?}: {own:?}");
+    }
+    let mut thunderbird = MessageContext::alone(SourceFormat::Mbox);
+    thunderbird.account = Some("Local Folders".into());
+    assert!(
+        facts(&read_with(&crlf(&labelled), &thunderbird))
+            .labels
+            .is_empty()
+    );
+    let mut ctx = MessageContext::alone(SourceFormat::Mbox);
     ctx.labels = vec!["Later".into(), "Important".into(), "Inbox".into()];
     let joined = facts(&read_with(&crlf(&labelled), &ctx)).labels.clone();
     assert_eq!(joined, ["inbox", "later", "sent", "work-2020"]);
@@ -509,7 +551,7 @@ fn labels_come_from_every_copy() {
     let plain = facts(&read_with(&crlf(A11), &ctx)).labels.clone();
     assert_eq!(plain, ["inbox", "later"]);
     // A forwarded mail: its own header's labels file it in a mailbox the run never saw.
-    let mut inner = MessageContext::alone(SourceFormat::Eml);
+    let mut inner = MessageContext::alone(SourceFormat::Mbox);
     inner.depth = 1;
     assert!(
         facts(&read_with(&crlf(&labelled), &inner))

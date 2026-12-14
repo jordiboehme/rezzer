@@ -73,7 +73,8 @@ pub struct MailItem {
     pub sha256: Option<String>,
     /// The From addresses, lowercased, without display names, at most `max_list_items`.
     pub head_from: Vec<String>,
-    /// The labels of `X-Gmail-Labels`, as written, in order.
+    /// The labels of `X-Gmail-Labels`, as written, in order: only for a message of a Takeout
+    /// mbox (see [`MailItem::set_takeout_labels`]); empty for every other copy.
     pub labels: Vec<String>,
     /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`, Thunderbird's
     /// `Mail/<server>/`); `None` for a Maildir and wherever the layout shows no account.
@@ -155,23 +156,23 @@ impl MailItem {
         }
     }
 
-    /// Sets the labels of the copy from its `X-Gmail-Labels` value (`None` without one).
-    /// A `Sent` label is the Gmail account's own filing of a mail it sent, as strong as a Sent
-    /// mailbox (plan's call 4): the copy gets the Sent role, whatever its mailbox, so its From
-    /// addresses are the account's and the copy order and the lines see it as a Sent copy.
-    pub(crate) fn set_labels(&mut self, raw: Option<&str>) {
+    /// Sets the labels of a message of a Takeout mbox from its `X-Gmail-Labels` value
+    /// (`None` without one). Spec line 108 takes labels from a Takeout mbox only (plan's call 3:
+    /// an mbox whose messages carry the field, outside a Thunderbird profile): there the field
+    /// is Gmail's own filing. In a Maildir, an Apple Mail mailbox, a Thunderbird mbox or a loose
+    /// file it is a header any sender can write, so the walk never calls this for them. A
+    /// `Sent` label is Gmail's filing of a mail the account sent, as strong as a Sent mailbox
+    /// (plan's call 4): the copy gets the Sent role, so its From addresses are the account's
+    /// and the copy order and the lines see it as a Sent copy.
+    fn set_takeout_labels(&mut self, raw: Option<&str>) {
         self.labels = raw.map(parse_gmail_labels).unwrap_or_default();
-        self.role = label_role(self.role, &self.labels);
-    }
-}
-
-/// `role`, or [`MailboxRole::Sent`] when one of `labels` (as written) is the Gmail `Sent`
-/// label (see [`MailItem::set_labels`]).
-pub(crate) fn label_role(role: MailboxRole, labels: &[String]) -> MailboxRole {
-    if labels.iter().any(|l| gmail_label(l) == GmailLabel::Sent) {
-        MailboxRole::Sent
-    } else {
-        role
+        if self
+            .labels
+            .iter()
+            .any(|l| gmail_label(l) == GmailLabel::Sent)
+        {
+            self.role = MailboxRole::Sent;
+        }
     }
 }
 
@@ -496,7 +497,6 @@ fn loose_item_in<R: Read + Seek>(
         .and_then(|d| d.utc_seconds);
     item.sha256 = sha256;
     item.head_from = env.map_or_else(Vec::new, |e| addresses(&e.from, caps.max_list_items));
-    item.set_labels(env.and_then(|e| e.gmail_labels.as_deref()));
     Ok(item)
 }
 
@@ -1172,7 +1172,6 @@ impl Maildir<'_> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = sha256;
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.set_labels(env.gmail_labels.as_deref());
         Ok(item)
     }
 }
@@ -1876,7 +1875,6 @@ impl AppleBox<'_> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(sha256);
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.set_labels(env.gmail_labels.as_deref());
         item.account = self.account.map(str::to_string);
         Ok(item)
     }
@@ -2417,7 +2415,10 @@ impl<'f> MboxReader<'f> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(entry.sha256.clone());
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        item.set_labels(env.gmail_labels.as_deref());
+        // A Thunderbird mbox (one with an account) is a known layout, no Takeout export.
+        if self.account.is_none() {
+            item.set_takeout_labels(env.gmail_labels.as_deref());
+        }
         item.account.clone_from(&self.account);
         item.notes.clone_from(&found.notes);
         Ok(item)

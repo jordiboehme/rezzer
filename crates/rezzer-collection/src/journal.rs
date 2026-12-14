@@ -161,8 +161,8 @@ pub struct MailLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utc_seconds: Option<i64>,
     /// The copy lies in a Sent mailbox of a known layout (Maildir, Apple Mail, Thunderbird, an
-    /// mbox file) or carries the Gmail `Sent` label: its `from` addresses are the account's,
-    /// also while its mailbox is carried.
+    /// mbox file) or is a message of a Takeout mbox with the Gmail `Sent` label: its `from`
+    /// addresses are the account's, also while its mailbox is carried.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub in_sent: bool,
     /// The account folder the store layout shows, as the document's `mail_account`.

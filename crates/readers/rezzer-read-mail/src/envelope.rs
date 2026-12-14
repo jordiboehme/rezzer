@@ -664,19 +664,27 @@ fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> St
     }
 }
 
-/// The labels of the mail, folded, sorted, each once (plan's call 4, [`gmail_label`]): the
-/// `X-Gmail-Labels` of the read message and the labels of the other copies in `ctx`. `Sent`
-/// gives `sent`, a label of the user `label-<x>` gives `<x>` (the renderer writes the
-/// `label-`); labels that change after the read, Gmail's own guesses and sync markers give
-/// none. A forwarded mail (depth above 0) takes no labels from its own header: they file it in
-/// a mailbox the run never saw, so they would be guesses.
-fn labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
-    let own = env
-        .gmail_labels
+/// The labels of the read message's own `X-Gmail-Labels`, as written, when they are Gmail's
+/// filing: a message of a Takeout mbox (spec line 108; plan's call 3: an mbox outside a
+/// Thunderbird account) at depth 0. Anywhere else the field is a header any sender can write,
+/// and a forwarded mail (depth above 0) was filed in a mailbox the run never saw: no labels.
+fn own_gmail_labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
+    let takeout =
+        ctx.depth == 0 && ctx.source_format == crate::SourceFormat::Mbox && ctx.account.is_none();
+    env.gmail_labels
         .as_deref()
-        .filter(|_| ctx.depth == 0)
+        .filter(|_| takeout)
         .map(parse_gmail_labels)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// The labels of the mail, folded, sorted, each once (plan's call 4, [`gmail_label`]): the
+/// read message's own labels ([`own_gmail_labels`]) and the labels of the copies in `ctx`
+/// (the walk takes them from Takeout mbox messages only). `Sent` gives `sent`, a label of the
+/// user `label-<x>` gives `<x>` (the renderer writes the `label-`); labels that change after
+/// the read, Gmail's own guesses and sync markers give none.
+fn labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
+    let own = own_gmail_labels(env, ctx);
     let mut out: Vec<String> = own
         .iter()
         .chain(&ctx.labels)
@@ -692,7 +700,7 @@ fn labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
 }
 
 /// `sent` or `received`, or none: the direction an earlier read fixed; else `sent` in a Sent
-/// mailbox or with a Gmail `Sent` label; else `received` when the From field has at least one
+/// mailbox or with a Gmail `Sent` label of its own ([`own_gmail_labels`]); else `received` when the From field has at least one
 /// address, none of them is one of the account's, and the mailbox is a known one that is not
 /// Sent or the account's addresses are given; else none. Without a From address `received` is
 /// never written: it would be a guess.
@@ -700,11 +708,9 @@ fn direction(mail: &MailFacts, env: &Envelope, ctx: &MessageContext<'_>) -> Opti
     if let Some(known) = &ctx.known_direction {
         return known.clone();
     }
-    let sent_label = env.gmail_labels.as_deref().is_some_and(|raw| {
-        parse_gmail_labels(raw)
-            .iter()
-            .any(|label| gmail_label(label) == GmailLabel::Sent)
-    });
+    let sent_label = own_gmail_labels(env, ctx)
+        .iter()
+        .any(|label| gmail_label(label) == GmailLabel::Sent);
     if ctx.role == MailboxRole::Sent || sent_label {
         return Some("sent".to_string());
     }

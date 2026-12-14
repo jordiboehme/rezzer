@@ -4908,7 +4908,7 @@ fn takeout_sent_label_marks_sent() {
 #[test]
 fn apple_store_folder_tags_skip_the_account() {
     let account = "0A1B2C3D-0000-4000-8000-00000000000C";
-    let storage = "0A1B2C3D-0000-4000-8000-00000000000D";
+    let storage = "7E6F5D4C-0000-4000-8000-00000000000D";
     let m = msg(
         "archived@example.org",
         "anne@example.org",
@@ -5042,14 +5042,21 @@ fn a_label_change_of_a_copy_gives_the_fresh_document() {
     );
 }
 
-/// A loose `.eml` and a loose one-message file with a `From ` line, each with the Gmail `Sent`
-/// label (a plain folder is no layout, yet the label marks the copy), next to a Maildir whose
-/// note comes from the same address. When the note changes while the loose files' lines stand,
-/// their From addresses stay the account's: the note gets what a fresh run gives (no
-/// `received`).
+/// Spec line 108: labels come from a Takeout mbox only. A loose `.eml` and a loose
+/// one-message file with a `From ` line carry `X-Gmail-Labels: Sent,Work`, a header any sender
+/// can write: no label tag, no Sent role, no account address. The Maildir note from the same
+/// address stays `received`, also when it changes while the loose lines stand.
 #[test]
-fn a_standing_loose_sent_copy_keeps_its_account_address() {
-    let sent = |id: &str, from: &str| msg(id, from, "", "X-Gmail-Labels: Sent\r\n", "Sent by me.");
+fn a_loose_file_takes_no_labels() {
+    let sent = |id: &str| {
+        msg(
+            id,
+            "me@example.org",
+            "",
+            "X-Gmail-Labels: Sent,Work\r\n",
+            "Sent by me.",
+        )
+    };
     let note = |body: &str| {
         msg(
             "note@example.org",
@@ -5062,9 +5069,13 @@ fn a_standing_loose_sent_copy_keeps_its_account_address() {
     let setup = move |src: &Path, swap: bool| {
         maildir(src, &swapped(swap, "inbox"));
         sw_put(src, swap, "inbox/cur/1.host:2,S", note("First.").as_bytes());
-        let one = sent("one@example.org", "me@example.org");
-        sw_put(src, swap, "loose/sent.eml", one.as_bytes());
-        let two = sent("two@example.org", "other.me@example.org");
+        sw_put(
+            src,
+            swap,
+            "loose/sent.eml",
+            sent("one@example.org").as_bytes(),
+        );
+        let two = sent("two@example.org");
         sw_put(
             src,
             swap,
@@ -5078,30 +5089,158 @@ fn a_standing_loose_sent_copy_keeps_its_account_address() {
     let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
     assert_eq!(r.summary.read, 3, "{r:?}");
     let doc = doc_of(&out, &key_of(&note("First.")));
-    assert!(!tag_list(&doc).contains(&"received".to_string()), "{doc}");
-    for e in mail_lines(&r.run_dir).into_iter().map(|(_, e)| e) {
-        let m = e.mail.unwrap();
-        assert_eq!(m.in_sent, m.key != key_of(&note("First.")), "{m:?}");
+    assert!(tag_list(&doc).contains(&"received".to_string()), "{doc}");
+    for id in ["one@example.org", "two@example.org"] {
+        let doc = doc_of(&out, &key_of(&sent(id)));
+        assert!(label_tags(&doc).is_empty(), "{doc}");
+        assert!(!tag_list(&doc).contains(&"sent".to_string()), "{doc}");
     }
-    let steps: Vec<Step> = vec![
-        Box::new(move |src, swap| {
-            sw_put(
-                src,
-                swap,
-                "inbox/cur/1.host:2,S",
-                note("Second.").as_bytes(),
-            )
-        }),
-        Box::new(move |src, swap| {
-            let n = msg(
-                "note2@example.org",
-                "other.me@example.org",
-                "Tue, 2 Jan 2024 08:00:00 +0000",
-                "",
-                "Third.",
-            );
-            sw_put(src, swap, "inbox/cur/2.host:2,S", n.as_bytes())
-        }),
-    ];
+    for (_, e) in mail_lines(&r.run_dir) {
+        assert!(!e.mail.as_ref().unwrap().in_sent, "{e:?}");
+    }
+    let steps: Vec<Step> = vec![Box::new(move |src, swap| {
+        sw_put(
+            src,
+            swap,
+            "inbox/cur/1.host:2,S",
+            note("Second.").as_bytes(),
+        )
+    })];
+    rerun_case(&setup, &steps);
+}
+
+/// The two mails of the planted-label cases: both from one sender, the first with a planted
+/// `X-Gmail-Labels: Sent,Trusted`.
+fn planted_pair() -> (String, String) {
+    let planted = msg(
+        "planted@example.org",
+        "evil@example.net",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Sent,Trusted\r\n",
+        "Hi.",
+    );
+    let plain = msg(
+        "plain@example.org",
+        "evil@example.net",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "",
+        "Hi again.",
+    );
+    (planted, plain)
+}
+
+/// In a mailbox of a known layout the planted label is ignored: no label tag, the planted
+/// mail is not `sent` and not in Sent, and its sender is no account address (the other mail
+/// stays `received`).
+fn planted_is_ignored(r: &RunReport, out: &Path, planted: &str, plain: &str) {
+    let doc = doc_of(out, &key_of(planted));
+    assert!(label_tags(&doc).is_empty(), "{doc}");
+    assert!(!tag_list(&doc).contains(&"sent".to_string()), "{doc}");
+    assert!(tag_list(&doc).contains(&"received".to_string()), "{doc}");
+    let doc = doc_of(out, &key_of(plain));
+    assert!(tag_list(&doc).contains(&"received".to_string()), "{doc}");
+    for (_, e) in mail_lines(&r.run_dir) {
+        assert!(!e.mail.as_ref().unwrap().in_sent, "{e:?}");
+    }
+}
+
+/// Review I-1: a sender-planted `X-Gmail-Labels: Sent` in a Maildir INBOX.
+#[test]
+fn a_planted_sent_label_in_a_maildir_inbox_is_ignored() {
+    let (planted, plain) = planted_pair();
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    maildir(&src, "INBOX");
+    put(&src, "INBOX/cur/1.host:2,S", planted.as_bytes());
+    put(&src, "INBOX/cur/2.host:2,S", plain.as_bytes());
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    planted_is_ignored(&r, &out, &planted, &plain);
+}
+
+/// Review I-1: the same in an Apple Mail INBOX.
+#[test]
+fn a_planted_sent_label_in_an_apple_inbox_is_ignored() {
+    let (planted, plain) = planted_pair();
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    let base = "V10/0A1B2C3D-0000-4000-8000-00000000000F/INBOX.mbox";
+    put(&src, &format!("{base}/Info.plist"), plist());
+    put(&src, &format!("{base}/Messages/1.emlx"), &emlx(&planted));
+    put(&src, &format!("{base}/Messages/2.emlx"), &emlx(&plain));
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    planted_is_ignored(&r, &out, &planted, &plain);
+}
+
+/// Review I-1: the same in the Inbox mbox of a Thunderbird profile, a known layout whose mbox
+/// files are no Takeout export.
+#[test]
+fn a_planted_sent_label_in_a_thunderbird_inbox_is_ignored() {
+    let (planted, plain) = planted_pair();
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    put(
+        &src,
+        "Mail/Local Folders/Inbox",
+        mbox_of(&[&planted, &plain]).as_bytes(),
+    );
+    put(&src, "Mail/Local Folders/Inbox.msf", b"placeholder\n");
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    planted_is_ignored(&r, &out, &planted, &plain);
+}
+
+/// Review M-1: a standing loose one-message file with a `From ` line and a planted
+/// `X-Gmail-Labels: Sent,Work` is a copy of a Maildir mail. When the Maildir copy changes, the
+/// group is chosen again and the loose copy's header block is read again from its line
+/// (`loose_item_of`): it still gives no label and no Sent role, as in a fresh run.
+#[test]
+fn a_standing_loose_from_line_copy_takes_no_labels_when_read_again() {
+    let copy = |received: &str, extra: &str, body: &str| {
+        msg(
+            "shared@example.org",
+            "me@example.org",
+            received,
+            extra,
+            body,
+        )
+    };
+    let loose = copy(
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "The plan.",
+    );
+    let put_box = move |src: &Path, swap: bool, name: &str, body: &str| {
+        let m = copy("Tue, 2 Jan 2024 08:00:00 +0000", "", body);
+        sw_put(src, swap, &format!("inbox/cur/{name}:2,S"), m.as_bytes());
+    };
+    let loose_file = mbox_of(&[&loose]);
+    let setup = move |src: &Path, swap: bool| {
+        maildir(src, &swapped(swap, "inbox"));
+        put_box(src, swap, "1.host", "The plan.");
+        sw_put(src, swap, "loose/from-line.eml", loose_file.as_bytes());
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    setup(&src, false);
+    let o = opts(&src, &out, 1);
+    convert(&mail_pipeline(), &o).unwrap();
+    std::fs::remove_file(src.join("inbox/cur/1.host:2,S")).unwrap();
+    put_box(&src, false, "2.host", "The plan, changed.");
+    let (r, split) = counted(mbox_bytes_split, || convert(&mail_pipeline(), &o).unwrap());
+    assert_eq!(r.summary.read, 1, "{r:?}");
+    // The loose copy was split again from its file (its line alone gives no labels).
+    assert!(split.is_none_or(|n| n > 0), "{split:?}");
+    let doc = doc_of(&out, &key_of(&loose));
+    assert!(label_tags(&doc).is_empty(), "{doc}");
+    assert!(!tag_list(&doc).contains(&"sent".to_string()), "{doc}");
+    for (_, e) in mail_lines(&r.run_dir) {
+        assert!(!e.mail.as_ref().unwrap().in_sent, "{e:?}");
+    }
+    let steps: Vec<Step> = vec![Box::new(move |src, swap| {
+        std::fs::remove_file(src.join(swapped(swap, "inbox/cur/1.host:2,S"))).unwrap();
+        put_box(src, swap, "2.host", "The plan, changed.");
+    })];
     rerun_case(&setup, &steps);
 }

@@ -133,7 +133,8 @@ fn maildir_root_and_maildirpp_children_are_mailboxes() {
     );
     assert_eq!(ma.source_format, SourceFormat::Maildir);
     assert_eq!(ma.head_from, ["anne@example.org"]);
-    assert_eq!(ma.labels, ["Inbox", "Work"]);
+    // `X-Gmail-Labels` outside a Takeout mbox is any sender's header: no labels (spec line 108).
+    assert!(ma.labels.is_empty());
     // The topmost Received date: 2024-01-02T08:00:00Z.
     assert_eq!(ma.delivered_utc, Some(1_704_182_400));
     // Only the header block was read: no hash of the message.
@@ -1202,7 +1203,8 @@ fn apple_mailbox_finds_emlx_under_data() {
     assert_eq!((ma.role, mc.role), (MailboxRole::Other, MailboxRole::Sent));
     assert_eq!(ma.source_format, SourceFormat::Emlx);
     assert_eq!(ma.head_from, ["anne@example.org"]);
-    assert_eq!(ma.labels, ["Inbox", "Work"]);
+    // `X-Gmail-Labels` outside a Takeout mbox is any sender's header: no labels (spec line 108).
+    assert!(ma.labels.is_empty());
     assert_eq!(ma.delivered_utc, Some(1_704_182_400));
     // The walk hashes the counted message only, never the property list.
     assert_eq!(
