@@ -2540,6 +2540,43 @@ fn part_sets<'e>(
 }
 
 impl Run<'_> {
+    /// Leaves out of the not-read line `e` of `item` the files of every mail document whose key
+    /// is the key of a mail unit of this run other than the line's own (H2): a forward this
+    /// unit made before belongs to that unit now (the unit wins, as for a forwarder that is
+    /// read, see `plan_forwarders`), so the line must not name it as a second owner. The
+    /// line's own keys are its last line's key and the key the walk gave, so a copy or a
+    /// unit whose key moved keeps its own document. Without either key nothing is left out.
+    pub(super) fn leave_unit_documents(&self, item: &UnitItem, e: &mut Entry) {
+        let own: Vec<&str> = self
+            .entries
+            .get(&item.address)
+            .and_then(|p| p.mail.as_ref())
+            .map(|m| m.key.as_str())
+            .into_iter()
+            .chain(item.mail.as_ref().map(|m| m.key.as_str()))
+            .collect();
+        if own.is_empty() {
+            return;
+        }
+        let gone: Vec<String> = e
+            .outputs
+            .iter()
+            .chain(&e.pending)
+            .filter_map(|o| {
+                let name = o.path.strip_prefix(MAIL_DIR)?.strip_prefix('/')?;
+                let key = name.strip_suffix(".md")?;
+                (!key.contains('/') && !own.contains(&key) && self.ctx.is_mail_key(key))
+                    .then(|| key.to_string())
+            })
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        let theirs = |path: &str| gone.iter().any(|k| is_own(k, path));
+        e.outputs.retain(|o| !theirs(&o.path));
+        e.pending.retain(|o| !theirs(&o.path));
+    }
+
     /// The keys of the mail units of this run: walked, carried, and kept under levels the run
     /// could not list. A forward with one of them is not read (the unit wins). A walk that is
     /// made again (a carried mailbox, see `walk_again`) moves lines, never keys.

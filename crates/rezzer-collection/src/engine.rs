@@ -3827,6 +3827,8 @@ impl Run<'_> {
             }
             e.outputs.sort_by(|a, b| a.path.cmp(&b.path));
         }
+        #[cfg(feature = "mail")]
+        self.leave_unit_documents(item, &mut e);
         e
     }
 

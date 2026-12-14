@@ -4606,3 +4606,88 @@ fn a_stop_after_a_not_read_holder_drops_its_part_resumes_to_a_fresh_run() {
     fails.truncate(20);
     assert!(fails.is_empty(), "{n} failures:\n{}", fails.join("\n\n"));
 }
+
+/// H2: v.eml and w in Lists.mbox both forward the inner mail. w changes (keeps or drops the
+/// forward) and its mbox gets a new modification time at open, so w is not read; in the same
+/// run the inner mail appears as its own unit Inbox/i.eml. The unit owns `mail/<K>.md`, so w's
+/// not-read line no longer names it: one owner at the end of that run. The next run reads w in
+/// full and equals a fresh run; a stable run and all sources gone follow.
+#[test]
+fn a_forwarder_that_is_not_read_leaves_the_document_to_a_new_unit() {
+    let mut fails = Vec::new();
+    for keep in [true, false] {
+        for swap in [false, true] {
+            for workers in [1, 4] {
+                let tag = format!("keep {keep} w{workers} swap {swap}");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                let v = fw_mail("vrap@example.org", "vb", "Vrap.", &[], &[&inner_mail()]);
+                sw_put(&src, swap, "Box/v.eml", v.as_bytes());
+                sw_put(
+                    &src,
+                    swap,
+                    "Lists.mbox",
+                    mbox_of(&[&wrap_mail()]).as_bytes(),
+                );
+                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                let inner = inner_mail();
+                let fw: Vec<&str> = if keep { vec![inner.as_str()] } else { vec![] };
+                let w = fw_mail("wrap@example.org", "wb", "Wrap changed.", &[], &fw);
+                sw_put(&src, swap, "Lists.mbox", mbox_of(&[&w]).as_bytes());
+                sw_put(&src, swap, "Inbox/i.eml", inner_mail().as_bytes());
+                let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_000_000_000);
+                if r.status != RunStatus::Done || r.summary.not_read != 1 {
+                    fails.push(format!("{tag}: run 2 {:?} {:?}", r.status, r.summary));
+                }
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: run 2: {e}"));
+                }
+                fails.extend(next_run_equals_fresh(&src, &out, workers, &tag));
+            }
+        }
+    }
+    assert_no_failures(fails);
+}
+
+/// H2, the other side: w in Lists.mbox is the only mail that forwards the inner mail, and no
+/// unit has its key. w changes (keeps or drops the forward) and is not read: its not-read line
+/// still names the forward's document, so the run changes no shared file. The next run reads w
+/// in full and equals a fresh run; a stable run and all sources gone follow.
+#[test]
+fn a_forwarder_that_is_not_read_keeps_the_document_no_unit_has() {
+    let mut fails = Vec::new();
+    for keep in [true, false] {
+        for swap in [false, true] {
+            for workers in [1, 4] {
+                let tag = format!("keep {keep} w{workers} swap {swap}");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                sw_put(
+                    &src,
+                    swap,
+                    "Lists.mbox",
+                    mbox_of(&[&wrap_mail()]).as_bytes(),
+                );
+                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                let before = shared_tree(&out);
+                let inner = inner_mail();
+                let fw: Vec<&str> = if keep { vec![inner.as_str()] } else { vec![] };
+                let w = fw_mail("wrap@example.org", "wb", "Wrap changed.", &[], &fw);
+                sw_put(&src, swap, "Lists.mbox", mbox_of(&[&w]).as_bytes());
+                let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_000_000_000);
+                if r.status != RunStatus::Done || r.summary.not_read != 1 {
+                    fails.push(format!("{tag}: run 2 {:?} {:?}", r.status, r.summary));
+                }
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: run 2: {e}"));
+                }
+                let d = tree_diff(&shared_tree(&out), &before);
+                if !d.is_empty() {
+                    fails.push(format!("{tag}: run 2 changed files:\n{}", short(&d)));
+                }
+                fails.extend(next_run_equals_fresh(&src, &out, workers, &tag));
+            }
+        }
+    }
+    assert_no_failures(fails);
+}
