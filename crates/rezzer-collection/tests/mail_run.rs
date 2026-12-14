@@ -4419,3 +4419,190 @@ fn a_holder_that_is_not_read_keeps_its_name_on_the_attachment() {
     }
     assert_no_failures(fails);
 }
+
+// ------------------------------------------------- a holder or forwarder not read in a row
+
+/// A run in which Lists.mbox gets the modification time `secs` at its first `open mbox` event,
+/// so the Feeder's identity check fails for its messages. A different `secs` in each run makes
+/// the check fail again in the next run.
+fn run_with_lists_touched_at(
+    src: &Path,
+    out: &Path,
+    swap: bool,
+    workers: usize,
+    secs: u64,
+) -> RunReport {
+    let mut o = opts(src, out, workers);
+    let path = src.join(swapped(swap, "Lists.mbox"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    o.hooks.events = Some(Arc::new(move |event: &str| {
+        if !event.starts_with("open mbox") || done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }));
+    convert(&mail_pipeline(), &o).unwrap()
+}
+
+/// The run after a not-read run reads everything in full: it ends done with one owner per
+/// document and equals a fresh run; a stable run and all sources gone follow.
+fn next_run_equals_fresh(src: &Path, out: &Path, workers: usize, tag: &str) -> Vec<String> {
+    let mut fails = Vec::new();
+    let r = convert(&mail_pipeline(), &opts(src, out, workers)).unwrap();
+    if r.status != RunStatus::Done {
+        fails.push(format!("{tag}: next run {:?}", r.status));
+    }
+    if let Err(e) = owned_check(&r, out) {
+        fails.push(format!("{tag}: next run: {e}"));
+    }
+    let d = tree_diff(&shared_tree(out), &fresh_tree(src));
+    if !d.is_empty() {
+        fails.push(format!(
+            "{tag}: next run differs from fresh:\n{}",
+            short(&d)
+        ));
+    }
+    fails.extend(stable_run(src, out, &r.run_dir, workers, tag));
+    fails.extend(all_gone(src, out, workers, tag));
+    fails
+}
+
+/// H1: b in Lists.mbox, a holder of the attachment it shares with a.eml, is not read in two
+/// runs in a row (its mbox gets a new modification time at open each time). Its first not-read
+/// line keeps its parts (G1), and that line still holds them, so the second not-read line keeps
+/// them too: the second run changes no shared file and counts one not-read line. b keeps or
+/// drops its part, and a.eml renames its attachment or not. The run after that reads b in full
+/// and equals a fresh run; a stable run and all sources gone follow.
+#[test]
+fn a_holder_not_read_in_two_runs_in_a_row_keeps_its_name() {
+    let mut fails = Vec::new();
+    for keep in [true, false] {
+        for rename in [false, true] {
+            for (workers, swap) in [(1, false), (4, true)] {
+                let tag = format!("keep {keep} rename {rename} w{workers} swap {swap}");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                a_loose_b_in_an_mbox(&src, swap);
+                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                if rename {
+                    let a = mail_ab("a@example.org", "a2.txt");
+                    sw_put(&src, swap, "Box/a.eml", a.as_bytes());
+                }
+                let atts: &[(&str, &str)] = if keep { &[("b.txt", "Same.")] } else { &[] };
+                let b = fw_mail("b@example.org", "bb", "B changed.", atts, &[]);
+                sw_put(&src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+                let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_000_000_000);
+                if r.summary.not_read != 1 {
+                    fails.push(format!("{tag}: run 2 summary {:?}", r.summary));
+                }
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: run 2: {e}"));
+                }
+                let after2 = shared_tree(&out);
+                let r = run_with_lists_touched_at(&src, &out, swap, workers, 1_100_000_000);
+                if r.summary.not_read != 1 || r.summary.read != 0 {
+                    fails.push(format!("{tag}: run 3 summary {:?}", r.summary));
+                }
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: run 3: {e}"));
+                }
+                let d = tree_diff(&shared_tree(&out), &after2);
+                if !d.is_empty() {
+                    fails.push(format!("{tag}: run 3 changed files:\n{}", short(&d)));
+                }
+                fails.extend(next_run_equals_fresh(&src, &out, workers, &tag));
+            }
+        }
+    }
+    assert_no_failures(fails);
+}
+
+/// H1: b is not read in run 2 (its not-read line keeps its parts), then in run 3 b drops its
+/// attachment and is read (a.eml renames its attachment or not). The read that replaces the
+/// not-read line waits for the derived phase, so a stop at any event of run 3 from `derived
+/// phase` on leaves a line that makes the resume read b again: the resume equals a fresh run,
+/// a stable run follows, and all sources gone move every file.
+#[test]
+fn a_stop_after_a_not_read_holder_drops_its_part_resumes_to_a_fresh_run() {
+    use std::sync::Mutex;
+    let mut fails = Vec::new();
+    for rename in [false, true] {
+        for (workers, swap) in [(1, false), (4, true)] {
+            let prepare = |src: &Path, out: &Path| {
+                a_loose_b_in_an_mbox(src, swap);
+                convert(&mail_pipeline(), &opts(src, out, workers)).unwrap();
+                let b = fw_mail(
+                    "b@example.org",
+                    "bb",
+                    "B changed.",
+                    &[("b.txt", "Same.")],
+                    &[],
+                );
+                sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+                let r = run_with_lists_touched_at(src, out, swap, workers, 1_000_000_000);
+                assert_eq!(r.summary.not_read, 1, "run 2 summary {:?}", r.summary);
+                let b = fw_mail("b@example.org", "bb", "B without.", &[], &[]);
+                sw_put(src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+                if rename {
+                    let a = mail_ab("a@example.org", "a2.txt");
+                    sw_put(src, swap, "Box/a.eml", a.as_bytes());
+                }
+            };
+            let events: Arc<Mutex<Vec<String>>> = Arc::default();
+            let fresh = {
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                prepare(&src, &out);
+                let mut o = opts(&src, &out, workers);
+                let ev = events.clone();
+                o.hooks.events = Some(Arc::new(move |w: &str| {
+                    ev.lock().unwrap().push(w.to_string());
+                }));
+                convert(&mail_pipeline(), &o).unwrap();
+                fresh_tree(&src)
+            };
+            let events = events.lock().unwrap().clone();
+            let from = events
+                .iter()
+                .position(|e| e == "derived phase")
+                .unwrap_or_else(|| panic!("no derived phase in {events:?}"));
+            for (i, event) in events.iter().enumerate().skip(from) {
+                let tag = format!("rename {rename} w{workers} swap {swap} stop at {i} ({event})");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                prepare(&src, &out);
+                let mut o = opts(&src, &out, workers);
+                let cancel = o.request.cancel.clone();
+                let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                o.hooks.events = Some(Arc::new(move |_w: &str| {
+                    if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == i {
+                        cancel.cancel();
+                    }
+                }));
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: after the stop: {e}"));
+                }
+                let r2 = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                if r2.status != RunStatus::Done {
+                    fails.push(format!("{tag}: resume {:?}", r2.status));
+                    continue;
+                }
+                if let Err(e) = owned_check(&r2, &out) {
+                    fails.push(format!("{tag}: after the resume: {e}"));
+                }
+                let d = tree_diff(&shared_tree(&out), &fresh);
+                if !d.is_empty() {
+                    fails.push(format!("{tag}: differs from fresh:\n{}", short(&d)));
+                }
+                fails.extend(stable_run(&src, &out, &r2.run_dir, workers, &tag));
+                fails.extend(all_gone(&src, &out, workers, &tag));
+            }
+        }
+    }
+    let n = fails.len();
+    fails.truncate(20);
+    assert!(fails.is_empty(), "{n} failures:\n{}", fails.join("\n\n"));
+}
