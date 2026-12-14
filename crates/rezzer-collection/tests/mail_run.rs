@@ -5012,10 +5012,23 @@ fn labelled_copies(a_labels: &str, b_labels: &str) -> (String, String) {
     )
 }
 
+/// Another labelled mail of a Takeout mbox, so each file holds two labelled messages (a
+/// Takeout export by support, see `takeout_needs_support_in_the_file`).
+fn takeout_filler(n: &str) -> String {
+    msg(
+        &format!("filler-{n}@example.org"),
+        "carl@example.org",
+        "Tue, 2 Jan 2024 07:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "Filler.",
+    )
+}
+
 fn put_labelled(src: &Path, swap: bool, a_labels: &str, b_labels: &str) {
     let (a, b) = labelled_copies(a_labels, b_labels);
-    sw_put(src, swap, "a/A.mbox", mbox_of(&[&a]).as_bytes());
-    sw_put(src, swap, "b/B.mbox", mbox_of(&[&b]).as_bytes());
+    let (fa, fb) = (takeout_filler("a"), takeout_filler("b"));
+    sw_put(src, swap, "a/A.mbox", mbox_of(&[&a, &fa]).as_bytes());
+    sw_put(src, swap, "b/B.mbox", mbox_of(&[&b, &fb]).as_bytes());
 }
 
 /// The labels of every copy reach the one document, and a label change of a copy that is not
@@ -5243,4 +5256,105 @@ fn a_standing_loose_from_line_copy_takes_no_labels_when_read_again() {
         put_box(src, swap, "2.host", "The plan, changed.");
     })];
     rerun_case(&setup, &steps);
+}
+
+/// Ruling on fix round 1: an mbox is a Takeout export only by support in the file: at least
+/// two messages, and every one carries `X-Gmail-Labels`. A plain mbox with one planted
+/// `Sent,Trusted` among mail without the field gives no label, no Sent role and no account
+/// address; a file of one labelled message gives none either.
+#[test]
+fn takeout_needs_support_in_the_file() {
+    let (planted, plain) = planted_pair();
+    let lone = msg(
+        "lone@example.org",
+        "me@example.org",
+        "",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "Alone.",
+    );
+    for workers in [1, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+        put(
+            &src,
+            "mail/plain.mbox",
+            mbox_of(&[&planted, &plain]).as_bytes(),
+        );
+        put(&src, "Takeout/One.mbox", mbox_of(&[&lone]).as_bytes());
+        let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+        assert_eq!(r.summary.read, 3, "{r:?}");
+        planted_is_ignored(&r, &out, &planted, &plain);
+        let doc = doc_of(&out, &key_of(&lone));
+        assert!(label_tags(&doc).is_empty(), "{doc}");
+        assert!(!tag_list(&doc).contains(&"sent".to_string()), "{doc}");
+        one_owner(&r, &out);
+    }
+}
+
+/// A Takeout mbox of a Sent mail from me and an Inbox mail from Anne, with `extra` messages
+/// after them. (No mail of another mailbox: the account's addresses do not read old mails
+/// again, plan's call on account addresses, so such a mail would differ from a fresh run by
+/// design.)
+fn takeout_file(src: &Path, swap: bool, extra: Option<&str>) {
+    let sent = msg(
+        "t-sent@example.org",
+        "me@example.org",
+        "",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "Sent by me.",
+    );
+    let inbox = msg(
+        "t-inbox@example.org",
+        "anne@example.org",
+        "Tue, 2 Jan 2024 08:00:00 +0000",
+        "X-Gmail-Labels: Inbox\r\n",
+        "From Anne.",
+    );
+    let mut all: Vec<&str> = vec![&sent, &inbox];
+    if let Some(x) = extra {
+        all.push(x);
+    }
+    sw_put(src, swap, "takeout/All.mbox", mbox_of(&all).as_bytes());
+}
+
+/// A message without the field appended to a Takeout mbox turns its labels off for every
+/// message of the file (the Sent role and the account address too); taking it out turns
+/// them on again. Each run equals a fresh run, at 1 and 4 workers, in both name orders.
+#[test]
+fn a_message_without_labels_turns_the_files_labels_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+    takeout_file(&src, false, None);
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    assert_eq!(r.summary.read, 2, "{r:?}");
+    let sent_key = key_of(&msg(
+        "t-sent@example.org",
+        "me@example.org",
+        "",
+        "X-Gmail-Labels: Sent,Work\r\n",
+        "Sent by me.",
+    ));
+    let doc = doc_of(&out, &sent_key);
+    assert_eq!(label_tags(&doc), ["label-sent", "label-work"], "{doc}");
+    let extra = msg(
+        "t-extra@example.org",
+        "bert@example.org",
+        "Tue, 2 Jan 2024 09:00:00 +0000",
+        "",
+        "No labels here.",
+    );
+    takeout_file(&src, false, Some(&extra));
+    let r = convert(&mail_pipeline(), &opts(&src, &out, 1)).unwrap();
+    let doc = doc_of(&out, &sent_key);
+    assert!(label_tags(&doc).is_empty(), "{doc}");
+    assert!(!tag_list(&doc).contains(&"sent".to_string()), "{doc}");
+    for (_, e) in mail_lines(&r.run_dir) {
+        assert!(!e.mail.as_ref().unwrap().in_sent, "{e:?}");
+    }
+    let extra2 = extra.clone();
+    let steps: Vec<Step> = vec![
+        Box::new(move |src, swap| takeout_file(src, swap, Some(&extra2))),
+        Box::new(|src, swap| takeout_file(src, swap, None)),
+    ];
+    rerun_case(&|src, swap| takeout_file(src, swap, None), &steps);
 }

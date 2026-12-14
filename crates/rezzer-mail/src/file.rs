@@ -290,8 +290,9 @@ pub fn read_inline(p: &Pipeline, path: &Path, req: &Request, merge_attachments: 
                 None,
             );
         }
+        // One message is never a Takeout export: its labels are not read.
         let (spans, mut file_losses) = match mbox_spans(&mut file, max) {
-            Ok(found) => found,
+            Ok(found) => (found.spans, found.losses),
             Err(message) => return failed(message, None),
         };
         let mut spans = spans.into_iter();
@@ -1156,6 +1157,18 @@ struct Span {
     sha256: String,
     index: u64,
     notes: Vec<Loss>,
+    /// Its header block holds `X-Gmail-Labels` (cut header blocks never do).
+    labelled: bool,
+}
+
+/// The spans of an mbox file ([`mbox_spans`]).
+struct Spans {
+    spans: Vec<Span>,
+    /// What of the file is not read, as text.
+    losses: Vec<String>,
+    /// The file is a Takeout export ([`mailstore::is_takeout`]): every message, those over the
+    /// file limit included, was split and carries `X-Gmail-Labels`, and there are at least two.
+    takeout: bool,
 }
 
 impl Span {
@@ -1186,7 +1199,7 @@ impl Span {
 /// The messages of the mbox `file` (each at most `max` bytes), and what else the file holds,
 /// one line each (no message is dropped without one). The spans are collected first and read
 /// after the walk: the splitter reads the file through the same handle.
-fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>), String> {
+fn mbox_spans(file: &mut MailFile, max: u64) -> Result<Spans, String> {
     let shown = file.shown();
     file.file
         .seek(SeekFrom::Start(0))
@@ -1198,11 +1211,14 @@ fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>),
     let mut spans = Vec::new();
     let mut file_losses = Vec::new();
     let mut pending: Vec<Loss> = Vec::new();
+    let mut too_large: u64 = 0;
+    let mut cut = false;
     for event in Splitter::new(BufReader::new(&file.file), caps) {
         let event = match event {
             Ok(event) => event,
             Err(e) => {
                 file_losses.push(format!("the rest of {shown} cannot be read: {e}"));
+                cut = true;
                 break;
             }
         };
@@ -1211,11 +1227,13 @@ fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>),
                 offset: entry.offset,
                 // The empty line before the next separator is not the message's.
                 len: entry.len - entry.tail,
+                labelled: !entry.head_cut && rezzer_read_mail::head_has_gmail_labels(&entry.head),
                 sha256: entry.sha256,
                 index: entry.index,
                 notes: std::mem::take(&mut pending),
             }),
             MboxEvent::TooLarge { index, len, .. } => {
+                too_large += 1;
                 pending.clear();
                 file_losses.push(format!(
                     "message {} of {len} bytes is larger than the file limit of {max} bytes: \
@@ -1255,7 +1273,13 @@ fn mbox_spans(file: &mut MailFile, max: u64) -> Result<(Vec<Span>, Vec<String>),
             )),
         }
     }
-    Ok((spans, file_losses))
+    let labelled = spans.iter().filter(|s| s.labelled).count() as u64;
+    let messages = spans.len() as u64 + too_large;
+    Ok(Spans {
+        takeout: !cut && mailstore::is_takeout(messages, labelled),
+        spans,
+        losses: file_losses,
+    })
 }
 
 /// How many messages the mbox `file` holds, over the file limit or not.
@@ -1292,7 +1316,11 @@ fn convert_mbox(
     report: &mut Report,
 ) -> Result<(), MailError> {
     let max = p.config().limits.max_file_bytes;
-    let (spans, file_losses) = mbox_spans(file, max).map_err(MailError::Source)?;
+    let Spans {
+        spans,
+        losses: file_losses,
+        takeout,
+    } = mbox_spans(file, max).map_err(MailError::Source)?;
     let addresses = p.account_addresses(req);
     let reads = reads_for(p);
     // Walk 1: the key of each message, so the chosen copy does not depend on the order, and
@@ -1328,6 +1356,7 @@ fn convert_mbox(
         ctx.account_addresses = &addresses;
         ctx.notes = notes;
         ctx.copies = mail_copies;
+        ctx.takeout = takeout;
         ctx
     };
     // Walk 2. A key is written at the place of its chosen copy.

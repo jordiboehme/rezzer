@@ -74,8 +74,10 @@ pub struct MailItem {
     /// The From addresses, lowercased, without display names, at most `max_list_items`.
     pub head_from: Vec<String>,
     /// The labels of `X-Gmail-Labels`, as written, in order: only for a message of a Takeout
-    /// mbox (see [`MailItem::set_takeout_labels`]); empty for every other copy.
+    /// export (see [`MailItem::settle_takeout`]); empty for every other copy.
     pub labels: Vec<String>,
+    /// The message is one of a Takeout export (`MessageContext::takeout`).
+    pub takeout: bool,
     /// The account folder the store layout shows (Apple Mail's `V<n>/<account>/`, Thunderbird's
     /// `Mail/<server>/`); `None` for a Maildir and wherever the layout shows no account.
     pub account: Option<String>,
@@ -143,6 +145,7 @@ impl MailItem {
             sha256: None,
             head_from: Vec::new(),
             labels: Vec::new(),
+            takeout: false,
             account: None,
             copies: None,
             notes: Vec::new(),
@@ -156,17 +159,19 @@ impl MailItem {
         }
     }
 
-    /// Sets the labels of a message of a Takeout mbox from its `X-Gmail-Labels` value
-    /// (`None` without one). Spec line 108 takes labels from a Takeout mbox only (plan's call 3:
-    /// an mbox whose messages carry the field, outside a Thunderbird profile): there the field
-    /// is Gmail's own filing. In a Maildir, an Apple Mail mailbox, a Thunderbird mbox or a loose
-    /// file it is a header any sender can write, so the walk never calls this for them. A
-    /// `Sent` label is Gmail's filing of a mail the account sent, as strong as a Sent mailbox
-    /// (plan's call 4): the copy gets the Sent role, so its From addresses are the account's
-    /// and the copy order and the lines see it as a Sent copy.
-    fn set_takeout_labels(&mut self, raw: Option<&str>) {
-        self.labels = raw.map(parse_gmail_labels).unwrap_or_default();
-        if self
+    /// Keeps or drops the labels the mbox walk read for this message, by its file's support:
+    /// `takeout` when the file is a Takeout export ([`mailstore::is_takeout`], outside a
+    /// Thunderbird profile; spec line 108, plan's call 3). Only there is the field Gmail's own
+    /// filing; in a Maildir, an Apple Mail mailbox, a Thunderbird mbox, a loose file or an mbox
+    /// without that support it is a header any sender can write, and no label is kept. In a
+    /// Takeout export a `Sent` label is Gmail's filing of a mail the account sent, as strong as
+    /// a Sent mailbox (plan's call 4): the copy gets the Sent role, so its From addresses are
+    /// the account's and the copy order and the lines see it as a Sent copy.
+    fn settle_takeout(&mut self, takeout: bool) {
+        self.takeout = takeout;
+        if !takeout {
+            self.labels.clear();
+        } else if self
             .labels
             .iter()
             .any(|l| gmail_label(l) == GmailLabel::Sent)
@@ -394,6 +399,16 @@ fn units_by_key<T>(
         });
     }
     units
+}
+
+/// What the stamp of a message of a Takeout export ends with (after `m:<hash>`): the support
+/// of its file is part of what its document depends on.
+pub(crate) const TAKEOUT_STAMP: &str = "+takeout";
+
+/// The hash of an mbox message stamp `m:<hash>` (with or without [`TAKEOUT_STAMP`]).
+pub(crate) fn mbox_stamp_hash(stamp: &str) -> Option<&str> {
+    let rest = stamp.strip_prefix("m:")?;
+    Some(rest.strip_suffix(TAKEOUT_STAMP).unwrap_or(rest))
 }
 
 /// The mail item of a loose mail file of a plain folder with the mailbox path `path`, `format`
@@ -2415,10 +2430,14 @@ impl<'f> MboxReader<'f> {
         item.delivered_utc = env.delivered.as_ref().and_then(|d| d.utc_seconds);
         item.sha256 = Some(entry.sha256.clone());
         item.head_from = addresses(&env.from, self.caps.max_list_items);
-        // A Thunderbird mbox (one with an account) is a known layout, no Takeout export.
-        if self.account.is_none() {
-            item.set_takeout_labels(env.gmail_labels.as_deref());
-        }
+        // Kept or dropped by the file's support once every message is walked
+        // ([`MailItem::settle_takeout`]).
+        item.labels = env
+            .gmail_labels
+            .as_deref()
+            .map(parse_gmail_labels)
+            .unwrap_or_default();
+        item.takeout = env.gmail_labels.is_some();
         item.account.clone_from(&self.account);
         item.notes.clone_from(&found.notes);
         Ok(item)
@@ -2625,7 +2644,21 @@ impl ContainerReader for MboxReader<'_> {
                 }
             }
         }
-        // Every mbox item has its hash: its stamp.
+        // Takeout support (spec line 108): every message of the whole file walked and labelled,
+        // outside a Thunderbird profile. `takeout` holds whether this message has the field
+        // until here. A cut walk saw only part of the file: no support.
+        let labelled = met.iter().filter(|m| m.item.takeout).count() as u64;
+        let takeout = self.account.is_none()
+            && !cut
+            && !walked.cancelled
+            && met.len() as u64 == self.found.get()
+            && mailstore::is_takeout(self.found.get(), labelled);
+        for m in &mut met {
+            m.item.settle_takeout(takeout);
+        }
+        // Every mbox item has its hash: its stamp; a message of a Takeout export carries the
+        // mark too, so a file that gains or loses the support reads its messages again.
+        let mark = if takeout { TAKEOUT_STAMP } else { "" };
         let rel = &self.rel;
         let number = self.number;
         walked
@@ -2636,7 +2669,7 @@ impl ContainerReader for MboxReader<'_> {
                 item,
                 // The empty line before the next separator is not the message's.
                 size: entry.len - entry.tail,
-                stamp: format!("m:{}", entry.sha256),
+                stamp: format!("m:{}{mark}", entry.sha256),
                 at: At::MboxRange {
                     mbox: number,
                     offset: entry.offset,

@@ -204,3 +204,16 @@ fn long_label_list_is_linear_and_total() {
     let raw = "a,".repeat(200_000);
     assert_eq!(parse_gmail_labels(&raw).len(), 200_000);
 }
+
+/// The Takeout support rule moves both ways at its cutoff: one message is never support, two
+/// are when both are labelled; one unlabelled message takes it away.
+#[test]
+fn takeout_support_needs_two_labelled_messages() {
+    assert_eq!(mailstore::TAKEOUT_MIN_MESSAGES, 2);
+    assert!(!mailstore::is_takeout(0, 0));
+    assert!(!mailstore::is_takeout(1, 1));
+    assert!(mailstore::is_takeout(2, 2));
+    assert!(mailstore::is_takeout(100, 100));
+    assert!(!mailstore::is_takeout(2, 1));
+    assert!(!mailstore::is_takeout(100, 99));
+}

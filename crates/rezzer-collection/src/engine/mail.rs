@@ -673,6 +673,7 @@ impl Ctx<'_> {
             } else {
                 m.copy_labels.clone()
             };
+            ctx.takeout = m.takeout;
             ctx.account.clone_from(&m.account);
             ctx.copies.clone_from(&m.copies);
             ctx.known_direction.clone_from(&m.known_direction);
@@ -1218,6 +1219,7 @@ impl Run<'_> {
             // A plain folder is no layout, and a loose file no Takeout mbox: no labels.
             item.role = MailboxRole::Unknown;
             item.labels.clear();
+            item.takeout = false;
             item.source_format = SourceFormat::Eml;
             item.account = None;
             item

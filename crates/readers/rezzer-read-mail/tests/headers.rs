@@ -464,32 +464,33 @@ fn direction_rules() {
         direction(&shouting, MailboxRole::Other, &account, None),
         None
     );
-    // A Gmail `Sent` label gives `sent` in a Takeout mbox (an mbox message outside a
-    // Thunderbird account), at depth 0 only; elsewhere the header is any sender's (spec line
-    // 108).
+    // A Gmail `Sent` label gives `sent` in a message of a Takeout export (`takeout`, which the
+    // caller sets by the support of the file), at depth 0 only; elsewhere the header is any
+    // sender's (spec line 108), whatever the format.
     let labelled = with_header("X-Gmail-Labels: Inbox,Sent,\"Work, 2020\"");
-    let labelled_in = |format: SourceFormat, account: Option<&str>, depth: u32| {
+    let labelled_in = |format: SourceFormat, takeout: bool, depth: u32| {
         let mut ctx = MessageContext::alone(format);
         ctx.role = MailboxRole::Other;
-        ctx.account = account.map(str::to_string);
+        ctx.takeout = takeout;
         ctx.depth = depth;
         facts(&read_with(&crlf(&labelled), &ctx)).direction.clone()
     };
     assert_eq!(
-        labelled_in(SourceFormat::Mbox, None, 0).as_deref(),
+        labelled_in(SourceFormat::Mbox, true, 0).as_deref(),
         Some("sent")
     );
     assert_eq!(
-        labelled_in(SourceFormat::Mbox, None, 1).as_deref(),
+        labelled_in(SourceFormat::Mbox, true, 1).as_deref(),
         Some("received")
     );
-    assert_eq!(
-        labelled_in(SourceFormat::Mbox, Some("Local Folders"), 0).as_deref(),
-        Some("received")
-    );
-    for format in [SourceFormat::Eml, SourceFormat::Emlx, SourceFormat::Maildir] {
+    for format in [
+        SourceFormat::Mbox,
+        SourceFormat::Eml,
+        SourceFormat::Emlx,
+        SourceFormat::Maildir,
+    ] {
         assert_eq!(
-            labelled_in(format, None, 0).as_deref(),
+            labelled_in(format, false, 0).as_deref(),
             Some("received"),
             "{format:?}"
         );
@@ -501,6 +502,7 @@ fn direction_rules() {
     let other_labels = with_header("X-Gmail-Labels: Inbox,\"Sent, old\"");
     let mut ctx = MessageContext::alone(SourceFormat::Mbox);
     ctx.role = MailboxRole::Other;
+    ctx.takeout = true;
     assert_eq!(
         facts(&read_with(&crlf(&other_labels), &ctx))
             .direction
@@ -527,23 +529,23 @@ fn direction_rules() {
 #[test]
 fn labels_come_from_every_copy() {
     let labelled = with_header("X-Gmail-Labels: Work/2020,Opened,Inbox,\"Category Updates\",Sent");
-    let takeout = MessageContext::alone(SourceFormat::Mbox);
+    let mut takeout = MessageContext::alone(SourceFormat::Mbox);
+    takeout.takeout = true;
     let alone = facts(&read_with(&crlf(&labelled), &takeout)).labels.clone();
     assert_eq!(alone, ["inbox", "sent", "work-2020"]);
-    // Outside a Takeout mbox the header is any sender's: no labels of its own.
-    for format in [SourceFormat::Eml, SourceFormat::Emlx, SourceFormat::Maildir] {
+    // Outside a Takeout export the header is any sender's: no labels of its own.
+    for format in [
+        SourceFormat::Mbox,
+        SourceFormat::Eml,
+        SourceFormat::Emlx,
+        SourceFormat::Maildir,
+    ] {
         let ctx = MessageContext::alone(format);
         let own = facts(&read_with(&crlf(&labelled), &ctx)).labels.clone();
         assert!(own.is_empty(), "{format:?}: {own:?}");
     }
-    let mut thunderbird = MessageContext::alone(SourceFormat::Mbox);
-    thunderbird.account = Some("Local Folders".into());
-    assert!(
-        facts(&read_with(&crlf(&labelled), &thunderbird))
-            .labels
-            .is_empty()
-    );
     let mut ctx = MessageContext::alone(SourceFormat::Mbox);
+    ctx.takeout = true;
     ctx.labels = vec!["Later".into(), "Important".into(), "Inbox".into()];
     let joined = facts(&read_with(&crlf(&labelled), &ctx)).labels.clone();
     assert_eq!(joined, ["inbox", "later", "sent", "work-2020"]);
@@ -552,12 +554,28 @@ fn labels_come_from_every_copy() {
     assert_eq!(plain, ["inbox", "later"]);
     // A forwarded mail: its own header's labels file it in a mailbox the run never saw.
     let mut inner = MessageContext::alone(SourceFormat::Mbox);
+    inner.takeout = true;
     inner.depth = 1;
     assert!(
         facts(&read_with(&crlf(&labelled), &inner))
             .labels
             .is_empty()
     );
+}
+
+/// One message's share of the Takeout support: an `X-Gmail-Labels` field with a value.
+#[test]
+fn a_head_with_gmail_labels_is_seen() {
+    let head = |extra: &str| {
+        format!("From: a@example.org\r\nMessage-ID: <h@example.org>\r\n{extra}\r\n").into_bytes()
+    };
+    assert!(rezzer_read_mail::head_has_gmail_labels(&head(
+        "X-Gmail-Labels: Inbox\r\n"
+    )));
+    assert!(!rezzer_read_mail::head_has_gmail_labels(&head("")));
+    assert!(!rezzer_read_mail::head_has_gmail_labels(&head(
+        "X-Gmail-Labels:\r\n"
+    )));
 }
 
 #[test]

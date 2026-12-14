@@ -123,6 +123,20 @@ pub fn folder_tag(path: &MailboxPath) -> Option<String> {
     (!parts.is_empty()).then(|| format!("folder-{}", parts.join("-")))
 }
 
+/// The fewest messages an mbox file needs to count as a Takeout export. Reason: Google Takeout
+/// writes `X-Gmail-Labels` on every message, so the evidence is support across the file (every
+/// message carries the field), never one message: one message with the field is a header its
+/// sender could have written, so a file of one message is no support.
+pub const TAKEOUT_MIN_MESSAGES: u64 = 2;
+
+/// Whether an mbox file of `messages` messages, `labelled` of them with an `X-Gmail-Labels`
+/// field, is a Takeout export (spec line 108; plan's call 3): at least
+/// [`TAKEOUT_MIN_MESSAGES`] messages, every one labelled. Only then are its labels Gmail's
+/// filing; in any other file the field is ignored for every message.
+pub fn is_takeout(messages: u64, labelled: u64) -> bool {
+    messages >= TAKEOUT_MIN_MESSAGES && labelled == messages
+}
+
 /// What one `X-Gmail-Labels` label gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GmailLabel {

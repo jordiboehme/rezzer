@@ -104,6 +104,11 @@ pub struct MessageContext<'a> {
     /// that met one copy. They join the read message's own labels in
     /// [`rezzer_model::MailFacts::labels`], as the folders of every copy join `folders`.
     pub labels: Vec<String>,
+    /// The message is one of a Takeout export ([`mailstore::is_takeout`]: an mbox file of at
+    /// least two messages that all carry `X-Gmail-Labels`, outside a Thunderbird profile):
+    /// only then are its own labels read, its `Sent` label included. `false` for any other
+    /// message and for a mail given alone.
+    pub takeout: bool,
     /// How many copies of the message the run met; `None` for one copy.
     pub copies: Option<MailCopies>,
     /// The parts a partial `.emlx` keeps outside the file. `Sync`, so a caller can hand the
@@ -139,6 +144,7 @@ impl MessageContext<'static> {
             account: None,
             account_addresses: &[],
             labels: Vec::new(),
+            takeout: false,
             copies: None,
             partial: None,
             depth: 0,
@@ -214,6 +220,14 @@ pub struct MessageKey {
 /// as the read makes it, so no limit changes it.
 pub fn message_key(bytes: &[u8], name: &str, source_format: SourceFormat) -> Option<MessageKey> {
     envelope::message_key(bytes, name, source_format)
+}
+
+/// Whether the header block `head` (a message's header, as an mbox split keeps it) holds an
+/// `X-Gmail-Labels` field with a value: one message's share of the support
+/// [`mailstore::is_takeout`] counts. `false` when it is no header block.
+pub fn head_has_gmail_labels(head: &[u8]) -> bool {
+    mimeparts::parse(head, &mimeparts::Caps::default())
+        .is_ok_and(|m| m.envelope.gmail_labels.is_some())
 }
 
 /// The Message-ID and key a mail in `bytes` gets as a forward of the mail that holds it, the

@@ -545,7 +545,7 @@ fn mbox_read(item: &UnitItem, span: &MboxSpan) -> Result<Vec<u8>, String> {
             format!("could not be read: {}", reason(&e))
         }
     })?;
-    let walked = crate::walk::stamp_base(&item.stamp).strip_prefix("m:");
+    let walked = crate::walk::mbox_stamp_hash(crate::walk::stamp_base(&item.stamp));
     if walked != Some(hex(&Sha256::digest(&bytes)).as_str()) {
         return Err(changed("the message changed"));
     }
@@ -3079,6 +3079,7 @@ impl Run<'_> {
                 // A plain folder is no layout, and a loose file no Takeout mbox: no labels.
                 m.role = mailstore::MailboxRole::Unknown;
                 m.labels.clear();
+                m.takeout = false;
                 m.source_format = rezzer_read_mail::SourceFormat::Eml;
                 m.account = None;
                 m.place.clone_from(&item.source_rel);

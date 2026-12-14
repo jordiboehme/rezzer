@@ -665,15 +665,13 @@ fn resource(folder: Option<&str>, normalized: Option<&str>, key: &MailKey) -> St
 }
 
 /// The labels of the read message's own `X-Gmail-Labels`, as written, when they are Gmail's
-/// filing: a message of a Takeout mbox (spec line 108; plan's call 3: an mbox outside a
-/// Thunderbird account) at depth 0. Anywhere else the field is a header any sender can write,
-/// and a forwarded mail (depth above 0) was filed in a mailbox the run never saw: no labels.
+/// filing: a message of a Takeout export ([`MessageContext::takeout`], spec line 108) at
+/// depth 0. Anywhere else the field is a header any sender can write, and a forwarded mail
+/// (depth above 0) was filed in a mailbox the run never saw: no labels.
 fn own_gmail_labels(env: &Envelope, ctx: &MessageContext<'_>) -> Vec<String> {
-    let takeout =
-        ctx.depth == 0 && ctx.source_format == crate::SourceFormat::Mbox && ctx.account.is_none();
     env.gmail_labels
         .as_deref()
-        .filter(|_| takeout)
+        .filter(|_| ctx.takeout && ctx.depth == 0)
         .map(parse_gmail_labels)
         .unwrap_or_default()
 }

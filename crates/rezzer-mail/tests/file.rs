@@ -1839,3 +1839,68 @@ fn a_forward_of_an_identical_mail_of_the_mbox_is_no_difference() {
     assert_eq!(report.completeness, Completeness::Complete);
     every_part_link_has_a_target(&out);
 }
+
+/// A mail with `labels` in `X-Gmail-Labels` and a short text body.
+fn labelled(id: &str, labels: &str) -> Vec<u8> {
+    let mut text = head(id, "Labelled", &format!("X-Gmail-Labels: {labels}\r\n"));
+    text.push_str("Content-Type: text/plain; charset=utf-8\r\n\r\nHi.\r\n");
+    text.into_bytes()
+}
+
+/// The stateless path follows the Takeout rule of a run: an mbox file is a Takeout export only
+/// with at least two messages that all carry `X-Gmail-Labels`. Then the labels and the Sent
+/// label count; with one message, or one message without the field, they do not.
+#[test]
+fn takeout_labels_need_support_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = pipeline();
+    let sent = labelled("sent@example.org", "Sent,Work");
+    let inbox = labelled("inbox@example.org", "Inbox");
+    let bare = mail("bare@example.org", &[]);
+    let tags = |out: &Path, key: &str| {
+        let md = mail_md(out, key);
+        frontmatter(&md)
+            .iter()
+            .find(|l| l.starts_with("tags:"))
+            .map(|l| l.to_string())
+            .unwrap_or_default()
+    };
+    let key = |bytes: &[u8]| {
+        rezzer_read_mail::message_key(bytes, "m", SourceFormat::Eml)
+            .unwrap()
+            .key
+    };
+    // Two labelled messages: labels and `sent`.
+    let path = write(&dir.path().join("all.mbox"), &mbox_of(&[&sent, &inbox]));
+    let out = dir.path().join("two");
+    converted(&p, &path, &out);
+    let t = tags(&out, &key(&sent));
+    assert!(
+        t.contains("\"sent\"") && t.contains("\"label-work\""),
+        "{t}"
+    );
+    assert!(tags(&out, &key(&inbox)).contains("\"label-inbox\""));
+    // One labelled message: nothing.
+    let path = write(&dir.path().join("one.mbox"), &mbox_of(&[&sent]));
+    let out = dir.path().join("one");
+    converted(&p, &path, &out);
+    let t = tags(&out, &key(&sent));
+    assert!(!t.contains("\"sent\"") && !t.contains("label-"), "{t}");
+    // A saved single mail with a `From ` line, read inline: nothing.
+    let path = write(&dir.path().join("saved.eml"), &mbox_of(&[&sent]));
+    let inline = read_inline(&p, &path, &request(), false);
+    let facts = inline.document.unwrap().facets.mail.unwrap();
+    assert!(facts.labels.is_empty(), "{facts:?}");
+    assert_ne!(facts.direction.as_deref(), Some("sent"));
+    // One message without the field among labelled ones: nothing for any of them.
+    let path = write(
+        &dir.path().join("mixed.mbox"),
+        &mbox_of(&[&sent, &inbox, &bare]),
+    );
+    let out = dir.path().join("mixed");
+    converted(&p, &path, &out);
+    for k in [key(&sent), key(&inbox)] {
+        let t = tags(&out, &k);
+        assert!(!t.contains("\"sent\"") && !t.contains("label-"), "{t}");
+    }
+}
