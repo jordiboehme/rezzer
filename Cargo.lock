@@ -3013,6 +3013,7 @@ dependencies = [
  "rezzer-model",
  "rezzer-pipeline",
  "rezzer-read-csv",
+ "rezzer-read-html",
  "rezzer-read-markdown",
  "rezzer-read-pdf",
  "rezzer-read-sheet",
@@ -3204,6 +3205,8 @@ dependencies = [
  "rezzer-html",
  "rezzer-limits",
  "rezzer-model",
+ "rezzer-pipeline",
+ "serde_json",
 ]
 
 [[package]]

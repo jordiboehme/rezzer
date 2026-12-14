@@ -13,3 +13,7 @@ rezzer-limits = { path = "../../rezzer-limits" }
 htmlparts = { path = "../../formats/htmlparts" }
 mimeparts = { path = "../../formats/mimeparts" }
 rezzer-html = { path = "../../rezzer-html" }
+
+[dev-dependencies]
+rezzer-pipeline = { path = "../../rezzer-pipeline" }
+serde_json.workspace = true

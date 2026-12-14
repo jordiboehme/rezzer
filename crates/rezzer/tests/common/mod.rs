@@ -21,7 +21,7 @@ pub fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")
 }
 
-/// The text, Markdown, CSV, spreadsheet and PDF readers, without the cache.
+/// The text, Markdown, CSV, spreadsheet, PDF and HTML readers, without the cache.
 pub fn pipeline() -> Pipeline {
     let mut registry = Registry::new();
     registry.register(Box::new(rezzer_read_text::TextReader));
@@ -29,6 +29,7 @@ pub fn pipeline() -> Pipeline {
     registry.register(Box::new(rezzer_read_csv::CsvReader));
     registry.register(Box::new(rezzer_read_sheet::SheetReader));
     registry.register(Box::new(rezzer_read_pdf::PdfReader));
+    registry.register(Box::new(rezzer_read_html::HtmlReader));
     let config = Config {
         cache: false,
         ..Config::default()

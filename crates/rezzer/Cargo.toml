@@ -11,7 +11,7 @@ name = "rezzer"
 path = "src/main.rs"
 
 [features]
-default = ["fmt-text", "fmt-markdown", "fmt-csv", "fmt-xlsx", "fmt-ods", "fmt-pdf"]
+default = ["fmt-text", "fmt-markdown", "fmt-csv", "fmt-xlsx", "fmt-ods", "fmt-pdf", "fmt-html"]
 fmt-text = ["dep:rezzer-read-text"]
 fmt-markdown = ["dep:rezzer-read-markdown"]
 fmt-csv = ["dep:rezzer-read-csv"]
@@ -19,6 +19,7 @@ fmt-csv = ["dep:rezzer-read-csv"]
 fmt-xlsx = ["dep:rezzer-read-sheet", "rezzer-read-sheet/xlsx"]
 fmt-ods = ["dep:rezzer-read-sheet", "rezzer-read-sheet/ods"]
 fmt-pdf = ["dep:rezzer-read-pdf"]
+fmt-html = ["dep:rezzer-read-html"]
 
 [dependencies]
 rezzer-limits = { path = "../rezzer-limits" }
@@ -29,11 +30,13 @@ rezzer-read-markdown = { path = "../readers/rezzer-read-markdown", optional = tr
 rezzer-read-csv = { path = "../readers/rezzer-read-csv", optional = true }
 rezzer-read-sheet = { path = "../readers/rezzer-read-sheet", optional = true, default-features = false }
 rezzer-read-pdf = { path = "../readers/rezzer-read-pdf", optional = true }
+rezzer-read-html = { path = "../readers/rezzer-read-html", optional = true }
 
 [dev-dependencies]
 rezzer-derez = { path = "../rezzer-derez" }
 rezzer-detect = { path = "../rezzer-detect" }
 htmlparts = { path = "../formats/htmlparts" }
+rezzer-read-html = { path = "../readers/rezzer-read-html" }
 rezzer-model = { path = "../rezzer-model" }
 rezzer-pipeline = { path = "../rezzer-pipeline" }
 rezzer-render = { path = "../rezzer-render" }

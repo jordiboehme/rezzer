@@ -154,6 +154,12 @@ pub(crate) struct Scan {
     /// uses that base, so nothing else is one to fall back to, and an address that needs a base
     /// (see [`htmlparts::needs_base`]) has no target.
     pub(crate) unknown_base: Option<String>,
+    /// The first HTML `title` element in `head` of the document tree (not of a shadow tree,
+    /// not of a frameset page's `noframes` content, which a browser that shows the frames never
+    /// reads).
+    pub(crate) title: Option<htmlparts::NodeId>,
+    /// The first tag of the first `meta http-equiv=Content-Language` that names one, trimmed.
+    pub(crate) content_language: Option<String>,
 }
 
 /// Scans the document tree once, in document order, shadow trees included (template contents
@@ -252,6 +258,35 @@ pub(crate) fn scan(
                     out.default_style = tree
                         .attr(id, "content")
                         .filter(|c| !c.is_empty())
+                        .map(str::to_owned);
+                }
+                // Only a `title` in `head` is the page's title. One elsewhere (in the body, in a
+                // hidden box) is raw text a browser never shows, and stays out of the output.
+                "title"
+                    if out.title.is_none()
+                        && scope.is_none()
+                        && !tree.from_noframes(id)
+                        && tree
+                            .parent(id)
+                            .and_then(|p| tree.element(p))
+                            .is_some_and(|p| p.ns == Ns::Html && p.local == "head") =>
+                {
+                    out.title = Some(id);
+                }
+                // `Content-Language` may list several tags; the first one is the page's.
+                "meta"
+                    if out.content_language.is_none()
+                        && scope.is_none()
+                        && !tree.from_noframes(id)
+                        && tree
+                            .attr(id, "http-equiv")
+                            .is_some_and(|v| v.trim().eq_ignore_ascii_case("content-language")) =>
+                {
+                    out.content_language = tree
+                        .attr(id, "content")
+                        .and_then(|c| c.split(',').next())
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
                         .map(str::to_owned);
                 }
                 "link" => {

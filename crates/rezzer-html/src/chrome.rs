@@ -581,3 +581,35 @@ fn characters(blocks: &[Block]) -> u64 {
     }
     n
 }
+
+/// The text of the first level 1 heading of the main content, white space folded; `None`
+/// when it has none with text. Runs before the final pass: the chrome sections (moved or
+/// wrapped in place) still carry their reserved anchors and are left out. Only sections are
+/// entered; a heading inside a quote, a list or a box is no heading of the page.
+pub(crate) fn first_heading(blocks: &[Block]) -> Option<String> {
+    let mut stack: Vec<std::slice::Iter<'_, Block>> = vec![blocks.iter()];
+    while let Some(top) = stack.last_mut() {
+        let Some(block) = top.next() else {
+            stack.pop();
+            continue;
+        };
+        work::add(1);
+        match block {
+            Block::Heading {
+                level: 1, inlines, ..
+            } => {
+                let text = crate::fold(&plain_text(inlines));
+                if !text.is_empty() {
+                    return Some(text);
+                }
+            }
+            Block::Section { anchor, blocks, .. }
+                if !anchor.as_ref().is_some_and(|a| a.0.starts_with(CHROME)) =>
+            {
+                stack.push(blocks.iter());
+            }
+            _ => {}
+        }
+    }
+    None
+}

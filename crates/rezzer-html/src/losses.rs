@@ -43,6 +43,8 @@ pub(crate) struct Losses {
 /// Where losses of these kinds are.
 pub(crate) const ENCODING: &str = "encoding";
 pub(crate) const MARKUP: &str = "markup";
+/// The page's own facts: its title, its language.
+pub(crate) const HEAD: &str = "head";
 pub(crate) const STYLES: &str = "style sheets";
 pub(crate) const BODY: &str = "body";
 pub(crate) const TABLES: &str = "tables";
