@@ -4134,3 +4134,188 @@ fn a_stop_after_a_holder_is_not_read_resumes_to_a_fresh_run() {
         Some(&*mbox_changes_at_open("Lists.mbox", "touch")),
     );
 }
+
+// ------------------------------------------------- hashes of not-read lines after a rewrite
+
+/// Fails with every collected failure.
+fn assert_no_failures(fails: Vec<String>) {
+    let n = fails.len();
+    assert!(fails.is_empty(), "{n} failures:\n{}", fails.join("\n\n"));
+}
+
+/// G2: b in Lists.mbox changes (with or without its attachment), and its mbox gets a new
+/// modification time at open, so b gets a held not-read line. The derived phase rewrites the
+/// shared attachment. The not-read line names that file and must carry its new hash: when all
+/// sources go right after that run, every file moves.
+#[test]
+fn a_held_not_read_line_names_the_new_hash_of_a_rewritten_attachment() {
+    let mut fails = Vec::new();
+    for keep in [true, false] {
+        for swap in [false, true] {
+            for workers in [1, 4] {
+                let tag = format!("keep {keep} w{workers} swap {swap}");
+                let dir = tempfile::tempdir().unwrap();
+                let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+                a_loose_b_in_an_mbox(&src, swap);
+                convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+                let atts: &[(&str, &str)] = if keep { &[("b.txt", "Same.")] } else { &[] };
+                let b = fw_mail("b@example.org", "bb", "B changed.", atts, &[]);
+                sw_put(&src, swap, "Lists.mbox", mbox_of(&[&b]).as_bytes());
+                let mut o = opts(&src, &out, workers);
+                let h = mbox_changes_at_open("Lists.mbox", "touch")(&src, swap);
+                o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
+                let r = convert(&mail_pipeline(), &o).unwrap();
+                if let Err(e) = owned_check(&r, &out) {
+                    fails.push(format!("{tag}: the run: {e}"));
+                }
+                fails.extend(all_gone(&src, &out, workers, &tag));
+            }
+        }
+    }
+    assert_no_failures(fails);
+}
+
+/// G2 for a donor: a.eml, b in Lists.mbox and c in Mists.mbox share the attachment. a.eml goes
+/// and Mists.mbox gets a new modification time at open, so the better-ranked donor c cannot be
+/// read and donor b rewrites the attachment. c's not-read line must wait for that rewrite and
+/// carry the new hash: when all sources go right after that run, every file moves.
+#[test]
+fn a_failed_donor_line_names_the_new_hash_of_a_rewritten_attachment() {
+    let mut fails = Vec::new();
+    for swap in [false, true] {
+        for workers in [1, 4] {
+            let tag = format!("w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            a_loose_b_in_an_mbox(&src, swap);
+            sw_put(
+                &src,
+                swap,
+                "Mists.mbox",
+                mbox_of(&[&mail_ab("c@example.org", "c.txt")]).as_bytes(),
+            );
+            convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            sw_rm(&src, swap, "Box/a.eml");
+            let mut o = opts(&src, &out, workers);
+            let h = mbox_changes_at_open("Mists.mbox", "touch")(&src, swap);
+            o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: the run: {e}"));
+            }
+            fails.extend(all_gone(&src, &out, workers, &tag));
+        }
+    }
+    assert_no_failures(fails);
+}
+
+// ------------------------------------------------- a donor that changes in the worker
+
+/// Runs `change`, then a run with `at` changing the source during it, then `after`; then a
+/// plain next run that must equal a fresh run, a stable run, and all sources gone. The trees
+/// after the changing run must be the same at 1 and 4 workers. Names in order and swapped.
+fn changing_run_case(
+    tag0: &str,
+    setup: &dyn Fn(&Path, bool),
+    change: &dyn Fn(&Path, bool),
+    at: &AtEvent,
+    after: &dyn Fn(&Path, bool),
+) -> Vec<String> {
+    let mut fails = Vec::new();
+    for swap in [false, true] {
+        let mut per_workers: Vec<BTreeMap<String, Vec<u8>>> = Vec::new();
+        for workers in [1, 4] {
+            let tag = format!("{tag0} w{workers} swap {swap}");
+            let dir = tempfile::tempdir().unwrap();
+            let (src, out) = (dir.path().join("src"), dir.path().join("out"));
+            setup(&src, swap);
+            convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            change(&src, swap);
+            let mut o = opts(&src, &out, workers);
+            let h = at(&src, swap);
+            o.hooks.events = Some(Arc::new(move |w: &str| h(w)));
+            let r = convert(&mail_pipeline(), &o).unwrap();
+            after(&src, swap);
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: the changing run: {e}"));
+            }
+            per_workers.push(shared_tree(&out));
+            let r = convert(&mail_pipeline(), &opts(&src, &out, workers)).unwrap();
+            if r.status != RunStatus::Done {
+                fails.push(format!("{tag}: next run {:?}", r.status));
+            }
+            if let Err(e) = owned_check(&r, &out) {
+                fails.push(format!("{tag}: next run: {e}"));
+            }
+            let d = tree_diff(&shared_tree(&out), &fresh_tree(&src));
+            if !d.is_empty() {
+                fails.push(format!(
+                    "{tag}: next run differs from fresh:\n{}",
+                    short(&d)
+                ));
+            }
+            fails.extend(stable_run(&src, &out, &r.run_dir, workers, &tag));
+            fails.extend(all_gone(&src, &out, workers, &tag));
+        }
+        let d = tree_diff(&per_workers[0], &per_workers[1]);
+        if !d.is_empty() {
+            fails.push(format!(
+                "{tag0} swap {swap}: changing run at 1 and 4 workers:\n{}",
+                short(&d)
+            ));
+        }
+    }
+    fails
+}
+
+/// G3: a donor read in the worker that cannot be read. Box/a.eml and Other/b.emlx share the
+/// attachment; a.eml goes. At `derived phase` b.emlx gets another message, so the donor's read
+/// finds that the message changed. After the run the old bytes and modification time come
+/// back, so b's stamp is the one its line records. The donor's not-read line makes the next
+/// run read b in full, and that run equals a fresh run.
+#[test]
+fn an_emlx_donor_that_changes_during_its_read_is_read_in_full_next_run() {
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    let b_bytes = || emlx(&mail_ab("b@example.org", "b.txt"));
+    let setup = move |src: &Path, swap: bool| {
+        sw_put(
+            src,
+            swap,
+            "Box/a.eml",
+            mail_ab("a@example.org", "a.txt").as_bytes(),
+        );
+        sw_put(src, swap, "Other/b.emlx", &b_bytes());
+    };
+    // The modification time of b.emlx before the change, given back after the run.
+    let mtime: Arc<Mutex<Option<SystemTime>>> = Arc::default();
+    let kept = mtime.clone();
+    let at: Box<AtEvent> = Box::new(move |src: &Path, swap: bool| {
+        let path = src.join(swapped(swap, "Other/b.emlx"));
+        let kept = kept.clone();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        Box::new(move |event: &str| {
+            if event != "derived phase" || done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let t = std::fs::metadata(&path).unwrap().modified().unwrap();
+            *kept.lock().unwrap() = Some(t);
+            let other = fw_mail("b@example.org", "bb", "B changed.", &[], &[]);
+            std::fs::write(&path, emlx(&other)).unwrap();
+        })
+    });
+    let after = move |src: &Path, swap: bool| {
+        let t = mtime.lock().unwrap().take().expect("b.emlx was changed");
+        sw_put(src, swap, "Other/b.emlx", &b_bytes());
+        let path = src.join(swapped(swap, "Other/b.emlx"));
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(t).unwrap();
+    };
+    assert_no_failures(changing_run_case(
+        "emlx",
+        &setup,
+        &|src: &Path, swap: bool| sw_rm(src, swap, "Box/a.eml"),
+        &*at,
+        &after,
+    ));
+}
