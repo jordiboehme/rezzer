@@ -222,3 +222,121 @@ fn script_text_and_raw_text_reach_no_output() {
     }
     assert!(leaks.is_empty(), "{} leaks: {:#?}", leaks.len(), leaks);
 }
+
+/// Re-review 3 C1: the readers of content the depth cap lifts out of an element (the alt text
+/// of an `object` picture, the TeX of a formula annotation) take no script, style, raw text
+/// or template content, also not the element children such elements hold in XHTML or in svg.
+#[test]
+fn lifted_alt_and_tex_take_no_raw_text() {
+    let x = |body: &str| {
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" \
+             xmlns:h=\"http://www.w3.org/1999/xhtml\"><head><title>T</title></head>\
+             <body><p>A</p>{body}</body></html>"
+        )
+    };
+    let wraps: [fn(&str) -> String; 5] = [
+        |i| format!("<object data=\"x.png\" type=\"image/png\">OFB {i} TAIL</object>"),
+        |i| {
+            format!(
+                "<object data=\"x.png\" type=\"image/png\"><object data=\"y.png\" \
+                 type=\"image/png\">NFB {i}</object>OFB</object>"
+            )
+        },
+        |i| {
+            format!(
+                "<my-el><template shadowrootmode=\"open\"><object data=\"x.png\" \
+                 type=\"image/png\">OFB {i}<slot></slot></object></template><b>L</b></my-el>"
+            )
+        },
+        |i| {
+            format!(
+                "<p>M <m:math xmlns:m=\"http://www.w3.org/1998/Math/MathML\"><m:semantics>\
+                 <m:mi>x</m:mi><m:annotation encoding=\"application/x-tex\">TEXA{i}\
+                 </m:annotation></m:semantics></m:math></p>"
+            )
+        },
+        |i| {
+            format!(
+                "<p>M <m:math xmlns:m=\"http://www.w3.org/1998/Math/MathML\"><m:semantics>\
+                 <m:mi>x</m:mi><m:annotation encoding=\"application/x-tex\">TEXA<h:span>{i}\
+                 </h:span></m:annotation></m:semantics></m:math></p>"
+            )
+        },
+    ];
+    let mut cases: Vec<(String, bool)> = Vec::new();
+    for raw in [
+        "script", "style", "textarea", "template", "iframe", "noembed", "title",
+    ] {
+        for inner in [
+            format!("<{raw}>TOKS<b>RAWTAG</b></{raw}>"),
+            format!("<{raw}><p>TOKS</p><b>RAWTAG</b></{raw}>"),
+        ] {
+            for wrap in &wraps {
+                // XHTML: the raw text elements hold elements; HTML elements in a formula are
+                // written with the `h` prefix.
+                let html = inner
+                    .replace(&format!("<{raw}>"), &format!("<h:{raw}>"))
+                    .replace(&format!("</{raw}>"), &format!("</h:{raw}>"))
+                    .replace("<b>", "<h:b>")
+                    .replace("</b>", "</h:b>")
+                    .replace("<p>", "<h:p>")
+                    .replace("</p>", "</h:p>");
+                cases.push((x(&wrap(&html)), true));
+            }
+        }
+    }
+    let object =
+        |i: &str| format!("<p>A</p><object data=x.png type=image/png>OFB {i} TAIL</object>");
+    let shadow = |i: &str| {
+        format!(
+            "<p>A</p><my-el><template shadowrootmode=open><object data=x.png \
+             type=image/png>OFB {i}<slot></slot></object></template><b>L</b></my-el>"
+        )
+    };
+    let tex = |i: &str| {
+        format!(
+            "<p>M <math><semantics><mi>x</mi><annotation encoding=application/x-tex>\
+             TEXA{i}</annotation></semantics></math></p>"
+        )
+    };
+    let svg = [
+        "<svg><script><g>TOKS</g></script></svg>",
+        "<svg><style><g>RAWTAG</g></style></svg>",
+        "<script>TOKS</script>",
+    ];
+    for inner in svg {
+        cases.extend([object(inner), shadow(inner), tex(inner)].map(|p| (p, false)));
+    }
+    // In an object: raw text and template content.
+    for inner in [
+        "<noembed><script>TOKS</script><b>RAWTAG</b></noembed>",
+        "<iframe><script>TOKS</script><b>RAWTAG</b></iframe>",
+        "<template><p>TOKS</p></template>",
+    ] {
+        cases.extend([object(inner), shadow(inner)].map(|p| (p, false)));
+    }
+    // In an annotation the HTML parser makes MathML elements of these (an HTML `b` or `p`
+    // would end the formula): their text is not the annotation's own.
+    for inner in [
+        "<mi>RAWTAG</mi>",
+        "<noembed><script>TOKS</script></noembed>",
+    ] {
+        cases.push((tex(inner), false));
+    }
+    let settings = settings();
+    let mut leaks = Vec::new();
+    for (page, xhtml) in &cases {
+        for chrome in [Chrome::Off, Chrome::Move] {
+            for (name, caps) in &settings {
+                let s = all_of(&read(page, caps, *xhtml, chrome));
+                for token in ["TOKS", "RAWTAG"] {
+                    if s.contains(token) {
+                        leaks.push(format!("{page} at {name}, {chrome:?}: {token}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{} leaks: {:#?}", leaks.len(), leaks);
+}

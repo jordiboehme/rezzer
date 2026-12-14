@@ -2212,7 +2212,7 @@ impl Walker<'_> {
     /// walk does not read. It is left out as above the cap: its scripts and handlers listed,
     /// a slot's light child counted in [`WalkFacts::slotted_left_out`], and content no other
     /// loss names counted in [`WalkFacts::lifted_left_out`]. Outside a formula (`in_formula`
-    /// false) a part of an svg or math is counted as such, as without the cap.
+    /// false) a part of an svg or math in such content is counted as such, as without the cap.
     fn left_lifted(&mut self, id: NodeId, above: NodeId, in_formula: bool) {
         let tree = self.tree;
         let kind = self.unread.get(&above).copied().unwrap_or(Unread::Named);
@@ -2235,7 +2235,9 @@ impl Walker<'_> {
                 }
                 self.list_any(id);
                 let foreign = e.ns == Ns::Svg || e.ns == Ns::MathMl;
-                if !in_formula && foreign && !in_light {
+                // Only under content no other count or loss names (an annotation): what is
+                // read (an object's alt text) or named (media, select) is not counted again.
+                if kind == Unread::Lost && !in_formula && foreign && !in_light {
                     self.foreign_parts = self.foreign_parts.saturating_add(1);
                 } else if kind == Unread::Lost
                     && !in_light

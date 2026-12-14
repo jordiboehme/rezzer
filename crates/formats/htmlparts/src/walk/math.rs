@@ -154,11 +154,15 @@ impl Walker<'_> {
                                 .attr(n, "encoding")
                                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/x-tex"))
                         {
-                            // Below the depth cap its text stands after it, lifted out.
+                            // Below the depth cap its own text stands after it, lifted
+                            // out of it; text that stood in an element in it is not its
+                            // text, at any depth.
                             let mut tex = raw_text(tree, n);
                             for c in self.lifted_content(n) {
-                                if let NodeKind::Text(t) = tree.kind(c) {
-                                    tex.push_str(t);
+                                if tree.lifted_from(c) == Some(n)
+                                    && let NodeKind::Text(t) = tree.kind(c)
+                                {
+                                    tex.push_str(own_run(tree, c, t));
                                 }
                             }
                             f.tex = Some(tex);
@@ -303,16 +307,29 @@ impl Walker<'_> {
 }
 
 /// The text of an element as written (an `annotation`: its text children only, as MathML
-/// gives it).
+/// gives it). Where the depth cap flattened what stood in it into its children, text that
+/// stood in an element in it is not its own.
 fn raw_text(tree: &crate::Tree, n: NodeId) -> String {
     let mut out = String::new();
     for &c in tree.children(n) {
         work::add(1);
-        if let NodeKind::Text(t) = tree.kind(c) {
-            out.push_str(t);
+        if tree.lifted_from(c).is_none()
+            && let NodeKind::Text(t) = tree.kind(c)
+        {
+            out.push_str(own_run(tree, c, t));
         }
     }
     out
+}
+
+/// A run of an element's own text: the line break the depth cap put at its start (for an
+/// element that ended before it) is not part of it.
+fn own_run<'t>(tree: &crate::Tree, c: NodeId, t: &'t str) -> &'t str {
+    if tree.cap_newline(c) {
+        t.strip_prefix('\n').unwrap_or(t)
+    } else {
+        t
+    }
 }
 
 impl Walker<'_> {

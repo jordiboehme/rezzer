@@ -27,6 +27,25 @@ pub(crate) fn inline(e: &Element) -> bool {
         && (INLINE.contains(&e.local.as_str()) || e.local == "slot" || e.local.contains('-'))
 }
 
+/// HTML elements outside [`INLINE`] that still make no line of their own: replaced and form
+/// elements a browser lays out inside the line, and elements that make no box at all (their
+/// content is never text). A word before one and a word after it stay one word in element
+/// text, as on the screen.
+const IN_LINE_BOXES: [&str; 25] = [
+    "area", "audio", "base", "button", "canvas", "embed", "iframe", "img", "input", "link", "map",
+    "meta", "noembed", "noframes", "object", "param", "picture", "script", "select", "source",
+    "style", "template", "textarea", "title", "track",
+];
+
+/// True for an element that keeps the words before and after it apart in element text (an
+/// accessible name or description, an alt text): an HTML element that breaks the line (not
+/// [`inline`] and not one of [`IN_LINE_BOXES`]) and `br`. MathML and SVG elements do not: a
+/// formula's `mi` and `mn` read as one token, as without them.
+pub(crate) fn breaks_words(e: &Element) -> bool {
+    e.ns == Ns::Html
+        && (e.local == "br" || !(inline(e) || IN_LINE_BOXES.contains(&e.local.as_str())))
+}
+
 /// A node in a [`Tree`]: an index into its arena.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub u32);
@@ -432,6 +451,13 @@ impl Tree {
     /// of [`Tree::cap_break`] (its own text starts after it).
     pub fn cap_newline(&self, id: NodeId) -> bool {
         self.cap_newlines.contains(&id)
+    }
+
+    /// True when an element of [`Tree::cap_break`] for `id` keeps words apart
+    /// ([`breaks_words`]): in the page, such an element ended right before `id`.
+    pub(crate) fn cap_breaks_words(&self, id: NodeId) -> bool {
+        self.cap_break(id)
+            .is_some_and(|b| b.iter().any(|&e| self.element(e).is_some_and(breaks_words)))
     }
 
     /// The `data:` URL of the attribute `name` of the element, when the parser dropped it

@@ -379,7 +379,12 @@ impl Walker<'_> {
         }) {
             return false;
         }
-        let mut fallback = super::shadow::own_flat_text(tree, id);
+        // The fallback's text, words kept apart at elements that break the line, as at any
+        // depth; one guard for all of it, so what stood in a skipped element (a script,
+        // raw text, a template) is skipped too, also where the cap lifted it out.
+        let mut text = super::shadow::TextOut::new(usize::MAX);
+        let mut guard = crate::tree::TextGuard::default();
+        super::shadow::own_flat_text_into(tree, id, &mut text, &mut guard);
         // Below the depth cap the fallback stands after the object, lifted out of it: read in
         // the same order, as at any depth.
         // A slot's light children in it are not rendered (counted where the walk leaves them
@@ -397,21 +402,24 @@ impl Walker<'_> {
                 !out
             })
             .collect();
-        let mut guard = crate::tree::TextGuard::default();
         for &c in &lifted {
-            if let NodeKind::Text(t) = tree.kind(c)
-                && !guard.skip(tree, c)
-            {
-                // A line break the cap put at the start of a run is not the fallback's text.
-                let t = if tree.cap_newline(c) {
-                    t.strip_prefix('\n').unwrap_or(t)
-                } else {
-                    t
-                };
-                fallback.push_str(t);
+            if tree.cap_breaks_words(c) {
+                text.split();
+            }
+            let breaks = tree.element(c).is_some_and(crate::tree::breaks_words);
+            if breaks {
+                text.split();
+            }
+            // Every node goes through the guard in order, elements too: a skipped element
+            // blocks what the cap lifted out of it.
+            if guard.skip(tree, c) {
+                continue;
+            }
+            if let NodeKind::Text(t) = tree.kind(c) {
+                text.flat_node_text(tree, c, t);
             }
         }
-        let fallback = collapse(&fallback);
+        let fallback = text.finish().unwrap_or_default();
         let fallback = (!fallback.is_empty()).then_some(fallback);
         // The fallback is the alt text: its links and pictures are not read, counted.
         // What the cap lifted out of each element of the fallback, by that element.

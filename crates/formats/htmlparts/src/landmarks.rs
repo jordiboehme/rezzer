@@ -283,6 +283,11 @@ impl Fold {
         }
     }
 
+    /// The words before and after this point are kept apart.
+    fn split(&mut self) {
+        self.space = !self.out.is_empty();
+    }
+
     /// Adds text, white space folded, until the label holds [`LABEL_CHARS`] characters or
     /// `max` bytes were scanned; returns the bytes scanned (one work step each).
     fn add(&mut self, s: &str, max: usize) -> usize {
@@ -340,12 +345,13 @@ fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String
     let mut guard = crate::tree::TextGuard::default();
     // The children as a browser renders them: a host's shadow tree with its slots filled.
     flat.prime(tree, id);
-    // Each entry: the rendered children of a node being read, and the next one to read.
-    let mut stack: Vec<(std::borrow::Cow<'_, [NodeId]>, usize)> = Vec::new();
+    // Each entry: the rendered children of a node being read, the next one to read, and
+    // whether the node keeps the words before and after it apart.
+    let mut stack: Vec<(std::borrow::Cow<'_, [NodeId]>, usize, bool)> = Vec::new();
     let mut at = Some(id);
     loop {
         let Some(n) = at.take() else {
-            let Some((kids, next)) = stack.last_mut() else {
+            let Some((kids, next, breaks)) = stack.last_mut() else {
                 break;
             };
             match kids.get(*next) {
@@ -354,6 +360,9 @@ fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String
                     at = Some(c);
                 }
                 None => {
+                    if *breaks {
+                        f.split();
+                    }
                     stack.pop();
                 }
             }
@@ -365,17 +374,29 @@ fn target_text(tree: &Tree, id: NodeId, flat: &mut crate::walk::Flat) -> (String
         }
         budget -= 1;
         work::add(1);
+        // Words stay apart where an element that breaks the line starts or ends, also where
+        // the depth cap flattened it (it ended right before `n` in the page).
+        let breaks = n != id && tree.element(n).is_some_and(crate::tree::breaks_words);
+        if breaks || tree.cap_breaks_words(n) {
+            f.split();
+        }
         if guard.skip(tree, n) {
             continue;
         }
         match tree.kind(n) {
             NodeKind::Text(t) => {
+                // The line break the depth cap put at the start of a run is not its text.
+                let t = if tree.cap_newline(n) {
+                    t.strip_prefix('\n').unwrap_or(t)
+                } else {
+                    t
+                };
                 budget -= f.add(t, budget);
                 if f.cut {
                     break;
                 }
             }
-            _ => stack.push((flat.children(tree, n).shown, 0)),
+            _ => stack.push((flat.children(tree, n).shown, 0, breaks)),
         }
     }
     (f.out, f.cut)

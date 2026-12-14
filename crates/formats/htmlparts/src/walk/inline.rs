@@ -311,7 +311,7 @@ pub(super) struct Inl {
     pub(super) starts: Vec<(usize, usize)>,
 }
 
-fn ws(c: char) -> bool {
+pub(super) fn ws(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c')
 }
 

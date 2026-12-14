@@ -232,39 +232,159 @@ impl Flat {
     }
 }
 
+/// Element text as a reader of it takes it, white space folded and trimmed as
+/// [`super::inline::collapse`] folds it: the words of two runs that an element breaking the
+/// line ([`crate::tree::breaks_words`]) stood between are kept apart by a space, at every
+/// depth. Stops taking text once it holds more than `max` bytes.
+pub(crate) struct TextOut {
+    out: String,
+    /// White space came after the last character taken.
+    space: bool,
+    max: usize,
+    over: bool,
+}
+
+impl TextOut {
+    pub(crate) fn new(max: usize) -> TextOut {
+        TextOut {
+            out: String::new(),
+            space: false,
+            max,
+            over: false,
+        }
+    }
+
+    /// Adds text, white space folded.
+    pub(crate) fn text(&mut self, t: &str) {
+        for c in t.chars() {
+            if self.over {
+                return;
+            }
+            if super::inline::ws(c) {
+                self.space = !self.out.is_empty();
+                continue;
+            }
+            if self.space {
+                self.out.push(' ');
+                self.space = false;
+            }
+            self.out.push(c);
+            self.over = self.out.len() > self.max;
+        }
+    }
+
+    /// The words before and after this point are kept apart.
+    pub(crate) fn split(&mut self) {
+        self.space = !self.out.is_empty();
+    }
+
+    /// The text, or `None` when it went past `max` bytes.
+    pub(crate) fn finish(self) -> Option<String> {
+        (!self.over).then_some(self.out)
+    }
+
+    /// Takes the text `t` of the node `n`: below the depth cap the line break the cap put at
+    /// its start is not its text (the reader keeps words apart where an element that breaks
+    /// words ended, [`Tree::cap_breaks_words`], as at any depth).
+    pub(crate) fn flat_node_text(&mut self, tree: &Tree, n: NodeId, t: &str) {
+        let t = if tree.cap_newline(n) {
+            t.strip_prefix('\n').unwrap_or(t)
+        } else {
+            t
+        };
+        self.text(t);
+    }
+}
+
 /// The text of the subtree at `id` in the flat tree `flat` (a [`Flat::shared`] one, read from
 /// the hosts around `id`, see [`Flat::prime`]), as a reader of element text takes it: text
-/// nodes in render order, with what [`crate::tree::TextGuard`] skips left out. One step per
-/// node.
-pub(crate) fn flat_text(tree: &Tree, id: NodeId, flat: &mut Flat) -> String {
+/// nodes in render order, with what [`crate::tree::TextGuard`] skips left out, white space
+/// folded, words kept apart at elements that break the line ([`TextOut`]). `None` when the
+/// text holds more than `max` bytes: the read stops there. One step per node.
+pub(crate) fn flat_text(tree: &Tree, id: NodeId, flat: &mut Flat, max: usize) -> Option<String> {
     flat.prime(tree, id);
-    flat_text_with(tree, id, flat)
+    let mut out = TextOut::new(max);
+    flat_text_into(
+        tree,
+        id,
+        flat,
+        &mut out,
+        &mut crate::tree::TextGuard::default(),
+    );
+    out.finish()
 }
 
 /// [`flat_text`] with the slots of the hosts around `id` left empty: the text of `id`'s own
 /// subtree. An `object` picture's fallback is its alt text this way; light children a slot in
 /// that fallback takes are not rendered and are counted where the walk drains them.
 pub(crate) fn own_flat_text(tree: &Tree, id: NodeId) -> String {
-    flat_text_with(tree, id, &mut Flat::default())
+    let mut out = TextOut::new(usize::MAX);
+    own_flat_text_into(tree, id, &mut out, &mut crate::tree::TextGuard::default());
+    out.finish().unwrap_or_default()
 }
 
-fn flat_text_with(tree: &Tree, id: NodeId, flat: &mut Flat) -> String {
-    let mut out = String::new();
-    let mut guard = crate::tree::TextGuard::default();
-    let mut stack = vec![id];
-    while let Some(n) = stack.pop() {
+/// [`own_flat_text`] into `out`, through `guard`.
+pub(crate) fn own_flat_text_into(
+    tree: &Tree,
+    id: NodeId,
+    out: &mut TextOut,
+    guard: &mut crate::tree::TextGuard,
+) {
+    flat_text_into(tree, id, &mut Flat::default(), out, guard);
+}
+
+/// What [`flat_text_into`] meets next: a node, or the end of an element that keeps words
+/// apart.
+enum Visit {
+    Node(NodeId),
+    End,
+}
+
+fn flat_text_into(
+    tree: &Tree,
+    id: NodeId,
+    flat: &mut Flat,
+    out: &mut TextOut,
+    guard: &mut crate::tree::TextGuard,
+) {
+    let mut stack = vec![Visit::Node(id)];
+    while let Some(v) = stack.pop() {
+        let n = match v {
+            Visit::Node(n) => n,
+            Visit::End => {
+                out.split();
+                continue;
+            }
+        };
         work::add(1);
+        if out.over {
+            break;
+        }
+        // Below the depth cap: an element that ended right before `n` in the page.
+        if tree.cap_breaks_words(n) {
+            out.split();
+        }
+        let breaks = n != id && tree.element(n).is_some_and(crate::tree::breaks_words);
+        if breaks {
+            out.split();
+        }
         if guard.skip(tree, n) {
             continue;
         }
         match tree.kind(n) {
-            // A line break the depth cap put at the start of a run is not element text.
-            NodeKind::Text(t) if tree.cap_newline(n) => {
-                out.push_str(t.strip_prefix('\n').unwrap_or(t));
+            NodeKind::Text(t) => out.flat_node_text(tree, n, t),
+            _ => {
+                if breaks {
+                    stack.push(Visit::End);
+                }
+                stack.extend(
+                    flat.children(tree, n)
+                        .shown
+                        .iter()
+                        .rev()
+                        .map(|&c| Visit::Node(c)),
+                );
             }
-            NodeKind::Text(t) => out.push_str(t),
-            _ => stack.extend(flat.children(tree, n).shown.iter().rev().copied()),
         }
     }
-    out
 }

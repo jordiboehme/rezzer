@@ -723,3 +723,265 @@ fn an_unread_select_does_not_split_the_line_below_the_cap() {
         assert_eq!(blocks(&page(levels)), ten, "{levels}");
     }
 }
+
+fn walked_page(html: &str, xml: bool) -> Walked {
+    let caps = Caps::default();
+    let t = htmlparts::parse_page(html, xml, &caps, &mut || true).0.tree;
+    let h = hidden(&t, &[], &|_| false);
+    walk(
+        &t,
+        &h,
+        &ControlMap::default(),
+        &WalkOptions::default(),
+        &caps,
+        &mut || true,
+    )
+}
+
+/// Every `latex: Some(..)` value in a dump.
+fn latex_values(d: &str) -> Vec<String> {
+    d.match_indices("latex: Some(\"")
+        .map(|(i, _)| {
+            let rest = &d[i + 13..];
+            rest[..rest.find('"').unwrap_or(rest.len())].to_owned()
+        })
+        .collect()
+}
+
+/// Re-review 3 C1: below the depth cap the alt text of an `object` picture and the TeX of a
+/// formula take no text a browser never shows (script, style, raw text, template content,
+/// element children of those in XHTML): the alt reads as at depth 10, the TeX is the
+/// annotation's own text.
+#[test]
+fn lifted_alt_and_tex_take_no_raw_text() {
+    let x = |levels: usize, body: &str| {
+        format!(
+            "<?xml version=\"1.0\"?><html xmlns=\"http://www.w3.org/1999/xhtml\" \
+             xmlns:h=\"http://www.w3.org/1999/xhtml\"><body>{}{body}{}</body></html>",
+            "<div>".repeat(levels),
+            "</div>".repeat(levels)
+        )
+    };
+    let h = |levels: usize, body: &str| format!("<body>{}{body}", "<div>".repeat(levels));
+    let obj = |inner: &str| {
+        format!("<object data=\"x.png\" type=\"image/png\">OFB {inner} TAIL</object><p>AFTER</p>")
+    };
+    let mut cases: Vec<(String, bool)> = vec![
+        (obj("<svg><script><g>TOKS</g></script></svg>"), false),
+        (obj("<svg><style><g>RAWTAG</g></style></svg>"), false),
+    ];
+    for raw in [
+        "script", "textarea", "style", "iframe", "noembed", "title", "template",
+    ] {
+        cases.push((obj(&format!("<{raw}>TOKS<b>RAWTAG</b></{raw}>")), true));
+        cases.push((
+            obj(&format!(
+                "<span><{raw}><p>TOKS</p><b>RAWTAG</b></{raw}></span>"
+            )),
+            true,
+        ));
+    }
+    for (case, xml) in &cases {
+        let page = |levels: usize| {
+            if *xml {
+                x(levels, case)
+            } else {
+                h(levels, case)
+            }
+        };
+        let ten = walked_page(&page(10), *xml);
+        let want = (read_facts(&ten), ten.facts.object_fallback_parts);
+        assert!(want.0.contains("OFB TAIL"), "{case}: {}", want.0);
+        for levels in [245, 248, 250, 251, 252, 253, 254, 255, 256, 300] {
+            let w = walked_page(&page(levels), *xml);
+            let got = (read_facts(&w), w.facts.object_fallback_parts);
+            assert!(
+                !got.0.contains("TOKS") && !got.0.contains("RAWTAG"),
+                "{levels}: {case}: {}",
+                got.0
+            );
+            assert_eq!(got, want, "{levels}: {case}");
+        }
+    }
+    // The TeX is the annotation's own text, never text of an element in it.
+    let math = |inner: &str| {
+        format!(
+            "<p>M <m:math xmlns:m=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\
+             <m:semantics><m:mi>x</m:mi><m:annotation encoding=\"application/x-tex\">\
+             TEXA{inner}</m:annotation></m:semantics></m:math></p>"
+        )
+    };
+    let tex = [
+        (
+            math("<h:script>TOKS<h:b>RAWTAG</h:b></h:script>"),
+            true,
+            "TEXA",
+        ),
+        (
+            math("<h:span><h:script>TOKS<h:b>RAWTAG</h:b></h:script></h:span>"),
+            true,
+            "TEXA",
+        ),
+        (
+            math("<h:textarea>TOKS<h:b>RAWTAG</h:b></h:textarea>"),
+            true,
+            "TEXA",
+        ),
+        (
+            "<p>M <math display=block><semantics><mi>x</mi><annotation \
+             encoding=application/x-tex>TA<mi>RAWTAG</mi>TC</annotation></semantics></math></p>"
+                .to_owned(),
+            false,
+            "TATC",
+        ),
+    ];
+    for (case, xml, want) in &tex {
+        let page = |levels: usize| {
+            if *xml {
+                x(levels, case)
+            } else {
+                h(levels, case)
+            }
+        };
+        let ten = dump(&walked_page(&page(10), *xml));
+        assert_eq!(
+            latex_values(&ten),
+            vec![(*want).to_owned()],
+            "{case}: {ten}"
+        );
+        for levels in [0, 245, 248, 249, 250, 251, 252, 253, 254, 256, 300] {
+            let d = dump(&walked_page(&page(levels), *xml));
+            assert!(
+                !d.contains("TOKS") && !d.contains("RAWTAG"),
+                "{levels}: {case}: {d}"
+            );
+            for v in latex_values(&d) {
+                assert_eq!(v, *want, "{levels}: {case}: {d}");
+            }
+        }
+    }
+}
+
+/// Re-review 3 I1: below the depth cap an svg or a formula in the fallback of an object
+/// picture, a video or a select is named once, as at depth 10: by the alt text or the loss of
+/// its element, not again as a part of svg or math left out.
+#[test]
+fn lifted_svg_and_math_in_named_content_count_once() {
+    let cases = [
+        "<object data=x.png type=image/png>OFB <svg width=9 height=9><circle r=2></circle>\
+         <rect width=3 height=3></rect></svg> TAIL</object><p>AFTER</p>",
+        "<object data=x.png type=image/png>OFB <math><mi>MX</mi><mn>2</mn></math> TAIL</object>\
+         <p>AFTER</p>",
+        "<video src=v.mp4>VFB <svg width=9 height=9><rect width=3 height=3></rect></svg></video>\
+         <p>AFTER</p>",
+        "<p>X <select><option>A <svg width=9 height=9><rect width=3 height=3></rect></svg>\
+         </option></select> Y</p>",
+    ];
+    for case in cases {
+        let page = |levels: usize| format!("<body>{}{case}", "<div>".repeat(levels));
+        let ten = walked(&page(10)).facts;
+        let want = (
+            ten.foreign_parts,
+            ten.object_fallback_parts,
+            ten.lifted_left_out,
+        );
+        for levels in [245, 248, 250, 251, 252, 253, 254, 255, 256, 300] {
+            let f = walked(&page(levels)).facts;
+            assert_eq!(
+                (f.foreign_parts, f.object_fallback_parts, f.lifted_left_out),
+                want,
+                "{levels}: {case}"
+            );
+        }
+    }
+}
+
+/// The label of the first `nav` of a page.
+fn nav_label(html: &str) -> Option<String> {
+    let t = parse_html(html, &Caps::default(), &mut || true).tree;
+    let h = hidden(&t, &[], &|_| false);
+    let nav = (0..t.len() as u32)
+        .map(htmlparts::NodeId)
+        .find(|&n| t.element(n).is_some_and(|e| e.local == "nav"))
+        .unwrap();
+    htmlparts::Landmarks::new(&t, &h).classify(nav).unwrap().1
+}
+
+/// Re-review 3 M1: element text keeps words apart where a block or a `br` ends or starts, at
+/// every depth: descriptions, labels and alt text never join two words.
+#[test]
+fn element_text_keeps_words_apart_at_blocks() {
+    let targets = [
+        ("<div>NAMEA</div>SMITHB", "NAMEA SMITHB"),
+        ("<p>ONE</p><p>TWO</p>THREE", "ONE TWO THREE"),
+        ("<div><div><p>DA</p></div>DB</div>DC", "DA DB DC"),
+        (
+            "<template shadowrootmode=open>SHA<slot></slot></template><p>LIA</p>LIB",
+            "SHA LIA LIB",
+        ),
+        ("BRA<br>BRB", "BRA BRB"),
+        ("IN<b>LINE</b>X <i>Y</i>", "INLINEX Y"),
+    ];
+    for (inner, want) in targets {
+        for levels in [0, 10, 248, 249, 250, 251, 252, 253, 254, 255, 256] {
+            let pre = "<div>".repeat(levels);
+            // From 253 on the cap lifts the target itself, and a target's text is read from
+            // its own children only: no description or label there (an older limit, not a
+            // join).
+            if levels <= 252 {
+                let (desc, _) = descriptions(
+                    &format!("<table aria-describedby=d>{TABLE}</table><div id=d>{inner}</div>"),
+                    levels,
+                );
+                assert_eq!(desc, vec![format!("Some(\"{want}\")")], "{levels}: {inner}");
+                let label = nav_label(&format!(
+                    "<body>{pre}<nav aria-labelledby=l><a href=x>a</a></nav><div id=l>{inner}</div>"
+                ));
+                assert_eq!(label.as_deref(), Some(want), "{levels}: {inner}");
+            }
+            if inner.contains("template") {
+                // An object cannot host a shadow root.
+                continue;
+            }
+            let w = walked(&format!(
+                "<body>{pre}<object data=x.png type=image/png>{inner}</object><p>AFTER</p>"
+            ));
+            let d = dump(&w);
+            assert!(d.contains(&format!("\"{want}\"")), "{levels}: {inner}: {d}");
+        }
+    }
+}
+
+/// Re-review 3 M2: a description target too long for the budget left is not read to its end:
+/// nested targets each naming all the text below them cost work near the page's size, not the
+/// sum of their sizes.
+#[test]
+fn a_description_too_long_for_the_budget_stops_its_read() {
+    if work_steps().is_none() {
+        return;
+    }
+    let page = |described: bool| {
+        let k = 200;
+        let mut s = String::new();
+        for i in 0..k {
+            if described {
+                s.push_str(&format!("<table aria-describedby=d{i}>{TABLE}</table>"));
+            } else {
+                s.push_str(&format!("<table>{TABLE}</table>"));
+            }
+        }
+        for i in 0..k {
+            s.push_str(&format!("<div id=d{i}>"));
+            for _ in 0..20 {
+                s.push_str("<b>word</b> ");
+            }
+        }
+        s
+    };
+    let plain = steps(&page(false));
+    let with = steps(&page(true));
+    assert!(
+        with < plain * 2,
+        "without descriptions {plain}, with {with}"
+    );
+}

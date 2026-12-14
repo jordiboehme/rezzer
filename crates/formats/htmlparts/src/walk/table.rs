@@ -306,7 +306,8 @@ fn route(blocks: Vec<HBlock>, before: &mut Vec<HBlock>, ids: &mut Vec<String>) -
 /// The text of the elements `aria-describedby` names, read once per walk, and the page's ids.
 pub(super) struct Descriptions {
     page: Rc<PageIds>,
-    texts: BTreeMap<NodeId, String>,
+    /// The text of each target read, `None` when it was too long for the budget left then.
+    texts: BTreeMap<NodeId, Option<String>>,
     /// The flat tree the targets are read in, each host assigned once.
     flat: super::shadow::Flat,
     /// Bytes descriptions may still copy: the page's own text, so many tables naming one
@@ -334,9 +335,15 @@ impl Descriptions {
 }
 
 /// The text of an element, white space folded; what never shows as text left out (scripts,
-/// styles, raw text, see [`super::shadow::flat_text`]).
-pub(super) fn node_text(tree: &Tree, id: NodeId, flat: &mut super::shadow::Flat) -> String {
-    collapse(&super::shadow::flat_text(tree, id, flat))
+/// styles, raw text, see [`super::shadow::flat_text`]). `None` when it holds more than `max`
+/// bytes: the read stops there.
+pub(super) fn node_text(
+    tree: &Tree,
+    id: NodeId,
+    flat: &mut super::shadow::Flat,
+    max: usize,
+) -> Option<String> {
+    super::shadow::flat_text(tree, id, flat, max)
 }
 
 impl Walker<'_> {
@@ -379,12 +386,18 @@ impl Walker<'_> {
                 continue;
             };
             let flat = &mut d.flat;
-            let text = d.texts.entry(n).or_insert_with(|| node_text(tree, n, flat));
-            if text.is_empty() {
-                continue;
-            }
-            if text.len() > d.budget {
+            // A text longer than the budget left is never copied, and the budget only
+            // shrinks: its read stops there, and it stays too long for later tables.
+            let budget = d.budget;
+            let text = d
+                .texts
+                .entry(n)
+                .or_insert_with(|| node_text(tree, n, flat, budget));
+            let Some(text) = text.as_ref().filter(|t| t.len() <= d.budget) else {
                 cut = true;
+                continue;
+            };
+            if text.is_empty() {
                 continue;
             }
             d.budget -= text.len();
