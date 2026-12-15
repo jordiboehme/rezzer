@@ -298,7 +298,7 @@ jobs:
       # `fallback: none` fails the step rather than downloading an unpinned
       # binary. The second step is the same install and runs only after the
       # first one failed (a bad network day).
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         id: about
         continue-on-error: true
         with:
@@ -309,7 +309,7 @@ jobs:
         if: ${{ steps.about.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         if: ${{ steps.about.outcome == 'failure' }}
         with:
           tool: cargo-about@0.9.3
@@ -469,21 +469,21 @@ jobs:
       # binary.
       # The second step is the same install and runs only after the first
       # one failed (a bad network day).
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         id: auditable
         continue-on-error: true
         with:
-          tool: cargo-auditable@0.7.7
+          tool: cargo-auditable@0.7.8
           fallback: none
 
       - name: Wait before the second try
         if: ${{ steps.auditable.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         if: ${{ steps.auditable.outcome == 'failure' }}
         with:
-          tool: cargo-auditable@0.7.7
+          tool: cargo-auditable@0.7.8
           fallback: none
 
       # The registry fetch is its own step so it can retry. --locked: a
@@ -822,7 +822,7 @@ jobs:
       # `fallback: none` fails the step rather than downloading an unpinned
       # binary. The second step is the same install and runs only after the
       # first one failed (a bad network day).
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         id: cyclonedx
         continue-on-error: true
         with:
@@ -833,7 +833,7 @@ jobs:
         if: ${{ steps.cyclonedx.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
+      - uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
         if: ${{ steps.cyclonedx.outcome == 'failure' }}
         with:
           tool: cargo-cyclonedx@0.5.10
@@ -1045,7 +1045,7 @@ jobs:
 
       # The cosign install of the publish job, rehearsed, so the tag runs no
       # install for the first time. Same pins and the same retry.
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         id: cosign
         continue-on-error: true
         with:
@@ -1055,7 +1055,7 @@ jobs:
         if: ${{ steps.cosign.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: ${{ steps.cosign.outcome == 'failure' }}
         with:
           cosign-release: v3.1.4
@@ -1183,7 +1183,7 @@ jobs:
           name: release-assets
           path: release
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         id: cosign
         continue-on-error: true
         with:
@@ -1193,7 +1193,7 @@ jobs:
         if: ${{ steps.cosign.outcome == 'failure' }}
         run: sleep 30
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: ${{ steps.cosign.outcome == 'failure' }}
         with:
           cosign-release: v3.1.4
