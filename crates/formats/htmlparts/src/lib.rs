@@ -56,7 +56,7 @@ pub use css::{
 pub use encoding::{
     Decoded, EncodingFrom, EncodingNote, Sniffed, charset_param, decode, prescan, sniff,
 };
-pub use head::{Head, HeadLinkRaw, WITHHELD, head};
+pub use head::{Head, HeadLinkRaw, WITHHELD, address_form, head};
 pub use hidden::{Hidden, ScopedSheet, frameset_page, hidden, hidden_with};
 pub use landmarks::{LABEL_CHARS, LABEL_READ, LABEL_TARGETS, LandmarkKind, Landmarks, landmark};
 pub use parse::{

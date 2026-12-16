@@ -112,24 +112,23 @@ fn authors(meta: &[(String, String)]) -> Vec<String> {
     Vec::new()
 }
 
-/// True for an absolute address (`scheme://...`, white space or not, `mailto:` or `data:`) or
-/// a mail address: none is the name of a person.
+/// True for an address (the shared test [`htmlparts::address_form`]: `scheme://...` white
+/// space or not, a `data:` or script address), a stored `data:` or `mailto:` address, or a mail
+/// address: none is the name of a person. Read as a browser reads an address: characters up to
+/// the space around it and tabs and line breaks in it do not count.
 fn is_address(v: &str) -> bool {
-    if let Some((scheme, rest)) = v.split_once(':') {
-        let scheme_ok = scheme
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if scheme_ok
-            && (rest.starts_with("//")
-                || scheme.eq_ignore_ascii_case("mailto")
-                || scheme.eq_ignore_ascii_case("data"))
-        {
-            return true;
-        }
+    if htmlparts::address_form(v) {
+        return true;
+    }
+    let start: String = v
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .take(7)
+        .flat_map(char::to_lowercase)
+        .collect();
+    if start.starts_with("mailto:") || start.starts_with("data:") {
+        return true;
     }
     !v.contains(char::is_whitespace)
         && matches!(v.split_once('@'), Some((local, domain)) if !local.is_empty() && domain.contains('.'))

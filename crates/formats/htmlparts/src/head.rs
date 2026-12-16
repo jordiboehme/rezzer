@@ -256,7 +256,8 @@ impl Head {
             return;
         };
         work::add(content.len() as u64 / 64 + 1);
-        let raw = content.trim_matches(|c: char| c.is_ascii_whitespace());
+        // Trimmed as a browser trims an address: characters up to the space, C0 controls too.
+        let raw = content.trim_matches(|c: char| c <= ' ');
         if raw.is_empty() {
             return;
         }
@@ -416,41 +417,49 @@ fn address_key(key: &str) -> bool {
 /// with a script scheme (`javascript:`, `vbscript:`, `livescript:`) not followed by white
 /// space. "JavaScript: the good parts" and "data: the new oil, they say" stay text; an address
 /// inside a sentence is text too.
-fn address_form(raw: &str) -> bool {
-    // Tabs and line breaks do not hide a scheme from a browser.
-    let start: String = raw
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .take(MAX_SCHEME_CHARS + 3)
-        .collect();
-    let Some((scheme, rest)) = start.split_once(':') else {
-        return false;
-    };
-    let scheme_ok = scheme
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic())
+///
+/// The value is read as a browser reads an address (and as [`crate::stored_href`] stores it):
+/// leading and trailing characters up to the space (C0 controls included) are stripped and
+/// tabs and line breaks inside are ignored, so neither hides the scheme. Nothing is copied:
+/// the scheme is read up to [`MAX_SCHEME_CHARS`] characters, a `data:` header up to its comma.
+/// Shared by the head reader and the readers that decide what is a name (authors).
+pub fn address_form(value: &str) -> bool {
+    work::add(1);
+    let t = value.trim_matches(|c: char| c <= ' ');
+    let mut chars = t.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r'));
+    let mut scheme = String::new();
+    loop {
+        match chars.next() {
+            Some(':') => break,
+            Some(c) if scheme.len() < MAX_SCHEME_CHARS => scheme.push(c.to_ascii_lowercase()),
+            _ => return false,
+        }
+    }
+    let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
     if !scheme_ok {
         return false;
     }
-    let scheme = scheme.to_ascii_lowercase();
-    if rest.starts_with("//") {
-        return true;
-    }
+    let mut rest = chars.peekable();
     match scheme.as_str() {
         "data" => {
-            let after = &raw[raw.find(':').map_or(0, |i| i + 1)..];
-            after
-                .split_once(',')
-                .is_some_and(|(header, _)| !header.contains(|c: char| c.is_ascii_whitespace()))
+            // The header runs to the first comma; white space in it means words, not a header.
+            for c in rest {
+                if c == ',' {
+                    return true;
+                }
+                if c.is_ascii_whitespace() {
+                    return false;
+                }
+            }
+            false
         }
         "javascript" | "vbscript" | "livescript" => {
-            !rest.starts_with(|c: char| c.is_ascii_whitespace())
+            rest.peek().is_none_or(|c| !c.is_ascii_whitespace())
         }
-        _ => false,
+        _ => rest.next() == Some('/') && rest.next() == Some('/'),
     }
 }
 

@@ -471,3 +471,79 @@ fn head_elements_lifted_out_of_a_shadow_tree_are_no_page_facts() {
     let h = read(page);
     assert!(h.meta.is_empty() && h.links.is_empty());
 }
+
+#[test]
+fn control_characters_do_not_hide_an_address_in_a_text_key() {
+    // A browser strips leading and trailing characters up to the space and removes tabs and
+    // line breaks inside an address before it reads the scheme.
+    let h = read(
+        "<head><meta name=\"a\" content=\"&#x01;https://u:pw@e.org/my page\">\
+         <meta name=\"b\" content=\"&#x0b;javascript:alert(1);steal()\">\
+         <meta name=\"c\" content=\"&#x01;data:text/plain,SECRET words\">\
+         <meta name=\"d\" content=\"data:image/png;&#10;base64,AAAAPAYLOAD BBBB\">\
+         <meta name=\"e\" content=\"java&Tab;script:alert(1);steal()&#x01;\"></head>",
+    );
+    let dbg = format!("{:?}", h.meta);
+    for bad in ["pw@", "steal", "SECRET", "PAYLOAD"] {
+        assert!(!dbg.contains(bad), "{bad} in {dbg}");
+    }
+    assert_eq!(h.meta[0], pair("a", "https://e.org/my page"));
+    assert_eq!(h.meta[1], pair("b", "javascript:"));
+    assert!(h.meta[2].1.starts_with("data:text/plain;"), "{dbg}");
+    assert!(h.meta[3].1.starts_with("data:image/png;"), "{dbg}");
+    assert_eq!(h.meta[4], pair("e", "javascript:"));
+    // A control character before plain text changes nothing: it stays text.
+    let h = read("<head><meta name=\"a\" content=\"&#x01;JavaScript: the good parts\"></head>");
+    assert!(
+        h.meta[0].1.ends_with("JavaScript: the good parts"),
+        "{:?}",
+        h.meta
+    );
+}
+
+#[test]
+fn the_shared_address_test() {
+    use htmlparts::address_form;
+    for a in [
+        "https://e.org/my page",
+        "\u{1}https://u:pw@e.org/x",
+        " \u{b}javascript:alert(1);x() ",
+        "java\tscript:alert(1)",
+        "ht\ntps://e.org",
+        "data:image/png;\nbase64,AAAA",
+        "DATA:,two words",
+        "javascript:",
+    ] {
+        assert!(address_form(a), "{a:?}");
+    }
+    for t in [
+        "JavaScript: the good parts",
+        "\u{1}JavaScript: the good parts",
+        "data: the new oil, they say",
+        "data:image/png no comma",
+        "Note: see https://e.org",
+        "mailto:jo@e.org",
+        "urn:isbn:1",
+        "",
+        "\u{1}",
+        "ääääääääää:",
+    ] {
+        assert!(!address_form(t), "{t:?}");
+    }
+}
+
+#[test]
+fn multi_byte_characters_at_a_prefix_cut_do_not_panic() {
+    // `twitter:` is 8 bytes and `ä` sits across byte 8; `og:` is 3 bytes and `ü` across byte
+    // 3; `data:` is 5 bytes and `ééééé` has a character across byte 5.
+    let h = read(
+        "<head><meta name=\"twitterä\" content=\"x\"><meta name=\"og:ü\" content=\"y\">\
+         <meta name=\"ünï\" content=\"z\"><link rel=\"alternate\" href=\"ééééé\">\
+         <meta http-equiv=\"refresh\" content=\"1; url=ééééé\"></head>",
+    );
+    assert_eq!(h.meta, vec![pair("twitterä", "x"), pair("ünï", "z")]);
+    assert_eq!(h.open_graph, vec![pair("og:ü", "y")]);
+    assert_eq!(h.links.len(), 1);
+    assert_eq!(h.links[0].href, "ééééé");
+    assert_eq!(h.refresh, Some((1, Some("ééééé".into()))));
+}

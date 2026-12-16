@@ -571,3 +571,15 @@ fn head_losses_are_singular_for_one() {
     assert!(all.contains("1 address longer than"), "{all}");
     assert!(all.contains("was left out"), "{all}");
 }
+
+#[test]
+fn a_control_character_does_not_make_an_address_an_author() {
+    let doc = read(&head(
+        "<meta name=\"author\" content=\"&#x01;https://u:pw@e.org/my page\">\
+         <meta name=\"author\" content=\"&#x0b;javascript:alert(1);steal()\">\
+         <meta name=\"author\" content=\"Jo Doe\">",
+    ));
+    assert_eq!(doc.properties.authors, vec!["Jo Doe"]);
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(!json.contains("pw@") && !json.contains("steal"), "{json}");
+}
